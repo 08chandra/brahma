@@ -3,7 +3,8 @@ import Foundation
 /// The owner's trusted provider logins of one company (`trustedLogin`, Task 1), as the engine asks about them (Ruling 10; spec
 /// §9.4): a PR review or an issue by a listed login is owner-trusted text, anything else EXTERNAL. Logins compare
 /// case-insensitively (Ruling 25: GitHub logins are case-insensitive, so `Alice` and `alice` are one account); `Store` stores
-/// new rows normalized (`normalize`) and compares older ones the same way. Task 6 adds the seed login and `isTrusted(commit:)`.
+/// new rows normalized (`normalize`) and compares older ones the same way. Task 6 adds the seed login and `isTrusted(commit:)`
+/// (owner decision 18, spec §8.5.3: which commits arriving on the remote `main` are trusted).
 public struct TrustList: Equatable, Sendable {
     private let logins: Set<String>
 
@@ -18,6 +19,55 @@ public struct TrustList: Equatable, Sendable {
         return !key.isEmpty && Self.isASCII(login) && logins.contains(key)
     }
 
+    /// The list a company starts with (decision 18): only the GitHub account that connected the channel (`GET /user`.login at
+    /// connect — Plan X4's connect flow calls this; on this tree nothing does, and the owner seeds it with `brahma issues <co>
+    /// trust <login>`). Empty for a login GitHub could not have: empty, with a space or control character, or non-ASCII.
+    public static func seed(login: String, companyId: String, now: Date = Store.now()) -> [TrustedLogin] {
+        let key = normalize(login)
+        guard isASCII(login), !key.isEmpty, key.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else { return [] }
+        return [TrustedLogin(companyId: companyId, login: key, addedBy: Sender.owner.id, addedAt: now)]
+    }
+
+    /// GitHub's own account: the committer of an edit or merge made on github.com, which GitHub signs for the signed-in author.
+    public static let webFlowLogin = "web-flow"
+
+    /// Whether a commit that arrived on the remote `main` is trusted (owner decision 18, spec §8.5.3). Exactly one of:
+    /// - (a) GitHub verified its signature (`verification.verified`) and the account the signature is verified for — the
+    ///   committer, or the author when GitHub itself committed on their behalf (`web-flow`) — is the author, a listed login;
+    /// - (b) a PR containing it was merged into `defaultBranch` and a listed login's latest decisive review of that PR is an
+    ///   `APPROVED` with `commit_id` equal to the PR's merged head;
+    /// - (c) a PR containing it was merged into `defaultBranch` and the PR's merged head is one of `engineLanded` (the commits
+    ///   this company's engine pushed and saw merged);
+    /// - (d) it is a merge commit (more than one parent) whose parents are all in `trustedParents` and whose tree is exactly the
+    ///   automatic merge of them (`cleanMerge`: no change of its own hidden in the merge).
+    /// The git author header (an email anyone can type) and an `authorLogin` without a verified signature are never trust.
+    public func isTrusted(commit c: RemoteCommit, approvals: [GitHubReview], engineLanded: Set<String>, defaultBranch: String,
+                          trustedParents: Set<String>) -> Bool {
+        // (a)
+        if c.signatureVerified, let author = c.authorLogin, isTrusted(login: author), let committer = c.committerLogin,
+           Self.normalize(committer) == Self.normalize(author) || committer == Self.webFlowLogin {
+            return true
+        }
+        // (b) and (c): merged into the default branch, at a known head.
+        if c.prNumber != nil, c.prMergedAt != nil, c.prBaseRef == defaultBranch, !defaultBranch.isEmpty, let head = c.prHeadSHA,
+           RemoteCommit.isSHA(head) {
+            if engineLanded.contains(head) { return true }
+            if Self.currentApprovals(approvals).contains(where: { $0.commitId == head && isTrusted(login: $0.user.login) }) { return true }
+        }
+        // (d)
+        return c.parents.count > 1 && c.cleanMerge && c.parents.allSatisfy(trustedParents.contains)
+    }
+
+    /// Per reviewer (logins compared as `normalize` does), the latest decisive review (`APPROVED`, `CHANGES_REQUESTED`,
+    /// `DISMISSED`, by review id) when it is `APPROVED`: an approval taken back by a later review no longer counts.
+    static func currentApprovals(_ reviews: [GitHubReview]) -> [GitHubReview] {
+        var latest: [String: GitHubReview] = [:]
+        for review in reviews.sorted(by: { $0.id < $1.id }) where ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].contains(review.state) {
+            latest[normalize(review.user.login)] = review
+        }
+        return latest.values.filter { $0.state == "APPROVED" }
+    }
+
     /// Every scalar is ASCII.
     public static func isASCII(_ login: String) -> Bool { login.unicodeScalars.allSatisfy(\.isASCII) }
 
@@ -25,4 +75,39 @@ public struct TrustList: Equatable, Sendable {
     public static func normalize(_ login: String) -> String {
         login.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
+}
+
+/// One commit that arrived on the remote `main`, as `TrustList.isTrusted(commit:…)` judges it: what GitHub says about it
+/// (`GET /repos/{o}/{r}/commits/{sha}`: `author.login`, `committer.login`, `commit.verification.verified`), one pull request it
+/// is in (`GET /repos/{o}/{r}/commits/{sha}/pulls`; nil fields for none), and what the engine's own repository says (its parents,
+/// and whether a merge commit's tree is the automatic merge of them).
+public struct RemoteCommit: Equatable, Sendable {
+    public var sha: String
+    /// `author.login`: the GitHub account GitHub matched to the author header's email. Never trust by itself.
+    public var authorLogin: String?
+    /// `committer.login`: the account a verified signature is verified for (`web-flow` for a commit made on github.com).
+    public var committerLogin: String?
+    /// GitHub's `verification.verified`.
+    public var signatureVerified: Bool
+    public var prNumber: Int?
+    /// The PR's `head.sha` as merged.
+    public var prHeadSHA: String?
+    /// The PR's `merged_at` (nil: not merged).
+    public var prMergedAt: Date?
+    /// The PR's `base.ref`.
+    public var prBaseRef: String?
+    /// From the engine's repository after the fetch (`rev-list --parents`), never from GitHub.
+    public var parents: [String]
+    /// A merge commit whose tree equals `git merge-tree --write-tree` of its two parents (computed in the engine's repository).
+    public var cleanMerge: Bool
+
+    public init(sha: String, authorLogin: String?, committerLogin: String?, signatureVerified: Bool, prNumber: Int? = nil,
+                prHeadSHA: String? = nil, prMergedAt: Date? = nil, prBaseRef: String? = nil, parents: [String], cleanMerge: Bool = false) {
+        self.sha = sha; self.authorLogin = authorLogin; self.committerLogin = committerLogin; self.signatureVerified = signatureVerified
+        self.prNumber = prNumber; self.prHeadSHA = prHeadSHA; self.prMergedAt = prMergedAt; self.prBaseRef = prBaseRef
+        self.parents = parents; self.cleanMerge = cleanMerge
+    }
+
+    /// 40 lowercase hex (or 64, a SHA-256 repository).
+    static func isSHA(_ s: String) -> Bool { s.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil }
 }
