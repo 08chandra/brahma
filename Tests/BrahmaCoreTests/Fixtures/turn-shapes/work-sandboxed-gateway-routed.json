@@ -688,6 +688,12 @@
         "Edit(//tmp/claude/**)",
         "Write(//tmp/claude)",
         "Write(//tmp/claude/**)",
+        "Edit(/<TMP>/brahma-gateway-prefix)",
+        "Edit(/<TMP>/brahma-gateway-prefix/**)",
+        "Write(/<TMP>/brahma-gateway-prefix)",
+        "Write(/<TMP>/brahma-gateway-prefix/**)",
+        "Read(/<TMP>/brahma-gateway-prefix)",
+        "Read(/<TMP>/brahma-gateway-prefix/**)",
         "Bash(launchctl *)",
         "Bash(security *)",
         "Bash(osascript *)",
@@ -795,6 +801,7 @@
           "<USERHOME>/Library/Application Support/Slack",
           "<USERHOME>/Library/Application Support/1Password",
           "<USERHOME>/Library/Application Support/Code",
+          "<TMP>/brahma-gateway-prefix",
           "<RUN>/gateway-config/<AGENT>"
         ],
         "denyWrite" : [
@@ -896,6 +903,7 @@
           "/tmp/claude-tool-results",
           "/private/tmp/claude",
           "/tmp/claude",
+          "<TMP>/brahma-gateway-prefix",
           "<RUN>/gateway-config/<AGENT>"
         ]
       },
@@ -924,6 +932,7 @@
         ]
       }
     },
+    "skipWebFetchPreflight" : true,
     "workflowKeywordTriggerEnabled" : false
   },
   "shape" : "72ff4f7ddf94505b+gateway"
