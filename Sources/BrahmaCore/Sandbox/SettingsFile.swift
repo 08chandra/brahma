@@ -179,9 +179,9 @@ public enum ShellPrefix {
     /// The minimal prefix a Workspace or Full gateway turn's Bash runs through (Ruling 64(1)): those profiles have no
     /// sandboxed prefix, and their Bash would otherwise inherit the claude proxy and the turn token. It restores the owner's
     /// proxy values (`gatewayProxyDrop`), unsets every `ANTHROPIC_*`, and execs the shell on the command. Nothing else: Bash on
-    /// these profiles is the owner's, as on a subscription turn.
-    public static let gatewayPrefixName = "gateway-shell-"
-
+    /// these profiles is the owner's, as on a subscription turn. The text holds no owner or turn value (only fixed names and
+    /// the shell's path), so no value can inject code; `GatewayShellPrefix` writes it fresh per turn in the engine's run area
+    /// (X1-40).
     public static func gatewayScript(shell: String) throws -> String {
         guard shell.hasPrefix("/"), !SandboxPath.isUnsafe(shell), !shell.contains("$"), !shell.contains("`") else {
             throw SandboxError.unsafePathCharacter(shell)
@@ -192,26 +192,6 @@ public enum ShellPrefix {
             exec '\(shell)' -c "$1"
 
             """
-    }
-
-    /// Writes `.brahma/bin/gateway-shell-<h>.sh` (0755) through `EngineFiles`, as `write` does the sandboxed prefix, only when
-    /// its content differs. For the launcher of a Workspace or Full gateway turn (Task 14), which sets `TurnRequest.shellPrefix`
-    /// to it. Blocking. Returns its path.
-    @discardableResult
-    public static func writeGateway(layout: SandboxLayout, shell: String) throws -> URL {
-        try SandboxLayout.validate(handle: layout.handle)
-        let url = layout.gatewayShellPrefix
-        let prefixPath = layout.workspace.resolvedForSandbox.appending(path: layout.gatewayShellPrefixRelative).path
-        for path in [prefixPath, url.path] where path.contains(where: \.isWhitespace) {
-            throw SandboxError.unsafePathCharacter(path)
-        }
-        let data = Data(try gatewayScript(shell: shell).utf8)
-        let existing = try? EngineFiles.read(workspace: layout.workspace, dir: layout.binDirRelative, name: url.lastPathComponent,
-                                             limit: 64 * 1024)
-        if existing != data || !isExecutable(url) {
-            try EngineFiles.replace(data, workspace: layout.workspace, dir: layout.binDirRelative, name: url.lastPathComponent, mode: 0o755)
-        }
-        return url
     }
 
     /// Writes `.brahma/bin/shell-<h>.sh` (0755) through `EngineFiles` (no link on the way is followed; a link at the file is

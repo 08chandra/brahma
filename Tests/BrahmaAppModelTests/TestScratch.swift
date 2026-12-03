@@ -190,7 +190,10 @@ enum Scratch {
             guard let v = try? url.resourceValues(forKeys: keys) else { continue }
             let name = url.lastPathComponent
             if v.isDirectory == true {
-                if name == ".git" || ((name == "bin" || name == "hooks") && url.deletingLastPathComponent().lastPathComponent == ".brahma") { e.skipDescendants() }
+                // The engine's own executable places: `.brahma/bin` and `.brahma/hooks`, and the gateway-prefix area (Plan X1
+                // X1-40: `GatewayShellPrefix` writes each Workspace/Full gateway turn's prefix there, 0555).
+                if name == ".git" || ((name == "bin" || name == "hooks") && url.deletingLastPathComponent().lastPathComponent == ".brahma")
+                    || name == "gateway-prefix" { e.skipDescendants() }
                 continue
             }
             guard v.isRegularFile == true, v.isExecutable == true, !allowedNames.contains(name) else { continue }

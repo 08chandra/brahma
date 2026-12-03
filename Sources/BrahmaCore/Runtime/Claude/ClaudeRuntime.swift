@@ -61,17 +61,22 @@ public struct ClaudeRuntime: AgentRuntime {
         var profile = try Self.validatedProfile(r)
         var gatewayEnvironment: [String: String] = [:]
         if let g = r.gateway {
-            gatewayEnvironment = try ClaudeGatewayCompile.environment(g, owner: baseEnvironment, reachable: Self.reachablePlaces(r))
-            ClaudeGatewayCompile.settings(&profile.settings, g)
+            let reachable = Self.reachablePlaces(r)
+            gatewayEnvironment = try ClaudeGatewayCompile.environment(g, owner: baseEnvironment, reachable: reachable)
             profile.environment.merge(ClaudeGatewayCompile.extra(g, base: baseEnvironment)) { $1 }
-            // Ruling 64(1): on Workspace and Full, agent Bash runs through the engine's minimal gateway prefix (the sandboxed
-            // turn has its own); without one the turn does not start.
+            // Ruling 64(1), X1-40: on Workspace and Full, agent Bash runs through the engine's gateway prefix, written fresh for
+            // the turn in the engine's run area (the sandboxed turn has its own); one missing, misnamed or in a place the turn
+            // reaches refuses the turn.
+            var prefixArea: String?
             if r.profile != .sandboxed {
                 guard let prefix = r.shellPrefix, ClaudeGatewayCompile.isGatewayShellPrefix(prefix) else {
                     throw .invalid("a gateway turn on the \(r.profile.rawValue) profile needs the engine's gateway shell prefix")
                 }
+                try ClaudeGatewayCompile.checkOutsideReachable(prefix, what: "shell prefix", reachable: reachable)
                 profile.environment["CLAUDE_CODE_SHELL_PREFIX"] = prefix
+                prefixArea = URL(fileURLWithPath: prefix).deletingLastPathComponent().path
             }
+            ClaudeGatewayCompile.settings(&profile.settings, g, prefixArea: prefixArea)
         }
         var files: [LaunchFile] = []
         if let path = profile.settingsFilePath {

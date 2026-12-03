@@ -17,12 +17,15 @@ private func value(after flag: String, in argv: [String]) -> String? {
     argv.firstIndex(of: flag).flatMap { argv.indices.contains($0 + 1) ? argv[$0 + 1] : nil }
 }
 
-/// A Workspace work turn for the gateway, with the engine's gateway prefix written as the launcher would (Ruling 64(1)).
-private func workspaceGatewayRequest(_ world: GoldenWorld) throws -> TurnRequest {
+/// A Workspace work turn for the gateway, with the engine's gateway prefix written fresh for the turn in the engine's run
+/// area, as the launcher would (Ruling 64(1), X1-40).
+private func workspaceGatewayRequest(_ world: GoldenWorld, turnId: String = "turn-\(UUID().uuidString.prefix(8).lowercased())") throws
+    -> TurnRequest {
     let cell = try #require(ParityShapes.enumerate().first { $0.profile == .workspace && $0.kind == .work && $0.mode == .standard })
     var r = try world.request(cell)
     r.gateway = world.gatewayLaunch()
-    r.shellPrefix = try ShellPrefix.writeGateway(layout: world.layout, shell: "/bin/zsh").path
+    r.shellPrefix = try GatewayShellPrefix.write(paths: world.paths, agentId: world.eng.id, turnId: turnId, shell: "/bin/zsh",
+                                                 tmpRoot: world.root.appending(path: "engine-tmp")).path
     return r
 }
 
@@ -323,6 +326,103 @@ private func goldenArgv(_ name: String) throws -> [String] {
         subscription["HTTPS_PROXY"] = deny
         let plain = try runPrefix(prefix, "echo \"$HTTPS_PROXY\"", environment: subscription)
         #expect(plain.out == deny + "\n")
+    }
+
+    /// X1-40: the Workspace/Full gateway prefix lives in the engine's run area, outside every place the turn reaches, 0555 in
+    /// a 0700 area, denied to the turn's tools (and, as part of the data home, to every sandboxed turn); it is written fresh
+    /// per turn, never over an existing file, so a tampered one never reaches the next turn; it is removed at turn end. One in
+    /// a reachable place never compiles.
+    @Test func gatewayPrefixInEngineRunArea() throws {
+        let world = try GoldenWorld()
+        let r = try workspaceGatewayRequest(world, turnId: "turn-1")
+        let prefix = try #require(r.shellPrefix)
+        let area = world.paths.runDir.appending(path: "gateway-prefix").path
+        #expect(prefix == area + "/\(world.eng.id)-turn-1.sh")
+        let sandboxed = try world.gatewayRequest()
+        for place in ClaudeRuntime.reachablePlaces(r) + ClaudeRuntime.reachablePlaces(sandboxed) {
+            #expect(!prefix.hasPrefix(place + "/") && prefix != place, "\(prefix) is in \(place)")
+        }
+        #expect(!prefix.hasPrefix(world.ws.path + "/"))
+        let fm = FileManager.default
+        #expect((try fm.attributesOfItem(atPath: prefix)[.posixPermissions] as? Int) == 0o555)
+        #expect((try fm.attributesOfItem(atPath: area)[.posixPermissions] as? Int) == 0o700)
+        #expect(try String(contentsOfFile: prefix, encoding: .utf8) == (try ShellPrefix.gatewayScript(shell: "/bin/zsh")))
+
+        // Denied to the turn: Read/Edit/Write rules on the area (Workspace/Full have no sandbox block); a sandboxed turn has
+        // the whole data home in its denyWrite/denyRead.
+        let spec = try compile(r, world: world)
+        let settingsPath = try #require(value(after: "--settings", in: spec.arguments))
+        let settings = try JSONDecoder().decode(ClaudeSettings.self, from: try #require(spec.files.first { $0.path == settingsPath }).contents)
+        let deny = settings.permissions?.deny ?? []
+        for tool in ["Read", "Edit", "Write"] { #expect(deny.contains("\(tool)(/\(area)/**)"), "\(tool): \(deny.suffix(12))") }
+        let scope = try #require(sandboxed.sandbox)
+        #expect(scope.denyWrite.contains(world.paths.home) && scope.denyRead.contains(world.paths.home))
+
+        // Fresh per turn: never written over; a tampered file does not reach the next turn's; removed at turn end.
+        #expect(throws: GatewayConfigDir.Refusal.self) {
+            try GatewayShellPrefix.write(paths: world.paths, agentId: world.eng.id, turnId: "turn-1", shell: "/bin/zsh")
+        }
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: prefix)  // exec-bit fixture: a tampered prefix's mode
+        try Data("#!/bin/sh\necho tampered\n".utf8).write(to: URL(fileURLWithPath: prefix))
+        let next = try workspaceGatewayRequest(world, turnId: "turn-2")
+        let nextPrefix = try #require(next.shellPrefix)
+        #expect(nextPrefix != prefix)
+        #expect(try String(contentsOfFile: nextPrefix, encoding: .utf8) == (try ShellPrefix.gatewayScript(shell: "/bin/zsh")))
+        #expect(try GatewayShellPrefix.remove(paths: world.paths, agentId: world.eng.id, turnId: "turn-2"))
+        #expect(!fm.fileExists(atPath: nextPrefix))
+        #expect(!(try GatewayShellPrefix.remove(paths: world.paths, agentId: world.eng.id, turnId: "turn-2")), "already gone")
+        #expect(throws: GatewayConfigDir.Refusal.self) {
+            try GatewayShellPrefix.write(paths: world.paths, agentId: world.eng.id, turnId: "../x", shell: "/bin/zsh")
+        }
+
+        // A gateway prefix in a place the turn reaches (here the workspace) never compiles, whatever its name.
+        let planted = world.ws.appending(path: "gateway-prefix")
+        try fm.createDirectory(at: planted, withIntermediateDirectories: true)
+        try Data(try ShellPrefix.gatewayScript(shell: "/bin/zsh").utf8).write(to: planted.appending(path: "x.sh"))
+        var inWorkspace = next
+        inWorkspace.shellPrefix = planted.appending(path: "x.sh").path
+        #expect(ClaudeGatewayCompile.isGatewayShellPrefix(planted.appending(path: "x.sh").path))
+        #expect(throws: RuntimeCompileError.self) { try compile(inWorkspace, world: world) }
+    }
+
+    /// Claude Code splits `CLAUDE_CODE_SHELL_PREFIX` at whitespace: with a data home whose path holds a space (the default),
+    /// the area is the engine's temp root's, which must be the engine user's own real directory (tightened to 0700); a link
+    /// there is refused.
+    @Test func gatewayPrefixAreaWithoutWhitespace() throws {
+        let world = try GoldenWorld()
+        let fm = FileManager.default
+        let spaced = BrahmaPaths(home: world.root.appending(path: "Application Support/Brahma"), workspaces: world.paths.workspaces)
+        try fm.createDirectory(at: spaced.home, withIntermediateDirectories: true)
+        let tmpRoot = world.root.appending(path: "b-tmp")
+        try fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmpRoot.path)  // exec-bit fixture: a directory's mode under test
+        let prefix = try GatewayShellPrefix.write(paths: spaced, agentId: "a1", turnId: "t1", shell: "/bin/zsh", tmpRoot: tmpRoot)
+        #expect(prefix.path == tmpRoot.appending(path: "gateway-prefix/a1-t1.sh").path)
+        #expect(!prefix.path.contains(where: \.isWhitespace) && ClaudeGatewayCompile.isGatewayShellPrefix(prefix.path))
+        #expect((try fm.attributesOfItem(atPath: tmpRoot.path)[.posixPermissions] as? Int) == 0o700)
+        let linked = world.root.appending(path: "b-link")
+        try fm.createSymbolicLink(atPath: linked.path, withDestinationPath: tmpRoot.path)
+        #expect(throws: GatewayConfigDir.Refusal.self) {
+            try GatewayShellPrefix.write(paths: spaced, agentId: "a1", turnId: "t2", shell: "/bin/zsh", tmpRoot: linked)
+        }
+    }
+
+    /// The prefix's text holds no owner value: a proxy value full of shell metacharacters reaches agent Bash as data, never
+    /// as code.
+    @Test func proxyValueCannotInjectCode() throws {
+        let world = try GoldenWorld()
+        let r = try workspaceGatewayRequest(world)
+        let marker = world.root.appending(path: "injected")
+        let hostile = "http://x/\"$(touch \(marker.path))\"`touch \(marker.path)`';touch \(marker.path);'$HOME"
+        var owner = world.baseEnvironment
+        for name in ClaudeGatewayCompile.proxyNames + ClaudeGatewayCompile.noProxyNames { owner[name] = hostile }
+        let spec = try compile(r, world: world, base: owner)
+        let prefix = try #require(spec.environment["CLAUDE_CODE_SHELL_PREFIX"])
+        #expect(!(try String(contentsOfFile: prefix, encoding: .utf8)).contains("touch"))
+        let bash = try runPrefix(prefix, "printf '%s|%s' \"$HTTPS_PROXY\" \"$no_proxy\"", environment: spec.environment)
+        #expect(bash.status == 0, "\(bash.err)")
+        #expect(bash.out == hostile + "|" + hostile, "\(bash.out)")
+        #expect(!FileManager.default.fileExists(atPath: marker.path), "nothing ran")
     }
 
     /// The gateway config dir is the agent's own, in the engine's run area (Ruling 63), the same for every gateway turn of the

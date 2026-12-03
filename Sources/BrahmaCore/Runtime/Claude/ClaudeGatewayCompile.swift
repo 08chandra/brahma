@@ -94,11 +94,28 @@ public enum ClaudeGatewayCompile {
         return domains.filter { !SandboxDomains.isForbidden($0) }
     }
 
-    /// A gateway turn's own shell prefix on Workspace and Full (`ShellPrefix.writeGateway`): the path must name one.
+    /// A gateway turn's own shell prefix on Workspace and Full (`GatewayShellPrefix.write`, X1-40): an absolute `.sh` file
+    /// directly in a `gateway-prefix` area, with no whitespace (Claude Code splits the variable at it), no `.`/`..`
+    /// component and no unsafe character. `ClaudeRuntime.compile` also refuses one in, at or above a place the turn reaches.
     public static func isGatewayShellPrefix(_ path: String) -> Bool {
-        let name = URL(fileURLWithPath: path).lastPathComponent
+        let url = URL(fileURLWithPath: path)
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
         return path.hasPrefix("/") && !path.contains(where: \.isWhitespace) && !SandboxPath.isUnsafe(path)
-            && name.hasPrefix(ShellPrefix.gatewayPrefixName) && name.hasSuffix(".sh")
+            && !parts.contains { $0.isEmpty || $0 == "." || $0 == ".." }
+            && url.deletingLastPathComponent().lastPathComponent == GatewayShellPrefix.areaName && url.lastPathComponent.hasSuffix(".sh")
+    }
+
+    /// Refuses `path` when it is, lies in, or holds one of `reachable` (either form), as the config dir is (X1-40).
+    static func checkOutsideReachable(_ path: String, what: String, reachable: [String]) throws(RuntimeCompileError) {
+        let forms = Set([path, SandboxPath.resolve(path)])
+        for place in reachable where !place.isEmpty {
+            for p in Set([place, SandboxPath.resolve(place)]) {
+                let root = p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
+                for d in forms where d == root || d.hasPrefix(root + "/") || root.hasPrefix(d + "/") {
+                    throw .invalid("the gateway \(what) must lie outside every place the turn can reach (\(root))")
+                }
+            }
+        }
     }
 
     /// The turn's settings for the gateway: `availableModels` gains the routed aliases (Ruling 62), so `--model brahma-<class>`
@@ -106,7 +123,8 @@ public enum ClaudeGatewayCompile {
     /// `denyRead` for Bash, and `Read`/`Edit`/`Write` deny rules for the tools, as the owner's `~/.claude` is. It already lies
     /// in the data home, a protected root of every sandboxed turn; this says it again for the one dir a turn's CLI writes.
     /// Only strings join existing non-empty arrays: the settings shape is unchanged.
-    public static func settings(_ s: inout ClaudeSettings, _ g: GatewayLaunch) {
+    /// `prefixArea` (Workspace and Full, X1-40): the engine's gateway-prefix area, which gets the same deny rules.
+    public static func settings(_ s: inout ClaudeSettings, _ g: GatewayLaunch, prefixArea: String? = nil) {
         if var models = s.availableModels {
             for c in ModelClass.allCases { if let alias = g.aliases[c], !models.contains(alias) { models.append(alias) } }
             s.availableModels = models
@@ -119,7 +137,8 @@ public enum ClaudeGatewayCompile {
             sandbox.filesystem = fs
             s.sandbox = sandbox
         }
-        let rules = forms.flatMap { p in ["Read", "Edit", "Write"].flatMap { ClaudeSettingsCompiler.rules($0, p) } }
+        let denied = forms + (prefixArea.map { Array(Set([$0, SandboxPath.resolve($0)])).sorted() } ?? [])
+        let rules = denied.flatMap { p in ["Read", "Edit", "Write"].flatMap { ClaudeSettingsCompiler.rules($0, p) } }
         var permissions = s.permissions ?? ClaudeSettings.Permissions()
         permissions.deny = adding(permissions.deny, rules)
         s.permissions = permissions
@@ -202,14 +221,6 @@ public enum ClaudeGatewayCompile {
                 throw .invalid("the gateway config dir may never be the owner's Claude config dir")
             }
         }
-        let forms = Set([dir, SandboxPath.resolve(dir)])
-        for place in reachable where !place.isEmpty {
-            for p in Set([place, SandboxPath.resolve(place)]) {
-                let root = p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
-                for d in forms where d == root || d.hasPrefix(root + "/") || root.hasPrefix(d + "/") {
-                    throw .invalid("the gateway config dir must lie outside every place the turn can reach (\(root))")
-                }
-            }
-        }
+        try checkOutsideReachable(dir, what: "config dir", reachable: reachable)
     }
 }
