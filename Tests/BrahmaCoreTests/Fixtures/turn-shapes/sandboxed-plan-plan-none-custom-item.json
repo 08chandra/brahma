@@ -306,6 +306,10 @@
         "Read(/<USERHOME>/Library/Group Containers/**)",
         "Edit(/<USERHOME>/Library/Group Containers)",
         "Edit(/<USERHOME>/Library/Group Containers/**)",
+        "Read(/<USERHOME>/Library/Caches/dev.brahma.engine)",
+        "Read(/<USERHOME>/Library/Caches/dev.brahma.engine/**)",
+        "Edit(/<USERHOME>/Library/Caches/dev.brahma.engine)",
+        "Edit(/<USERHOME>/Library/Caches/dev.brahma.engine/**)",
         "Read(/<USERHOME>/Library/Application Support/Google/Chrome)",
         "Read(/<USERHOME>/Library/Application Support/Google/Chrome/**)",
         "Edit(/<USERHOME>/Library/Application Support/Google/Chrome)",
@@ -404,6 +408,8 @@
         "Write(/<USERHOME>/Library/Containers/**)",
         "Write(/<USERHOME>/Library/Group Containers)",
         "Write(/<USERHOME>/Library/Group Containers/**)",
+        "Write(/<USERHOME>/Library/Caches/dev.brahma.engine)",
+        "Write(/<USERHOME>/Library/Caches/dev.brahma.engine/**)",
         "Write(/<USERHOME>/Library/Application Support/Google/Chrome)",
         "Write(/<USERHOME>/Library/Application Support/Google/Chrome/**)",
         "Write(/<USERHOME>/Library/Application Support/BraveSoftware)",
@@ -692,12 +698,6 @@
         "Edit(//tmp/claude/**)",
         "Write(//tmp/claude)",
         "Write(//tmp/claude/**)",
-        "Edit(/<TMP>/brahma-gateway-prefix)",
-        "Edit(/<TMP>/brahma-gateway-prefix/**)",
-        "Write(/<TMP>/brahma-gateway-prefix)",
-        "Write(/<TMP>/brahma-gateway-prefix/**)",
-        "Read(/<TMP>/brahma-gateway-prefix)",
-        "Read(/<TMP>/brahma-gateway-prefix/**)",
         "Bash(launchctl *)",
         "Bash(security *)",
         "Bash(osascript *)",
@@ -776,6 +776,7 @@
           "<USERHOME>/Library/Mail",
           "<USERHOME>/Library/Containers",
           "<USERHOME>/Library/Group Containers",
+          "<USERHOME>/Library/Caches/dev.brahma.engine",
           "<USERHOME>/Library/Application Support/Google/Chrome",
           "<USERHOME>/Library/Application Support/BraveSoftware",
           "<USERHOME>/Library/Application Support/Firefox",
@@ -784,8 +785,7 @@
           "<USERHOME>/Library/Application Support/Claude",
           "<USERHOME>/Library/Application Support/Slack",
           "<USERHOME>/Library/Application Support/1Password",
-          "<USERHOME>/Library/Application Support/Code",
-          "<TMP>/brahma-gateway-prefix"
+          "<USERHOME>/Library/Application Support/Code"
         ],
         "denyWrite" : [
           "<USERHOME>/.ssh",
@@ -815,6 +815,7 @@
           "<USERHOME>/Library/Mail",
           "<USERHOME>/Library/Containers",
           "<USERHOME>/Library/Group Containers",
+          "<USERHOME>/Library/Caches/dev.brahma.engine",
           "<USERHOME>/Library/Application Support/Google/Chrome",
           "<USERHOME>/Library/Application Support/BraveSoftware",
           "<USERHOME>/Library/Application Support/Firefox",
@@ -892,8 +893,7 @@
           "/private/tmp/claude-tool-results",
           "/tmp/claude-tool-results",
           "/private/tmp/claude",
-          "/tmp/claude",
-          "<TMP>/brahma-gateway-prefix"
+          "/tmp/claude"
         ]
       },
       "network" : {
