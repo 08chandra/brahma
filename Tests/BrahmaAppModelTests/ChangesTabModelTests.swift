@@ -567,24 +567,27 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         let rows = diff.highlighted(file: win)
         #expect(rows.count == 2 && rows[0].last?.text == "⟦U+000D⟧" && rows[0].last?.hidden == true, "\(rows)")
         #expect(rows[1].contains { $0.text == "⟦U+000D⟧" && $0.hidden } && rows[1].first?.text == "b" && rows[1].last?.text == "c")
-        // The pure builder: a reason with no stored value in it shows, gated as one string; the known value withholds it.
+        // The pure builder (over a verified, empty diff — R2-4: nil is the refusal state): a reason with no stored value in it
+        // shows, gated as one string; the known value withholds it.
         let gate = GlobalSearch.TextGate(knownValues: [])
         var taintedSnapshot = snapshot
         taintedSnapshot.taintReason = "from a session that read docs.example.com"
-        #expect(ChangesTabModel.chips(for: taintedSnapshot, diff: nil, live: true, gate: gate).map(\.text)
+        #expect(ChangesTabModel.chips(for: taintedSnapshot, diff: DiffModel(), live: true, gate: gate).map(\.text)
                 == ["UNCOMMITTED", "LIVE", "TAINTED · from a session that read docs.example.com"])
-        #expect(ChangesTabModel.chips(for: snapshot, diff: nil, live: true, gate: gate).map(\.text).contains { $0.hasSuffix(secret) })
-        #expect(ChangesTabModel.chips(for: snapshot, diff: nil, live: true, gate: GlobalSearch.TextGate(knownValues: [(name: "PLUM", value: secret)])).map(\.text)
+        #expect(ChangesTabModel.chips(for: snapshot, diff: DiffModel(), live: true, gate: gate).map(\.text).contains { $0.hasSuffix(secret) })
+        #expect(ChangesTabModel.chips(for: snapshot, diff: DiffModel(), live: true, gate: GlobalSearch.TextGate(knownValues: [(name: "PLUM", value: secret)])).map(\.text)
                 == ["UNCOMMITTED", "LIVE", "TAINTED"])
         // The pure builder: no taint, no hidden, not live.
         let plain = ChangesSnapshot(key: "ENG-1", compare: .head, base: "b", target: "worktree", files: [], added: 0, removed: 0, patch: "", truncated: true,
                                     tainted: false, taintReason: nil, lastEdit: nil, patchHash: "h", computedAt: cw.w.now)
-        #expect(ChangesTabModel.chips(for: plain, diff: nil, live: false, gate: GlobalSearch.TextGate(knownValues: [])).map(\.text)
+        #expect(ChangesTabModel.chips(for: plain, diff: DiffModel(), live: false, gate: GlobalSearch.TextGate(knownValues: [])).map(\.text)
                 == ["UNCOMMITTED", "STALE", "TRUNCATED"])
         var committed = plain
         committed.target = "abc"
         committed.truncated = false
-        #expect(ChangesTabModel.chips(for: committed, diff: nil, live: true, gate: GlobalSearch.TextGate(knownValues: [])).map(\.text) == ["LIVE"])
+        #expect(ChangesTabModel.chips(for: committed, diff: DiffModel(), live: true, gate: GlobalSearch.TextGate(knownValues: [])).map(\.text) == ["LIVE"])
+        // R2-4 (final wave B3, item 15): no verified diff, no LIVE or STALE — the refusal state instead.
+        #expect(ChangesTabModel.chips(for: committed, diff: nil, live: true, gate: GlobalSearch.TextGate(knownValues: [])).map(\.text) == ["UNVERIFIED"])
         m.stop()
     }
 

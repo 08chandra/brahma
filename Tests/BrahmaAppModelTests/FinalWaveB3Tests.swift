@@ -1,0 +1,140 @@
+import Testing
+import Foundation
+@testable import BrahmaCore
+@testable import BrahmaAppModel
+
+/// Final wave B3: the refusal state is never LIVE (item 15, R2-4 with C7a m-2 and C7c m-1), a background show-answer auto-open
+/// neither moves the shared CHANGES model nor drops an open review draft (items 17 and 21, C7c I-A), and a cut static diff keeps
+/// its warning chip (item 19, C7a m-3). The yields are fed to the model directly (`apply`), so nothing here waits on a stream.
+@MainActor @Suite(.scratch) struct FinalWaveB3Tests {
+    static let gate = GlobalSearch.TextGate(knownValues: [])
+
+    /// The engine's snapshot of the world's live diff and the app's parse of it, plus a forged copy whose sections disagree.
+    static func yields(_ cw: ChangesWorld) throws -> (good: ChangesSnapshot, forged: ChangesSnapshot, parsed: DiffModel) {
+        let snapshot = try cw.w.store.changesSnapshot(companyId: cw.w.company.id, key: cw.key, compare: .main, reader: .owner, knownValues: [], now: cw.w.now)
+        let parsed = DiffModel.parse(patch: snapshot.patch, gate: gate)
+        var forged = snapshot
+        forged.sectionPaths = Array(snapshot.sectionPaths.dropLast())
+        return (snapshot, forged, parsed)
+    }
+
+    // MARK: Item 15 — R2-4
+
+    @Test func refusedYieldIsNeverLive() async throws {
+        let cw = try ChangesWorld()
+        let app = await cw.w.app()
+        let m = try #require(app.changes)
+        m.select(cw.key)
+        let (good, forged, parsed) = try Self.yields(cw)
+        m.apply(good, parsed, gen: m.currentGeneration)
+        #expect(m.isLive && m.diff != nil && m.error == nil && m.chips.map(\.text) == ["UNCOMMITTED", "LIVE"])
+        // A yield the parse can't be verified against: the refusal, and nothing anywhere says LIVE (or STALE: nothing is shown).
+        m.apply(forged, parsed, gen: m.currentGeneration)
+        #expect(m.error == ChangesTabModel.unverifiedText && m.diff == nil && !m.isLive)
+        let texts = m.chips.map(\.text)
+        #expect(!texts.contains("LIVE") && !texts.contains("STALE") && texts.contains("UNVERIFIED"), "\(texts)")
+        #expect(texts.first == "UNCOMMITTED", "the worktree warning stays: \(texts)")
+        // The OPENED tab's header (the static render's chips plus the model's): the refusal state, never LIVE (C7a m-2).
+        let body = try await RefBodies.body(for: try cw.w.resolve("\(cw.key):diff@worktree"), store: cw.w.store, companyId: cw.w.company.id,
+                                            context: try cw.w.renderContext())
+        let shown = app.liveOpenedBody(body)
+        #expect(!shown.header.chips.contains { $0.text == "LIVE" } && shown.header.chips.contains { $0.text == "UNVERIFIED" }, "\(shown.header.chips)")
+        // The agent-now card builds its chips over the verified diff only (C7c m-1).
+        let now = AgentNowModel.verifiedLiveDiff(parsed, paths: forged.sectionPaths, hunks: forged.sectionHunks,
+                                                  chips: ChangesTabModel.chips(for: forged, diff: nil, live: true, gate: Self.gate))
+        #expect(now.diff == nil && now.refusal == ChangesTabModel.unverifiedText && !now.chips.contains { $0.text == "LIVE" })
+        #expect(now.chips.contains { $0.text == "UNVERIFIED" })
+        // The next verified yield is live again.
+        m.apply(good, parsed, gen: m.currentGeneration)
+        #expect(m.isLive && m.error == nil && m.chips.map(\.text) == ["UNCOMMITTED", "LIVE"])
+        // A refused yield after the stream stopped: still never LIVE, whatever `stop()` leaves behind.
+        m.stop()
+        m.apply(forged, parsed, gen: m.currentGeneration)
+        #expect(!m.isLive && !m.chips.contains { $0.text == "LIVE" || $0.text == "STALE" })
+    }
+
+    // MARK: Items 17 and 21 — C7c I-A
+
+    @Test func showKeepsTheDraftAndSelectKeepsItsOwn() async throws {
+        let cw = try ChangesWorld()
+        let (m, _) = try cw.model()
+        m.select(cw.key)
+        let (good, _, parsed) = try Self.yields(cw)
+        m.apply(good, parsed, gen: m.currentGeneration)
+        let anchor = try #require(m.anchor(fileIndex: 1, hunk: 0, index: 0, side: "new"))
+        #expect(m.beginReview(anchor))
+        m.setReviewText("Why three?")
+        // A show of another item (an auto-open, the OPENED tab's re-show) moves the model but never the draft.
+        m.show(key: "ENG-9", compare: .head)
+        #expect(m.selectedKey == "ENG-9" && m.review?.draft.text == "Why three?" && m.review?.key == cw.key)
+        #expect(!m.canPostReview, "it posts only against the item and compare it was started on")
+        // The owner selects the draft's own item again on the board: the draft is still there, and can post once a yield is shown.
+        m.select(cw.key)
+        #expect(m.review?.draft.text == "Why three?")
+        m.apply(good, parsed, gen: m.currentGeneration)
+        #expect(m.canPostReview)
+        // An explicit board select of a THIRD item is the owner's choice: the draft goes.
+        m.select("ENG-8")
+        #expect(m.review == nil)
+    }
+
+    @Test func backgroundAutoOpenLeavesTheChangesModelAlone() async throws {
+        let cw = try ChangesWorld()
+        let app = await cw.w.app()
+        let m = try #require(app.changes)
+        // The owner is on the CHANGES tab, writing a review on the world's item.
+        app.selectPreviewTab(PreviewTabID.changes)
+        m.select(cw.key)
+        try await eventually { m.diff != nil }
+        let anchor = try #require(m.anchor(fileIndex: 1, hunk: 0, index: 0, side: "new"))
+        #expect(m.beginReview(anchor))
+        m.setReviewText("Keep me")
+        // An agent's answer to an earlier request arrives: its first ref is ANOTHER item's live diff (a second leased worktree). It
+        // opens in the background (the OPENED tab is hidden): the slot takes it, the badge counts it, the body is the live-diff
+        // body — and the shared model stays on the owner's item.
+        let second = try cw.w.store.createWorkItem(companyId: cw.w.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Other work"))
+        _ = try GitWorkspace(root: cw.w.workspace).addWorktree(key: second.key)
+        let other = WorkRef(kind: .diff, id: second.key, branch: "worktree:\(second.key)")
+        let auto = AutoOpen(requestId: "r1", answerMessageId: "m1", refs: [other], by: "@eng-1")
+        await app.applyAutoOpen(auto, decision: .openInBackground, title: "Checkout · answered")
+        #expect(app.previewNav.opened?.ref.canonical == other.canonical && app.autoOpenBadge == 1)
+        #expect(app.selectedPreviewTab == PreviewTabID.changes)
+        try await eventually { app.openedBody != nil }
+        #expect(app.openedBody?.content == .changes(key: second.key, compare: .main), "\(String(describing: app.openedBody?.content))")
+        #expect(m.selectedKey == cw.key && m.compare == .main, "item 21: the hidden OPENED tab never moves the shared model")
+        #expect(m.review?.draft.text == "Keep me", "item 17: the draft survives")
+        #expect(!app.defersAutoOpen(.openInBackground), "nothing visible would change: no need to queue")
+        // The owner looks at the OPENED tab: now, and only now, the model follows the opened live diff — the draft still intact.
+        app.selectPreviewTab(PreviewTabID.ref)
+        #expect(m.selectedKey == second.key && m.review?.draft.text == "Keep me" && m.review?.key == cw.key)
+        // With the OPENED tab visible and a draft with text, the next background answer is queued (left pending for the next poll).
+        #expect(app.defersAutoOpen(.openInBackground))
+        #expect(!app.defersAutoOpen(.openAndSelect) && !app.defersAutoOpen(.cardOnly), "an owner-awaited answer still opens")
+        m.cancelReview()
+        #expect(!app.defersAutoOpen(.openInBackground))
+        app.selectPreviewTab(nil)
+    }
+
+    // MARK: Item 19 — C7a m-3
+
+    @Test func cutStaticDiffKeepsItsWarningChip() async throws {
+        let cw = try ChangesWorld()
+        // 6 000 added lines: the engine cuts the patch at `SafeGit.maxDiffLines`; the body is marked cut and warns in its header.
+        try RefWorld.write("src/big.ts", (1...6_000).map { "line \($0)" }.joined(separator: "\n") + "\n", in: cw.wt)
+        let body = try RefBodies.bodyNow(for: try cw.w.resolve("\(cw.key):diff@worktree"), store: cw.w.store, companyId: cw.w.company.id,
+                                         context: try cw.w.renderContext(), via: nil)
+        guard case .diff(let model, _, _) = body.content else { Issue.record("not a diff: \(body.content)"); return }
+        #expect(model.truncated, "the cut is the model's flag, so the pane's note shows")
+        #expect(body.header.chips.contains { $0.text == "TRUNCATED" && $0.tone == .warn }, "\(body.header.chips)")
+        // The live model's chips warn the same way when the parse (not only the engine) cut the diff.
+        let snapshot = try cw.w.store.changesSnapshot(companyId: cw.w.company.id, key: cw.key, compare: .main, reader: .owner, knownValues: [], now: cw.w.now)
+        var cut = DiffModel()
+        cut.truncated = true
+        #expect(ChangesTabModel.chips(for: snapshot, diff: cut, live: true, gate: Self.gate).contains { $0.text == "TRUNCATED" })
+        // An uncut diff carries no such chip.
+        try RefWorld.write("src/big.ts", "one\n", in: cw.wt)
+        let small = try RefBodies.bodyNow(for: try cw.w.resolve("\(cw.key):diff@worktree"), store: cw.w.store, companyId: cw.w.company.id,
+                                          context: try cw.w.renderContext(), via: nil)
+        #expect(!small.header.chips.contains { $0.text == "TRUNCATED" })
+    }
+}

@@ -141,11 +141,17 @@ extension AppModel {
         updateChangesVisibility()
     }
 
-    /// C6b: the live changes stream runs only while the CHANGES tab, or a live item diff in the OPENED tab, is visible.
+    /// C6b: the live changes stream runs only while the CHANGES tab, or a live item diff in the OPENED tab, is visible. Final wave
+    /// B3 (item 21): the shared model follows the OPENED tab's live diff only while that tab is the visible one — a body loaded
+    /// behind the CHANGES tab (a background auto-open, a step) leaves what the owner is looking at where it is; the model moves
+    /// when the owner selects the OPENED tab (here), and the draft, if any, moves with it (`ChangesTabModel.show`).
     func updateChangesVisibility() {
         guard let changes else { return }
         var liveOpened = false
-        if case .changes? = openedBody?.content, previewNav.opened != nil { liveOpened = true }
+        if case .changes(let key, let compare)? = openedBody?.content, let opened = previewNav.opened {
+            liveOpened = true
+            if selectedPreviewTab == PreviewTabID.ref { changes.show(key: key, compare: compare, shownAt: opened.ref.params["at"]) }
+        }
         if selectedPreviewTab == PreviewTabID.changes || (selectedPreviewTab == PreviewTabID.ref && liveOpened) {
             changes.start()
         } else {
@@ -240,8 +246,8 @@ extension AppModel {
         let body = await renderBody(for: opened, companyId: companyId, via: Store.tabReadVia)
         guard gen == openGeneration, previewNav.opened == opened, companyId == selectedCompanyId else { return }
         openedBody = body
-        // C6b: a live item diff is the changes model's; `at` is the patch hash a show answer showed it at.
-        if case .changes(let key, let compare) = body.content { changes?.show(key: key, compare: compare, shownAt: opened.ref.params["at"]) }
+        // C6b: a live item diff is the changes model's (`at` is the patch hash a show answer showed it at) — item 21: re-targeted
+        // in `updateChangesVisibility`, only while the OPENED tab is the visible one.
         updateChangesVisibility()
     }
 
@@ -448,6 +454,8 @@ extension AppModel {
             guard companyId == selectedCompanyId else { return }
             let visible = waitingChips.contains { $0.requestId == auto.requestId }
             let decision = ShowAnswerRouter.decide(auto: auto, waitingChipVisible: visible)
+            // Item 17: queued (not opened, not marked) while it would disturb an open review draft; the next poll tries again.
+            if defersAutoOpen(decision) { continue }
             let title = (try? await Task.detached { () -> String? in
                 let known = try store.knownSecretValues(companyId: companyId, vault: vault)
                 return try store.showAnswerTitle(companyId: companyId, messageId: auto.answerMessageId, gate: GlobalSearch.TextGate(knownValues: known))
@@ -456,6 +464,15 @@ extension AppModel {
             _ = try? await Task.detached { try store.markAutoOpened(companyId: companyId, id: auto.requestId, now: now) }.value
             waitingChips.removeAll { $0.requestId == auto.requestId }
         }
+    }
+
+    /// Final wave B3 (item 17, C7c I-A): a background auto-open is QUEUED (left pending, opened by a later poll) while the OPENED tab
+    /// is the visible one and the owner has a review draft with text: opening would swap what the owner is looking at and move the
+    /// shared CHANGES model under the draft. An answer the owner is waiting for (`.openAndSelect`) still opens; a hidden slot takes
+    /// the background open at once (item 21 keeps the model where it is).
+    func defersAutoOpen(_ decision: AutoOpenDecision) -> Bool {
+        guard decision == .openInBackground, selectedPreviewTab == PreviewTabID.ref, let draft = changes?.review?.draft else { return false }
+        return !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Opens an answer per `decision`: in the slot and selected, or in the background with a badge and a notification through

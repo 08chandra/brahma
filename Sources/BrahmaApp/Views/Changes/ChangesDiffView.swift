@@ -80,7 +80,7 @@ struct ChangesDiffView: View {
     private var verified: Bool { model.error == nil && model.diff != nil }
     private var showsLive: Bool { verified && model.isLive && model.snapshot?.target == "worktree" }
 
-    /// The model's chips as drawn: never LIVE over a refused or unverified diff (the model keeps LIVE after a refused yield, R2-4);
+    /// The model's chips as drawn: never LIVE over a refused or unverified diff (the model shows UNVERIFIED itself since R2-4; this is depth);
     /// LIVE and UNCOMMITTED become the one pulsing `LIVE · UNCOMMITTED` chip; CHANGED SINCE SHOWN when set.
     private var chips: [RefChip] {
         var out = embedded ? [] : model.chips

@@ -23,6 +23,8 @@ import BrahmaCore
     public static let refusedText = "The stored secrets can't be read, so no changes are shown."
     /// Ruling C6b-2: the parse disagreed with the engine's sections; nothing of the diff is drawn.
     public nonisolated static let unverifiedText = "diff couldn't be verified"
+    /// R2-4: the header chip of that refusal state (in place of LIVE or STALE).
+    public nonisolated static let unverifiedChip = "UNVERIFIED"
     /// Stream ends in a row (no yield between them) before the model gives up with the generic refusal (with `backoff`, about 15 s
     /// of patience: a git call that timed out or was starved under load recovers; a refusal costs no git work per attempt).
     public static let maxRetries = 5
@@ -127,11 +129,12 @@ import BrahmaCore
     // MARK: Selection
 
     /// Selects a board row (nil clears): the compare returns to `main`, what was shown is dropped, and the stream follows while
-    /// running.
+    /// running. Final wave B3 (item 17, C7c I-A): an open review draft is dropped only by this explicit owner choice of ANOTHER
+    /// item (or of nothing); selecting the draft's own item again keeps it.
     public func select(_ key: String?) {
         guard key != selectedKey else { return }
         reset()
-        review = nil
+        if review?.key != key { review = nil }
         followsStop = false
         selectedKey = key
         compare = .main
@@ -141,7 +144,9 @@ import BrahmaCore
     }
 
     /// A live diff ref opened in the OPENED tab: that item in that compare; `shownAt` is the patch hash it was shown at (a show
-    /// answer's `params["at"]`), against which `changedSinceShown` is set on every yield.
+    /// answer's `params["at"]`), against which `changedSinceShown` is set on every yield. Final wave B3 (item 17, C7c I-A): a show
+    /// is paced by refs and answers, never by the owner's typing, so it NEVER drops an open review draft — the draft carries its
+    /// own key and compare, `canPostReview` holds it back until they are shown again, and only `select` or `cancelReview` ends it.
     public func show(key: String, compare: CompareMode, shownAt: String? = nil) {
         self.shownAt = shownAt
         guard key != selectedKey || compare != self.compare else {
@@ -149,7 +154,6 @@ import BrahmaCore
             return
         }
         reset()
-        if key != selectedKey { review = nil }
         followsStop = false
         selectedKey = key
         self.compare = compare
@@ -383,12 +387,16 @@ import BrahmaCore
 
     /// A yield: the snapshot and its parse, the scroll stop kept on the same file when it still exists, the "changed since shown"
     /// flag, the chips and the markers.
-    private func apply(_ snapshot: ChangesSnapshot, _ parsed: DiffModel, gen: Int) {
+    /// The generation a yield must carry to be applied (tests feed `apply` directly with it).
+    var currentGeneration: Int { generation }
+
+    func apply(_ snapshot: ChangesSnapshot, _ parsed: DiffModel, gen: Int) {
         guard gen == generation else { return }
-        isLive = true
         retryAttempt = 0
-        // Ruling C6b-2: the parse must agree with the engine's sections before anything of it is drawn.
+        // Ruling C6b-2: the parse must agree with the engine's sections before anything of it is drawn. R2-4 (final wave B3,
+        // item 15): a refused yield shows nothing, so nothing of it is live — not the flag, not a chip, anywhere.
         if let problem = Self.verify(parsed, against: snapshot) {
+            isLive = false
             self.snapshot = snapshot
             diff = nil
             files = []
@@ -401,6 +409,7 @@ import BrahmaCore
             rebuildChips()
             return
         }
+        isLive = true
         let previous: (DiffStop, DiffModel)? = currentStop.flatMap { stop in diff.map { (stop, $0) } }
         self.snapshot = snapshot
         diff = parsed
@@ -447,16 +456,22 @@ import BrahmaCore
         chips = Self.chips(for: snapshot, diff: diff, live: isLive, gate: GlobalSearch.TextGate(knownValues: known))
     }
 
-    /// The header chips of a shown diff (color tokens: UNCOMMITTED, TAINTED, TRUNCATED and HIDDEN CHARACTERS `warning`; LIVE
-    /// `running`; STALE `text2`). The taint reason is gated as a final string (nil → the bare chip).
+    /// The header chips of a shown diff (color tokens: UNCOMMITTED, TAINTED, TRUNCATED, HIDDEN CHARACTERS and UNVERIFIED
+    /// `warning`; LIVE `running`; STALE `text2`). The taint reason is gated as a final string (nil → the bare chip). R2-4 (final
+    /// wave B3, item 15): `diff` nil is the refusal state — the parse could not be verified against the engine's reading, nothing
+    /// is drawn — and it is never LIVE or STALE; it says UNVERIFIED. TRUNCATED covers the engine's cut and the parse's (item 19).
     public nonisolated static func chips(for snapshot: ChangesSnapshot, diff: DiffModel?, live: Bool, gate: GlobalSearch.TextGate) -> [RefChip] {
         var out: [RefChip] = []
         if snapshot.target == "worktree" { out.append(RefChip(text: "UNCOMMITTED", tone: .warn)) }
-        out.append(live ? RefChip(text: "LIVE", tone: .busy) : RefChip(text: "STALE", tone: .idle))
+        if diff != nil {
+            out.append(live ? RefChip(text: "LIVE", tone: .busy) : RefChip(text: "STALE", tone: .idle))
+        } else {
+            out.append(RefChip(text: unverifiedChip, tone: .warn))
+        }
         if snapshot.tainted {
             out.append(RefChip(text: gate.final("TAINTED · \(snapshot.taintReason ?? "outside content")", max: SafeTitle.max) ?? "TAINTED", tone: .warn))
         }
-        if snapshot.truncated { out.append(RefChip(text: "TRUNCATED", tone: .warn)) }
+        if snapshot.truncated || diff?.truncated == true { out.append(RefChip(text: "TRUNCATED", tone: .warn)) }
         if diff?.hasHidden == true { out.append(RefChip(text: "HIDDEN CHARACTERS", tone: .warn)) }
         return out
     }

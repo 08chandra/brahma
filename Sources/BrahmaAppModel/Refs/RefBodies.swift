@@ -151,19 +151,23 @@ public enum RefBodies {
                 let r = try render()
                 let live = ref.isWorktree && ref.params["snapshot"] == nil
                 // Fix round 1 (I-1): drawn only when the engine's reading of the same patch agrees; never LIVE when refused.
-                guard let model = verifiedDiff(patch: redacted(r.text ?? "", knownValues: ctx.knownValues), gate: gate) else {
+                guard var model = verifiedDiff(patch: redacted(r.text ?? "", knownValues: ctx.knownValues), gate: gate) else {
                     return RefBody(header: header(), content: .unavailable(ChangesTabModel.unverifiedText))
                 }
-                return RefBody(header: header(hasHidden: model.hasHidden, live: live),
+                // Final wave B3 (item 19, C7a m-3): the engine's cut (`SafeGit.maxDiffLines`, the resolver's `.tooLarge`) marks the
+                // model cut like the parse's own, and the header warns (TRUNCATED), not only the pane's grey note.
+                if resolved.state == .tooLarge { model.truncated = true }
+                return RefBody(header: header(chips: truncationChips(model), hasHidden: model.hasHidden, live: live),
                                content: .diff(model, live: live, updated: live ? "updated just now" : nil))
             case .commit:
                 let r = try render()
                 let text = redacted(r.text ?? "", knownValues: ctx.knownValues)
                 // Fix round 1 (I-1): verified against the engine's reading of the same text, else nothing of it is drawn.
-                guard let model = verifiedDiff(patch: text, gate: gate) else {
+                guard var model = verifiedDiff(patch: text, gate: gate) else {
                     return RefBody(header: header(), content: .unavailable(ChangesTabModel.unverifiedText))
                 }
-                var h = header(hasHidden: model.hasHidden)
+                if resolved.state == .tooLarge { model.truncated = true }  // item 19
+                var h = header(chips: truncationChips(model), hasHidden: model.hasHidden)
                 if let subject = text.split(separator: "\n", maxSplits: 1).first {
                     // The assembled string is what is gated (Ruling 55), never its parts.
                     h.subtitle = gate.final([String(subject), resolved.subtitle].filter { !$0.isEmpty }.joined(separator: " · "), max: SafeTitle.max)
@@ -391,10 +395,12 @@ public enum RefBodies {
         if let key, let snapshot = try? store.changesSnapshot(companyId: companyId, key: key, compare: .main, reader: .owner,
                                                                knownValues: ctx.knownValues, now: ctx.now) {
             // Fix round 1 (I-1): the snapshot's own patch (gated by the engine), verified against its sections exactly as the
-            // CHANGES tab does, with that model's chips.
+            // CHANGES tab does, with that model's chips. R2-4 (final wave B3, item 15): the chips are built over the VERIFIED diff
+            // (nil when refused), so a refused live diff carries the refusal state and never LIVE.
             let parsed = DiffModel.parse(patch: snapshot.patch, gate: gate)
+            let problem = ChangesTabModel.verify(parsed, paths: snapshot.sectionPaths, hunks: snapshot.sectionHunks)
             let verified = AgentNowModel.verifiedLiveDiff(parsed, paths: snapshot.sectionPaths, hunks: snapshot.sectionHunks,
-                                                          chips: ChangesTabModel.chips(for: snapshot, diff: parsed, live: true, gate: gate))
+                                                          chips: ChangesTabModel.chips(for: snapshot, diff: problem == nil ? parsed : nil, live: true, gate: gate))
             (liveDiff, liveRefusal, liveChips) = (verified.diff, verified.refusal, verified.chips)
         }
         let turn = try store.lastTurn(agentId: agent.id)
@@ -418,6 +424,11 @@ public enum RefBodies {
                              usageShare: AgentNowModel.usageText(share: share), openRequests: requests,
                              taintedBy: AgentNowModel.taintText(source: taint).flatMap { gate.final($0, max: SafeTitle.max) },
                              liveChips: liveChips, liveRefusal: liveRefusal)
+    }
+
+    /// Item 19 (C7a m-3): the warning chip of a diff cut by the engine or by the parse.
+    static func truncationChips(_ model: DiffModel) -> [RefChip] {
+        model.truncated ? [RefChip(text: "TRUNCATED", tone: .warn)] : []
     }
 
     /// Fix round 1 (I-1): a static diff or commit parsed for drawing only when the engine's identity of the same text
