@@ -477,12 +477,18 @@ public enum ChangesPatch {
     /// Final wave B3 (item 16, the parser-differential class): the ONE reading of a section's header line (a line between `diff
     /// --git` and the first `@@`), the engine's and the app's `DiffModel`: how it changes the section's status, path and binary
     /// flag. `new file mode` → A; `deleted file mode` → D; `rename from`/`rename to` → R; `Binary files …`/`GIT binary patch` →
-    /// binary; `+++ b/<p>` names the path; for a deleted file (`+++ /dev/null`) `--- a/<p>` names it — a path holding ` b/` is
-    /// settled only by these, never by the `diff --git` line's two halves.
+    /// binary; `rename to <p>` and `+++ b/<p>` name the path (a pure rename — `similarity index 100%` — has no `---`/`+++`
+    /// lines, so `rename to` is what names it); for a deleted file (`+++ /dev/null`) `--- a/<p>` names it — a path holding ` b/`
+    /// is settled only by these, never by the `diff --git` line's two halves.
     public static func applyHeaderLine(_ line: String, path: inout String, status: inout String, binary: inout Bool) {
         if line.hasPrefix("new file mode") { status = "A" }
         else if line.hasPrefix("deleted file mode") { status = "D" }
-        else if line.hasPrefix("rename from") || line.hasPrefix("rename to") { status = "R" }
+        else if line.hasPrefix("rename from") { status = "R" }
+        else if line.hasPrefix("rename to ") {
+            status = "R"
+            let name = String(line.dropFirst("rename to ".count))
+            path = prefixedPath(name, "") ?? name
+        }
         else if line.hasPrefix("Binary files ") || line == "GIT binary patch" { binary = true }
         else if line.hasPrefix("+++ "), let p = prefixedPath(String(line.dropFirst(4)), "b/") { path = p }
         else if line.hasPrefix("--- "), status == "D", let p = prefixedPath(String(line.dropFirst(4)), "a/") { path = p }

@@ -76,6 +76,11 @@ import BrahmaCore
         // A rename still carries its old path (the app's own field; not part of the identity).
         let renamed = DiffModel.parse(patch: Self.patch(adds: [1], dels: [1], rename: true))
         #expect(renamed.files[0].oldPath == "src/old0.swift" && renamed.files[0].path == "src/file0.swift")
+        // A pure rename (100 % similar: no `---`/`+++` lines) is named by `rename to` on BOTH sides, never by the `diff --git` halves.
+        let pure = "diff --git a/old name.txt b/plain.txt\nsimilarity index 100%\nrename from old name.txt\nrename to plain.txt\n"
+        let p = DiffModel.parse(patch: pure)
+        #expect(p.files.map(\.path) == ["plain.txt"] && p.files[0].oldPath == "old name.txt" && ChangesPatch.identity(pure).paths == ["plain.txt"])
+        #expect(ChangesTabModel.verify(p, paths: ChangesPatch.identity(pure).paths, hunks: ChangesPatch.identity(pure).hunks) == nil)
     }
 
     /// Item 16: a CRLF patch — `@@ … @@\r` headers and `\r`-ended lines. The app splits with the engine's splitter and shows the
