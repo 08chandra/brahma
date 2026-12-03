@@ -77,12 +77,12 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         #expect(try fetch.run(Self.request(fx), token: token) == .fetched(tip: runner.tip))
         let call = try #require(runner.fetches.first)
         let tail = Array(call.args.drop { $0 != "fetch" })
-        #expect(tail == ["fetch"] + RepoImport.hardenedFetchOptions + ["https://github.com/acme/app.git", "+refs/heads/main:refs/brahma/remote/main"], "\(tail)")
+        #expect(tail == ["fetch"] + RepoImport.hardenedFetchOptions + ["https://github.com/acme/app.git", "+refs/heads/main:refs/brahma/remote/fetching"], "\(tail)")
         #expect(RepoImport.hardenedFetchOptions == ["--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc"])
         let head = Array(call.args.prefix { $0 != "fetch" })
         for flag in ["fetch.fsckObjects=true", "transfer.fsckObjects=true", "http.followRedirects=false", "core.hooksPath=/dev/null",
                      "protocol.allow=never", "protocol.https.allow=always", "submodule.recurse=false", "core.attributesFile=/dev/null",
-                     "credential.useHttpPath=false"] {
+                     "credential.useHttpPath=false", "fetch.unpackLimit=1", "transfer.unpackLimit=1"] {
             #expect(head.contains(flag), "\(flag)")
         }
         #expect(call.args.contains { $0.hasPrefix("--attr-source=") }, "attributes from the empty tree, never the fetched ones")
@@ -95,7 +95,16 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
                            "submodule.recurse": "false", "fetch.fsckObjects": "true", "transfer.fsckObjects": "true"], "\(config)")
         // Its own bounds: 300 s, and a watch on the repository's objects capped at the import's size limit.
         #expect(call.timeout == .seconds(300) && GitFetch.timeout == .seconds(300))
-        #expect(call.sizeWatch == GitSizeWatch(directory: fx.root.appending(path: ".git/objects", directoryHint: .isDirectory), limit: RepoImport.maxBytes))
+        // Ruling X8-39: git writes into a per-fetch quarantine under objects/, the store its alternate; the watch measures it.
+        let objects = fx.root.appending(path: ".git/objects", directoryHint: .isDirectory).path
+        let quarantine = try #require(call.env["GIT_OBJECT_DIRECTORY"])
+        #expect(quarantine.hasPrefix(objects + "/incoming-brahma-") && call.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] == objects)
+        #expect(call.sizeWatch?.directory.path.hasPrefix(objects + "/incoming-brahma-") == true && call.sizeWatch?.limit == RepoImport.maxBytes)
+        #expect(!FileManager.default.fileExists(atPath: quarantine), "the quarantine is gone afterwards")
+        // The refs move only after: the tip read, the engine ref set, the staging ref deleted.
+        #expect(runner.calls.map { $0.args.drop { !["fetch", "rev-parse", "update-ref"].contains($0) }.first ?? "" }
+                == ["fetch", "rev-parse", "update-ref", "update-ref"])
+        #expect(runner.calls.last?.args.suffix(2) == ["-d", "refs/brahma/remote/fetching"])
         // The tip is read back without the credential.
         #expect(runner.calls.filter { $0.args.contains("rev-parse") }.allSatisfy { !$0.hadCredential } && call.hadCredential)
         // A runner that cannot watch size refuses the fetch rather than run it unbounded.
@@ -136,7 +145,7 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
                        "GIT_TRACE": "/tmp/trace", "HOME": "/Users/owner", "HTTPS_PROXY": "http://proxy.invalid:1"]
         let fetch = try Self.fetch(runner, engineEnvironment: hostile)
         _ = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: Self.token)))
-        #expect(runner.calls.count == 3, "the ref read before, the fetch, the tip read after")
+        #expect(runner.calls.count == 4, "the fetch, the tip read, the engine ref set, the staging ref deleted")
         for call in runner.calls {
             for arg in call.args { #expect(!arg.contains(Self.token), "argv: \(arg)") }
             for (name, value) in call.env { #expect(!value.contains(Self.token) && !name.contains(Self.token), "env \(name)") }
@@ -216,6 +225,62 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         // The same fetch under the real cap lands.
         fetch.maxGrowth = GitFetch.maxGrowth
         guard case .fetched = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("not fetched"); return }
+    }
+
+    /// Ruling X8-39: past the absolute cap on the repository's objects, no git starts.
+    @Test func absoluteCapRefusesBeforeGit() throws {
+        let fx = try Self.workspace()
+        let runner = RecordingFetchRunner()
+        var fetch = try Self.fetch(runner)
+        fetch.maxRepositoryBytes = 1
+        guard case .repositoryFull = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: Self.token))) else {
+            Issue.record("fetched past the absolute cap"); return
+        }
+        #expect(runner.calls.isEmpty)
+        #expect(GitFetch.maxRepositoryBytes == 2 * RepoImport.maxBytes)
+    }
+
+    /// Ruling X8-39: an oversized fetch keeps nothing under objects/ — three in a row do not grow it — and a failed fetch
+    /// sweeps the temporary packs and quarantines an earlier one left.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func oversizedFetchesLeaveNothing() throws {
+        let token = ["quarantine", "Fz2Kp9Wd"].joined(separator: "-")
+        let server = try LoopbackGitServer(token: token)
+        defer { server.stop() }
+        let bare = try server.bare(Self.repo)
+        var noise = Data(count: 3 << 20)
+        noise.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }   // incompressible
+        _ = try RemoteFixture.seed(bare, files: ["a.txt": "1\n"], binary: ["big.bin": noise])
+        let fx = try Self.workspace()
+        let objects = fx.root.appending(path: ".git/objects", directoryHint: .isDirectory)
+        func listing() -> Set<String> {
+            Set((FileManager.default.enumerator(atPath: objects.path)?.allObjects as? [String]) ?? [])
+        }
+        let before = listing(), bytes = EngineFiles.treeBytes(objects)
+        var fetch = GitFetch(runner: LivePushRunner(), tempRoot: try tempDir())
+        fetch.loopbackRemote = server.base
+        fetch.maxGrowth = 256 << 10
+        for round in 1...3 {
+            let outcome = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token)))
+            guard case .overCap = outcome else { Issue.record("round \(round): \(outcome)"); return }
+            #expect(listing() == before, "round \(round): \(listing().subtracting(before))")
+            #expect(EngineFiles.treeBytes(objects) == bytes)
+            #expect(try fx.git(["for-each-ref", "refs/brahma/"]).isEmpty, "no engine ref moved")
+        }
+        // Leftovers of a killed fetch from before this code: swept by the next failed one.
+        try FileManager.default.createDirectory(at: objects.appending(path: "pack"), withIntermediateDirectories: true)
+        try Data(count: 1024).write(to: objects.appending(path: "pack/tmp_pack_x1"))
+        try Data(count: 1024).write(to: objects.appending(path: "pack/tmp_idx_x1"))
+        try FileManager.default.createDirectory(at: objects.appending(path: "incoming-old/pack"), withIntermediateDirectories: true)
+        guard case .overCap = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("not stopped"); return }
+        #expect(listing().subtracting(before).isEmpty, "\(listing().subtracting(before))")
+        // Within the cap the objects are kept and the ref moves.
+        fetch.maxGrowth = GitFetch.maxGrowth
+        guard case .fetched(let tip) = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("not fetched"); return }
+        #expect(try fx.git(["cat-file", "-t", tip]) == "commit")
+        #expect(try fx.git(["for-each-ref", "--format=%(refname)", "refs/brahma/"]) == GitFetch.remoteRef)
+        #expect(try fx.git(["fsck", "--connectivity-only", "--no-dangling"], allowFailure: false).isEmpty)
+        #expect(!listing().contains { $0.hasPrefix("incoming-") })
     }
 
     /// Where a leaked token could be: files under `dirs`, and the given texts.
