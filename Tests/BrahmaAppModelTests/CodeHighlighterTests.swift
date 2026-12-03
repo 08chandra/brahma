@@ -138,4 +138,17 @@ enum CodeFixtures {
         // A marker is visible text: it has no hidden character of its own.
         #expect(InvisibleMarkers.mark("⟦U+202E⟧").hasHidden == false)
     }
+
+    /// Final wave B4, item 19 (C7a M2): line breaks are structure, not hidden characters. A KB page or a run log that spans
+    /// several lines never shows HIDDEN CHARACTERS for its newlines (`\n`, `\r\n`); a CR inside a line, a bidi control or a
+    /// zero-width character still does.
+    @Test func newlinesAreNotHidden() {
+        #expect(!InvisibleMarkers.holdsHidden("line one\nline two\n"))
+        #expect(!InvisibleMarkers.holdsHidden("crlf one\r\ncrlf two\r\n"))
+        #expect(InvisibleMarkers.holdsHidden("a\rb"), "a CR inside a line is hidden")
+        #expect(InvisibleMarkers.holdsHidden("one\ntwo\u{202E}three"))
+        #expect(InvisibleMarkers.holdsHidden("one\n\u{200B}two"))
+        // Per line, the marker split keeps its rule: a CR inside a line is a marker.
+        #expect(InvisibleMarkers.mark("a\rb").hasHidden)
+    }
 }
