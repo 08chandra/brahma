@@ -315,10 +315,18 @@ public enum RepoImport {
         }
         // Plan X8 Task 6: a PR-mode company whose remote main was rewritten has its local main held at the old tip; trusting it
         // first resets main to the fetched tip the mark names (the owner's `adopt-main`, the same guard and checkout), and only
-        // then ends the mark. A reset that cannot happen trusts nothing.
-        if company.landing == .pr, let mark = try store.importTaint(companyId: company.id), let tip = Store.rewrittenTip(inMark: mark),
-           try store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id).head(of: GitWorkspace.mainRef) != tip {
-            try store.adoptMain(companyId: company.id, by: .owner, commit: tip, now: now)
+        // then ends the mark. Ruling X8-42: the reset happens only from exactly the head the hold was taken against; a main that
+        // moved since (a landing, a later fetch) is left alone and nothing is trusted — the next fetch re-checks and re-marks.
+        if company.landing == .pr, let held = try store.rewrittenMainHold(companyId: company.id) {
+            let main = try store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
+                .head(of: GitWorkspace.mainRef)
+            if main != held.tip {
+                guard main == held.from else {
+                    throw LabProvenance.ClearRefused(message: "main moved since this import was held (now \(main.map { String($0.prefix(12)) } ?? "none"), "
+                                                     + "held at \(held.from.prefix(12))); fetch again and re-check")
+                }
+                try store.adoptMain(companyId: company.id, by: .owner, commit: held.tip, now: now)
+            }
         }
         return try store.trustImport(companyId: company.id, now: now)
     }

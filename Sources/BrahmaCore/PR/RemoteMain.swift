@@ -6,8 +6,10 @@ import Foundation
 /// `fetch` reads the repository's default branch fresh, fetches it (`GitFetch`: hardened, the token only by the fd-3 helper,
 /// its own time and size caps, a quarantine kept only within them), then judges what came:
 /// - `rewound`: the company's local `main` (the trusted tip) is not an ancestor of the fetched tip (Ruling 39: an ancestry
-///   question git cannot answer throws). The company is marked `import: github (main rewritten at <tip>)`, the owner is told
-///   once, and local `main` is held; `brahma company trust-import` resets it to that tip (`RepoImport.trust`).
+///   question git cannot answer throws). The company is marked `import: github (main rewritten at <tip> from <head>)`, the
+///   owner is told once, and local `main` is held; `brahma company trust-import` resets it to that tip only while local `main`
+///   is still exactly `<head>` (Ruling X8-42, `RepoImport.trust`). A later fetch the remote again contains local `main` in
+///   replaces the hold by the plain mark, telling the owner about every untrusted commit that arrived under it.
 /// - more than `maxCommits` new commits: nothing is judged or advanced; the owner is told once (per tip) and the fetch throws.
 /// - otherwise each new commit, parents before children (`rev-list --topo-order --reverse`), is judged by
 ///   `TrustList.isTrusted(commit:…)`: GitHub's commit (`author.login`, `committer.login`, `verification.verified`), every PR
@@ -103,7 +105,7 @@ public actor RemoteMain: RemoteMainFetching {
             throw Held(reason: why)
         }
         if rewound {
-            try store.markRemoteMainImported(companyId: companyId, rewrittenAt: tip,
+            try store.markRemoteMainImported(companyId: companyId, rewrittenAt: tip, from: known,
                                              why: "the remote main was rewritten (now \(tip.prefix(12)); \(known.prefix(12)) is not on it)", now: clock())
             try alert(company, "remotemain-rewound:\(companyId)@\(tip)", "\(company.name): \(repo.owner)/\(repo.name)'s "
                       + "\(info.defaultBranch) was rewritten (now \(tip.prefix(12))); its local main stays at \(known.prefix(12)). Look at "
@@ -113,10 +115,25 @@ public actor RemoteMain: RemoteMainFetching {
 
         // Each new commit judged, parents first.
         let untrusted = try await judge(commits, company: company, repo: repo, defaultBranch: info.defaultBranch, known: known, git: git)
+        // Ruling X8-42: the remote main again contains the local one, so a standing rewritten-main hold is over — the plain
+        // import mark replaces it (the company stays marked until the owner's trust-import), and every untrusted commit that
+        // arrives under it is told to the owner, once per commit.
+        let heldRewritten = try store.rewrittenMainHold(companyId: companyId) != nil
         if let first = untrusted.first {
-            try store.markRemoteMainImported(companyId: companyId, rewrittenAt: nil, why: "\(untrusted.count) commit"
+            try store.markRemoteMainImported(companyId: companyId, rewrittenAt: nil, rewriteOver: heldRewritten, why: "\(untrusted.count) commit"
                                              + "\(untrusted.count == 1 ? "" : "s") on the remote main not trusted by the owner's list "
                                              + "(first \(first.prefix(12)))", now: clock())
+            if heldRewritten {
+                for sha in untrusted {
+                    try alert(company, "remotemain-untrusted-held:\(companyId)@\(sha)", "\(company.name): \(sha.prefix(12)) arrived on "
+                              + "\(repo.owner)/\(repo.name)'s \(info.defaultBranch) while its rewritten-main hold stood, and the owner's list does "
+                              + "not trust it. Look at it before brahma company trust-import \(company.name).")
+                }
+            }
+        } else if heldRewritten {
+            try store.markRemoteMainImported(companyId: companyId, rewrittenAt: nil, rewriteOver: true,
+                                             why: "the remote main again contains the local main (\(known.prefix(12))); the hold on a rewritten main is over",
+                                             now: clock())
         }
         if tip != known { try await advanceMain(company: company, from: known, to: tip, git: git) }
         return FetchResult(newTip: tip, commits: commits.reversed(), rewound: false)

@@ -125,7 +125,7 @@ final class Upstream {
         try env.upstream.push(force: true)
         let second = try await rm.fetch(companyId: env.company.id)
         #expect(second.rewound && second.newTip == other)
-        #expect(try env.mark == "import: github (main rewritten at \(other))")
+        #expect(try env.mark == "import: github (main rewritten at \(other) from \(good))", "Ruling X8-42: the mark names the held head")
         #expect(try env.main == good, "local main held")
         #expect(try env.store.company(id: env.company.id)?.importedFrom == nil, "importedFrom untouched")
         #expect(try env.alerts().count == 1)
@@ -135,10 +135,99 @@ final class Upstream {
         // The owner's trust-import resets main to the rewritten tip, then ends the mark.
         try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, by: .owner)
         let source = try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id)
-        #expect(source == "import: github (main rewritten at \(other))")
+        #expect(source == "import: github (main rewritten at \(other) from \(good))")
         #expect(try env.main == other && env.mark == nil)
         let after = try await rm.fetch(companyId: env.company.id)
         #expect(!after.rewound && after.commits.isEmpty)
+    }
+
+    /// Ruling X8-42: the hold names the local head it was taken against; after main moved legitimately (a landing), the owner's
+    /// `trust-import` refuses and changes nothing — the mark, main, the hold's alert all stand. With main unmoved it resets.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func trustImportResetsOnlyFromTheHeldHead() async throws {
+        let env = try Env()
+        defer { env.server.stop() }
+        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, by: .owner)
+        let rm = try env.remoteMain()
+        try env.upstream.git(["reset", "-q", "--hard", env.base])
+        try env.upstream.git(["commit", "-q", "--allow-empty", "--amend", "-m", "rewritten base"])
+        let rewritten = try env.upstream.git(["rev-parse", "HEAD"])
+        try env.upstream.push(force: true)
+        let held = try await rm.fetch(companyId: env.company.id)
+        #expect(try held.rewound && env.mark == "import: github (main rewritten at \(rewritten) from \(env.base))")
+        // A legitimate landing moves local main (the merge queue's own record follows).
+        try env.fx.write("landed.txt", "landed\n")
+        try env.fx.git(["add", "-A"]); try env.fx.git(["commit", "-q", "-m", "landed locally"])
+        let moved = try env.main
+        try env.store.recordMainCommit(companyId: env.company.id, commit: moved)
+        #expect(moved != env.base)
+        do {
+            _ = try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id)
+            Issue.record("trust-import reset a main that had moved")
+        } catch let refused as LabProvenance.ClearRefused {
+            #expect(refused.message.contains("main moved since this import was held") && refused.message.contains("fetch again"), "\(refused.message)")
+        }
+        #expect(try env.main == moved, "nothing destructive")
+        #expect(try env.mark == "import: github (main rewritten at \(rewritten) from \(env.base))", "the mark stands")
+        #expect(try env.store.company(id: env.company.id)?.mainCommit == moved)
+        // Main put back where the hold was taken (the owner's own adopt-main): the reset happens as before.
+        _ = try env.store.adoptMain(companyId: env.company.id, by: .owner, commit: env.base)
+        #expect(try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id)
+                == "import: github (main rewritten at \(rewritten) from \(env.base))")
+        #expect(try env.main == rewritten && env.mark == nil)
+    }
+
+    /// Ruling X8-42: the remote main is rewritten (held), then made to contain local main again with an untrusted commit on top:
+    /// the fetch is not rewound, main follows, the plain mark replaces the hold, and the owner hears once per untrusted commit
+    /// that arrived under it. A rewritten hold with only trusted commits after it ends into the plain mark too.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func untrustedCommitUnderARewrittenHoldAlertsOncePerCommit() async throws {
+        let env = try Env()
+        defer { env.server.stop() }
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, by: .owner)
+        let rm = try env.remoteMain()
+        // Held: a rewritten remote main.
+        try env.upstream.git(["commit", "-q", "--allow-empty", "--amend", "-m", "rewritten"])
+        try env.upstream.push(force: true)
+        #expect(try await rm.fetch(companyId: env.company.id).rewound)
+        #expect(try env.alerts().count == 1 && env.main == env.base)
+        // The remote restored on top of the local main, with two untrusted commits and one trusted.
+        try env.upstream.git(["reset", "-q", "--hard", env.base])
+        let bad1 = try env.upstream.commit(["m1.txt": "1\n"], message: "mallory 1")
+        let bad2 = try env.upstream.commit(["m2.txt": "2\n"], message: "mallory 2")
+        let good = try env.upstream.commit(["a.txt": "a\n"])
+        env.says(good, author: "alice", verified: true)
+        try env.upstream.push(force: true)
+        let fetched = try await rm.fetch(companyId: env.company.id)
+        #expect(!fetched.rewound && fetched.newTip == good)
+        #expect(try env.main == good && env.mark == "import: github", "the plain mark replaced the hold")
+        let alerts = try env.alerts()
+        #expect(alerts.count == 3, "the hold's alert and one per untrusted commit: \(alerts.map(\.summary))")
+        for sha in [bad1, bad2] {
+            #expect(alerts.filter { $0.summary.contains(String(sha.prefix(12))) && $0.summary.contains("rewritten-main hold stood") }.count == 1, "\(sha)")
+        }
+        // Again: nothing new to tell.
+        _ = try await rm.fetch(companyId: env.company.id)
+        #expect(try env.alerts().count == 3 && env.mark == "import: github")
+        // trust-import now simply ends the plain mark (nothing to reset).
+        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, by: .owner)
+        #expect(try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id) == "import: github")
+        #expect(try env.mark == nil && env.main == good)
+
+        // A hold followed by only trusted commits: the hold ends into the plain mark, no commit alerts.
+        let quiet = try Env("Quiet")
+        defer { quiet.server.stop() }
+        try quiet.store.addTrustedLogin("alice", companyId: quiet.company.id, by: .owner)
+        let qrm = try quiet.remoteMain()
+        try quiet.upstream.git(["commit", "-q", "--allow-empty", "--amend", "-m", "rewritten"])
+        try quiet.upstream.push(force: true)
+        #expect(try await qrm.fetch(companyId: quiet.company.id).rewound)
+        try quiet.upstream.git(["reset", "-q", "--hard", quiet.base])
+        let fine = try quiet.upstream.commit(["f.txt": "f\n"])
+        quiet.says(fine, author: "alice", verified: true)
+        try quiet.upstream.push(force: true)
+        _ = try await qrm.fetch(companyId: quiet.company.id)
+        #expect(try quiet.main == fine && quiet.mark == "import: github" && quiet.alerts().count == 1)
     }
 
     // MARK: Caps
