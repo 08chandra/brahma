@@ -44,10 +44,27 @@ public struct GitPushProcessResult: Equatable, Sendable {
     public var stdout: Data
     public var stderr: Data
     public var timedOut: Bool
+    /// The size watch stopped it: the watched directory grew past its limit (`GitSizeWatch`).
+    public var oversize: Bool
+    /// The size watch stopped it: git's captured output passed `GitSizeWatch.maxOutputBytes`.
+    public var flooded: Bool
 
-    public init(status: Int32, stdout: Data, stderr: Data, timedOut: Bool) {
+    public init(status: Int32, stdout: Data, stderr: Data, timedOut: Bool, oversize: Bool = false, flooded: Bool = false) {
         self.status = status; self.stdout = stdout; self.stderr = stderr; self.timedOut = timedOut
+        self.oversize = oversize; self.flooded = flooded
     }
+}
+
+/// A bound a git call sets on itself (the live runner does not honour `GitCommand.sizeWatch`): while git runs, the bytes under
+/// `directory` (links not followed) may grow by at most `limit` over what was there when it started, and its captured output may
+/// reach `maxOutputBytes`; past either the runner kills git's process group.
+public struct GitSizeWatch: Equatable, Sendable {
+    public var directory: URL
+    public var limit: Int64
+    public static let maxOutputBytes: Int64 = 1 << 20
+    public static let interval: Duration = .milliseconds(250)
+
+    public init(directory: URL, limit: Int64) { self.directory = directory; self.limit = limit }
 }
 
 /// The seam between `GitPush` and a git process: `args` (after `git`) and `env` exactly as `GitCommand.commandLine` built them
@@ -59,6 +76,20 @@ public struct GitPushProcessResult: Equatable, Sendable {
 public protocol GitPushRunning: Sendable {
     func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
              outputCap: Int) throws -> GitPushProcessResult
+    /// As `run`, bounded by `sizeWatch` (the remote `main` fetch, `GitFetch`).
+    func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
+             outputCap: Int, sizeWatch: GitSizeWatch?) throws -> GitPushProcessResult
+}
+
+extension GitPushRunning {
+    /// A runner that cannot watch size refuses a call that asks it to (fail closed); without a watch it is `run`.
+    public func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
+                    outputCap: Int, sizeWatch: GitSizeWatch?) throws -> GitPushProcessResult {
+        guard sizeWatch == nil else {
+            throw GitError.failed(command: "git", status: -1, stderr: "this git runner cannot bound the size of what git writes")
+        }
+        return try run(args: args, env: env, credential: credential, workingDirectory: workingDirectory, timeout: timeout, outputCap: outputCap)
+    }
 }
 
 /// The push child's environment (`GitCallEnvironment`): the hardened base plus config entries that switch off hooks, redirects

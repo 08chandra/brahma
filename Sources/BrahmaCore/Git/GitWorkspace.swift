@@ -3686,10 +3686,8 @@ extension GitWorkspace {
 
         let depth: [String]
         if case .https = transport { depth = ["--depth", "1"] } else { depth = [] }
-        _ = try network(transportFlags + [
-            "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
-            "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc",
-        ] + depth + options + [target, "+\(ref):\(Self.importRef)"])
+        _ = try network(transportFlags + RepoImport.hardenedFetchFlags + ["fetch"] + RepoImport.hardenedFetchOptions
+                        + depth + options + [target, "+\(ref):\(Self.importRef)"])
 
         let upstream = try git.run(["rev-parse", "--verify", "--quiet", "\(Self.importRef)^{commit}"]).text
         try validCommit(upstream)

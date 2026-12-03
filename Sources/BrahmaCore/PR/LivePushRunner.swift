@@ -21,6 +21,15 @@ public struct LivePushRunner: GitPushRunning {
 
     public func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
                     outputCap: Int) throws -> GitPushProcessResult {
+        try run(args: args, env: env, credential: credential, workingDirectory: workingDirectory, timeout: timeout, outputCap: outputCap,
+                sizeWatch: nil)
+    }
+
+    /// `sizeWatch`: the directory's bytes are summed before git starts and then every `GitSizeWatch.interval` (awake time);
+    /// growth past the limit, or captured output past `GitSizeWatch.maxOutputBytes`, kills the group at once (SIGKILL: no
+    /// grace for a peer filling the disk) and the result says which.
+    public func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
+                    outputCap: Int, sizeWatch: GitSizeWatch?) throws -> GitPushProcessResult {
         // The same rule as `LiveGitRunner`'s non-descriptor path: a repository and a real work tree path, never an anchored `.`.
         guard env["GIT_DIR"] != nil, let workTree = env["GIT_WORK_TREE"], workTree != "." else {
             throw GitError.failed(command: "push", status: -1, stderr: "git environment without GIT_DIR or with an anchored work tree")
@@ -28,7 +37,8 @@ public struct LivePushRunner: GitPushRunning {
         guard let executable = GitCommand.resolveGit(path: env["PATH"]) else {
             throw GitError.failed(command: "push", status: -1, stderr: "no git executable on an absolute PATH entry")
         }
-        EngineGitGuard.willRunGit("git push")
+        EngineGitGuard.willRunGit(args.contains("fetch") ? "git fetch" : "git push")
+        let baseline = sizeWatch.map { EngineFiles.treeBytes($0.directory) }
         var environment = env
         for (name, value) in traceEnvironment { environment[name] = value }
         let argv = [executable] + args
@@ -62,9 +72,23 @@ public struct LivePushRunner: GitPushRunning {
         }
         // Awake time: a Mac that sleeps through the push does not time it out with git merely frozen.
         let deadline = AwakeTime.deadline(after: timeout)
-        var timedOut = false
+        var timedOut = false, oversize = false, flooded = false
         var pause: useconds_t = 5_000
+        var nextWatch = AwakeTime.now
         while !child.hasExited() {
+            if let sizeWatch, let baseline, AwakeTime.now >= nextWatch {
+                nextWatch = AwakeTime.deadline(after: GitSizeWatch.interval)
+                let ceiling = baseline + sizeWatch.limit
+                if EngineFiles.treeBytes(sizeWatch.directory, stopAbove: ceiling) > ceiling {
+                    oversize = true
+                } else if Self.size(errURL) > GitSizeWatch.maxOutputBytes || Self.size(outURL) > Int64(outputCap) + GitSizeWatch.maxOutputBytes {
+                    flooded = true
+                }
+                if oversize || flooded {
+                    child.signalGroup(SIGKILL)
+                    break
+                }
+            }
             if AwakeTime.now >= deadline {
                 timedOut = true
                 child.signalGroup(SIGTERM)
@@ -77,9 +101,21 @@ public struct LivePushRunner: GitPushRunning {
             pause = min(pause * 2, 100_000)
         }
         let status = ProcessGroupChild.exitCode(child.finish())
+        // A last look once git is gone: a fetch faster than the watch's interval is held to the cap too (the caller undoes it).
+        if let sizeWatch, let baseline, !oversize, !flooded, !timedOut,
+           EngineFiles.treeBytes(sizeWatch.directory, stopAbove: baseline + sizeWatch.limit) > baseline + sizeWatch.limit {
+            oversize = true
+        }
         let stdout = Self.read(outURL, cap: outputCap)
         let stderr = Self.read(errURL, cap: 64 << 10)
-        return GitPushProcessResult(status: timedOut ? -1 : status, stdout: stdout, stderr: stderr, timedOut: timedOut)
+        let stopped = timedOut || oversize || flooded
+        return GitPushProcessResult(status: stopped ? -1 : status, stdout: stdout, stderr: stderr, timedOut: timedOut, oversize: oversize,
+                                    flooded: flooded)
+    }
+
+    static func size(_ url: URL) -> Int64 {
+        var st = stat()
+        return lstat(url.path, &st) == 0 ? Int64(st.st_size) : 0
     }
 
     static func read(_ url: URL, cap: Int) -> Data {

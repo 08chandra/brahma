@@ -83,6 +83,11 @@ public enum RepoImport {
     /// The most tracked files an import takes (owner ruling 2026-11-12: a file-count cap besides the size cap).
     public static let maxFiles = 100_000
     public static let cloneTimeout: Duration = .seconds(600)
+    /// The hardened fetch's config, shared by the import and PR mode's remote `main` fetch (`GitFetch`): every object fetched
+    /// is checked by fsck before it is kept.
+    public static let hardenedFetchFlags = ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true"]
+    /// The hardened fetch's options: no tags, no `FETCH_HEAD`, no submodule recursion, no automatic gc, quiet.
+    public static let hardenedFetchOptions = ["--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc"]
     public static let surveyTitle = "Survey the existing repo: stack, how to build, test and run it; propose the check, preview and deploy config"
 
     public static let sourceMessage = "use a local folder or an https:// URL (for a private repo, clone it yourself and pass the folder)"

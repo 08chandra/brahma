@@ -1,0 +1,270 @@
+import Foundation
+import Testing
+@testable import BrahmaCore
+
+/// A `GitPushRunning` for the fetch op that runs nothing: it records every call (argv, environment, credential, the size watch,
+/// the helper's bytes during the call) and answers `fetch` with `fetchResult` and `rev-parse` with `tip`.
+final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
+    struct Call {
+        var args: [String]
+        var env: [String: String]
+        var hadCredential: Bool
+        var timeout: Duration
+        var sizeWatch: GitSizeWatch?
+        var helperBytes: Data?
+        var callDir: URL
+    }
+    private let lock = NSLock()
+    private var recorded: [Call] = []
+    var fetchResult = GitPushProcessResult(status: 0, stdout: Data(), stderr: Data(), timedOut: false)
+    var tip = String(repeating: "c", count: 40)
+
+    var calls: [Call] { lock.withLock { recorded } }
+    var fetches: [Call] { calls.filter { $0.args.contains("fetch") } }
+
+    func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
+             outputCap: Int) throws -> GitPushProcessResult {
+        try run(args: args, env: env, credential: credential, workingDirectory: workingDirectory, timeout: timeout, outputCap: outputCap,
+                sizeWatch: nil)
+    }
+
+    func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
+             outputCap: Int, sizeWatch: GitSizeWatch?) throws -> GitPushProcessResult {
+        var call = Call(args: args, env: env, hadCredential: credential != nil, timeout: timeout, sizeWatch: sizeWatch, callDir: workingDirectory)
+        if let path = args.lazy.compactMap(pushHelperPath).first { call.helperBytes = FileManager.default.contents(atPath: path) }
+        lock.withLock { recorded.append(call) }
+        if args.contains("rev-parse") { return GitPushProcessResult(status: 0, stdout: Data((tip + "\n").utf8), stderr: Data(), timedOut: false) }
+        return fetchResult
+    }
+}
+
+/// The engine-side remote `main` fetch (Plan X8 Task 6, Ruling X8-17): its hardened flags, the token that reaches git only
+/// through the one-shot fd-3 helper, and the size cap it sets itself.
+@Suite(.scratch, .serialized) struct GitFetchOpTests {
+    static let token = ["brahma", "fetch", "token", "Pv4Hs8Ld2Qw6"].joined(separator: "-")
+    static let repo = GitHubRepoRef(owner: "acme", name: "app")
+
+    static func workspace() throws -> GitFixture {
+        let fx = try GitFixture(files: ["README.md": "hello\n"])
+        try fx.git(["add", "-A"]); try fx.git(["commit", "-q", "--allow-empty", "-m", "base"])
+        return fx
+    }
+
+    static func request(_ fx: GitFixture, url: String = "https://github.com/acme/app.git", branch: String = "main") -> GitFetchRequest {
+        GitFetchRequest(gitCommonDir: fx.root.appending(path: ".git", directoryHint: .isDirectory), url: url, branch: branch)
+    }
+
+    static func fetch(_ runner: any GitPushRunning, engineEnvironment: [String: String] = ["PATH": "/usr/bin:/bin:/opt/homebrew/bin"]) throws -> GitFetch {
+        var f = GitFetch(runner: runner, tempRoot: try tempDir())
+        f.engineEnvironment = engineEnvironment
+        return f
+    }
+
+    @Test func hardenedFlagsPinned() throws {
+        let fx = try Self.workspace()
+        let runner = RecordingFetchRunner()
+        let fetch = try Self.fetch(runner)
+        let token = try #require(TokenHandle(value: Self.token))
+        // Refused before any git: another host or shape of URL, a branch that is no branch.
+        for bad in [Self.request(fx, url: "https://gitlab.com/acme/app.git"), Self.request(fx, url: "http://github.com/acme/app.git"),
+                    Self.request(fx, url: "https://x:y@github.com/acme/app.git"), Self.request(fx, url: "file:///tmp/app.git"),
+                    Self.request(fx, branch: ""), Self.request(fx, branch: "HEAD"), Self.request(fx, branch: "main:refs/heads/x"),
+                    Self.request(fx, branch: "-q"), Self.request(fx, branch: "a..b"), Self.request(fx, branch: "*")] {
+            guard case .refused = try fetch.run(bad, token: token) else { Issue.record("accepted \(bad)"); continue }
+        }
+        #expect(runner.calls.isEmpty)
+
+        #expect(try fetch.run(Self.request(fx), token: token) == .fetched(tip: runner.tip))
+        let call = try #require(runner.fetches.first)
+        let tail = Array(call.args.drop { $0 != "fetch" })
+        #expect(tail == ["fetch"] + RepoImport.hardenedFetchOptions + ["https://github.com/acme/app.git", "+refs/heads/main:refs/brahma/remote/main"], "\(tail)")
+        #expect(RepoImport.hardenedFetchOptions == ["--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc"])
+        let head = Array(call.args.prefix { $0 != "fetch" })
+        for flag in ["fetch.fsckObjects=true", "transfer.fsckObjects=true", "http.followRedirects=false", "core.hooksPath=/dev/null",
+                     "protocol.allow=never", "protocol.https.allow=always", "submodule.recurse=false", "core.attributesFile=/dev/null",
+                     "credential.useHttpPath=false"] {
+            #expect(head.contains(flag), "\(flag)")
+        }
+        #expect(call.args.contains { $0.hasPrefix("--attr-source=") }, "attributes from the empty tree, never the fetched ones")
+        #expect(!call.args.contains("origin") && !call.args.contains("--tags") && !call.args.contains("--recurse-submodules"))
+        // The environment: exactly the hardened base, with its config entries.
+        #expect(Set(call.env.keys) == GitFetchEnvironment.names, "\(Set(call.env.keys).symmetricDifference(GitFetchEnvironment.names))")
+        var config: [String: String] = [:]
+        for i in 0..<(Int(call.env["GIT_CONFIG_COUNT"] ?? "") ?? 0) { config[call.env["GIT_CONFIG_KEY_\(i)"] ?? ""] = call.env["GIT_CONFIG_VALUE_\(i)"] }
+        #expect(config == ["core.hooksPath": "/dev/null", "http.followRedirects": "false", "fetch.recurseSubmodules": "false",
+                           "submodule.recurse": "false", "fetch.fsckObjects": "true", "transfer.fsckObjects": "true"], "\(config)")
+        // Its own bounds: 300 s, and a watch on the repository's objects capped at the import's size limit.
+        #expect(call.timeout == .seconds(300) && GitFetch.timeout == .seconds(300))
+        #expect(call.sizeWatch == GitSizeWatch(directory: fx.root.appending(path: ".git/objects", directoryHint: .isDirectory), limit: RepoImport.maxBytes))
+        // The tip is read back without the credential.
+        #expect(runner.calls.filter { $0.args.contains("rev-parse") }.allSatisfy { !$0.hadCredential } && call.hadCredential)
+        // A runner that cannot watch size refuses the fetch rather than run it unbounded.
+        #expect(throws: GitError.self) {
+            _ = try RecordingPushRunner().run(args: ["fetch"], env: [:], credential: nil, workingDirectory: fx.root, timeout: .seconds(1),
+                                              outputCap: 1, sizeWatch: GitSizeWatch(directory: fx.root, limit: 1))
+        }
+
+        // The repository's config cannot redirect it: refused before git starts.
+        for (key, value) in [("url.https://evil.example/.insteadOf", "https://github.com/"), ("remote.origin.url", "https://evil.example/x.git"),
+                             ("http.proxy", "http://evil.example:8080"), ("credential.helper", "!cat ~/.ssh/id_rsa")] {
+            let planted = try Self.workspace()
+            try planted.git(["config", "--file", planted.root.appending(path: ".git/config").path, key, value])
+            let r = RecordingFetchRunner()
+            guard case .refused(let why) = try Self.fetch(r).run(Self.request(planted), token: token) else { Issue.record("\(key): fetched"); continue }
+            #expect(why.contains(GitCommand.refusalPrefix), "\(key): \(why)")
+            #expect(r.fetches.isEmpty)
+        }
+        // Outcomes: over the cap, timed out, flooded, failed — never fetched.
+        runner.fetchResult = GitPushProcessResult(status: -1, stdout: Data(), stderr: Data(), timedOut: false, oversize: true)
+        guard case .overCap = try fetch.run(Self.request(fx), token: token) else { Issue.record("oversize not over the cap"); return }
+        runner.fetchResult = GitPushProcessResult(status: -1, stdout: Data(), stderr: Data(), timedOut: true)
+        guard case .failed = try fetch.run(Self.request(fx), token: token) else { Issue.record("timeout"); return }
+        runner.fetchResult = GitPushProcessResult(status: -1, stdout: Data(), stderr: Data(), timedOut: false, flooded: true)
+        guard case .failed = try fetch.run(Self.request(fx), token: token) else { Issue.record("flood"); return }
+        runner.fetchResult = GitPushProcessResult(status: 128, stdout: Data(), stderr: Data("fatal: \(Self.token) /Users/owner/x\n".utf8), timedOut: false)
+        guard case .failed(let why) = try fetch.run(Self.request(fx), token: token) else { Issue.record("failure"); return }
+        #expect(!why.contains(Self.token) && !why.contains("/Users/owner"), "\(why)")
+    }
+
+    /// X8-17 for the fetch (the brief's `tokenOnlyInChildEnv`, renamed): the token reaches git only through the fd-3 helper —
+    /// in no argv, no environment (even when the engine's own environment holds it), no file; the call dir is gone afterwards.
+    @Test func tokenNeverInArgvEnvOrFiles() throws {
+        let fx = try Self.workspace()
+        let runner = RecordingFetchRunner()
+        let hostile = ["PATH": "/usr/bin:/bin", "GITHUB_PUSH_TOKEN": Self.token, "GH_TOKEN": Self.token, "GIT_CONFIG_COUNT": "1",
+                       "GIT_CONFIG_KEY_0": "http.extraheader", "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic \(Self.token)",
+                       "GIT_TRACE": "/tmp/trace", "HOME": "/Users/owner", "HTTPS_PROXY": "http://proxy.invalid:1"]
+        let fetch = try Self.fetch(runner, engineEnvironment: hostile)
+        _ = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: Self.token)))
+        #expect(runner.calls.count == 3, "the ref read before, the fetch, the tip read after")
+        for call in runner.calls {
+            for arg in call.args { #expect(!arg.contains(Self.token), "argv: \(arg)") }
+            for (name, value) in call.env { #expect(!value.contains(Self.token) && !name.contains(Self.token), "env \(name)") }
+            #expect(call.env["HOME"] != "/Users/owner" && call.env["GIT_TRACE"] == nil && call.env["HTTPS_PROXY"] == nil)
+            #expect(!FileManager.default.fileExists(atPath: call.callDir.path), "the call dir is gone")
+        }
+        let fetchCall = try #require(runner.fetches.first)
+        let helper = String(decoding: try #require(fetchCall.helperBytes), as: UTF8.self)
+        #expect(!helper.contains(Self.token) && helper.contains("<&3") && helper.contains("'github.com'"))
+        let helpers = fetchCall.args.filter { $0.hasPrefix("credential.helper=") }
+        #expect(helpers.count == 2 && helpers.first == "credential.helper=", "the hardened reset first, the one-shot helper last")
+    }
+
+    /// The real fetch over a loopback `git http-backend` that answers only the right Basic credential: the tip arrives, and the
+    /// token is in no spawned argv or environment, in no process git started (its trace), in no output and in no file.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func realFetchCarriesTheTokenOnlyByTheHelper() throws {
+        let token = ["loop", "back", "fetch", "Wm3Jk7Rt"].joined(separator: "-")
+        let server = try LoopbackGitServer(token: token)
+        defer { server.stop() }
+        let bare = try server.bare(Self.repo)
+        let upstream = try RemoteFixture.seed(bare, files: ["a.txt": "1\n"])
+        let fx = try Self.workspace()
+        let trace = try tempDir().appending(path: "trace.log")
+        var live = LivePushRunner()
+        live.traceEnvironment = ["GIT_TRACE": trace.path]
+        let spawns = SpawnLog()
+        live.spawnObserver = { exe, argv, env in spawns.add(argv.joined(separator: " ") + "\n" + env.map { "\($0.key)=\($0.value)" }.joined(separator: "\n")) }
+        let callRoot = try tempDir().appending(path: "Application Support/it's fetch", directoryHint: .isDirectory)
+        var fetch = GitFetch(runner: live, tempRoot: callRoot)
+        fetch.loopbackRemote = server.base
+        let outcome = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token)))
+        #expect(outcome == .fetched(tip: upstream), "\(outcome)")
+        #expect(try fx.git(["rev-parse", GitFetch.remoteRef]) == upstream)
+        #expect(server.counts.authorized >= 1)
+        let trail = String(decoding: FileManager.default.contents(atPath: trace.path) ?? Data(), as: UTF8.self)
+        #expect(trail.contains("credential-helper") && trail.contains("remote-http"), "\(trail.prefix(300))")
+        var texts = [("trace", trail), ("outcome", "\(outcome)")]
+        for (i, s) in spawns.all.enumerated() { texts.append(("spawn \(i)", s)) }
+        let dirs = [callRoot, fx.root.appending(path: ".git")]
+        let found = try GitFetchOpTests.leaks(of: token, dirs: dirs, texts: texts)
+        #expect(found.isEmpty, "the token leaked to \(found)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: callRoot.path).isEmpty)
+        // Positive control: the scan finds a planted copy.
+        try "x \(token)".write(to: callRoot.appending(path: "stray"), atomically: true, encoding: .utf8)
+        #expect(try !GitFetchOpTests.leaks(of: token, dirs: [callRoot], texts: []).isEmpty)
+        // A wrong token: GitHub's 401, a failure, never a tip; the ref did not move.
+        guard case .failed = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: "not-the-token-2"))) else {
+            Issue.record("fetched with a wrong token"); return
+        }
+    }
+
+    /// The self-imposed size cap: a fetch that would add more than `maxGrowth` bytes is killed and nothing is advanced.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func fetchPastTheSizeCapIsKilled() throws {
+        let token = ["size", "cap", "Tn5Bv1Xc"].joined(separator: "-")
+        let server = try LoopbackGitServer(token: token)
+        defer { server.stop() }
+        let bare = try server.bare(Self.repo)
+        var noise = Data(count: 3 << 20)
+        noise.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }   // incompressible
+        _ = try RemoteFixture.seed(bare, files: ["a.txt": "1\n"], binary: ["big.bin": noise])
+        let fx = try Self.workspace()
+        var fetch = GitFetch(runner: LivePushRunner(), tempRoot: try tempDir())
+        fetch.loopbackRemote = server.base
+        fetch.maxGrowth = 256 << 10
+        let outcome = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token)))
+        guard case .overCap = outcome else { Issue.record("not stopped: \(outcome)"); return }
+        #expect(try fx.git(["rev-parse", "--verify", "--quiet", GitFetch.remoteRef], allowFailure: true).isEmpty, "nothing advanced")
+        // With an earlier fetch on record, an over-cap one leaves the ref where it was.
+        let other = try Self.workspace()
+        let earlier = try other.git(["rev-parse", "HEAD"])
+        try other.git(["update-ref", GitFetch.remoteRef, earlier])
+        let again = try fetch.run(Self.request(other), token: try #require(TokenHandle(value: token)))
+        guard case .overCap = again else { Issue.record("not stopped: \(again)"); return }
+        #expect(try other.git(["rev-parse", GitFetch.remoteRef]) == earlier)
+        // The same fetch under the real cap lands.
+        fetch.maxGrowth = GitFetch.maxGrowth
+        guard case .fetched = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("not fetched"); return }
+    }
+
+    /// Where a leaked token could be: files under `dirs`, and the given texts.
+    static func leaks(of token: String, dirs: [URL], texts: [(String, String)]) throws -> [String] {
+        var found: [String] = []
+        let needle = Data(token.utf8)
+        for dir in dirs {
+            guard let walker = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for case let url as URL in walker {
+                if let data = FileManager.default.contents(atPath: url.path), data.range(of: needle) != nil { found.append(url.path) }
+            }
+        }
+        for (label, text) in texts where text.contains(token) { found.append(label) }
+        return found
+    }
+}
+
+/// Spawned command lines, collected across threads.
+final class SpawnLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    func add(_ s: String) { lock.withLock { lines.append(s) } }
+    var all: [String] { lock.withLock { lines } }
+}
+
+/// Builds the "GitHub" side of a fetch test: commits pushed into a bare repository's `main` with plain git.
+enum RemoteFixture {
+    /// A scratch clone of `bare` (or a fresh repository when it is empty) with `files` committed on top of its `main` and
+    /// pushed back. Returns the new tip.
+    @discardableResult
+    static func seed(_ bare: URL, files: [String: String], binary: [String: Data] = [:], message: String = "upstream",
+                     parents: [String]? = nil) throws -> String {
+        let work = try tempDir().appending(path: "upstream", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        try GitFixture.plainGit(["init", "-q", "--template=", "--initial-branch=main"], in: work)
+        let has = try GitFixture.plainGit(["--git-dir", bare.path, "rev-parse", "--verify", "--quiet", "refs/heads/main"], in: work, allowFailure: true)
+        if !has.isEmpty {
+            try GitFixture.plainGit(["fetch", "-q", bare.path, "main"], in: work)
+            try GitFixture.plainGit(["reset", "-q", "--hard", "FETCH_HEAD"], in: work)
+        }
+        for (path, text) in files {
+            let url = work.appending(path: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        for (path, data) in binary { try data.write(to: work.appending(path: path)) }
+        try GitFixture.plainGit(["add", "-A"], in: work)
+        try GitFixture.plainGit(["commit", "-q", "--allow-empty", "-m", message], in: work)
+        try GitFixture.plainGit(["push", "-q", "--force", bare.path, "HEAD:refs/heads/main"], in: work)
+        return try GitFixture.plainGit(["rev-parse", "HEAD"], in: work)
+    }
+}
