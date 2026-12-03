@@ -87,6 +87,8 @@ extension Store {
         guard !login.isEmpty, login.unicodeScalars.allSatisfy({ !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
             throw WorkError.invalid("a login has no spaces")
         }
+        // Ruling 38: GitHub's own committer signs for whoever is signed in; it is never a person to trust.
+        guard !TrustList.isReserved(login) else { throw WorkError.invalid("\(TrustList.webFlowLogin) is GitHub's own committer, never a login to trust") }
         try writer.write { db in
             guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
             guard try Self.trustedLoginRows(db, companyId: companyId, login: login).isEmpty else { return }

@@ -50,12 +50,28 @@ public struct GitHubReview: Equatable, Sendable {
     /// `author_association`: `OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `NONE`,
     /// `MANNEQUIN`. Only the first three (or a login on the owner's trust list) can send an item back (Ruling 33).
     public var authorAssociation: String
+    /// `submitted_at` (nil when GitHub gave none): Ruling 38 compares it with the PR's `base_ref_changed` events.
+    public var submittedAt: Date?
 
-    public init(id: Int, user: GitHubUser, state: String, body: String, commitId: String, authorAssociation: String = "NONE") {
+    public init(id: Int, user: GitHubUser, state: String, body: String, commitId: String, authorAssociation: String = "NONE",
+                submittedAt: Date? = nil) {
         self.id = id; self.user = user; self.state = state; self.body = body; self.commitId = commitId
-        self.authorAssociation = authorAssociation
+        self.authorAssociation = authorAssociation; self.submittedAt = submittedAt
     }
 
     /// The repository's own people: `OWNER`, `MEMBER`, `COLLABORATOR`.
     public static let repositoryAssociations: Set<String> = ["OWNER", "MEMBER", "COLLABORATOR"]
+}
+
+/// One event of a pull request's timeline (`GET /repos/{o}/{r}/issues/{n}/timeline`, every page): Ruling 38 reads the
+/// `base_ref_changed` ones (a PR retargeted after an approval brings in what the approver never saw against the new base).
+public struct GitHubTimelineEvent: Equatable, Sendable {
+    /// `event`: `base_ref_changed`, `reviewed`, `committed`, ...
+    public var event: String
+    /// `created_at` (nil when GitHub gave none).
+    public var createdAt: Date?
+
+    public init(event: String, createdAt: Date?) { self.event = event; self.createdAt = createdAt }
+
+    public static let baseRefChanged = "base_ref_changed"
 }

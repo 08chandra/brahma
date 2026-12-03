@@ -16,15 +16,23 @@ public struct TrustList: Equatable, Sendable {
     /// folding maps look-alikes such as U+212A KELVIN SIGN onto ASCII letters; GitHub logins are ASCII).
     public func isTrusted(login: String) -> Bool {
         let key = Self.normalize(login)
-        return !key.isEmpty && Self.isASCII(login) && logins.contains(key)
+        return !key.isEmpty && Self.isASCII(login) && !Self.isReserved(key) && logins.contains(key)
     }
+
+    /// GitHub's own committer for edits and merges made on github.com: it signs for whoever is signed in, so it is never a
+    /// person the owner can trust (Ruling 38: never listed, never trusted, refused when the owner adds it).
+    public static let webFlowLogin = "web-flow"
+
+    /// A login the list never holds (compared normalized).
+    public static func isReserved(_ login: String) -> Bool { normalize(login) == webFlowLogin }
 
     /// The list a company starts with (decision 18): only the GitHub account that connected the channel (`GET /user`.login at
     /// connect — Plan X4's connect flow calls this; on this tree nothing does, and the owner seeds it with `brahma issues <co>
     /// trust <login>`). Empty for a login GitHub could not have: empty, with a space or control character, or non-ASCII.
     public static func seed(login: String, companyId: String, now: Date = Store.now()) -> [TrustedLogin] {
         let key = normalize(login)
-        guard isASCII(login), !key.isEmpty, key.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else { return [] }
+        guard isASCII(login), !key.isEmpty, key.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }),
+              !isReserved(key) else { return [] }
         return [TrustedLogin(companyId: companyId, login: key, addedBy: Sender.owner.id, addedAt: now)]
     }
 
@@ -33,8 +41,9 @@ public struct TrustList: Equatable, Sendable {
     ///   listed login. Ruling X8-37 (1): GitHub's own `web-flow` committer signs for whoever is signed in on github.com, and the
     ///   author is theirs to type — never authorship; such a commit is trusted only through (b) or (c);
     /// - (b) a PR containing it was merged into `defaultBranch`, a listed login's latest decisive review of that PR is an
-    ///   `APPROVED` with `commit_id` equal to the PR's merged head, and the engine proved the commit's content is that head's
-    ///   (`matchesPRHead`, Ruling X8-37 (2): the PR association alone never is);
+    ///   `APPROVED` with `commit_id` equal to the PR's merged head, submitted after every retarget of the PR's base
+    ///   (`prBaseChanges`, Ruling 38: unknown → no approval counts), and the engine proved the commit's content is the PR's own
+    ///   (`matchesPRHead`, Rulings X8-37 (2), X8-38: the PR association alone never is);
     /// - (c) as (b), but the PR's merged head is one of `engineLanded` (the commits this company's engine pushed and saw merged);
     /// - (d) it is a merge commit (more than one parent) whose parents are all in `trustedParents` and whose tree is exactly the
     ///   automatic merge of them (`cleanMerge`: no change of its own hidden in the merge).
@@ -50,10 +59,22 @@ public struct TrustList: Equatable, Sendable {
         if c.prNumber != nil, c.prMergedAt != nil, c.prBaseRef == defaultBranch, !defaultBranch.isEmpty, let head = c.prHeadSHA,
            RemoteCommit.isSHA(head), c.matchesPRHead {
             if engineLanded.contains(head) { return true }
-            if Self.currentApprovals(approvals).contains(where: { $0.commitId == head && isTrusted(login: $0.user.login) }) { return true }
+            if let changes = c.prBaseChanges,
+               Self.currentApprovals(approvals).contains(where: { review in
+                   review.commitId == head && isTrusted(login: review.user.login) && Self.isAfter(review, every: changes)
+               }) { return true }
         }
         // (d)
         return c.parents.count > 1 && c.cleanMerge && c.parents.allSatisfy(trustedParents.contains)
+    }
+
+    /// Ruling 38: an approval made before the PR's base was changed approved the PR against another base (whose history the
+    /// merged range now holds): it counts only when submitted strictly after every change. One with no time counts only when
+    /// there was no change.
+    static func isAfter(_ review: GitHubReview, every changes: [Date]) -> Bool {
+        guard !changes.isEmpty else { return true }
+        guard let at = review.submittedAt else { return false }
+        return changes.allSatisfy { $0 < at }
     }
 
     /// Per reviewer (logins compared as `normalize` does), the latest decisive review (`APPROVED`, `CHANGES_REQUESTED`,
@@ -95,23 +116,28 @@ public struct RemoteCommit: Equatable, Sendable {
     public var prMergedAt: Date?
     /// The PR's `base.ref`.
     public var prBaseRef: String?
+    /// When the PR's base was changed (`base_ref_changed` timeline events), oldest first; nil when the timeline could not be
+    /// read — then no approval counts for route (b) (Ruling 38).
+    public var prBaseChanges: [Date]?
     /// From the engine's repository after the fetch (`rev-list --parents`), never from GitHub.
     public var parents: [String]
     /// A merge commit whose tree equals `git merge-tree --write-tree` of its two parents (computed in the engine's repository).
     public var cleanMerge: Bool
-    /// Rulings X8-37 (2) and X8-38: the engine proved, in its own repository, that this commit's content is the PR's own
-    /// (`GitWorkspace.prContentMatches`): in the PR's range (the head or its ancestor, not on the trusted base), a squash with
-    /// exactly the head's tree, or the clean merge of a trusted first parent and the head. False when it could not tell.
+    /// Rulings X8-37 (2), X8-38 and 38: the engine proved, in its own repository, that this commit's content is the PR's own
+    /// (`GitWorkspace.prContentMatches`): in the PR's range (the head or its ancestor, not on the trusted base), a squash whose
+    /// tree is the clean merge of its parent and the head, or the clean merge of a trusted first parent and the head. False
+    /// when it could not tell.
     public var matchesPRHead: Bool
 
     public init(sha: String, authorLogin: String?, committerLogin: String?, signatureVerified: Bool, prNumber: Int? = nil,
-                prHeadSHA: String? = nil, prMergedAt: Date? = nil, prBaseRef: String? = nil, parents: [String], cleanMerge: Bool = false,
+                prHeadSHA: String? = nil, prMergedAt: Date? = nil, prBaseRef: String? = nil, prBaseChanges: [Date]? = nil, parents: [String], cleanMerge: Bool = false,
                 matchesPRHead: Bool = false) {
         self.sha = sha; self.authorLogin = authorLogin; self.committerLogin = committerLogin; self.signatureVerified = signatureVerified
         self.prNumber = prNumber; self.prHeadSHA = prHeadSHA; self.prMergedAt = prMergedAt; self.prBaseRef = prBaseRef
+        self.prBaseChanges = prBaseChanges
         self.parents = parents; self.cleanMerge = cleanMerge; self.matchesPRHead = matchesPRHead
     }
 
     /// 40 lowercase hex (or 64, a SHA-256 repository).
-    static func isSHA(_ s: String) -> Bool { s.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil }
+    public static func isSHA(_ s: String) -> Bool { s.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil }
 }

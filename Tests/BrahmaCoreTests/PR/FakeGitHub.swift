@@ -16,7 +16,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         /// `output.text`.
         var output = ""
     }
-    struct Review: Equatable { var user: String; var state: String; var commitId: String; var body = ""; var association = "NONE" }
+    struct Review: Equatable { var user: String; var state: String; var commitId: String; var body = ""; var association = "NONE"; var submittedAt: Date? = nil }
     struct Comment: Equatable { var user: String; var body: String }
     struct IssueRecord: Equatable { var number: Int; var title: String; var body: String; var user: String; var labels: [String]; var state = "open" }
     struct Commit: Equatable { var sha: String; var authorLogin: String?; var verified: Bool }
@@ -37,6 +37,8 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         var mergeableOverride: String? = nil
         /// `merge_commit_sha` once merged.
         var mergeCommitSHA: String? = nil
+        /// When the PR's base was changed (`base_ref_changed` timeline events).
+        var baseChanges: [Date] = []
     }
     struct Repo {
         var visibility: String
@@ -230,8 +232,17 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
             guard let pr = r.pulls.first(where: { $0.number == number }) else { throw Failure.notFound("/pulls/\(number)") }
             return pr.reviews.enumerated().map { i, review in
                 GitHubReview(id: i + 1, user: GitHubUser(login: review.user), state: review.state, body: review.body, commitId: review.commitId,
-                             authorAssociation: review.association)
+                             authorAssociation: review.association, submittedAt: review.submittedAt)
             }
+        }
+    }
+
+    func timeline(_ repo: GitHubRepoRef, number: Int) async throws -> [GitHubTimelineEvent] {
+        try logged("GET /repos/\(repo.owner)/\(repo.name)/issues/\(number)/timeline") {
+            if down { throw Failure.unavailable }
+            guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
+            guard let pr = r.pulls.first(where: { $0.number == number }) else { throw Failure.notFound("/issues/\(number)") }
+            return pr.baseChanges.map { GitHubTimelineEvent(event: GitHubTimelineEvent.baseRefChanged, createdAt: $0) }
         }
     }
 
