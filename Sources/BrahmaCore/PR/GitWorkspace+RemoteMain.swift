@@ -45,24 +45,44 @@ extension GitWorkspace {
         return merged == tree
     }
 
-    /// Rulings X8-37 (2), X8-38 and 38: whether `sha` — associated by GitHub with a merged PR whose head is `head` — carries
+    /// Ruling 39: every ancestry question on the trust path is answered "yes" or "no" by git, or it throws: never a failed or
+    /// timed-out `merge-base` read as "no" (the public `isAncestor` does that, which a negation would turn into trust). Full SHAs.
+    public func strictlyIsAncestor(_ ancestor: String, of descendant: String) throws -> Bool {
+        try Self.fullSHA(ancestor); try Self.fullSHA(descendant)
+        return try Self.isAncestor(main, ancestor, of: descendant)
+    }
+
+    /// Whether the repository has `sha` as a commit (`cat-file -e <sha>^{commit}`); a failure other than "missing" throws.
+    public func hasCommit(_ sha: String) throws -> Bool {
+        try Self.fullSHA(sha)
+        let out = try main.run(["cat-file", "-e", "\(sha)^{commit}"], allowFailure: true)
+        guard out.status == 0 || out.status == 1 || out.status == 128 else {
+            throw GitError.failed(command: "cat-file -e", status: out.status, stderr: String(out.stderr.prefix(2000)))
+        }
+        return out.status == 0
+    }
+
+    /// Rulings X8-37 (2), X8-38, 38 and 39: whether `sha` — associated by GitHub with a merged PR whose head is `head` — carries
     /// only the PR's own content, judged against `base`, the trusted `main` tip before the PR came back (the engine's local
-    /// `main`):
-    /// - in the PR's range: the head or an ancestor of it that is NOT an ancestor of `base` (history below the base gets no
-    ///   trust from the PR; it must be trusted on `main` on its own);
+    /// `main`), and `prBase`, the PR's own `base.sha` as GitHub reports it:
+    /// - in the PR's range: the head or an ancestor of it that is an ancestor of neither `base` nor `prBase` (history below
+    ///   either gets no trust from the PR; it must be trusted on `main` on its own);
     /// - a squash (one parent `P`): its tree is the clean automatic merge of `P` and the head (`merge-tree --write-tree P head`)
     ///   — an honest squash after `main` moved on matches; one that reverts what `P` gained after the head's base does not, even
     ///   when its tree equals the head's;
     /// - a merge commit: exactly two parents, the head the SECOND, the first `base` itself, on `base`'s history, or
     ///   `otherParentTrusted` (a commit of this fetch already judged trusted, as route (d)), and a tree that is the clean
     ///   automatic merge of the two (`isCleanMerge`) — never a tree merely equal to the head's.
-    /// Only full SHAs. A commit, head or base the repository does not have: false. The caller treats a thrown error as untrusted.
-    public func prContentMatches(_ sha: String, head: String, base: String,
+    /// Only full SHAs. A commit, head, base or PR base the repository does not have: false. Every ancestry question is
+    /// `strictlyIsAncestor` (Ruling 39): git's failure throws, and the caller treats a thrown error as untrusted.
+    public func prContentMatches(_ sha: String, head: String, base: String, prBase: String,
                                  otherParentTrusted: (String) throws -> Bool = { _ in false }) throws -> Bool {
-        try Self.fullSHA(sha); try Self.fullSHA(head); try Self.fullSHA(base)
-        guard let tree = try commitTree(sha), try commitTree(head) != nil, try commitTree(base) != nil else { return false }
-        if try isAncestor(sha, of: head) {
-            return try !isAncestor(sha, of: base)
+        try Self.fullSHA(sha); try Self.fullSHA(head); try Self.fullSHA(base); try Self.fullSHA(prBase)
+        guard try hasCommit(sha), try hasCommit(head), try hasCommit(base), try hasCommit(prBase), let tree = try commitTree(sha) else {
+            return false
+        }
+        if try strictlyIsAncestor(sha, of: head) {
+            return try !strictlyIsAncestor(sha, of: base) && !strictlyIsAncestor(sha, of: prBase)
         }
         let parents = try commitParents(sha)
         if parents.count == 1 {
@@ -70,7 +90,7 @@ extension GitWorkspace {
         }
         guard parents.count == 2, parents[1] == head else { return false }
         let other = parents[0]
-        guard try other == base || isAncestor(other, of: base) || otherParentTrusted(other) else { return false }
+        guard try other == base || strictlyIsAncestor(other, of: base) || otherParentTrusted(other) else { return false }
         return try isCleanMerge(sha)
     }
 }

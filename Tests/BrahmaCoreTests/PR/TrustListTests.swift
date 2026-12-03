@@ -103,6 +103,18 @@ import GRDB
         #expect(Self.trusted(landed, engineLanded: [Self.pushed]), "route (c) does not read approvals")
     }
 
+    /// Ruling 39: GitHub's automatic base changes count as base changes; any such event without a time voids every approval.
+    @Test func baseChangesFromTheWholeTimeline() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000), t1 = t0.addingTimeInterval(60)
+        typealias E = GitHubTimelineEvent
+        #expect(TrustList.baseChanges(from: []) == [])
+        #expect(TrustList.baseChanges(from: [E(event: "reviewed", createdAt: nil), E(event: "committed", createdAt: t0)]) == [])
+        #expect(TrustList.baseChanges(from: [E(event: "automatic_base_change_succeeded", createdAt: t1), E(event: "base_ref_changed", createdAt: t0),
+                                             E(event: "automatic_base_change_failed", createdAt: t1)]) == [t0, t1, t1])
+        #expect(TrustList.baseChanges(from: [E(event: "base_ref_changed", createdAt: t0), E(event: "automatic_base_change_succeeded", createdAt: nil)]) == nil)
+        #expect(TrustList.baseChanges(from: [E(event: "base_ref_changed", createdAt: nil)]) == nil)
+    }
+
     /// Ruling X8-37 (2): being associated with a merged PR is no trust by itself; the engine must have proven in its own repository
     /// that the commit's content is the approved (or engine-landed) head's (`matchesPRHead`).
     @Test func prAssociationAloneIsNotTrust() {
@@ -169,8 +181,9 @@ import GRDB
         let revertMerge = try fx.git(["commit-tree", headTree, "-p", trusted, "-p", head, "-m", "merge that reverts"])
 
         let ws = fx.ws
-        func matches(_ sha: String, head h: String = head, base b: String = trusted, trustedOther: Set<String> = []) throws -> Bool {
-            try ws.prContentMatches(sha, head: h, base: b, otherParentTrusted: { trustedOther.contains($0) })
+        func matches(_ sha: String, head h: String = head, base b: String = trusted, prBase: String? = nil,
+                     trustedOther: Set<String> = []) throws -> Bool {
+            try ws.prContentMatches(sha, head: h, base: b, prBase: prBase ?? base, otherParentTrusted: { trustedOther.contains($0) })
         }
         #expect(try matches(head), "the head itself")
         #expect(try matches(first), "an in-range ancestor of the head")
@@ -193,7 +206,16 @@ import GRDB
         #expect(try !matches(clean, base: missing), "a base the repository does not have")
         #expect(throws: GitError.self) { try matches("not-a-sha") }
         #expect(throws: GitError.self) { try matches(String(head.prefix(12))) }
-        #expect(throws: GitError.self) { try ws.prContentMatches(head, head: String(head.prefix(12)), base: trusted) }
+        #expect(throws: GitError.self) { try ws.prContentMatches(head, head: String(head.prefix(12)), base: trusted, prBase: base) }
+        // Ruling 39: the range is bounded by the PR's own base.sha too; a base.sha the repository lacks is no match.
+        #expect(try !matches(first, prBase: first) && matches(head, prBase: first), "below the PR's base.sha: no trust from the PR")
+        #expect(try !matches(head, prBase: missing), "a base.sha the repository does not have")
+        // Ruling 39: a git failure on an ancestry question throws (untrusted), never reads as "not an ancestor" (then "in range").
+        let tree = try fx.git(["rev-parse", "\(head)^{tree}"])
+        #expect(throws: GitError.self) { try ws.strictlyIsAncestor(first, of: tree) }
+        #expect(try !ws.isAncestor(first, of: tree), "the public reading of the same failure is a plain no — what a negation trusted")
+        #expect(throws: GitError.self) { try ws.strictlyIsAncestor(first, of: String(repeating: "f", count: 40)) }
+        #expect(try ws.strictlyIsAncestor(first, of: head) && !ws.strictlyIsAncestor(head, of: first))
         #expect(throws: GitError.self) { try ws.commitParents(String(clean.prefix(12))) }
         // Route (d)'s check: the clean merge is clean, the evil one is not, a single-parent commit is not a merge.
         #expect(try ws.isCleanMerge(clean) && !ws.isCleanMerge(evil) && !ws.isCleanMerge(squash))

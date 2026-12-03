@@ -68,6 +68,21 @@ public struct TrustList: Equatable, Sendable {
         return c.parents.count > 1 && c.cleanMerge && c.parents.allSatisfy(trustedParents.contains)
     }
 
+    /// Every timeline event that moves a PR's base (Rulings 38, 39): the owner's retarget and GitHub's automatic one.
+    public static let baseChangeEvents: Set<String> = [GitHubTimelineEvent.baseRefChanged, "automatic_base_change_succeeded",
+                                                       "automatic_base_change_failed"]
+
+    /// Ruling 39: the times a PR's base changed, from its whole timeline; nil — no approval counts — when any such event has
+    /// no time. (A timeline that could not be read to its end is nil too: `GitHubAPI.timeline` throws, never returns part.)
+    public static func baseChanges(from events: [GitHubTimelineEvent]) -> [Date]? {
+        var dates: [Date] = []
+        for event in events where baseChangeEvents.contains(event.event) {
+            guard let at = event.createdAt else { return nil }
+            dates.append(at)
+        }
+        return dates.sorted()
+    }
+
     /// Ruling 38: an approval made before the PR's base was changed approved the PR against another base (whose history the
     /// merged range now holds): it counts only when submitted strictly after every change. One with no time counts only when
     /// there was no change.
@@ -116,6 +131,8 @@ public struct RemoteCommit: Equatable, Sendable {
     public var prMergedAt: Date?
     /// The PR's `base.ref`.
     public var prBaseRef: String?
+    /// The PR's `base.sha` (Ruling 39: the range `prContentMatches` admits is bounded by it too; nil → no PR route).
+    public var prBaseSHA: String?
     /// When the PR's base was changed (`base_ref_changed` timeline events), oldest first; nil when the timeline could not be
     /// read — then no approval counts for route (b) (Ruling 38).
     public var prBaseChanges: [Date]?
@@ -130,11 +147,11 @@ public struct RemoteCommit: Equatable, Sendable {
     public var matchesPRHead: Bool
 
     public init(sha: String, authorLogin: String?, committerLogin: String?, signatureVerified: Bool, prNumber: Int? = nil,
-                prHeadSHA: String? = nil, prMergedAt: Date? = nil, prBaseRef: String? = nil, prBaseChanges: [Date]? = nil, parents: [String], cleanMerge: Bool = false,
+                prHeadSHA: String? = nil, prMergedAt: Date? = nil, prBaseRef: String? = nil, prBaseSHA: String? = nil, prBaseChanges: [Date]? = nil, parents: [String], cleanMerge: Bool = false,
                 matchesPRHead: Bool = false) {
         self.sha = sha; self.authorLogin = authorLogin; self.committerLogin = committerLogin; self.signatureVerified = signatureVerified
         self.prNumber = prNumber; self.prHeadSHA = prHeadSHA; self.prMergedAt = prMergedAt; self.prBaseRef = prBaseRef
-        self.prBaseChanges = prBaseChanges
+        self.prBaseChanges = prBaseChanges; self.prBaseSHA = prBaseSHA
         self.parents = parents; self.cleanMerge = cleanMerge; self.matchesPRHead = matchesPRHead
     }
 

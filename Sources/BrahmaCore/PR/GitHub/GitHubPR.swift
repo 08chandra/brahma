@@ -24,12 +24,17 @@ public struct GitHubPR: Equatable, Sendable {
     public var mergeableState: String?
     /// `merge_commit_sha` once `merged`: the commit the base branch got for this PR (nil before, and from the `POST`).
     public var mergeCommitSHA: String?
+    /// `base.sha` (Ruling 39: bounds the PR's range for the remote `main`'s trust).
+    public var baseSHA: String?
+    /// `merged_at` (nil: not merged, or not reported).
+    public var mergedAt: Date?
 
     public init(number: Int, htmlURL: String, state: String, merged: Bool, headRef: String, headSHA: String, baseRef: String,
-                title: String, body: String, mergeableState: String? = nil, mergeCommitSHA: String? = nil) {
+                title: String, body: String, mergeableState: String? = nil, mergeCommitSHA: String? = nil, baseSHA: String? = nil,
+                mergedAt: Date? = nil) {
         self.number = number; self.htmlURL = htmlURL; self.state = state; self.merged = merged
         self.headRef = headRef; self.headSHA = headSHA; self.baseRef = baseRef; self.title = title; self.body = body
-        self.mergeableState = mergeableState; self.mergeCommitSHA = mergeCommitSHA
+        self.mergeableState = mergeableState; self.mergeCommitSHA = mergeCommitSHA; self.baseSHA = baseSHA; self.mergedAt = mergedAt
     }
 
     public var isOpen: Bool { state == "open" }
