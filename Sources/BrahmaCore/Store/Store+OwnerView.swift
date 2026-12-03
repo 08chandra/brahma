@@ -32,12 +32,19 @@ extension Store {
         }
     }
 
-    /// Re-reads the company, applies `change` and writes it back in one transaction.
+    /// Re-reads the company, applies `change` and writes it back in one transaction. Owner only (final wave B3, item 28: the
+    /// interim agent-process refusal until Plan S threads the principal). The autonomy preset and the company's auto-merge
+    /// switch change only through their guarded setters (`setAutonomy` with the owner principal, `setAutoMergeSmall`): a
+    /// `change` that touches either is refused whole, so this path can't bypass them.
     @discardableResult
     public func updateCompany(id: String, _ change: (inout Company) -> Void) throws -> Company {
-        try writer.write { db in
+        try ProcessRole.refuseInAgentProcess()
+        return try writer.write { db in
             guard var company = try Company.fetchOne(db, key: id) else { throw StoreError.notFound }
+            let before = company
             change(&company)
+            guard company.autonomy == before.autonomy else { throw WorkError.invalid("autonomy changes only through setAutonomy") }
+            guard company.autoMergeSmall == before.autoMergeSmall else { throw WorkError.invalid("auto-merge-small changes only through setAutoMergeSmall") }
             try company.update(db)
             return company
         }

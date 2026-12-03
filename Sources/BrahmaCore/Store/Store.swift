@@ -284,8 +284,11 @@ public final class Store: Sendable {
 
     /// Whole-row update of the owner-editable fields. `mainCommit`, `pendingMainCommit` and `autoMergeCount` belong to the
     /// engine and are never overwritten from a copy; `autoMergeSmall` changes only through `setAutoMergeSmall` (which takes
-    /// back pending auto-approvals).
+    /// back pending auto-approvals) and `autonomy` only through `setAutonomy` (the owner principal): final wave B3, item 28 —
+    /// a copy's values for either are dropped, so this path can't bypass their guards. Owner only (interim agent-process refusal
+    /// until Plan S threads the principal).
     public func updateCompany(_ c: Company) throws {
+        try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             var kept = c
             let row = try Row.fetchOne(db, sql: """
@@ -297,6 +300,8 @@ public final class Store: Sendable {
             kept.autoMergeSmall = row?["autoMergeSmall"] ?? false
             // The sandbox settings change only through `updateSandbox` (validated); a copy never overwrites them.
             if let stored = try Company.fetchOne(db, key: c.id) {
+                // Item 28: the autonomy preset is `setAutonomy`'s alone (the owner principal).
+                kept.autonomy = stored.autonomy
                 kept.permissionProfile = stored.permissionProfile
                 kept.roleProfiles = stored.roleProfiles
                 kept.allowedDomains = stored.allowedDomains
@@ -326,6 +331,7 @@ public final class Store: Sendable {
 
     public func hire(companyId: String, name: String, role: String, model: String,
                      managerId: String? = nil, team: String? = nil) throws -> Agent {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): an owner's hire, never from an agent process
         try retirePreexistingLab(companyId: companyId, handle: name)
         do {
             return try writer.write { db in

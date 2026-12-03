@@ -79,6 +79,7 @@ extension Store {
     /// result), queued for the tick. Any other sender: `"only the owner can request a smoke run"`.
     @discardableResult
     public func requestManualSmoke(companyId: String, by sender: Sender, now: Date = Store.now()) throws -> MainSmokeRun {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28)
         guard sender == .owner else { throw WorkError.forbidden(Self.manualSmokeOwnerOnly) }
         return try writer.write { db in
             guard let company = try Company.fetchOne(db, key: companyId) else { throw WorkError.notFound("no such company") }
@@ -769,6 +770,7 @@ extension Store {
     /// `rollbackRequestedAt` in one write; the executor claims it (`claimRollback`).
     @discardableResult
     public func requestRollback(companyId: String, releaseRef: String, by sender: Sender, now: Date = Store.now()) throws -> Release {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28)
         guard sender == .owner else { throw WorkError.forbidden(Self.rollbackOwnerOnly) }
         let notFound = WorkError.notFound("no release \(Self.flat(releaseRef, max: 40))")
         guard let found = try release(companyId: companyId, ref: releaseRef) else { throw notFound }

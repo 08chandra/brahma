@@ -21,7 +21,14 @@ import GRDB
                                           "setAutonomy",
                                           // Re-review I-1.
                                           "trustImport", "clearCompanyLabTaint", "clearLabTaint", "clearMachineLabTaint", "acceptMainCommit",
-                                          "adoptMain", "completeHumanTask", "declineHumanTask"]
+                                          "adoptMain", "completeHumanTask", "declineHumanTask",
+                                          // Final wave B3 (item 28, FW-B1 re-review Named risk 3): the interim guard on every remaining
+                                          // owner mutator that takes a plain `.owner` sender or no sender at all (Plan S threads the principal).
+                                          "updateCompany(row)", "updateCompany(closure)", "setAutoMerge", "setAutoMergeSmall", "setMergeSettings",
+                                          "requestMergeRetry", "resumeMergeQueue", "requestManualSmoke", "requestRollback", "setHosting",
+                                          "deleteArtifact", "upsertPreviewSurface(owner)", "removePreviewSurface(owner)",
+                                          "requestPreviewRestart(owner)", "readoptBranch(owner)", "setPlanTier", "setWeeklyShare",
+                                          "setOwnerReserve", "setManager", "hire"]
 
     @Test func mintRefusesInAgentModeWhateverTheArguments() throws {
         // The simulation exists only in debug builds (round 5, R4-1): a release test build (`swift test -c release -Xswiftc
@@ -138,6 +145,30 @@ import GRDB
             case "extensionApprove": try ExtensionLibrary.approve(askId: "nope", roles: nil, store: s, paths: paths, now: now, owner: owner)
             case "extensionRemove": try ExtensionLibrary.remove(companyId: cId, id: "nope", store: s, paths: paths, now: now, owner: owner)
             case "extensionRollback": try ExtensionLibrary.rollback(companyId: cId, id: "nope", store: s, paths: paths, now: now, owner: owner)
+            // Item 28: a bogus company or id where there is one; a real company only for the two owner-settings writes that take none.
+            case "updateCompany(row)":
+                var copy = try #require(try s.company(id: cId))
+                copy.id = "nope"
+                try s.updateCompany(copy)
+            case "updateCompany(closure)": _ = try s.updateCompany(id: "nope") { $0.priorityWeight = 2 }
+            case "setAutoMerge": try s.setAutoMerge(true, now: now)
+            case "setAutoMergeSmall": try s.setAutoMergeSmall(companyId: "nope", true, now: now)
+            case "setMergeSettings": try s.setMergeSettings(companyId: "nope", MergeSettings(), by: .owner, now: now)
+            case "requestMergeRetry": try s.requestMergeRetry(requestId: "nope", by: .owner, now: now)
+            case "resumeMergeQueue": _ = try s.resumeMergeQueue(companyId: "nope", by: .owner, now: now)
+            case "requestManualSmoke": _ = try s.requestManualSmoke(companyId: "nope", by: .owner, now: now)
+            case "requestRollback": _ = try s.requestRollback(companyId: cId, releaseRef: "R-999", by: .owner, now: now)
+            case "setHosting": _ = try s.setHosting(companyId: "nope", by: .owner, project: "p", now: now)
+            case "deleteArtifact": try s.deleteArtifact(id: "nope", by: .owner, now: now)
+            case "upsertPreviewSurface(owner)": _ = try s.upsertPreviewSurface(companyId: "nope", by: .owner, PreviewDraft(name: "web", run: "x", url: nil), now: now)
+            case "removePreviewSurface(owner)": _ = try s.removePreviewSurface(companyId: "nope", name: "web", by: .owner, now: now)
+            case "requestPreviewRestart(owner)": try s.requestPreviewRestart(surfaceId: "nope", by: .owner, now: now)
+            case "readoptBranch(owner)": _ = try s.readoptBranch(itemId: "nope", by: .owner, head: nil, now: now)
+            case "setPlanTier": try s.setPlanTier(s.planTier())
+            case "setWeeklyShare": try s.setWeeklyShare(s.weeklyShare())
+            case "setOwnerReserve": try s.setOwnerReserve(companyId: "nope", nil)
+            case "setManager": try s.setManager(agentId: "nope", managerId: nil)
+            case "hire": _ = try s.hire(companyId: "nope", name: "nobody", role: "r", model: "m")
             default: Issue.record("unknown entry point \(api)")
             }
         }
@@ -158,5 +189,59 @@ import GRDB
         // Owner mode: the guard is silent; the call fails on its bogus id (never with the generic refusal) or works. (`exportRef`
         // answers a ref that doesn't exist with the generic text itself, as every ref read does.)
         do { try call() } catch let e as WorkError { if api != "exportRef" { #expect(e.message != Store.refUnavailable, "\(api)") } } catch {}
+    }
+
+    /// Item 28: the four mutators an agent legitimately calls through its tools (`PreviewTools`, `LeadTools`) keep their agent-sender
+    /// path in an agent process; only a forged `.owner` sender is refused there.
+    @Test func agentSenderMutatorsStillRunInAgentMode() throws {
+        let w = try RefWorld()
+        let s = w.store, cId = w.company.id, now = w.now
+        #if DEBUG
+        try OwnerPrincipal.simulatingAgentProcess {
+            func notTheGenericRefusal(_ body: () throws -> Void) -> Bool {
+                do { try body(); return true } catch let e as WorkError { return e.message != Store.refUnavailable } catch { return true }
+            }
+            // The agent's own preview surface: upsert, restart and remove run (the draft is validated and stored as the agent's).
+            let surface = try s.upsertPreviewSurface(companyId: cId, by: .agent(w.eng1.id), PreviewDraft(name: "web", run: "npm start", url: "http://localhost:3000"), now: now)
+            try s.requestPreviewRestart(surfaceId: surface.id, by: .agent(w.eng1.id), now: now)
+            _ = try s.removePreviewSurface(companyId: cId, name: "web", by: .agent(w.eng1.id), now: now)
+            // A lead's re-adopt fails on its own rule (the item isn't leased), never with the generic refusal.
+            #expect(notTheGenericRefusal { _ = try s.readoptBranch(itemId: w.item.id, by: .agent(w.eng1.id), head: nil, now: now) })
+            // The same calls with a forged `.owner` sender are refused before any lookup.
+            #expect(throws: WorkError.self) { _ = try s.upsertPreviewSurface(companyId: cId, by: .owner, PreviewDraft(name: "web", run: "x", url: nil), now: now) }
+            #expect(throws: WorkError.self) { _ = try s.readoptBranch(itemId: w.item.id, by: .owner, head: nil, now: now) }
+        }
+        #endif
+    }
+
+    /// Item 28 (FW-B1 re-review Named risk 3): `updateCompany` can no longer reach the `autonomy` or `autoMergeSmall` columns, so
+    /// the only writers are the guarded setters (`setAutonomy` with the owner principal; `setAutoMergeSmall`). The row form keeps
+    /// the stored values (a stale copy never overwrites them); the closure form refuses a change outright.
+    @Test func updateCompanyRoutesAutonomyThroughTheSetters() throws {
+        let w = try RefWorld()
+        let s = w.store, cId = w.company.id
+        var copy = try #require(try s.company(id: cId))
+        #expect(copy.autonomy == .important && !copy.autoMergeSmall)
+        copy.autonomy = .auto
+        copy.priorityWeight = 3
+        try s.updateCompany(copy)
+        var stored = try #require(try s.company(id: cId))
+        #expect(stored.autonomy == .important && stored.priorityWeight == 3, "the row form writes the other fields, never autonomy")
+        #expect(throws: WorkError.self) { _ = try s.updateCompany(id: cId) { $0.autonomy = .auto } }
+        #expect(throws: WorkError.self) { _ = try s.updateCompany(id: cId) { $0.autoMergeSmall = true } }
+        stored = try #require(try s.company(id: cId))
+        #expect(stored.autonomy == .important && !stored.autoMergeSmall && stored.priorityWeight == 3)
+        // The setters are the way.
+        try s.setAutonomy(companyId: cId, .auto, owner: try OwnerPrincipal.mint())
+        try s.setAutoMergeSmall(companyId: cId, true)
+        stored = try #require(try s.company(id: cId))
+        #expect(stored.autonomy == .auto && stored.autoMergeSmall)
+        // And a later row update keeps what the setters wrote.
+        copy = stored
+        copy.autonomy = .everything
+        copy.autoMergeSmall = false
+        try s.updateCompany(copy)
+        stored = try #require(try s.company(id: cId))
+        #expect(stored.autonomy == .auto && stored.autoMergeSmall)
     }
 }

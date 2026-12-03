@@ -74,6 +74,7 @@ extension Store {
     /// Batch size (1 to 8), strategy and main check, in one write. Owner or system only. A main check set here has no setter
     /// agent, so its runs are sandboxed (an unknown principal never runs unsandboxed).
     public func setMergeSettings(companyId: String, _ settings: MergeSettings, by sender: Sender, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): an owner setting; never from an agent process whatever the sender says
         try Self.requireOwnerOrSystem(sender)
         guard MergeSettings.batchRange.contains(settings.batchSize) else {
             throw WorkError.invalid("the batch size must be between \(MergeSettings.batchRange.lowerBound) and \(MergeSettings.batchRange.upperBound)")
@@ -143,6 +144,7 @@ extension Store {
     /// still approved and waiting. A bounced request went back to its holder with the reasons; it comes back by being fixed and
     /// approved again, not by a retry.
     public func requestMergeRetry(requestId: String, by sender: Sender, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28)
         guard case .owner = sender else { throw WorkError.forbidden("only the owner can retry a merge") }
         try writer.write { db in
             guard var request = try MergeRequest.fetchOne(db, key: requestId) else { throw WorkError.notFound("no such merge request") }
@@ -177,6 +179,7 @@ extension Store {
     /// edits, and accepting that would revert what landed.
     @discardableResult
     public func resumeMergeQueue(companyId: String, by sender: Sender, now: Date = Store.now()) throws -> Bool {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28)
         guard case .owner = sender else { throw WorkError.forbidden("only the owner can resume the merge queue") }
         guard let company = try company(id: companyId) else { throw WorkError.notFound("no such company") }
         // A landing the engine could not record is recorded first (the engine's next tick finishes that batch): never a silent

@@ -48,7 +48,12 @@ import GRDB
                     // Fix round 1 (and re-review I-1).
                     "setAutonomy(", "trustImport(", "clearCompanyLabTaint(", "clearLabTaint(", "clearMachineLabTaint(", "acceptMainCommit(",
                     "adoptMain(", "adoptMainAsEngine(", "completeHumanTask(", "declineHumanTask(", "clearCompanyMark(", "clearMachineMark(",
-                    "RepoImport.trust("]
+                    "RepoImport.trust(",
+                    // Final wave B3 (item 28): the owner settings and queue controls behind the interim agent-process guard. (The
+                    // preview surface and re-adopt APIs take agent senders through their tools and are not listed.)
+                    "updateCompany(", "setAutoMerge(", "setAutoMergeSmall(", "setMergeSettings(", "requestMergeRetry(", "resumeMergeQueue(",
+                    "requestManualSmoke(", "requestRollback(", "setHosting(", "deleteArtifact(", "setPlanTier(", "setWeeklyShare(",
+                    "setOwnerReserve(", "setManager(", ".hire("]
         for f in files {
             let text = try String(contentsOf: mcp.appending(path: f), encoding: .utf8)
             #expect(!text.contains("OwnerPrincipal"), "\(f) references OwnerPrincipal")

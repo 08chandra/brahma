@@ -256,6 +256,7 @@ extension Store {
     /// Deletes an artifact (owner only): its row, its memory doc (`removeMemoryDoc`) and its copy, which is removed by
     /// descriptor, never through a link.
     public func deleteArtifact(id: String, by sender: Sender, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28)
         guard case .owner = sender else { throw WorkError.forbidden(ArtifactMessages.ownerDeletes) }
         let artifact: Artifact = try writer.write { db in
             guard let a = try Artifact.fetchOne(db, key: id) else { throw WorkError.notFound("no such artifact") }

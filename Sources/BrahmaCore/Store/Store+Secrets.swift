@@ -327,7 +327,8 @@ extension Store {
     /// FLAGGED holder — a reassignment (which any lead can make) changes neither. The item events record who re-adopted it.
     @discardableResult
     public func readoptBranch(itemId: String, by sender: Sender, head: String?, now: Date = Store.now()) throws -> WorkItem {
-        try writer.write { db in
+        try ProcessRole.refuseForgedOwner(sender)  // final wave B3 (item 28): leads re-adopt through their tool; a `.owner` sender never comes from an agent process
+        return try writer.write { db in
             guard let item = try WorkItem.fetchOne(db, key: itemId) else { throw WorkError.notFound("no such work item") }
             let actor = try resolveActor(db, sender, companyId: item.companyId)
             guard try WorkLease.fetchOne(db, key: itemId) != nil, let holderId = try Self.leaseHolderId(db: db, itemId: itemId) else {

@@ -160,9 +160,8 @@ private struct LabWorld {
         #expect(try w.store.ask(id: ask.id)?.status == .pendingOwner)
         #expect(try w.store.installedExtensions(companyId: w.company.id).isEmpty)
         // Even under the most permissive preset.
-        var c = try #require(try w.store.company(id: w.company.id))
-        c.autonomy = .auto
-        try w.store.updateCompany(c)
+        // Final wave B3 (item 28): the autonomy preset changes only through its setter (the owner principal).
+        try w.store.setAutonomy(companyId: w.company.id, .auto, owner: try OwnerPrincipal.mint())
         try w.commitPlugin(id: "tone-two")
         w.recordLab(tainted: false)
         _ = try w.propose(LabWorld.args("tone-two"))

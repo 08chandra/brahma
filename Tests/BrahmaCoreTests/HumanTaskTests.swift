@@ -487,9 +487,8 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
 
     @Test func alwaysNeedsOwnerAndOwnerDecideRefused() throws {
         let h = try H()
-        var c = h.acme
-        c.autonomy = .auto
-        try h.store.updateCompany(c)
+        // Final wave B3 (item 28): the autonomy preset changes only through its setter (the owner principal).
+        try h.store.setAutonomy(companyId: h.acme.id, .auto, owner: try OwnerPrincipal.mint())
         _ = try h.store.hire(companyId: h.acme.id, name: "ceo", role: "ceo", model: "m")
         let (ask, _) = try h.store.requestHumanTask(companyId: h.acme.id, by: h.eng.id, template: .stripeTestKeys, reason: "r")
         #expect(ask.status == .pendingOwner); #expect(ask.internalApproverId == nil); #expect(!ask.fyi)

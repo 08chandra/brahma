@@ -14,6 +14,13 @@ public enum ProcessRole: Equatable, Sendable {
     public static func refuseInAgentProcess() throws {
         guard OwnerPrincipal.processRole != .agent else { throw WorkError.forbidden(OwnerPrincipal.refusal) }
     }
+
+    /// Final wave B3 (item 28, FW-B1 re-review Named risk 3): the interim guard for a mutator that takes a plain `Sender` and
+    /// serves agents through their tools as well (preview surfaces, re-adopt). A `.owner` sender in an agent process is a forgery
+    /// and is refused before any lookup; an agent sender goes on to the API's own checks. Plan S threads the principal instead.
+    public static func refuseForgedOwner(_ sender: Sender) throws {
+        if case .owner = sender { try refuseInAgentProcess() }
+    }
 }
 
 public enum OwnerPrincipalError: Error, Equatable, CustomStringConvertible {
