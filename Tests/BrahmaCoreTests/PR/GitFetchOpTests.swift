@@ -283,6 +283,54 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         #expect(!listing().contains { $0.hasPrefix("incoming-") })
     }
 
+    /// Ruling X8-41: a store whose `objects/<xx>` or `objects/pack` is a link is refused before git starts, and nothing is
+    /// written where the link points; the migration moves by descriptor, never over an existing object, never a link.
+    @Test func linkedStoreRefusedAndMigrationNeverFollows() throws {
+        let token = try #require(TokenHandle(value: Self.token))
+        for name in ["ab", "pack", "info"] {
+            let fx = try Self.workspace()
+            let objects = fx.root.appending(path: ".git/objects", directoryHint: .isDirectory)
+            let outside = try tempDir().appending(path: "outside", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+            let link = objects.appending(path: name)
+            if FileManager.default.fileExists(atPath: link.path) { try FileManager.default.removeItem(at: link) }
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+            let runner = RecordingFetchRunner()
+            guard case .refused(let why) = try Self.fetch(runner).run(Self.request(fx), token: token) else { Issue.record("\(name): fetched"); continue }
+            #expect(why.contains("objects/\(name)"), "\(why)")
+            #expect(runner.calls.isEmpty, "\(name): no git started")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty, "\(name): nothing written outside")
+            #expect(!(try FileManager.default.contentsOfDirectory(atPath: objects.path)).contains { $0.hasPrefix("incoming-") })
+        }
+        // A normal migration: loose objects and packs move in; an object already there stays as it was.
+        let fx = try Self.workspace()
+        let git = fx.root.appending(path: ".git", directoryHint: .isDirectory)
+        let q = "incoming-brahma-test"
+        let fm = FileManager.default
+        try fm.createDirectory(at: git.appending(path: "objects/\(q)/pack"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: git.appending(path: "objects/\(q)/ab"), withIntermediateDirectories: true)
+        try Data("loose".utf8).write(to: git.appending(path: "objects/\(q)/ab/cdef"))
+        for ext in ["pack", "rev", "idx"] { try Data(ext.utf8).write(to: git.appending(path: "objects/\(q)/pack/pack-1.\(ext)")) }
+        try fm.createDirectory(at: git.appending(path: "objects/pack"), withIntermediateDirectories: true)
+        try Data("theirs".utf8).write(to: git.appending(path: "objects/pack/pack-1.idx"))
+        try GitFetch.migrate(q, gitCommonDir: git)
+        #expect(fm.contents(atPath: git.appending(path: "objects/ab/cdef").path) == Data("loose".utf8))
+        #expect(fm.contents(atPath: git.appending(path: "objects/pack/pack-1.pack").path) == Data("pack".utf8))
+        #expect(fm.contents(atPath: git.appending(path: "objects/pack/pack-1.idx").path) == Data("theirs".utf8), "never overwritten")
+        // A link inside the quarantine is never moved in.
+        try fm.createSymbolicLink(at: git.appending(path: "objects/\(q)/pack/pack-2.pack"), withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
+        #expect(throws: UnsafeEngineFile.self) { try GitFetch.migrate(q, gitCommonDir: git) }
+        #expect(!fm.fileExists(atPath: git.appending(path: "objects/pack/pack-2.pack").path))
+        // A loose-object directory that is a link: the migration refuses it.
+        let outside = try tempDir()
+        try fm.createDirectory(at: git.appending(path: "objects/\(q)/cd"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: git.appending(path: "objects/\(q)/cd/ef"))
+        try fm.removeItem(at: git.appending(path: "objects/\(q)/pack/pack-2.pack"))
+        try fm.createSymbolicLink(at: git.appending(path: "objects/cd"), withDestinationURL: outside)
+        #expect(throws: UnsafeEngineFile.self) { try GitFetch.migrate(q, gitCommonDir: git) }
+        #expect(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
+    }
+
     /// Where a leaked token could be: files under `dirs`, and the given texts.
     static func leaks(of token: String, dirs: [URL], texts: [(String, String)]) throws -> [String] {
         var found: [String] = []

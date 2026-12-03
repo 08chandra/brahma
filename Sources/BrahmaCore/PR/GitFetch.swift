@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// One fetch of the remote `main` (the engine-side stand-in for S's `HelperOp.gitFetch`, Plan X8 Task 6): the company's GitHub
 /// repository's default branch into the engine-only ref `refs/brahma/remote/main` of the engine-owned repository.
@@ -113,6 +116,8 @@ public struct GitFetch: Sendable {
 
     public func run(_ r: GitFetchRequest, token: TokenHandle) throws -> GitFetchOutcome {
         if let why = Self.validate(r).refusal { return .refused(why) }
+        // Ruling X8-41: the store must be real directories all the way down before anything is written into it.
+        if let why = Self.storeProblem(r.gitCommonDir) { return .refused(why) }
         let objects = r.gitCommonDir.appending(path: "objects", directoryHint: .isDirectory)
         // Ruling X8-39: past the absolute cap no fetch starts at all.
         if EngineFiles.treeBytes(objects, stopAbove: maxRepositoryBytes) > maxRepositoryBytes {
@@ -122,11 +127,14 @@ public struct GitFetch: Sendable {
                                          timeout: Self.timeout, prefix: "brahma-fetch")
         defer { call.close() }
         // Ruling X8-39: the objects arrive in a quarantine of their own, kept only once the fetch succeeded within its caps.
-        let quarantine = objects.appending(path: "\(Self.quarantinePrefix)\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: quarantine.appending(path: "pack", directoryHint: .isDirectory),
-                                                withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let quarantineName = "\(Self.quarantinePrefix)\(UUID().uuidString)"
+        let quarantine = objects.appending(path: quarantineName, directoryHint: .isDirectory)
         var kept = false
-        defer { if !kept { Self.discard(quarantine, objects: objects) } }
+        defer { if !kept { Self.discard(quarantineName, gitCommonDir: r.gitCommonDir) } }
+        do {
+            try EngineFiles.directory(workspace: r.gitCommonDir, "objects/\(quarantineName)", mode: 0o700)
+            try EngineFiles.directory(workspace: r.gitCommonDir, "objects/\(quarantineName)/pack", mode: 0o700)
+        } catch let e as UnsafeEngineFile { return .refused("the engine's repository is not safe to fetch into: \(e.problem)") }
 
         let args = try call.credentialFlags(loopback: loopbackRemote) + RepoImport.hardenedFetchFlags
             + ["-c", "http.followRedirects=false", "-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1", "fetch"]
@@ -161,9 +169,12 @@ public struct GitFetch: Sendable {
             _ = try git(call, ["update-ref", "-d", Self.stagingRef])
             return .failed("the fetched remote main names no commit")
         }
-        try Self.migrate(quarantine, into: objects)
+        do { try Self.migrate(quarantineName, gitCommonDir: r.gitCommonDir) } catch let e as UnsafeEngineFile {
+            _ = try git(call, ["update-ref", "-d", Self.stagingRef])
+            return .refused("the engine's repository is not safe to fetch into: \(e.path) \(e.problem)")
+        }
         kept = true
-        Self.discard(quarantine, objects: objects)
+        Self.discard(quarantineName, gitCommonDir: r.gitCommonDir)
         guard let moved = try git(call, ["update-ref", Self.remoteRef, tip]), moved.status == 0 else {
             return .failed("\(Self.remoteRef) could not be updated")
         }
@@ -178,37 +189,70 @@ public struct GitFetch: Sendable {
                               credential: nil, workingDirectory: call.callDir, timeout: Self.localTimeout, outputCap: 4096)
     }
 
-    /// Moves the quarantine's objects into the store: loose objects first, then each pack's `.pack` and `.rev` before its
-    /// `.idx` (git finds a pack by its index, so it never sees an index without its pack). Same volume: renames.
-    static func migrate(_ quarantine: URL, into objects: URL) throws {
-        let fm = FileManager.default
-        for name in try fm.contentsOfDirectory(atPath: quarantine.path) where name.count == 2 && name.allSatisfy(\.isHexDigit) {
-            let src = quarantine.appending(path: name, directoryHint: .isDirectory), dst = objects.appending(path: name, directoryHint: .isDirectory)
-            try fm.createDirectory(at: dst, withIntermediateDirectories: true)
-            for file in try fm.contentsOfDirectory(atPath: src.path) where !fm.fileExists(atPath: dst.appending(path: file).path) {
-                try fm.moveItem(at: src.appending(path: file), to: dst.appending(path: file))
+    /// Ruling X8-41: why the store cannot be fetched into, or nil: `objects/`, `objects/pack`, `objects/info` and every
+    /// two-hex loose-object directory must be a real directory (never a link git or a move would follow out of the repository).
+    static func storeProblem(_ gitCommonDir: URL) -> String? {
+        let objects = gitCommonDir.appending(path: "objects", directoryHint: .isDirectory)
+        var st = stat()
+        guard lstat(objects.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return "objects is not a real directory" }
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: objects.path) } catch { return "objects cannot be listed" }
+        for name in names where name == "pack" || name == "info" || (name.count == 2 && name.allSatisfy(\.isHexDigit)) {
+            guard lstat(objects.appending(path: name).path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else {
+                return "objects/\(name) is not a real directory"
             }
         }
-        let packs = quarantine.appending(path: "pack", directoryHint: .isDirectory)
-        let store = objects.appending(path: "pack", directoryHint: .isDirectory)
-        try fm.createDirectory(at: store, withIntermediateDirectories: true)
-        let files = try fm.contentsOfDirectory(atPath: packs.path).filter { $0.hasPrefix("pack-") }
-        for suffix in [".pack", ".rev", ".idx"] {
-            for file in files where file.hasSuffix(suffix) && !fm.fileExists(atPath: store.appending(path: file).path) {
-                try fm.moveItem(at: packs.appending(path: file), to: store.appending(path: file))
+        return nil
+    }
+
+    /// Moves the quarantine's objects into the store, by descriptor (Ruling X8-41): every directory on the way opened with
+    /// `O_NOFOLLOW` (created with `mkdirat` when missing, `EngineFiles.openDirectory`), every regular file renamed with
+    /// `renameatx_np(…, RENAME_EXCL)` — an object already there is the same object (content-addressed) and is left; anything
+    /// that is not a real directory or file throws `UnsafeEngineFile`. Loose objects first, then each pack's `.pack` and `.rev`
+    /// before its `.idx` (git finds a pack by its index, so it never sees an index without its pack).
+    static func migrate(_ quarantineName: String, gitCommonDir: URL) throws {
+        let fm = FileManager.default
+        let source = "objects/\(quarantineName)"
+        func move(from srcRelative: String, to dstRelative: String, names: [String]) throws {
+            let src = try EngineFiles.openDirectory(workspace: gitCommonDir, srcRelative)
+            defer { close(src) }
+            let dst = try EngineFiles.openDirectory(workspace: gitCommonDir, dstRelative)
+            defer { close(dst) }
+            for name in names {
+                var st = stat()
+                guard fstatat(src, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG else {
+                    throw UnsafeEngineFile(path: "\(srcRelative)/\(name)", problem: "is not a regular file")
+                }
+                if renameatx_np(src, name, dst, name, UInt32(RENAME_EXCL)) != 0 {
+                    guard errno == EEXIST else {
+                        throw UnsafeEngineFile(path: "\(dstRelative)/\(name)", problem: "cannot be moved in (\(String(cString: strerror(errno))))")
+                    }
+                }
             }
+        }
+        let quarantine = gitCommonDir.appending(path: source, directoryHint: .isDirectory)
+        for dir in try fm.contentsOfDirectory(atPath: quarantine.path) where dir.count == 2 && dir.allSatisfy(\.isHexDigit) {
+            try move(from: "\(source)/\(dir)", to: "objects/\(dir)",
+                     names: try fm.contentsOfDirectory(atPath: quarantine.appending(path: dir).path))
+        }
+        let packs = try fm.contentsOfDirectory(atPath: quarantine.appending(path: "pack").path).filter { $0.hasPrefix("pack-") }
+        for suffix in [".pack", ".rev", ".idx"] {
+            try move(from: "\(source)/pack", to: "objects/pack", names: packs.filter { $0.hasSuffix(suffix) })
         }
     }
 
-    /// Removes the quarantine, and (the backstop) any temporary pack, index or quarantine git or an earlier fetch left in the store.
-    static func discard(_ quarantine: URL, objects: URL) {
-        GitCredentialCall.remove(quarantine, under: objects)
+    /// Removes the quarantine, and (the backstop) any temporary pack, index or quarantine git or an earlier fetch left in the
+    /// store; every removal walks from the repository without following a link.
+    static func discard(_ quarantineName: String, gitCommonDir: URL) {
+        let objects = gitCommonDir.appending(path: "objects", directoryHint: .isDirectory)
+        GitCredentialCall.remove(objects.appending(path: quarantineName), under: gitCommonDir)
+        guard storeProblem(gitCommonDir) == nil else { return }
         let fm = FileManager.default
         for (dir, prefixes) in [(objects, ["incoming-", quarantinePrefix]), (objects.appending(path: "pack"), ["tmp_pack_", "tmp_idx_", "tmp_rev_"])] {
             let names: [String]
             do { names = try fm.contentsOfDirectory(atPath: dir.path) } catch { continue }
             for name in names where prefixes.contains(where: name.hasPrefix) {
-                GitCredentialCall.remove(dir.appending(path: name), under: objects)
+                GitCredentialCall.remove(dir.appending(path: name), under: gitCommonDir)
             }
         }
     }
