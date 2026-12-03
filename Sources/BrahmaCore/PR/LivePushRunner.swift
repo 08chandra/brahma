@@ -43,7 +43,7 @@ public struct LivePushRunner: GitPushRunning {
         }
         defer {
             Self.closeQuietly(outHandle); Self.closeQuietly(errHandle)
-            for url in [outURL, errURL] { GitPush.remove(url, under: workingDirectory) }
+            for url in [outURL, errURL] { GitCredentialCall.remove(url, under: workingDirectory) }
         }
         func spawn(_ inherited: [Int32: Int32]) throws -> ProcessGroupChild {
             try ProcessGroupChild.spawn(executable: executable, arguments: argv, environment: environment, workingDirectory: workingDirectory,
@@ -53,7 +53,7 @@ public struct LivePushRunner: GitPushRunning {
         do {
             if let credential {
                 // The engine's read end is closed as soon as the child holds its copy.
-                child = try credential.withPipe { fd in try spawn([GitPush.credentialDescriptor: fd]) }
+                child = try credential.withPipe { fd in try spawn([GitCredentialCall.credentialDescriptor: fd]) }
             } else {
                 child = try spawn([:])
             }

@@ -273,12 +273,12 @@ final class RecordingPushRunner: GitPushRunning, @unchecked Sendable {
         let arg = try #require(call.args.first { pushHelperPath($0) != nil })
         let path = try #require(pushHelperPath(arg))
         #expect(path.contains("Application Support/it's Brahma/"), "\(path)")
-        #expect(arg == GitPush.helperConfig(URL(fileURLWithPath: path)))
+        #expect(arg == GitCredentialCall.helperConfig(URL(fileURLWithPath: path)))
         #expect(call.helperBytes != nil, "the helper was there at that path during the push")
         // What git does with it: `sh -c "<value without !> <action>"`.
         let dir = URL(fileURLWithPath: path).deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try GitPush.writeHelper(URL(fileURLWithPath: path), loopback: nil)
+        try GitCredentialCall.writeHelper(URL(fileURLWithPath: path), loopback: nil)
         func shell(_ snippet: String) throws -> Int32 {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
