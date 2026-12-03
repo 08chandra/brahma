@@ -50,6 +50,20 @@ struct GitCredentialCall {
 
     func close() { Self.remove(callDir, under: tempRoot) }
 
+    /// The same call (directory, home, settings) for another git directory of the engine's (the fetch's temporary repository).
+    func on(gitDir: URL) -> GitCredentialCall {
+        var copy = self
+        var git = GitCommand(gitDir: gitDir, workTree: callDir, commonDir: nil)
+        git.baseEnvironment = self.git.baseEnvironment
+        git.homeDirectory = self.git.homeDirectory
+        git.allowsHTTPSFetch = self.git.allowsHTTPSFetch
+        git.timeoutSeconds = self.git.timeoutSeconds
+        git.tempRoot = self.git.tempRoot
+        git.engineHooksPath = self.git.engineHooksPath
+        copy.git = git
+        return copy
+    }
+
     /// The `-c` flags that hand git the one-shot helper (written now, in the call directory), and for a test's loopback server
     /// (`http://127.0.0.1:<port>` standing in for `https://github.com`) the URL rewrite and `protocol.http.allow`.
     func credentialFlags(loopback: String?) throws -> [String] {

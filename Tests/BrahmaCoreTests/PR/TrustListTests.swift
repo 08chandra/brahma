@@ -17,7 +17,7 @@ import GRDB
                        head: String? = nil, mergedAt: Date? = nil, base: String? = nil, parents: [String] = [b],
                        cleanMerge: Bool = false, matchesHead: Bool = true, baseChanges: [Date]? = []) -> RemoteCommit {
         RemoteCommit(sha: sha, authorLogin: author, committerLogin: committer ?? author, signatureVerified: verified, prNumber: pr,
-                     prHeadSHA: head, prMergedAt: mergedAt, prBaseRef: base, prBaseChanges: baseChanges, parents: parents, cleanMerge: cleanMerge,
+                     prHeadSHA: head, prMergedAt: mergedAt, prBaseRef: base, prBaseSHA: head == nil ? nil : String(repeating: "f", count: 40), prBaseChanges: baseChanges, parents: parents, cleanMerge: cleanMerge,
                      matchesPRHead: head == nil ? false : matchesHead)
     }
 
@@ -135,6 +135,13 @@ import GRDB
         #expect(!Self.trusted(unproven, approvals: [Self.review("alice")]))
         let unprovenLanded = Self.commit(author: "mallory", pr: 9, head: Self.pushed, mergedAt: Self.merged, base: "main", matchesHead: false)
         #expect(!Self.trusted(unprovenLanded, engineLanded: [Self.pushed]))
+        // Ruling 40 (M4): routes (b) and (c) need the PR's base.sha themselves.
+        var noBase = Self.commit(author: "mallory", pr: 9, head: Self.pushed, mergedAt: Self.merged, base: "main")
+        #expect(Self.trusted(noBase, engineLanded: [Self.pushed]))
+        noBase.prBaseSHA = nil
+        #expect(!Self.trusted(noBase, engineLanded: [Self.pushed]))
+        noBase.prBaseSHA = "abc"
+        #expect(!Self.trusted(noBase, engineLanded: [Self.pushed]))
     }
 
     /// The content proof itself, on a real repository (Rulings X8-37, X8-38), judged against the trusted `main` tip before the PR

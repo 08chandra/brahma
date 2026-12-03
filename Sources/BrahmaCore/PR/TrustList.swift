@@ -57,7 +57,7 @@ public struct TrustList: Equatable, Sendable {
         }
         // (b) and (c): merged into the default branch, at a known head, the content proven to be the head's.
         if c.prNumber != nil, c.prMergedAt != nil, c.prBaseRef == defaultBranch, !defaultBranch.isEmpty, let head = c.prHeadSHA,
-           RemoteCommit.isSHA(head), c.matchesPRHead {
+           RemoteCommit.isSHA(head), let prBase = c.prBaseSHA, RemoteCommit.isSHA(prBase), c.matchesPRHead {
             if engineLanded.contains(head) { return true }
             if let changes = c.prBaseChanges,
                Self.currentApprovals(approvals).contains(where: { review in

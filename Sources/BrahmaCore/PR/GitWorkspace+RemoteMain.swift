@@ -52,11 +52,12 @@ extension GitWorkspace {
         return try Self.isAncestor(main, ancestor, of: descendant)
     }
 
-    /// Whether the repository has `sha` as a commit (`cat-file -e <sha>^{commit}`); a failure other than "missing" throws.
+    /// Whether the repository has `sha` as a commit (`rev-parse --verify --quiet <sha>^{commit}`: exit 1 is "missing"); any
+    /// other failure throws (Ruling 40, M3).
     public func hasCommit(_ sha: String) throws -> Bool {
         try Self.fullSHA(sha)
-        let out = try main.run(["cat-file", "-e", "\(sha)^{commit}"], allowFailure: true)
-        guard out.status == 0 || out.status == 1 || out.status == 128 else {
+        let out = try main.run(["rev-parse", "--verify", "--quiet", "\(sha)^{commit}"], allowFailure: true)
+        guard out.status == 0 || out.status == 1 else {
             throw GitError.failed(command: "cat-file -e", status: out.status, stderr: String(out.stderr.prefix(2000)))
         }
         return out.status == 0
@@ -92,5 +93,29 @@ extension GitWorkspace {
         let other = parents[0]
         guard try other == base || strictlyIsAncestor(other, of: base) || otherParentTrusted(other) else { return false }
         return try isCleanMerge(sha)
+    }
+
+    /// How many commits `to` has that `from` does not (`rev-list --count to ^from`); throws when git cannot tell.
+    public func newCommitCount(from: String, to: String) throws -> Int {
+        try Self.fullSHA(from); try Self.fullSHA(to)
+        let out = try main.run(["rev-list", "--count", to, "^\(from)", "--"], allowFailure: true)
+        guard out.status == 0, let n = Int(out.text) else {
+            throw GitError.failed(command: "rev-list --count", status: out.status, stderr: String(out.stderr.prefix(2000)))
+        }
+        return n
+    }
+
+    /// The commits `to` has that `from` does not, parents before children (`rev-list --topo-order --reverse`: Ruling 39 —
+    /// never by date, which the author sets), at most `limit`. Throws when git cannot tell.
+    public func newCommits(from: String, to: String, limit: Int) throws -> [String] {
+        try Self.fullSHA(from); try Self.fullSHA(to)
+        guard try newCommitCount(from: from, to: to) <= limit else {
+            throw GitError.failed(command: "rev-list", status: -1, stderr: "more than \(limit) new commits")
+        }
+        let out = try main.run(["rev-list", "--topo-order", "--reverse", to, "^\(from)", "--"], allowFailure: true, maxOutput: (limit + 1) * 70)
+        guard out.status == 0 else { throw GitError.failed(command: "rev-list", status: out.status, stderr: String(out.stderr.prefix(2000))) }
+        let shas = out.text.split(separator: "\n").map(String.init)
+        for sha in shas { try Self.fullSHA(sha) }
+        return shas
     }
 }

@@ -41,30 +41,28 @@ public enum GitFetchEnvironment {
         ("submodule.recurse", "false"), ("fetch.fsckObjects", "true"), ("transfer.fsckObjects", "true"),
     ]
 
-    /// Every name the child's environment may hold, exactly: the hardened base and, for the fetch itself (Ruling X8-39), the
-    /// quarantine object directory with the store as its alternate (paths; no secret).
-    public static let names: Set<String> = GitCallEnvironment.names(for: config).union(quarantineNames)
-    public static let quarantineNames: Set<String> = ["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+    /// Every name the child's environment holds, exactly (Ruling 40: the quarantine is the temporary repository's own objects
+    /// directory with the store in its `objects/info/alternates`, so no object-directory variable is needed).
+    public static let names: Set<String> = GitCallEnvironment.names(for: config)
 
-    static func make(_ base: [String: String], quarantine: URL? = nil, objects: URL? = nil) -> [String: String] {
-        var env = GitCallEnvironment.make(base, config: config)
-        if let quarantine, let objects {
-            env["GIT_OBJECT_DIRECTORY"] = quarantine.path
-            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects.path
-        }
-        return env
-    }
+    static func make(_ base: [String: String]) -> [String: String] { GitCallEnvironment.make(base, config: config) }
 }
 
 /// The fetch op (Ruling 2 and X8-17), the hardened fetch of `RepoImport` (`hardenedFetchFlags`, `hardenedFetchOptions`: fsck,
 /// no tags, no `FETCH_HEAD`, no submodule recursion, no gc) by URL and refspec — no remote is ever configured — with
 /// `GitCommand`'s forced `-c` flags (hooks off, attributes from the empty tree, every protocol but https off),
 /// `http.followRedirects=false`, `GitFetchEnvironment`, an empty engine `HOME`, and `GitCredentialCall`'s one-shot fd-3 helper
-/// for the token (never in argv, an environment, a file or a log). The refspec writes only the engine ref
-/// `refs/brahma/remote/main` (through `refs/brahma/remote/fetching`); nothing is checked out, so a fetched `.gitattributes` or
-/// `.gitmodules` is inert. Ruling X8-39: the objects land in a per-fetch quarantine (`GIT_OBJECT_DIRECTORY`, the store as its
-/// alternate, every pack kept as a pack) and move into the store only after the fetch succeeded within its caps; any failure
-/// removes the quarantine and any temporary pack git left; past `maxRepositoryBytes` no fetch starts.
+/// for the token (never in argv, an environment, a file or a log). Nothing is checked out, so a fetched `.gitattributes` or
+/// `.gitmodules` is inert.
+///
+/// Where it writes (Rulings X8-39, 40): git fetches into a temporary bare repository of its own — `<git dir>/brahma-incoming-
+/// <uuid>`, an engine-only place on the same volume (the git dir's root is not among any turn's writable paths:
+/// `SandboxScope` grants `.git/objects`, `.git/worktrees/<key>` and the item's own refs, never `.git` itself), created through
+/// `EngineFiles` and held open by descriptor — whose objects directory is the quarantine (the store its alternate, every pack
+/// kept as a pack) and whose refs hold the fetched tip. Nothing of it reaches the repository's shared refs or objects until the
+/// fetch succeeded within its caps and the quarantine is verified to be the directory it made (same device and inode); then
+/// its packs move into the store by descriptor, and only then `refs/brahma/remote/main` moves, compare-and-set on the value it
+/// had. Any failure removes the temporary repository; past `maxRepositoryBytes` no fetch starts.
 ///
 /// Bounds it sets itself (the live runner ignores `GitCommand.sizeWatch`): `timeout` (300 s, awake time), and a size watch on
 /// the quarantine (`maxGrowth`, the import's own 2 GB cap): past it the fetch is killed and nothing is kept or advanced.
@@ -78,11 +76,10 @@ public struct GitFetch: Sendable {
     /// The engine ref the remote `main` is fetched into (`refs/brahma/` is the engine's namespace): it moves only after a fetch
     /// succeeded within its caps and its objects were kept.
     public static let remoteRef = "refs/brahma/remote/main"
-    /// Where git writes the fetched tip first (its objects still in the quarantine).
+    /// Where git writes the fetched tip, inside the temporary repository only (never the shared refs).
     static let stagingRef = "refs/brahma/remote/fetching"
-    /// Ruling X8-39: the per-fetch quarantine object directory under `objects/` (`GIT_OBJECT_DIRECTORY`, the store as its
-    /// alternate), removed whatever happens.
-    static let quarantinePrefix = "incoming-brahma-"
+    /// Ruling 40: the temporary bare repository of one fetch, `<git dir>/<prefix><uuid>`, removed whatever happens.
+    static let quarantinePrefix = "brahma-incoming-"
     /// Ruling X8-39: the most bytes of objects the engine's repository may hold before it fetches no more (the owner is told
     /// once, by `RemoteMain`): twice the import's cap, room for a repository that grew past its import.
     public static let maxRepositoryBytes: Int64 = 2 * RepoImport.maxBytes
@@ -114,79 +111,119 @@ public struct GitFetch: Sendable {
         return .allowed(repo)
     }
 
+    /// One fetch of one company at a time (the caller serializes: `RemoteMain` runs one per company).
     public func run(_ r: GitFetchRequest, token: TokenHandle) throws -> GitFetchOutcome {
         if let why = Self.validate(r).refusal { return .refused(why) }
         // Ruling X8-41: the store must be real directories all the way down before anything is written into it.
         if let why = Self.storeProblem(r.gitCommonDir) { return .refused(why) }
         let objects = r.gitCommonDir.appending(path: "objects", directoryHint: .isDirectory)
-        // Ruling X8-39: past the absolute cap no fetch starts at all.
-        if EngineFiles.treeBytes(objects, stopAbove: maxRepositoryBytes) > maxRepositoryBytes {
+        // Ruling 40 (M2): the store's path goes into an alternates file, one path per line.
+        guard !objects.path.contains("\n"), !objects.path.contains(":"), !objects.path.hasPrefix("\"") else {
+            return .refused("the engine's repository path cannot be named as an alternate object store")
+        }
+        // Ruling X8-39: past the absolute cap no fetch starts at all (Ruling 40, M5: a directory that cannot be read is over it).
+        guard let held = Self.objectsBytes(objects, stopAbove: maxRepositoryBytes), held <= maxRepositoryBytes else {
             return .repositoryFull("the engine's repository holds more than \(maxRepositoryBytes) bytes of objects; Brahma fetches no more")
         }
+        // A temporary repository an earlier fetch left (a crash): this engine's own names only.
+        Self.sweep(r.gitCommonDir)
         let call = try GitCredentialCall(gitCommonDir: r.gitCommonDir, tempRoot: tempRoot, engineEnvironment: engineEnvironment,
                                          timeout: Self.timeout, prefix: "brahma-fetch")
         defer { call.close() }
-        // Ruling X8-39: the objects arrive in a quarantine of their own, kept only once the fetch succeeded within its caps.
-        let quarantineName = "\(Self.quarantinePrefix)\(UUID().uuidString)"
-        let quarantine = objects.appending(path: quarantineName, directoryHint: .isDirectory)
-        var kept = false
-        defer { if !kept { Self.discard(quarantineName, gitCommonDir: r.gitCommonDir) } }
+        // The value `remoteRef` has now: the compare-and-set's expected old value.
+        let beforeLine = try call.commandLine(["rev-parse", "--verify", "--quiet", "\(Self.remoteRef)^{commit}"])
+        guard let beforeArgs = beforeLine.value else { return .refused(beforeLine.refusal ?? "refused") }
+        let readBefore = try runner.run(args: beforeArgs.args, env: GitFetchEnvironment.make(beforeArgs.environment), credential: nil,
+                                        workingDirectory: call.callDir, timeout: Self.localTimeout, outputCap: 4096)
+        let beforeText = String(decoding: readBefore.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let before: String
+        if readBefore.status == 0, RemoteCommit.isSHA(beforeText) { before = beforeText }
+        else if readBefore.status == 1, beforeText.isEmpty, !readBefore.timedOut { before = "" }
+        else { return .failed("\(Self.remoteRef) could not be read") }
+
+        // The temporary repository: engine-only, held by descriptor from its creation.
+        let name = "\(Self.quarantinePrefix)\(UUID().uuidString)"
+        let temp = r.gitCommonDir.appending(path: name, directoryHint: .isDirectory)
+        let fd: Int32
         do {
-            try EngineFiles.directory(workspace: r.gitCommonDir, "objects/\(quarantineName)", mode: 0o700)
-            try EngineFiles.directory(workspace: r.gitCommonDir, "objects/\(quarantineName)/pack", mode: 0o700)
+            try EngineFiles.directory(workspace: r.gitCommonDir, name, mode: 0o700)
+            fd = try EngineFiles.openDirectory(workspace: r.gitCommonDir, name)
+        } catch let e as UnsafeEngineFile { return .refused("the engine's repository is not safe to fetch into: \(e.problem)") }
+        defer { close(fd); Self.discard(name, gitCommonDir: r.gitCommonDir) }
+        var made = stat()
+        guard fstat(fd, &made) == 0 else { return .failed("the fetch's temporary repository cannot be read") }
+        do {
+            for dir in ["objects/pack", "objects/info", "refs/heads", "refs/tags"] {
+                try EngineFiles.directory(workspace: r.gitCommonDir, "\(name)/\(dir)", mode: 0o700)
+            }
+            guard try EngineFiles.create(Data("ref: refs/heads/main\n".utf8), workspace: r.gitCommonDir, dir: name, name: "HEAD", mode: 0o600),
+                  try EngineFiles.create(Data((objects.path + "\n").utf8), workspace: r.gitCommonDir, dir: "\(name)/objects/info",
+                                         name: "alternates", mode: 0o600) else {
+                return .failed("the fetch's temporary repository could not be made")
+            }
         } catch let e as UnsafeEngineFile { return .refused("the engine's repository is not safe to fetch into: \(e.problem)") }
 
-        let args = try call.credentialFlags(loopback: loopbackRemote) + RepoImport.hardenedFetchFlags
+        let fetchCall = call.on(gitDir: temp)
+        let args = try fetchCall.credentialFlags(loopback: loopbackRemote) + RepoImport.hardenedFetchFlags
             + ["-c", "http.followRedirects=false", "-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1", "fetch"]
             + RepoImport.hardenedFetchOptions + [r.url, "+refs/heads/\(r.branch):\(Self.stagingRef)"]
-        let fetch = try call.commandLine(args)
+        let fetch = try fetchCall.commandLine(args)
         guard let line = fetch.value else { return .refused(fetch.refusal ?? "refused") }
-        let watch = GitSizeWatch(directory: quarantine, limit: maxGrowth)
-        let result = try runner.run(args: line.args, env: GitFetchEnvironment.make(line.environment, quarantine: quarantine, objects: objects),
-                                    credential: token, workingDirectory: call.callDir, timeout: Self.timeout, outputCap: Self.outputCap,
-                                    sizeWatch: watch)
+        let result = try runner.run(args: line.args, env: GitFetchEnvironment.make(line.environment), credential: token,
+                                    workingDirectory: call.callDir, timeout: Self.timeout, outputCap: Self.outputCap,
+                                    sizeWatch: GitSizeWatch(directory: temp, limit: maxGrowth))
+        // Ruling 40: the temporary repository is still the directory made above, before anything is measured or kept.
+        var now = stat()
+        guard lstat(temp.path, &now) == 0, now.st_mode & S_IFMT == S_IFDIR, now.st_dev == made.st_dev, now.st_ino == made.st_ino else {
+            return .refused("the fetch's temporary repository was replaced while git ran; nothing was kept")
+        }
         let stderr = GitCredentialCall.shown(result.stderr, token: token, max: Self.maxShownError)
-        let failure: GitFetchOutcome?
-        if result.oversize {
-            failure = .overCap("the fetch of the remote main grew past \(maxGrowth) bytes and was stopped")
-        } else if result.flooded {
-            failure = .failed("git's output passed \(GitSizeWatch.maxOutputBytes) bytes and the fetch was stopped")
-        } else if result.timedOut {
-            failure = .failed("git fetch timed out after \(Int(SafeGit.seconds(Self.timeout))) s")
-        } else if result.status != 0 {
-            failure = .failed(stderr.isEmpty ? "git fetch failed (\(result.status))" : stderr)
-        } else {
-            failure = nil
+        if result.oversize || EngineFiles.treeBytes(temp, stopAbove: maxGrowth) > maxGrowth {
+            return .overCap("the fetch of the remote main grew past \(maxGrowth) bytes and was stopped")
         }
-        if let failure {
-            _ = try git(call, ["update-ref", "-d", Self.stagingRef])
-            return failure
-        }
-        // Kept: the quarantine's packs move into the store, then the staging ref's tip becomes `remoteRef`.
-        let tipRead = try git(call, ["rev-parse", "--verify", "--quiet", "\(Self.stagingRef)^{commit}"], quarantine: quarantine, objects: objects)
+        if result.flooded { return .failed("git's output passed \(GitSizeWatch.maxOutputBytes) bytes and the fetch was stopped") }
+        if result.timedOut { return .failed("git fetch timed out after \(Int(SafeGit.seconds(Self.timeout))) s") }
+        guard result.status == 0 else { return .failed(stderr.isEmpty ? "git fetch failed (\(result.status))" : stderr) }
+
+        // The fetched tip, from the temporary repository.
+        let tipRead = try git(fetchCall, ["rev-parse", "--verify", "--quiet", "\(Self.stagingRef)^{commit}"])
         let tip = tipRead.map { String(decoding: $0.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-        guard tipRead?.status == 0, RemoteCommit.isSHA(tip) else {
-            _ = try git(call, ["update-ref", "-d", Self.stagingRef])
-            return .failed("the fetched remote main names no commit")
-        }
-        do { try Self.migrate(quarantineName, gitCommonDir: r.gitCommonDir) } catch let e as UnsafeEngineFile {
-            _ = try git(call, ["update-ref", "-d", Self.stagingRef])
+        guard tipRead?.status == 0, RemoteCommit.isSHA(tip) else { return .failed("the fetched remote main names no commit") }
+        // Kept: the packs move into the store, then `remoteRef` moves from the value it had.
+        do { try Self.migrate(name, gitCommonDir: r.gitCommonDir) } catch let e as UnsafeEngineFile {
             return .refused("the engine's repository is not safe to fetch into: \(e.path) \(e.problem)")
         }
-        kept = true
-        Self.discard(quarantineName, gitCommonDir: r.gitCommonDir)
-        guard let moved = try git(call, ["update-ref", Self.remoteRef, tip]), moved.status == 0 else {
-            return .failed("\(Self.remoteRef) could not be updated")
+        guard let moved = try git(call, ["update-ref", Self.remoteRef, tip, before]), moved.status == 0 else {
+            return .failed("\(Self.remoteRef) moved while the remote main was fetched; nothing was advanced")
         }
-        _ = try git(call, ["update-ref", "-d", Self.stagingRef])
         return .fetched(tip: tip)
     }
 
     /// One local git call of the fetch (no credential, no network); nil when the repository's config is refused.
-    private func git(_ call: GitCredentialCall, _ args: [String], quarantine: URL? = nil, objects: URL? = nil) throws -> GitPushProcessResult? {
+    private func git(_ call: GitCredentialCall, _ args: [String]) throws -> GitPushProcessResult? {
         guard let line = try call.commandLine(args).value else { return nil }
-        return try runner.run(args: line.args, env: GitFetchEnvironment.make(line.environment, quarantine: quarantine, objects: objects),
-                              credential: nil, workingDirectory: call.callDir, timeout: Self.localTimeout, outputCap: 4096)
+        return try runner.run(args: line.args, env: GitFetchEnvironment.make(line.environment), credential: nil,
+                              workingDirectory: call.callDir, timeout: Self.localTimeout, outputCap: 4096)
+    }
+
+    /// The bytes under `objects` (links not followed), or nil when a directory under it cannot be read (Ruling 40, M5: then it
+    /// counts as over any cap). Stops counting past `stopAbove`.
+    static func objectsBytes(_ objects: URL, stopAbove: Int64) -> Int64? {
+        var total: Int64 = 0
+        var pending = [objects.path]
+        let fm = FileManager.default
+        while let dir = pending.popLast() {
+            let names: [String]
+            do { names = try fm.contentsOfDirectory(atPath: dir) } catch { return nil }
+            for name in names {
+                let path = dir + "/" + name
+                var st = stat()
+                guard lstat(path, &st) == 0 else { return nil }
+                if st.st_mode & S_IFMT == S_IFDIR { pending.append(path) } else { total += Int64(st.st_size) }
+                if total > stopAbove { return total }
+            }
+        }
+        return total
     }
 
     /// Ruling X8-41: why the store cannot be fetched into, or nil: `objects/`, `objects/pack`, `objects/info` and every
@@ -212,7 +249,7 @@ public struct GitFetch: Sendable {
     /// before its `.idx` (git finds a pack by its index, so it never sees an index without its pack).
     static func migrate(_ quarantineName: String, gitCommonDir: URL) throws {
         let fm = FileManager.default
-        let source = "objects/\(quarantineName)"
+        let source = "\(quarantineName)/objects"
         func move(from srcRelative: String, to dstRelative: String, names: [String]) throws {
             let src = try EngineFiles.openDirectory(workspace: gitCommonDir, srcRelative)
             defer { close(src) }
@@ -241,19 +278,17 @@ public struct GitFetch: Sendable {
         }
     }
 
-    /// Removes the quarantine, and (the backstop) any temporary pack, index or quarantine git or an earlier fetch left in the
-    /// store; every removal walks from the repository without following a link.
-    static func discard(_ quarantineName: String, gitCommonDir: URL) {
-        let objects = gitCommonDir.appending(path: "objects", directoryHint: .isDirectory)
-        GitCredentialCall.remove(objects.appending(path: quarantineName), under: gitCommonDir)
-        guard storeProblem(gitCommonDir) == nil else { return }
-        let fm = FileManager.default
-        for (dir, prefixes) in [(objects, ["incoming-", quarantinePrefix]), (objects.appending(path: "pack"), ["tmp_pack_", "tmp_idx_", "tmp_rev_"])] {
-            let names: [String]
-            do { names = try fm.contentsOfDirectory(atPath: dir.path) } catch { continue }
-            for name in names where prefixes.contains(where: name.hasPrefix) {
-                GitCredentialCall.remove(dir.appending(path: name), under: gitCommonDir)
-            }
-        }
+    /// Removes one fetch's temporary repository (and the temporary packs git left in it), walking from the git dir without
+    /// following a link.
+    static func discard(_ name: String, gitCommonDir: URL) {
+        GitCredentialCall.remove(gitCommonDir.appending(path: name), under: gitCommonDir)
+    }
+
+    /// Ruling 40 (M1): removes every temporary repository of this engine's an earlier fetch left (a crash) — its own names
+    /// only; the caller runs one fetch per company at a time.
+    static func sweep(_ gitCommonDir: URL) {
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: gitCommonDir.path) } catch { return }
+        for name in names where name.hasPrefix(quarantinePrefix) { discard(name, gitCommonDir: gitCommonDir) }
     }
 }

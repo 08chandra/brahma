@@ -95,16 +95,19 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
                            "submodule.recurse": "false", "fetch.fsckObjects": "true", "transfer.fsckObjects": "true"], "\(config)")
         // Its own bounds: 300 s, and a watch on the repository's objects capped at the import's size limit.
         #expect(call.timeout == .seconds(300) && GitFetch.timeout == .seconds(300))
-        // Ruling X8-39: git writes into a per-fetch quarantine under objects/, the store its alternate; the watch measures it.
-        let objects = fx.root.appending(path: ".git/objects", directoryHint: .isDirectory).path
-        let quarantine = try #require(call.env["GIT_OBJECT_DIRECTORY"])
-        #expect(quarantine.hasPrefix(objects + "/incoming-brahma-") && call.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] == objects)
-        #expect(call.sizeWatch?.directory.path.hasPrefix(objects + "/incoming-brahma-") == true && call.sizeWatch?.limit == RepoImport.maxBytes)
-        #expect(!FileManager.default.fileExists(atPath: quarantine), "the quarantine is gone afterwards")
-        // The refs move only after: the tip read, the engine ref set, the staging ref deleted.
+        // Rulings X8-39, 40: git fetches into a temporary bare repository of its own in the engine-only git dir (its objects the
+        // quarantine, the store its alternate); the watch measures it; it is gone afterwards.
+        let gitDir = fx.root.appending(path: ".git", directoryHint: .isDirectory).path
+        let temp = try #require(call.env["GIT_DIR"])
+        #expect(temp.hasPrefix(gitDir + "/brahma-incoming-") && call.env["GIT_OBJECT_DIRECTORY"] == nil)
+        #expect(call.sizeWatch?.directory.path == temp && call.sizeWatch?.limit == RepoImport.maxBytes)
+        #expect(!FileManager.default.fileExists(atPath: temp), "the temporary repository is gone afterwards")
+        // The shared refs move once, last: the value read before, the fetch, the tip read in the temporary repository, then the
+        // compare-and-set on the value read before.
         #expect(runner.calls.map { $0.args.drop { !["fetch", "rev-parse", "update-ref"].contains($0) }.first ?? "" }
-                == ["fetch", "rev-parse", "update-ref", "update-ref"])
-        #expect(runner.calls.last?.args.suffix(2) == ["-d", "refs/brahma/remote/fetching"])
+                == ["rev-parse", "fetch", "rev-parse", "update-ref"])
+        #expect(runner.calls[0].env["GIT_DIR"] == gitDir && runner.calls[2].env["GIT_DIR"] == temp && runner.calls[3].env["GIT_DIR"] == gitDir)
+        #expect(runner.calls.last?.args.suffix(3) == ["refs/brahma/remote/main", runner.tip, runner.tip])
         // The tip is read back without the credential.
         #expect(runner.calls.filter { $0.args.contains("rev-parse") }.allSatisfy { !$0.hadCredential } && call.hadCredential)
         // A runner that cannot watch size refuses the fetch rather than run it unbounded.
@@ -145,7 +148,7 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
                        "GIT_TRACE": "/tmp/trace", "HOME": "/Users/owner", "HTTPS_PROXY": "http://proxy.invalid:1"]
         let fetch = try Self.fetch(runner, engineEnvironment: hostile)
         _ = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: Self.token)))
-        #expect(runner.calls.count == 4, "the fetch, the tip read, the engine ref set, the staging ref deleted")
+        #expect(runner.calls.count == 4, "the value before, the fetch, the tip read, the engine ref set")
         for call in runner.calls {
             for arg in call.args { #expect(!arg.contains(Self.token), "argv: \(arg)") }
             for (name, value) in call.env { #expect(!value.contains(Self.token) && !name.contains(Self.token), "env \(name)") }
@@ -267,20 +270,22 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
             #expect(EngineFiles.treeBytes(objects) == bytes)
             #expect(try fx.git(["for-each-ref", "refs/brahma/"]).isEmpty, "no engine ref moved")
         }
-        // Leftovers of a killed fetch from before this code: swept by the next failed one.
-        try FileManager.default.createDirectory(at: objects.appending(path: "pack"), withIntermediateDirectories: true)
-        try Data(count: 1024).write(to: objects.appending(path: "pack/tmp_pack_x1"))
-        try Data(count: 1024).write(to: objects.appending(path: "pack/tmp_idx_x1"))
-        try FileManager.default.createDirectory(at: objects.appending(path: "incoming-old/pack"), withIntermediateDirectories: true)
+        // The temporary repository a crashed fetch left: swept by the next one (this engine's names only).
+        let gitDir = fx.root.appending(path: ".git", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: gitDir.appending(path: "brahma-incoming-old/objects/pack"), withIntermediateDirectories: true)
+        try Data(count: 1024).write(to: gitDir.appending(path: "brahma-incoming-old/objects/pack/tmp_pack_x1"))
+        try FileManager.default.createDirectory(at: gitDir.appending(path: "someone-elses"), withIntermediateDirectories: true)
         guard case .overCap = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("not stopped"); return }
-        #expect(listing().subtracting(before).isEmpty, "\(listing().subtracting(before))")
+        #expect(listing() == before, "\(listing().subtracting(before))")
+        let left = try FileManager.default.contentsOfDirectory(atPath: gitDir.path)
+        #expect(!left.contains { $0.hasPrefix("brahma-incoming-") } && left.contains("someone-elses"))
         // Within the cap the objects are kept and the ref moves.
         fetch.maxGrowth = GitFetch.maxGrowth
         guard case .fetched(let tip) = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("not fetched"); return }
         #expect(try fx.git(["cat-file", "-t", tip]) == "commit")
         #expect(try fx.git(["for-each-ref", "--format=%(refname)", "refs/brahma/"]) == GitFetch.remoteRef)
         #expect(try fx.git(["fsck", "--connectivity-only", "--no-dangling"], allowFailure: false).isEmpty)
-        #expect(!listing().contains { $0.hasPrefix("incoming-") })
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: gitDir.path).contains { $0.hasPrefix("brahma-incoming-") })
     }
 
     /// Ruling X8-41: a store whose `objects/<xx>` or `objects/pack` is a link is refused before git starts, and nothing is
@@ -300,17 +305,17 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
             #expect(why.contains("objects/\(name)"), "\(why)")
             #expect(runner.calls.isEmpty, "\(name): no git started")
             #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty, "\(name): nothing written outside")
-            #expect(!(try FileManager.default.contentsOfDirectory(atPath: objects.path)).contains { $0.hasPrefix("incoming-") })
+            #expect(!(try FileManager.default.contentsOfDirectory(atPath: fx.root.appending(path: ".git").path)).contains { $0.hasPrefix("brahma-incoming-") })
         }
         // A normal migration: loose objects and packs move in; an object already there stays as it was.
         let fx = try Self.workspace()
         let git = fx.root.appending(path: ".git", directoryHint: .isDirectory)
-        let q = "incoming-brahma-test"
+        let q = "brahma-incoming-test"
         let fm = FileManager.default
-        try fm.createDirectory(at: git.appending(path: "objects/\(q)/pack"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: git.appending(path: "objects/\(q)/ab"), withIntermediateDirectories: true)
-        try Data("loose".utf8).write(to: git.appending(path: "objects/\(q)/ab/cdef"))
-        for ext in ["pack", "rev", "idx"] { try Data(ext.utf8).write(to: git.appending(path: "objects/\(q)/pack/pack-1.\(ext)")) }
+        try fm.createDirectory(at: git.appending(path: "\(q)/objects/pack"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: git.appending(path: "\(q)/objects/ab"), withIntermediateDirectories: true)
+        try Data("loose".utf8).write(to: git.appending(path: "\(q)/objects/ab/cdef"))
+        for ext in ["pack", "rev", "idx"] { try Data(ext.utf8).write(to: git.appending(path: "\(q)/objects/pack/pack-1.\(ext)")) }
         try fm.createDirectory(at: git.appending(path: "objects/pack"), withIntermediateDirectories: true)
         try Data("theirs".utf8).write(to: git.appending(path: "objects/pack/pack-1.idx"))
         try GitFetch.migrate(q, gitCommonDir: git)
@@ -318,17 +323,97 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         #expect(fm.contents(atPath: git.appending(path: "objects/pack/pack-1.pack").path) == Data("pack".utf8))
         #expect(fm.contents(atPath: git.appending(path: "objects/pack/pack-1.idx").path) == Data("theirs".utf8), "never overwritten")
         // A link inside the quarantine is never moved in.
-        try fm.createSymbolicLink(at: git.appending(path: "objects/\(q)/pack/pack-2.pack"), withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
+        try fm.createSymbolicLink(at: git.appending(path: "\(q)/objects/pack/pack-2.pack"), withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
         #expect(throws: UnsafeEngineFile.self) { try GitFetch.migrate(q, gitCommonDir: git) }
         #expect(!fm.fileExists(atPath: git.appending(path: "objects/pack/pack-2.pack").path))
         // A loose-object directory that is a link: the migration refuses it.
         let outside = try tempDir()
-        try fm.createDirectory(at: git.appending(path: "objects/\(q)/cd"), withIntermediateDirectories: true)
-        try Data("x".utf8).write(to: git.appending(path: "objects/\(q)/cd/ef"))
-        try fm.removeItem(at: git.appending(path: "objects/\(q)/pack/pack-2.pack"))
+        try fm.createDirectory(at: git.appending(path: "\(q)/objects/cd"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: git.appending(path: "\(q)/objects/cd/ef"))
+        try fm.removeItem(at: git.appending(path: "\(q)/objects/pack/pack-2.pack"))
         try fm.createSymbolicLink(at: git.appending(path: "objects/cd"), withDestinationURL: outside)
         #expect(throws: UnsafeEngineFile.self) { try GitFetch.migrate(q, gitCommonDir: git) }
         #expect(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
+    }
+
+    /// The live runner, with a hook run before and after the fetch itself (what a concurrent writer could do meanwhile).
+    final class HookedRunner: GitPushRunning, @unchecked Sendable {
+        let live = LivePushRunner()
+        var beforeFetch: (@Sendable (_ env: [String: String]) throws -> Void)?
+        var afterFetch: (@Sendable (_ env: [String: String]) throws -> Void)?
+        func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
+                 outputCap: Int) throws -> GitPushProcessResult {
+            try run(args: args, env: env, credential: credential, workingDirectory: workingDirectory, timeout: timeout, outputCap: outputCap, sizeWatch: nil)
+        }
+        func run(args: [String], env: [String: String], credential: TokenHandle?, workingDirectory: URL, timeout: Duration,
+                 outputCap: Int, sizeWatch: GitSizeWatch?) throws -> GitPushProcessResult {
+            let fetching = args.contains("fetch")
+            if fetching { try beforeFetch?(env) }
+            let r = try live.run(args: args, env: env, credential: credential, workingDirectory: workingDirectory, timeout: timeout,
+                                 outputCap: outputCap, sizeWatch: sizeWatch)
+            if fetching { try afterFetch?(env) }
+            return r
+        }
+    }
+
+    /// Ruling 40 (I1): the temporary repository is held by descriptor; one replaced by a link while git ran is refused —
+    /// nothing kept, no ref moved, the store unchanged, the cap not read through the link.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func replacedQuarantineIsRefused() throws {
+        let token = ["swap", "Kd3Pq8Lm"].joined(separator: "-")
+        let server = try LoopbackGitServer(token: token)
+        defer { server.stop() }
+        let bare = try server.bare(Self.repo)
+        _ = try RemoteFixture.seed(bare, files: ["a.txt": "1\n"])
+        let fx = try Self.workspace()
+        let objects = fx.root.appending(path: ".git/objects", directoryHint: .isDirectory)
+        let before = Set((FileManager.default.enumerator(atPath: objects.path)?.allObjects as? [String]) ?? [])
+        let outside = try tempDir().appending(path: "elsewhere", directoryHint: .isDirectory)
+        let runner = HookedRunner()
+        runner.beforeFetch = { env in
+            // Moved away and replaced by a link to a copy elsewhere: git follows the link.
+            let temp = URL(fileURLWithPath: env["GIT_DIR"] ?? "/nonexistent")
+            try FileManager.default.moveItem(at: temp, to: outside)
+            try FileManager.default.createSymbolicLink(at: temp, withDestinationURL: outside)
+        }
+        var fetch = GitFetch(runner: runner, tempRoot: try tempDir())
+        fetch.loopbackRemote = server.base
+        let outcome = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token)))
+        guard case .refused(let why) = outcome else { Issue.record("kept: \(outcome)"); return }
+        #expect(why.contains("replaced"), "\(why)")
+        #expect(try fx.git(["for-each-ref", "refs/brahma/"]).isEmpty, "no ref moved")
+        #expect(Set((FileManager.default.enumerator(atPath: objects.path)?.allObjects as? [String]) ?? []) == before, "the store unchanged")
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: fx.root.appending(path: ".git").path).contains { $0.hasPrefix("brahma-incoming-") })
+    }
+
+    /// Ruling 40 (I2): the fetched tip's ref lives in the temporary repository only; a failure after the fetch (here the
+    /// store's pack directory turned into a link before the objects move in) leaves the repository's refs and objects as they
+    /// were: `rev-list --all` and `fsck` stay clean.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func failedMigrationLeavesTheRepositoryClean() throws {
+        let token = ["migrate", "Rt6Hy2Bn"].joined(separator: "-")
+        let server = try LoopbackGitServer(token: token)
+        defer { server.stop() }
+        let bare = try server.bare(Self.repo)
+        _ = try RemoteFixture.seed(bare, files: ["a.txt": "1\n"])
+        let fx = try Self.workspace()
+        let pack = fx.root.appending(path: ".git/objects/pack", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: pack, withIntermediateDirectories: true)
+        let aside = try tempDir().appending(path: "pack-aside", directoryHint: .isDirectory)
+        let runner = HookedRunner()
+        runner.afterFetch = { _ in
+            try FileManager.default.moveItem(at: pack, to: aside)
+            try FileManager.default.createSymbolicLink(at: pack, withDestinationURL: aside)
+        }
+        var fetch = GitFetch(runner: runner, tempRoot: try tempDir())
+        fetch.loopbackRemote = server.base
+        guard case .refused = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("kept"); return }
+        try FileManager.default.removeItem(at: pack)
+        try FileManager.default.moveItem(at: aside, to: pack)
+        #expect(try fx.git(["for-each-ref", "refs/brahma/"]).isEmpty)
+        _ = try fx.git(["rev-list", "--all"])
+        _ = try fx.git(["fsck", "--no-dangling"])
+        #expect(try fx.git(["count-objects", "-v"]).contains("count: "))
     }
 
     /// Where a leaked token could be: files under `dirs`, and the given texts.
