@@ -28,16 +28,14 @@ public struct TrustList: Equatable, Sendable {
         return [TrustedLogin(companyId: companyId, login: key, addedBy: Sender.owner.id, addedAt: now)]
     }
 
-    /// GitHub's own account: the committer of an edit or merge made on github.com, which GitHub signs for the signed-in author.
-    public static let webFlowLogin = "web-flow"
-
     /// Whether a commit that arrived on the remote `main` is trusted (owner decision 18, spec §8.5.3). Exactly one of:
-    /// - (a) GitHub verified its signature (`verification.verified`) and the account the signature is verified for — the
-    ///   committer, or the author when GitHub itself committed on their behalf (`web-flow`) — is the author, a listed login;
-    /// - (b) a PR containing it was merged into `defaultBranch` and a listed login's latest decisive review of that PR is an
-    ///   `APPROVED` with `commit_id` equal to the PR's merged head;
-    /// - (c) a PR containing it was merged into `defaultBranch` and the PR's merged head is one of `engineLanded` (the commits
-    ///   this company's engine pushed and saw merged);
+    /// - (a) GitHub verified its signature (`verification.verified`) for the committer, and the committer is the author, a
+    ///   listed login. Ruling X8-37 (1): GitHub's own `web-flow` committer signs for whoever is signed in on github.com, and the
+    ///   author is theirs to type — never authorship; such a commit is trusted only through (b) or (c);
+    /// - (b) a PR containing it was merged into `defaultBranch`, a listed login's latest decisive review of that PR is an
+    ///   `APPROVED` with `commit_id` equal to the PR's merged head, and the engine proved the commit's content is that head's
+    ///   (`matchesPRHead`, Ruling X8-37 (2): the PR association alone never is);
+    /// - (c) as (b), but the PR's merged head is one of `engineLanded` (the commits this company's engine pushed and saw merged);
     /// - (d) it is a merge commit (more than one parent) whose parents are all in `trustedParents` and whose tree is exactly the
     ///   automatic merge of them (`cleanMerge`: no change of its own hidden in the merge).
     /// The git author header (an email anyone can type) and an `authorLogin` without a verified signature are never trust.
@@ -45,12 +43,12 @@ public struct TrustList: Equatable, Sendable {
                           trustedParents: Set<String>) -> Bool {
         // (a)
         if c.signatureVerified, let author = c.authorLogin, isTrusted(login: author), let committer = c.committerLogin,
-           Self.normalize(committer) == Self.normalize(author) || committer == Self.webFlowLogin {
+           Self.normalize(committer) == Self.normalize(author) {
             return true
         }
-        // (b) and (c): merged into the default branch, at a known head.
+        // (b) and (c): merged into the default branch, at a known head, the content proven to be the head's.
         if c.prNumber != nil, c.prMergedAt != nil, c.prBaseRef == defaultBranch, !defaultBranch.isEmpty, let head = c.prHeadSHA,
-           RemoteCommit.isSHA(head) {
+           RemoteCommit.isSHA(head), c.matchesPRHead {
             if engineLanded.contains(head) { return true }
             if Self.currentApprovals(approvals).contains(where: { $0.commitId == head && isTrusted(login: $0.user.login) }) { return true }
         }
@@ -85,7 +83,8 @@ public struct RemoteCommit: Equatable, Sendable {
     public var sha: String
     /// `author.login`: the GitHub account GitHub matched to the author header's email. Never trust by itself.
     public var authorLogin: String?
-    /// `committer.login`: the account a verified signature is verified for (`web-flow` for a commit made on github.com).
+    /// `committer.login`: the account a verified signature is verified for (`web-flow` for a commit made on github.com, which
+    /// is never authorship: Ruling X8-37).
     public var committerLogin: String?
     /// GitHub's `verification.verified`.
     public var signatureVerified: Bool
@@ -100,12 +99,17 @@ public struct RemoteCommit: Equatable, Sendable {
     public var parents: [String]
     /// A merge commit whose tree equals `git merge-tree --write-tree` of its two parents (computed in the engine's repository).
     public var cleanMerge: Bool
+    /// Ruling X8-37 (2): the engine proved, in its own repository, that this commit's content is the PR head's
+    /// (`GitWorkspace.prContentMatches`): it is the head or an ancestor of it, a squash with exactly the head's tree, or a merge
+    /// commit with the head as a parent whose tree is the clean automatic merge of its parents. False when it could not tell.
+    public var matchesPRHead: Bool
 
     public init(sha: String, authorLogin: String?, committerLogin: String?, signatureVerified: Bool, prNumber: Int? = nil,
-                prHeadSHA: String? = nil, prMergedAt: Date? = nil, prBaseRef: String? = nil, parents: [String], cleanMerge: Bool = false) {
+                prHeadSHA: String? = nil, prMergedAt: Date? = nil, prBaseRef: String? = nil, parents: [String], cleanMerge: Bool = false,
+                matchesPRHead: Bool = false) {
         self.sha = sha; self.authorLogin = authorLogin; self.committerLogin = committerLogin; self.signatureVerified = signatureVerified
         self.prNumber = prNumber; self.prHeadSHA = prHeadSHA; self.prMergedAt = prMergedAt; self.prBaseRef = prBaseRef
-        self.parents = parents; self.cleanMerge = cleanMerge
+        self.parents = parents; self.cleanMerge = cleanMerge; self.matchesPRHead = matchesPRHead
     }
 
     /// 40 lowercase hex (or 64, a SHA-256 repository).
