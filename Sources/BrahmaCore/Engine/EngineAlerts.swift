@@ -33,6 +33,10 @@ public enum EngineAlerts {
     /// The reason that keys the alert of a quarantined gateway config dir (`GatewayConfigDir.prepare`, Plan X1 Ruling 63).
     public static let gatewayConfigReason = "gateway-config"
 
+    /// The reason that keys the alert of a gateway shell prefix area that failed its per-turn check (`GatewayShellPrefix.verify`,
+    /// Plan X1 Ruling X1-42): not the directory established at engine start, a link, another owner, another mode or spelling.
+    public static let gatewayPrefixReason = "gateway-prefix"
+
     /// The reason that keys the alert about an engine file under `.brahma/` that was a link or not a regular file.
     public static let engineFileReason = "engine-file"
 

@@ -405,6 +405,9 @@ public enum ProtectedPaths {
     static let library = [
         "Library/Keychains", "Library/Cookies", "Library/Safari", "Library/Messages", "Library/Mail", "Library/Containers",
         "Library/Group Containers",
+        // Plan X1 Ruling X1-42: the engine's cache directory, which holds the Workspace/Full gateway turns' shell prefixes
+        // (`GatewayShellPrefix`): no turn reads or writes it.
+        GatewayShellPrefix.engineCacheRelative,
     ]
     static let applicationSupport = ["Google/Chrome", "BraveSoftware", "Firefox", "Microsoft Edge", "Arc", "Claude", "Slack",
                                      "1Password", "Code"]
@@ -519,12 +522,6 @@ public struct SandboxScope: Equatable, Sendable {
     /// it is not a `writable` entry: the compiler grants it like `toolchainTempWrite`. Every agent's sibling is unreadable
     /// (the root is in `denyRead`).
     public var claudeTmp: URL? = nil
-    /// `<darwinUserTemp>/brahma-gateway-prefix` (Plan X1 Rulings X1-41, 67): where the engine writes a Workspace or Full
-    /// gateway turn's shell prefix. It sits inside `toolchainTempWrite`, a sandbox `allowWrite`, so it is in `denyWrite` (the
-    /// deny inside the allowance wins) and the settings compiler also puts it in `denyRead` and the `Read` rules: a sandboxed
-    /// turn neither reads nor writes another turn's prefix. Not a `denyRead` entry of its own here, because `validate` refuses
-    /// a denied root inside an allowed entry (reads of the temp dir are already denied through its parent).
-    public var gatewayPrefixDir: URL? = nil
 
     /// Claude Code 2.1.312 uses `CLAUDE_CODE_TMPDIR` only when its path is at most this long (probed live: 33 bytes worked,
     /// 35 fell back to `/tmp/claude-<uid>`); the engine's own form is `/private/tmp/b-<uid>/<6 hex>`.
@@ -875,10 +872,6 @@ public struct SandboxScope: Equatable, Sendable {
         // Claude Code's shared temp places (its default write grant has them): never written by a turn either, so it cannot
         // plant files the owner's own sessions later read (fix round 2, B-N3).
         denyWrite += claudeShared + ["/private/tmp/claude", "/tmp/claude"].map { URL(fileURLWithPath: $0, isDirectory: false) }
-        // Plan X1 Rulings X1-41, 67: the gateway shell prefix area lives in the Darwin user temp dir, which is an allowWrite
-        // (`toolchainTempWrite`), so this deny inside it is what keeps a sandboxed turn from writing another turn's prefix.
-        let gatewayPrefixDir = darwinUserTemp.map { $0.appending(path: GatewayShellPrefix.areaName) }
-        denyWrite += gatewayPrefixDir.map(both) ?? []
         denyWrite = dedupe(denyWrite)
 
         let network = CompanyNetwork.scope(company: company, grantDomains: grants.domains, grantWebDomains: grants.webDomains)
@@ -887,7 +880,6 @@ public struct SandboxScope: Equatable, Sendable {
                                  toolchainTempWrite: darwinUserTemp.map(r))
         scope.skippedUnsafe = skipped
         scope.grantReadDirs = grantReads
-        scope.gatewayPrefixDir = gatewayPrefixDir
         if let tmpRoot {
             let tmp = tmpRoot.appending(path: String(StableHash.fnv1a64(SandboxPath.key(ws.path) + "\u{0}" + h).prefix(6)))
             guard tmp.path.utf8.count <= claudeTmpMaxLength else {

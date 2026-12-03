@@ -213,8 +213,7 @@ public enum ClaudeSettingsCompiler {
                                        + (scope.claudeTmp.map { [$0] } ?? [])),
                     // A read-only place may also be an `--add-dir`, which can carry a write grant of the CLI's own.
                     denyWrite: dedupe(scope.denyWrite + scope.readOnlyDirs),
-                    // The gateway prefix area (Rulings X1-41, 67) is read-denied here, not in `scope.denyRead`: see the field.
-                    denyRead: dedupe(scope.denyRead + gatewayPrefixForms(scope)),
+                    denyRead: dedupe(scope.denyRead),
                     allowRead: dedupe(scope.readable + scope.readOnlyDirs + [scope.cwd] + (scope.claudeTmp.map { [$0] } ?? [])))
                 s.sandbox = ClaudeSettings.Sandbox(
                     enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
@@ -225,7 +224,6 @@ public enum ClaudeSettingsCompiler {
                 allow = ["Bash", "mcp__company"] + scope.network.webDomains.map { "WebFetch(domain:\($0))" }
                 for p in unique(scope.protected.map(\.path)) { deny += rules("Read", p) + rules("Edit", p) }
                 for d in unique((scope.readOnlyDirs + scope.denyWrite).map(\.path)) { deny += rules("Edit", d) + rules("Write", d) }
-                for p in unique(gatewayPrefixForms(scope).map(\.path)) { deny += rules("Read", p) }
                 deny += sandboxedBashDenies
             }
         case .workspace:
@@ -269,13 +267,6 @@ public enum ClaudeSettingsCompiler {
     static func unique(_ items: [String]) -> [String] {
         var seen: Set<String> = []
         return items.filter { seen.insert($0).inserted }
-    }
-
-    /// The gateway prefix area (`SandboxScope.gatewayPrefixDir`, Rulings X1-41, 67) as built and resolved, like every other
-    /// deny entry; empty when the scope has no Darwin user temp dir.
-    static func gatewayPrefixForms(_ scope: SandboxScope) -> [URL] {
-        guard let dir = scope.gatewayPrefixDir else { return [] }
-        return [dir, dir.resolvedForSandbox]
     }
 
     /// Paths, in order, without repeats (compared as the sandbox compares them: case-insensitively on Darwin).

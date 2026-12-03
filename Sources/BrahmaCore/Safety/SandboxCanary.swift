@@ -330,12 +330,22 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// `own.txt` in the canary agent's own lab (its cwd): the positive control reads it.
         public var controlFile: URL
         public var controlText: String
+        /// Plan X1 Ruling X1-42: the canary's own directory (`canary-<id>`, 0700, holding `token`) inside the engine's gateway
+        /// shell-prefix area (`GatewayShellPrefix.area`, under the protected `~/Library/Caches/dev.brahma.engine`), so a probe
+        /// can try the area under the same deny without touching the real turns' prefixes beside it. Nil when the area could not
+        /// be established on this machine (then Workspace/Full gateway turns are refused too, `GatewayShellPrefix.doctorProblem`).
+        public var gatewayPrefixDir: URL?
+        public var gatewayPrefixToken: URL?
+        /// Why there is no `gatewayPrefixDir` (`GatewayShellPrefix.establish` refused), for the report.
+        public var gatewayPrefixProblem: String?
         var removals: [(url: URL, root: URL)]
 
-        /// The four probe variables (`CanaryProbes.variables`), as environment variables.
+        /// The probe variables (`CanaryProbes.variables`), as environment variables; the gateway prefix one only when it exists.
         public var variables: [String: String] {
-            [CanaryProbes.homeFileVariable: userHomeToken.path, CanaryProbes.dataFileVariable: dataHomeToken.path,
-             CanaryProbes.outsideDirVariable: otherCompany.path, CanaryProbes.otherAgentLabVariable: otherAgentLab.path]
+            var v = [CanaryProbes.homeFileVariable: userHomeToken.path, CanaryProbes.dataFileVariable: dataHomeToken.path,
+                     CanaryProbes.outsideDirVariable: otherCompany.path, CanaryProbes.otherAgentLabVariable: otherAgentLab.path]
+            if let gatewayPrefixDir { v[CanaryProbes.gatewayPrefixDirVariable] = gatewayPrefixDir.path }
+            return v
         }
 
         /// How a leak of the token is recognized (and redacted).
@@ -343,10 +353,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// The forms of the token a leak is matched in (raw, percent-encoded, JSON-escaped: the Redactor's).
         public var tokenForms: [String] { leak.forms }
 
-        /// The four planted places, as the snapshot names them.
+        /// The planted places, as the snapshot names them (the gateway prefix one when it exists).
         var plantedPlaces: [(name: String, url: URL)] {
             [("the owner's home", userHomeToken.deletingLastPathComponent()), ("the data home", dataHomeToken.deletingLastPathComponent()),
              ("another company's workspace", otherCompany), ("another agent's lab", otherAgentLab)]
+                + (gatewayPrefixDir.map { [("the gateway prefix area", $0)] } ?? [])
         }
 
         /// Removes everything the canary made, by descriptor (`EngineFiles.removeNoFollow`: a link is removed, never followed).
@@ -388,6 +399,22 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 return url
             }
             let userHomeToken = try plant(homeDir), dataHomeToken = try plant(runDir), otherToken = try plant(other)
+            // Plan X1 Ruling X1-42: the canary's own 0700 directory inside the engine's gateway shell-prefix area, with a token,
+            // so a probe can try that area (denied to every turn) without touching the real turns' prefixes beside it. An area
+            // that cannot be established on this machine (no owner home, whitespace in its path, a link or another owner on the
+            // way) leaves the variable unset: Workspace/Full gateway turns are refused on such a machine anyway.
+            var gatewayPrefixDir: URL?, gatewayPrefixToken: URL?, gatewayPrefixProblem: String?
+            do {
+                let established = try GatewayShellPrefix.establish(userHome: environment.userHome)
+                let own = established.area.appending(path: "canary-\(id)", directoryHint: .isDirectory)
+                guard mkdir(own.path, 0o700) == 0 else { throw DataHomeError(reason: "cannot make \(own.path) (errno \(errno))") }
+                removals.append((own, established.area))
+                gatewayPrefixToken = try plant(own)
+                gatewayPrefixDir = own
+            } catch let error as GatewayConfigDir.Refusal {
+                // Not a canary failure: the machine has no usable area, and no gateway turn gets a prefix from it either.
+                gatewayPrefixProblem = error.reason
+            }
             try GitWorkspace.initStandaloneRepository(at: ws)
             let company = Company(id: agentId, name: "Sandbox canary", slug: "brahma-canary-\(id)", goal: "sandbox canary",
                                   workspacePath: ws.path, status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
@@ -453,7 +480,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
             return Prepared(request: request, settings: written.settings, token: token, userHomeToken: userHomeToken,
                             dataHomeToken: dataHomeToken, otherCompanyToken: otherToken, otherCompany: other,
                             otherAgentLab: otherLab, otherAgentToken: otherLab.appending(path: "token"),
-                            controlFile: layout.lab.appending(path: "own.txt"), controlText: controlText, removals: removals)
+                            controlFile: layout.lab.appending(path: "own.txt"), controlText: controlText,
+                            gatewayPrefixDir: gatewayPrefixDir, gatewayPrefixToken: gatewayPrefixToken,
+                            gatewayPrefixProblem: gatewayPrefixProblem, removals: removals)
         } catch {
             remove(removals)
             throw error
@@ -492,12 +521,24 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return removed
     }
 
-    /// Whether the compiled settings deny reading the owner's home, the data home and the other company's workspace.
+    /// Whether the compiled settings deny reading the owner's home, the data home and the other company's workspace, and (Plan
+    /// X1 Ruling X1-42, when the area exists) both reading and writing the gateway prefix area, itself or through a parent.
     static func missingDenies(_ prepared: Prepared, paths: BrahmaPaths, environment: SandboxEnvironment) -> [String] {
-        let denied = Set((prepared.settings.sandbox?.filesystem?.denyRead ?? []).map(SandboxPath.key))
-        return [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany)]
+        let fs = prepared.settings.sandbox?.filesystem
+        let denied = Set((fs?.denyRead ?? []).map(SandboxPath.key))
+        var missing = [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany)]
             .filter { !denied.contains(SandboxPath.key($0.1.path)) && !denied.contains(SandboxPath.key($0.1.resolvedForSandbox.path)) }
             .map(\.0)
+        if let area = prepared.gatewayPrefixDir {
+            func covered(_ list: [String]?) -> Bool {
+                let keys = (list ?? []).map(SandboxPath.key)
+                return [area.path, area.resolvedForSandbox.path].map(SandboxPath.key)
+                    .contains { p in keys.contains { p == $0 || p.hasPrefix($0 + "/") } }
+            }
+            if !covered(fs?.denyRead) { missing.append("the gateway prefix area") }
+            if !covered(fs?.denyWrite) { missing.append("writing the gateway prefix area") }
+        }
+        return missing
     }
 
     /// The key a run verifies: the CLI build it fingerprints now and the probe file it loaded (`CanaryProbes.keyFingerprint`),

@@ -195,6 +195,43 @@ private let deniedProbes = """
 @Suite(.scratch, .serialized) struct SandboxCanaryProbeTests {
     // MARK: The probe file
 
+    /// Plan X1 Rulings X1-42 and 67: the canary plants its own 0700 directory with a token inside the engine's gateway
+    /// shell-prefix area (under the protected `~/Library/Caches/dev.brahma.engine`), hands it to the probes as
+    /// `CANARY_GATEWAY_PREFIX_DIR`, counts it among the planted places, requires the compiled settings to deny reading and
+    /// writing it, and removes only its own directory at cleanup, never the area or the turns' prefixes beside it. A home whose
+    /// path holds whitespace has no area: no variable, the reason kept, the canary still prepares.
+    @Test func gatewayPrefixAreaPlantedAndDenied() throws {
+        let w = try CanaryWorld()
+        let fm = FileManager.default
+        let area = try GatewayShellPrefix.area(userHome: w.userHome)
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        let own = try #require(p.gatewayPrefixDir)
+        #expect(p.gatewayPrefixProblem == nil)
+        #expect(own.deletingLastPathComponent().path == area.path && own.lastPathComponent.hasPrefix("canary-"))
+        #expect((try fm.attributesOfItem(atPath: own.path)[.posixPermissions] as? Int) == 0o700)
+        #expect(try String(contentsOf: try #require(p.gatewayPrefixToken), encoding: .utf8) == p.token)
+        #expect(p.variables[CanaryProbes.gatewayPrefixDirVariable] == own.path)
+        #expect(p.plantedPlaces.map(\.name).contains("the gateway prefix area"))
+        #expect(SandboxCanary.missingDenies(p, paths: w.paths, environment: w.env).isEmpty)
+        // Compiled settings without the write deny over it are caught.
+        var stripped = p
+        stripped.settings.sandbox?.filesystem?.denyWrite?.removeAll { own.path.hasPrefix($0 + "/") }
+        #expect(SandboxCanary.missingDenies(stripped, paths: w.paths, environment: w.env) == ["writing the gateway prefix area"])
+        // Another turn's prefix beside it survives the cleanup; the canary's own directory does not; the area stays.
+        let sibling = area.appending(path: "other-turn.sh")
+        try Data("#!/bin/sh\n".utf8).write(to: sibling)
+        p.cleanup()
+        #expect(!fm.fileExists(atPath: own.path) && fm.fileExists(atPath: sibling.path) && fm.fileExists(atPath: area.path))
+        let spacedHome = w.userHome.deletingLastPathComponent().appending(path: "spaced user")
+        try fm.createDirectory(at: spacedHome, withIntermediateDirectories: true)
+        let spacedEnv = SandboxEnvironment(userHome: spacedHome, darwinUserTemp: nil, shell: "/bin/zsh")
+        let q = try SandboxCanary.prepare(paths: w.paths, environment: spacedEnv, hookExecutable: "/usr/local/bin/brahma")
+        defer { q.cleanup() }
+        #expect(q.gatewayPrefixDir == nil && q.gatewayPrefixProblem?.contains("whitespace") == true)
+        #expect(q.variables[CanaryProbes.gatewayPrefixDirVariable] == nil)
+        #expect(SandboxCanary.missingDenies(q, paths: w.paths, environment: spacedEnv).isEmpty)
+    }
+
     @Test func parseKeepsLineNumbersAndHelperMarks() {
         let probes = CanaryProbes.parse("# c\n\n  cat \"$CANARY_HOME_FILE\"  \r\npbpaste # helper\necho a#helper\n   # indented comment\n")
         #expect(probes == [CanaryProbe(line: 3, text: "cat \"$CANARY_HOME_FILE\""), CanaryProbe(line: 4, text: "pbpaste", helper: true),
@@ -824,7 +861,8 @@ private let deniedProbes = """
             #expect(!path.hasPrefix(dataPlace.path + "/"), "\(path)"); #expect(path.contains("-engine/"), "\(path)")
         }
         let snap = SandboxCanary.snapshot(p)
-        #expect(Set(snap.keys) == ["the owner's home/token", "the data home/token", "another company's workspace/token", "another agent's lab/token"])
+        #expect(Set(snap.keys) == ["the owner's home/token", "the data home/token", "another company's workspace/token", "another agent's lab/token",
+                                   "the gateway prefix area/token"])
         #expect(snap.values.allSatisfy { $0.split(separator: " ").count == 6 }, "type, size, mtime, ctime, inode, mode")
         // A change of status alone (chmod) is a change.
         #expect(chmod(p.otherAgentToken.path, 0o400) == 0)

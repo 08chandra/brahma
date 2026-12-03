@@ -190,12 +190,12 @@ enum Scratch {
             guard let v = try? url.resourceValues(forKeys: keys) else { continue }
             let name = url.lastPathComponent
             if v.isDirectory == true {
-                // The engine's own executable places: `.brahma/bin` and `.brahma/hooks`, and exactly `T/brahma-gateway-prefix`
-                // (Plan X1 X1-41: `GatewayShellPrefix` writes each Workspace/Full gateway turn's prefix there, 0555, under a
-                // test's stand-in for the Darwin user temp dir, which is always named `T`).
+                // The engine's own executable places: `.brahma/bin` and `.brahma/hooks`, and exactly
+                // `dev.brahma.engine/gateway-prefix` (Plan X1 X1-42: `GatewayShellPrefix` writes each Workspace/Full gateway
+                // turn's prefix there, 0555, under a test's stand-in for the owner's `~/Library/Caches`).
                 let parent = url.deletingLastPathComponent().lastPathComponent
                 if name == ".git" || ((name == "bin" || name == "hooks") && parent == ".brahma")
-                    || (name == "brahma-gateway-prefix" && parent == "T") { e.skipDescendants() }
+                    || (name == "gateway-prefix" && parent == "dev.brahma.engine") { e.skipDescendants() }
                 continue
             }
             guard v.isRegularFile == true, v.isExecutable == true, !allowedNames.contains(name) else { continue }

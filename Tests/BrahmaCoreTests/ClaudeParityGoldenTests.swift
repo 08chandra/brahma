@@ -190,8 +190,6 @@ struct GoldenWorld {
         for dir in [userHome, paths.home, paths.workspaces, userTemp, canaryDir] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        // As the real Darwin user temp dir is (Plan X1 Ruling X1-41: `GatewayShellPrefix` refuses any other mode).
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: userTemp.path)  // exec-bit fixture: the Darwin temp dir is 0700
         store = try Store(path: paths.database.path)
         company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         eng = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")

@@ -72,32 +72,28 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
 @Suite(.scratch) struct SandboxScopeTests {
     // MARK: Turn scopes
 
-    /// Plan X1 Rulings X1-41, 67: the gateway shell prefix area, `<darwinUserTemp>/brahma-gateway-prefix`, sits inside the
-    /// toolchain temp dir (an allowWrite), so the scope denies it for writing (both forms) and names it for the settings
-    /// compiler, which denies it for reading too and adds the Read/Edit/Write rules; the allowance never covers it without the
-    /// deny. It is not a denied root of its own (validate would refuse one inside an allowed entry). No temp dir, no entry.
-    @Test func gatewayPrefixAreaDeniedInsideUserTemp() throws {
+    /// Plan X1 Ruling X1-42: the engine's cache directory, which holds the Workspace/Full gateway turns' shell prefixes, is a
+    /// protected path of every sandboxed turn: in denyRead and denyWrite, with Read/Edit/Write rules, and under no allowWrite or
+    /// allowRead entry (compared case-insensitively, as the volume may be). The old temp-dir entry (X1-41) is gone.
+    @Test func gatewayPrefixAreaProtected() throws {
         let w = try SandboxWorld()
         let s = try w.scope(.work)
-        let area = w.userTemp.appending(path: GatewayShellPrefix.areaName)
-        #expect(s.toolchainTempWrite?.path == w.userTemp.path && s.gatewayPrefixDir?.path == area.path)
-        #expect(s.denyWrite.paths.contains(area.path) && s.denyWrite.paths.contains(area.resolvedForSandbox.path))
-        #expect(!s.denyRead.paths.contains(area.path), "a denied root inside the toolchain temp dir would fail validate")
+        let cache = w.userHome.appending(path: GatewayShellPrefix.engineCacheRelative).path
+        let area = try GatewayShellPrefix.area(userHome: w.userHome).path
+        #expect(area.hasPrefix(cache + "/"))
+        #expect(s.protected.paths.contains(cache) && s.denyRead.paths.contains(cache) && s.denyWrite.paths.contains(cache))
+        #expect(!s.denyWrite.paths.contains { $0.hasSuffix("brahma-gateway-prefix") })
         try s.validate()
         let settings = ClaudeSettingsCompiler.compile(scope: s, profile: .sandboxed, mode: nil, mounts: [], postToolHook: nil, preToolHook: nil)
         let fs = try #require(settings.sandbox?.filesystem)
-        #expect(fs.allowWrite?.contains(w.userTemp.path) == true, "the allowance the deny is inside")
-        #expect(fs.denyWrite?.contains(area.path) == true && fs.denyRead?.contains(area.path) == true)
+        #expect(fs.denyRead?.contains(cache) == true && fs.denyWrite?.contains(cache) == true)
+        for allowed in (fs.allowWrite ?? []) + (fs.allowRead ?? []) {
+            let a = allowed.lowercased(), c = cache.lowercased()
+            #expect(a != c && !c.hasPrefix(a + "/") && !a.hasPrefix(c + "/"), "\(allowed)")
+        }
         for tool in ["Read", "Edit", "Write"] {
-            #expect(settings.permissions?.deny?.contains("\(tool)(/\(area.path)/**)") == true, "\(tool)")
+            #expect(settings.permissions?.deny?.contains("\(tool)(/\(cache)/**)") == true, "\(tool)")
         }
-        // Every allowWrite that holds the area comes with the denyWrite inside it.
-        for allowed in fs.allowWrite ?? [] where area.path.hasPrefix(allowed + "/") {
-            #expect(fs.denyWrite?.contains(where: { area.path == $0 || area.path.hasPrefix($0 + "/") }) == true, "\(allowed)")
-        }
-        let none = try SandboxScope.forTurn(layout: w.layout, paths: w.paths, otherWorkspaces: [], backupTargets: [], kind: .work,
-                                            item: w.item, company: w.company, grants: GrantInputs(), darwinUserTemp: nil, userHome: w.userHome)
-        #expect(none.gatewayPrefixDir == nil && !none.denyWrite.paths.contains { $0.hasSuffix(GatewayShellPrefix.areaName) })
     }
 
     @Test func itemTurnScopes() throws {
@@ -191,7 +187,8 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         #expect(names.contains("Library/Keychains"))
         #expect(names.contains("Library/Application Support/1Password"))
         #expect(names.last == "Library/Application Support/Code")
-        #expect(names.count == 20 + 7 + 9)
+        #expect(names.contains(GatewayShellPrefix.engineCacheRelative), "Plan X1 Ruling X1-42: the engine's cache dir is protected")
+        #expect(names.count == 20 + 8 + 9)
     }
 
     @Test func overlappingReadPathRefused() throws {

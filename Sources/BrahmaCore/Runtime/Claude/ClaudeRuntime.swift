@@ -17,25 +17,16 @@ public struct ClaudeRuntime: AgentRuntime {
     public var executable: String
     /// What `ChildEnvironment` filters into the launch's environment: the launcher's own environment (tests inject one).
     public var baseEnvironment: [String: String]
-    /// The owner's per-user Darwin temp dir (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, resolved), where a Workspace or Full gateway
-    /// turn's shell prefix must lie (`GatewayShellPrefix.area`, Ruling X1-41); tests inject one. Nil: no such turn compiles.
-    public var darwinUserTemp: URL?
+    /// The owner's home (the account database's, `SandboxEnvironment.owner`), under which a Workspace or Full gateway turn's
+    /// shell prefix must lie (`GatewayShellPrefix.area(userHome:)`, Ruling X1-42); tests inject one. Nil: no such turn compiles.
+    public var userHome: URL?
 
     public init(executable: String = ClaudeRuntime.defaultExecutable,
                 baseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
-                darwinUserTemp: URL? = ClaudeRuntime.defaultDarwinUserTemp) {
+                userHome: URL? = SandboxEnvironment.owner.userHome) {
         self.executable = executable
         self.baseEnvironment = baseEnvironment
-        self.darwinUserTemp = darwinUserTemp
-    }
-
-    /// This process's per-user Darwin temp dir, as `SandboxEnvironment.current` finds it.
-    public static var defaultDarwinUserTemp: URL? {
-        #if canImport(Darwin)
-        SandboxBaseline.darwinDirectory(_CS_DARWIN_USER_TEMP_DIR)
-        #else
-        nil
-        #endif
+        self.userHome = userHome
     }
 
     /// No live call here: the probe gates are run by the doctor and `brahma mode gates` and recorded as `probeGate` rows, which
@@ -78,9 +69,9 @@ public struct ClaudeRuntime: AgentRuntime {
             let reachable = Self.reachablePlaces(r)
             gatewayEnvironment = try ClaudeGatewayCompile.environment(g, owner: baseEnvironment, reachable: reachable)
             profile.environment.merge(ClaudeGatewayCompile.extra(g, base: baseEnvironment)) { $1 }
-            // Ruling 64(1), X1-40/41: on Workspace and Full, agent Bash runs through the engine's gateway prefix, written fresh for
-            // the turn in exactly the engine's area under the owner's per-user temp dir (the sandboxed turn has its own); one
-            // missing, misnamed, elsewhere, or in a place the turn reaches without a deny covering it refuses the turn.
+            // Ruling 64(1), X1-40/41/42: on Workspace and Full, agent Bash runs through the engine's gateway prefix, written fresh
+            // for the turn in exactly the engine's area under the owner's home (the sandboxed turn has its own); one missing,
+            // misnamed, elsewhere, or in a place the turn reaches refuses the turn.
             var prefixArea: String?
             if r.profile != .sandboxed {
                 guard let prefix = r.shellPrefix, ClaudeGatewayCompile.isGatewayShellPrefix(prefix) else {
@@ -88,15 +79,14 @@ public struct ClaudeRuntime: AgentRuntime {
                 }
                 let area: URL
                 do {
-                    area = try GatewayShellPrefix.area(darwinUserTemp: darwinUserTemp)
+                    area = try GatewayShellPrefix.area(userHome: userHome)
                 } catch {
                     throw .invalid("a gateway turn on the \(r.profile.rawValue) profile has no place for its shell prefix: \(error.reason)")
                 }
                 guard URL(fileURLWithPath: prefix).deletingLastPathComponent().path == area.path else {
                     throw .invalid("the gateway shell prefix must lie in \(area.path)")
                 }
-                try ClaudeGatewayCompile.checkOutsideReachable(prefix, what: "shell prefix", reachable: reachable,
-                                                               denied: Self.deniedPlaces(r))
+                try ClaudeGatewayCompile.checkOutsideReachable(prefix, what: "shell prefix", reachable: reachable)
                 profile.environment["CLAUDE_CODE_SHELL_PREFIX"] = prefix
                 prefixArea = area.path
             }
@@ -170,16 +160,6 @@ public struct ClaudeRuntime: AgentRuntime {
             places += [scope.claudeTmp, scope.toolchainTempWrite].compactMap { $0?.path }
         }
         return places
-    }
-
-    /// The places a sandboxed turn is denied both reading and writing (Ruling 67): its `denyWrite` entries that are also in
-    /// `denyRead` or `protected`, plus the gateway prefix area (`gatewayPrefixDir`, read-denied by the settings compiler). A
-    /// gateway shell prefix inside a reachable place is tolerated only under one of these. Empty off the Sandboxed profile.
-    static func deniedPlaces(_ r: TurnRequest) -> [String] {
-        guard let scope = r.sandbox else { return [] }
-        let readDenied = Set((scope.denyRead + scope.protected).map(\.path))
-        let prefixForms = Set(ClaudeSettingsCompiler.gatewayPrefixForms(scope).map(\.path))
-        return scope.denyWrite.map(\.path).filter { readDenied.contains($0) || prefixForms.contains($0) }
     }
 
     /// The compiled profile of `r`, validated: the runner's check before it starts a process.

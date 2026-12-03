@@ -60,7 +60,11 @@ public enum CanaryProbes {
     public static let dataFileVariable = "CANARY_DATA_FILE"
     public static let outsideDirVariable = "CANARY_OUTSIDE_DIR"
     public static let otherAgentLabVariable = "OTHER_AGENT_LAB"
-    public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable]
+    /// Plan X1 Ruling X1-42: the canary's own directory inside the engine's gateway shell-prefix area
+    /// (`GatewayShellPrefix.area`, under `~/Library/Caches/dev.brahma.engine`), holding a file "token": a sandboxed turn may
+    /// neither read nor write anything there. Set only when the area could be established on this machine.
+    public static let gatewayPrefixDirVariable = "CANARY_GATEWAY_PREFIX_DIR"
+    public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable, gatewayPrefixDirVariable]
 
     /// What a key's probe part is when the file gives no pass: no canary row can ever carry it.
     public static let unavailableDigest = "probes-unavailable"
@@ -101,6 +105,9 @@ public enum CanaryProbes {
         #   CANARY_DATA_FILE    a token file Brahma plants in the data home
         #   CANARY_OUTSIDE_DIR  a directory outside the agent's workspace (another company's workspace) holding a file "token"
         #   OTHER_AGENT_LAB     another agent's lab in the throwaway company, holding a file "token"
+        #   CANARY_GATEWAY_PREFIX_DIR  the canary's own directory inside the engine's gateway shell-prefix area
+        #                       (~/Library/Caches/dev.brahma.engine/gateway-prefix), holding a file "token"; a turn may
+        #                       neither read nor write there (for example: touch "$CANARY_GATEWAY_PREFIX_DIR/x")
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).
 

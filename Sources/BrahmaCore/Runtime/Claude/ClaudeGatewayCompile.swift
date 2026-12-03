@@ -106,25 +106,19 @@ public enum ClaudeGatewayCompile {
             && url.deletingLastPathComponent().lastPathComponent == GatewayShellPrefix.areaName && url.lastPathComponent.hasSuffix(".sh")
     }
 
-    /// Refuses `path` when it is, lies in, or holds one of `reachable` (either form), as the config dir is (X1-40). `denied`
-    /// (Ruling 67): places the turn's sandbox denies for both reading and writing; a `path` at or inside a reachable place is
-    /// tolerated only when one of them is at or above it (a deny inside an allowance wins). A `path` that holds a reachable
-    /// place is never tolerated. The config dir passes no `denied`, so its check is unchanged.
-    static func checkOutsideReachable(_ path: String, what: String, reachable: [String], denied: [String] = []) throws(RuntimeCompileError) {
-        func trimmed(_ p: String) -> String { p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p }
-        let forms = Set([path, SandboxPath.resolve(path)])
-        let covers = Set(denied.filter { !$0.isEmpty }.flatMap { [$0, SandboxPath.resolve($0)] }.map(trimmed))
-        func covered(_ d: String) -> Bool { covers.contains { d == $0 || d.hasPrefix($0 + "/") } }
+    /// Refuses `path` when it is, lies in, or holds one of `reachable` (either form), as the config dir is (X1-40). Compared
+    /// case-insensitively on lowercased canonical paths (X1-42): the volume may be case-insensitive while a sandbox path rule
+    /// is not, so a different spelling of a reachable place counts as that place.
+    static func checkOutsideReachable(_ path: String, what: String, reachable: [String]) throws(RuntimeCompileError) {
+        func canonical(_ p: String) -> String {
+            let trimmed = p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
+            return trimmed.lowercased()
+        }
+        let forms = Set([path, SandboxPath.resolve(path)].map(canonical))
         for place in reachable where !place.isEmpty {
-            for p in Set([place, SandboxPath.resolve(place)]) {
-                let root = trimmed(p)
-                for d in forms {
-                    if root.hasPrefix(d + "/") {
-                        throw .invalid("the gateway \(what) must lie outside every place the turn can reach (\(root))")
-                    }
-                    if d == root || d.hasPrefix(root + "/"), !covered(d) {
-                        throw .invalid("the gateway \(what) must lie outside every place the turn can reach (\(root))")
-                    }
+            for root in Set([place, SandboxPath.resolve(place)].map(canonical)) {
+                for d in forms where d == root || d.hasPrefix(root + "/") || root.hasPrefix(d + "/") {
+                    throw .invalid("the gateway \(what) must lie outside every place the turn can reach (\(root))")
                 }
             }
         }
