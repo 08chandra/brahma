@@ -66,10 +66,10 @@ struct RefBodyView: View {
                 FactCardView(answer: answer, timeZone: model.ownerTimeZone) { ref in RefActions.openInPreview(model: model, ref: ref) }
                     .padding(BrahmaTheme.spaceS)
             }
-        case .answer(_, let claims, let refs, let refNotes, let verified, let by, let concierge):
+        case .answer(_, let claims, let refs, let refNotes, let verified, let by, let concierge, let refLabels):
             ScrollView {
                 // Ruling C7a-1: "Concierge" only from the model's flag, never from a name.
-                AnswerClaimsView(claims: claims, refs: refs, refNotes: refNotes, verified: verified,
+                AnswerClaimsView(claims: claims, refs: refs, refNotes: refNotes, refLabels: refLabels, verified: verified,
                                  by: RefBodies.authorLabel(by: by, concierge: concierge)) { ref in
                     Task { await model.openRef(ref, origin: opened?.origin ?? .owner) }
                 }

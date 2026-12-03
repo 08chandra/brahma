@@ -146,6 +146,39 @@ import Foundation
         #expect(none.isEmpty && gone == [withheld: 1])
     }
 
+    // MARK: Item 27 — C7a M5 (fact and answer ref chips showed the kind only)
+
+    @Test func factAndAnswerRefChipsCarryGatedLabels() throws {
+        let w = try RefWorld()
+        let secret = "kx-4821-vq-" + "secret"
+        let known = [(name: "K", value: secret)]
+        let gate = GlobalSearch.TextGate(knownValues: known)
+        // The one label rule (the model's, never the view's): the ref's canonical as a final display string (inert mapping, cut),
+        // and the kind alone when it holds a stored value.
+        #expect(RefChipLabel.text(for: try w.ref("src/a.ts"), gate: gate) == "src/a.ts")
+        #expect(RefChipLabel.text(for: WorkRef(kind: .item, id: "ENG-1"), gate: gate) == "ENG-1")
+        #expect(RefChipLabel.text(for: try w.ref("src/a.ts:1-20"), gate: gate) == "src/a.ts:1-20")
+        #expect(RefChipLabel.text(for: WorkRef(kind: .file, id: "src/\(secret).ts"), gate: gate) == "FILE")
+        #expect(RefChipLabel.text(for: WorkRef(kind: .file, id: "src/[1] evil.ts"), gate: gate).contains("evil") == true)
+        #expect(!RefChipLabel.text(for: WorkRef(kind: .file, id: "src/[1] evil.ts"), gate: gate).contains("[1]"), "inert: never a citation look-alike")
+        #expect(RefChipLabel.text(for: WorkRef(kind: .file, id: String(repeating: "a", count: 400)), gate: gate).count <= RefChipLabel.max + 1)
+        // An answer body carries one label per ref, in order.
+        let refs = [try w.ref("ENG-1"), try w.ref("src/a.ts"), WorkRef(kind: .file, id: "src/\(secret).ts")]
+        var m = Message(id: "m1", companyId: w.company.id, channelId: "ch", senderId: w.eng1.id, text: "See [1] and [2].", createdAt: w.now)
+        m.kind = .showAnswer
+        let body = RefBodies.answerBody(message: m, refs: refs, by: "@eng-1", knownValues: known)
+        guard case .answer(_, _, let shownRefs, _, _, _, _, let labels) = body.content else { Issue.record("not an answer: \(body.content)"); return }
+        #expect(shownRefs.count == 3 && labels == ["ENG-1", "src/a.ts", "FILE"], "\(labels)")
+        // A fact line built by the resolver's rule carries labels for its refs; one decoded from before the field reads none.
+        let line = FactLine(text: "ENG-1 blocked", refs: refs, gate: gate)
+        #expect(line.refLabels == ["ENG-1", "src/a.ts", "FILE"])
+        let refJSON = String(decoding: try JSONEncoder().encode(WorkRef(kind: .item, id: "ENG-1")), as: UTF8.self)
+        let old = try JSONDecoder().decode(FactLine.self, from: Data(("{\"text\":\"t\",\"refs\":[" + refJSON + "]}").utf8))
+        #expect(old.refLabels.isEmpty && old.refs.count == 1)
+        let again = try JSONDecoder().decode(FactLine.self, from: try JSONEncoder().encode(line))
+        #expect(again == line)
+    }
+
     // MARK: Item 19 — C7a m-3
 
     @Test func cutStaticDiffKeepsItsWarningChip() async throws {

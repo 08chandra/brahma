@@ -5,7 +5,8 @@ import BrahmaAppModel
 /// An engine-composed fact answer (`what's blocked`, `sprint:3`; collab design §2.3): a small panel whose title strip is the
 /// answer's title (the engine's gated text, drawn as it is) with `as of HH:mm` in mono `text2`, one row per line with chips for
 /// its refs (a click opens the ref), and the engine's empty text as a mono empty state. Line text is the resolver's gated final
-/// string; a ref chip shows the ref's kind only (its canonical is not a gated display string here), and opens the ref.
+/// string; a ref chip shows the model's gated label (`FactLine.refLabels`, item 27 / C7a M5; the kind alone when a line carries
+/// none), and opens the ref.
 struct FactCardView: View {
     let answer: FactAnswer
     var timeZone: TimeZone = .current
@@ -43,8 +44,8 @@ struct FactCardView: View {
                             .foregroundStyle(BrahmaTheme.text0)
                             .lineLimit(compact ? 1 : 3)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        ForEach(Array(line.refs.enumerated()), id: \.offset) { _, ref in
-                            RefLinkChip(label: OpenedRef.kindChip(for: ref)) { open?(ref) }
+                        ForEach(Array(line.refs.enumerated()), id: \.offset) { i, ref in
+                            RefLinkChip(label: line.refLabels.indices.contains(i) ? line.refLabels[i] : OpenedRef.kindChip(for: ref)) { open?(ref) }
                         }
                     }
                     .tableRow(index: i, height: compact ? BrahmaTheme.denseRowHeight : BrahmaTheme.rowHeight)
@@ -90,10 +91,15 @@ struct AnswerClaimsView: View {
     let refs: [WorkRef]
     /// The agent's per-ref notes, gated by the model (impersonation flagged, a value withholds the note).
     var refNotes: [String?] = []
+    /// Item 27 (C7a M5): the model's gated label per ref (`RefChipLabel`); the kind alone when none is given.
+    var refLabels: [String] = []
     let verified: Bool
     /// `Concierge` or `@handle`.
     let by: String
     var open: ((WorkRef) -> Void)?
+
+    /// The chip text of ref `i`: the model's gated label, else the kind.
+    private func label(_ i: Int) -> String { refLabels.indices.contains(i) ? refLabels[i] : OpenedRef.kindChip(for: refs[i]) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
@@ -111,7 +117,7 @@ struct AnswerClaimsView: View {
                         HStack(spacing: BrahmaTheme.spaceXS) {
                             ForEach(Array(claim.cites.enumerated()), id: \.offset) { _, n in
                                 if refs.indices.contains(n - 1) {
-                                    RefLinkChip(label: "[\(n)] " + OpenedRef.kindChip(for: refs[n - 1])) { open?(refs[n - 1]) }
+                                    RefLinkChip(label: "[\(n)] " + label(n - 1)) { open?(refs[n - 1]) }
                                 }
                             }
                         }
@@ -134,7 +140,7 @@ struct AnswerClaimsView: View {
                 CapsLabel("Sources")
                 ForEach(Array(refs.enumerated()), id: \.offset) { i, ref in
                     HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                        RefLinkChip(label: "[\(i + 1)] " + OpenedRef.kindChip(for: ref)) { open?(ref) }
+                        RefLinkChip(label: "[\(i + 1)] " + label(i)) { open?(ref) }
                         if refNotes.indices.contains(i), let note = refNotes[i] {
                             RefStyle.marked(note, color: BrahmaTheme.text1).font(BrahmaTheme.body).lineLimit(2)
                         }

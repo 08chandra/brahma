@@ -47,7 +47,8 @@ public enum RefContent: Equatable, Sendable {
     /// `refNotes` are the agent's per-ref notes, gated as final strings (impersonation flagged, a value withholds the note); the refs
     /// themselves carry no `note` parameter.
     /// Ruling C7a-1: `concierge` is set only when the engine's concierge wrote the answer (its sender id), never from a name.
-    case answer(note: String, claims: [Claim], refs: [WorkRef], refNotes: [String?], verified: Bool, by: String, concierge: Bool)
+    /// Item 27 (C7a M5): `refLabels` is one `RefChipLabel` per ref (gated final strings), what the chips show.
+    case answer(note: String, claims: [Claim], refs: [WorkRef], refNotes: [String?], verified: Bool, by: String, concierge: Bool, refLabels: [String])
     case unavailable(String)
 }
 
@@ -355,6 +356,8 @@ public enum RefBodies {
             return gate.holdsSecret(flagged) ? ShowLimits.withheldNote : flagged
         }
         let refs = refs.map(OpenedRef.stripped)
+        // Item 27 (C7a M5): the chips' labels, gated final strings (never the kind alone unless the canonical holds a value).
+        let refLabels = refs.map { RefChipLabel.text(for: $0, gate: gate) }
         let citation = CitationCheck.verify(note: note, refCount: refs.count)
         let verified = message.answerVerified ?? citation.verified
         let claims = citation.claims + citation.uncited.map { Claim(text: $0, cites: []) }
@@ -373,7 +376,7 @@ public enum RefBodies {
         let header = RefHeader(title: shownTitle, subtitle: gate.final("from \(who)", max: SafeTitle.max) ?? "answer", chips: chips,
                                actions: [.copyRef, .shareTo, .askToExplain, .openInChat])
         return RefBody(header: header, content: .answer(note: note, claims: claims, refs: refs, refNotes: refNotes, verified: verified, by: who,
-                                                        concierge: concierge))
+                                                        concierge: concierge, refLabels: refLabels))
     }
 
     /// Ruling C7a-1: how a view names an answer's author — "Concierge" only when the engine's flag says so, else the author as

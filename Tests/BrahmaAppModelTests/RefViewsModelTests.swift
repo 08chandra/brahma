@@ -100,7 +100,7 @@ import Foundation
         m.kind = .showAnswer
         m.answerVerified = true
         let body = RefBodies.answerBody(message: m, refs: [try w.ref("ENG-1")], by: "@Concierge-helper", knownValues: [])
-        guard case .answer(_, _, _, _, _, let by, let concierge) = body.content else {
+        guard case .answer(_, _, _, _, _, let by, let concierge, _) = body.content else {
             Issue.record("expected an answer body, got \(body.content)")
             return
         }
@@ -120,7 +120,7 @@ import Foundation
         m.kind = .showAnswer
         m.answerVerified = true
         let body = RefBodies.answerBody(message: m, refs: [try w.ref("ENG-1")], by: "Brahma", knownValues: [])
-        guard case .answer(_, _, _, _, _, let by, let concierge) = body.content else {
+        guard case .answer(_, _, _, _, _, let by, let concierge, _) = body.content else {
             Issue.record("expected an answer body, got \(body.content)")
             return
         }

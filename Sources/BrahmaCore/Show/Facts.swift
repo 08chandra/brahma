@@ -9,14 +9,42 @@ public enum FactKind: String, CaseIterable, Codable, Sendable {
     case usage, blocked, whoIsOn, shipped, pendingAsks, sprintProgress, failingChecks
 }
 
+/// Final wave B3 (item 27, C7a M5): the ONE label a ref chip shows (fact lines, show answers, their cards) — the ref's canonical
+/// as a final display string (the display pipeline with the inert mapping, cut to `max`), then gated against the stored values
+/// (Rulings 53–56); the kind alone (`FILE`, `ITEM`) when the canonical holds one. Built by the model with the reader's gate,
+/// never by a view.
+public enum RefChipLabel {
+    public static let max = 80
+
+    public static func text(for ref: WorkRef, gate: GlobalSearch.TextGate) -> String {
+        gate.final(ref.canonical, max: max, inert: true).flatMap { $0.isEmpty ? nil : $0 } ?? ref.kind.rawValue.uppercased()
+    }
+}
+
 /// One line of a fact answer.
 public struct FactLine: Equatable, Sendable, Codable {
     /// Engine-composed; any agent text inside is flattened and cut to 80 characters.
     public var text: String
     /// At least one.
     public var refs: [WorkRef]
+    /// Item 27 (C7a M5): one `RefChipLabel` per ref (the resolver's gate); empty for a line made without one.
+    public var refLabels: [String] = []
 
-    public init(text: String, refs: [WorkRef]) { self.text = text; self.refs = refs }
+    public init(text: String, refs: [WorkRef], refLabels: [String] = []) { self.text = text; self.refs = refs; self.refLabels = refLabels }
+
+    /// The resolver's form: the labels built with its gate.
+    public init(text: String, refs: [WorkRef], gate: GlobalSearch.TextGate) {
+        self.init(text: text, refs: refs, refLabels: refs.map { RefChipLabel.text(for: $0, gate: gate) })
+    }
+
+    enum CodingKeys: String, CodingKey { case text, refs, refLabels }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decode(String.self, forKey: .text)
+        refs = try c.decode([WorkRef].self, forKey: .refs)
+        refLabels = try c.decodeIfPresent([String].self, forKey: .refLabels) ?? []
+    }
 }
 
 /// An engine-composed answer to a factual question (no LLM).
@@ -221,7 +249,7 @@ extension FactsResolver {
         /// A line, gated as composed: one whose text holds a value (only possible through an engine part) keeps its refs and
         /// reads `(withheld)`.
         func line(_ text: String, _ refs: [WorkRef]) -> FactLine {
-            FactLine(text: gate.holdsSecret(text) ? "(withheld)" : text, refs: refs)
+            FactLine(text: gate.holdsSecret(text) ? "(withheld)" : text, refs: refs, gate: gate)
         }
 
         func money(_ x: Double) -> String { String(format: "$%.2f", x) }
@@ -280,7 +308,7 @@ extension FactsResolver {
             let kept = Array(lines.prefix(FactAnswer.maxLines - 1))
             let rest = lines.dropFirst(FactAnswer.maxLines - 1)
             let refs = isAgent ? (rest.first?.refs ?? []) : [factRef]
-            return kept + [FactLine(text: "and \(rest.count) more", refs: refs)]
+            return kept + [FactLine(text: "and \(rest.count) more", refs: refs, gate: gate)]
         }
 
         func answer(_ kind: FactKind, title: String, lines: [FactLine], empty: String?) -> FactAnswer {
