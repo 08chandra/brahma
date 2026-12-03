@@ -99,9 +99,9 @@ public struct RemoteCommit: Equatable, Sendable {
     public var parents: [String]
     /// A merge commit whose tree equals `git merge-tree --write-tree` of its two parents (computed in the engine's repository).
     public var cleanMerge: Bool
-    /// Ruling X8-37 (2): the engine proved, in its own repository, that this commit's content is the PR head's
-    /// (`GitWorkspace.prContentMatches`): it is the head or an ancestor of it, a squash with exactly the head's tree, or a merge
-    /// commit with the head as a parent whose tree is the clean automatic merge of its parents. False when it could not tell.
+    /// Rulings X8-37 (2) and X8-38: the engine proved, in its own repository, that this commit's content is the PR's own
+    /// (`GitWorkspace.prContentMatches`): in the PR's range (the head or its ancestor, not on the trusted base), a squash with
+    /// exactly the head's tree, or the clean merge of a trusted first parent and the head. False when it could not tell.
     public var matchesPRHead: Bool
 
     public init(sha: String, authorLogin: String?, committerLogin: String?, signatureVerified: Bool, prNumber: Int? = nil,
