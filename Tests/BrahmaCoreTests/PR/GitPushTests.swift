@@ -214,8 +214,9 @@ import GRDB
         #expect(try push.run(request(first), token: handle) == .pushed(remoteHead: first))
         // The resubmit, rebased: not a fast-forward of the branch. A plain push is refused, never forced.
         let second = try env.commit(["a.txt": "2\n"])
-        guard case .failed(let plain) = try push.run(request(second), token: handle) else { Issue.record("a non-fast-forward pushed"); return }
-        #expect(plain.contains("[rejected]"), "\(plain)")
+        // Ruling X8-36: the refusal is read from the porcelain flag, structured — `rejected`, not a stale lease.
+        guard case .rejected(let plain, let stale1) = try push.run(request(second), token: handle) else { Issue.record("a non-fast-forward pushed"); return }
+        #expect(plain.contains("[rejected]") && !stale1, "\(plain)")
         #expect(try GitFixture.plainGit(["rev-parse", ref], in: bare) == first)
         // With the lease of the commit Brahma last pushed: it lands.
         #expect(try push.run(request(second, lease: first), token: handle) == .pushed(remoteHead: second))
@@ -224,8 +225,8 @@ import GRDB
         let theirs = try env.commit(["a.txt": "theirs\n"])
         _ = try GitFixture.plainGit(["push", "-q", "--force", bare.path, "\(theirs):\(ref)"], in: env.fx.root)
         let third = try env.commit(["a.txt": "3\n"])
-        guard case .failed(let stale) = try push.run(request(third, lease: second), token: handle) else { Issue.record("a stale lease pushed"); return }
-        #expect(stale.contains("stale info"), "\(stale)")
+        guard case .rejected(let stale, let stale2) = try push.run(request(third, lease: second), token: handle) else { Issue.record("a stale lease pushed"); return }
+        #expect(stale.contains("stale info") && stale2, "\(stale)")
         #expect(try GitFixture.plainGit(["rev-parse", ref], in: bare) == theirs)
     }
 
@@ -250,11 +251,14 @@ import GRDB
         #expect(outcome == .pushed(remoteHead: sha), "\(outcome)")
         #expect(try GitFixture.plainGit(["rev-parse", "refs/heads/brahma/A-1"], in: bare) == sha)
         #expect(!FileManager.default.fileExists(atPath: marker.path), "the planted hook ran")
-        // A wrong token is a known failure (401), never a pushed branch, and the value is not in the error.
+        // A wrong token is a credential refused (Ruling X8-36: the 401 made git tell the one-shot helper to erase it — the
+        // structured signal, no text read), never a pushed branch, and the value is not in the error.
+        let authorized = server.counts.authorized
         let wrong = try push.run(GitPushRequest(gitCommonDir: env.fx.root.appending(path: ".git"), sha: sha, ref: "refs/heads/brahma/A-2",
                                                 url: Self.repo.pushURL), token: try #require(TokenHandle(value: "not-the-token-1")))
-        guard case .failed(let why) = wrong else { Issue.record("a wrong token pushed: \(wrong)"); return }
+        guard case .credentialRefused(let why) = wrong else { Issue.record("a wrong token pushed: \(wrong)"); return }
         #expect(!why.contains("not-the-token-1"))
+        #expect(server.counts.authorized == authorized && server.counts.unauthorized > 0, "the wrong token never authorized a request")
     }
 
     /// The visibility is read for every push: a repository made public after a private connect makes the next push an ask.

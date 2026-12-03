@@ -134,13 +134,20 @@ public struct PushBranchStage: Sendable {
         switch outcome {
         case .pushed:
             return pushed(item, branch, payload)
-        case .refused(let why), .failed(let why):
-            // A lease GitHub found stale: someone else pushed to the branch since Brahma did. Held; never overwritten.
-            if let lease, why.contains("stale info") {
-                return fail(item, branch, verifiedSHA, "\(why): \(branch) on GitHub is no longer \(lease.prefix(7)), the commit Brahma last "
-                            + "pushed — someone else pushed to it; Brahma never overwrites their commits")
-            }
+        case .refused(let why):
             return fail(item, branch, verifiedSHA, why)
+        case .rejected(let summary, let staleLease):
+            // GitHub's word, for good (Ruling X8-36: the porcelain flag). A lease GitHub found stale: someone else pushed to the
+            // branch since Brahma did. Held; never overwritten.
+            if let lease, staleLease {
+                return fail(item, branch, verifiedSHA, "\(summary): \(branch) on GitHub is no longer \(lease.prefix(7)), the commit Brahma last "
+                            + "pushed — someone else pushed to it; Brahma never overwrites their commits", durable: true, origin: .remote)
+            }
+            return fail(item, branch, verifiedSHA, summary, durable: true, origin: .remote)
+        case .credentialRefused(let why):
+            return fail(item, branch, verifiedSHA, why, durable: true, origin: .remote)
+        case .failed(let why):
+            return fail(item, branch, verifiedSHA, why, durable: false, origin: .remote)
         case .unknown(let why):
             // Never a blind retry: GitHub says what the branch holds.
             do {
@@ -161,8 +168,9 @@ public struct PushBranchStage: Sendable {
     }
 
     /// The landing's record, compare-and-set (`Store.recordPushStage`): false when the landing moved on meanwhile.
-    private func record(_ item: WorkItem, branch: String, sha: String, state: PRLandingState, error: String?) throws -> Bool {
-        try store.recordPushStage(item: item, branch: branch, sha: sha, state: state, error: error, now: clock())
+    private func record(_ item: WorkItem, branch: String, sha: String, state: PRLandingState, error: String?, durable: Bool = false,
+                        origin: PRHoldOrigin = .engine) throws -> Bool {
+        try store.recordPushStage(item: item, branch: branch, sha: sha, state: state, error: error, durable: durable, origin: origin, now: clock())
     }
 
     private func pushed(_ item: WorkItem, _ branch: String, _ payload: PushPayload) -> PushBranchOutcome {
@@ -177,9 +185,12 @@ public struct PushBranchStage: Sendable {
         return .pushed(payload)
     }
 
-    private func fail(_ item: WorkItem, _ branch: String, _ sha: String, _ why: String) -> PushBranchOutcome {
+    /// Records the failure on the landing (`durable`, `origin`: Ruling X8-36, what the push's outcome knew — by default Brahma's
+    /// own passing word).
+    private func fail(_ item: WorkItem, _ branch: String, _ sha: String, _ why: String, durable: Bool = false,
+                      origin: PRHoldOrigin = .engine) -> PushBranchOutcome {
         do {
-            guard try record(item, branch: branch, sha: sha, state: .pushing, error: why) else {
+            guard try record(item, branch: branch, sha: sha, state: .pushing, error: why, durable: durable, origin: origin) else {
                 return .failed("\(why); the landing moved on meanwhile")
             }
         } catch {

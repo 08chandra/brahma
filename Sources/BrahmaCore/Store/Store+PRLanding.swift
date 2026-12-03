@@ -66,7 +66,9 @@ extension Store {
 
     /// `PushBranchStage`'s record of its own push: creates the landing at `pushing`, or changes one still `pushing` at `sha`
     /// (CAS, as `casPRLanding`). False — nothing written — when the landing moved on meanwhile.
-    func recordPushStage(item: WorkItem, branch: String, sha: String, state: PRLandingState, error: String?, now: Date) throws -> Bool {
+    /// `durable`, `origin` (Ruling X8-36): what the push's outcome knew about `error` — recorded with it, never read from its text.
+    func recordPushStage(item: WorkItem, branch: String, sha: String, state: PRLandingState, error: String?, durable: Bool = false,
+                         origin: PRHoldOrigin = .engine, now: Date) throws -> Bool {
         try writer.write { db in
             var landing: PRLanding
             if let existing = try PRLanding.fetchOne(db, key: item.id) {
@@ -78,7 +80,7 @@ extension Store {
             }
             landing.branch = branch
             landing.state = state
-            landing.lastError = error
+            if let error { landing.hold(error, durable: durable, origin: origin) } else { landing.lastError = nil }
             landing.updatedAt = now
             try landing.save(db)
             return true

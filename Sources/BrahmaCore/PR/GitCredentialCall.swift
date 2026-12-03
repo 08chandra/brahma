@@ -50,6 +50,16 @@ struct GitCredentialCall {
 
     func close() { Self.remove(callDir, under: tempRoot) }
 
+    /// The file the helper makes when git tells it to `erase` the credential it gave (Ruling X8-36): git does that exactly when
+    /// the server answered the credential with 401 (`credential_reject`), so it is the structured sign of a refused token, in
+    /// place of reading git's words. It names nothing secret (the helper never reads what `erase` carries).
+    static let rejectedMarker = "credential-rejected"
+
+    /// Whether git told the one-shot helper to erase the credential during this call (`rejectedMarker` in the call directory).
+    func credentialRejected() -> Bool {
+        FileManager.default.fileExists(atPath: callDir.appending(path: Self.rejectedMarker).path)
+    }
+
     /// The same call (directory, home, settings) for another git directory of the engine's (the fetch's temporary repository).
     func on(gitDir: URL) -> GitCredentialCall {
         var copy = self
@@ -83,7 +93,9 @@ struct GitCredentialCall {
     // MARK: Pieces
 
     /// The one-shot helper. It answers only `get` for the expected protocol and host, reads the token once from descriptor 3
-    /// (shell builtins only: the value is never in any argv), closes the descriptor and prints the credential to git.
+    /// (shell builtins only: the value is never in any argv), closes the descriptor and prints the credential to git. Told to
+    /// `erase` (git's `credential_reject`: the server answered the token with 401) it makes `rejectedMarker` beside itself,
+    /// reading nothing (Ruling X8-36); any other action is ignored.
     static func writeHelper(_ url: URL, loopback: String?) throws {
         var protocolName = "https", host = "github.com"
         if let loopback, let rest = loopback.split(separator: "/", omittingEmptySubsequences: true).dropFirst().first {
@@ -93,6 +105,7 @@ struct GitCredentialCall {
         let script = """
             #!/bin/sh
             # Brahma's one-shot GitHub credential (Ruling X8-17). It holds no secret: it reads the token once from descriptor \(credentialDescriptor).
+            [ "$1" = erase ] && : > "${0%/*}/\(rejectedMarker)"
             [ "$1" = get ] || exit 0
             p=; h=
             while IFS= read -r l && [ -n "$l" ]; do

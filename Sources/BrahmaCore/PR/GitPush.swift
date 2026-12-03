@@ -31,7 +31,15 @@ public enum GitPushOutcome: Equatable, Sendable {
     case pushed(remoteHead: String)
     /// Refused before git started (an argument, the repository's config, a commit it does not have).
     case refused(String)
-    /// Git said no (a rejection, the credential): nothing changed upstream. Sanitized git output.
+    /// GitHub refused the ref (Ruling X8-36: the `--porcelain` flag `!`, structured): the branch moved (non-fast-forward, a
+    /// lease found stale — `staleLease`), a protection or a hook declined. `summary` is git's word for it. Nothing changed
+    /// upstream, and another try with the same commit fails the same way.
+    case rejected(summary: String, staleLease: Bool)
+    /// GitHub turned the push's credential down (Ruling X8-36): git told the one-shot helper to erase the token it gave (its
+    /// `credential_reject` on a 401, `GitCredentialCall.credentialRejected`), or reported the status itself
+    /// (`credentialStatusMarkers`). Another try with the same token fails the same way. Sanitized git output.
+    case credentialRefused(String)
+    /// Git failed otherwise (exit status, output): nothing changed upstream. Sanitized git output.
     case failed(String)
     /// It may or may not have reached GitHub (a timeout, a connection lost after sending): reconciled by reading the branch,
     /// never retried blind.
@@ -178,7 +186,7 @@ public struct GitPush: Sendable {
         guard let line = pushed.value else { return .refused(pushed.refusal ?? "refused") }
         let result = try runner.run(args: line.args, env: GitPushEnvironment.make(line.environment), credential: token,
                                     workingDirectory: call.callDir, timeout: Self.timeout, outputCap: Self.outputCap)
-        return Self.outcome(result, sha: r.sha, ref: r.ref, token: token, leased: r.lease != nil)
+        return Self.outcome(result, sha: r.sha, ref: r.ref, token: token, leased: r.lease != nil, credentialRejected: call.credentialRejected())
     }
 
     // MARK: Pieces
@@ -187,7 +195,18 @@ public struct GitPush: Sendable {
     static let ambiguous = ["hung up unexpectedly", "rpc failed", "unexpected disconnect", "connection reset", "operation timed out",
                             "early eof", "broken pipe", "transfer closed", "http/2 stream", "ssl_read", "recv failure"]
 
-    static func outcome(_ result: GitPushProcessResult, sha: String, ref: String, token: TokenHandle, leased: Bool = false) -> GitPushOutcome {
+    /// Ruling X8-36, the one text match left for the credential: git's own report of the HTTP status when GitHub refuses the
+    /// token with a 403 (`The requested URL returned error: 403`; a 401 answered without `WWW-Authenticate` reads the same way).
+    /// Git exits 128 for these as for any failure and tells the helper to erase the token only on a 401 challenge, so there is
+    /// no other signal. Never GitHub's free text (`remote: Permission to …`).
+    static let credentialStatusMarkers = ["returned error: 401", "returned error: 403"]
+
+    /// Ruling X8-36, the one text match left for the lease: `--porcelain` flags the rejected ref (`!`), and only its summary
+    /// says why — `(stale info)` is git's word for a lease the branch no longer holds (someone else pushed).
+    static let staleLeaseMarker = "stale info"
+
+    static func outcome(_ result: GitPushProcessResult, sha: String, ref: String, token: TokenHandle, leased: Bool = false,
+                        credentialRejected: Bool = false) -> GitPushOutcome {
         let stderr = shown(result.stderr, token: token)
         if result.timedOut { return .unknown("git push timed out after \(Int(SafeGit.seconds(timeout))) s") }
         let lines = String(decoding: result.stdout.prefix(outputCap), as: UTF8.self).split(separator: "\n")
@@ -203,10 +222,13 @@ public struct GitPush: Sendable {
         }
         if let mine, mine.first == "!" {
             let summary = mine.split(separator: "\t").dropFirst(2).first.map(String.init) ?? "rejected"
-            return .failed(shown(Data(summary.utf8), token: token))
+            return .rejected(summary: shown(Data(summary.utf8), token: token), staleLease: leased && summary.contains(staleLeaseMarker))
         }
         if result.status == 0 { return .unknown("git push reported no result for \(ref)") }
         let lower = String(decoding: result.stderr.prefix(64 << 10), as: UTF8.self).lowercased()
+        if credentialRejected || credentialStatusMarkers.contains(where: lower.contains) {
+            return .credentialRefused(stderr.isEmpty ? "GitHub refused the push's credential" : stderr)
+        }
         if ambiguous.contains(where: lower.contains) { return .unknown(stderr.isEmpty ? "the connection was lost" : stderr) }
         return .failed(stderr.isEmpty ? "git push failed (\(result.status))" : stderr)
     }

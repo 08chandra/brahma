@@ -27,9 +27,9 @@ import Foundation
 /// not lift itself (`Store.liftsItself`); it is checked before each landing and again right before feedback is written. A
 /// GitHub error or any hold recorded by a pass backs the landing off (`firstBackoff`, doubling to `maxBackoff`; in memory, as
 /// the merge queue's) with its state kept and `lastError` saying why; an owner card being waited on is polled at the normal
-/// interval. A hold for good (`isDurableHold`: a push or open GitHub refused, the push credential refused, a PR Brahma did not
-/// open on the branch, the branch moved outside Brahma, a merge refused for good) is retried only every `maxBackoff` and raises
-/// ONE owner alert per (item, commit)
+/// interval. A hold for good (`PRLanding.durableHold`, recorded by the code that knew — Ruling X8-36: a push or open GitHub
+/// refused, the push credential refused, a PR Brahma did not open on the branch, the branch moved outside Brahma, a merge refused
+/// for good) is retried only every `maxBackoff` and raises ONE owner alert per (item, commit)
 /// (`Store.raisePRHoldAlert`, naming `brahma merge abandon-pr`); the alert resolves once the landing moves on. Every write is
 /// a compare-and-set on what the pass read (`Store.casPRLanding`, `returnPRFeedback`, `closePRLandingUpstream`).
 ///
@@ -156,7 +156,7 @@ public actor PRStep {
             guard let after, after.state.isOpen, after.pushedSHA == landing.pushedSHA, let why = after.lastError else { return .ok }
             if after.state == .open, landing.state == .mergeable || landing.state == .merging { return .ok }
             if why.hasPrefix(PRLandingMachine.waitingText("")) { return .ok }
-            return Self.isDurableHold(why) ? .durable(why) : .retry
+            return after.durableHold ? .durable(why) : .retry
         case .merged:
             await machine.complete(itemId: landing.itemId)
             let after: PRLanding?
@@ -172,31 +172,10 @@ public actor PRStep {
         }
     }
 
-    /// A hold no retry soon will lift: GitHub refused the push (`[rejected]`, `[remote rejected]`: the branch moved, a
-    /// protection hook) or the open-pr (`GitHub refused`), GitHub refused the push's credential (`isCredentialRefusal`), a PR
-    /// Brahma did not open is on the branch, the branch moved outside Brahma, a merge refused for good (no merge method allowed,
-    /// a base that is not the default branch, a refusal other than 409/405: `PRLandingMachine.mergeHeldMarker`).
-    static func isDurableHold(_ why: String) -> Bool {
-        why.contains("[rejected]") || why.contains("[remote rejected]") || why.hasPrefix("GitHub refused")
-            || why.hasPrefix("a pull request Brahma did not open") || why.hasSuffix(headMovedSuffix)
-            || why.contains(PRLandingMachine.mergeHeldMarker) || isCredentialRefusal(why)
-    }
-
-    /// Git's own words (as `GitPush` stores them: path-like words dropped) when GitHub turned the push's credential down: the
-    /// HTTP status (`The requested URL returned error: 401`/`403`), `Authentication failed for`, or no credential at all
-    /// (`could not read Username for`). Keyed on git's markers only, never on GitHub's free text. Another try with the same
-    /// token fails the same way.
-    static func isCredentialRefusal(_ why: String) -> Bool {
-        let lower = why.lowercased()
-        return ["returned error: 401", "returned error: 403", "authentication failed for", "could not read username for",
-                "could not read password for"].contains { lower.contains($0) }
-    }
-
-    /// Whether a hold carries GitHub's (or git's, talking to GitHub) own words — a refused push, the credential refused, GitHub's
-    /// refusal of an open or a merge — so the owner's alert marks it `GitHub said:`. Brahma's own hold texts are not marked.
-    static func isRemoteText(_ why: String) -> Bool {
-        why.contains("[rejected]") || why.contains("[remote rejected]") || why.contains("GitHub refused") || isCredentialRefusal(why)
-    }
+    // Ruling X8-36: a hold for good and whose words it carries are read from the landing (`durableHold`, `holdOrigin`), recorded
+    // by the code that knew — the push's porcelain flag or helper asked again (`GitPushOutcome.rejected`/`.credentialRefused`),
+    // `GitHubAPIError.rejected` on an open or a merge, the machine's own foreign-PR and merge holds, the head moved below —
+    // never matched on the text.
 
     /// The statuses an open landing records in `lastError` while it waits on GitHub (not errors: polled at the normal interval).
     static func isStatus(_ why: String) -> Bool {
@@ -241,7 +220,7 @@ public actor PRStep {
         guard pr.headSHA == landing.pushedSHA else {
             let why = "PR #\(number)'s head on GitHub is \(pr.headSHA.prefix(7)), not the pushed \(landing.pushedSHA.prefix(7)): " + Self.headMovedSuffix
             // Not recorded (the landing moved on while GitHub was read): no hold of this pass's; the next pass reads it anew.
-            guard transition(landing, { $0.lastError = why }) else { return .ok }
+            guard transition(landing, { $0.hold(why, durable: true, origin: .engine) }) else { return .ok }
             return .durable(why)
         }
         let checks: [GitHubCheckRun], reviews: [GitHubReview], trust: TrustList

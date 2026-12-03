@@ -87,5 +87,13 @@ extension Migrations {
         m.registerMigration("vX5-pr-4") { db in
             try db.alter(table: "prLanding") { t in t.add(column: "leaseSHA", .text) }
         }
+        // Task 6 (Ruling X8-36): a hold for good and whose words it carries are recorded with the hold (`PRLanding.durableHold`,
+        // `holdOrigin`), never read back from its text.
+        m.registerMigration("vX5-pr-5") { db in
+            try db.alter(table: "prLanding") { t in
+                t.add(column: "durableHold", .boolean).notNull().defaults(to: false)
+                t.add(column: "holdOrigin", .text)
+            }
+        }
     }
 }

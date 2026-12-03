@@ -81,14 +81,14 @@ extension Store {
             guard filed == 0 else { return false }
             let pr = landing.prNumber.map { "PR #\($0)" } ?? "pull request"
             try EngineAlerts.raise(store: self, db: db, text: Self.prHoldAlertText(company: company, item: item, pr: pr, why: why,
-                                                                                  remote: PRStep.isRemoteText(why)),
+                                                                                  remote: landing.holdOrigin == .remote),
                                    now: now, reason: reason, companyId: company.id)
             return true
         }
     }
 
     /// What the alert says: the hold — marked `GitHub said:` when it carries GitHub's (or git's, talking to GitHub) own words
-    /// (`remote`, `PRStep.isRemoteText`), else Brahma's own text — and the owner's two ways out.
+    /// (`remote`: the landing's `holdOrigin`, Ruling X8-36), else Brahma's own text — and the owner's two ways out.
     static func prHoldAlertText(company: Company, item: WorkItem, pr: String, why: String, remote: Bool) -> String {
         "\(company.name): \(item.key)'s \(pr) is held\(remote ? ". GitHub said: " : ": ")\(Self.flat(why, max: 300)). Brahma never overwrites "
             + "others' commits; it retries at most every "

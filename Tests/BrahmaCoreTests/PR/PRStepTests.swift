@@ -507,18 +507,30 @@ import GRDB
     }
 
     /// A push GitHub refuses for the credential (403, an authentication failure) is a hold for good: one alert, retried only
-    /// every `maxBackoff`.
+    /// every `maxBackoff`. Ruling X8-36: the classification is the push outcome's — the porcelain `!` flag, the helper asked
+    /// to erase the token, or (the one residual) git's own status word — recorded on the landing, never read back from the hold's text.
     @Test func pushAuthFailureIsAHoldForGood() async throws {
-        for why in ["remote: Permission to denied to bot. fatal: unable to access The requested URL returned error: 403",
-                    "fatal: Authentication failed for", "fatal: could not read Username for terminal prompts disabled",
-                    "The requested URL returned error: 401"] {
-            #expect(PRStep.isDurableHold(why) && PRStep.isRemoteText(why), "\(why)")
+        let token = try #require(TokenHandle(value: ["step", "token", UUID().uuidString.prefix(8)].joined(separator: "-")))
+        func classify(_ stdout: String, _ stderr: String, status: Int32 = 128, rejected: Bool = false) -> GitPushOutcome {
+            GitPush.outcome(GitPushProcessResult(status: status, stdout: Data(stdout.utf8), stderr: Data(stderr.utf8), timedOut: false),
+                            sha: String(repeating: "a", count: 40), ref: "refs/heads/brahma/X-1", token: token, credentialRejected: rejected)
         }
-        // Keyed on git's markers only, never GitHub's free text.
-        for why in ["fatal: the remote end hung up unexpectedly", "remote: Permission to the repository denied",
-                    "the pull request may not have been opened (permission to write)"] {
-            #expect(!PRStep.isDurableHold(why) && !PRStep.isCredentialRefusal(why), "\(why)")
+        // Git told the helper to erase the token (its reject after GitHub's 401): refused, whatever git printed.
+        guard case .credentialRefused = classify("", "fatal: Authentication failed for", rejected: true) else {
+            Issue.record("an erased credential is not a refusal"); return
         }
+        // Git's own status word (the residual text match, documented at `GitPush.credentialStatusMarkers`).
+        for stderr in ["remote: Permission to denied to bot. fatal: unable to access The requested URL returned error: 403",
+                       "The requested URL returned error: 401"] {
+            guard case .credentialRefused = classify("", stderr) else { Issue.record("\(stderr)"); return }
+        }
+        // The porcelain flag: rejected (for good), the lease's staleness from its summary.
+        guard case .rejected(_, false) = classify("!\t\(String(repeating: "a", count: 40)):refs/heads/brahma/X-1\t[remote rejected] (hook declined)\nDone\n", "", status: 1) else {
+            Issue.record("a porcelain ! is not a rejection"); return
+        }
+        // Never GitHub's free text, never a lost connection.
+        guard case .failed = classify("", "remote: Permission to the repository denied") else { Issue.record("free text classified"); return }
+        guard case .unknown = classify("", "fatal: the remote end hung up unexpectedly") else { Issue.record("a hang-up is not unknown"); return }
         let w = try World()
         let step = PRStep(store: w.store, machine: w.machine)
         let (item, sha) = try w.handedOff("Token refused", ["t.txt": "t\n"])
@@ -529,11 +541,62 @@ import GRDB
         #expect(w.runner.pushes.count == 1)
         let landing = try w.landing(item)
         #expect(landing.state == .pushing && landing.lastError?.contains("returned error: 403") == true, "\(landing)")
+        #expect(landing.durableHold && landing.holdOrigin == .remote, "recorded with the hold: \(landing)")
         let alerts = try Self.alerts(w.store)
         #expect(alerts.count == 1 && alerts.first?.summary.contains("GitHub said: ") == true, "\(alerts.map(\.summary))")
         await step.tick(now: Self.t0.addingTimeInterval(PRStep.firstBackoff * 4))
         #expect(w.runner.pushes.count == 1)
         await step.tick(now: Self.t0.addingTimeInterval(PRStep.maxBackoff))
         #expect(try w.runner.pushes.count == 2 && Self.alerts(w.store).count == 1)
+    }
+
+    /// Ruling X8-36: the hold's kind lives on the landing (`durableHold`, `holdOrigin`, `"vX5-pr-5"`), set by the code that knew
+    /// and reset by any plain `lastError` write; the step and the alert read it, not the text — a hold whose words look like
+    /// GitHub's but were recorded as Brahma's passing word is neither durable nor "GitHub said".
+    @Test func holdKindIsRecordedNeverReadFromText() async throws {
+        var landing = PRLanding(itemId: "i", companyId: "c", branch: "brahma/X-1", pushedSHA: String(repeating: "a", count: 40),
+                                state: .pushing, updatedAt: Self.t0)
+        #expect(!landing.durableHold && landing.holdOrigin == nil)
+        landing.hold("! [rejected] (non-fast-forward)", durable: true, origin: .remote)
+        #expect(landing.durableHold && landing.holdOrigin == .remote)
+        landing.lastError = "could not read GitHub: timeout"
+        #expect(!landing.durableHold && landing.holdOrigin == .engine, "a plain write is Brahma's passing word")
+        landing.lastError = nil
+        #expect(!landing.durableHold && landing.holdOrigin == nil)
+        // Through the store: the columns round-trip, and the step's alert reads the origin from the row.
+        let w = try World()
+        let step = PRStep(store: w.store, machine: w.machine)
+        let (item, sha) = try w.handedOff("Looks remote", ["r.txt": "r\n"])
+        try Self.inReview(w.store, item)
+        try _ = w.store.beginPRLanding(item: item, sha: sha, branch: "brahma/\(item.key)-looks-remote", now: Self.t0)
+        // A durable hold in Brahma's own words that happens to contain GitHub's markers: alerted, but not as GitHub's.
+        #expect(try w.store.casPRLanding(itemId: item.id, from: [.pushing], sha: sha, now: Self.t0) {
+            $0.hold("GitHub refused [rejected] [remote rejected] returned error: 403 — but these are Brahma's words", durable: true, origin: .engine)
+        })
+        var stored = try w.landing(item)
+        #expect(stored.durableHold && stored.holdOrigin == .engine)
+        #expect(try w.store.raisePRHoldAlert(itemId: item.id, sha: sha, why: stored.lastError ?? "", now: Self.t0))
+        let alert = try #require(try Self.alerts(w.store).first)
+        #expect(alert.summary.contains("is held: GitHub refused") && !alert.summary.contains("GitHub said"), "\(alert.summary)")
+        // A passing word with no markers at all, recorded as GitHub's and for good: durable, "GitHub said".
+        let other = try w.handedOff("Plain words", ["p.txt": "p\n"])
+        try Self.inReview(w.store, other.0)
+        try _ = w.store.beginPRLanding(item: other.0, sha: other.1, branch: "brahma/\(other.0.key)-plain", now: Self.t0)
+        #expect(try w.store.casPRLanding(itemId: other.0.id, from: [.pushing], sha: other.1, now: Self.t0) {
+            $0.hold("no marker anywhere in this text", durable: true, origin: .remote)
+        })
+        stored = try w.landing(other.0)
+        #expect(stored.durableHold && stored.holdOrigin == .remote)
+        #expect(try w.store.raisePRHoldAlert(itemId: other.0.id, sha: other.1, why: stored.lastError ?? "", now: Self.t0))
+        #expect(try Self.alerts(w.store).last?.summary.contains("is held. GitHub said: no marker anywhere") == true)
+        // The step's pass reads the flag: a plain (not durable) hold on a pushing landing is a retry, not an alert.
+        let third = try w.handedOff("Retry", ["t.txt": "t\n"])
+        try Self.inReview(w.store, third.0)
+        w.runner.mode = .hangUp
+        try _ = w.store.beginPRLanding(item: third.0, sha: third.1, branch: "brahma/\(third.0.key)-retry", now: Self.t0)
+        await step.tick(now: Self.t0)
+        let retried = try w.landing(third.0)
+        #expect(retried.state == .pushing && retried.lastError != nil && !retried.durableHold, "\(retried)")
+        #expect(try Self.alerts(w.store).count == 2, "a passing failure raises no alert")
     }
 }

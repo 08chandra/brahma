@@ -12,6 +12,15 @@ public enum PRLandingState: String, Codable, CaseIterable, Sendable, DatabaseVal
     static let closed: Set<PRLandingState> = [.merged, .closedUpstream, .abandoned]
 }
 
+/// Whose words a landing's hold carries (Ruling X8-36): recorded with the hold, never read back from its text. The owner's
+/// alert marks a `remote` hold `GitHub said:`.
+public enum PRHoldOrigin: String, Codable, Equatable, Sendable, DatabaseValueConvertible {
+    /// Brahma's own words.
+    case engine
+    /// GitHub's, or git's talking to GitHub: a refused push or credential, a refused open or merge.
+    case remote
+}
+
 /// One item's pull request on GitHub, table `prLanding` (`"vX5-pr"`). One row per item: a resubmit updates it.
 public struct PRLanding: Codable, Equatable, Sendable, FetchableRecord, PersistableRecord {
     public static let databaseTableName = "prLanding"
@@ -26,7 +35,18 @@ public struct PRLanding: Codable, Equatable, Sendable, FetchableRecord, Persista
     public var prURL: String? = nil
     public var state: PRLandingState
     public var lastPolled: Date? = nil
-    public var lastError: String? = nil
+    /// Why the landing waits or is held. A plain write is Brahma's own passing word (`durableHold` false, `holdOrigin` engine;
+    /// nil clears both); a hold for good or GitHub's words are recorded with `hold(_:durable:origin:)`.
+    public var lastError: String? = nil {
+        didSet { durableHold = false; holdOrigin = lastError == nil ? nil : .engine }
+    }
+    /// Ruling X8-36 (`"vX5-pr-5"`): the hold `lastError` records is for good — no retry soon lifts it: GitHub refused the push
+    /// (the branch moved, a stale lease, a hook), the push's credential, the open or the merge; a PR Brahma did not open is on
+    /// the branch; the branch moved outside Brahma; a merge Brahma cannot press. Set by the code that knows (a porcelain flag,
+    /// a status, the helper asked again), never read from the text.
+    public var durableHold: Bool = false
+    /// Whose words `lastError` carries (`"vX5-pr-5"`); nil when there is no hold.
+    public var holdOrigin: PRHoldOrigin? = nil
     /// The merge commit (or `pushedSHA` for a rebase merge) once GitHub reports the PR merged.
     public var mergedSHA: String? = nil
     public var updatedAt: Date
@@ -39,7 +59,7 @@ public struct PRLanding: Codable, Equatable, Sendable, FetchableRecord, Persista
 
     public init(itemId: String, companyId: String, branch: String, pushedSHA: String, prNumber: Int? = nil, prURL: String? = nil,
                 state: PRLandingState, lastPolled: Date? = nil, lastError: String? = nil, mergedSHA: String? = nil, updatedAt: Date,
-                openDigest: String? = nil, leaseSHA: String? = nil) {
+                openDigest: String? = nil, leaseSHA: String? = nil, durableHold: Bool = false, holdOrigin: PRHoldOrigin? = nil) {
         self.itemId = itemId
         self.companyId = companyId
         self.branch = branch
@@ -53,5 +73,15 @@ public struct PRLanding: Codable, Equatable, Sendable, FetchableRecord, Persista
         self.updatedAt = updatedAt
         self.openDigest = openDigest
         self.leaseSHA = leaseSHA
+        self.durableHold = durableHold
+        self.holdOrigin = lastError == nil ? nil : (holdOrigin ?? .engine)
+    }
+
+    /// Records a hold with what is known about it (Ruling X8-36): `durable` when no retry soon lifts it, `origin` whose words
+    /// `why` carries.
+    public mutating func hold(_ why: String, durable: Bool, origin: PRHoldOrigin) {
+        lastError = why
+        durableHold = durable
+        holdOrigin = origin
     }
 }

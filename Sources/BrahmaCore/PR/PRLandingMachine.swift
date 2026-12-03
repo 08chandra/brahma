@@ -58,7 +58,7 @@ public actor PRLandingMachine: PRLandingBeginning {
     }
     /// A merged landing whose item waits for the remote `main` fetch (none wired).
     static let waitingForFetchText = "PR merged; waiting for the remote main fetch"
-    /// How a merge refused for good reads (`PRStep.isDurableHold`: the owner is told once).
+    /// How a merge refused for good reads (recorded `durableHold`, Ruling X8-36: the owner is told once).
     static let mergeHeldMarker = " cannot be merged by Brahma: "
     static func mergeHeldText(_ number: Int, _ why: String) -> String { "PR #\(number)\(mergeHeldMarker)\(why)" }
 
@@ -200,7 +200,7 @@ public actor PRLandingMachine: PRLandingBeginning {
             do {
                 switch try await headPR(landing, repo, base: info.defaultBranch) {
                 case .ours(let pr): return opened(landing, from: [landing.state], pr, consuming: card)
-                case .foreign(let pr): return hold(landing, Self.foreignPRText(landing.branch, pr.number))
+                case .foreign(let pr): return hold(landing, Self.foreignPRText(landing.branch, pr.number), durable: true, origin: .engine)
                 case .none: break
                 }
             } catch {
@@ -243,20 +243,25 @@ public actor PRLandingMachine: PRLandingBeginning {
         sent.state = .opening
         sent.openDigest = digest
         let why: String
+        // Ruling X8-36: a 4xx is GitHub's refusal for good (structured: `GitHubAPIError.rejected`); anything else is unknown.
+        let refusedForGood: Bool
         do {
             let pr = try await github.openPR(repo, request)
             return opened(sent, from: [.opening], pr, consuming: card)
         } catch GitHubAPIError.rejected(let status, let message) {
             why = "GitHub refused the pull request (\(status)): \(Store.flat(message, max: 200))"
+            refusedForGood = true
         } catch {
             why = "the pull request may not have been opened (\(Store.flat("\(error)", max: 160)))"
+            refusedForGood = false
         }
         // Read back: GitHub says whether the engine's PR exists on the head (it refuses a second open PR for one head anyway).
         do {
             switch try await headPR(sent, repo, base: info.defaultBranch) {
             case .ours(let pr): opened(sent, from: [.opening], pr, consuming: card)
-            case .foreign(let pr): hold(sent, Self.foreignPRText(sent.branch, pr.number))
-            case .none: hold(sent, "\(why); no pull request for \(sent.branch) was found")
+            case .foreign(let pr): hold(sent, Self.foreignPRText(sent.branch, pr.number), durable: true, origin: .engine)
+            case .none: hold(sent, "\(why); no pull request for \(sent.branch) was found", durable: refusedForGood,
+                             origin: refusedForGood ? .remote : .engine)
             }
         } catch {
             hold(sent, "\(why); GitHub could not be read: \(Store.flat("\(error)", max: 120))")
@@ -374,11 +379,12 @@ public actor PRLandingMachine: PRLandingBeginning {
         }
         guard pr.baseRef == info.defaultBranch else {
             return hold(landing, Self.mergeHeldText(number, "its base is \(Store.flat(pr.baseRef, max: 100)), not the default branch "
-                                                    + "\(Store.flat(info.defaultBranch, max: 100)); merge it yourself or abandon the landing"))
+                                                    + "\(Store.flat(info.defaultBranch, max: 100)); merge it yourself or abandon the landing"),
+                        durable: true, origin: .engine)
         }
         guard let method = MergeMethod.preferred(info) else {
             return hold(landing, Self.mergeHeldText(number, "the repository allows no merge method (merge, squash or rebase); "
-                                                    + "allow one on GitHub, or merge it yourself"))
+                                                    + "allow one on GitHub, or merge it yourself"), durable: true, origin: .engine)
         }
         let facts = PRActionDigest.Merge(number: number, head: pr.headSHA, method: method, base: pr.baseRef)
         let action: PRActionRequest
@@ -449,7 +455,7 @@ public actor PRLandingMachine: PRLandingBeginning {
             // For good: held, the owner told once; the same request is not asked again (its approval stays `spent`).
             transition(sent, from: [.merging]) {
                 $0.state = .mergeable
-                $0.lastError = Self.mergeHeldText(number, "GitHub refused the merge (\(status)): \(Store.flat(message, max: 200))")
+                $0.hold(Self.mergeHeldText(number, "GitHub refused the merge (\(status)): \(Store.flat(message, max: 200))"), durable: true, origin: .remote)
             }
             return
         } catch {
@@ -649,9 +655,14 @@ public actor PRLandingMachine: PRLandingBeginning {
 
     // MARK: Records
 
-    /// The state stays; `lastError` says why (only while the landing is still where this pass read it).
+    /// The state stays; `lastError` says why (only while the landing is still where this pass read it). Brahma's own passing word.
     private func hold(_ landing: PRLanding, _ why: String) {
         transition(landing, from: [landing.state]) { $0.lastError = why }
+    }
+
+    /// As `hold`, recording what is known about it (Ruling X8-36): for good (`durable`), and whose words (`origin`).
+    private func hold(_ landing: PRLanding, _ why: String, durable: Bool, origin: PRHoldOrigin) {
+        transition(landing, from: [landing.state]) { $0.hold(why, durable: durable, origin: origin) }
     }
 
     /// Compare-and-set on (`states`, the landing's commit); true when written.

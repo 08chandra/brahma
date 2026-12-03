@@ -173,7 +173,7 @@ final class RecordingPushRunner: GitPushRunning, @unchecked Sendable {
         // A stale lease (someone else pushed): GitHub's refusal.
         runner.pushResult = GitPushProcessResult(status: 1, stdout: Data("!\t\(repo.sha):refs/heads/brahma/A-7-fix\t[rejected] (stale info)\nDone\n".utf8),
                                                  stderr: Data("error: failed to push some refs\n".utf8), timedOut: false)
-        #expect(try push.run(leased, token: token) == .failed("[rejected] (stale info)"))
+        #expect(try push.run(leased, token: token) == .rejected(summary: "[rejected] (stale info)", staleLease: true), "Ruling X8-36: the flag, structured")
     }
 
     @Test func envIsHardenedBaseAndCarriesNoToken() throws {
@@ -292,6 +292,40 @@ final class RecordingPushRunner: GitPushRunning, @unchecked Sendable {
         try FileManager.default.removeItem(at: dir)
     }
 
+    /// Ruling X8-36: the one-shot helper answers `get` once from descriptor 3; told to `erase` (git's `credential_reject`: the
+    /// server answered the token with 401) it makes `credential-rejected` beside itself without reading what git sends — the
+    /// structured sign of a refused credential (`GitCredentialCall.credentialRejected`). Any other action makes nothing.
+    @Test func helperErasedMarksTheRefusal() throws {
+        let dir = try tempDir().appending(path: "call", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let helper = dir.appending(path: "credential-helper")
+        try GitCredentialCall.writeHelper(helper, loopback: nil)
+        let marker = dir.appending(path: GitCredentialCall.rejectedMarker)
+        let token = ["erased", "token", UUID().uuidString.prefix(8)].joined(separator: "-")
+        let tokenFile = dir.appending(path: "token")
+        try (token + "\n").write(to: tokenFile, atomically: true, encoding: .utf8)
+        func run(_ action: String, fd3: Bool = true) throws -> String {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            let open3 = fd3 ? "exec 3<\"$1\";" : ""
+            p.arguments = ["-c", "\(open3) printf 'protocol=https\\nhost=github.com\\nusername=x\\npassword=secret-word\\n\\n' | \"$2\" \"$3\"",
+                           "_", tokenFile.path, helper.path, action]
+            let output = Pipe()
+            p.standardInput = FileHandle.nullDevice; p.standardOutput = output; p.standardError = FileHandle.nullDevice
+            try p.run()
+            let out = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
+            return out
+        }
+        #expect(try run("get") == "username=x-access-token\npassword=\(token)\n")
+        #expect(try run("store").isEmpty && !FileManager.default.fileExists(atPath: marker.path), "store makes no marker")
+        #expect(try run("get", fd3: false).isEmpty && !FileManager.default.fileExists(atPath: marker.path), "no descriptor: nothing, no marker")
+        #expect(try run("erase").isEmpty)
+        #expect(FileManager.default.fileExists(atPath: marker.path), "erase makes the marker")
+        #expect(try Data(contentsOf: marker).isEmpty, "the marker names nothing")
+        try FileManager.default.removeItem(at: dir)
+    }
+
     /// A non-zero exit that still reports the ref taken is unknown (reconciled by reading the branch), never a known failure.
     @Test func nonZeroExitWithATakenRefIsUnknown() throws {
         let repo = try Repo()
@@ -320,7 +354,7 @@ final class RecordingPushRunner: GitPushRunning, @unchecked Sendable {
         // A rejection is a known failure; a dropped connection after sending is unknown (reconciled, never retried blind).
         runner.pushResult = GitPushProcessResult(status: 1, stdout: Data("!\t\(repo.sha):refs/heads/brahma/A-7-fix\t[remote rejected] (protected)\nDone\n".utf8),
                                                  stderr: Data("error: failed to push some refs\n".utf8), timedOut: false)
-        guard case .failed = try push.run(repo.request(), token: try Self.handle()) else { Issue.record("a rejection must fail"); return }
+        guard case .rejected(_, false) = try push.run(repo.request(), token: try Self.handle()) else { Issue.record("a rejection must be rejected"); return }
         runner.pushResult = GitPushProcessResult(status: 128, stdout: Data(), stderr: Data("fatal: the remote end hung up unexpectedly\n".utf8), timedOut: false)
         guard case .unknown = try push.run(repo.request(), token: try Self.handle()) else { Issue.record("a lost connection must be unknown"); return }
         runner.pushResult = GitPushProcessResult(status: -1, stdout: Data(), stderr: Data(), timedOut: true)
