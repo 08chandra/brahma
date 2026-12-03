@@ -19,7 +19,7 @@ struct StubArchiveReader: ArchiveReader {
 /// members, a per-version scan cache, redacted copies instead of raw blobs, the owner's "view original", and an engine alert
 /// that never carries the value.
 @Suite(.scratch) struct SecretGateTests {
-    static let value = "sk_test_51abcdefgh"
+    static let value = "sk_" + "test_" + "51abcdefgh"   // built from parts (Ruling C5b-4)
     /// A value that percent-encoding changes (the first one has only unreserved characters).
     static let pass = "pa ss/w@rd:42!"
     static let known: [(name: String, value: String)] = [("STRIPE_KEY", value), ("DB_PASS", pass)]

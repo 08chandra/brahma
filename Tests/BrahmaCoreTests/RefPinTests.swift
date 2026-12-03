@@ -147,13 +147,15 @@ import Glibc
     // MARK: Fix round 1 (I5): nothing is vaulted, cached or hashed into git without a secret scan.
     // (C2b: the scan is `SecretGate`; a stored value is `WorkError.invalid`, a pattern in a text pin is a redacted copy.)
 
-    static let known: [(name: String, value: String)] = [("STRIPE_KEY", "sk_test_51abcdefgh")]
+    /// Built from parts (Ruling C5b-4): no fixture holds a literal in a provider key format.
+    static let stripe = "sk_" + "test_" + "51abcdefgh"
+    static let known: [(name: String, value: String)] = [("STRIPE_KEY", stripe)]
     static let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not itself trip a scanner
 
     @Test func snapshotsAreSecretScanned() throws {
         let cf = try CollabFixture()
         let lab = cf.workspace.appending(path: ".brahma/labs/eng-1")
-        try Data("key = sk_test_51abcdefgh\n".utf8).write(to: lab.appending(path: "known.txt"))
+        try Data("key = \(Self.stripe)\n".utf8).write(to: lab.appending(path: "known.txt"))
         try Data("aws = \(Self.aws)\nok\n".utf8).write(to: lab.appending(path: "pattern.txt"))
         var bin = Data([0, 1, 2]); bin.append(Data(Self.aws.utf8))
         try bin.write(to: lab.appending(path: "blob.dat"))
@@ -179,7 +181,7 @@ import Glibc
         let cf = try CollabFixture()
         try cf.hold()
         let wt = try cf.fx.git.ws.addWorktree(key: "ENG-1")
-        try cf.fx.git.write("src/a.ts", "const k = 'sk_test_51abcdefgh'\n", in: wt)
+        try cf.fx.git.write("src/a.ts", "const k = '\(Self.stripe)'\n", in: wt)
         func pin(_ s: String, _ id: String) throws -> WorkRef {
             try cf.store.pinRef(try cf.fx.ref(s), for: .agent(cf.fx.eng1.id), companyId: cf.c.id, messageRefId: id,
                                 knownValues: Self.known, paths: cf.paths)
@@ -195,7 +197,7 @@ import Glibc
         #expect(copy.kind == .resource && copy.params["source"] == "ENG-1:src/a.ts@worktree")
         #expect((try? cf.fx.git.git(["rev-parse", "--verify", "--quiet", "refs/brahma/shares/mr-s2"])) == nil)
         // A worktree diff holding a stored value is refused; one with a pattern keeps only its redacted text.
-        try cf.fx.git.write("src/a.ts", "one\nTWO\nthree\nsk_test_51abcdefgh\n\(Self.aws)\n", in: wt)
+        try cf.fx.git.write("src/a.ts", "one\nTWO\nthree\n\(Self.stripe)\n\(Self.aws)\n", in: wt)
         #expect(throws: WorkError.self) { try pin("ENG-1:diff@worktree", "mr-s4") }
         try cf.fx.git.write("src/a.ts", "one\nTWO\nthree\n\(Self.aws)\n", in: wt)
         let diff = try pin("ENG-1:diff@worktree", "mr-s3")
@@ -205,14 +207,14 @@ import Glibc
             try RefSnapshot.fetchOne(db, sql: "SELECT * FROM refSnapshot WHERE companyId = ? AND id = ?", arguments: [cId, id])
         })
         let patch = String(decoding: try cf.vault.read(row.vaultPath, sha256: row.sha256, maxBytes: row.bytes), as: UTF8.self)
-        #expect(patch.contains("src/a.ts") && !patch.contains("sk_test_51abcdefgh") && !patch.contains(Self.aws))
+        #expect(patch.contains("src/a.ts") && !patch.contains(Self.stripe) && !patch.contains(Self.aws))
         #expect(patch.contains("[redacted aws-key]"))
         #expect(try cf.store.resolveRef(diff, for: .agent(cf.fx.qa2.id), companyId: cId).state == .redacted)
     }
 
     @Test func openRefRedactsSecrets() throws {
         let cf = try CollabFixture()
-        try cf.commit(["src/conf.ts": Data("token = sk_test_51abcdefgh\naws = \(Self.aws)\n".utf8),
+        try cf.commit(["src/conf.ts": Data("token = \(Self.stripe)\naws = \(Self.aws)\n".utf8),
                        "src/aws.ts": Data("region = eu\naws = \(Self.aws)\n".utf8)])
         func open(_ ref: String, copy: Bool = false) throws -> OpenRefResult {
             try cf.store.openRef(companyId: cf.c.id, reader: .agent(cf.fx.eng1.id), ref: ref, lines: nil, copy: copy,

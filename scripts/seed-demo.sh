@@ -74,7 +74,8 @@ BRAHMA_DEV=1 "$B" dev access Initech --by devops-1 --kind web_domain --value doc
 BRAHMA_DEV=1 "$B" dev access Initech --by devops-1 --kind network_domain --value api.stripe.com --reason "Hit the test API" >/dev/null
 "$B" access approve Initech A-5 --scope agent --duration sprint >/dev/null
 "$B" grants revoke Initech G-2 >/dev/null
-printf 'sk_test_51SeedOnlyNotARealKey0000\n' | "$B" secret set Initech STRIPE_TEST_KEY --test >/dev/null
+# The demo key is assembled at run time so no script holds a literal in a provider key format (Ruling C5b-4).
+printf 'sk_%s_51SeedOnlyNotARealKey0000\n' test | "$B" secret set Initech STRIPE_TEST_KEY --test >/dev/null
 BRAHMA_DEV=1 "$B" dev digest Initech >/dev/null
 
 # Plan L: a web preview (python's http.server on the engine's port), a committed page on main, and hosting. The page is
