@@ -598,7 +598,10 @@ extension Store {
         }
         var out = ["[quote msg:\(message.id) · @\(sender) in \(place) · verified]"]
         let lines = Self.splitLines(message.text)
-        for line in lines.prefix(Self.quoteLines) { out.append("    | " + Self.cut(line)) }
+        // Final wave B4, item 27 (C3b M-2): a source flagged as claiming to be the owner carries the engine's prefix on its text
+        // (as the digest shows the message itself); the chip stays `verified` (the quote is; the claim is not).
+        let unverified = message.flag == OwnerImpersonation.flag ? OwnerImpersonation.digestPrefix : ""
+        for (index, line) in lines.prefix(Self.quoteLines).enumerated() { out.append("    | " + (index == 0 ? unverified : "") + Self.cut(line)) }
         if lines.count > Self.quoteLines { out.append("    | … \(lines.count - Self.quoteLines) more lines; open_ref msg:\(message.id)") }
         return out
     }

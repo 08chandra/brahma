@@ -516,10 +516,12 @@ extension Store {
         return lines
     }
 
-    /// A line as shown: controls (but tab) as spaces, cut at `maxLineBytes` bytes (on a character boundary) with `…`.
+    /// A line as shown: controls (but tab) as spaces, cut at `maxLineBytes` bytes (on a character boundary) with `…`. Final
+    /// wave B4, item 26 (final review m-2, C1a M9): the line and paragraph separators (U+2028, U+2029) and NEL (U+0085, a C1
+    /// control) are spaces too, so no quoted line carries a break the model could read as the end of the `    | ` block.
     static func cut(_ line: String) -> String {
         let clean = String(String.UnicodeScalarView(line.unicodeScalars.map {
-            CharacterSet.controlCharacters.contains($0) && $0 != "\t" ? " " : $0
+            (CharacterSet.controlCharacters.contains($0) && $0 != "\t") || $0 == "\u{2028}" || $0 == "\u{2029}" || $0 == "\u{85}" ? " " : $0
         }))
         guard clean.utf8.count > OpenRefLimits.maxLineBytes else { return clean }
         var out = ""

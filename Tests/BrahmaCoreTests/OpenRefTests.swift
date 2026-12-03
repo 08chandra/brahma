@@ -480,4 +480,13 @@ struct CollabFixture {
         // Nothing was logged for any of them.
         #expect(try cf.reads("F-1").isEmpty && cf.reads("F-99").isEmpty)
     }
+
+    /// Final wave B4, item 26 (final review m-2): a quoted line (`open_ref`, a quote) holding U+2028, U+2029 or U+0085 is shown
+    /// as one line with a space there, never a separator the model could read as a line break inside the `    | ` block.
+    @Test func lineSeparatorsNeutralizedInQuotedLines() {
+        #expect(Store.cut("a\u{2028}b\u{2029}c\u{85}d") == "a b c d")
+        #expect(Store.cut("tab\tkept") == "tab\tkept")
+        // `splitLines` splits at `\n` only: the separators stay inside one line, where `cut` neutralizes them.
+        #expect(Store.splitLines("x\u{2028}y\nz") == ["x\u{2028}y", "z"])
+    }
 }
