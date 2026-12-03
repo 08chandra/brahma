@@ -280,12 +280,12 @@ struct ChangesDiffView: View {
 
     // MARK: Review
 
-    /// The model's markers by the diff file their engine path names (`ChangedFileRow.fileIndex`, the engine's `patchIndex`).
+    /// The model's markers by the diff file the engine's identity names (item 16: the key's section IS `ChangedFileRow.fileIndex`,
+    /// the engine's `patchIndex`; never looked up by a display path two files may share).
     private var markerIndex: DiffMarkerIndex {
         var out: DiffMarkerIndex = [:]
-        for (anchor, comments) in model.markers {
-            guard let f = model.files.first(where: { $0.path == anchor.path })?.fileIndex else { continue }
-            out[f, default: [:]][anchor.side, default: [:]][anchor.line, default: []] += comments
+        for (key, comments) in model.markers {
+            out[key.section, default: [:]][key.side, default: [:]][key.line, default: []] += comments
         }
         return out
     }

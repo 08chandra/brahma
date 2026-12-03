@@ -318,12 +318,13 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         await m.refresh()
         #expect(m.comments.count == 3)
         #expect(m.markers.count == 2, "\(m.markers.keys)")
-        let placed = try #require(m.markers.first { $0.key.path == "src/a.ts" })
-        #expect(placed.key.side == "new" && placed.key.line == 3 && placed.key.lineText == "three")
-        #expect(placed.key.hunkHeader == anchor.hunkHeader && anchor.hunkHeader.hasPrefix("@@ -") && anchor.hunkHeader.hasSuffix(" @@"),
+        // Final wave B3 (item 16): keyed by the engine's file identity (the section index: src/a.ts is section 1), never the display path.
+        let placed = try #require(m.markers.first { $0.key.section == 1 })
+        #expect(placed.key == DiffMarkerKey(section: 1, side: "new", line: 3))
+        #expect(anchor.lineText == "three" && anchor.hunkHeader.hasPrefix("@@ -") && anchor.hunkHeader.hasSuffix(" @@"),
                 "the header is the numbers only, never a line of the file")
         #expect(placed.value.map(\.id) == [c.id] && placed.value.first?.text == "Why three?")
-        let revertMarker = try #require(m.markers.first { $0.key.path == "Sources/App.swift" })
+        let revertMarker = try #require(m.markers.first { $0.key.section == 0 })
         #expect(revertMarker.key.side == "old" && revertMarker.value.first?.id == revert.id && revertMarker.value.first?.kind == DiffComment.revertRequest)
         #expect(m.outdated == ["src/a.ts": 1])
         // A resolved comment leaves the markers.

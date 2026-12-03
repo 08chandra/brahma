@@ -16,6 +16,16 @@ import BrahmaCore
 /// `maxRetries` (I-2); the board reloads on its own cadence (`ChangesLimits.idleInterval`), never on the app tick (I-3); the
 /// header chips (TAINTED with a gated reason, LIVE/STALE, UNCOMMITTED, TRUNCATED, HIDDEN CHARACTERS) follow every yield (I-4,
 /// M-3); nothing is read without the minted owner principal (M-1).
+/// Item 16 (C6b N-2, C7c m-3): where a review marker sits — the engine's file identity (`ChangedFile.patchIndex`, the diff's file
+/// index), the side and the line number on that side. Never the display path, which two files may share.
+public struct DiffMarkerKey: Hashable, Sendable {
+    public var section: Int
+    public var side: String
+    public var line: Int
+
+    public init(section: Int, side: String, line: Int) { self.section = section; self.side = side; self.line = line }
+}
+
 @MainActor @Observable public final class ChangesTabModel {
     /// Where the view mode is kept, per company: `brahma.changes.mode.<companyId>` (JSON, every access `try?`).
     public static let modeKeyPrefix = "brahma.changes.mode."
@@ -59,7 +69,9 @@ import BrahmaCore
     /// The selected item's review comments (resolved ones included), and the unresolved ones of this compare placed on the
     /// diff; `outdated` counts, per path, those whose line is not in the diff any more.
     public private(set) var comments: [DiffComment] = []
-    public private(set) var markers: [DiffAnchor: [DiffComment]] = [:]
+    /// Item 16 (C6b N-2, C7c m-3): keyed by the engine's file identity (the section index), the side and the line — never by the
+    /// display path, which two files may share (both withheld, or alike after the display transform).
+    public private(set) var markers: [DiffMarkerKey: [DiffComment]] = [:]
     public private(set) var outdated: [String: Int] = [:]
     /// The diff was opened from a show answer (`params["at"]`) and has changed since the agent showed it.
     public var changedSinceShown = false
@@ -531,32 +543,37 @@ import BrahmaCore
     }
 
     /// The unresolved comments of this compare on the diff: each at the line `DiffAnchoring.relocate` finds for its text within
-    /// the re-anchor window, in the section the engine's file identity names (`patchIndex`, never the path text: I-1), keyed by the
-    /// anchor the view draws (the engine's display path, the header as numbers only); the rest count as outdated per path.
+    /// the re-anchor window, in the section the engine's file identity names (`patchIndex`, never the path text: I-1), keyed by that
+    /// section, the side and the line (item 16); the rest count as outdated per path.
     private func placeMarkers() {
         guard let snapshot, let diff else {
             markers = [:]
             outdated = [:]
             return
         }
+        (markers, outdated) = Self.place(comments, snapshot: snapshot, diff: diff, compare: compare)
+    }
+
+    /// The pure placement `placeMarkers` applies (tests feed it a snapshot whose display paths collide).
+    nonisolated static func place(_ comments: [DiffComment], snapshot: ChangesSnapshot, diff: DiffModel, compare: CompareMode)
+        -> (markers: [DiffMarkerKey: [DiffComment]], outdated: [String: Int]) {
         let canonical = compare.ref(key: snapshot.key).canonical
-        var placed: [DiffAnchor: [DiffComment]] = [:]
+        var placed: [DiffMarkerKey: [DiffComment]] = [:]
         var stale: [String: Int] = [:]
         for c in comments where c.resolvedAt == nil && c.compare == canonical {
             guard let file = snapshot.files.first(where: { $0.path == c.path }), let section = file.patchIndex, diff.files.indices.contains(section),
                   let line = DiffAnchoring.relocate(c, in: snapshot.patch, sectionIndex: section),
-                  let anchor = Self.anchor(in: diff.files[section], path: file.path, side: c.side, line: line) else {
+                  Self.anchor(in: diff.files[section], path: file.path, side: c.side, line: line) != nil else {
                 stale[c.path, default: 0] += 1
                 continue
             }
-            placed[anchor, default: []].append(c)
+            placed[DiffMarkerKey(section: section, side: c.side, line: line), default: []].append(c)
         }
-        markers = placed
-        outdated = stale
+        return (placed, stale)
     }
 
     /// The anchor of `line` on `side` of the parsed `file`, carrying the engine's display `path`; nil when that line is not shown.
-    static func anchor(in file: DiffFile, path: String, side: String, line: Int) -> DiffAnchor? {
+    nonisolated static func anchor(in file: DiffFile, path: String, side: String, line: Int) -> DiffAnchor? {
         for hunk in file.hunks {
             if let l = hunk.lines.first(where: { (side == "old" ? $0.oldNo : $0.newNo) == line }) {
                 return DiffAnchor(path: path, side: side, line: line, hunkHeader: DiffAnchoring.headerRange(hunk.header) ?? hunk.header, lineText: l.text)

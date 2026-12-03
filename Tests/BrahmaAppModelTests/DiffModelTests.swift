@@ -61,6 +61,72 @@ import BrahmaCore
         #expect(!DiffModel.parse(patch: Self.patch(adds: [4_000], dels: [0])).truncated)
     }
 
+    // MARK: Final wave B3 — item 16 (parser-differential class) and item 27 (C6 M1)
+
+    /// Item 16: a deleted file whose path holds ` b/` takes its path from `--- a/` in the engine; the app reads the same (one header
+    /// reading, `ChangesPatch.applyHeaderLine`), so the diff verifies instead of being refused whole.
+    @Test func deletedFileWithBSlashInPathAgrees() {
+        let path = "docs/a b/notes.md"
+        let patch = "diff --git a/\(path) b/\(path)\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/\(path)\t\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n"
+        let m = DiffModel.parse(patch: patch)
+        let engine = ChangesPatch.identity(patch)
+        #expect(engine.paths == [path] && m.files.map(\.path) == [path], "\(m.files.map(\.path))")
+        #expect(ChangesTabModel.verify(m, paths: engine.paths, hunks: engine.hunks) == nil)
+        #expect(m.files[0].removed == 2 && m.files[0].hunks[0].lines.map(\.oldNo) == [1, 2])
+        // A rename still carries its old path (the app's own field; not part of the identity).
+        let renamed = DiffModel.parse(patch: Self.patch(adds: [1], dels: [1], rename: true))
+        #expect(renamed.files[0].oldPath == "src/old0.swift" && renamed.files[0].path == "src/file0.swift")
+    }
+
+    /// Item 16: a CRLF patch — `@@ … @@\r` headers and `\r`-ended lines. The app splits with the engine's splitter and shows the
+    /// engine's line text (one trailing CR read as the line ending), so both read the same header and the same lines; the header is
+    /// read (not (0, 0)), and the shown rows mark the CR ending (M-4).
+    @Test func crlfPatchAgreesWithTheEngine() {
+        let patch = "diff --git a/w.txt b/w.txt\r\n--- a/w.txt\r\n+++ b/w.txt\r\n@@ -1,2 +1,2 @@\r\n one\r\n-two\r\n+TWO\r\n"
+        let m = DiffModel.parse(patch: patch)
+        let engine = ChangesPatch.identity(patch)
+        #expect(m.files.map(\.path) == engine.paths && m.files.count == 1, "\(m.files.map(\.path)) vs \(engine.paths)")
+        #expect(ChangesTabModel.verify(m, paths: engine.paths, hunks: engine.hunks) == nil)
+        #expect(engine.hunks == [[HunkSpan(oldStart: 1, newStart: 1, old: 2, new: 2, shown: 3)]], "the header is read despite its CR: \(engine.hunks)")
+        let lines = m.files[0].hunks[0].lines
+        #expect(lines.map(\.text) == ["one", "two", "TWO"] && lines.allSatisfy(\.endsWithCR), "\(lines)")
+        #expect(lines.map(\.oldNo) == [1, 2, nil] && lines.map(\.newNo) == [1, nil, 2])
+        #expect(DiffAnchoring.starts("@@ -1,2 +1,2 @@\r") == (1, 1) && DiffAnchoring.headerRange("@@ -1,2 +1,2 @@\r") == "@@ -1,2 +1,2 @@")
+        #expect(DiffAnchoring.starts("@@ -1,2 +1,2 @@\r\r") == (0, 0), "only one CR is a line ending")
+        #expect(m.highlighted(file: 0).allSatisfy { $0.last?.text == "⟦U+000D⟧" && $0.last?.hidden == true }, "\(m.highlighted(file: 0))")
+        // An LF line never carries the marker; the CR flag is false.
+        let lf = DiffModel.parse(patch: Self.patch(adds: [1], dels: [0]))
+        #expect(lf.files[0].hunks[0].lines.allSatisfy { !$0.endsWithCR } && !lf.highlighted(file: 0).contains { $0.last?.text == "⟦U+000D⟧" })
+    }
+
+    /// Item 16: the app's line text IS the engine's (`ChangesPatch.lineText`): the first scalar dropped, one trailing CR removed,
+    /// nothing else — a combining mark after the marker, a lone `\r` line, an empty line, all read alike.
+    @Test func lineTextIsTheEnginesRule() {
+        for raw in ["+a", "+a\r", "+a\r\r", "+\u{301}x", "-", " ", "+\r", "\\ No newline at end of file", ""] {
+            #expect(ChangesPatch.lineText(raw) == DiffAnchoring.shownText(raw), "\(raw.debugDescription)")
+        }
+        #expect(ChangesPatch.lineText("+a\r\r") == "a\r" && ChangesPatch.lineText("+\r") == "" && ChangesPatch.lineText("") == "")
+    }
+
+    /// Item 27 (C6 M1): the largest readable hunk start (nine digits) numbers its lines without trapping; an unreadable header
+    /// (too many digits) reads (0, 0) in both readers, never a trap; and the parse keeps at most `maxFiles` files, marked cut.
+    @Test func hugeHunkHeadersNeverTrapAndFilesAreCapped() {
+        let big = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -999999999,2 +999999999,2 @@\n a\n-b\n+c\n"
+            + "@@ -99999999999999999999,1 +9223372036854775807,1 @@\n d\n"
+        let m = DiffModel.parse(patch: big)
+        let engine = ChangesPatch.identity(big)
+        #expect(m.files[0].hunks.count == 2 && m.files[0].hunks[0].oldStart == 999_999_999 && m.files[0].hunks[0].lines[1].oldNo == 1_000_000_000)
+        #expect(m.files[0].hunks[1].oldStart == 0 && m.files[0].hunks[1].newStart == 0 && m.files[0].hunks[1].lines.first?.oldNo == 0)
+        #expect(ChangesTabModel.verify(m, paths: engine.paths, hunks: engine.hunks) == nil)
+        var many = ""
+        for i in 0..<(DiffModel.maxFiles + 5) { many += "diff --git a/f\(i) b/f\(i)\n--- a/f\(i)\n+++ b/f\(i)\n@@ -1 +1 @@\n-a\n+b\n" }
+        let capped = DiffModel.parse(patch: many)
+        #expect(capped.files.count == DiffModel.maxFiles && capped.truncated && capped.added == DiffModel.maxFiles)
+        // The cut parse is a prefix of the engine's reading, so it still verifies (Ruling C7a-2) and shows marked cut.
+        #expect(RefBodies.verifiedDiff(patch: many, gate: GlobalSearch.TextGate(knownValues: []))?.truncated == true)
+        #expect(DiffModel.maxFiles == ChangesLimits.maxFiles)
+    }
+
     @Test func diffHiddenCharactersFlagged() {
         var text = Self.patch(adds: [2], dels: [0])
         text = text.replacingOccurrences(of: "+added 1\n", with: "+added \u{202E}evil\u{202C}\n")

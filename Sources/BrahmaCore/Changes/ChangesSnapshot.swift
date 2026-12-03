@@ -459,12 +459,7 @@ public enum ChangesPatch {
                     inHunks = true
                     s.hunks.append(line)
                 } else {
-                    if line.hasPrefix("new file mode") { s.status = "A" }
-                    else if line.hasPrefix("deleted file mode") { s.status = "D" }
-                    else if line.hasPrefix("rename from") || line.hasPrefix("rename to") { s.status = "R" }
-                    else if line.hasPrefix("Binary files ") || line == "GIT binary patch" { s.binary = true }
-                    else if line.hasPrefix("+++ "), let p = Self.prefixedPath(String(line.dropFirst(4)), "b/") { s.path = p }
-                    else if line.hasPrefix("--- "), s.status == "D", let p = Self.prefixedPath(String(line.dropFirst(4)), "a/") { s.path = p }
+                    applyHeaderLine(line, path: &s.path, status: &s.status, binary: &s.binary)
                     s.header.append(line)
                 }
             } else {
@@ -477,6 +472,29 @@ public enum ChangesPatch {
         for i in sections.indices where sections[i].hunks.last == "" { sections[i].hunks.removeLast() }
         for i in sections.indices where sections[i].hunks.isEmpty && sections[i].header.last == "" { sections[i].header.removeLast() }
         return sections
+    }
+
+    /// Final wave B3 (item 16, the parser-differential class): the ONE reading of a section's header line (a line between `diff
+    /// --git` and the first `@@`), the engine's and the app's `DiffModel`: how it changes the section's status, path and binary
+    /// flag. `new file mode` → A; `deleted file mode` → D; `rename from`/`rename to` → R; `Binary files …`/`GIT binary patch` →
+    /// binary; `+++ b/<p>` names the path; for a deleted file (`+++ /dev/null`) `--- a/<p>` names it — a path holding ` b/` is
+    /// settled only by these, never by the `diff --git` line's two halves.
+    public static func applyHeaderLine(_ line: String, path: inout String, status: inout String, binary: inout Bool) {
+        if line.hasPrefix("new file mode") { status = "A" }
+        else if line.hasPrefix("deleted file mode") { status = "D" }
+        else if line.hasPrefix("rename from") || line.hasPrefix("rename to") { status = "R" }
+        else if line.hasPrefix("Binary files ") || line == "GIT binary patch" { binary = true }
+        else if line.hasPrefix("+++ "), let p = prefixedPath(String(line.dropFirst(4)), "b/") { path = p }
+        else if line.hasPrefix("--- "), status == "D", let p = prefixedPath(String(line.dropFirst(4)), "a/") { path = p }
+    }
+
+    /// Final wave B3 (item 16): the ONE text rule for a hunk body line, the engine's (`DiffAnchoring`: relocation hashes, the
+    /// holder's quote) and the app's (`DiffLine.text`): the first scalar (its `+`/`-`/space marker) dropped, then one trailing CR
+    /// removed — the line ending of a CRLF file, which `DiffLine.endsWithCR` keeps for the view's marker. Nothing else changes.
+    public static func lineText(_ line: String) -> String {
+        var text = String(line.unicodeScalars.dropFirst())
+        if text.unicodeScalars.last == "\r" { text.unicodeScalars.removeLast() }
+        return text
     }
 
     /// Ruling C6b-2: the one line-boundary rule both the engine and the app's `DiffModel` use — split on U+000A by scalar (a `\r\n`

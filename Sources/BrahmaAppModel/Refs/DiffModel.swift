@@ -6,12 +6,17 @@ public struct DiffLine: Equatable, Sendable {
     public enum Kind: Equatable, Sendable { case add, del, ctx }
 
     public var kind: Kind
-    /// The line without its `+`/`-`/space prefix (agent-controlled text: `Text(verbatim:)`, markers for hidden characters).
+    /// The line without its `+`/`-`/space prefix and without one trailing CR (`ChangesPatch.lineText`, the engine's one rule — the
+    /// text a comment's `lineHash` is taken over); agent-controlled: `Text(verbatim:)`, markers for hidden characters.
     public var text: String
     public var oldNo: Int?
     public var newNo: Int?
+    /// Item 16 / M-4: the raw line ended in CR (a CRLF file); the view marks it (`highlighted`).
+    public var endsWithCR: Bool = false
 
-    public init(kind: Kind, text: String, oldNo: Int?, newNo: Int?) { self.kind = kind; self.text = text; self.oldNo = oldNo; self.newNo = newNo }
+    public init(kind: Kind, text: String, oldNo: Int?, newNo: Int?, endsWithCR: Bool = false) {
+        self.kind = kind; self.text = text; self.oldNo = oldNo; self.newNo = newNo; self.endsWithCR = endsWithCR
+    }
 }
 
 public struct DiffHunk: Equatable, Sendable {
@@ -57,6 +62,8 @@ public struct DiffFile: Equatable, Sendable {
 /// patch comes from C1a's `SafeGit` (`worktreeDiff`, `diff`, `show`).
 public struct DiffModel: Equatable, Sendable {
     public static let defaultMaxLines = 5_000
+    /// Item 27 (C6 M1): files kept at most (the engine's own cap); a patch with more is cut there (`truncated`).
+    public static let maxFiles = ChangesLimits.maxFiles
     /// The display cap of a path (the engine's, for `ChangedFile.path`).
     public static let maxDisplayPath = 512
 
@@ -75,13 +82,16 @@ public struct DiffModel: Equatable, Sendable {
         "+\(added) \u{2212}\(removed) · \(files.count) \(files.count == 1 ? "file" : "files")"
     }
 
-    /// Parses `patch` (`git diff` / `git show` output): `diff --git`, `rename from/to`, `---`/`+++`, `@@` hunks, `+`/`-`/` ` lines;
-    /// `\ No newline at end of file` and anything else is skipped. At most `maxLines` hunk lines are kept (`truncated`).
-    /// R2-3: `gate` (the reader's known values) gates each decoded path as its final display string (`DiffFile.displayPath`).
+    /// Parses `patch` (`git diff` / `git show` output): `diff --git`, the header lines (status and path by the engine's one reading,
+    /// `ChangesPatch.applyHeaderLine`; `rename from` for `oldPath`), `@@` hunks, `+`/`-`/` ` lines; `\ No newline at end of file`
+    /// and anything else is skipped. At most `maxLines` hunk lines and `maxFiles` files are kept (`truncated`). Item 16: the lines
+    /// are the engine's (`ChangesPatch.lines`, by scalar `\n`), the text of each the engine's (`lineText`), so there is no second
+    /// reading of a patch anywhere. R2-3: `gate` (the reader's known values) gates each decoded path as its final display string.
     public static func parse(patch: String, gate: GlobalSearch.TextGate, maxLines: Int = defaultMaxLines) -> DiffModel {
         var model = DiffModel()
         var file: DiffFile?
         var hunk: DiffHunk?
+        var status = "M", binary = false
         var oldNo = 0, newNo = 0
         var kept = 0
 
@@ -103,45 +113,45 @@ public struct DiffModel: Equatable, Sendable {
         }
         func noteHidden(_ s: String) { if !model.hasHidden, InvisibleMarkers.holdsHidden(s) { model.hasHidden = true } }
 
-        for line in CodeHighlighter.splitLines(patch) {
+        for line in ChangesPatch.lines(patch) {
             if line.hasPrefix("diff --git ") {
                 closeFile()
+                // Item 27 (C6 M1): the file count is capped like the engine's; the rest is a cut.
+                if model.files.count >= Self.maxFiles {
+                    model.truncated = true
+                    break
+                }
                 // C6b I-1: the path exactly as the engine's `ChangesPatch` reads it (C-quoting decoded, a space never a rename). N-4: the
                 // DECODED path is what is checked for hidden characters (an escape may spell a bidi or control character).
                 let path = ChangesPatch.pathFromGitLine(line)
                 file = DiffFile(path: path)
+                status = "M"
+                binary = false
                 noteHidden(line)
                 noteHidden(path)
                 continue
             }
-            guard file != nil else { continue }
-            if line.hasPrefix("rename from ") {
-                let old = Self.gitName(String(line.dropFirst("rename from ".count)))
-                file?.oldPath = old
-                noteHidden(line)
-                noteHidden(old)
-                continue
-            }
-            if line.hasPrefix("rename to ") {
-                let new = Self.gitName(String(line.dropFirst("rename to ".count)))
-                file?.path = new
-                noteHidden(line)
-                noteHidden(new)
-                continue
-            }
-            if line.hasPrefix("--- ") || line.hasPrefix("+++ ") {
-                if hunk == nil {
-                    // `+++ b/<path>` names the new path (a `/dev/null` keeps the header's); git's trailing tab after a path with a
-                    // space and its C-quoting are the engine's to read (`prefixedPath`).
-                    if line.hasPrefix("+++ "), let p = ChangesPatch.prefixedPath(String(line.dropFirst(4)), "b/") {
-                        file?.path = p
-                        noteHidden(p)
-                    }
-                    noteHidden(line)
-                    continue
+            guard var f = file else { continue }
+            let marker = ChangesPatch.marker(line)
+            if hunk == nil, marker != .hunkHeader {
+                // The header region (before the first `@@`): status and path by the engine's one reading; `rename from` is the app's
+                // old path (shown, never part of the identity).
+                var path = f.path
+                ChangesPatch.applyHeaderLine(line, path: &path, status: &status, binary: &binary)
+                if path != f.path {
+                    f.path = path
+                    noteHidden(path)
                 }
+                if line.hasPrefix("rename from ") {
+                    let old = Self.gitName(String(line.dropFirst("rename from ".count)))
+                    f.oldPath = old
+                    noteHidden(old)
+                }
+                noteHidden(line)
+                file = f
+                continue
             }
-            if ChangesPatch.marker(line) == .hunkHeader {
+            if marker == .hunkHeader {
                 closeHunk()
                 // N3-1: the engine's one header reading (`DiffAnchoring.starts`): never the function context after ` @@`.
                 let (o, n) = DiffAnchoring.starts(line)
@@ -152,30 +162,32 @@ public struct DiffModel: Equatable, Sendable {
                 continue
             }
             // R2-1: the engine's one classification rule (`ChangesPatch.marker`: the first unicode scalar).
-            let marker = ChangesPatch.marker(line)
             guard hunk != nil, marker != .other else { continue }
             if kept >= maxLines {
                 model.truncated = true
                 break
             }
-            let text = String(line.unicodeScalars.dropFirst())
+            let text = ChangesPatch.lineText(line)
+            let crlf = line.unicodeScalars.last == "\r"
             switch marker {
             case .add:
-                hunk?.lines.append(DiffLine(kind: .add, text: text, oldNo: nil, newNo: newNo))
+                hunk?.lines.append(DiffLine(kind: .add, text: text, oldNo: nil, newNo: newNo, endsWithCR: crlf))
                 newNo += 1
-                file?.added += 1
+                f.added += 1
             case .del:
-                hunk?.lines.append(DiffLine(kind: .del, text: text, oldNo: oldNo, newNo: nil))
+                hunk?.lines.append(DiffLine(kind: .del, text: text, oldNo: oldNo, newNo: nil, endsWithCR: crlf))
                 oldNo += 1
-                file?.removed += 1
+                f.removed += 1
             case .context:
-                hunk?.lines.append(DiffLine(kind: .ctx, text: text, oldNo: oldNo, newNo: newNo))
+                hunk?.lines.append(DiffLine(kind: .ctx, text: text, oldNo: oldNo, newNo: newNo, endsWithCR: crlf))
                 oldNo += 1
                 newNo += 1
             case .hunkHeader, .note, .other:
                 // `\ No newline at end of file` (a header was read above; an unknown line never gets here).
+                file = f
                 continue
             }
+            file = f
             kept += 1
             noteHidden(text)
         }
@@ -319,8 +331,9 @@ extension DiffModel {
             guard room > 0 else { break }
             let lines = Array(hunk.lines.prefix(room))
             var spans = Array(CodeHighlighter.highlight(lines.map(\.text).joined(separator: "\n"), language: language).prefix(lines.count))
-            // M-4: the highlighter's line split drops one trailing CR per line; its marker is put back so a CRLF file shows it.
-            for (i, line) in lines.enumerated() where i < spans.count && line.text.unicodeScalars.last == "\r" {
+            // M-4 / item 16: the CR line ending (`endsWithCR`; the text itself no longer carries it) is shown as its marker, so a CRLF file
+            // shows it; the highlighter's own split drops one more trailing CR of a `\r\r` line, put back the same way.
+            for (i, line) in lines.enumerated() where i < spans.count && (line.endsWithCR || line.text.unicodeScalars.last == "\r") {
                 spans[i].append(CodeSpan(text: InvisibleMarkers.marker("\r"), kind: .plain, hidden: true))
             }
             // `highlight` yields one row per line of its input (a trailing newline would add an empty one; none is given).

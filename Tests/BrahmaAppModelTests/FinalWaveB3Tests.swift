@@ -115,6 +115,37 @@ import Foundation
         app.selectPreviewTab(nil)
     }
 
+    // MARK: Item 16 — markers keyed by the engine's file identity (C6b N-2, C7c m-3)
+
+    @Test func markersAreKeyedBySection() throws {
+        // Two sections whose display paths collide (both withheld); the same text at the same line in each.
+        let patch = "diff --git a/one/x.ts b/one/x.ts\n--- a/one/x.ts\n+++ b/one/x.ts\n@@ -1 +1 @@\n-old\n+same\n"
+            + "diff --git a/two/x.ts b/two/x.ts\n--- a/two/x.ts\n+++ b/two/x.ts\n@@ -1 +1 @@\n-old\n+same\n"
+        let withheld = DiffFile.withheldPath
+        let files = [ChangedFile(path: withheld, status: "M", added: 1, removed: 1, patchIndex: 0),
+                     ChangedFile(path: withheld, status: "M", added: 1, removed: 1, patchIndex: 1)]
+        let identity = ChangesPatch.identity(patch)
+        let snapshot = ChangesSnapshot(key: "ENG-1", compare: .main, base: "b", target: "worktree", files: files, added: 2, removed: 2, patch: patch,
+                                       truncated: false, tainted: false, taintReason: nil, lastEdit: nil, patchHash: "h", computedAt: Date(),
+                                       sectionPaths: identity.paths, sectionHunks: identity.hunks)
+        let diff = DiffModel.parse(patch: patch, gate: Self.gate)
+        #expect(ChangesTabModel.verify(diff, against: snapshot) == nil)
+        let canonical = CompareMode.main.ref(key: "ENG-1").canonical
+        let comment = DiffComment(companyId: "c", itemId: "i", kind: DiffComment.comment, path: withheld, side: "new", line: 1,
+                                  lineHash: StableHash.fnv1a64("same"), hunkHeader: "@@ -1 +1 @@", compare: canonical, baseSha: "b", text: "t",
+                                  eventId: nil, createdAt: Date())
+        let (markers, outdated) = ChangesTabModel.place([comment], snapshot: snapshot, diff: diff, compare: .main)
+        // One marker, in the section the engine's identity names — never one per file that shares the display path.
+        #expect(markers.count == 1 && outdated.isEmpty, "\(markers.keys)")
+        #expect(markers[DiffMarkerKey(section: 0, side: "new", line: 1)]?.map(\.id) == [comment.id])
+        #expect(markers[DiffMarkerKey(section: 1, side: "new", line: 1)] == nil)
+        // A comment whose line is gone counts as outdated under its (display) path.
+        var stale = comment
+        stale.lineHash = StableHash.fnv1a64("nothing like this")
+        let (none, gone) = ChangesTabModel.place([stale], snapshot: snapshot, diff: diff, compare: .main)
+        #expect(none.isEmpty && gone == [withheld: 1])
+    }
+
     // MARK: Item 19 — C7a m-3
 
     @Test func cutStaticDiffKeepsItsWarningChip() async throws {

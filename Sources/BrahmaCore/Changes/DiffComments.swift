@@ -320,9 +320,9 @@ public enum DiffAnchoring {
             }
             guard var h = current else { continue }
             h.lines.append(line)
-            // The line as the app shows it (C6b-2): its marker dropped, one trailing CR read as the line ending — the hash both sides agree on.
-            var text = String(line.unicodeScalars.dropFirst())
-            if text.unicodeScalars.last == "\r" { text.unicodeScalars.removeLast() }
+            // The line as the app shows it (C6b-2, item 16: `ChangesPatch.lineText`, the one rule): its marker dropped, one trailing CR
+            // read as the line ending — the hash both sides agree on.
+            let text = shownText(line)
             // R2-1: classified by the first unicode scalar (`ChangesPatch.marker`), exactly as the app's `DiffModel` reads it; a line
             // no reader numbers (a note, an empty or unknown line) takes no number on either side.
             switch ChangesPatch.marker(line) {
@@ -337,6 +337,9 @@ public enum DiffAnchoring {
         return out
     }
 
+    /// Item 16: the text of a hunk body line as both readers show and hash it (`ChangesPatch.lineText`).
+    public static func shownText(_ line: String) -> String { ChangesPatch.lineText(line) }
+
     /// The hunk whose range (`@@ -a,b +c,d @@`) is `header`'s, or nil: a stale anchor quotes nothing (never another hunk).
     static func hunk(in patch: String, path: String, header: String) -> Hunk? {
         guard let wanted = headerRange(header) else { return nil }
@@ -346,7 +349,8 @@ public enum DiffAnchoring {
     /// N3-1: the ONE reading of a hunk header, the engine's and the app's `DiffModel`: `@@ -a[,b] +c[,d] @@` read from the start of
     /// the line, by unicode scalar — `@@ `, the old range, one space, the new range, ` @@`, then the end of the line or a space —
     /// and nothing after the closing ` @@`: git appends the hunk's function context there, a line of the agent's file, which may
-    /// itself spell `-1 +11` or `@@`. Each number is 1–9 ASCII digits. nil when the line is not such a header.
+    /// itself spell `-1 +11` or `@@`. Each number is 1–9 ASCII digits (so no reading can overflow: C6 M1). Item 16: one trailing
+    /// `\r` after ` @@` is a CRLF line ending, read as the end of the line. nil when the line is not such a header.
     static func readHeader(_ header: String) -> (old: String, oldStart: Int, new: String, newStart: Int)? {
         var scalars = header.unicodeScalars[...]
         func take(_ s: String) -> Bool {
@@ -364,7 +368,8 @@ public enum DiffAnchoring {
                   let start = Int(nums[0]) else { return nil }
             return (String(sign) + nums.joined(separator: ","), start)
         }
-        guard take("@@ "), let old = range("-"), take(" "), let new = range("+"), take(" @@"), scalars.isEmpty || scalars.first == " " else { return nil }
+        guard take("@@ "), let old = range("-"), take(" "), let new = range("+"), take(" @@"),
+              scalars.isEmpty || scalars.first == " " || scalars.elementsEqual(["\r"]) else { return nil }
         return (old.text, old.start, new.text, new.start)
     }
 
