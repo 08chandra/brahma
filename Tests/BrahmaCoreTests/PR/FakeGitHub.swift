@@ -19,7 +19,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     struct Review: Equatable { var user: String; var state: String; var commitId: String; var body = ""; var association = "NONE"; var submittedAt: Date? = nil }
     struct Comment: Equatable { var user: String; var body: String }
     struct IssueRecord: Equatable { var number: Int; var title: String; var body: String; var user: String; var labels: [String]; var state = "open" }
-    struct Commit: Equatable { var sha: String; var authorLogin: String?; var verified: Bool }
+    struct Commit: Equatable { var sha: String; var authorLogin: String?; var verified: Bool; var committerLogin: String? = nil }
     struct PullRequest: Equatable {
         var number: Int
         var head: String
@@ -39,6 +39,12 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         var mergeCommitSHA: String? = nil
         /// When the PR's base was changed (`base_ref_changed` timeline events).
         var baseChanges: [Date] = []
+        /// Other timeline events (`event`, `created_at`).
+        var timelineEvents: [GitHubTimelineEvent] = []
+        /// `merged_at` once merged.
+        var mergedAt: Date? = nil
+        /// The commits GitHub associates with the PR (`GET /commits/{sha}/pulls` finds it by them, its head and its merge commit).
+        var commits: [String] = []
     }
     struct Repo {
         var visibility: String
@@ -96,6 +102,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
             r.pulls[i].state = "closed"
             r.pulls[i].merged = true
             r.pulls[i].mergeCommitSHA = sha
+            r.pulls[i].mergedAt = Date()
             r.branches[r.pulls[i].base] = sha
         }
     }
@@ -117,7 +124,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     static func pr(_ repo: GitHubRepoRef, _ p: PullRequest, mergeableState: String? = nil) -> GitHubPR {
         GitHubPR(number: p.number, htmlURL: "https://github.com/\(repo.owner)/\(repo.name)/pull/\(p.number)", state: p.state, merged: p.merged,
                  headRef: p.head, headSHA: p.headSHA, baseRef: p.base, title: p.title, body: p.body, mergeableState: mergeableState,
-                 mergeCommitSHA: p.mergeCommitSHA)
+                 mergeCommitSHA: p.mergeCommitSHA, baseSHA: p.baseSHA.isEmpty ? nil : p.baseSHA, mergedAt: p.mergedAt)
     }
 
     func update(_ repo: GitHubRepoRef, _ change: (inout Repo) -> Void) {
@@ -242,7 +249,32 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
             if down { throw Failure.unavailable }
             guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
             guard let pr = r.pulls.first(where: { $0.number == number }) else { throw Failure.notFound("/issues/\(number)") }
-            return pr.baseChanges.map { GitHubTimelineEvent(event: GitHubTimelineEvent.baseRefChanged, createdAt: $0) }
+            if timelineDown { throw Failure.unavailable }
+            return pr.baseChanges.map { GitHubTimelineEvent(event: GitHubTimelineEvent.baseRefChanged, createdAt: $0) } + pr.timelineEvents
+        }
+    }
+
+    /// When set, every timeline read fails (a page that could not be read).
+    var timelineUnreadable: Bool {
+        get { lock.withLock { timelineDown } }
+        set { lock.withLock { timelineDown = newValue } }
+    }
+    private var timelineDown = false
+
+    func commit(_ repo: GitHubRepoRef, sha: String) async throws -> GitHubCommit? {
+        try logged("GET /repos/\(repo.owner)/\(repo.name)/commits/\(sha)") {
+            if down { throw Failure.unavailable }
+            guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
+            return r.commits[sha].map { GitHubCommit(sha: $0.sha, authorLogin: $0.authorLogin, committerLogin: $0.committerLogin ?? $0.authorLogin,
+                                                     verified: $0.verified) }
+        }
+    }
+
+    func commitPulls(_ repo: GitHubRepoRef, sha: String) async throws -> [GitHubPR] {
+        try logged("GET /repos/\(repo.owner)/\(repo.name)/commits/\(sha)/pulls") {
+            if down { throw Failure.unavailable }
+            guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
+            return r.pulls.filter { $0.headSHA == sha || $0.mergeCommitSHA == sha || $0.commits.contains(sha) }.map { Self.pr(repo, $0) }
         }
     }
 

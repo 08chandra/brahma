@@ -587,6 +587,10 @@ public actor PRLandingMachine: PRLandingBeginning {
                                   + "#\(number)'s merge commit \(merge.prefix(12))")
             }
             parents = try await remoteMain.parents(of: merge, companyId: landing.companyId)
+            // Task 6 (X8-32c carry-over): a merge commit with no parent (a root) proves nothing about the pushed commit.
+            guard !parents.isEmpty else {
+                return holdMerged(landing, mergedSHA: merge, "PR #\(number)'s merge commit \(merge.prefix(12)) has no parent on the fetched main")
+            }
             if parents.count > 1, try await !remoteMain.isAncestor(landing.pushedSHA, of: merge, companyId: landing.companyId) {
                 return holdMerged(landing, mergedSHA: merge, "PR #\(number)'s merge commit \(merge.prefix(12)) does not carry the pushed "
                                   + "commit \(landing.pushedSHA.prefix(12))")

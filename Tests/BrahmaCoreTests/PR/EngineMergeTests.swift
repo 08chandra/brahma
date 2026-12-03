@@ -566,6 +566,8 @@ import GRDB
             ("rewound", { _ in }, Knobs(rewound: true), "the remote main was rewritten"),
             ("not on main", { _ in }, Knobs(onMain: false), "does not contain PR #1's merge commit"),
             ("merge commit without the pushed commit", { _ in }, Knobs(parents: 2, carries: false), "does not carry the pushed commit"),
+            // Task 6 (X8-32c carry-over): a merge commit with no parent proves nothing, even when it is on the fetched main.
+            ("merge commit with no parent", { _ in }, Knobs(parents: 0, carries: true), "has no parent on the fetched main"),
             ("squash", { _ in }, Knobs(parents: 1, carries: false), nil),
         ]
         for c in cases {

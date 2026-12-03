@@ -49,6 +49,22 @@ public struct GitHubBranch: Equatable, Sendable {
     public init(sha: String) { self.sha = sha }
 }
 
+/// One commit as GitHub reports it (`GET /repos/{o}/{r}/commits/{sha}`): who GitHub matched to its author and committer, and
+/// whether it verified the signature. Never its parents (the engine reads those from its own repository).
+public struct GitHubCommit: Equatable, Sendable {
+    public var sha: String
+    /// `author.login` (nil: no GitHub account matched the author header's email).
+    public var authorLogin: String?
+    /// `committer.login`.
+    public var committerLogin: String?
+    /// `commit.verification.verified`.
+    public var verified: Bool
+
+    public init(sha: String, authorLogin: String?, committerLogin: String?, verified: Bool) {
+        self.sha = sha; self.authorLogin = authorLogin; self.committerLogin = committerLogin; self.verified = verified
+    }
+}
+
 /// The GitHub REST surface the engine needs (Ruling 1). Later tasks add the pull request and issue calls. There is no production
 /// conformer on this tree (no URLSession anywhere in the engine): PR mode is dormant and fails closed until a channel core
 /// (Plan X4) supplies an authenticated one. Tests use `FakeGitHub`.
@@ -72,6 +88,11 @@ public protocol GitHubAPI: Sendable {
     /// approval voids it for the remote `main`'s trust; `TrustList.baseChanges`). Ruling 39: a conformer that cannot read a
     /// page, or stops at a page cap, throws — it never returns part of the timeline.
     func timeline(_ repo: GitHubRepoRef, number: Int) async throws -> [GitHubTimelineEvent]
+    /// `GET /repos/{o}/{r}/commits/{sha}` (Plan X8 Task 6); nil when GitHub has no such commit (404).
+    func commit(_ repo: GitHubRepoRef, sha: String) async throws -> GitHubCommit?
+    /// `GET /repos/{o}/{r}/commits/{sha}/pulls`, every page: the pull requests GitHub associates with the commit, with
+    /// `merged_at`, `base.ref` and `base.sha`, `head.sha`. Association alone is never trust (Ruling X8-37).
+    func commitPulls(_ repo: GitHubRepoRef, sha: String) async throws -> [GitHubPR]
     /// The `merge-pr` action (`--engine-merge` only, behind an owner card): `PUT /repos/{o}/{r}/pulls/{number}/merge` with exactly
     /// `request` as the body (`{ sha, merge_method }`). Throws `GitHubAPIError.rejected` when GitHub refused it — 409: the head
     /// is not `sha` (the branch moved); 405: not mergeable (protection, rules, checks, method); any other error leaves the

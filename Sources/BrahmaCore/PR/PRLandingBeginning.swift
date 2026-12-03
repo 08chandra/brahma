@@ -32,8 +32,11 @@ public protocol RemoteMainFetching: Sendable {
     func fetch(companyId: String) async throws -> FetchResult
     /// Whether `ancestor` is `descendant` or in its history, in the company's engine repository after a fetch (`git merge-base
     /// --is-ancestor`, on the engine's `Blocking`). Plan X8 Task 5's completion proof asks it of the merge commit and the
-    /// fetched tip, and of the pushed commit and a merge commit (Ruling 35). Throws when it cannot tell (a commit missing).
+    /// fetched tip, and of the pushed commit and a merge commit (Ruling 35). A commit not in the repository after the fetch
+    /// answers false, never a throw (the caller then holds the landing and tells the owner rather than retry silently); git's
+    /// failure on commits that are there throws (Ruling 39), never "true".
     func isAncestor(_ ancestor: String, of descendant: String, companyId: String) async throws -> Bool
-    /// The parents of `sha` in the company's engine repository after a fetch (a merge commit has more than one).
+    /// The parents of `sha` in the company's engine repository after a fetch (a merge commit has more than one; an empty list
+    /// proves nothing and the caller holds). Throws when the commit is not there.
     func parents(of sha: String, companyId: String) async throws -> [String]
 }

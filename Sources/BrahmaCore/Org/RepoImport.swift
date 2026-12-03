@@ -313,6 +313,13 @@ public enum RepoImport {
         if running > 0 {
             throw LabProvenance.ClearRefused(message: "a turn in \(company.name) is still recorded as running: let the engine recover it first")
         }
+        // Plan X8 Task 6: a PR-mode company whose remote main was rewritten has its local main held at the old tip; trusting it
+        // first resets main to the fetched tip the mark names (the owner's `adopt-main`, the same guard and checkout), and only
+        // then ends the mark. A reset that cannot happen trusts nothing.
+        if company.landing == .pr, let mark = try store.importTaint(companyId: company.id), let tip = Store.rewrittenTip(inMark: mark),
+           try store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id).head(of: GitWorkspace.mainRef) != tip {
+            try store.adoptMain(companyId: company.id, by: .owner, commit: tip, now: now)
+        }
         return try store.trustImport(companyId: company.id, now: now)
     }
 
