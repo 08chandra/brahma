@@ -1033,7 +1033,13 @@ public struct SafeGit: Sendable {
 
     static func fullSha(_ data: Data) -> String? {
         let s = text(data)
-        return (s.count == 40 || s.count == 64) && s.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) ? s : nil
+        return isFullSha(s) ? s : nil
+    }
+
+    /// Whether `s` is a full object id as git prints one: exactly 40 (SHA-1) or 64 (SHA-256) lowercase hex digits. Final wave
+    /// B4, item 10: every recorded turn start head must be one (an abbreviated or symbolic start records nothing).
+    public static func isFullSha(_ s: String) -> Bool {
+        (s.utf8.count == 40 || s.utf8.count == 64) && s.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
     }
 
     /// Git's stderr fit for an error: printable ASCII only (anything else `?`), no token holding a `/` (a path), at most 300.

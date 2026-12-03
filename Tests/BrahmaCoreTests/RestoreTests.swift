@@ -853,6 +853,26 @@ import GRDB
         #expect(try restored.recordedCommitAuthors(companyId: w.acme.id, shas: [late]) == [late: "design-work"])
     }
 
+    /// Final wave B4, item 10 (C4b controller ruling): a recorded turn start head is a full 40- or 64-hex sha. An abbreviated
+    /// or malformed start (from `heldAtStart` or a claim head) records nothing for that item: attribution fails closed rather
+    /// than resolving a short name through git.
+    @Test func abbreviatedStartHeadRecordsNothing() throws {
+        let w = try TaintWorld()
+        let (item, _) = try w.item("Work")
+        let designer = try #require(try w.env.store.workItem(id: item.id)?.ownerId)
+        let start = try w.git.git(["rev-parse", "refs/heads/item/\(item.key)"])
+        let made = try w.commit(on: item, "src/made.ts", tainted: false)
+        for bad in [String(start.prefix(7)), String(start.prefix(39)), start.uppercased(), start + "0", "HEAD", "refs/heads/item/\(item.key)"] {
+            w.env.store.recordTurnCommits(companyId: w.acme.id, agentId: designer, turnId: "t-\(bad.count)", heldAtStart: [item.id: bad], now: Date())
+            #expect(try w.env.store.recordedCommitAuthors(companyId: w.acme.id, shas: [made]).isEmpty, "start \(bad) was accepted")
+        }
+        // The full sha records as before.
+        w.env.store.recordTurnCommits(companyId: w.acme.id, agentId: designer, turnId: "t-full", heldAtStart: [item.id: start], now: Date())
+        #expect(try w.env.store.recordedCommitAuthors(companyId: w.acme.id, shas: [made]) == [made: "design-work"])
+        #expect(SafeGit.isFullSha(start) && !SafeGit.isFullSha(String(start.prefix(7))) && !SafeGit.isFullSha(start.uppercased()))
+        #expect(SafeGit.isFullSha(String(repeating: "a", count: 64)) && !SafeGit.isFullSha(String(repeating: "a", count: 63)))
+    }
+
     /// R4-4: the clearing of a carried row: a row uncleared in either database stays uncleared; a row only the live database
     /// has comes back as it is there (cleared there: cleared).
     @Test func restoreKeepsTaintedCommitClearingStricter() throws {
