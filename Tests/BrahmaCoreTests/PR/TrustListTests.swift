@@ -103,16 +103,29 @@ import GRDB
         #expect(Self.trusted(landed, engineLanded: [Self.pushed]), "route (c) does not read approvals")
     }
 
-    /// Ruling 39: GitHub's automatic base changes count as base changes; any such event without a time voids every approval.
+    /// Rulings 39 and X8-40: every `base_ref_*` and `automatic_base_change_*` event is a base change (no exhaustive list); one
+    /// without a time voids every approval; an event type outside the known list that is no base change is unknown (the fetch
+    /// holds and the owner is told — `RemoteMainTests`).
     @Test func baseChangesFromTheWholeTimeline() {
-        let t0 = Date(timeIntervalSince1970: 1_800_000_000), t1 = t0.addingTimeInterval(60)
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000), t1 = t0.addingTimeInterval(60), t2 = t0.addingTimeInterval(120)
         typealias E = GitHubTimelineEvent
-        #expect(TrustList.baseChanges(from: []) == [])
-        #expect(TrustList.baseChanges(from: [E(event: "reviewed", createdAt: nil), E(event: "committed", createdAt: t0)]) == [])
-        #expect(TrustList.baseChanges(from: [E(event: "automatic_base_change_succeeded", createdAt: t1), E(event: "base_ref_changed", createdAt: t0),
-                                             E(event: "automatic_base_change_failed", createdAt: t1)]) == [t0, t1, t1])
-        #expect(TrustList.baseChanges(from: [E(event: "base_ref_changed", createdAt: t0), E(event: "automatic_base_change_succeeded", createdAt: nil)]) == nil)
-        #expect(TrustList.baseChanges(from: [E(event: "base_ref_changed", createdAt: nil)]) == nil)
+        #expect(TrustList.readTimeline([]) == .baseChanges([]))
+        #expect(TrustList.readTimeline([E(event: "reviewed", createdAt: nil), E(event: "committed", createdAt: t0),
+                                        E(event: "head_ref_force_pushed", createdAt: t0)]) == .baseChanges([]))
+        #expect(TrustList.readTimeline([E(event: "automatic_base_change_succeeded", createdAt: t1), E(event: "base_ref_changed", createdAt: t0),
+                                        E(event: "automatic_base_change_failed", createdAt: t1)]) == .baseChanges([t0, t1, t1]))
+        for kind in ["base_ref_force_pushed", "base_ref_deleted", "base_ref_whatever", "automatic_base_change_later"] {
+            #expect(TrustList.readTimeline([E(event: kind, createdAt: t2)]) == .baseChanges([t2]), "\(kind) is a base change")
+            // It voids an approval made before it.
+            let c = Self.commit(author: "mallory", pr: 7, head: Self.head, mergedAt: Self.merged, base: "main",
+                                baseChanges: TrustList.baseChanges(TrustList.readTimeline([E(event: kind, createdAt: t2)])))
+            #expect(!Self.trusted(c, approvals: [Self.review("alice", submitted: t1)]), "\(kind)")
+        }
+        guard case .voided = TrustList.readTimeline([E(event: "base_ref_changed", createdAt: t0), E(event: "automatic_base_change_succeeded", createdAt: nil)]) else {
+            Issue.record("a base change without a time must void"); return
+        }
+        #expect(TrustList.baseChanges(.voided("x")) == nil && TrustList.baseChanges(.unknownEvent("x")) == nil)
+        #expect(TrustList.readTimeline([E(event: "commented", createdAt: t0), E(event: "something_new", createdAt: t1)]) == .unknownEvent("something_new"))
     }
 
     /// Ruling X8-37 (2): being associated with a merged PR is no trust by itself; the engine must have proven in its own repository

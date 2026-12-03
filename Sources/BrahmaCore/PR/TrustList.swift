@@ -68,19 +68,61 @@ public struct TrustList: Equatable, Sendable {
         return c.parents.count > 1 && c.cleanMerge && c.parents.allSatisfy(trustedParents.contains)
     }
 
-    /// Every timeline event that moves a PR's base (Rulings 38, 39): the owner's retarget and GitHub's automatic one.
-    public static let baseChangeEvents: Set<String> = [GitHubTimelineEvent.baseRefChanged, "automatic_base_change_succeeded",
-                                                       "automatic_base_change_failed"]
+    /// Ruling X8-40: a timeline event whose type starts with one of these moves or rewrites a PR's base (`base_ref_changed`,
+    /// `base_ref_force_pushed`, `base_ref_deleted`, GitHub's `automatic_base_change_succeeded|failed`, and any later one): no
+    /// exhaustive list, every such event voids the approvals made before it.
+    public static let baseChangePrefixes = ["base_ref_", "automatic_base_change_"]
 
-    /// Ruling 39: the times a PR's base changed, from its whole timeline; nil — no approval counts — when any such event has
-    /// no time. (A timeline that could not be read to its end is nil too: `GitHubAPI.timeline` throws, never returns part.)
-    public static func baseChanges(from events: [GitHubTimelineEvent]) -> [Date]? {
+    /// Ruling X8-40: the timeline events known to leave a PR's approval proof alone. Anything else, not a base change, is
+    /// unknown: the commit's trust is withheld and the fetch held with one owner alert naming it — never silently ignored.
+    /// `head_ref_force_pushed`, `head_ref_deleted` and `head_ref_restored` are here deliberately: an approval counts only with
+    /// `commit_id` equal to the merged head (route (b)), so a head rewritten after an approval no longer matches it, and one
+    /// pushed back to the approved commit carries exactly the content that was approved. `review_dismissed` is here because
+    /// the reviews API reports the dismissed review as `DISMISSED`, which `currentApprovals` already reads.
+    public static let benignTimelineEvents: Set<String> = [
+        "added_to_merge_queue", "added_to_project", "assigned", "auto_merge_disabled", "auto_merge_enabled", "auto_rebase_enabled",
+        "auto_squash_enabled", "closed", "comment_deleted", "commented", "commit-commented", "committed", "connected",
+        "convert_to_draft", "converted_note_to_issue", "cross-referenced", "demilestoned", "deployed", "deployment_environment_changed",
+        "disconnected", "head_ref_deleted", "head_ref_force_pushed", "head_ref_restored", "labeled", "line-commented", "locked",
+        "marked_as_duplicate", "mentioned", "merged", "milestoned", "moved_columns_in_project", "pinned", "ready_for_review",
+        "referenced", "removed_from_merge_queue", "removed_from_project", "renamed", "reopened", "review_dismissed",
+        "review_request_removed", "review_requested", "reviewed", "subscribed", "transferred", "unassigned", "unlabeled", "unlocked",
+        "unmarked_as_duplicate", "unpinned", "unsubscribed", "user_blocked",
+    ]
+
+    /// Whether an event type moves or rewrites a PR's base.
+    public static func isBaseChange(_ event: String) -> Bool { baseChangePrefixes.contains(where: event.hasPrefix) }
+
+    /// What a PR's whole timeline says about its approvals (Rulings 38, 39, X8-40). A timeline that could not be read to its
+    /// end is the caller's `.voided` (`GitHubAPI.timeline` throws, never returns part).
+    public enum TimelineReading: Equatable, Sendable {
+        /// Only known events: the times the base changed, oldest first (an approval counts only after all of them).
+        case baseChanges([Date])
+        /// A base change with no time: no approval counts.
+        case voided(String)
+        /// An event type outside `benignTimelineEvents` that is no base change: trust withheld, the fetch held, the owner told.
+        case unknownEvent(String)
+    }
+
+    public static func readTimeline(_ events: [GitHubTimelineEvent]) -> TimelineReading {
         var dates: [Date] = []
-        for event in events where baseChangeEvents.contains(event.event) {
-            guard let at = event.createdAt else { return nil }
-            dates.append(at)
+        var voided: String?
+        for event in events {
+            if isBaseChange(event.event) {
+                guard let at = event.createdAt else { voided = voided ?? "\(event.event) has no time"; continue }
+                dates.append(at)
+            } else if !benignTimelineEvents.contains(event.event) {
+                return .unknownEvent(event.event)
+            }
         }
-        return dates.sorted()
+        if let voided { return .voided(voided) }
+        return .baseChanges(dates.sorted())
+    }
+
+    /// `prBaseChanges` from a reading: nil (no approval counts) unless it is `.baseChanges`.
+    public static func baseChanges(_ reading: TimelineReading) -> [Date]? {
+        if case .baseChanges(let dates) = reading { return dates }
+        return nil
     }
 
     /// Ruling 38: an approval made before the PR's base was changed approved the PR against another base (whose history the
