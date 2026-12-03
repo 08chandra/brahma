@@ -94,9 +94,10 @@ public enum ClaudeGatewayCompile {
         return domains.filter { !SandboxDomains.isForbidden($0) }
     }
 
-    /// A gateway turn's own shell prefix on Workspace and Full (`GatewayShellPrefix.write`, X1-40): an absolute `.sh` file
-    /// directly in a `gateway-prefix` area, with no whitespace (Claude Code splits the variable at it), no `.`/`..`
-    /// component and no unsafe character. `ClaudeRuntime.compile` also refuses one in, at or above a place the turn reaches.
+    /// A gateway turn's own shell prefix on Workspace and Full (`GatewayShellPrefix.write`, X1-40/41): an absolute `.sh` file
+    /// directly in a `brahma-gateway-prefix` area, with no whitespace (Claude Code splits the variable at it), no `.`/`..`
+    /// component and no unsafe character. The shape only: `ClaudeRuntime.compile` pins it to exactly the engine's area
+    /// (`GatewayShellPrefix.area`) and refuses one in, at or above a place the turn reaches.
     public static func isGatewayShellPrefix(_ path: String) -> Bool {
         let url = URL(fileURLWithPath: path)
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
@@ -105,14 +106,25 @@ public enum ClaudeGatewayCompile {
             && url.deletingLastPathComponent().lastPathComponent == GatewayShellPrefix.areaName && url.lastPathComponent.hasSuffix(".sh")
     }
 
-    /// Refuses `path` when it is, lies in, or holds one of `reachable` (either form), as the config dir is (X1-40).
-    static func checkOutsideReachable(_ path: String, what: String, reachable: [String]) throws(RuntimeCompileError) {
+    /// Refuses `path` when it is, lies in, or holds one of `reachable` (either form), as the config dir is (X1-40). `denied`
+    /// (Ruling 67): places the turn's sandbox denies for both reading and writing; a `path` at or inside a reachable place is
+    /// tolerated only when one of them is at or above it (a deny inside an allowance wins). A `path` that holds a reachable
+    /// place is never tolerated. The config dir passes no `denied`, so its check is unchanged.
+    static func checkOutsideReachable(_ path: String, what: String, reachable: [String], denied: [String] = []) throws(RuntimeCompileError) {
+        func trimmed(_ p: String) -> String { p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p }
         let forms = Set([path, SandboxPath.resolve(path)])
+        let covers = Set(denied.filter { !$0.isEmpty }.flatMap { [$0, SandboxPath.resolve($0)] }.map(trimmed))
+        func covered(_ d: String) -> Bool { covers.contains { d == $0 || d.hasPrefix($0 + "/") } }
         for place in reachable where !place.isEmpty {
             for p in Set([place, SandboxPath.resolve(place)]) {
-                let root = p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
-                for d in forms where d == root || d.hasPrefix(root + "/") || root.hasPrefix(d + "/") {
-                    throw .invalid("the gateway \(what) must lie outside every place the turn can reach (\(root))")
+                let root = trimmed(p)
+                for d in forms {
+                    if root.hasPrefix(d + "/") {
+                        throw .invalid("the gateway \(what) must lie outside every place the turn can reach (\(root))")
+                    }
+                    if d == root || d.hasPrefix(root + "/"), !covered(d) {
+                        throw .invalid("the gateway \(what) must lie outside every place the turn can reach (\(root))")
+                    }
                 }
             }
         }
@@ -125,6 +137,8 @@ public enum ClaudeGatewayCompile {
     /// Only strings join existing non-empty arrays: the settings shape is unchanged.
     /// `prefixArea` (Workspace and Full, X1-40): the engine's gateway-prefix area, which gets the same deny rules.
     public static func settings(_ s: inout ClaudeSettings, _ g: GatewayLaunch, prefixArea: String? = nil) {
+        // Ruling 66: no WebFetch preflight to api.anthropic.com, which the claude proxy refuses; the domain allowlist still governs.
+        s.skipWebFetchPreflight = true
         if var models = s.availableModels {
             for c in ModelClass.allCases { if let alias = g.aliases[c], !models.contains(alias) { models.append(alias) } }
             s.availableModels = models

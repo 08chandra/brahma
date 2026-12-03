@@ -19,6 +19,24 @@ private final class Alerts: @unchecked Sendable {
 private func contents(_ url: URL) throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: url.path).sorted() }
 
 @Suite(.scratch) struct GatewayConfigDirTests {
+    /// X1-41 minor: check-then-mkdir is EEXIST-idempotent. A directory that got there first is re-examined with `lstat`: this
+    /// user's own directory is accepted and tightened to 0700; a link or a file there refuses.
+    @Test func makePrivateDirectoryIsEEXISTIdempotent() throws {
+        let w = try world()
+        let fm = FileManager.default
+        let raced = w.root.appending(path: "raced")
+        try fm.createDirectory(at: raced, withIntermediateDirectories: false)  // the default mode, not 0700
+        try GatewayConfigDir.makePrivateDirectory(raced)
+        #expect((try fm.attributesOfItem(atPath: raced.path)[.posixPermissions] as? Int) == 0o700)
+        let file = w.root.appending(path: "a-file")
+        try Data("x".utf8).write(to: file)
+        #expect(throws: GatewayConfigDir.Refusal.self) { try GatewayConfigDir.makePrivateDirectory(file) }
+        let link = w.root.appending(path: "a-link")
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: raced.path)
+        #expect(throws: GatewayConfigDir.Refusal.self) { try GatewayConfigDir.makePrivateDirectory(link) }
+        #expect((try fm.attributesOfItem(atPath: raced.path)[.posixPermissions] as? Int) == 0o700, "the link's target was not touched")
+    }
+
     /// The first prepare makes an empty 0700 dir in the run area; the CLI's own state survives the next prepare untouched.
     @Test func freshDirAndCLIStateKept() throws {
         let w = try world()

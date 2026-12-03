@@ -17,7 +17,7 @@ public enum ChildEnvironment {
         "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
         "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
     ]
-    /// What a gateway turn sets over the owner's values (Ruling 32): the deny proxy and the agent's isolated `CLAUDE_CONFIG_DIR`.
+    /// What a gateway turn sets over the owner's values (Ruling 32): the claude proxy and the agent's isolated `CLAUDE_CONFIG_DIR`.
     public static let gatewayOverrides: Set<String> = [
         "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "NO_PROXY", "no_proxy", "CLAUDE_CONFIG_DIR",
     ]
@@ -93,7 +93,7 @@ public enum ChildEnvironment {
     }
 
     /// The part of `gateway` a turn takes (Ruling 32): `gatewayVariables` and `gatewayOverrides`, nothing else. A missing or
-    /// malformed turn token (`TurnTokenFormat`) drops the token, the base URL and the model aliases; the deny proxy, the config
+    /// malformed turn token (`TurnTokenFormat`) drops the token, the base URL and the model aliases; the claude proxy, the config
     /// dir and the traffic switch still apply, so the child can reach neither the gateway with the owner's login nor the network.
     /// A well-formed token without a base URL is dropped the same way (Ruling 33): it would go to the default endpoint.
     static func admittedGateway(_ gateway: [String: String]) -> [String: String] {

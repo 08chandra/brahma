@@ -103,6 +103,17 @@ private func fixture(_ name: String) throws -> String {
     return try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// The snapshot equals the committed fixture; with `BRAHMA_RECORD_GOLDENS=1` (as the parity goldens, `Goldens.recording`) the
+/// fixture is rewritten in the source tree instead, for a deliberate, reviewed change of every sandboxed turn's settings.
+private func expectSnapshot(_ text: String, _ name: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
+    if Goldens.recording {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/\(name).json")
+        try Data(text.utf8).write(to: url)  // as committed: no trailing newline
+        return
+    }
+    #expect(text == (try fixture(name)), "\(text)", sourceLocation: sourceLocation)
+}
+
 /// Pretty-printed, keys sorted: the fixtures are kept readable.
 private func pretty(_ settings: ClaudeSettings) throws -> String {
     let encoder = JSONEncoder()
@@ -117,7 +128,7 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
         let w = try CompileWorld()
         let s = settings(w.request(try w.scope(.work)))
         let text = w.placeholders(try pretty(s))
-        #expect(text == (try fixture("settings-sandboxed-item")), "\(text)")
+        try expectSnapshot(text, "settings-sandboxed-item")
         let compact = w.placeholders(json(w.request(try w.scope(.work))))
         for needle in ["\"allowUnsandboxedCommands\":false", "\"Read(/$USERHOME/.ssh/**)\"", "\"Bash(launchctl *)\"",
                        "\"WebFetch(domain:docs.swift.org)\"", "\"disableBundledSkills\":true", "\"failIfUnavailable\":true"] {
@@ -131,7 +142,7 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
         let w = try CompileWorld()
         let s = settings(w.request(try w.scope(.work, withItem: false)))
         let text = w.placeholders(try pretty(s))
-        #expect(text == (try fixture("settings-sandboxed-itemless")), "\(text)")
+        try expectSnapshot(text, "settings-sandboxed-itemless")
         let fs = try #require(s.sandbox?.filesystem)
         // The lab is the cwd; nothing of the common git dir is writable.
         #expect(fs.allowWrite?.contains(w.layout.lab.path) == true)

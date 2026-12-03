@@ -10,22 +10,22 @@ import Foundation
 private let subscriptionCellName = ParityShapes.ambientAuthCell.name
 
 private func compile(_ r: TurnRequest, world: GoldenWorld, base: [String: String]? = nil) throws -> LaunchSpec {
-    try ClaudeRuntime(baseEnvironment: base ?? world.baseEnvironment).compile(r, RuntimeProbe(runtime: RuntimeCatalog.claude))
+    try ClaudeRuntime(baseEnvironment: base ?? world.baseEnvironment, darwinUserTemp: world.userTemp)
+        .compile(r, RuntimeProbe(runtime: RuntimeCatalog.claude))
 }
 
 private func value(after flag: String, in argv: [String]) -> String? {
     argv.firstIndex(of: flag).flatMap { argv.indices.contains($0 + 1) ? argv[$0 + 1] : nil }
 }
 
-/// A Workspace work turn for the gateway, with the engine's gateway prefix written fresh for the turn in the engine's run
-/// area, as the launcher would (Ruling 64(1), X1-40).
+/// A Workspace work turn for the gateway, with the engine's gateway prefix written fresh for the turn in the owner's per-user
+/// temp dir, as the launcher would (Ruling 64(1), X1-40/41).
 private func workspaceGatewayRequest(_ world: GoldenWorld, turnId: String = "turn-\(UUID().uuidString.prefix(8).lowercased())") throws
     -> TurnRequest {
     let cell = try #require(ParityShapes.enumerate().first { $0.profile == .workspace && $0.kind == .work && $0.mode == .standard })
     var r = try world.request(cell)
     r.gateway = world.gatewayLaunch()
-    r.shellPrefix = try GatewayShellPrefix.write(paths: world.paths, agentId: world.eng.id, turnId: turnId, shell: "/bin/zsh",
-                                                 tmpRoot: world.root.appending(path: "engine-tmp")).path
+    r.shellPrefix = try GatewayShellPrefix.write(darwinUserTemp: world.userTemp, agentId: world.eng.id, turnId: turnId, shell: "/bin/zsh").path
     return r
 }
 
@@ -74,13 +74,15 @@ private func goldenArgv(_ name: String) throws -> [String] {
             ClaudeGatewayCompile.removeRefusedTools(&plainArgv)
             #expect(spec.arguments == plainArgv)
             if routed.isEmpty {
-                // The settings are the subscription turn's but for the config dir's deny entries (Ruling 63).
+                // The settings are the subscription turn's but for the config dir's deny entries (Ruling 63) and the WebFetch
+                // preflight switch (Ruling 66).
                 let dir = try #require(try world.gatewayRequest().gateway?.configDir)
                 func stripped(_ spec: LaunchSpec) throws -> ClaudeSettings {
                     var s = try JSONDecoder().decode(ClaudeSettings.self, from: try #require(spec.files.first?.contents))
                     s.sandbox?.filesystem?.denyWrite?.removeAll { $0 == dir }
                     s.sandbox?.filesystem?.denyRead?.removeAll { $0 == dir }
                     s.permissions?.deny?.removeAll { $0.contains(dir) }
+                    s.skipWebFetchPreflight = nil
                     return s
                 }
                 #expect(try stripped(spec) == (try stripped(plain)))
@@ -328,39 +330,59 @@ private func goldenArgv(_ name: String) throws -> [String] {
         #expect(plain.out == deny + "\n")
     }
 
-    /// X1-40: the Workspace/Full gateway prefix lives in the engine's run area, outside every place the turn reaches, 0555 in
-    /// a 0700 area, denied to the turn's tools (and, as part of the data home, to every sandboxed turn); it is written fresh
-    /// per turn, never over an existing file, so a tampered one never reaches the next turn; it is removed at turn end. One in
-    /// a reachable place never compiles.
-    @Test func gatewayPrefixInEngineRunArea() throws {
+    /// X1-41/67: the Workspace/Full gateway prefix lives in exactly `<darwinUserTemp>/brahma-gateway-prefix`, 0555 in a 0700
+    /// area, under no place a Workspace turn reaches and denied to its tools; for a sandboxed turn the area sits inside the
+    /// toolchain temp dir (an allowWrite), so its `denyWrite`, `denyRead` and Read/Edit/Write rules are load-bearing, and the
+    /// compile tolerates that one containment only under such a deny. It is written fresh per turn, never over an existing
+    /// file, so a tampered one never reaches the next turn; it is removed at turn end. One elsewhere, one in a place the turn
+    /// reaches, or one with no temp dir to pin it to never compiles.
+    @Test func gatewayPrefixInUserTempArea() throws {
         let world = try GoldenWorld()
+        let fm = FileManager.default
+        func mode(_ path: String) throws -> Int? { try fm.attributesOfItem(atPath: path)[.posixPermissions] as? Int }
+        func settings(_ spec: LaunchSpec) throws -> ClaudeSettings {
+            let path = try #require(value(after: "--settings", in: spec.arguments))
+            return try JSONDecoder().decode(ClaudeSettings.self, from: try #require(spec.files.first { $0.path == path }).contents)
+        }
         let r = try workspaceGatewayRequest(world, turnId: "turn-1")
         let prefix = try #require(r.shellPrefix)
-        let area = world.paths.runDir.appending(path: "gateway-prefix").path
+        let area = world.userTemp.appending(path: GatewayShellPrefix.areaName).path
         #expect(prefix == area + "/\(world.eng.id)-turn-1.sh")
-        let sandboxed = try world.gatewayRequest()
-        for place in ClaudeRuntime.reachablePlaces(r) + ClaudeRuntime.reachablePlaces(sandboxed) {
-            #expect(!prefix.hasPrefix(place + "/") && prefix != place, "\(prefix) is in \(place)")
-        }
-        #expect(!prefix.hasPrefix(world.ws.path + "/"))
-        let fm = FileManager.default
-        #expect((try fm.attributesOfItem(atPath: prefix)[.posixPermissions] as? Int) == 0o555)
-        #expect((try fm.attributesOfItem(atPath: area)[.posixPermissions] as? Int) == 0o700)
+        for place in ClaudeRuntime.reachablePlaces(r) { #expect(!prefix.hasPrefix(place + "/") && prefix != place, "\(prefix) is in \(place)") }
+        #expect(!prefix.hasPrefix(world.ws.path + "/") && ClaudeRuntime.deniedPlaces(r).isEmpty)
+        #expect(try mode(prefix) == 0o555 && mode(area) == 0o700)
         #expect(try String(contentsOfFile: prefix, encoding: .utf8) == (try ShellPrefix.gatewayScript(shell: "/bin/zsh")))
 
-        // Denied to the turn: Read/Edit/Write rules on the area (Workspace/Full have no sandbox block); a sandboxed turn has
-        // the whole data home in its denyWrite/denyRead.
-        let spec = try compile(r, world: world)
-        let settingsPath = try #require(value(after: "--settings", in: spec.arguments))
-        let settings = try JSONDecoder().decode(ClaudeSettings.self, from: try #require(spec.files.first { $0.path == settingsPath }).contents)
-        let deny = settings.permissions?.deny ?? []
-        for tool in ["Read", "Edit", "Write"] { #expect(deny.contains("\(tool)(/\(area)/**)"), "\(tool): \(deny.suffix(12))") }
+        // Workspace: Read/Edit/Write rules on the area (no sandbox block there); the WebFetch preflight is skipped (Ruling 66).
+        let workspace = try settings(try compile(r, world: world))
+        for tool in ["Read", "Edit", "Write"] { #expect(workspace.permissions?.deny?.contains("\(tool)(/\(area)/**)") == true, "\(tool)") }
+        #expect(workspace.skipWebFetchPreflight == true)
+
+        // Sandboxed: the area is inside the toolchain temp dir, an allowWrite, so the denies inside it are what hold.
+        let sandboxed = try world.gatewayRequest()
         let scope = try #require(sandboxed.sandbox)
-        #expect(scope.denyWrite.contains(world.paths.home) && scope.denyRead.contains(world.paths.home))
+        #expect(scope.toolchainTempWrite?.path == world.userTemp.path && scope.gatewayPrefixDir?.path == area)
+        #expect(scope.denyWrite.map(\.path).contains(area))
+        let reachable = ClaudeRuntime.reachablePlaces(sandboxed), denied = ClaudeRuntime.deniedPlaces(sandboxed)
+        #expect(reachable.contains { prefix.hasPrefix($0 + "/") }, "the prefix is inside the toolchain temp dir")
+        #expect(denied.contains(area) && !denied.contains(world.userTemp.path))
+        try ClaudeGatewayCompile.checkOutsideReachable(prefix, what: "shell prefix", reachable: reachable, denied: denied)
+        #expect(throws: RuntimeCompileError.self, "no deny covering it: refused") {
+            try ClaudeGatewayCompile.checkOutsideReachable(prefix, what: "shell prefix", reachable: reachable)
+        }
+        #expect(throws: RuntimeCompileError.self, "a deny never excuses a path that holds a reachable place") {
+            try ClaudeGatewayCompile.checkOutsideReachable(world.userTemp.path, what: "x", reachable: reachable, denied: [world.root.path])
+        }
+        let fs = try #require(try settings(try compile(sandboxed, world: world)).sandbox?.filesystem)
+        #expect(fs.allowWrite?.contains(world.userTemp.path) == true, "the allowance the deny must beat")
+        #expect(fs.denyWrite?.contains(area) == true && fs.denyRead?.contains(area) == true)
+        let sandboxedSettings = try settings(try compile(sandboxed, world: world))
+        for tool in ["Read", "Edit", "Write"] { #expect(sandboxedSettings.permissions?.deny?.contains("\(tool)(/\(area)/**)") == true, "\(tool)") }
+        #expect(sandboxedSettings.skipWebFetchPreflight == true)
 
         // Fresh per turn: never written over; a tampered file does not reach the next turn's; removed at turn end.
         #expect(throws: GatewayConfigDir.Refusal.self) {
-            try GatewayShellPrefix.write(paths: world.paths, agentId: world.eng.id, turnId: "turn-1", shell: "/bin/zsh")
+            try GatewayShellPrefix.write(darwinUserTemp: world.userTemp, agentId: world.eng.id, turnId: "turn-1", shell: "/bin/zsh")
         }
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: prefix)  // exec-bit fixture: a tampered prefix's mode
         try Data("#!/bin/sh\necho tampered\n".utf8).write(to: URL(fileURLWithPath: prefix))
@@ -368,42 +390,119 @@ private func goldenArgv(_ name: String) throws -> [String] {
         let nextPrefix = try #require(next.shellPrefix)
         #expect(nextPrefix != prefix)
         #expect(try String(contentsOfFile: nextPrefix, encoding: .utf8) == (try ShellPrefix.gatewayScript(shell: "/bin/zsh")))
-        #expect(try GatewayShellPrefix.remove(paths: world.paths, agentId: world.eng.id, turnId: "turn-2"))
+        #expect(try GatewayShellPrefix.remove(darwinUserTemp: world.userTemp, agentId: world.eng.id, turnId: "turn-2"))
         #expect(!fm.fileExists(atPath: nextPrefix))
-        #expect(!(try GatewayShellPrefix.remove(paths: world.paths, agentId: world.eng.id, turnId: "turn-2")), "already gone")
+        #expect(!(try GatewayShellPrefix.remove(darwinUserTemp: world.userTemp, agentId: world.eng.id, turnId: "turn-2")), "already gone")
         #expect(throws: GatewayConfigDir.Refusal.self) {
-            try GatewayShellPrefix.write(paths: world.paths, agentId: world.eng.id, turnId: "../x", shell: "/bin/zsh")
+            try GatewayShellPrefix.write(darwinUserTemp: world.userTemp, agentId: world.eng.id, turnId: "../x", shell: "/bin/zsh")
         }
 
-        // A gateway prefix in a place the turn reaches (here the workspace) never compiles, whatever its name.
-        let planted = world.ws.appending(path: "gateway-prefix")
+        // Not the engine's area: a correctly shaped prefix planted in the workspace (a place the turn reaches) never compiles.
+        let planted = world.ws.appending(path: GatewayShellPrefix.areaName)
         try fm.createDirectory(at: planted, withIntermediateDirectories: true)
         try Data(try ShellPrefix.gatewayScript(shell: "/bin/zsh").utf8).write(to: planted.appending(path: "x.sh"))
         var inWorkspace = next
         inWorkspace.shellPrefix = planted.appending(path: "x.sh").path
         #expect(ClaudeGatewayCompile.isGatewayShellPrefix(planted.appending(path: "x.sh").path))
         #expect(throws: RuntimeCompileError.self) { try compile(inWorkspace, world: world) }
+        // Nor one in another temp dir's area, however it is shaped.
+        let elsewhere = world.root.appending(path: "other/T")
+        try fm.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: elsewhere.path)  // exec-bit fixture: a Darwin temp dir is 0700
+        var other = next
+        other.shellPrefix = try GatewayShellPrefix.write(darwinUserTemp: elsewhere, agentId: world.eng.id, turnId: "turn-3", shell: "/bin/zsh").path
+        #expect(throws: RuntimeCompileError.self) { try compile(other, world: world) }
+        // The right area, but the turn reaches the temp dir (an extra directory): refused.
+        var reaches = try workspaceGatewayRequest(world, turnId: "turn-4")
+        reaches.addDirs.append(world.userTemp.path)
+        #expect(throws: RuntimeCompileError.self) { try compile(reaches, world: world) }
+        // No temp dir to pin the prefix to: refused.
+        #expect(throws: RuntimeCompileError.self) {
+            try ClaudeRuntime(baseEnvironment: world.baseEnvironment, darwinUserTemp: nil).compile(r, RuntimeProbe(runtime: RuntimeCatalog.claude))
+        }
     }
 
-    /// Claude Code splits `CLAUDE_CODE_SHELL_PREFIX` at whitespace: with a data home whose path holds a space (the default),
-    /// the area is the engine's temp root's, which must be the engine user's own real directory (tightened to 0700); a link
-    /// there is refused.
-    @Test func gatewayPrefixAreaWithoutWhitespace() throws {
+    /// X1-41: before every turn the temp root and the area are checked with `lstat`: this user's own directory, mode 0700, not
+    /// a link; a wrong mode, a link at either, a link where the file goes, whitespace in the path, or no temp dir refuses.
+    /// (A wrong owner cannot be staged without root; `requireOwnDirectory` is the shared check `GatewayConfigDirTests` covers.)
+    @Test func gatewayPrefixAreaVerifiedEachTurn() throws {
         let world = try GoldenWorld()
         let fm = FileManager.default
-        let spaced = BrahmaPaths(home: world.root.appending(path: "Application Support/Brahma"), workspaces: world.paths.workspaces)
-        try fm.createDirectory(at: spaced.home, withIntermediateDirectories: true)
-        let tmpRoot = world.root.appending(path: "b-tmp")
-        try fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmpRoot.path)  // exec-bit fixture: a directory's mode under test
-        let prefix = try GatewayShellPrefix.write(paths: spaced, agentId: "a1", turnId: "t1", shell: "/bin/zsh", tmpRoot: tmpRoot)
-        #expect(prefix.path == tmpRoot.appending(path: "gateway-prefix/a1-t1.sh").path)
-        #expect(!prefix.path.contains(where: \.isWhitespace) && ClaudeGatewayCompile.isGatewayShellPrefix(prefix.path))
-        #expect((try fm.attributesOfItem(atPath: tmpRoot.path)[.posixPermissions] as? Int) == 0o700)
-        let linked = world.root.appending(path: "b-link")
-        try fm.createSymbolicLink(atPath: linked.path, withDestinationPath: tmpRoot.path)
-        #expect(throws: GatewayConfigDir.Refusal.self) {
-            try GatewayShellPrefix.write(paths: spaced, agentId: "a1", turnId: "t2", shell: "/bin/zsh", tmpRoot: linked)
+        func write(_ temp: URL?, _ turn: String) throws -> URL {
+            try GatewayShellPrefix.write(darwinUserTemp: temp, agentId: "a1", turnId: turn, shell: "/bin/zsh")
+        }
+        func refused(_ why: Comment, _ temp: URL?, _ turn: String) {
+            #expect(throws: GatewayConfigDir.Refusal.self, why) { try write(temp, turn) }
+        }
+        func privateDir(_ relative: String) throws -> URL {
+            let url = world.root.appending(path: relative)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)  // exec-bit fixture: a Darwin temp dir is 0700
+            return url
+        }
+        refused("no temp dir", nil, "t1")
+        let spaced = try privateDir("Application Support/T")
+        refused("whitespace", spaced, "t1")
+        #expect(throws: GatewayConfigDir.Refusal.self) { try GatewayShellPrefix.area(darwinUserTemp: spaced) }
+        var r = try workspaceGatewayRequest(world)
+        r.shellPrefix = spaced.appending(path: "\(GatewayShellPrefix.areaName)/a1-t1.sh").path
+        #expect(throws: RuntimeCompileError.self, "whitespace refuses the compile too") {
+            try ClaudeRuntime(baseEnvironment: world.baseEnvironment, darwinUserTemp: spaced).compile(r, RuntimeProbe(runtime: RuntimeCatalog.claude))
+        }
+        refused("a relative temp dir", URL(fileURLWithPath: "T", isDirectory: false, relativeTo: nil), "t1")
+
+        // The temp root: wrong mode, then a link.
+        let loose = world.root.appending(path: "loose/T")
+        try fm.createDirectory(at: loose, withIntermediateDirectories: true)
+        #expect(((try fm.attributesOfItem(atPath: loose.path)[.posixPermissions] as? Int) ?? 0) & 0o077 != 0, "the fixture is not 0700 yet")
+        refused("temp root not 0700", loose, "t1")
+        #expect(!fm.fileExists(atPath: loose.appending(path: GatewayShellPrefix.areaName).path), "nothing made under a refused root")
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: loose.path)  // exec-bit fixture: the Darwin temp dir's mode under test
+        let ok = try write(loose, "t1")
+        #expect(ok.path == loose.appending(path: "\(GatewayShellPrefix.areaName)/a1-t1.sh").path)
+        let linkedRoot = world.root.appending(path: "linked-T")
+        try fm.createSymbolicLink(atPath: linkedRoot.path, withDestinationPath: loose.path)
+        refused("temp root is a link", linkedRoot, "t2")
+
+        // The area: pre-created with the wrong mode, then a link.
+        let other = try privateDir("other/T")
+        let preMade = other.appending(path: GatewayShellPrefix.areaName)
+        try fm.createDirectory(at: preMade, withIntermediateDirectories: false)
+        refused("area not 0700", other, "t1")
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: preMade.path)  // exec-bit fixture: the area's mode under test
+        _ = try write(other, "t1")
+        let third = try privateDir("third/T")
+        try fm.createSymbolicLink(atPath: third.appending(path: GatewayShellPrefix.areaName).path, withDestinationPath: preMade.path)
+        refused("area is a link", third, "t1")
+        #expect(try fm.contentsOfDirectory(atPath: preMade.path) == ["a1-t1.sh"], "nothing was written through the link")
+
+        // A link where the turn's file goes: never written through (O_EXCL|O_NOFOLLOW); `remove` takes the link away.
+        let target = world.root.appending(path: "target.sh")
+        try Data("#!/bin/sh\n".utf8).write(to: target)
+        try fm.createSymbolicLink(atPath: loose.appending(path: "\(GatewayShellPrefix.areaName)/a1-t3.sh").path, withDestinationPath: target.path)
+        refused("a link at the file", loose, "t3")
+        #expect(try String(contentsOf: target, encoding: .utf8) == "#!/bin/sh\n")
+        #expect(try GatewayShellPrefix.remove(darwinUserTemp: loose, agentId: "a1", turnId: "t3"))
+        #expect(fm.fileExists(atPath: target.path))
+    }
+
+    /// Ruling 66: `skipWebFetchPreflight` rides every gateway turn's settings and no subscription turn's (the goldens have no
+    /// such key; the gateway golden does).
+    @Test func webFetchPreflightSkippedOnGatewayTurnsOnly() throws {
+        let world = try GoldenWorld()
+        func settings(_ spec: LaunchSpec) throws -> ClaudeSettings {
+            let path = try #require(value(after: "--settings", in: spec.arguments))
+            return try JSONDecoder().decode(ClaudeSettings.self, from: try #require(spec.files.first { $0.path == path }).contents)
+        }
+        #expect(try settings(try compile(try world.gatewayRequest(), world: world)).skipWebFetchPreflight == true)
+        #expect(try settings(try compile(try workspaceGatewayRequest(world), world: world)).skipWebFetchPreflight == true)
+        let workspaceCell = try #require(ParityShapes.enumerate().first { $0.profile == .workspace && $0.kind == .work && $0.mode == .standard })
+        for cell in [ParityShapes.ambientAuthCell, workspaceCell] {
+            #expect(try settings(try compile(try world.request(cell), world: world)).skipWebFetchPreflight == nil, "\(cell.name)")
+        }
+        for name in try Goldens.recordedNames().sorted() {
+            let present = try Goldens.read(name).contains("skipWebFetchPreflight")
+            #expect(present == name.contains("gateway"), "\(name): skipWebFetchPreflight \(present ? "present" : "absent")")
         }
     }
 

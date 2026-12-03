@@ -175,7 +175,8 @@ public enum GatewayConfigDir {
     }
 
     /// `url` as a 0700 directory, made when missing (an existing one is tightened to 0700); a link or a non-directory there
-    /// is refused (never followed).
+    /// is refused (never followed). Check-then-make is EEXIST-idempotent: a dir that appears between the check and the
+    /// `mkdir` is re-checked as an existing one (X1-41 minor).
     static func ensurePrivateDirectory(_ url: URL, under home: URL) throws(Refusal) {
         var st = stat()
         if lstat(url.path, &st) == 0 {
@@ -194,9 +195,15 @@ public enum GatewayConfigDir {
         guard chmod(url.path, 0o700) == 0 else { throw Refusal(reason: "cannot restrict \(url.path) (errno \(errno))") }
     }
 
-    /// `mkdir(url, 0700)`: fails on anything already there, a link included.
+    /// `mkdir(url, 0700)`. On `EEXIST` (something got there first) what is there is examined with `lstat` and must be this
+    /// user's own directory, then tightened to 0700; a link or a non-directory refuses. Any other failure refuses.
     static func makePrivateDirectory(_ url: URL) throws(Refusal) {
-        guard mkdir(url.path, 0o700) == 0 else { throw Refusal(reason: "cannot make \(url.path) (errno \(errno))") }
+        if mkdir(url.path, 0o700) != 0 {
+            guard errno == EEXIST else { throw Refusal(reason: "cannot make \(url.path) (errno \(errno))") }
+            var st = stat()
+            guard lstat(url.path, &st) == 0 else { throw Refusal(reason: "cannot examine \(url.path) (errno \(errno))") }
+            try requireOwnDirectory(st, url)
+        }
         guard chmod(url.path, 0o700) == 0 else { throw Refusal(reason: "cannot restrict \(url.path) (errno \(errno))") }
     }
 }
