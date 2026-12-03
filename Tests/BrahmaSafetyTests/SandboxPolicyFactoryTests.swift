@@ -338,35 +338,161 @@ import Foundation
         #expect(check.network == .outbound(allow: Self.domains))
     }
 
+    /// An agent's reach as the engine builds it from its layout (spec §6.4.4): the workspace minus the `.git` internals, the
+    /// engine-only `.brahma` children and the OTHER agents' labs and notes, plus its own lab and notes.
+    static func agentReach(_ t: Tree, _ ws: Place, me: String = "a", spell: (URL) -> String = { $0.path }) -> Reach {
+        let other = me == "a" ? "b" : "a"
+        let dot = t.workspace.appending(path: ".brahma")
+        return .agent(workspace: ws, denied: [spell(t.gitDir), spell(dot.appending(path: "labs/\(other)")), spell(dot.appending(path: "notes/\(other)")),
+                                              spell(dot.appending(path: "trash"))],
+                      own: [spell(dot.appending(path: "labs/\(me)")), spell(dot.appending(path: "notes/\(me)"))])
+    }
+
+    static func helperCall(_ t: Tree, _ target: URL, _ kind: PlaceKind = .directory, _ principals: PrincipalSet, _ reach: Reach?) throws -> PolicyDecision {
+        decide(.helper(.worktreeDiff), .helper(op: .worktreeDiff, targets: [try t.place(target, kind)], call: try t.place(t.call),
+                                               helperDir: try t.place(t.helperDir)),
+               principals: principals, network: .none, reach: reach)
+    }
+
     /// A helper call is refused when a place it names is outside its subjects' reach (spec §6.4.4): another agent's lab,
     /// the repository's `.git` internals, a place outside the workspace; an agent or owner subject with no reach given is
     /// refused too; an engine-only set reaches its purpose's places.
+    /// S7 fix round 1, I1: reach is the whole granted SUBTREE (spec §10.1, `readable ∪ writable ⊆ reach`): a directory whose
+    /// subtree holds a denied place (the workspace, `.brahma`, `.brahma/labs`: other agents' labs, notes and the repository's
+    /// `.git`) is refused for an agent, though the directory itself is not denied.
     @Test func placesOutsideReachRefused() throws {
         let t = try Tree()
         let ws = try t.place(t.workspace)
-        let agentReach = Reach.agent(workspace: ws, denied: [t.gitDir.path, t.workspace.appending(path: ".brahma/labs").path], own: [t.ownLab.path])
+        let agentReach = Self.agentReach(t, ws)
         func call(_ target: URL, _ principals: PrincipalSet, _ reach: Reach?) throws -> PolicyDecision {
-            Self.decide(.helper(.worktreeDiff), .helper(op: .worktreeDiff, targets: [try t.place(target)], call: try t.place(t.call),
-                                                        helperDir: try t.place(t.helperDir)),
-                        principals: principals, network: .none, reach: reach)
+            try Self.helperCall(t, target, .directory, principals, reach)
         }
         let a = Self.set([Self.agent("a")])
         for outside in [t.otherLab, t.gitDir, t.scratch, t.root] {
             guard case .refused = try call(outside, a, agentReach) else { Issue.record("\(outside.path) was in the agent's reach"); continue }
         }
+        // I1: the directories above the denied places. Each is no denied place itself, but its subtree holds one.
+        let dot = t.workspace.appending(path: ".brahma", directoryHint: .notDirectory)
+        for above in [t.workspace, dot, dot.appending(path: "labs", directoryHint: .notDirectory),
+                      dot.appending(path: "notes", directoryHint: .notDirectory)] {
+            try FileManager.default.createDirectory(at: above, withIntermediateDirectories: true)
+            guard case .refused = try call(above, a, agentReach) else {
+                Issue.record("\(above.path) was in the agent's reach, with other agents' places below it"); continue
+            }
+        }
         guard case .sandboxed = try call(t.ownLab, a, agentReach) else { Issue.record("its own lab was out of reach"); return }
+        // A directory with no denied place below it, and a file, stay in reach.
+        guard case .sandboxed = try call(t.appData.deletingLastPathComponent(), a, agentReach) else {
+            Issue.record("a directory with nothing denied below it was out of reach"); return
+        }
+        let file = t.workspace.appending(path: "README.md")
+        try Data("x".utf8).write(to: file)
+        guard case .sandboxed = try Self.helperCall(t, file, .file, a, agentReach) else { Issue.record("a workspace file was out of reach"); return }
         guard case .sandboxed = try call(t.appData.deletingLastPathComponent(), Self.set([.owner(companyId: "c1")]), .owner(workspace: ws)) else {
             Issue.record("the owner's workspace was out of reach"); return
+        }
+        // The owner reaches the whole workspace, so the workspace itself too.
+        guard case .sandboxed = try call(t.workspace, Self.set([.owner(companyId: "c1")]), .owner(workspace: ws)) else {
+            Issue.record("the owner's own workspace was out of the owner's reach"); return
         }
         guard case .refused = try call(t.scratch, Self.set([.owner(companyId: "c1")]), .owner(workspace: ws)) else {
             Issue.record("outside the workspace was in the owner's reach"); return
         }
         // The intersection: the agent's own lab is outside another agent's reach.
-        let bReach = Reach.agent(workspace: ws, denied: [t.workspace.appending(path: ".brahma/labs").path], own: [t.otherLab.path])
+        let bReach = Self.agentReach(t, ws, me: "b")
         guard case .refused = try call(t.ownLab, Self.set([Self.agent("a"), Self.agent("b")]), agentReach.intersection(bReach)) else {
             Issue.record("a lab was in both agents' reach"); return
         }
         guard case .refused = try call(t.ownLab, a, nil) else { Issue.record("an agent subject with no reach was not refused"); return }
         guard case .sandboxed = try call(t.scratch, Self.engineSet, nil) else { Issue.record("an engine call's own place was refused"); return }
+    }
+
+    /// S7 fix round 1, I2: the engine may spell a deny (or an own place) through a link above the workspace (the logical
+    /// `/var` of `$TMPDIR` against the resolved `/private/var`, a workspace kept behind a link). Such a deny still denies;
+    /// an entry that is not inside the resolved workspace at all refuses everything (a deny-all reach), never drops out.
+    @Test func unresolvedDenySpellingStillDenies() throws {
+        let t = try Tree()
+        let ws = try t.place(t.workspace)
+        // `alias` names the tree's root through a link, as `/var` names `/private/var` (kept inside the test's own scratch).
+        let alias = t.root.appending(path: "alias", directoryHint: .notDirectory)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: t.root)
+        func spelled(_ url: URL) -> String { alias.path + String(url.path.dropFirst(t.root.path.count)) }
+        #expect(spelled(t.otherLab) != t.otherLab.path)
+        let reach = Self.agentReach(t, ws, spell: spelled)
+        let a = Self.set([Self.agent("a")])
+        for denied in [t.otherLab, t.gitDir] {
+            guard case .refused = try Self.helperCall(t, denied, .directory, a, reach) else {
+                Issue.record("\(denied.path), denied as \(spelled(denied)), was in the agent's reach"); continue
+            }
+        }
+        // The own lab, spelled the same way, is still its own.
+        guard case .sandboxed = try Self.helperCall(t, t.ownLab, .directory, a, reach) else { Issue.record("its own lab was out of reach"); return }
+        // A deny or own entry outside the workspace (an engine bug, or a relative spelling) refuses every place.
+        for broken in [Reach.agent(workspace: ws, denied: [t.scratch.path], own: [t.ownLab.path]),
+                       Reach.agent(workspace: ws, denied: [t.otherLab.path], own: [t.scratch.path]),
+                       Reach.agent(workspace: ws, denied: ["ws/.brahma/labs/b"], own: [t.ownLab.path])] {
+            guard case .refused = try Self.helperCall(t, t.ownLab, .directory, a, broken) else {
+                Issue.record("a reach with an entry outside the workspace admitted a place: \(broken)"); continue
+            }
+        }
+        // An own place that is a link (the agent replaced its lab with one) is not followed into a widened grant.
+        try FileManager.default.removeItem(at: t.ownLab)
+        try FileManager.default.createSymbolicLink(at: t.ownLab, withDestinationURL: t.otherLab)
+        guard case .refused = try Self.helperCall(t, t.otherLab, .directory, a, Self.agentReach(t, ws)) else {
+            Issue.record("a linked own lab put another agent's lab in reach"); return
+        }
+    }
+
+    /// S7 fix round 1, I2 (the controller's detail): both sides are compared canonically, resolved and case-folded. A deny or
+    /// own entry the engine spelled in another case still meets the resolved target; a deny that cannot be resolved (a link
+    /// at it, an unsafe character, a `..` part) is a deny of the whole workspace: the reach admits nothing, the own lab and a
+    /// plain source directory included.
+    @Test func canonicalComparisonAndUnresolvableDenies() throws {
+        let t = try Tree()
+        let ws = try t.place(t.workspace)
+        let a = Self.set([Self.agent("a")])
+        let src = t.workspace.appending(path: "src")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        // Mixed case in the parent (`.BRAHMA`) and the entry itself (`B`, `A`, `.GIT`).
+        func shout(_ url: URL) -> String {
+            url.deletingLastPathComponent().path.replacingOccurrences(of: ".brahma", with: ".BRAHMA") + "/" + url.lastPathComponent.uppercased()
+        }
+        let mixed = Self.agentReach(t, ws, spell: shout)
+        #expect(mixed.problem == nil, "\(String(describing: mixed.problem))")
+        #expect(mixed.denied.contains { SandboxPath.key($0) == SandboxPath.key(t.otherLab.path) }, "\(mixed.denied)")
+        guard case .refused = try Self.helperCall(t, t.otherLab, .directory, a, mixed) else { Issue.record("a deny spelled in another case did not deny"); return }
+        guard case .refused = try Self.helperCall(t, t.gitDir, .directory, a, mixed) else { Issue.record(".GIT did not deny .git"); return }
+        guard case .sandboxed = try Self.helperCall(t, t.ownLab, .directory, a, mixed) else { Issue.record("an own place spelled in another case was out of reach"); return }
+        guard case .sandboxed = try Self.helperCall(t, src, .directory, a, mixed) else { Issue.record("a source directory was out of reach"); return }
+        // Denies that cannot be resolved.
+        let linked = t.workspace.appending(path: ".brahma/linked-deny")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: t.scratch)
+        for deny in [linked.path, t.gitDir.path + "\u{0}x", t.workspace.path + "/.brahma/../.git", t.workspace.path] {
+            let reach = Reach.agent(workspace: ws, denied: [deny], own: [t.ownLab.path])
+            #expect(reach.problem != nil, "\(deny.debugDescription) was taken as a deny")
+            for target in [t.ownLab, src] {
+                guard case .refused = try Self.helperCall(t, target, .directory, a, reach) else {
+                    Issue.record("an unresolvable deny \(deny.debugDescription) left \(target.lastPathComponent) in reach"); continue
+                }
+            }
+        }
+        // A deny missing on disk (the trash not yet made) resolves through its parent and denies nothing else.
+        let absent = Reach.agent(workspace: ws, denied: [t.workspace.path + "/.brahma/trash"], own: [t.ownLab.path])
+        #expect(absent.problem == nil)
+        guard case .sandboxed = try Self.helperCall(t, src, .directory, a, absent) else { Issue.record("an absent deny closed the reach"); return }
+    }
+
+    /// Ruling S7-R2: a worktree op's git common dir is an ENGINE place (`engine:`), supplied from the engine's records: the
+    /// helper reads it without its being in the agent's reach, while the same directory named as a target is refused.
+    @Test func enginePlacesAreExemptFromReach() throws {
+        let t = try Tree()
+        let ws = try t.place(t.workspace)
+        let a = Self.set([Self.agent("a")])
+        let reach = Self.agentReach(t, ws)
+        guard case .refused = try Self.helperCall(t, t.gitDir, .directory, a, reach) else { Issue.record(".git as a target was in the agent's reach"); return }
+        let places = PurposePlaces.helper(op: .worktreeDiff, targets: [try t.place(t.ownLab)], call: try t.place(t.call),
+                                          helperDir: try t.place(t.helperDir), engine: [try t.place(t.gitDir)])
+        let v = Self.sandboxed(Self.decide(.helper(.worktreeDiff), places, principals: a, network: .none, reach: reach))
+        #expect(v == (try Self.legacy([t.call], [t.ownLab, t.helperDir, t.gitDir], .none, toolchain: false)))
     }
 }

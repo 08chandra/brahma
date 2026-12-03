@@ -41,6 +41,23 @@ import BrahmaKeychain
         #expect(!ownerTests.contains("SecItem"))
     }
 
+    /// S7 fix round 1 (M12): no test runs a `security` subcommand that reads, writes or unlocks Keychain items, not even one
+    /// meant to be refused by a sandbox: were the sandbox broken, the call would reach the real Keychain (and prompt). A
+    /// sandbox test probes the Keychain by reading its file path, or lists the search list only (`list-keychains`).
+    @Test func noTestQueriesKeychainItemsThroughTheSecurityCLI() throws {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let needles = ["find-generic-password", "find-internet-password", "add-generic-password", "add-internet-password",
+                       "delete-generic-password", "delete-internet-password", "unlock-keychain", "dump-keychain", "set-keychain-password"]
+        let allowed: Set<String> = ["LiveKeychainTests.swift", "NoKeychainTests.swift"]
+        var offenders: [String] = []
+        for case let file as URL in try #require(FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)) {
+            guard file.pathExtension == "swift", !allowed.contains(file.lastPathComponent) else { continue }
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for needle in needles where text.contains(needle) { offenders.append("\(file.lastPathComponent): \(needle)") }
+        }
+        #expect(offenders.isEmpty, "a test must probe the Keychain by its file path, never through `security` item commands: \(offenders)")
+    }
+
     @Test func everyCLISubprocessHelperUsesTheFileStore() throws {
         let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         var checked = 0

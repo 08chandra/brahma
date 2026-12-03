@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+import BrahmaSafety
 
 /// Scripted runner: one event list per call, in order.
 private final class ProbeRunner: TurnRunning, @unchecked Sendable {
@@ -124,6 +125,31 @@ private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.fi
         #expect(!r2.ok)
         // Without a sandbox runner the item is not run (the doctor command always passes one).
         #expect(item(await Doctor.run(claudePath: inert.path, runner: ProbeRunner(good()), exec: exec(), now: t0), "plugin-details-inert") == nil)
+    }
+
+    /// Spec §8 B18 (S7 fix round 1, I3; Ruling S7-R1): the item's scratch sits in the per-user temp directory, which `$TMPDIR`
+    /// names through a link (`/var` for `/private/var`). Its place is named by its resolved parent, so the policy is decided
+    /// `.sandboxed` and the item runs (here: passes with the inert CLI) instead of warning that `claude plugin details` could
+    /// not run under the sandbox, as it did before Plan S whenever the scratch was under `/var`.
+    @Test func pluginDetailsRunsWithAScratchUnderALinkedTempParent() async throws {
+        let temp = FileManager.default.temporaryDirectory   // raw-temp-api: read-only, the parent the doctor names its scratch under
+        let resolvedTemp = SandboxPath.resolve(temp.path)
+        let inert = try FakeTools.script("claude", """
+        echo '  Source: doctor-fixture@inline'; echo '  Hooks (1)  SessionStart'; echo '  MCP servers (1)  fixture'; exit 0
+        """)
+        let runner = RecordingRunner()
+        let r = await Doctor.run(claudePath: inert.path, runner: ProbeRunner(good()), exec: exec(), now: t0, sandbox: runner)
+        let found = try #require(item(r, "plugin-details-inert"))
+        #expect(found.status == .pass, "\(found.detail)")
+        #expect(!found.detail.contains("could not run under the sandbox"), "\(found.detail)")
+        // The decision reached the runner (a refused one never does), naming the scratch by its resolved parent.
+        let call = try #require(runner.calls.first)
+        let scratch = try #require(call.policy.writable.first)
+        #expect(scratch.hasPrefix(resolvedTemp + "/"), "\(scratch) is not under \(resolvedTemp)")
+        #expect(SandboxPath.resolve(scratch) == scratch, "the scratch place is not resolved: \(scratch)")
+        if temp.path != resolvedTemp {
+            #expect(!scratch.hasPrefix(temp.path + "/"), "the scratch kept the linked spelling: \(scratch)")
+        }
     }
 
     @Test func sandboxFlagsAreRequired() async {

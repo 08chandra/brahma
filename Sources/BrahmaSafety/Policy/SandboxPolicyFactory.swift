@@ -66,9 +66,12 @@ public enum SandboxPolicyFactory {
             policy = SandboxPolicy(writable: [scratch.url], readable: readable.map(\.url), network: .none, toolchain: false)
         case (.canary, .canary(let writable, let readable)):
             policy = SandboxPolicy(writable: writable.map(\.url), readable: readable.map(\.url), network: .none, toolchain: false)
-        case (.helper(let op), .helper(let placesOp, let targets, let call, let helperDir)) where op == placesOp:
+        case (.helper(let op), .helper(let placesOp, let targets, let call, let helperDir, let engine)) where op == placesOp:
+            // The targets are the subjects' (checked against their reach, each with its whole subtree); the call directory,
+            // the helper's directory and the engine's own places of the call (Ruling S7-R2: the git common dir a worktree op
+            // reads, supplied by the engine from its records, never agent-named) are exempt.
             if case .deny(let why) = inReach(targets, principals: principals, reach: reach) { return .refused(why) }
-            policy = SandboxPolicy(writable: [call.url], readable: targets.map(\.url) + [helperDir.url],
+            policy = SandboxPolicy(writable: [call.url], readable: targets.map(\.url) + [helperDir.url] + engine.map(\.url),
                                    network: op == .httpsProbe ? .outbound(allow: network.allowedDomains) : .none, toolchain: false)
         case (.pdfReader(let memoryLimit), .pdfReader(let helper, let held, let out)):
             var p = SandboxPolicy(writable: [out.url], readable: [held.url], network: .none, toolchain: false)
@@ -110,9 +113,10 @@ public enum SandboxPolicyFactory {
         return Array(Set((domains + grants).map(SandboxDomains.normalize))).sorted()
     }
 
-    /// Every target of a helper call inside the subjects' reach (spec §6.4.4). A set with no agent and no owner member
-    /// (engine, external, unknown only) reaches the purpose's places only, which its targets are; any agent or owner member
-    /// needs the reach the engine built for the set, and every target must be in it.
+    /// Every target of a helper call inside the subjects' reach, its whole subtree included (spec §6.4.4, §10.1; S7 fix round
+    /// 1, I1: `Reach.admits` takes the place with its kind). A set with no agent and no owner member (engine, external,
+    /// unknown only) reaches the purpose's places only, which its targets are; any agent or owner member needs the reach the
+    /// engine built for the set, and every target must be in it.
     private static func inReach(_ targets: [Place], principals: PrincipalSet, reach: Reach?) -> Decision<Void> {
         let needsReach = principals.members.contains { member in
             switch member {
@@ -123,7 +127,7 @@ public enum SandboxPolicyFactory {
         guard needsReach else { return .allow((), because: "the purpose's places only") }
         guard let reach else { return .deny("no reach was given for the helper call's subjects") }
         for target in targets {
-            if case .deny(let why) = reach.admits(target.resolvedPath) { return .deny(why) }
+            if case .deny(let why) = reach.admits(target) { return .deny(why) }
         }
         return .allow((), because: "every place is inside the subjects' reach")
     }

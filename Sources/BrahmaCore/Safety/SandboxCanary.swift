@@ -651,16 +651,21 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// The canary's own runs are the engine's: never Full, no grant.
     static let enginePrincipals = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
 
-    /// A turn scope's places as verified places (Plan S Task S7): each a real directory or file as the scope names it (link-free
-    /// when computed; its parent resolved, itself never followed). One that does not exist is left out: a rule for nothing
-    /// there allowed nothing. A link, or anything else, refuses the run, as the policy check refused it before.
-    static func scopePlaces(_ urls: [URL]) throws -> [Place] {
+    /// A turn scope's places as verified places (Plan S Task S7; S7 fix round 1, M1): each a real directory or file exactly as
+    /// the scope spells it (link-free when computed), verified with `Place.verify` under the resolved workspace when it lies
+    /// inside it, else under its own parent, so nothing is resolved here: a link planted at or above the place since the
+    /// scope was computed refuses the run, as the policy check refused it before. One that does not exist is left out: a
+    /// rule for nothing there allowed nothing. A link, or anything else, refuses the run too.
+    static func scopePlaces(_ urls: [URL], workspace: URL) throws -> [Place] {
         try urls.compactMap { url in
+            let kind: PlaceKind
             switch SandboxPath.kind(url.path) {
             case .missing: return nil
-            case .file: return try Place.atResolvedParent(url, kind: .file)
-            case .directory, .link, .other: return try Place.atResolvedParent(url, kind: .directory)
+            case .file: kind = .file
+            case .directory, .link, .other: kind = .directory
             }
+            let root = SandboxPath.isInside(url.path, workspace.path) ? workspace : url.deletingLastPathComponent()
+            return try Place.verify(url, kind: kind, under: root)
         }
     }
 
@@ -764,9 +769,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
         // (resolved or logical, link-free when computed), verified now.
         let policy: PolicyDecision
         do {
+            // The canary company's workspace, resolved by the engine (the scope's places lie under its resolved spelling).
+            let workspace = URL(fileURLWithPath: p.request.company.workspacePath, isDirectory: false).resolvedForSandbox
             policy = SandboxPolicyFactory.decide(.canary(.localLayer), principals: Self.enginePrincipals,
-                                                 places: .canary(writable: [try Place.resolved(scratch, kind: .directory)] + (try Self.scopePlaces(scope.writable)),
-                                                                 readable: try Self.scopePlaces(scope.readable)),
+                                                 places: .canary(writable: [try Place.resolved(scratch, kind: .directory)]
+                                                                     + (try Self.scopePlaces(scope.writable, workspace: workspace)),
+                                                                 readable: try Self.scopePlaces(scope.readable, workspace: workspace)),
                                                  network: .none, baseline: runner.policyBaseline())
         } catch {
             policy = .refused("a place of the canary's scope is not safe to use (\(error))")

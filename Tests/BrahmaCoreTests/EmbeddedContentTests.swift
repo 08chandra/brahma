@@ -188,6 +188,8 @@ enum PDFBuild {
 /// A sandboxed runner stand-in for the PDF reader (round 4: the helper runs as a program, never a shell command): writes
 /// `parts` as the helper's standard output and reports `outcome` (whose exit code is the helper's own).
 struct ScriptedRunner: SandboxedRunner {
+    func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
+
     /// What the reader asked for.
     final class Record: @unchecked Sendable {
         let lock = NSLock()

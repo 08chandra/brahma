@@ -137,6 +137,7 @@ struct ExtWorld {
 /// Runs the command unsandboxed (tests only) and records what the validator asked for.
 final class RecordingRunner: SandboxedRunner, @unchecked Sendable {
     struct Call { var command: String; var cwd: URL; var environment: [String: String]; var policy: ValidatedPolicy }
+    func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
     private let lock = NSLock()
     private var _calls: [Call] = []
     var calls: [Call] { lock.withLock { _calls } }

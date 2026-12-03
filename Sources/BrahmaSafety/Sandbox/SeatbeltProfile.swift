@@ -115,13 +115,12 @@ public enum SeatbeltProfile {
     ///
     /// The policy's own paths are rendered exactly as `SandboxPolicyCheck` validated them (`ValidatedPolicy`): nothing of the
     /// policy is resolved here, so a link planted between the check and the render cannot put its target into the profile
-    /// (Task 7, obligation d; Plan S Task S7 makes it structural, spec §6.3.3). Baseline paths are always resolved (they are
-    /// the engine's own).
+    /// (Task 7, obligation d; Plan S Task S7 makes it structural, spec §6.3.3). Baseline paths were resolved when the baseline
+    /// was built (`SandboxBaseline`, Ruling S7-R3): this render resolves nothing at all, of the policy or of the baseline.
     public static func render(_ policy: ValidatedPolicy, baseline: SandboxBaseline, proxyPort: UInt16?, marker: String? = nil) -> String {
         if let confinement = policy.confined {
             return renderConfined(confinement, readable: policy.readable, marker: marker)
         }
-        func r(_ url: URL) -> String { SandboxPath.resolve(url.path) }
         func subpath(_ p: String) -> String { "(subpath \(quote(p)))" }
         func unique(_ paths: [String]) -> [String] {
             var seen = Set<String>()
@@ -129,25 +128,25 @@ public enum SeatbeltProfile {
         }
         let writable = unique(policy.writable)
         let readable = unique(policy.readable)
-        let home = r(baseline.userHome)
+        let home = baseline.userHome.path
 
         var lines = ["(version 1)", "(allow default)"]
         // The per-user Darwin folder (`/private/var/folders/<a>/<b>`: T, C and 0) holds the engine's and every app's
         // temporary files; it is unreadable like the home (A-I1), except the toolchain's own entries below.
-        let darwinUser = baseline.darwinUserDir.map(r).map { [$0] } ?? []
-        lines.append("(deny file-read-data " + (unique([home, "/Volumes"] + baseline.engineHomes.map(r) + darwinUser)).map(subpath).joined(separator: " ") + ")")
+        let darwinUser = baseline.darwinUserDir.map { [$0.path] } ?? []
+        lines.append("(deny file-read-data " + (unique([home, "/Volumes"] + baseline.engineHomes.map(\.path) + darwinUser)).map(subpath).joined(separator: " ") + ")")
 
         var reads = (readable + writable).map(subpath)
         var writes: [String] = []
         if policy.toolchain {
             reads += toolchainHomeReads.map { subpath(home + "/" + $0) }
-            reads.append(subpath(r(URL(fileURLWithPath: "/Applications/Xcode.app"))))
-            if let cache = baseline.darwinUserCache.map(r) {
+            reads.append(subpath(baseline.toolchainApp))
+            if let cache = baseline.darwinUserCache?.path {
                 // Read-only, narrowed to the two subpaths the toolchain needs; `C` is never written (compiler caches are
                 // redirected per-run via the environment).
                 reads += toolchainCacheReads.map { subpath(cache + "/" + $0) }
             }
-            if let temp = baseline.darwinUserTemp.map(r) {
+            if let temp = baseline.darwinUserTemp?.path {
                 // xcrun's cache, read and written; SwiftPM's atomic writes, which Foundation stages in the per-user temp
                 // dir whatever TMPDIR says (`<T>/TemporaryItems/NSIRD_<process>_<random>`): only SwiftPM's own.
                 let temps = toolchainTempEntries.map { "(regex #\"^\(regexEscape(temp))/\($0)\")" }
@@ -159,7 +158,7 @@ public enum SeatbeltProfile {
 
         // Every company workspace the policy reads or writes nothing inside of is denied like a protected path.
         let mine = readable + writable
-        let others = baseline.companyWorkspaces.map(r).filter { ws in !mine.contains { SandboxPath.isInside($0, ws) } }
+        let others = baseline.companyWorkspaces.map(\.path).filter { ws in !mine.contains { SandboxPath.isInside($0, ws) } }
 
         // Final review I1: in a company workspace the policy does read, its `.brahma` is read like a sandboxed turn reads it
         // (`readableDotBrahma`, shared with `SandboxScope.forTurn`): every other part (other agents' homes, labs and notes, extension review pages,
@@ -167,10 +166,11 @@ public enum SeatbeltProfile {
         // entry inside `.brahma` keeps its own reads. `.brahma` itself stays stat-able (path walks), never listable. The
         // protected denies below still win over these re-allowances.
         var hidden: [String] = [], reallowed: [String] = [], statOnly: [String] = []
-        for ws in unique(baseline.companyWorkspaces.map(r)) where !others.contains(ws) {
+        for ws in unique(baseline.companyWorkspaces.map(\.path)) where !others.contains(ws) {
             let dot = ws + "/.brahma"
-            // Both spellings: should `.brahma` ever be a link, what it names is hidden whole (nothing is re-allowed there).
-            hidden += [dot, SandboxPath.resolve(dot)]
+            // Both spellings, taken when the baseline was built (`SandboxBaseline.dotBrahma`): should `.brahma` ever be a
+            // link, what it names is hidden whole (nothing is re-allowed there).
+            hidden += baseline.dotBrahma[ws] ?? [dot]
             statOnly.append(dot)
             reallowed += readableDotBrahma.map { dot + "/" + $0 }
             reallowed += mine.filter { SandboxPath.isInside($0, dot) }
@@ -180,7 +180,8 @@ public enum SeatbeltProfile {
             lines.append("(allow file-read-metadata " + unique(statOnly).map { "(literal \(quote($0)))" }.joined(separator: " ") + ")")
             lines.append("(allow file-read* file-read-data " + unique(reallowed).map(subpath).joined(separator: " ") + ")")
         }
-        let protected = unique(baseline.protected.map(\.path) + baseline.protected.map(r) + others)
+        // `protected` already holds each path as given and resolved (`SandboxBaseline`).
+        let protected = unique(baseline.protected.map(\.path) + others)
         if !protected.isEmpty { lines.append("(deny file-read* file-read-data " + protected.map(subpath).joined(separator: " ") + ")") }
 
         let allowedWrites = writable.map(subpath) + writes + ["(literal \"/dev/null\")", "(literal \"/dev/tty\")",
@@ -216,7 +217,7 @@ public enum SeatbeltProfile {
             lines.append("(deny file-clone (require-all (require-any " + unique(hidden).map(subpath).joined(separator: " ")
                 + ") (require-not (require-any " + unique(reallowed).map(subpath).joined(separator: " ") + "))))")
         }
-        let engineHomes = unique(baseline.engineHomes.map(r))
+        let engineHomes = unique(baseline.engineHomes.map(\.path))
         if !engineHomes.isEmpty {
             // A check's own checkout under the data home stays clonable inside itself.
             lines.append("(deny file-clone (require-all (require-any " + engineHomes.map(subpath).joined(separator: " ") + ") (require-not \(ownAny))))")

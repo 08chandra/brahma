@@ -134,6 +134,42 @@ struct SeatbeltRunnerTests {
         #expect(leak.output.contains("top-secret"), "Seatbelt's precedence changed; the explicit file-read-data deny is still right")
     }
 
+    /// S7 fix round 1 (M6): a policy decided against the runner's baseline, then a protected path added before the run starts
+    /// (the owner protects a folder, another company is created): the runner's own recheck in `prepare`, reached through the
+    /// production `run`, refuses it with the runner's text. The same validated policy ran before the change.
+    @Test func baselineChangeBetweenDecideAndPrepareIsRefused() async throws {
+        let h = try Self.homeDir(); defer { Self.remove(h) }
+        let w = try Self.mkdir(h.appending(path: "w")), r = try Self.mkdir(h.appending(path: "r"))
+        let live = BaselineBox(Self.baseline())
+        let runner = SeatbeltRunner(baseline: { live.value }, proxies: EgressProxyPool())
+        let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
+        let decision = SandboxPolicyFactory.decide(.canary(.backend), principals: engine,
+                                                   places: .canary(writable: [try Place.verify(w, kind: .directory, under: h)],
+                                                                   readable: [try Place.verify(r, kind: .directory, under: h)]),
+                                                   network: .none, baseline: runner.policyBaseline())
+        let policy = try #require(decision.validated)
+        let out = try tempDir()
+        let before = await runner.run(command: "true", cwd: w, environment: Self.env, timeout: .seconds(60),
+                                      outputURL: out.appending(path: "before.log"), policy: policy)
+        #expect(before.exitCode == 0, "\(before.tail)")
+        // Between the decision and the run: the readable place becomes protected.
+        live.value = Self.baseline(protected: [r])
+        let after = await runner.run(command: "true", cwd: w, environment: Self.env, timeout: .seconds(60),
+                                     outputURL: out.appending(path: "after.log"), policy: policy)
+        #expect(after.exitCode == nil); #expect(after.tail.contains("protected"), "\(after.tail)")
+    }
+
+    /// The live baseline a runner reads at each start (M6).
+    final class BaselineBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: SandboxBaseline
+        init(_ value: SandboxBaseline) { stored = value }
+        var value: SandboxBaseline {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+
     @Test func homeIsUnreadableExceptReadable() async throws {
         let h = try Self.homeDir(); defer { Self.remove(h) }
         let w = try Self.mkdir(h.appending(path: "w"))
@@ -838,10 +874,13 @@ struct SeatbeltRunnerTests {
         #expect(controlText.contains(own), "lsof could not list the sandboxed shell's own open file: \(controlText.suffix(400))")
     }
 
+    /// The `security` CLI is refused at exec whatever its subcommand; the one used here lists the keychain search list only
+    /// and reads, writes or unlocks no item (S7 fix round 1, M12: an item query would reach the real Keychain were the
+    /// sandbox broken; `NoKeychainTests` bans those in tests).
     @Test func securityCLIDenied() async throws {
         let h = try Self.homeDir(); defer { Self.remove(h) }
         let w = try Self.mkdir(h.appending(path: "w"))
-        let (outcome, text) = try await Self.run("security find-generic-password -s dev.brahma.secrets", Self.policy(writable: [w]))
+        let (outcome, text) = try await Self.run("security list-keychains", Self.policy(writable: [w]))
         #expect(outcome.exitCode != 0); #expect(text.contains("not permitted"), "\(text)")
         // A copy of a denied tool under another name still cannot reach the Security server or the Keychain.
         let (copy, copyText) = try await Self.run("cp /usr/bin/security ./sec && ./sec list-keychains", Self.policy(writable: [w]))

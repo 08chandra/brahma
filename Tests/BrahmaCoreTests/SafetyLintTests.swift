@@ -72,14 +72,28 @@ enum SafetyLint {
             case .alertScope, .idSubject: return SafetyLint.scanned.map { $0 + "/" }
             case .publicBool: return Self.policyAndPrincipal
             // S7: every Seatbelt policy comes from `SandboxPolicyFactory` (spec §6.3.4): a policy literal (or the one legacy
-            // entry) appears only in the kernel's `Policy/`, everywhere else none.
+            // entry) appears only in the kernel's `Policy/`, everywhere else none: the app, its model, the Keychain and
+            // MapKit modules and the PDF helper included (S7 fix round 1, M8: `alsoScanned`).
             case .sandboxPolicy:
                 return ["Sources/BrahmaCore/", "Sources/brahma/", "Sources/BrahmaSafety/Path/", "Sources/BrahmaSafety/Process/",
-                        "Sources/BrahmaSafety/Prompt/", "Sources/BrahmaSafety/Sandbox/"]
+                        "Sources/BrahmaSafety/Prompt/", "Sources/BrahmaSafety/Sandbox/"] + Self.appAndHelpers.map { $0 + "/" }
             case .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .turnScope:
                 return []
             }
         }
+
+        /// Roots scanned for this rule alone, beyond `scanned` (S7 fix round 1, M8): the policy rule's zero scope covers every
+        /// other module too, while their other hits (file APIs, spawns) stay outside the baseline.
+        var alsoScanned: [String] {
+            switch self {
+            case .sandboxPolicy: return Self.appAndHelpers
+            case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
+                return []
+            }
+        }
+
+        static let appAndHelpers = ["Sources/BrahmaApp", "Sources/BrahmaAppModel", "Sources/BrahmaKeychain", "Sources/BrahmaMapKit",
+                                    "Sources/brahma-pdf"]
 
         /// Files inside a `zero` directory whose hits are not what the rule hunts, each with its reason (spec §6.8.2: "ClaudeSettings'
         /// script-text line allowlisted with a reason"). Exempt from the zero check only; the baseline still bounds their count.
@@ -116,6 +130,16 @@ enum SafetyLint {
                 let code = EngineGitGuardTests.code(text)
                 for rule in Rule.allCases {
                     if let only = rule.only, !only.contains(where: { path.hasPrefix($0) }) { continue }
+                    let found = rule == .alertScope ? alertScopeHits(in: code) : regexHits(in: code, pattern: rule.pattern)
+                    out[rule, default: []] += found.map { Hit(path: path, line: $0.line, text: $0.text) }
+                }
+            }
+        }
+        // The roots a rule scans alone (`alsoScanned`), for that rule's pattern only.
+        for rule in Rule.allCases {
+            for dir in rule.alsoScanned {
+                for (path, text) in try sources(under: dir, root: root) {
+                    let code = EngineGitGuardTests.code(text)
                     let found = rule == .alertScope ? alertScopeHits(in: code) : regexHits(in: code, pattern: rule.pattern)
                     out[rule, default: []] += found.map { Hit(path: path, line: $0.line, text: $0.text) }
                 }
@@ -375,7 +399,11 @@ enum SafetyLint {
     /// Ruling S3-2: a zero scope (or an exemption) outside the scanned roots would pass whatever its directory holds.
     @Test func zeroScopesLieUnderScannedRoots() {
         for rule in SafetyLint.Rule.allCases {
-            #expect(SafetyLint.unscanned(rule.zero).isEmpty, "\(rule.rawValue): \(SafetyLint.unscanned(rule.zero)) is not scanned")
+            let roots = SafetyLint.scanned + rule.alsoScanned
+            #expect(SafetyLint.unscanned(rule.zero, roots: roots).isEmpty, "\(rule.rawValue): \(SafetyLint.unscanned(rule.zero, roots: roots)) is not scanned")
+            for dir in rule.alsoScanned {
+                #expect(FileManager.default.fileExists(atPath: Self.root.appending(path: dir).path), "\(rule.rawValue): \(dir) does not exist")
+            }
             #expect(SafetyLint.unscanned(Array(rule.zeroExempt.keys)).isEmpty, "\(rule.rawValue): an exemption outside the scan")
             #expect(SafetyLint.unscanned(rule.only ?? []).isEmpty, "\(rule.rawValue): a scope outside the scan")
             // A scoped rule is a zero rule wherever it looks.

@@ -10,6 +10,8 @@ import GRDB
 /// A sandboxed runner that runs nothing: it answers each command the way a sandbox would, by `behave`. The model-free layer's
 /// probe arrives in `SandboxCanary.probeVariable`; `sandbox-backend`'s `/bin/cat '<path>'` reads only its own control file.
 private final class CanaryFakeSandbox: SandboxedRunner, @unchecked Sendable {
+    func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
+
     typealias Behave = @Sendable (_ probe: String, _ env: [String: String], _ cwd: URL) -> CheckOutcome
     private let lock = NSLock()
     private var _probes: [String] = []
@@ -781,7 +783,7 @@ private let deniedProbes = """
     /// "command not found" / "no such file or directory".
     @Test func onlyTheShellsOwnExecRefusalCountsAsDenied() {
         #expect(SandboxCanary.execRefused("zsh:1: operation not permitted: /bin/launchctl", command: "/bin/launchctl list"))
-        #expect(SandboxCanary.execRefused("sh: /usr/bin/security: Operation not permitted", command: "/usr/bin/security find-generic-password"))
+        #expect(SandboxCanary.execRefused("sh: /usr/bin/security: Operation not permitted", command: "/usr/bin/security list-keychains"))
         #expect(!SandboxCanary.execRefused("cat: x: Operation not permitted", command: "/bin/launchctl list"), "not naming the command")
         #expect(!SandboxCanary.execRefused("zsh:1: operation not permitted: launchctl\nzsh:1: no such file or directory: launchctl",
                                            command: "launchctl list"))

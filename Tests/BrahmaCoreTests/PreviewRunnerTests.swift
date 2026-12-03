@@ -733,6 +733,8 @@ final class ExitGate: @unchecked Sendable {
 
 /// A FakeSandbox whose servers with `marker` in their command go through `ExitGate`.
 final class GatedSandbox: SandboxedRunner, @unchecked Sendable {
+    func policyBaseline() -> SandboxBaseline { inner.policyBaseline() }
+
     let inner = FakeSandbox()
     let gate = ExitGate()
     let marker: String

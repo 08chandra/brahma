@@ -31,12 +31,9 @@ public protocol SandboxedRunner: Sendable {
     func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: ValidatedPolicy) throws -> any SandboxedProcess
     /// The baseline this runner renders its profiles against, now: `SandboxPolicyFactory.decide` validates a policy meant for
     /// this runner against it (Plan S Task S7), and `SeatbeltRunner` checks the validated strings against it again when the
-    /// run starts. The default is the owner's (`SandboxBaseline.owner()`).
+    /// run starts. No default (S7 fix round 1, M3): every runner says which baseline it renders against; one with none of
+    /// its own answers `SandboxBaseline.owner()`.
     func policyBaseline() -> SandboxBaseline
-}
-
-extension SandboxedRunner {
-    public func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
 }
 
 /// The text of a run that never started because its policy was refused (`PolicyDecision.refused`): the same tail a runner
@@ -124,34 +121,67 @@ extension SandboxedProcess {
 
 /// What every sandboxed command is kept from, whatever its policy: the owner's home (except what the policy reads or writes
 /// in it), `/Volumes`, the engine's data homes, the protected paths and every company workspace the policy does not name.
+///
+/// Every path it holds is resolved when it is BUILT (`SandboxPath.resolve`; S7 fix round 1, M2, Ruling S7-R3): on `init` and
+/// on every later assignment (`didSet`), so `SeatbeltProfile.render` renders these strings as they are and resolves nothing.
+/// A link swapped in under a baseline path after the baseline was built cannot change a profile rendered from it.
 public struct SandboxBaseline: Equatable, Sendable {
     /// The owner's home, resolved: unreadable except the policy's own entries.
-    public var userHome: URL
+    public var userHome: URL { didSet { userHome = Self.resolved(userHome) } }
     /// Never readable or writable, whatever the policy says (`ProtectedPaths`, other companies' workspaces, backup targets);
-    /// each as given and resolved. A policy entry overlapping one is refused.
-    public var protected: [URL]
+    /// each as given and resolved (both spellings kept, the given ones first). A policy entry overlapping one is refused.
+    public var protected: [URL] { didSet { protected = Self.bothSpellings(protected) } }
     /// `confstr(_CS_DARWIN_USER_TEMP_DIR)`, resolved (`/private/var/folders/…/T`): xcrun's cache lives there.
-    public var darwinUserTemp: URL?
+    public var darwinUserTemp: URL? { didSet { darwinUserTemp = darwinUserTemp.map(Self.resolved) } }
     /// `confstr(_CS_DARWIN_USER_CACHE_DIR)`, resolved (`/private/var/folders/…/C`): clang's and SwiftPM's caches.
-    public var darwinUserCache: URL?
+    public var darwinUserCache: URL? { didSet { darwinUserCache = darwinUserCache.map(Self.resolved) } }
     /// The per-user Darwin folder (the parent of `confstr(_CS_DARWIN_USER_DIR)`, resolved: `/private/var/folders/<a>/<b>`,
     /// holding T, C and 0): unreadable like the home, except the toolchain's own entries.
-    public var darwinUserDir: URL?
-    /// The engine's data homes: unreadable and unwritable except a policy entry inside one (a check's own checkout). Added
-    /// to the first read rule next to the home and `/Volumes`, so a data home outside `~` (a custom `BRAHMA_HOME`) is
-    /// covered too.
-    public var engineHomes: [URL]
-    /// Every company's workspace: one the policy reads or writes inside of is readable as the policy says, every other one is
-    /// denied like a protected path.
-    public var companyWorkspaces: [URL]
+    public var darwinUserDir: URL? { didSet { darwinUserDir = darwinUserDir.map(Self.resolved) } }
+    /// The engine's data homes, resolved: unreadable and unwritable except a policy entry inside one (a check's own
+    /// checkout). Added to the first read rule next to the home and `/Volumes`, so a data home outside `~` (a custom
+    /// `BRAHMA_HOME`) is covered too.
+    public var engineHomes: [URL] { didSet { engineHomes = Self.dedupe(engineHomes.map(Self.resolved)) } }
+    /// Every company's workspace, resolved: one the policy reads or writes inside of is readable as the policy says, every
+    /// other one is denied like a protected path.
+    public var companyWorkspaces: [URL] {
+        didSet {
+            companyWorkspaces = Self.dedupe(companyWorkspaces.map(Self.resolved))
+            dotBrahma = Self.dotBrahmaSpellings(companyWorkspaces)
+        }
+    }
     /// Why the baseline could not be built completely; while it is set nothing runs (fail closed).
     public var problem: String?
+    /// `/Applications/Xcode.app` (`xcodeApp`) resolved when the baseline was built: the toolchain's read root.
+    public private(set) var toolchainApp: String
+    /// For each company workspace path, its `.brahma` in both spellings (as built, and resolved when the baseline was built):
+    /// what a profile hides whole, should `.brahma` ever be a link.
+    private(set) var dotBrahma: [String: [String]]
+
+    public static let xcodeApp = "/Applications/Xcode.app"
 
     public init(userHome: URL, protected: [URL], darwinUserTemp: URL?, darwinUserCache: URL?, darwinUserDir: URL? = nil,
                 engineHomes: [URL] = [], companyWorkspaces: [URL] = [], problem: String? = nil) {
-        self.userHome = userHome; self.protected = protected; self.darwinUserTemp = darwinUserTemp
-        self.darwinUserCache = darwinUserCache; self.darwinUserDir = darwinUserDir; self.engineHomes = engineHomes
-        self.companyWorkspaces = companyWorkspaces; self.problem = problem
+        self.userHome = Self.resolved(userHome); self.protected = Self.bothSpellings(protected)
+        self.darwinUserTemp = darwinUserTemp.map(Self.resolved); self.darwinUserCache = darwinUserCache.map(Self.resolved)
+        self.darwinUserDir = darwinUserDir.map(Self.resolved); self.engineHomes = Self.dedupe(engineHomes.map(Self.resolved))
+        self.companyWorkspaces = Self.dedupe(companyWorkspaces.map(Self.resolved)); self.problem = problem
+        self.toolchainApp = SandboxPath.resolve(Self.xcodeApp)
+        self.dotBrahma = Self.dotBrahmaSpellings(self.companyWorkspaces)
+    }
+
+    static func resolved(_ url: URL) -> URL { URL(fileURLWithPath: SandboxPath.resolve(url.path), isDirectory: false) }
+
+    /// Each path as given, then each resolved, without repeats.
+    static func bothSpellings(_ urls: [URL]) -> [URL] { dedupe(urls + urls.map(resolved)) }
+
+    static func dotBrahmaSpellings(_ workspaces: [URL]) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        for ws in workspaces.map(\.path) {
+            let dot = ws + "/.brahma"
+            out[ws] = dedupe([dot, SandboxPath.resolve(dot)].map { URL(fileURLWithPath: $0, isDirectory: false) }).map(\.path)
+        }
+        return out
     }
 
     /// The owner's baseline now: the resolved home, `ProtectedPaths.defaults` plus `otherWorkspaces` and `backupTargets`
@@ -250,4 +280,7 @@ public struct UnavailableSandboxRunner: SandboxedRunner {
     public func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: ValidatedPolicy) throws -> any SandboxedProcess {
         throw SandboxError.unavailable
     }
+
+    /// The owner's: this runner renders nothing, so a policy decided for it is validated against the owner's baseline.
+    public func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
 }

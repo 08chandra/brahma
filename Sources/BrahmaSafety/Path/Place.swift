@@ -71,8 +71,9 @@ public struct Place: Hashable, Sendable {
     /// `url` with its parent resolved by the engine and the place itself never followed: the parent is resolved
     /// (`SandboxPath.resolve`: `$TMPDIR` behind `/var`, a data home or workspace behind a link the owner chose), then the
     /// place is verified under it (`verify`), so a link at the place itself is refused, as a policy naming it was before
-    /// Plan S. For an engine-made place a site named as it is.
-    public static func atResolvedParent(_ url: URL, kind: PlaceKind) throws -> Place {
+    /// Plan S. For an engine-made place a site named as it is (spec §8 B18). `package` (S7 fix round 1, M1): only the
+    /// engine's own sites name a place this way; a place taken from a turn scope goes through `verify` under its root.
+    package static func atResolvedParent(_ url: URL, kind: PlaceKind) throws -> Place {
         let path = try checkedPath(url)
         guard path != "/" else { throw SandboxError.invalidPath(path) }
         let parent = SandboxPath.resolve(URL(fileURLWithPath: path).deletingLastPathComponent().path)
@@ -82,8 +83,8 @@ public struct Place: Hashable, Sendable {
 
     /// `url` resolved whole (every link on the way followed, the last part included), then verified under its resolved
     /// parent: for a site that named a place by its resolved path before Plan S (`URL.resolvedForSandbox`,
-    /// `SandboxPath.resolve`), which now names the same path as a verified place.
-    public static func resolved(_ url: URL, kind: PlaceKind) throws -> Place {
+    /// `SandboxPath.resolve`), which now names the same path as a verified place. `package` (S7 fix round 1, M1).
+    package static func resolved(_ url: URL, kind: PlaceKind) throws -> Place {
         let path = SandboxPath.resolve(try checkedPath(url))
         let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
         return try verify(URL(fileURLWithPath: path, isDirectory: kind == .directory), kind: kind, under: parent)

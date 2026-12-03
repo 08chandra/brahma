@@ -13,6 +13,8 @@ import Glibc
 /// and a Full company's unsandboxed runner (a `FullOptOut`); a call through the latter records `ValidatedPolicy.optedOut`
 /// and its opt-out.
 final class FakeSandbox: SandboxedRunner, UnsandboxedRunning, @unchecked Sendable {
+    func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
+
     struct Call: Equatable, Sendable {
         enum Kind: Equatable, Sendable { case run, spawn }
         var kind: Kind

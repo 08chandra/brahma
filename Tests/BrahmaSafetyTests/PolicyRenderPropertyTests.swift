@@ -8,7 +8,10 @@ import Foundation
 ///   between the check and the render (the runner's test hook) cannot change the profile text (spec §6.3.3).
 /// - **Reach.** For random principal sets and places, `SandboxPolicyFactory.decide` never returns a policy whose places
 ///   exceed the subjects' reach (plus the call and helper directories), never Full with an unknown, external or engine
-///   member, and decides the same for any member order.
+///   member, and decides the same for any member order. Reach is judged by an oracle of the test's own (S7 fix round 1,
+///   I1), never by `Reach.admits`: a granted place's whole subtree must lie in every member's reach (it lies inside an
+///   allowance, and no denied place lies at, above or inside it unless it is inside the member's own places), with the
+///   engine spelling each reach's denies and own places through a link above the workspace half the time (I2).
 @Suite(.scratch) struct PolicyRenderPropertyTests {
     static let baseline = SandboxBaseline(userHome: URL(fileURLWithPath: "/nonexistent-brahma-owner-home"), protected: [],
                                           darwinUserTemp: nil, darwinUserCache: nil)
@@ -85,6 +88,58 @@ import Foundation
         }
     }
 
+    /// S7 fix round 1 (M2, Ruling S7-R3): the baseline's paths are resolved when the baseline is BUILT (on `init` and on every
+    /// later assignment), and the render resolves nothing: a link under a baseline path repointed after the build does not
+    /// change the rendered text, which names what the link named at build time.
+    @Test func renderResolvesNothingOfTheBaseline() throws {
+        let root = try tempDir().resolvedForSandbox
+        let fm = FileManager.default
+        func dir(_ p: String) throws -> URL {
+            let u = root.appending(path: p, directoryHint: .notDirectory)
+            try fm.createDirectory(at: u, withIntermediateDirectories: true)
+            return URL(fileURLWithPath: u.path, isDirectory: false)
+        }
+        let a = try dir("a"), b = try dir("b"), w = try dir("w"), r = try dir("r")
+        for target in [a, b] { for name in ["secret", "home", "ws", "ws2", "p2"] { _ = try dir("\(target.lastPathComponent)/\(name)") } }
+        let link = root.appending(path: "link", directoryHint: .notDirectory)
+        try fm.createSymbolicLink(at: link, withDestinationURL: a)
+        func viaLink(_ name: String) -> URL { URL(fileURLWithPath: link.path + "/" + name, isDirectory: false) }
+        var baseline = SandboxBaseline(userHome: URL(fileURLWithPath: "/nonexistent-brahma-owner-home"), protected: [viaLink("secret")],
+                                       darwinUserTemp: nil, darwinUserCache: nil, engineHomes: [viaLink("home")], companyWorkspaces: [viaLink("ws")])
+        // Built resolved: both spellings of a protected path, the resolved one of the rest.
+        #expect(baseline.protected.map(\.path) == [link.path + "/secret", a.path + "/secret"])
+        #expect(baseline.engineHomes.map(\.path) == [a.path + "/home"])
+        #expect(baseline.companyWorkspaces.map(\.path) == [a.path + "/ws"])
+        #expect(baseline.dotBrahma[a.path + "/ws"] == [a.path + "/ws/.brahma"])
+        let policy = try SandboxPolicyCheck.validate(SandboxPolicy(writable: [w], readable: [r], network: .none, toolchain: true), baseline: baseline)
+        let before = SeatbeltProfile.render(policy, baseline: baseline, proxyPort: nil)
+        // The link now names `b`: a render after the swap is the same text, naming `a` and nothing of `b`.
+        try fm.removeItem(at: link)
+        try fm.createSymbolicLink(at: link, withDestinationURL: b)
+        let after = SeatbeltProfile.render(policy, baseline: baseline, proxyPort: nil)
+        #expect(before == after)
+        #expect(after.contains(a.path + "/secret") && after.contains(a.path + "/home") && after.contains(a.path + "/ws"))
+        #expect(!after.contains(b.path + "/"), "the swapped link's target reached the profile")
+        // A later assignment is resolved as it is made (now through the link's new target).
+        baseline.companyWorkspaces = [viaLink("ws2")]
+        #expect(baseline.companyWorkspaces.map(\.path) == [b.path + "/ws2"])
+        #expect(baseline.dotBrahma[b.path + "/ws2"] == [b.path + "/ws2/.brahma"])
+        baseline.protected += [viaLink("p2")]
+        #expect(baseline.protected.map(\.path).contains(b.path + "/p2"))
+        baseline.engineHomes.append(viaLink("home"))
+        #expect(baseline.engineHomes.map(\.path) == [a.path + "/home", b.path + "/home"])
+    }
+
+    /// The render's source resolves nothing (M2's literal rule): no `SandboxPath.resolve`, `resolvedForSandbox` or `realpath`.
+    @Test func renderSourceResolvesNothing() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Sources/BrahmaSafety/Sandbox/SeatbeltProfile.swift")
+        let text = try String(contentsOf: source, encoding: .utf8)
+        for needle in ["SandboxPath.resolve(", "resolvedForSandbox", "realpath"] {
+            #expect(!text.contains(needle), "SeatbeltProfile.swift resolves a path at render time: \(needle)")
+        }
+    }
+
     @Test func reachIsNeverExceeded() throws {
         var rng = FuzzConfig.generator()
         let root = try tempDir().resolvedForSandbox
@@ -94,19 +149,40 @@ import Foundation
             return URL(fileURLWithPath: u.path, isDirectory: false)
         }
         let ws = try dir("ws")
+        // The directories above the denied places (the workspace, `.brahma`, `labs`, `notes`, `.git`) are drawn too: each is
+        // no denied place itself, but its subtree holds one.
         let tree = [ws, try dir("ws/src"), try dir("ws/.git/objects"), try dir("ws/.brahma/labs/a"), try dir("ws/.brahma/labs/b"),
                     try dir("ws/.brahma/notes/a"), try dir("ws/.brahma/notes/b"), try dir("ws/.brahma/trash"), try dir("outside"),
-                    try dir("ws/.brahma/wt/K-1")]
+                    try dir("ws/.brahma/wt/K-1"), try dir("ws/.brahma"), try dir("ws/.brahma/labs"), try dir("ws/.brahma/notes"),
+                    try dir("ws/.git"), try dir("ws/.brahma/labs/a/sub")]
         let call = try dir("calls/c"), helperDir = try dir("bin/helper")
+        // `alias` names the root through a link, as `/var` names `/private/var`: a reach spelled through it must deny the same.
+        let alias = root.appending(path: "alias", directoryHint: .notDirectory)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
         func place(_ u: URL) throws -> Place { try Place.verify(u, kind: .directory, under: root) }
         let wsPlace = try place(ws)
-        func reach(of member: Principal) -> Reach? {
+        let denied = [ws.path + "/.git", ws.path + "/.brahma/labs", ws.path + "/.brahma/notes", ws.path + "/.brahma/trash"]
+        func own(_ id: String) -> [String] { [ws.path + "/.brahma/labs/\(id)", ws.path + "/.brahma/notes/\(id)"] }
+        func reach(of member: Principal, aliased: Bool) -> Reach? {
+            func spell(_ p: String) -> String { aliased ? alias.path + String(p.dropFirst(root.path.count)) : p }
             switch member {
             case .owner: return .owner(workspace: wsPlace)
-            case .agent(let a):
-                return .agent(workspace: wsPlace, denied: [ws.path + "/.git", ws.path + "/.brahma/labs", ws.path + "/.brahma/notes", ws.path + "/.brahma/trash"],
-                              own: [ws.path + "/.brahma/labs/\(a.agentId)", ws.path + "/.brahma/notes/\(a.agentId)"])
+            case .agent(let a): return .agent(workspace: wsPlace, denied: denied.map(spell), own: own(a.agentId).map(spell))
             case .engine, .external, .unknown: return nil
+            }
+        }
+        // The oracle (the test's own, spec §6.4.4 and §10.1, `readable ∪ writable ⊆ reach`), on resolved path strings:
+        // `inside(p, q)` is p at or under q. The owner reaches the workspace's subtree. An agent reaches its own lab's and
+        // notes' subtrees, and a workspace path whose subtree meets no denied place (it is not at or under one, and none lies
+        // inside it).
+        func inside(_ p: String, _ q: String) -> Bool { p == q || p.hasPrefix(q + "/") }
+        func subtreeInReach(_ g: String, of member: Principal) -> Bool {
+            switch member {
+            case .owner: return inside(g, ws.path)
+            case .agent(let a):
+                if own(a.agentId).contains(where: { inside(g, $0) }) { return true }
+                return inside(g, ws.path) && denied.allSatisfy { d in !inside(g, d) && !inside(d, g) }
+            case .engine, .external, .unknown: return true
             }
         }
         func agent(_ id: String, _ profile: PermissionProfile) -> Principal {
@@ -119,7 +195,8 @@ import Foundation
         for n in 0..<FuzzConfig.cases {
             let members = (0..<Int.random(in: 1...4, using: &rng)).map { _ in pool.randomElement(using: &rng)! }
             let set = PrincipalSet(companyId: "c1", members: members, ownerProfile: Bool.random(using: &rng) ? .full : .workspace)
-            let reaches = set.members.compactMap(reach(of:))
+            let aliased = Bool.random(using: &rng)
+            let reaches = set.members.compactMap { reach(of: $0, aliased: aliased) }
             let given = reaches.dropFirst().reduce(reaches.first) { acc, r in acc?.intersection(r) }
             let purpose = purposes.randomElement(using: &rng)!
             let picks = (0..<Int.random(in: 1...3, using: &rng)).map { _ in tree.randomElement(using: &rng)! }
@@ -144,9 +221,9 @@ import Foundation
             if case .helper = purpose, case .sandboxed(let v) = decided {
                 #expect(!v.toolchain, "seed \(FuzzConfig.seed) case \(n): a helper call got the toolchain")
                 for path in v.readable + v.writable where path != call.path && path != helperDir.path {
-                    if let given {
-                        guard case .allow = given.admits(path) else {
-                            Issue.record("seed \(FuzzConfig.seed) case \(n): \(path) is outside the reach of \(set.members)"); continue
+                    if given != nil {
+                        for member in set.members where !subtreeInReach(path, of: member) {
+                            Issue.record("seed \(FuzzConfig.seed) case \(n): \(path) (its subtree) is outside the reach of \(member) in \(set.members)")
                         }
                     } else {
                         #expect(!reaches.isEmpty || picks.map(\.path).contains(path), "seed \(FuzzConfig.seed) case \(n): \(path) is no place of the call")

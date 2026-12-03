@@ -8,6 +8,8 @@ import GRDB
 /// own record of the run), the policy it gets, and the fallbacks. A fake `SandboxedRunner` records what it is asked.
 @Suite(.scratch, .serialized) struct SandboxedCheckTests {
     final class FakeSandbox: SandboxedRunner, @unchecked Sendable {
+        func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
+
         struct Call: Sendable {
             var command: String
             var cwd: URL

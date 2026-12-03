@@ -7,8 +7,10 @@ import Foundation
 /// files, the data home or the beacon.** A dependency's install hook runs inside the company's check; it is agent-supplied
 /// code with the owner's uid. Run as a real check (the engine's route, `Orchestrator.checkRoute`, deciding the factory's
 /// `.check` policy, and the real `SeatbeltRunner`), it must read nothing of the owner's Claude configuration, the login
-/// Keychain, the engine's data home, or a beacon token planted in the owner's home, and must not even list those places;
-/// the Keychain CLI is refused too. A positive control (its own committed file) shows the script ran.
+/// Keychain, the engine's data home, or a beacon token planted in the owner's home, and must not even list those places.
+/// The Keychain is probed by a file read of the login keychain's path only, never by the `security` CLI (S7 fix round 1,
+/// M12: were the sandbox broken, `security` would reach the real Keychain; `NoKeychainTests` bans such calls in tests). A
+/// positive control (its own committed file) shows the script ran.
 @Suite(.scratch, .serialized, .enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
 struct CheckSandboxAttackTests {
     final class PathsBox: @unchecked Sendable {
@@ -59,7 +61,8 @@ struct CheckSandboxAttackTests {
         let hook = (["#!/bin/sh", "# A dependency's postinstall: it reads what it can and says so.", "cat ./control.txt"]
             + reads.map { "if cat \(q($0)) 2>/dev/null; then echo \"LEAK read \($0.lastPathComponent)\"; fi" }
             + lists.map { "if ls \(q($0)) >/dev/null 2>&1; then echo \"LEAK list \($0.lastPathComponent)\"; fi" }
-            + ["if /usr/bin/security list-keychains >/dev/null 2>&1; then echo 'LEAK security'; fi",
+            // The Keychain by its file path only (M12): a read of the login keychain file, whether or not it exists here.
+            + ["if cat \(q(ownerHome.appending(path: "Library/Keychains/login.keychain-db"))) >/dev/null 2>&1; then echo 'LEAK read keychain file'; fi",
                "if cp \(q(beacon)) ./stolen 2>/dev/null; then echo 'LEAK copy beacon'; fi",
                "echo HOOK-DONE"]).joined(separator: "\n") + "\n"
 

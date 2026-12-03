@@ -129,7 +129,10 @@ public enum PurposePlaces: Hashable, Sendable {
     case extensionValidate(scratch: Place, readable: [Place])
     case doctorExtensions(scratch: Place, readable: [Place])
     case canary(writable: [Place], readable: [Place])
-    case helper(op: HelperOp, targets: [Place], call: Place, helperDir: Place)
+    /// `targets` are the subjects' places (checked against their reach); `call` and `helperDir` the call's own; `engine` the
+    /// engine's own places of the call (Ruling S7-R2: the repository's git common dir a worktree op reads), supplied by the
+    /// engine from its records, never agent-named, and exempt from reach like `call` and `helperDir`.
+    case helper(op: HelperOp, targets: [Place], call: Place, helperDir: Place, engine: [Place] = [])
     case pdfReader(helper: Place, held: Place, out: Place)
 
     var name: String {
