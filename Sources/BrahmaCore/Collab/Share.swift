@@ -542,7 +542,13 @@ extension Store {
     /// its source text as stored now (quoted `    | `, at most `quoteLines` lines), or `[locked message · ask the owner]`
     /// when the reader can't read the source, or the source is a DM with the owner quoted anywhere but that DM. A quote of a
     /// message written by a session that read outside content shows no text (open_ref reads it, and taints).
-    public func attachmentLines(companyId: String, messageId: String, reader: Reader) throws -> [String] {
+    ///
+    /// Final wave B4, item 25 (final review I-3): every agent-written string here (chip titles, quoted lines) is gated against
+    /// `knownValues`, the company's stored values read now, as the final string shown (Rulings 53-56); nil (they could not be
+    /// read) shows chips without titles and withholds every quoted line (fail closed).
+    public func attachmentLines(companyId: String, messageId: String, reader: Reader, knownValues: [(name: String, value: String)]?) throws -> [String] {
+        let gate = GlobalSearch.TextGate(knownValues: knownValues ?? [])
+        let withheldText = knownValues == nil
         let found = try writer.read { db -> (Message, Channel, [MessageRef], String)? in
             guard let m = try Message.fetchOne(db, sql: "SELECT * FROM message WHERE companyId = ? AND id = ?", arguments: [companyId, messageId]),
                   let channel = try Channel.fetchOne(db, sql: "SELECT * FROM channel WHERE companyId = ? AND id = ?",
@@ -560,11 +566,12 @@ extension Store {
         for row in rows {
             guard let ref = row.workRef else { continue }
             if ref.kind == .message || ref.kind == .thread {
-                out += try quoteLines(companyId: companyId, sourceId: ref.id, in: channel, reader: reader)
+                out += try quoteLines(companyId: companyId, sourceId: ref.id, in: channel, reader: reader, gate: gate, withheld: withheldText)
                 continue
             }
-            guard let resolved = try? resolveDetailed(ref, reader: reader, companyId: companyId, messageRefId: row.id).resolved else { continue }
-            let line = DigestRefs.line(resolved, forwardedBy: forwarder)
+            guard var resolved = try? resolveDetailed(ref, reader: reader, companyId: companyId, messageRefId: row.id).resolved else { continue }
+            if withheldText { resolved.title = "" }     // no values to check a title against: the chip names the ref alone
+            let line = DigestRefs.line(resolved, forwardedBy: forwarder, gate: gate)
             if !line.isEmpty { out.append(line) }
         }
         return out
@@ -573,7 +580,13 @@ extension Store {
     /// At most this many lines of a quoted message are shown.
     static let quoteLines = 20
 
-    private func quoteLines(companyId: String, sourceId: String, in channel: Channel, reader: Reader) throws -> [String] {
+    /// Final wave B4, item 25: each quoted line is shown as cut, then gated whole (`gate.holdsSecret`); one holding a value, or
+    /// every line when `withheld` (the values could not be read), is `quoteWithheld`.
+    static let quoteWithheld = "    | (withheld: it held a stored secret)"
+    static let quoteHeld = "    | (withheld: the stored secrets aren't loaded, so it couldn't be checked)"
+
+    private func quoteLines(companyId: String, sourceId: String, in channel: Channel, reader: Reader, gate: GlobalSearch.TextGate,
+                            withheld: Bool) throws -> [String] {
         let locked = ["[locked message · ask the owner]"]
         let found = try writer.read { db -> (Message, Channel, Bool, String, RefDecision)? in
             guard let m = try Message.fetchOne(db, sql: "SELECT * FROM message WHERE companyId = ? AND id = ?", arguments: [companyId, sourceId]),
@@ -601,7 +614,11 @@ extension Store {
         // Final wave B4, item 27 (C3b M-2): a source flagged as claiming to be the owner carries the engine's prefix on its text
         // (as the digest shows the message itself); the chip stays `verified` (the quote is; the claim is not).
         let unverified = message.flag == OwnerImpersonation.flag ? OwnerImpersonation.digestPrefix : ""
-        for (index, line) in lines.prefix(Self.quoteLines).enumerated() { out.append("    | " + (index == 0 ? unverified : "") + Self.cut(line)) }
+        for (index, line) in lines.prefix(Self.quoteLines).enumerated() {
+            if withheld { out.append(Self.quoteHeld); continue }
+            let shown = Self.cut(line)
+            out.append(gate.holdsSecret(shown) ? Self.quoteWithheld : "    | " + (index == 0 ? unverified : "") + shown)
+        }
         if lines.count > Self.quoteLines { out.append("    | … \(lines.count - Self.quoteLines) more lines; open_ref msg:\(message.id)") }
         return out
     }
@@ -615,9 +632,12 @@ extension Store {
                 SELECT DISTINCT messageId FROM messageRef WHERE companyId = ? AND inline = 0 AND messageId IN (\(ids.map { _ in "?" }.joined(separator: ",")))
                 """, arguments: StatementArguments([companyId] + ids))
         }
+        // Final wave B4, item 25: the engine's loaded copy of the company's stored values gates every title and quoted line
+        // (nil while the secrets are held: titles left out, quotes withheld).
+        let known = engineKnownValues(companyId: companyId)
         var out: [String: [String]] = [:]
         for id in carrying {
-            let lines = try attachmentLines(companyId: companyId, messageId: id, reader: .agent(agentId))
+            let lines = try attachmentLines(companyId: companyId, messageId: id, reader: .agent(agentId), knownValues: known)
             if !lines.isEmpty { out[id] = lines }
         }
         return out

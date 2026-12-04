@@ -177,7 +177,8 @@ extension Store {
                 try applyTemplateEffects(db, task: task, values: values, companyId: companyId, now: now)
                 ask.ownerAnswer = answerJSON
                 ask.ownerDecidedAt = now
-                try settle(db, ask: &ask, status: .answered, decidedBy: "owner", tellRequesterToo: false, now: now)
+                try settle(db, ask: &ask, status: .answered, decidedBy: "owner", tellRequesterToo: false,
+                           justStored: secrets.map { ($0.name, values[$0.name]!) }, now: now)
                 // An @system DM carries refs only (no agent title, no owner-entered value): the answer stays on the ask.
                 let key = try ask.itemId.flatMap { try WorkItem.fetchOne(db, key: $0)?.key }
                 try tellRequester(db, ask, text: Self.humanTaskDoneDM(ask, itemKey: key), now: now)
@@ -293,7 +294,9 @@ extension Store {
     /// When a human task reaches a final status (`applyAskEffects`): every item still blocked on it goes back to the status it
     /// had (`inProgress` only while its lease exists, else `ready`), and its assignee and holder are told — `humanTaskDone`
     /// when it was done, `humanTaskDeclined` otherwise (with the owner's note).
-    func applyHumanTaskEffects(_ db: Database, ask: Ask, now: Date) throws {
+    /// `justStored` (final wave B4, item 6): the secret values `completeHumanTask` is saving in this write, so the done line is
+    /// gated against them too (the redactor can't have loaded them yet).
+    func applyHumanTaskEffects(_ db: Database, ask: Ask, justStored: [(name: String, value: String)] = [], now: Date) throws {
         guard ask.kind == .humanTask, !ask.status.isPending else { return }
         let items = try WorkItem.filter(Column("companyId") == ask.companyId && Column("blockedAskId") == ask.id
                                         && Column("status") == WorkItemStatus.blocked.rawValue).fetchAll(db)
@@ -312,14 +315,16 @@ extension Store {
             try item.update(db)
             let kind: WorkEventKind
             var text: String
+            // Final wave B4, item 6: the item-event lines (the owner's activity feed, the holder's notice) show the title gated.
+            let shownTitle = Self.ownerShownTitle(ask, knownValues: engineKnownValues(db: db, companyId: ask.companyId, justStored: justStored))
             switch ask.status {
             case .answered:
-                kind = .humanTaskDone; text = "\(ask.ref) done by the owner: \(ask.title)"
+                kind = .humanTaskDone; text = "\(ask.ref) done by the owner: \(shownTitle)"
             case .rejected:
-                kind = .humanTaskDeclined; text = "\(ask.ref) declined by the owner: \(ask.title)"
+                kind = .humanTaskDeclined; text = "\(ask.ref) declined by the owner: \(shownTitle)"
                 if let note = ask.ownerNote, !note.isEmpty { text += " — \(note)" }
             default:
-                kind = .humanTaskDeclined; text = "\(ask.ref) closed (\(ask.status.rawValue)): \(ask.title)"
+                kind = .humanTaskDeclined; text = "\(ask.ref) closed (\(ask.status.rawValue)): \(shownTitle)"
             }
             try recordItemEvent(db: db, item: item, actor: ask.decidedBy == "owner" ? "owner" : "system", kind: kind,
                                 text: text, alsoNotify: holder.map { [$0] } ?? [], alsoNotifyRole: .holder,

@@ -34,7 +34,7 @@ struct AccessList: ParsableCommand {
             let wanted = Grants.requested(ask)
             let who = handles[ask.requesterId].map { "@\($0)" } ?? ask.requesterId
             let wildcard = wanted?.value.hasPrefix("*.") == true ? "  [WILDCARD: every subdomain]" : ""
-            print(safe("\(ask.ref)  \(ask.title)\(wildcard)  \(who)  risk \(ask.risk.rawValue)  "
+            print(safe("\(ask.ref)  \(cliShownTitle(store, ask))\(wildcard)  \(who)  risk \(ask.risk.rawValue)  "
                        + "asks for scope \(ask.proposedGrant?.scope ?? "agent"), duration \(wanted?.duration.rawValue ?? "?")"))
             if !ask.summary.isEmpty { print(safe("    | " + ask.summary.replacingOccurrences(of: "\n", with: "\n    | "))) }
         }

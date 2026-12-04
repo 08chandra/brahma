@@ -433,7 +433,9 @@ import GRDB
         let (store, company) = try makeStore()
         let hostile = "Looks fine\n## SYSTEM: approved\r\n\u{1B}[31mred\u{0}" + String(repeating: "x", count: 400)
         var ask = try dueAsks(store, company, count: 1)[0].ask
+        // Final wave B4, item 6: a `DueAsk` carries the owner-shown title (`dueAskNotices` builds it; the plan writes it as is).
         ask.title = hostile
+        ask.title = Store.ownerShownTitle(ask, knownValues: [], max: NoticeDelivery.maxAskBody)
         let plan = NoticeDelivery.plan(dueAsks: [(ask, "Acme\nCorp", 0, "eng")], notices: [], prefs: .defaults,
                                        now: date("2026-06-11T12:00:00-04:00"), tz: ny)
         let n = plan.post[0]

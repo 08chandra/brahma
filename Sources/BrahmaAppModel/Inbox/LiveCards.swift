@@ -19,9 +19,10 @@ public struct DeployCard: Equatable, Sendable {
     public var smokeLine: String
     public var mainHealth: MainHealth
 
-    public static func make(ask: Ask, release: Release?, health: MainHealth, handles: [String: String]) -> DeployCard? {
+    /// `shownTitle`: the ask's title as the owner is shown it (`WorkSnapshot.shownTitles`; final wave B4, item 6).
+    public static func make(ask: Ask, shownTitle: String, release: Release?, health: MainHealth, handles: [String: String]) -> DeployCard? {
         guard ask.kind == .deploy, let release else { return nil }
-        return DeployCard(askId: ask.id, ref: ask.ref, title: ask.title, version: "release \(release.version)", commit: release.sha7,
+        return DeployCard(askId: ask.id, ref: ask.ref, title: shownTitle, version: "release \(release.version)", commit: release.sha7,
                           provider: release.provider.title, proposer: "@" + (handles[release.proposedById] ?? release.proposedById),
                           commands: ask.payload?.proposal ?? release.plan.display, smokeLine: health.title, mainHealth: health)
     }
@@ -44,10 +45,11 @@ public struct HumanTaskCard: Equatable, Sendable {
     /// `HumanTaskPolicy.customFieldCaption` for a custom (agent-written) task.
     public var caption: String?
 
-    public static func make(ask: Ask, handles: [String: String], itemKeys: [String: String]) -> HumanTaskCard? {
+    /// `shownTitle`: the ask's title as the owner is shown it (`WorkSnapshot.shownTitles`; final wave B4, item 6).
+    public static func make(ask: Ask, shownTitle: String, handles: [String: String], itemKeys: [String: String]) -> HumanTaskCard? {
         guard let task = HumanTask.from(ask) else { return nil }
         let requester = ask.requesterId == "system" ? "system" : "@" + (handles[ask.requesterId] ?? ask.requesterId)
-        return HumanTaskCard(askId: ask.id, ref: ask.ref, title: task.title, requester: requester,
+        return HumanTaskCard(askId: ask.id, ref: ask.ref, title: shownTitle, requester: requester,
                              itemKey: ask.itemId.flatMap { itemKeys[$0] }, reason: ask.summary, steps: task.steps, links: task.links,
                              fields: task.fields, postText: task.postText, caption: task.template == nil ? HumanTaskPolicy.customFieldCaption : nil)
     }

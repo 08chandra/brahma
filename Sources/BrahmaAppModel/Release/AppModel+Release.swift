@@ -35,7 +35,8 @@ extension AppModel {
 
     public func deployCard(for askId: String) -> DeployCard? {
         guard let ask = snapshot.work.inbox.first(where: { $0.id == askId }), ask.kind == .deploy else { return nil }
-        return DeployCard.make(ask: ask, release: snapshot.deployReleases[askId], health: mainHealth, handles: handles)
+        return DeployCard.make(ask: ask, shownTitle: snapshot.work.shownTitles[askId] ?? Store.titleHeldText, release: snapshot.deployReleases[askId],
+                               health: mainHealth, handles: handles)
     }
 
     public func approveDeploy(askId: String) async { await decide(askId: askId, approve: true) }
@@ -47,7 +48,7 @@ extension AppModel {
     public func humanTaskCard(for askId: String) -> HumanTaskCard? {
         guard let ask = snapshot.work.inbox.first(where: { $0.id == askId }), ask.kind == .humanTask else { return nil }
         let keys = Dictionary(snapshot.work.items.map { ($0.id, $0.key) }, uniquingKeysWith: { a, _ in a })
-        return HumanTaskCard.make(ask: ask, handles: handles, itemKeys: keys)
+        return HumanTaskCard.make(ask: ask, shownTitle: snapshot.work.shownTitles[askId] ?? Store.titleHeldText, handles: handles, itemKeys: keys)
     }
 
     /// Secrets go to the owner's vault (`ownerSecretVault`); without one nothing is stored.

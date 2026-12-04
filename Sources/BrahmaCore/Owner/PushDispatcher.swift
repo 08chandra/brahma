@@ -140,12 +140,22 @@ public actor PushDispatcher {
         do {
             // Raw first, while any newlines are in (a multi-line secret matches), then the planned text as it will leave.
             let redacted = try asks.map { due -> DueAsk in var d = due; d.ask.title = try redact(due.ask.title); return d }
-            return try NoticeDelivery.pushPlan(dueAsks: redacted, notices: notices, prefs: prefs, now: now, tz: tz).map { push in
+            // Final wave B4, item 6 (Rulings 53-55): the titles are the owner-shown strings `dueAskNotices` gated; the plan cuts
+            // and joins them (at most `maxPushTitle` characters), so the text as it leaves is gated once more, whole, against the
+            // company's values; a push that still holds one, or whose company's values aren't loaded, falls back to counts.
+            var gates: [String: GlobalSearch.TextGate?] = [:]
+            var out: [PushedNotice] = []
+            for push in try NoticeDelivery.pushPlan(dueAsks: redacted, notices: notices, prefs: prefs, now: now, tz: tz) {
                 var p = push
                 p.title = try redact(push.title)
                 p.body = try redact(push.body)
-                return p
+                if let companyId = push.companyId, !push.askIds.isEmpty {
+                    if gates[companyId] == nil { gates[companyId] = .some(store.engineKnownValues(companyId: companyId).map { GlobalSearch.TextGate(knownValues: $0) }) }
+                    guard let gate = gates[companyId] ?? nil, !gate.holdsSecret(p.title), !gate.holdsSecret(p.body) else { return counts() }
+                }
+                out.append(p)
             }
+            return out
         } catch {
             return counts()
         }

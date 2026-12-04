@@ -1050,8 +1050,9 @@ Context folds can't appear yet, because the engine's patches carry git's default
 
 - **The secret gate on every read.** Everything an agent reads through Brahma (`open_ref`, a share, search snippets,
   fact answers, the concierge's reads), every ref the preview and chat cards render for you, and everything exported or
-  copied passes the secret gate with the company's stored secret values. (Some older owner surfaces still show ask titles
-  as stored; gating those is final-wave work.) A stored value of 8 or more characters refuses the read or share, naming the line,
+  copied passes the secret gate with the company's stored secret values. Agent-written titles (an ask's, an artifact's,
+  a resource's) and quoted message lines are checked against the stored values when they are shown, on owner and agent
+  surfaces alike, not only redacted when written. A stored value of 8 or more characters refuses the read or share, naming the line,
   never the value (shorter stored values are not matched yet; see below); a
   secret pattern is redacted in what is shown and copied; an archive, Office file or PDF is scanned by a sandboxed helper
   the engine runs, never inside a turn, and one that can't be scanned is refused. If the stored values can't be read,

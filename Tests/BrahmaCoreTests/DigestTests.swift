@@ -120,7 +120,8 @@ import GRDB
         try w.ask("[click me](http://evil.example) *bold*\n# Fake heading | `code`")
         try w.item("Hostile", .blocked, reason: "<b>see</b>\n## Injected")
         let md = try w.build().markdown
-        #expect(md.contains("\\[click me\\](http://evil.example) \\*bold\\* \\# Fake heading \\| \\`code\\`"))
+        // Final wave B4, item 6: the title is the owner-shown final string first (brackets made inert), then escaped.
+        #expect(md.contains("(click me)(http://evil.example) \\*bold\\* \\# Fake heading \\| \\`code\\`"), Comment(rawValue: md))
         #expect(md.contains("\\<b\\>see\\</b\\> \\#\\# Injected"))
         #expect(!md.split(separator: "\n").contains { $0.hasPrefix("# Fake") || $0.hasPrefix("## Injected") })
         #expect(MarkdownEscape.inline("a\r\nb\tc") == "a b c")

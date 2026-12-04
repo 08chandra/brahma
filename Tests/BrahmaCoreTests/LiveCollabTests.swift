@@ -138,7 +138,7 @@ struct LiveCollabTests {
             }) { return why }
             let rows = try w.store.messageRefs(companyId: w.company.id, messageId: share!.id)
             #expect(rows.contains { $0.canonical.hasPrefix("index.html") && $0.rev != nil }, "rows: \(rows.map(\.canonical))")
-            let chip = try w.store.attachmentLines(companyId: w.company.id, messageId: share!.id, reader: .agent(w.qa.id))
+            let chip = try w.store.attachmentLines(companyId: w.company.id, messageId: share!.id, reader: .agent(w.qa.id), knownValues: [])
             #expect(chip.count == 1 && chip[0].contains("index.html"), "qa-1's chip: \(chip)")
             if let why = try await w.waitFor("@qa-1 idle after the share", { try w.idle(w.qa) }) { return why }
 

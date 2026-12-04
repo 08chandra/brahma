@@ -150,9 +150,13 @@ public enum DigestBuilder {
                 if groups[title] == nil { order.append(title) }
                 groups[title, default: []].append(a)
             }
+            // Final wave B4, item 6: each title is the owner's gated final string; the escaped line is gated again whole.
+            let known = store.engineKnownValues(db: db, companyId: companyId)
             digest.needsYou = order.map { title in
                 let list = groups[title] ?? []
-                var lines = list.prefix(5).map { "\($0.ref) \(MarkdownEscape.inline($0.title)) (\($0.risk.rawValue) risk)" }
+                var lines = list.prefix(5).map { ask in
+                    Store.ownerShownLine(ask, knownValues: known) { "\(ask.ref) \(MarkdownEscape.inline($0)) (\(ask.risk.rawValue) risk)" }
+                }
                 if list.count > 5 { lines.append("and \(list.count - 5) more") }
                 return Digest.NeedsGroup(title: title, lines: lines, count: list.count)
             }

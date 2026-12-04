@@ -75,7 +75,7 @@ struct DevGroup: AsyncParsableCommand {
             print(safe("smoke \(summary.smoke.status.rawValue) at \(summary.smoke.commit.prefix(7))"))
             print(safe("\(summary.deployed.ref) \(summary.deployed.status.rawValue) \(summary.deployed.productionURL ?? "-")"))
             print(safe("\(summary.proposed.ref) \(summary.proposed.status.rawValue) (\(summary.deployAsk.ref) waits on the owner)"))
-            for ask in summary.humanTasks { print(safe("\(ask.ref) human task: \(ask.title)")) }
+            for ask in summary.humanTasks { print(safe("\(ask.ref) human task: \(cliShownTitle(store, ask))")) }
         }
     }
 

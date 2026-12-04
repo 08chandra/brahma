@@ -37,6 +37,10 @@ public struct WorkSnapshot: Equatable, Sendable {
     public var truncated = false
     /// Ask id → kind title as shown to the owner ("Brief & architecture" for a PRD in a small company).
     public var displayTitles: [String: String] = [:]
+    /// Final wave B4, item 6: ask id → the ask's title as the owner is shown it (`Store.ownerShownTitles`: one line, gated
+    /// against the stored values this process has loaded, `Store.titleHeldText` while they aren't). Inbox rows and cards show
+    /// this, never `Ask.title`.
+    public var shownTitles: [String: String] = [:]
     /// Pending asks whose document changed since it was proposed.
     public var changedDocuments: Set<String> = []
     /// The pack's extra reserved categories.
@@ -87,6 +91,7 @@ public struct WorkSnapshot: Equatable, Sendable {
         for ask in w.inbox + w.fyi + w.recentDecided {
             w.displayTitles[ask.id] = try store.displayTitle(ask)
         }
+        w.shownTitles = store.ownerShownTitles(companyId: companyId, asks: w.inbox + w.fyi + w.recentDecided)
         for ask in w.inbox where try store.documentChanged(ask) { w.changedDocuments.insert(ask.id) }
 
         w.stall = try store.stallReport(companyId: companyId)

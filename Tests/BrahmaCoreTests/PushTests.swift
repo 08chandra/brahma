@@ -151,7 +151,27 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
         await r.dispatcher.tick(now: noon)
         let body = try #require(r.channel.sent.first).body
         #expect(!body.contains("sk_live_abcdef123456"))
-        #expect(body.contains("redacted"))
+        // Final wave B4, item 6: the title is the owner-shown string (gated whole), not a redacted copy of the stored text.
+        #expect(body == FileRequestCard.withheld, Comment(rawValue: body))
+    }
+
+    /// Final wave B4, item 6: a title holding a form the redactor does not rewrite (the value's hex) is withheld as well, and a
+    /// title holding the value split by invisible characters too; a clean title still leaves in titles mode.
+    @Test func titlesHoldingAnEncodedValueAreWithheld() async throws {
+        let r = try rig(detail: .titles)
+        let value = "zq8-plain-" + "token-77"
+        try r.store.setSecret(companyId: r.company.id, name: "PAY_TOKEN", value: value, isTest: false, vault: r.vault)
+        _ = try r.store.reloadRedactorIfNeeded(vault: r.vault)
+        let hex = value.utf8.map { String(format: "%02x", $0) }.joined()
+        let a = try ask(r, "pay with a-title")
+        try await r.store.writer.write { try $0.execute(sql: "UPDATE ask SET title = ? WHERE id = ?", arguments: ["pay \(hex) now", a.id]) }
+        await r.dispatcher.tick(now: noon)
+        let body = try #require(r.channel.sent.first).body
+        #expect(body == FileRequestCard.withheld && !body.contains(hex), Comment(rawValue: body))
+        let r2 = try rig(detail: .titles)
+        try ask(r2, "pay the vendor")
+        await r2.dispatcher.tick(now: noon)
+        #expect(try #require(r2.channel.sent.first).body == "pay the vendor")
     }
 
     // MARK: Urgency, quiet hours, coalescing, cap

@@ -34,6 +34,26 @@ import GRDB
         #expect(w.model.inboxCount == 1)
     }
 
+    /// Final wave B4, item 6: Inbox rows (and the deploy and human-task cards, which read the same map) show the owner-shown title
+    /// (`WorkSnapshot.shownTitles`): gated against the stored values the app has loaded, held back while they aren't.
+    @Test func inboxRowsShowTheGatedTitle() async throws {
+        let w = try await WorkWorld.make()
+        let value = "zq8-plain-" + "token-77"
+        let hot = try w.ask(title: "Pay with \(value) now")
+        let clean = try w.ask(title: "Pick a name")
+        let vault = MemoryVault()
+        try w.store.setSecret(companyId: w.company.id, name: "PAY_TOKEN", value: value, isTest: false, vault: vault)
+        await w.refresh()
+        let held = Dictionary(uniqueKeysWithValues: w.model.inboxRows.map { ($0.id, $0.title) })
+        #expect(held[hot.id] == Store.titleHeldText && held[clean.id] == Store.titleHeldText, "not loaded yet: \(held)")
+        _ = try w.store.reloadRedactorIfNeeded(vault: vault)
+        await w.refresh()
+        let rows = Dictionary(uniqueKeysWithValues: w.model.inboxRows.map { ($0.id, $0.title) })
+        #expect(rows[hot.id] == FileRequestCard.withheld && rows[clean.id] == "Pick a name", "\(rows)")
+        #expect(!rows.values.joined().contains(value))
+        #expect(w.model.work.shownTitles[hot.id] == FileRequestCard.withheld)
+    }
+
     @Test func decideFromApp() async throws {
         let w = try await WorkWorld.make()
         let yes = try w.ask(title: "Yes"), no = try w.ask(title: "No")

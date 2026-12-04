@@ -62,7 +62,7 @@ import GRDB
         }
 
         func lines(_ m: Message, for reader: Reader) throws -> [String] {
-            try store.attachmentLines(companyId: c.id, messageId: m.id, reader: reader)
+            try store.attachmentLines(companyId: c.id, messageId: m.id, reader: reader, knownValues: [])
         }
     }
 

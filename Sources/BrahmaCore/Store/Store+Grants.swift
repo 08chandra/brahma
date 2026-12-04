@@ -118,12 +118,14 @@ extension Store {
                                          approvedBy: preset.approvedBy)
             // The one engine-internal caller of `ownerDecide`: the owner turned this preset on; the decision is the preset's,
             // under the `PolicyPrincipal` its evaluator minted for this ask (recorded `preset:<id>`, never the owner).
-            let decided = try ownerDecide(db: db, askId: ask.id, approve: true, note: "auto: \(ask.title)", acknowledgeChange: false,
+            // Final wave B4, item 6: the decision note and the owner's notice show the title gated, as every owner line does.
+            let shownTitle = Self.ownerShownTitle(ask, knownValues: engineKnownValues(db: db, companyId: companyId))
+            let decided = try ownerDecide(db: db, askId: ask.id, approve: true, note: "auto: \(shownTitle)", acknowledgeChange: false,
                                           currentHash: nil, grant: approval, by: .preset(policy), now: now)
             let grant = try Grant.filter(Column("askId") == ask.id).fetchOne(db)
             try notifyOwner(db: db, companyId: companyId, kind: .system, urgency: .normal,
                             title: "Access approved by preset \(preset.preset.rawValue)",
-                            body: "\(decided.ref) \(ask.title) for @\(requester.name): \(grant?.ref ?? "?") (\(preset.scope.rawValue), "
+                            body: "\(decided.ref) \(shownTitle) for @\(requester.name): \(grant?.ref ?? "?") (\(preset.scope.rawValue), "
                                 + "\(preset.duration.rawValue)). Revoke with brahma grants revoke \(company.slug) \(grant?.ref ?? "").",
                             now: now)
             return AccessRequest(ask: decided, deduped: false, grant: grant)

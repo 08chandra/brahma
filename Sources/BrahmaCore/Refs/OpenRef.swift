@@ -204,7 +204,7 @@ extension Store {
             out.append(UntrustedBlock.render(source: "\(canonical) (\(reason))", text: raw, maxLines: OpenRefLimits.maxLines))
         } else {
             if ref.kind == .resource, r.resolved.provenance == .owner, reader != .owner { out.append(Self.ownerFraming) }
-            out.append(content.card(total: allLines.count))
+            out.append(Self.gatedCard(content.card(total: allLines.count), ref: ref, knownValues: knownValues))
             out.append(contentsOf: shown)
         }
         if let footer { out.append(footer) }
@@ -257,7 +257,11 @@ extension Store {
         let ref = r.resolved.ref, pinned = r.pinned
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let bare = Self.unpinned(ref).canonical
-        let title = r.resolved.title.isEmpty ? bare : r.resolved.title
+        // Final wave B4, item 25 (final review I-3): an agent-chosen title in a card is a gated final string (one line, inert
+        // quotes and brackets, `SafeTitle.max`), checked against the stored values read now; one that holds a value is replaced
+        // by the bare canonical. The assembled card is gated once more where it is written (`gatedCard`).
+        let gate = GlobalSearch.TextGate(knownValues: knownValues)
+        let title = r.resolved.title.isEmpty ? bare : (gate.final(r.resolved.title, max: SafeTitle.max, inert: true).flatMap { $0.isEmpty ? nil : $0 } ?? bare)
         func metadata(_ text: String) -> Content {
             Content(body: .text(text), rev: nil, makeCard: { _ in "[\(ref.kind.rawValue) \(bare) · \(title)]" }, ext: "txt")
         }
@@ -382,7 +386,9 @@ extension Store {
             return Content(body: .text(parts.filter { !$0.isEmpty }.joined(separator: "\n\n")), rev: nil,
                            makeCard: { _ in "[item \(bare) · \(r.resolved.subtitle)]" }, ext: "txt")
         case .ask(let ask):
-            return Content(body: .text("\(ask.title)\n\n\(ask.summary)"), rev: nil, makeCard: { _ in "[ask \(bare) · \(r.resolved.subtitle)]" }, ext: "txt")
+            // Final wave B4, item 6: the title line is the gated owner-shown string (the body is redacted again as every body is).
+            return Content(body: .text("\(Store.ownerShownTitle(ask, knownValues: knownValues))\n\n\(ask.summary)"), rev: nil,
+                           makeCard: { _ in "[ask \(bare) · \(r.resolved.subtitle)]" }, ext: "txt")
         case .run(let run, _):
             return Content(body: .text(run.outputTail ?? ""), rev: run.commit, makeCard: { _ in "[run \(bare) · \(r.resolved.subtitle)]" }, ext: "log")
         case .artifact(let a):
@@ -503,6 +509,12 @@ extension Store {
             throw WorkError.invalid("lines is a range like \"40-120\" (1-based, at most \(LineRange.maxSpan) lines)")
         }
         return range
+    }
+
+    /// Final wave B4, item 25: the card as written, or the bare `[<kind> <canonical>]` when the assembled card still holds a
+    /// stored value or a secret pattern (the title inside it was gated already; this gates the whole final string).
+    static func gatedCard(_ card: String, ref: WorkRef, knownValues: [(name: String, value: String)]) -> String {
+        GlobalSearch.TextGate(knownValues: knownValues).holdsSecret(card) ? "[\(ref.kind.rawValue) \(Self.unpinned(ref).canonical)]" : card
     }
 
     /// Lines split at `\n` (a `\r` before it dropped); no empty last line for text that ends with a newline.

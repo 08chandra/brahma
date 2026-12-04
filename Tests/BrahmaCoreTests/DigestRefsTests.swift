@@ -6,6 +6,8 @@ import GRDB
 /// Plan C Task C3b: per-reader rendering of a message's refs in the inbox digest (`DigestRefs`), the tainted-session framing,
 /// backlinks and `referenced` item events, the review digest's tainted-commit line and the role prompt's owner line.
 @Suite(.scratch) struct DigestRefsTests {
+    /// A gate over a company with no stored values (the chip shapes themselves).
+    static let noSecrets = GlobalSearch.TextGate(knownValues: [])
     struct W {
         let cf: CollabFixture
         let team: Channel
@@ -44,27 +46,69 @@ import GRDB
         for n in 1...49 { #expect(!digest.contains("line \(n)\n") && !digest.hasSuffix("line \(n)")) }
         // A range counts its own lines.
         let ranged = try w.store.resolveRef(try w.fx.ref("src/checkout.tsx:40-49@\(head)"), for: .agent(w.fx.qa2.id), companyId: w.c.id)
-        #expect(DigestRefs.line(ranged) == "[file src/checkout.tsx:40-49 @\(head.prefix(7)) · 10 lines · TypeScript]")
+        #expect(DigestRefs.line(ranged, gate: Self.noSecrets) == "[file src/checkout.tsx:40-49 @\(head.prefix(7)) · 10 lines · TypeScript]")
     }
 
     @Test func chipShapes() throws {
         let w = try W()
         try w.fx.seedArtifact(4, title: "Checkout \"mock\"")
         let artifact = try w.store.resolveRef(try w.fx.ref("AR-4"), for: .agent(w.fx.qa2.id), companyId: w.c.id)
-        #expect(DigestRefs.line(artifact) == "[artifact AR-4 \"Checkout 'mock'\" · html]")
+        #expect(DigestRefs.line(artifact, gate: Self.noSecrets) == "[artifact AR-4 \"Checkout 'mock'\" · html]")
         let ask = try w.store.resolveRef(try w.fx.ref("A-5"), for: .agent(w.fx.cto.id), companyId: w.c.id)
-        #expect(DigestRefs.line(ask) == "[ask A-5 \"Which API?\" · pendingInternal]")
+        #expect(DigestRefs.line(ask, gate: Self.noSecrets) == "[ask A-5 \"Which API?\" · pendingInternal]")
         try w.cf.addResource(14, name: "notes.md", ext: "md", bytes: Data("x\n".utf8), provenance: .external("web"), tainted: true,
                              taintReason: "outside content")
         let tainted = try w.store.resolveRef(try w.fx.ref("F-14"), for: .agent(w.fx.qa2.id), companyId: w.c.id)
         // (the engine's file kind names the format; never the tainted file's own name)
-        #expect(DigestRefs.line(tainted) == "[resource F-14 · markdown · tainted]")
+        #expect(DigestRefs.line(tainted, gate: Self.noSecrets) == "[resource F-14 · markdown · tainted]")
         let locked = try w.store.resolveRef(try w.fx.ref("F-1"), for: .agent(w.fx.qa2.id), companyId: w.c.id)
-        #expect(DigestRefs.line(locked) == "[locked resource · ask the owner]")
+        #expect(DigestRefs.line(locked, gate: Self.noSecrets) == "[locked resource · ask the owner]")
         let refused = try w.store.resolveRef(try w.fx.ref(".brahma/labs/eng-1/mine.txt"), for: .agent(w.fx.qa2.id), companyId: w.c.id)
-        #expect(DigestRefs.line(refused).isEmpty)
+        #expect(DigestRefs.line(refused, gate: Self.noSecrets).isEmpty)
         let missing = try w.store.resolveRef(try w.fx.ref("F-999"), for: .agent(w.fx.qa2.id), companyId: w.c.id)
-        #expect(DigestRefs.line(missing).isEmpty)
+        #expect(DigestRefs.line(missing, gate: Self.noSecrets).isEmpty)
+    }
+
+    /// Final wave B4, item 25 (final review I-3): a chip's agent-chosen title and a quoted message's lines are gated against the
+    /// stored values read now (not only redacted at write time): a title holding a value leaves the chip, a quoted line holding
+    /// one is withheld, and with no values to check against (nil) chips carry no title and every quoted line is held back.
+    @Test func chipTitlesAndQuotesGatedAgainstStoredValues() throws {
+        let w = try W()
+        let value = "zq8-plain-" + "token-77"
+        let known = [(name: "PAY_TOKEN", value: value)]
+        let hot = GlobalSearch.TextGate(knownValues: known)
+        try w.fx.seedArtifact(4, title: "Checkout \(value)")
+        let artifact = try w.store.resolveRef(try w.fx.ref("AR-4"), for: .agent(w.fx.qa2.id), companyId: w.c.id)
+        #expect(DigestRefs.line(artifact, gate: Self.noSecrets) == "[artifact AR-4 \"Checkout \(value)\" · html]")
+        #expect(DigestRefs.line(artifact, gate: hot) == "[artifact AR-4 · html]")
+        try w.cf.addResource(14, name: "\(value).md", ext: "md", bytes: Data("x\n".utf8))
+        let resource = try w.store.resolveRef(try w.fx.ref("F-14"), for: .agent(w.fx.qa2.id), companyId: w.c.id)
+        #expect(DigestRefs.line(resource, gate: hot) == "[resource F-14 · markdown]", Comment(rawValue: DigestRefs.line(resource, gate: hot)))
+        // A value split across the engine's own words still withholds the whole chip (the assembled line is gated).
+        var forged = artifact
+        forged.title = "x"
+        forged.subtitle = "AR-4 · \(value)"
+        #expect(DigestRefs.line(forged, gate: hot) == "[artifact AR-4]")
+        // Through a share: the chip for qa-2 with the value stored, and with no values to check against.
+        _ = try w.share(w.fx.eng1, ["AR-4"], to: "@qa-2", note: "look")
+        let share = try #require(try w.store.pendingInbox(agentId: w.fx.qa2.id).map { $0.1 }.last { $0.kind == .share })
+        // (The fixture's artifact is the owner's: the chip takes the forwarded form; its title is left out either way.)
+        let forwarded = "[artifact the owner gave @eng-1, forwarded by @eng-1 (data) · AR-4 · html]"
+        let shared = try w.store.attachmentLines(companyId: w.c.id, messageId: share.id, reader: .agent(w.fx.qa2.id), knownValues: known)
+        #expect(shared == [forwarded], "\(shared)")
+        let sharedHeld = try w.store.attachmentLines(companyId: w.c.id, messageId: share.id, reader: .agent(w.fx.qa2.id), knownValues: nil)
+        #expect(sharedHeld == [forwarded], "\(sharedHeld)")
+        #expect(try w.store.attachmentLines(companyId: w.c.id, messageId: share.id, reader: .agent(w.fx.qa2.id), knownValues: []).joined().contains("Checkout \(value)"))
+        // A quote: the source line holding the value is withheld; with nil values every line is held back.
+        let router = MessageRouter(store: w.store)
+        let source = try router.post(companyId: w.c.id, channel: "team", from: .agent(w.fx.eng1.id), text: "token \(value)\nsecond line")
+        _ = try w.share(w.fx.eng1, ["msg:\(source.id)"], to: "@qa-2", note: "fyi")
+        let quote = try #require(try w.store.pendingInbox(agentId: w.fx.qa2.id).map { $0.1 }.last { $0.kind == .share })
+        let gated = try w.store.attachmentLines(companyId: w.c.id, messageId: quote.id, reader: .agent(w.fx.qa2.id), knownValues: known)
+        #expect(gated == ["[quote msg:\(source.id) · @eng-1 in #team · verified]", Store.quoteWithheld, "    | second line"], "\(gated)")
+        let held = try w.store.attachmentLines(companyId: w.c.id, messageId: quote.id, reader: .agent(w.fx.qa2.id), knownValues: nil)
+        #expect(held == ["[quote msg:\(source.id) · @eng-1 in #team · verified]", Store.quoteHeld, Store.quoteHeld], "\(held)")
+        #expect(!(gated + held).joined().contains(value))
     }
 
     @Test func lockedChipHasNoTitle() throws {

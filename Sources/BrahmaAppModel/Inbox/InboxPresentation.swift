@@ -106,7 +106,8 @@ public enum InboxRows {
                 id: a.id, ref: a.ref, kind: a.kind, section: section,
                 kindTitle: work.displayTitles[a.id] ?? a.kind.title,
                 categoryLabel: (a.category ?? "").capitalized, isReserved: reserved, riskLabel: riskLabel(a.risk),
-                title: a.title, summary: a.summary, requester: handle(a.requesterId), internalLine: internalLine,
+                // Final wave B4, item 6: the owner-shown title (gated), never the stored text.
+                title: work.shownTitles[a.id] ?? Store.titleHeldText, summary: a.summary, requester: handle(a.requesterId), internalLine: internalLine,
                 question: a.payload?.question, documentPath: a.payload?.documentPath,
                 documentChanged: pending && work.changedDocuments.contains(a.id),
                 details: a.payload?.details, options: a.payload?.options ?? [], recommendation: a.payload?.recommendation,

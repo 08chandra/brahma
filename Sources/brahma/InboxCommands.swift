@@ -20,9 +20,9 @@ private func block(_ label: String, _ text: String?) {
     for line in text.components(separatedBy: .newlines) { print(safe("      | " + line)) }
 }
 
-private func headline(_ a: Ask, names: [String: String]) -> String {
+private func headline(_ store: Store, _ a: Ask, names: [String: String]) -> String {
     let from = a.requesterId == "system" ? "@system" : "@" + (names[a.requesterId] ?? "?")
-    return safe("\(a.ref)  \(a.kind.rawValue)  \(a.category ?? "-")  \(a.risk.rawValue)  from \(from)  \(a.title)")
+    return safe("\(a.ref)  \(a.kind.rawValue)  \(a.category ?? "-")  \(a.risk.rawValue)  from \(from)  \(cliShownTitle(store, a))")
 }
 
 private func decidedLine(_ a: Ask, names: [String: String]) -> String {
@@ -45,7 +45,7 @@ struct Inbox: ParsableCommand {
         let waiting = try store.asks(companyId: c.id, statuses: [.pendingOwner])
         if waiting.isEmpty, !all { print("(inbox is empty)"); return }
         for a in waiting {
-            print(headline(a, names: names))
+            print(headline(store, a, names: names))
             if try store.documentChanged(a) { print("    CHANGED SINCE PROPOSED") }
             if try store.displayTitle(a) != a.kind.title { print(safe("    kind: \(try store.displayTitle(a))")) }
             if let q = a.payload?.question { block("question", q) }
@@ -69,7 +69,7 @@ struct Inbox: ParsableCommand {
         print("recent:")
         for a in rest {
             let unacked = a.fyi && a.acknowledgedAt == nil && a.status == .approved
-            print(safe("  " + headline(a, names: names) + "  [" + decidedLine(a, names: names) + (unacked ? ", unacknowledged" : "") + "]"))
+            print(safe("  " + headline(store, a, names: names) + "  [" + decidedLine(a, names: names) + (unacked ? ", unacknowledged" : "") + "]"))
         }
     }
 }
