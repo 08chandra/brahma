@@ -28,7 +28,9 @@ import GRDB
                                           "requestMergeRetry", "resumeMergeQueue", "requestManualSmoke", "requestRollback", "setHosting",
                                           "deleteArtifact", "upsertPreviewSurface(owner)", "removePreviewSurface(owner)",
                                           "requestPreviewRestart(owner)", "readoptBranch(owner)", "setPlanTier", "setWeeklyShare",
-                                          "setOwnerReserve", "setManager", "hire"]
+                                          "setOwnerReserve", "setManager", "hire",
+                                          // Final wave B4 (item 28 remainder, B3 re-review m-3): the lower-value owner mutators.
+                                          "kbRollback", "kbSetStatus", "ownerDeleteMemory", "inheritMemory", "setActingCEO"]
 
     @Test func mintRefusesInAgentModeWhateverTheArguments() throws {
         // The simulation exists only in debug builds (round 5, R4-1): a release test build (`swift test -c release -Xswiftc
@@ -169,6 +171,11 @@ import GRDB
             case "setOwnerReserve": try s.setOwnerReserve(companyId: "nope", nil)
             case "setManager": try s.setManager(agentId: "nope", managerId: nil)
             case "hire": _ = try s.hire(companyId: "nope", name: "nobody", role: "r", model: "m")
+            case "kbRollback": _ = try s.kbRollback(companyId: cId, path: "Nope/Page", to: 1, now: now)
+            case "kbSetStatus": try s.kbSetStatus(companyId: cId, path: "Nope/Page", status: .deprecated, now: now)
+            case "ownerDeleteMemory": _ = try s.ownerDeleteMemory(companyId: cId, number: 999, now: now)
+            case "inheritMemory": _ = try s.inheritMemory(companyId: cId, from: "nope", to: "nope-2", now: now)
+            case "setActingCEO": _ = try s.setActingCEO(companyId: cId, agentId: "nope", now: now)
             default: Issue.record("unknown entry point \(api)")
             }
         }

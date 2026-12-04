@@ -53,7 +53,9 @@ import GRDB
                     // preview surface and re-adopt APIs take agent senders through their tools and are not listed.)
                     "updateCompany(", "setAutoMerge(", "setAutoMergeSmall(", "setMergeSettings(", "requestMergeRetry(", "resumeMergeQueue(",
                     "requestManualSmoke(", "requestRollback(", "setHosting(", "deleteArtifact(", "setPlanTier(", "setWeeklyShare(",
-                    "setOwnerReserve(", "setManager(", ".hire("]
+                    "setOwnerReserve(", "setManager(", ".hire(",
+                    // Final wave B4 (item 28 remainder): the lower-value owner mutators behind the same guard.
+                    "kbRollback(", "kbSetStatus(", "ownerDeleteMemory(", "inheritMemory(", "setActingCEO("]
         for f in files {
             let text = try String(contentsOf: mcp.appending(path: f), encoding: .utf8)
             #expect(!text.contains("OwnerPrincipal"), "\(f) references OwnerPrincipal")

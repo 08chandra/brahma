@@ -276,7 +276,8 @@ extension Store {
     /// settled, and a `noRoot` issue is resolved. The agent is told.
     @discardableResult
     public func setActingCEO(companyId: String, agentId: String, now: Date = Store.now()) throws -> Agent {
-        try writer.write { db in
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
+        return try writer.write { db in
             guard let agent = try Agent.fetchOne(db, key: agentId), agent.companyId == companyId else { throw StoreError.notFound }
             guard agent.state != .killed else { throw OrgError.managerKilled }
             try db.execute(sql: "UPDATE agent SET actingRole = NULL WHERE companyId = ? AND actingRole = 'ceo'", arguments: [companyId])

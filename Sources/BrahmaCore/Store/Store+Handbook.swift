@@ -455,6 +455,7 @@ extension Store {
     /// revision's taint.
     @discardableResult
     public func kbRollback(companyId: String, path: String, to number: Int, now: Date = Store.now()) throws -> (page: KBPage, revision: Int) {
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
         let normalized = try HandbookPath.normalize(path)
         return try writer.write { db in
             guard var page = try Self.kbPage(db: db, companyId: companyId, path: normalized) else {
@@ -478,6 +479,7 @@ extension Store {
 
     /// The owner sets a page's status (`deprecated` is only ever set here).
     public func kbSetStatus(companyId: String, path: String, status: KBStatus, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
         let normalized = try HandbookPath.normalize(path)
         try writer.write { db in
             guard var page = try Self.kbPage(db: db, companyId: companyId, path: normalized) else {

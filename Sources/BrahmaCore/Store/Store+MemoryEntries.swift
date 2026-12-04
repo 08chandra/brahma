@@ -241,6 +241,7 @@ extension Store {
     /// back. Returns false when it was already deleted; a number this company does not have is `WorkError.notFound`.
     @discardableResult
     public func ownerDeleteMemory(companyId: String, number: Int, now: Date = Store.now()) throws -> Bool {
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
         guard let id = try writer.read({ db in
             try String.fetchOne(db, sql: "SELECT id FROM memoryEntry WHERE companyId = ? AND number = ?", arguments: [companyId, number])
         }) else { throw WorkError.notFound("no memory mem:\(number)") }
@@ -268,7 +269,8 @@ extension Store {
     /// already inherited is not copied again. Returns the number copied. Both agents must be in the company.
     @discardableResult
     public func inheritMemory(companyId: String, from: String, to: String, now: Date = Store.now()) throws -> Int {
-        try writer.write { db in
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
+        return try writer.write { db in
             for id in [from, to] {
                 guard let agent = try Agent.fetchOne(db, key: id), agent.companyId == companyId else {
                     throw WorkError.forbidden("not in your company")
