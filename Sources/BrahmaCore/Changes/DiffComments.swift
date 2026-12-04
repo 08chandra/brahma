@@ -131,6 +131,12 @@ extension Store {
         guard let index = snapshot.files.firstIndex(where: { $0.path == anchor.path }), index < raw.files.count else {
             throw WorkError.invalid("the anchor's file is not in the diff")
         }
+        // Final wave B4 (B3 re-review m-1): the anchor names its file by the shown path; when more than one file shows that path
+        // (both withheld, or cut to the same 512 characters) the comment or revert request could be aimed at the wrong file, so
+        // it is refused rather than guessed (Plan S/P gives anchors the engine's file identity).
+        guard snapshot.files.filter({ $0.path == anchor.path }).count == 1 else {
+            throw WorkError.invalid("the anchor's file is ambiguous: more than one file in the diff shows that path")
+        }
         let rawPath = raw.files[index].path
         guard let hunk = DiffAnchoring.hunk(in: snapshot.patch, path: rawPath, header: header) else {
             throw WorkError.invalid("the anchor's hunk is not in the diff")

@@ -279,7 +279,10 @@ public struct DiffMarkerKey: Hashable, Sendable {
     public func anchor(fileIndex: Int, hunk: Int, index: Int, side: String) -> DiffAnchor? {
         guard side == "old" || side == "new", let diff, let snapshot, diff.files.indices.contains(fileIndex), diff.files[fileIndex].hunks.indices.contains(hunk),
               diff.files[fileIndex].hunks[hunk].lines.indices.contains(index),
-              let file = snapshot.files.first(where: { $0.patchIndex == fileIndex }) else { return nil }
+              let file = snapshot.files.first(where: { $0.patchIndex == fileIndex }),
+              // Final wave B4 (B3 re-review m-1): a comment names its file by display path; one that more than one file shows
+              // (both withheld, or cut to the same 512 characters) could land on the wrong file, so no anchor is made for it.
+              snapshot.files.filter({ $0.path == file.path }).count == 1 else { return nil }
         let h = diff.files[fileIndex].hunks[hunk]
         let line = h.lines[index]
         guard let number = side == "old" ? line.oldNo : line.newNo else { return nil }
@@ -465,7 +468,16 @@ public struct DiffMarkerKey: Hashable, Sendable {
 
     private func rebuildChips() {
         guard let snapshot else { chips = []; return }
-        chips = Self.chips(for: snapshot, diff: diff, live: isLive, gate: GlobalSearch.TextGate(knownValues: known))
+        // Final wave B4 (B3 re-review I-1): a refusal is never LIVE, whatever raised it.
+        chips = Self.chips(for: snapshot, diff: diff, live: isLive && error == nil, gate: GlobalSearch.TextGate(knownValues: known))
+    }
+
+    /// Final wave B4 (B3 re-review I-1, C7a m-2): a refusal raised by a board or item reload is the refusal state — what is
+    /// shown is no longer live, and the chips say so (STALE over a kept diff) — so no header, the CHANGES tab's or the OPENED
+    /// tab's, says LIVE over a refusal. The next verified yield is live again (`apply`).
+    private func refuseShown() {
+        isLive = false
+        if snapshot != nil { rebuildChips() }
     }
 
     /// The header chips of a shown diff (color tokens: UNCOMMITTED, TAINTED, TRUNCATED, HIDDEN CHARACTERS and UNVERIFIED
@@ -515,6 +527,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
             // M-7: a failure of a stale load never overwrites the state of what is selected now.
             guard gen == generation else { return }
             self.error = (error as? WorkError)?.message ?? Self.refusedText
+            refuseShown()
         }
     }
 
@@ -539,6 +552,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
             // M-7: the key may have changed meanwhile; only the current selection's error is shown.
             guard gen == generation, key == selectedKey else { return }
             self.error = (error as? WorkError)?.message ?? Self.refusedText
+            refuseShown()
         }
     }
 
@@ -561,7 +575,10 @@ public struct DiffMarkerKey: Hashable, Sendable {
         var placed: [DiffMarkerKey: [DiffComment]] = [:]
         var stale: [String: Int] = [:]
         for c in comments where c.resolvedAt == nil && c.compare == canonical {
-            guard let file = snapshot.files.first(where: { $0.path == c.path }), let section = file.patchIndex, diff.files.indices.contains(section),
+            // Final wave B4 (B3 re-review m-1): a display path more than one file shows names no file; the comment counts as
+            // outdated under that path instead of landing on the first.
+            guard let file = snapshot.files.first(where: { $0.path == c.path }), snapshot.files.filter({ $0.path == c.path }).count == 1,
+                  let section = file.patchIndex, diff.files.indices.contains(section),
                   let line = DiffAnchoring.relocate(c, in: snapshot.patch, sectionIndex: section),
                   Self.anchor(in: diff.files[section], path: file.path, side: c.side, line: line) != nil else {
                 stale[c.path, default: 0] += 1

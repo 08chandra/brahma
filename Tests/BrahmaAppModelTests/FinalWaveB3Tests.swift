@@ -135,14 +135,19 @@ import Foundation
                                   lineHash: StableHash.fnv1a64("same"), hunkHeader: "@@ -1 +1 @@", compare: canonical, baseSha: "b", text: "t",
                                   eventId: nil, createdAt: Date())
         let (markers, outdated) = ChangesTabModel.place([comment], snapshot: snapshot, diff: diff, compare: .main)
-        // One marker, in the section the engine's identity names — never one per file that shares the display path.
-        #expect(markers.count == 1 && outdated.isEmpty, "\(markers.keys)")
-        #expect(markers[DiffMarkerKey(section: 0, side: "new", line: 1)]?.map(\.id) == [comment.id])
-        #expect(markers[DiffMarkerKey(section: 1, side: "new", line: 1)] == nil)
+        // Final wave B4 (B3 re-review m-1): a display path two files share names neither; the comment counts as outdated under
+        // it — never a marker per file that shares the path, and never a guess at the first.
+        #expect(markers.isEmpty && outdated == [withheld: 1], "\(markers.keys) \(outdated)")
+        // With one file under that path the marker is keyed by the engine's section.
+        var single = snapshot
+        single.files = [files[0]]
+        let (one, noneStale) = ChangesTabModel.place([comment], snapshot: single, diff: diff, compare: .main)
+        #expect(noneStale.isEmpty && one.count == 1 && one[DiffMarkerKey(section: 0, side: "new", line: 1)]?.map(\.id) == [comment.id], "\(one.keys)")
+        #expect(one[DiffMarkerKey(section: 1, side: "new", line: 1)] == nil)
         // A comment whose line is gone counts as outdated under its (display) path.
         var stale = comment
         stale.lineHash = StableHash.fnv1a64("nothing like this")
-        let (none, gone) = ChangesTabModel.place([stale], snapshot: snapshot, diff: diff, compare: .main)
+        let (none, gone) = ChangesTabModel.place([stale], snapshot: single, diff: diff, compare: .main)
         #expect(none.isEmpty && gone == [withheld: 1])
     }
 

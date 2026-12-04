@@ -209,6 +209,9 @@ extension AppModel {
         let staticTainted = body.header.chips.first { $0.text.hasPrefix("TAINTED") }
         var chips = body.header.chips.filter { $0.text != "UNCOMMITTED" && !$0.text.hasPrefix("TAINTED") } + changes.chips
         if let staticTainted, !chips.contains(where: { $0.text.hasPrefix("TAINTED") }) { chips.append(staticTainted) }
+        // Final wave B4 (B3 re-review I-1, C7a m-2): the model's refusal (a board or item reload that refused) is never LIVE here
+        // either, whatever chips the model kept from its last verified yield.
+        if changes.error != nil { chips = chips.map { $0.text == "LIVE" ? RefChip(text: "STALE", tone: .idle) : $0 } }
         live.header.chips = chips
         return live
     }

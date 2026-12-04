@@ -194,6 +194,30 @@ import GRDB
     }
 
     /// I-2: a quote of tainted live text carries the taint onto what it is written into.
+    /// Final wave B4 (B3 re-review m-1): a comment or revert request on a display path more than one file shows (here two files whose
+    /// names hold a stored value, both withheld) is refused rather than aimed at the first such file.
+    @Test func ambiguousDisplayPathIsRefused() throws {
+        let f = try ChangesFixture()
+        let secret = "zq8-plain-" + "token-77"
+        let known = [(name: "K", value: secret)]
+        try f.cf.fx.git.write("one/\(secret)/x.ts", "same\n", in: f.wt)
+        try f.cf.fx.git.write("two/\(secret)/x.ts", "same\n", in: f.wt)
+        let s = try f.snapshot(.main, known: known)
+        #expect(s.files.filter { $0.path == Store.withheldPath }.count == 2, "\(s.files.map(\.path))")
+        let anchor = DiffAnchor(path: Store.withheldPath, side: "new", line: 1, hunkHeader: "@@ -0,0 +1 @@", lineText: "same")
+        let dmsBefore = try Self.ownerDMs(f).count
+        for (name, call) in [("comment", { _ = try f.store.addDiffComment(companyId: f.c.id, key: "ENG-1", compare: .main, anchor: anchor, text: "Why?",
+                                                                          knownValues: known, now: f.cf.now, owner: f.owner) }),
+                             ("revert", { _ = try f.store.requestHunkRevert(companyId: f.c.id, key: "ENG-1", compare: .main, anchor: anchor, note: nil,
+                                                                             knownValues: known, now: f.cf.now, owner: f.owner) })] {
+            do { try call(); Issue.record("\(name) was posted against an ambiguous path") }
+            catch let e as WorkError { #expect(e.message.contains("ambiguous"), "\(name): \(e.message)") }
+        }
+        // Nothing was written: no comment row, no owner DM.
+        #expect(try f.store.diffComments(companyId: f.c.id, key: "ENG-1", reader: .owner, knownValues: known).isEmpty)
+        #expect(try Self.ownerDMs(f).count == dmsBefore)
+    }
+
     @Test func commentCarriesSnapshotTaint() throws {
         let f = try ChangesFixture()
         try f.store.markTainted(agentId: f.fx.eng1.id, source: "docs.swift.org")
