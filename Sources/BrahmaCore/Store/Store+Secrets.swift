@@ -119,7 +119,10 @@ extension Store {
                 guard let current = try Ask.fetchOne(db, key: askId), current.status.isPending else {
                     throw WorkError.conflict("\(ask.ref) is already \((try Ask.fetchOne(db, key: askId))?.status.rawValue ?? "gone")")
                 }
-                try upsertSecretMeta(db, companyId: ask.companyId, name: request.name, isTest: isTest, now: now)
+                // Fix round 1, I-1: no protectShort choice here, so the owner's flag on the row is kept; a protected short value is
+                // registered for this process's gates.
+                let meta = try upsertSecretMeta(db, companyId: ask.companyId, name: request.name, isTest: isTest, now: now)
+                if meta.protectShort, value.count < Redactor.minLength { Redactor.protectShortValues([value]) }
                 let decided = try ownerDecide(db: db, askId: askId, approve: true, note: "provided", acknowledgeChange: false, currentHash: nil,
                                               grant: nil, by: .owner(owner), providingSecret: true, now: now)
                 prior = try vault.value(companyId: ask.companyId, name: request.name)
@@ -735,15 +738,16 @@ extension Store {
     /// Stores the value in the vault and its metadata in the database. The value never goes to the database. The
     /// redactor of a running engine picks the new value up on its next tick.
     /// `protectShort` (final wave B4 item 7): the owner's opt-in for a value shorter than `Redactor.minLength` to be gated as an
-    /// exact whole token; recorded on the row, so every loader protects it (meaningless, and kept false, for a longer value).
-    public func setSecret(companyId: String, name: String, value: String, isTest: Bool, protectShort: Bool = false, vault: any SecretVault,
+    /// exact whole token; recorded on the row, so every loader protects it (an explicit true is kept false for a longer value).
+    /// Nil (fix round 1, I-1): no choice is made — an existing row keeps its flag, a new row is unprotected.
+    public func setSecret(companyId: String, name: String, value: String, isTest: Bool, protectShort: Bool? = nil, vault: any SecretVault,
                           now: Date = Store.now()) throws {
         try validateSecret(companyId: companyId, name: name, value: value, isTest: isTest)
         // Vault first: a vault that cannot store leaves no metadata row for a value that is not there.
         try vault.set(companyId: companyId, name: name, value: value)
-        let short = protectShort && value.count < Redactor.minLength
-        try writer.write { db in try upsertSecretMeta(db, companyId: companyId, name: name, isTest: isTest, protectShort: short, now: now) }
-        if short { Redactor.protectShortValues([value]) }
+        let choice = protectShort.map { $0 && value.count < Redactor.minLength }
+        let meta = try writer.write { db in try upsertSecretMeta(db, companyId: companyId, name: name, isTest: isTest, protectShort: choice, now: now) }
+        if meta.protectShort, value.count < Redactor.minLength { Redactor.protectShortValues([value]) }
     }
 
     func validateSecret(companyId: String, name: String, value: String, isTest: Bool) throws {
@@ -758,16 +762,21 @@ extension Store {
         guard try company(id: companyId) != nil else { throw SecretError.unknownCompany }
     }
 
-    func upsertSecretMeta(_ db: Database, companyId: String, name: String, isTest: Bool, protectShort: Bool = false, now: Date) throws {
+    /// The row as written. `protectShort` nil (fix round 1, I-1: `provideSecret`, `completeHumanTask`, a drop stored as a secret)
+    /// preserves an existing row's flag — the owner's protection is never reset by a path that takes no choice.
+    @discardableResult
+    func upsertSecretMeta(_ db: Database, companyId: String, name: String, isTest: Bool, protectShort: Bool? = nil, now: Date) throws -> SecretMeta {
         if var row = try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).fetchOne(db) {
             row.isTest = isTest
-            row.protectShort = protectShort
+            row.protectShort = protectShort ?? row.protectShort
             row.updatedAt = now
             try row.update(db)
-        } else {
-            try SecretMeta(id: UUID().uuidString, companyId: companyId, name: name, isTest: isTest, createdAt: now,
-                           updatedAt: now, lastUsedAt: nil, protectShort: protectShort).insert(db)
+            return row
         }
+        let row = SecretMeta(id: UUID().uuidString, companyId: companyId, name: name, isTest: isTest, createdAt: now,
+                             updatedAt: now, lastUsedAt: nil, protectShort: protectShort ?? false)
+        try row.insert(db)
+        return row
     }
 
     /// Removes the vault value, then the metadata: a vault that cannot delete (a denied prompt) leaves the row, so the owner

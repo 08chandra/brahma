@@ -293,6 +293,52 @@ import GRDB
         #expect(outcome.warnings.contains { $0.contains("redacted spelling") }, "no vault at hand: the residual is named: \(outcome.warnings)")
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
         #expect(try restored.writer.read { db in try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM resource WHERE id = ?", arguments: [r.id]) } == true)
+        // Fix round 1, I-2: the persisted restore note states what happened after the removal ran — the files were removed; no
+        // claim is made before the removal, and a failure or a skipped removal would be named there.
+        let notes = try #require(try restored.writer.read { db in try String.fetchOne(db, sql: "SELECT notes FROM restoreEvent ORDER BY restoredAt DESC LIMIT 1") })
+        #expect(notes.contains("were removed") && !notes.contains("could not remove") && !notes.contains("files removed\"") && !notes.contains("mirror files removed"),
+                Comment(rawValue: notes))
+        #expect(notes.contains("redacted spelling"))
+    }
+
+    /// Fix round 1, I-2: a vault copy that will not go is named in the owner's note (never silently); the note is built from what
+    /// the removal did. A damaged data-home snapshot is refused before anything changes (so no purged byte can come back from it);
+    /// the step-8 branch itself (a file restore that fails after the checks) runs the removal first and names it in the error —
+    /// it cannot be forced from a test and is covered by reading.
+    @Test func removalFailuresAndFileRestoreFailuresAreNamed() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        // A path the vault refuses (outside its areas): the note names it and says to purge again.
+        let notes = RestoreCarry.removePurgedFiles([RestoreCarry.PurgedFiles(companyId: acme.id, workspacePath: acme.workspacePath,
+                                                                               vaultPaths: ["nowhere/../x.bin"], mirrorNames: [])], paths: env.paths)
+        #expect(notes.count == 1 && notes[0].contains("could not remove") && notes[0].contains("x.bin") && notes[0].contains("purge it again"), "\(notes)")
+        #expect(RestoreCarry.removePurgedFiles([], paths: env.paths).isEmpty)
+        // A file restore that fails: the restore still removes the purged bytes and the error names the removal's outcome.
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_000)
+        let store = env.store, cId = acme.id
+        let content = ContentVault(paths: env.paths)
+        let vault = Vault(paths: env.paths, companyId: cId, content: content)
+        let written = try vault.write(Data("the pelican bytes\n".utf8), area: .resources, name: "F-1.md")
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 18, sha256: written.sha256, vaultPath: written.path, scopeKind: "company", scopeId: nil, readerSet: nil,
+                         provenance: Provenance.owner.raw, tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        try store.writer.write { db in try r.insert(db) }
+        let home = try HomeSnapshot.take(paths: env.paths, now: now.addingTimeInterval(60)).info
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try store.purgeResource(companyId: cId, number: 1, backups: [], contentVault: content, paths: env.paths, now: now.addingTimeInterval(400), owner: .test)
+        try store.close()
+        let plan = try service.planRestore(snapshot: snapshot)
+        #expect(plan.homeSnapshot?.url == home.url)
+        try FileManager.default.removeItem(at: home.treeURL)        // the files cannot be put back
+        do {
+            _ = try service.restore(plan, withFiles: true)
+            Issue.record("the damaged home snapshot was not refused")
+        } catch {
+            let text = "\(error)"
+            #expect(text.contains("damaged") && text.contains("nothing was changed"), Comment(rawValue: text))
+        }
+        #expect(!FileManager.default.fileExists(atPath: vault.root.appending(path: written.path).path), "the purged bytes did not come back")
     }
 
     /// Controller Ruling FW-29b follow-up (b): with a redactor built from the data home's secrets (`BackupService.purgeRedactor`,
@@ -323,14 +369,21 @@ import GRDB
             try s.writer.read { db in try String.fetchOne(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND kind = 'resource' ORDER BY id LIMIT 1", arguments: [cId]) }
         }
         #expect(try activity(store) == "Added F-1 [purged F-1] to the library")
+        // Fix round 1, I-4: a secret the vault cannot give is named (by name) in the restore note.
+        try store.writer.write { db in
+            try SecretMeta(id: "ghost", companyId: cId, name: "GHOST_KEY", isTest: false, createdAt: now, updatedAt: now, lastUsedAt: nil).insert(db)
+        }
         try store.close()
-        let redact = try #require(BackupService.purgeRedactor(database: env.paths.database, vault: secrets))
-        #expect(try redact("x \(value) y") == "x [redacted PAY_TOKEN] y")
-        let outcome = try service.restore(try service.planRestore(snapshot: snapshot), redact: redact)
+        let redactor = try #require(BackupService.purgeRedactor(database: env.paths.database, vault: secrets))
+        #expect(try redactor.redact("x \(value) y") == "x [redacted PAY_TOKEN] y")
+        #expect(redactor.skipped == ["GHOST_KEY (Acme)"])
+        let outcome = try service.restore(try service.planRestore(snapshot: snapshot), redactor: redactor)
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
         let after = try activity(restored)
         #expect(after == "Added F-1 [purged F-1] to the library", "\(String(describing: after))")
         #expect(!outcome.warnings.contains { $0.contains("redacted spelling") }, "\(outcome.warnings)")
+        let notes = try #require(try restored.writer.read { db in try String.fetchOne(db, sql: "SELECT notes FROM restoreEvent ORDER BY restoredAt DESC LIMIT 1") })
+        #expect(notes.contains("GHOST_KEY") && notes.contains("could not load") && !notes.contains(value), Comment(rawValue: notes))
     }
 
     /// A taint hold placed after the snapshot holds the restored company too, a hold the snapshot has stays although the live

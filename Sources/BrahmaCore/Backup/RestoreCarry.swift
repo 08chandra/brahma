@@ -209,7 +209,7 @@ struct RestoreCarry {
     /// the data home's secrets (`BackupService.purgeRedactor`), so a purged name's redacted spelling is scrubbed too; nil scrubs the
     /// raw spelling only and says so.
     static func apply(_ live: Live, to db: Database, snapshot: String, now: Date, gitTempRoot: URL?,
-                      redact: ((String) throws -> String)?) throws -> (notes: [String], files: [PurgedFiles]) {
+                      redact: ((String) throws -> String)?, redactorSkipped: [String] = []) throws -> (notes: [String], files: [PurgedFiles]) {
         var files: [PurgedFiles] = []
         var notes: [String] = []
         // What the restore rolled back of what the owner had turned off (F2), read before anything is written.
@@ -238,7 +238,7 @@ struct RestoreCarry {
         case .read(let c):
             try carry(c, into: db, now: now)
             try keepStricterSettings(c.settings, into: db, now: now)
-            notes += try carryPurges(c.purgedResources, c.purgeLogs, into: db, now: now, redact: redact, files: &files)
+            notes += try carryPurges(c.purgedResources, c.purgeLogs, into: db, now: now, redact: redact, redactorSkipped: redactorSkipped, files: &files)
         case .unreadable(let why):
             try db.execute(sql: #"UPDATE "grant" SET revokedAt = ?, revokedBy = 'restore' WHERE revokedAt IS NULL"#, arguments: [now])
             try db.execute(sql: """
@@ -273,21 +273,26 @@ struct RestoreCarry {
     /// home's files were put back and before the owner can resume. A file that would not go is named for the owner.
     static func removePurgedFiles(_ files: [PurgedFiles], paths: BrahmaPaths) -> [String] {
         var problems: [String] = []
+        var removed = 0
         let content = ContentVault(paths: paths)
         for f in files {
             let vault = Vault(paths: paths, companyId: f.companyId, content: content)
             for path in f.vaultPaths {
-                do { try vault.remove(path) } catch { problems.append("\(Store.flat(path, max: 120)) (\(Store.flat("\(error)", max: 120)))") }
+                do { try vault.remove(path); removed += 1 } catch { problems.append("\(Store.flat(path, max: 120)) (\(Store.flat("\(error)", max: 120)))") }
             }
             let workspace = URL(fileURLWithPath: f.workspacePath, isDirectory: true)
             for name in f.mirrorNames {
-                do { try EngineFiles.remove(workspace: workspace, dir: Store.resourceMirrorDir, name: name) } catch {
+                do { try EngineFiles.remove(workspace: workspace, dir: Store.resourceMirrorDir, name: name); removed += 1 } catch {
                     problems.append("mirror \(Store.flat(name, max: 120)) (\(Store.flat("\(error)", max: 120)))")
                 }
             }
         }
-        guard !problems.isEmpty else { return [] }
-        return ["after the restore, purged content could not remove its files: " + problems.joined(separator: "; ") + " — purge it again"]
+        guard removed > 0 || !problems.isEmpty else { return [] }
+        // Fix round 1 (I-2): the note states what the removal did, after it ran.
+        var notes: [String] = []
+        if removed > 0 { notes.append("the vault copies and mirror files of the redone purges were removed (\(removed) file(s), present or already gone)") }
+        if !problems.isEmpty { notes.append("after the restore, purged content could not remove its files: " + problems.joined(separator: "; ") + " — purge it again") }
+        return notes
     }
 
     /// Final-review m7: what a release approved in the snapshot but never started records after the restore.
@@ -502,7 +507,7 @@ struct RestoreCarry {
     /// named in the owner's note and never counted. The vault bytes and mirror files are the live data home's (a restore with files
     /// is noted for the owner). Returns the owner's notes.
     static func carryPurges(_ resources: [PurgedResource], _ logs: [PurgeLogRow], into db: Database, now: Date,
-                            redact: ((String) throws -> String)?, files: inout [PurgedFiles]) throws -> [String] {
+                            redact: ((String) throws -> String)?, redactorSkipped: [String] = [], files: inout [PurgedFiles]) throws -> [String] {
         guard !resources.isEmpty || !logs.isEmpty else { return [] }
         try db.execute(sql: "PRAGMA secure_delete = ON")
         var rePurged = 0, redone = 0
@@ -552,8 +557,8 @@ struct RestoreCarry {
         if (rePurged > 0 || redone > 0), try db.tableExists("memoryFts") { try Store.optimizeMemoryFts(db: db) }
         var notes: [String] = []
         if rePurged > 0 || redone > 0 {
-            notes.append("\(rePurged) resource(s) and \(redone) ref purge(s) made after the snapshot were purged again in the restored database, "
-                + "their vault copies and mirror files removed")
+            // (What became of their files is said by `removePurgedFiles`, after it ran: fix round 1, I-2.)
+            notes.append("\(rePurged) resource(s) and \(redone) ref purge(s) made after the snapshot were purged again in the restored database")
         }
         if !failed.isEmpty {
             notes.append("\(failed.count) purge(s) made after the snapshot could not be run again in the restored database and are NOT purged there: "
@@ -562,6 +567,11 @@ struct RestoreCarry {
         if redact == nil, rePurged > 0 || redone > 0 {
             notes.append("no secrets vault was at hand for the restore, so purged names were scrubbed in their raw spelling only: a redacted spelling "
                 + "of a purged name may remain in engine-built lines (restore from the CLI or the app to scrub it)")
+        }
+        // Fix round 1 (I-4): the secrets the restore's redactor could not load are named — a spelling redacted with them is not scrubbed.
+        if !redactorSkipped.isEmpty, rePurged > 0 || redone > 0 {
+            notes.append("the restore's redactor could not load \(redactorSkipped.count) secret(s): " + redactorSkipped.joined(separator: ", ")
+                + " — a purged name's spelling redacted with them was not scrubbed (load the secrets and purge again)")
         }
         return notes
     }

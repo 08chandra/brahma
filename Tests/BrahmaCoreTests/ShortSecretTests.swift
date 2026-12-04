@@ -151,6 +151,81 @@ import GRDB
         }
     }
 
+    // MARK: Fix round 1 — I-1 (every secret write path preserves protectShort) and I-4 (the restore's redactor)
+
+    /// I-1: a secret the owner protected stays protected when the value is replaced by a path that does not take the flag:
+    /// `provideSecret` (an agent's request_secret answered), a dropped file stored as that secret, and the shared upsert the
+    /// human-task completion uses. The new short value is protected too; an explicit owner choice still wins.
+    @Test func secretWritePathsPreserveProtectShort() throws {
+        let cf = try CollabFixture()
+        let store = cf.store, cId = cf.c.id
+        let vault = MemoryVault()
+        // An agent asks for DOOR_KEY first (a request names a secret that does not exist yet); the owner then stores it protected,
+        // and answers the request — the provide must keep the protection.
+        _ = try CompanyTools(store: store, companyId: cId, agentId: cf.fx.eng1.id).call(name: "request_secret", arguments: [
+            "name": .string("DOOR_KEY"), "reason": .string("the door")])
+        let ask = try #require(try store.asks(companyId: cId).last { $0.title == "Secret DOOR_KEY" })
+        // The owner protects the short secret.
+        try store.setSecret(companyId: cId, name: "DOOR_KEY", value: "zq51", isTest: false, protectShort: true, vault: vault)
+        func flag(_ name: String, in company: String = cId) throws -> Bool? { try store.secrets(companyId: company).first { $0.name == name }?.protectShort }
+        #expect(try flag("DOOR_KEY") == true)
+        // (a) provideSecret: the flag is kept and the new value protected.
+        _ = try store.provideSecret(askId: ask.id, value: "zq53", isTest: false, vault: vault, now: cf.now, owner: .test)
+        #expect(try flag("DOOR_KEY") == true && vault.value(companyId: cId, name: "DOOR_KEY") == "zq53")
+        #expect(Redactor.isProtectedShort("zq53"))
+        // (b) a dropped text file stored as the secret (the drop world's own company and vault): the flag is kept.
+        let w = try ResourceStoreTests.W(store: store)
+        try store.setSecret(companyId: w.company.id, name: "STAGING_KEY", value: "zq52", isTest: false, protectShort: true, vault: w.vault)
+        let dropped = try w.file("staging.key.txt", "zq54")
+        _ = try w.add([dropped], ResourceDrop(secretChoice: .storeAsSecret(name: "STAGING_KEY")))
+        #expect(try flag("STAGING_KEY", in: w.company.id) == true && Redactor.isProtectedShort("zq54"))
+        #expect(try w.vault.value(companyId: w.company.id, name: "STAGING_KEY") == "zq54")
+        // (c) the shared upsert without a choice preserves; with a choice it sets (the human-task completion passes no choice).
+        try store.writer.write { db in
+            let kept = try store.upsertSecretMeta(db, companyId: cId, name: "DOOR_KEY", isTest: true, now: cf.now)
+            #expect(kept.protectShort && kept.isTest)
+            let cleared = try store.upsertSecretMeta(db, companyId: cId, name: "DOOR_KEY", isTest: true, protectShort: false, now: cf.now)
+            #expect(!cleared.protectShort)
+            let fresh = try store.upsertSecretMeta(db, companyId: cId, name: "NEW_KEY", isTest: false, now: cf.now)
+            #expect(!fresh.protectShort, "a new row without a choice is unprotected")
+        }
+        let humanTasks = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Sources/BrahmaCore/Store/Store+HumanTasks.swift"), encoding: .utf8)
+        #expect(humanTasks.contains("upsertSecretMeta(db, companyId: companyId, name: f.name, isTest: f.kind == .secretTest, now: now)"),
+                "completeHumanTask upserts without a protectShort choice, so the flag is preserved")
+        // An explicit owner choice through setSecret still wins; without a choice the last choice stands.
+        try store.setSecret(companyId: cId, name: "DOOR_KEY", value: "zq55", isTest: false, protectShort: false, vault: vault)
+        #expect(try flag("DOOR_KEY") == false)
+        try store.setSecret(companyId: cId, name: "DOOR_KEY", value: "zq56", isTest: false, vault: vault)
+        #expect(try flag("DOOR_KEY") == false, "no choice: the owner's last choice stands")
+    }
+
+    /// I-4: the restore's redactor (`BackupService.purgeRedactor`) names every secret it could not load (by name, never by value)
+    /// and honours `protectShort` (a protected short value is redacted as a whole token).
+    @Test func purgeRedactorNamesSkippedSecretsAndHonoursProtectShort() throws {
+        let root = try tempDir()
+        let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
+        try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let acme = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
+        let vault = MemoryVault()
+        let long = "zq8-plain-" + "token-91"
+        try store.setSecret(companyId: acme.id, name: "PAY_TOKEN", value: long, isTest: false, vault: vault)
+        try store.setSecret(companyId: acme.id, name: "DOOR_KEY", value: "zq57", isTest: false, protectShort: true, vault: vault)
+        try store.setSecret(companyId: acme.id, name: "PLAIN_KEY", value: "zq58", isTest: false, protectShort: false, vault: vault)
+        // A secret whose value the vault no longer has (its row remains).
+        try store.writer.write { db in
+            try SecretMeta(id: "ghost", companyId: acme.id, name: "GHOST_KEY", isTest: false, createdAt: Date(), updatedAt: Date(), lastUsedAt: nil).insert(db)
+        }
+        try store.close()
+        let redactor = try #require(BackupService.purgeRedactor(database: paths.database, vault: vault))
+        #expect(redactor.skipped == ["GHOST_KEY (Acme)"], "\(redactor.skipped)")
+        #expect(try redactor.redact("see \(long) and zq57 and zq58") == "see [redacted PAY_TOKEN] and [redacted DOOR_KEY] and zq58")
+        #expect(try redactor.redact("xzq57y") == "xzq57y", "a whole token only")
+        #expect(!redactor.skipped.joined().contains("zq57") && !redactor.skipped.joined().contains(long))
+        #expect(BackupService.purgeRedactor(database: paths.database, vault: nil) == nil)
+    }
+
     @Test func commonShortValuesAreWarnedAbout() {
         #expect(ShortSecretAdvice.warning(for: "1234") == "it is a short number")
         #expect(ShortSecretAdvice.warning(for: "2024") == "it is a year")

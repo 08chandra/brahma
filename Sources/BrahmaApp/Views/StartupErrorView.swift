@@ -1,5 +1,7 @@
 import SwiftUI
 import BrahmaCore
+import BrahmaAppModel
+import BrahmaKeychain
 
 struct StartupErrorView: View {
     let error: BootError
@@ -76,11 +78,12 @@ struct StartupErrorView: View {
         let paths = BrahmaPaths.fromEnvironment()
         Task {
             let result: Phase = await Task.detached {
-                let service = BackupService(paths: paths)
-                guard let latest = service.latestGood() else { return .failed("No snapshot passes its integrity check.") }
+                // Fix round 1 (I-3): the app's vault (non-interactive) lets the restore scrub purged names' redacted spellings; without
+                // one the restore still runs and its note says so (`StartupRestore`).
+                let vault = (try? PlatformSecretVault.resolve(paths: paths))?.vault
                 do {
-                    try service.restore(try service.planRestore(snapshot: latest.url))
-                    return .restored(latest.name)
+                    let outcome = try StartupRestore.restoreLatest(paths: paths, vault: vault)
+                    return .restored(outcome.snapshotName)
                 } catch { return .failed("\(error)") }
             }.value
             phase = result

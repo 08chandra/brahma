@@ -216,8 +216,8 @@ struct RestoreCommand: ParsableCommand {
         }
         do {
             // Ruling FW-29b follow-up (b): the owner's vault lets the restore scrub purged names' redacted spellings too.
-            let redact = BackupService.purgeRedactor(database: paths.database, vault: try? cliSecretVault(interactive: false))
-            let outcome = try service.restore(plan, withFiles: withFiles, redact: redact)
+            let redactor = BackupService.purgeRedactor(database: paths.database, vault: try? cliSecretVault(interactive: false))
+            let outcome = try service.restore(plan, withFiles: withFiles, redactor: redactor)
             for warning in outcome.warnings { print(safe("warning: \(warning)")) }
             if let previous = outcome.previousCopy { print(safe("previous database kept: \(previous.path)")) }
             if let home = outcome.filesSnapshot {

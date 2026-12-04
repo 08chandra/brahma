@@ -324,9 +324,10 @@ extension BackupService {
     /// With `withFiles` the data home's files are then put back from `plan.homeSnapshot` (`HomeSnapshot.restore`): that snapshot is
     /// verified against its manifest before anything changes, and what the restore overwrites is kept in `.pre-restore-<stamp>/`.
     @discardableResult
-    /// `redact` (Ruling FW-29b follow-up (b)): a redactor built from the data home's secrets (`purgeRedactor`), so the carry scrubs
-    /// a purged name's redacted spelling too; nil scrubs the raw spelling only, and the outcome says so.
-    public func restore(_ plan: RestorePlan, withFiles: Bool = false, redact: ((String) throws -> String)? = nil) throws -> RestoreOutcome {
+    /// `redactor` (Ruling FW-29b follow-up (b)): built from the data home's secrets (`purgeRedactor`), so the carry scrubs a purged
+    /// name's redacted spelling too; nil scrubs the raw spelling only, and the note says so. Fix round 1 (I-4): the secrets it could
+    /// not load are named in the note.
+    public func restore(_ plan: RestorePlan, withFiles: Bool = false, redactor: PurgeRedactor? = nil) throws -> RestoreOutcome {
         let lock: OrchestratorLock
         do { lock = try OrchestratorLock.acquire(paths: lockPaths) } catch OrchestratorLockError.alreadyRunning {
             throw RestoreError.engineRunning
@@ -413,7 +414,7 @@ extension BackupService {
             let gitTemp = home.appending(path: "tmp", directoryHint: .isDirectory)
             let gitTempRoot: URL? = (try? BrahmaPaths.ensurePrivateDirectory(gitTemp)) != nil ? gitTemp : nil
             let carriedForward = try Self.carryForward(carried, into: staging, snapshot: plan.snapshot.lastPathComponent, now: now(),
-                                                       gitTempRoot: gitTempRoot, redact: redact)
+                                                       gitTempRoot: gitTempRoot, redact: redactor?.redact, redactorSkipped: redactor?.skipped ?? [])
             warnings += carriedForward.notes
             purgedFiles = carriedForward.files
             try Self.syncFile(staging)
@@ -439,6 +440,30 @@ extension BackupService {
             throw RestoreError.failed("restored, but the database could not be opened: \(error)")
         }
         defer { try? queue.close() }
+
+        // 8 (fix round 1, I-2: before the record, so the note states what happened). The files: the database is already where it
+        // should be. A failure here never skips the purged files' removal (step 9): it runs first, and its outcome is in the error.
+        let purgedFilesPaths = BrahmaPaths(home: home, workspaces: workspaces ?? home)
+        var filesRestored = 0, filesPreRestore: URL?, filesSnapshot: HomeSnapshotInfo?, filesRefused: [String] = []
+        if withFiles, let homeSnapshot = plan.homeSnapshot {
+            do {
+                let result = try HomeSnapshot.restore(homeSnapshot, paths: lockPaths, now: now())
+                filesRestored = result.restored
+                filesPreRestore = result.movedAway > 0 || result.restored > 0 ? result.preRestore : nil
+                filesSnapshot = homeSnapshot
+                filesRefused = result.refused
+            } catch {
+                let removal = RestoreCarry.removePurgedFiles(purgedFiles, paths: purgedFilesPaths)
+                throw RestoreError.failed("the database was restored, but the files could not be put back (\(error)); "
+                    + "run 'brahma restore' again with --with-files, or copy them from \(homeSnapshot.url.path)"
+                    + (removal.isEmpty ? "" : "; " + removal.joined(separator: "; ")))
+            }
+        }
+        // 9. Ruling FW-29b follow-up (a): the files of every purge the carry redid go too (whether or not files were put back: a
+        // missing file is no error), before the owner can resume; what happened is in the note (fix round 1, I-2). (The content
+        // vault refuses a home used as the workspaces folder, so the real root is needed; without one the removal fails closed and
+        // the note names every file.)
+        warnings += RestoreCarry.removePurgedFiles(purgedFiles, paths: purgedFilesPaths)
 
         // 6. The nonce lives in the database the engine reads; the marker only points at it.
         do {
@@ -469,64 +494,69 @@ extension BackupService {
             throw RestoreError.failed("restored, but the search index could not be rebuilt: \(error)")
         }
         var outcome = RestoreOutcome(previousCopy: hadDatabase ? previous : nil, preRestoreSnapshot: preSnapshot, warnings: warnings)
-
-        // 8. The files, last: the database is already where it should be.
-        if withFiles, let homeSnapshot = plan.homeSnapshot {
-            do {
-                let result = try HomeSnapshot.restore(homeSnapshot, paths: lockPaths, now: now())
-                outcome.filesRestored = result.restored
-                outcome.filesPreRestore = result.movedAway > 0 || result.restored > 0 ? result.preRestore : nil
-                outcome.filesSnapshot = homeSnapshot
-                outcome.filesRefused = result.refused
-            } catch {
-                throw RestoreError.failed("the database was restored, but the files could not be put back (\(error)); "
-                    + "run 'brahma restore' again with --with-files, or copy them from \(homeSnapshot.url.path)")
-            }
-        }
-        // 9. Ruling FW-29b follow-up (a): the files of every purge the carry redid go too (whether or not files were put back: a
-        // missing file is no error), before the owner can resume.
-        // (The content vault refuses a home used as the workspaces folder, so the real root is needed; without one the removal fails
-        // closed and the note says so.)
-        outcome.warnings += RestoreCarry.removePurgedFiles(purgedFiles, paths: BrahmaPaths(home: home, workspaces: workspaces ?? home))
+        outcome.filesRestored = filesRestored
+        outcome.filesPreRestore = filesPreRestore
+        outcome.filesSnapshot = filesSnapshot
+        outcome.filesRefused = filesRefused
         return outcome
+    }
+
+    /// Ruling FW-29b follow-up (b), fix round 1 (I-4): the redactor a restore scrubs purged names' redacted spellings with, and the
+    /// secrets it could not load (by name and company, never a value), which the restore note names.
+    public struct PurgeRedactor {
+        public let redact: (String) throws -> String
+        public let skipped: [String]
     }
 
     /// Ruling FW-29b follow-up (b): a redactor over every stored secret of the data home at `database` (names from its `secret`
     /// table, values from `vault`, read without prompting), as a closure the restore scrubs purged names' redacted spellings with.
     /// Nil when the database or its table can't be read, or no secret's value could; a value that could not be read is left out
     /// (its spelling stays a residual the restore does not name per secret). The database is closed again before this returns.
-    public static func purgeRedactor(database: URL, vault: (any SecretVault)?) -> ((String) throws -> String)? {
+    public static func purgeRedactor(database: URL, vault: (any SecretVault)?) -> PurgeRedactor? {
         guard let vault, FileManager.default.fileExists(atPath: database.path) else { return nil }
-        var metas: [(companyId: String, name: String)] = []
+        var metas: [(companyId: String, company: String, name: String, protectShort: Bool)] = []
         do {
             let queue = try DatabaseQueue(path: database.path)
             defer { try? queue.close() }
             metas = try queue.read { db in
                 guard try db.tableExists("secret") else { return [] }
-                return try Row.fetchAll(db, sql: "SELECT companyId, name FROM secret ORDER BY companyId, name").map { ($0["companyId"], $0["name"]) }
+                let flag = try db.columns(in: "secret").contains { $0.name == "protectShort" } ? "s.protectShort" : "0"
+                return try Row.fetchAll(db, sql: """
+                    SELECT s.companyId AS companyId, COALESCE(c.name, s.companyId) AS company, s.name AS name, \(flag) AS protectShort
+                    FROM secret s LEFT JOIN company c ON c.id = s.companyId ORDER BY s.companyId, s.name
+                    """).map { ($0["companyId"], $0["company"], $0["name"], $0["protectShort"] as Bool? ?? false) }
             }
         } catch { return nil }
-        guard !metas.isEmpty else { return { $0 } }
         let quiet = vault.nonInteractive()
         var values: [(name: String, value: String)] = []
+        var short = Set<String>()
+        var skipped: [String] = []
         for meta in metas {
-            if let value = try? quiet.value(companyId: meta.companyId, name: meta.name) { values.append((meta.name, value)) }
+            if let value = try? quiet.value(companyId: meta.companyId, name: meta.name) {
+                values.append((meta.name, value))
+                // Fix round 1 (I-4): a protected short value is redacted as a whole token here as everywhere.
+                if meta.protectShort, value.count < Redactor.minLength { short.insert(value) }
+            } else {
+                skipped.append("\(meta.name) (\(Store.flat(meta.company, max: 60)))")
+            }
         }
-        guard !values.isEmpty else { return nil }
+        Redactor.protectShortValues(short)
         let redactor = Redactor()
         redactor.update(values, version: "restore")
-        return { redactor.apply($0) }
+        return PurgeRedactor(redact: { redactor.apply($0) }, skipped: skipped)
     }
 
     /// Migrates the staged snapshot and writes `RestoreCarry.apply` into it in one transaction, then empties its log and closes
     /// it, so the file renamed into place holds everything. Returns the notes for the owner.
-    static func carryForward(_ live: RestoreCarry.Live, into staged: URL, snapshot: String, now: Date,
-                             gitTempRoot: URL? = nil, redact: ((String) throws -> String)? = nil) throws -> (notes: [String], files: [RestoreCarry.PurgedFiles]) {
+    static func carryForward(_ live: RestoreCarry.Live, into staged: URL, snapshot: String, now: Date, gitTempRoot: URL? = nil,
+                             redact: ((String) throws -> String)? = nil, redactorSkipped: [String] = []) throws -> (notes: [String], files: [RestoreCarry.PurgedFiles]) {
         let queue = try DatabaseQueue(path: staged.path)
         var closed = false
         defer { if !closed { try? queue.close() } }
         try Migrations.migrator().migrate(queue)
-        let notes = try queue.write { db in try RestoreCarry.apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot, redact: redact) }
+        let notes = try queue.write { db in
+            try RestoreCarry.apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot, redact: redact, redactorSkipped: redactorSkipped)
+        }
         let row = try queue.writeWithoutTransaction { db in try Row.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") }
         let busy: Int = row?[0] ?? 0
         guard busy == 0 else { throw RestoreError.failed("the staged snapshot's log could not be emptied") }

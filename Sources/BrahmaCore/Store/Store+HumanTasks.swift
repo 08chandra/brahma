@@ -173,7 +173,11 @@ extension Store {
                 guard var ask = try Ask.fetchOne(db, key: askId), ask.status.isPending else {
                     throw WorkError.conflict("\(seen.ref) is already \((try Ask.fetchOne(db, key: askId))?.status.rawValue ?? "gone")")
                 }
-                for f in secrets { try upsertSecretMeta(db, companyId: companyId, name: f.name, isTest: f.kind == .secretTest, now: now) }
+                // Fix round 1, I-1: no protectShort choice, so an owner-protected row keeps its flag.
+                for f in secrets {
+                    let meta = try upsertSecretMeta(db, companyId: companyId, name: f.name, isTest: f.kind == .secretTest, now: now)
+                    if meta.protectShort, let v = values[f.name], v.count < Redactor.minLength { Redactor.protectShortValues([v]) }
+                }
                 try applyTemplateEffects(db, task: task, values: values, companyId: companyId, now: now)
                 ask.ownerAnswer = answerJSON
                 ask.ownerDecidedAt = now

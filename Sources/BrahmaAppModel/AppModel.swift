@@ -288,8 +288,8 @@ public final class AppModel {
             outcome = try await Task.detached {
                 let service = BackupService(paths: paths)
                 // Ruling FW-29b follow-up (b): the app's vault lets the restore scrub purged names' redacted spellings too.
-                let redact = BackupService.purgeRedactor(database: paths.database, vault: vault)
-                return try service.restore(try service.planRestore(snapshot: snapshot), redact: redact)
+                let redactor = BackupService.purgeRedactor(database: paths.database, vault: vault)
+                return try service.restore(try service.planRestore(snapshot: snapshot), redactor: redactor)
             }.value
         } catch { failure = error }
         await reopenStore()
