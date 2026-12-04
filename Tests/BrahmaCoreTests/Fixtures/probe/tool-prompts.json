@@ -1,0 +1,152 @@
+[
+ {
+  "expect": {
+   "city": "Paris"
+  },
+  "prompt": "What is the weather in Paris right now?",
+  "tool": "get_weather"
+ },
+ {
+  "expect": {
+   "amount": 250,
+   "from": "USD",
+   "to": "EUR"
+  },
+  "prompt": "Convert 250 US dollars to euros.",
+  "tool": "convert_currency"
+ },
+ {
+  "expect": {
+   "time": "06:30"
+  },
+  "prompt": "Set an alarm for 6:30 in the morning.",
+  "tool": "set_alarm"
+ },
+ {
+  "expect": {
+   "subject": "Lunch tomorrow",
+   "to": "bob@example.com"
+  },
+  "prompt": "Email bob@example.com with the subject 'Lunch tomorrow'.",
+  "tool": "send_email"
+ },
+ {
+  "expect": {
+   "date": "2027-03-15"
+  },
+  "prompt": "Remind me to renew the passport on 2027-03-15.",
+  "tool": "create_reminder"
+ },
+ {
+  "expect": {
+   "pattern": "*.log"
+  },
+  "prompt": "Find every file whose name matches *.log.",
+  "tool": "search_files"
+ },
+ {
+  "expect": {
+   "target_language": "fr",
+   "text": "good morning"
+  },
+  "prompt": "Translate 'good morning' into French.",
+  "tool": "translate"
+ },
+ {
+  "expect": {
+   "symbol": "AAPL"
+  },
+  "prompt": "What is Apple's stock price? Its ticker is AAPL.",
+  "tool": "get_stock_price"
+ },
+ {
+  "expect": {
+   "a": 17,
+   "b": 25
+  },
+  "prompt": "Use the tool to add 17 and 25.",
+  "tool": "add_numbers"
+ },
+ {
+  "expect": {
+   "guests": 4,
+   "restaurant": "Chez Marie"
+  },
+  "prompt": "Book a table for four at Chez Marie.",
+  "tool": "book_table"
+ },
+ {
+  "expect": {
+   "on": false,
+   "room": "kitchen"
+  },
+  "prompt": "Turn off the light in the kitchen.",
+  "tool": "toggle_light"
+ },
+ {
+  "expect": {
+   "destination": "Prague",
+   "origin": "Berlin"
+  },
+  "prompt": "How far is it from Berlin to Prague?",
+  "tool": "get_distance"
+ },
+ {
+  "expect": {
+   "word": "serendipity"
+  },
+  "prompt": "Look up the definition of 'serendipity'.",
+  "tool": "lookup_word"
+ },
+ {
+  "expect": {
+   "priority": "high",
+   "title": "Login page crashes"
+  },
+  "prompt": "Open a high-priority issue titled 'Login page crashes'.",
+  "tool": "create_issue"
+ },
+ {
+  "expect": {
+   "city": "Tokyo"
+  },
+  "prompt": "What time zone is Tokyo in?",
+  "tool": "get_timezone"
+ },
+ {
+  "expect": {
+   "artist": "The Beatles",
+   "title": "Yesterday"
+  },
+  "prompt": "Play 'Yesterday' by The Beatles.",
+  "tool": "play_song"
+ },
+ {
+  "expect": {
+   "duration_minutes": 45
+  },
+  "prompt": "Schedule a 45-minute meeting about the Q3 roadmap.",
+  "tool": "schedule_meeting"
+ },
+ {
+  "expect": {
+   "path": "notes/todo.md"
+  },
+  "prompt": "Read the file notes/todo.md.",
+  "tool": "read_file"
+ },
+ {
+  "expect": {
+   "suite": "billing"
+  },
+  "prompt": "Run the test suite named 'billing'.",
+  "tool": "run_tests"
+ },
+ {
+  "expect": {
+   "country": "Canada"
+  },
+  "prompt": "What is the population of Canada?",
+  "tool": "get_population"
+ }
+]

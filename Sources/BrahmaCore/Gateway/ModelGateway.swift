@@ -67,6 +67,9 @@ public final class ModelGateway: GatewayHandler, @unchecked Sendable {
     /// The adapters this gateway serves providers with.
     var adapterIds: Set<AdapterId> { Set(adapters.keys) }
 
+    /// The version of the adapter serving `adapter` (part of a probe record's key, Task 13), or nil for one this gateway lacks.
+    public func adapterVersion(_ adapter: String) -> String? { adapters[AdapterId(rawValue: adapter)]?.version }
+
     /// Starts serving on `127.0.0.1:<ephemeral>` and returns the port (the same port while running). A stopped gateway does
     /// not start again. Before the first start serves anything, reservations a dead gateway left open are charged at their
     /// estimates (`GatewayMeter.recover`); a meter that cannot do that keeps the gateway from starting (fail closed).

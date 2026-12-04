@@ -52,6 +52,8 @@ public actor Orchestrator {
     /// settings shape and the macOS version. Nil: no gate (a fake runner has no CLI to verify; `Orchestrator.init` sets one for
     /// the real runner unless the host passes its own).
     nonisolated let sandboxCanary: SandboxCanaryGate?
+    /// Plan X1 Task 13: the capability probe's seam (gateway, runner, clock, CLI fingerprint). Nil: no probing (no gateway).
+    nonisolated let modelProbe: ModelProbeGate?
     /// Agent id → the canary key its last turn waited for: not launched again until that key passed.
     var canaryWaiting: [String: SandboxCanaryKey] = [:]
     /// Keys whose wait was logged (once per key), and when each key's last canary failed (awake seconds).
@@ -188,8 +190,10 @@ public actor Orchestrator {
                 previewDeps: PreviewDependencies? = nil,
                 smokeChecks: SmokeChecks? = nil,
                 releaseDeps: ReleaseDependencies? = nil,
-                mcpEnvironment: [String: String] = ProcessInfo.processInfo.environment) {
+                mcpEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+                modelProbe: ModelProbeGate? = nil) {
         self.stopPollSleep = stopPollSleep
+        self.modelProbe = modelProbe
         let engineBlocking = Blocking()
         self.blocking = engineBlocking
         let engineId = UUID().uuidString
@@ -746,6 +750,8 @@ public actor Orchestrator {
         // Agents waiting for a sandbox canary get no slot (I1): otherwise they would win fair share every tick and be dropped
         // at launch, starving the Workspace and Full companies. From memory, no I/O.
         let canaryHeldIds = canaryTick(ready: ready, companies: byId)
+        // Plan X1 Task 13 (Rulings 15, 68): the capability probe pass, right after the canary pass and before the candidates.
+        modelProbeTick(now: now, held: held)
         let candidates = ready.compactMap { a -> Candidate? in
             guard !a.paused, tasks[a.id] == nil, !dispatching.contains(a.id), infraCooldown[a.id] == nil, !mergingHolders.contains(a.id),
                   !canaryHeldIds.contains(a.id), let c = byId[a.companyId] else { return nil }

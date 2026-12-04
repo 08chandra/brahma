@@ -396,16 +396,9 @@ extension Store {
 
     public func probeRecord(provider: String, model: String, adapterVersion: String, cliVersion: String) throws -> ModelProbeRecord? {
         try writer.read { db in
-            guard let row = try Row.fetchOne(db, sql: """
+            try Row.fetchOne(db, sql: """
                 SELECT * FROM modelProbe WHERE provider = ? AND model = ? AND adapterVersion = ? AND cliVersion = ?
-                """, arguments: [provider, model, adapterVersion, cliVersion]) else { return nil }
-            guard let level = ModelProbeLevel(rawValue: row["level"]) else {
-                throw WorkError.invalid("unreadable probe level \(row["level"] as String)")
-            }
-            let steps = try JSONDecoder().decode([ProbeStepResult].self, from: Data((row["steps"] as String).utf8))
-            return ModelProbeRecord(provider: row["provider"], model: row["model"], adapterVersion: row["adapterVersion"],
-                                    cliVersion: row["cliVersion"], level: level, steps: steps, declaredContext: row["declaredContext"],
-                                    probedAt: row["probedAt"])
+                """, arguments: [provider, model, adapterVersion, cliVersion]).map(Self.probeRecord)
         }
     }
 
@@ -446,27 +439,100 @@ extension Store {
         return id
     }
 
-    /// The oldest queued request.
+    /// The oldest queued request (a look, no claim: `claimNextQueuedProbe` is what the engine runs).
     public func nextQueuedProbe() throws -> ModelProbeRequest? {
         try writer.read { db in
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT * FROM modelProbeRequest WHERE status = ? ORDER BY createdAt, rowid LIMIT 1
                 """, arguments: [ModelProbeRequest.Status.queued.rawValue]) else { return nil }
-            return ModelProbeRequest(id: row["id"], provider: row["provider"], model: row["model"], requestedBy: row["requestedBy"],
-                                     companyId: row["companyId"], status: .queued, createdAt: row["createdAt"])
+            return try Self.probeRequest(row)
         }
     }
 
-    /// Finishes a queued request. Refused: `.queued`, an unknown request, one already finished.
+    /// Claims the oldest queued request for the engine: `queued` → `running` in one immediate transaction (Ruling 68), so the
+    /// engine and the CLI's `--wait`, which both read the table, never see the same request as both queued and running.
+    /// Nil when nothing is queued.
+    public func claimNextQueuedProbe() throws -> ModelProbeRequest? {
+        var claimed: ModelProbeRequest?
+        try writer.writeWithoutTransaction { db in
+            try db.inTransaction(.immediate) {
+                guard let row = try Row.fetchOne(db, sql: """
+                    SELECT * FROM modelProbeRequest WHERE status = ? ORDER BY createdAt, rowid LIMIT 1
+                    """, arguments: [ModelProbeRequest.Status.queued.rawValue]) else { return .commit }
+                var request = try Self.probeRequest(row)
+                try db.execute(sql: "UPDATE modelProbeRequest SET status = ? WHERE id = ? AND status = ?",
+                               arguments: [ModelProbeRequest.Status.running.rawValue, request.id, ModelProbeRequest.Status.queued.rawValue])
+                guard db.changesCount == 1 else { return .commit }
+                request.status = .running
+                claimed = request
+                return .commit
+            }
+        }
+        return claimed
+    }
+
+    /// One request by id, or nil.
+    public func probeRequest(id: String) throws -> ModelProbeRequest? {
+        try writer.read { db in
+            try Row.fetchOne(db, sql: "SELECT * FROM modelProbeRequest WHERE id = ?", arguments: [id]).map(Self.probeRequest)
+        }
+    }
+
+    /// Puts a running request back in the queue (the owner's stop cut its probe short: it runs again after the resume).
+    /// Returns whether it was running.
+    @discardableResult
+    public func requeueProbe(id: String) throws -> Bool {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE modelProbeRequest SET status = ? WHERE id = ? AND status = ?",
+                           arguments: [ModelProbeRequest.Status.queued.rawValue, id, ModelProbeRequest.Status.running.rawValue])
+            return db.changesCount > 0
+        }
+    }
+
+    /// Finishes an open (queued or running) request. Refused: `.queued`/`.running`, an unknown request, one already finished.
     public func finishProbeRequest(id: String, status: ModelProbeRequest.Status) throws {
-        guard status != .queued else { throw WorkError.invalid("a probe request finishes done or failed") }
+        guard !status.isOpen else { throw WorkError.invalid("a probe request finishes done or failed") }
         try writer.write { db in
             guard let current = try String.fetchOne(db, sql: "SELECT status FROM modelProbeRequest WHERE id = ?", arguments: [id]) else {
                 throw WorkError.notFound("no such probe request")
             }
-            guard current == ModelProbeRequest.Status.queued.rawValue else { throw WorkError.conflict("the probe request is already \(current)") }
+            guard ModelProbeRequest.Status(rawValue: current)?.isOpen == true else { throw WorkError.conflict("the probe request is already \(current)") }
             try db.execute(sql: "UPDATE modelProbeRequest SET status = ? WHERE id = ?", arguments: [status.rawValue, id])
         }
+    }
+
+    /// Every open (queued or running) request, oldest first (`brahma providers`' PROBES section).
+    public func openProbeRequests() throws -> [ModelProbeRequest] {
+        try writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT * FROM modelProbeRequest WHERE status IN (?, ?) ORDER BY createdAt, rowid
+                """, arguments: [ModelProbeRequest.Status.queued.rawValue, ModelProbeRequest.Status.running.rawValue]).map(Self.probeRequest)
+        }
+    }
+
+    /// Every probe record, by provider, model, then newest first (`brahma providers`' PROBES section).
+    public func probeRecords() throws -> [ModelProbeRecord] {
+        try writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM modelProbe ORDER BY provider, model, probedAt DESC").map(Self.probeRecord)
+        }
+    }
+
+    private static func probeRequest(_ row: Row) throws -> ModelProbeRequest {
+        guard let status = ModelProbeRequest.Status(rawValue: row["status"]) else {
+            throw WorkError.invalid("unreadable probe request status \(row["status"] as String)")
+        }
+        return ModelProbeRequest(id: row["id"], provider: row["provider"], model: row["model"], requestedBy: row["requestedBy"],
+                                 companyId: row["companyId"], status: status, createdAt: row["createdAt"])
+    }
+
+    private static func probeRecord(_ row: Row) throws -> ModelProbeRecord {
+        guard let level = ModelProbeLevel(rawValue: row["level"]) else {
+            throw WorkError.invalid("unreadable probe level \(row["level"] as String)")
+        }
+        let steps = try JSONDecoder().decode([ProbeStepResult].self, from: Data((row["steps"] as String).utf8))
+        return ModelProbeRecord(provider: row["provider"], model: row["model"], adapterVersion: row["adapterVersion"],
+                                cliVersion: row["cliVersion"], level: level, steps: steps, declaredContext: row["declaredContext"],
+                                probedAt: row["probedAt"])
     }
 
     // MARK: Prices

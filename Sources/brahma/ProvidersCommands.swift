@@ -20,15 +20,17 @@ struct ProvidersGroup: ParsableCommand {
               brahma providers list --company acme
               brahma providers add openrouter-eu --adapter openai-compatible --base-url https://eu.openrouter.ai/api/v1 --key-secret BRAHMA_KEY_OPENROUTER_EU
               brahma providers remove openrouter-eu
+              brahma providers probe openrouter-eu anthropic/claude-sonnet-5-5 --company acme --wait
             """,
-        subcommands: [List.self, Add.self, Remove.self],
+        subcommands: [List.self, Add.self, Remove.self, Probe.self],
         defaultSubcommand: List.self)
 
     struct List: ParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "List every provider: id, adapter, pinned host, key secret name; with --company, whether that company's key is set.",
             discussion: """
-                Shows whether a key is set, never its value.
+                Shows whether a key is set, never its value. A PROBES section follows when any model was probed or a probe is \
+                queued: per (provider, model) the level (agent, textOnly, unavailable), each step's score and the probe date.
 
                 EXAMPLES:
                   brahma providers list
@@ -56,6 +58,74 @@ struct ProvidersGroup: ParsableCommand {
                 }
                 print(safe(parts.joined(separator: "  ")))
             }
+            try Self.printProbes(store)
+        }
+
+        /// The PROBES section (decision 20): every probe record (provider, model, level, each step's score, the probe date and
+        /// the version key it stands for), then every open request. Nothing when there is neither.
+        static func printProbes(_ store: Store) throws {
+            let records = try store.probeRecords()
+            let open = try store.openProbeRequests()
+            guard !records.isEmpty || !open.isEmpty else { return }
+            print("PROBES")
+            let day = Date.ISO8601FormatStyle(dateSeparator: .dash, dateTimeSeparator: .space, timeZone: .current).year().month().day()
+            for r in records {
+                let line = ["\(r.provider)/\(r.model)", r.level.rawValue, ModelProbe.summary(r.steps), r.probedAt.formatted(day),
+                            "claude \(r.cliVersion) adapter \(r.adapterVersion)"]
+                print(safe(line.joined(separator: "  ")))
+            }
+            for q in open {
+                print(safe("\(q.provider)/\(q.model)  \(q.status.rawValue)  requested by \(q.requestedBy)"))
+            }
+        }
+    }
+
+    struct Probe: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Queue a capability probe of a model (owner only): streaming, context, tool calls and an agentic smoke turn.",
+            discussion: """
+                The engine runs the probe at its next tick, charging the named company's caps through its key (no turn). The \
+                record is owner-wide (`brahma providers` shows it). A model that lets the provider search the web is refused. \
+                With --wait, polls until the probe is done and prints its level.
+
+                EXAMPLES:
+                  brahma providers probe anthropic claude-sonnet-5-5 --company acme
+                  brahma providers probe openrouter anthropic/claude-sonnet-5-5 --company acme --wait
+                """)
+
+        @Argument(help: ArgumentHelp("Provider id.", valueName: "id")) var id: String
+        @Argument(help: ArgumentHelp("The provider's model id.", valueName: "model")) var model: String
+        @Option(help: ArgumentHelp("Company whose key and caps the probe uses.", valueName: "company")) var company: String
+        @Flag(help: "Wait for the result (polls the record; up to 20 minutes).") var wait = false
+
+        /// Longer than the four steps' timeouts together (3 × 120 s + 300 s) plus a queue wait.
+        static let waitLimit: TimeInterval = 20 * 60
+        static let pollInterval: UInt32 = 1_000_000
+
+        func run() throws {
+            try refuseInsideAgentTurn()  // first (Ruling 21)
+            try requireOwnerShell()
+            let (store, _) = try openStore()
+            guard let provider = try store.provider(id: id) else { throw fail("no such provider: \(id) (see `brahma providers`)") }
+            if let why = ModelProbe.refusal(provider: provider, model: model) { throw fail(why) }
+            let selected = try resolveCompany(store, company)
+            let requestId: String
+            do { requestId = try store.queueProbe(provider: id, model: model, requestedBy: "owner", companyId: selected.id) } catch { throw fail("\(error)") }
+            print(safe("probe queued: \(id)/\(model) under \(selected.name)'s key and caps (request \(requestId))"))
+            guard wait else { return }
+            let deadline = Date().addingTimeInterval(Self.waitLimit)
+            while Date() < deadline {
+                guard let request = try store.probeRequest(id: requestId) else { throw fail("the probe request vanished") }
+                if !request.status.isOpen {
+                    guard request.status == .done, let record = try store.probeRecords().first(where: { $0.provider == id && $0.model == model }) else {
+                        throw fail("the probe did not run (see the owner notices)")
+                    }
+                    print(safe("\(id)/\(model): \(record.level.rawValue) (\(ModelProbe.summary(record.steps)))"))
+                    return
+                }
+                usleep(Self.pollInterval)
+            }
+            throw fail("the probe is still \(try store.probeRequest(id: requestId)?.status.rawValue ?? "open") after \(Int(Self.waitLimit / 60)) minutes")
         }
     }
 

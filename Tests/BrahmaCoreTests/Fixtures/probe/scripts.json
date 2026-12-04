@@ -1,0 +1,151 @@
+[
+ {
+  "answer": "shipped",
+  "name": "orders",
+  "steps": [
+   {
+    "expect": {
+     "name": "Ada Lovelace"
+    },
+    "result": {
+     "customer_id": "C-7731"
+    },
+    "tool": "lookup_customer"
+   },
+   {
+    "expect": {
+     "customer_id": "C-7731"
+    },
+    "result": {
+     "latest_order": "ORD-42",
+     "status": "shipped"
+    },
+    "tool": "get_orders"
+   }
+  ],
+  "tools": [
+   "lookup_customer",
+   "get_orders"
+  ]
+ },
+ {
+  "answer": "rain",
+  "name": "forecast",
+  "steps": [
+   {
+    "expect": {
+     "city": "Paris"
+    },
+    "result": {
+     "lat": 48.85,
+     "lon": 2.35
+    },
+    "tool": "get_coordinates"
+   },
+   {
+    "expect": {
+     "lat": 48.85,
+     "lon": 2.35
+    },
+    "result": {
+     "high_c": 14,
+     "tomorrow": "rain"
+    },
+    "tool": "get_forecast"
+   }
+  ],
+  "tools": [
+   "get_coordinates",
+   "get_forecast"
+  ]
+ },
+ {
+  "answer": "120",
+  "name": "files",
+  "steps": [
+   {
+    "expect": {
+     "path": "docs"
+    },
+    "result": {
+     "files": [
+      "a.txt",
+      "b.txt",
+      "c.txt"
+     ]
+    },
+    "tool": "list_dir"
+   },
+   {
+    "expect": {
+     "path": "a.txt"
+    },
+    "result": {
+     "lines": 120
+    },
+    "tool": "count_lines"
+   }
+  ],
+  "tools": [
+   "list_dir",
+   "count_lines"
+  ]
+ },
+ {
+  "answer": "913",
+  "name": "ticker",
+  "steps": [
+   {
+    "expect": {
+     "company": "Nvidia"
+    },
+    "result": {
+     "symbol": "NVDA"
+    },
+    "tool": "get_ticker"
+   },
+   {
+    "expect": {
+     "symbol": "NVDA"
+    },
+    "result": {
+     "price_usd": 913
+    },
+    "tool": "get_price"
+   }
+  ],
+  "tools": [
+   "get_ticker",
+   "get_price"
+  ]
+ },
+ {
+  "answer": "mira",
+  "name": "commit",
+  "steps": [
+   {
+    "expect": {
+     "repo": "web"
+    },
+    "result": {
+     "branch": "feature/login-fix"
+    },
+    "tool": "find_branch"
+   },
+   {
+    "expect": {
+     "branch": "feature/login-fix"
+    },
+    "result": {
+     "author": "mira",
+     "sha": "a1b2c3d"
+    },
+    "tool": "last_commit"
+   }
+  ],
+  "tools": [
+   "find_branch",
+   "last_commit"
+  ]
+ }
+]

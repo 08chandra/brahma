@@ -110,8 +110,10 @@ public final class GatewayMeter: Sendable {
         let inputTokens = Self.estimatedInputTokens(body)
         let estimate = Self.estimate(price, maxTokens: maxTokens, inputTokens: inputTokens)
         guard estimate.isFinite, estimate >= 0 else { throw .unavailable("the estimate for \(key) is not a dollar amount") }
+        // A capability probe (Task 13) has no turn row: its charge names the company and `engine`, no turn.
         let charge = GatewayCharge(
-            companyId: g.companyId, turnId: g.turnId, itemId: g.itemId, agentId: g.agentId, provider: target.provider, model: target.model,
+            companyId: g.companyId, turnId: g.probe ? nil : g.turnId, itemId: g.itemId, agentId: g.agentId, provider: target.provider,
+            model: target.model,
             inputTokens: inputTokens, outputTokens: Self.estimatedOutputTokens(maxTokens), cacheReadTokens: 0,
             cacheWriteTokens: 0, usd: estimate, estimated: true, state: .reserved, at: clock())
         let admission = self.admission

@@ -374,7 +374,14 @@ public final class GatewayReply: @unchecked Sendable {
     enum State { case pending, streaming, complete, failed, closed }
     enum Outcome { case unanswered, incomplete, complete }
 
-    private let wire: Wire
+    /// Where the reply goes: a client socket, or (Plan X1 Task 13) the engine's own in-memory capture, for a request the
+    /// engine itself puts through the serve path (the capability probe). The capture gets the same frames the socket would.
+    private enum Transport {
+        case wire(Wire)
+        case capture(GatewayReplyCapture)
+    }
+
+    private let transport: Transport
     private let lease: GatewayLease
     private let close: Bool
     private let lock = NSLock()
@@ -382,7 +389,12 @@ public final class GatewayReply: @unchecked Sendable {
     private var busy = false
 
     init(wire: Wire, lease: GatewayLease, close: Bool) {
-        self.wire = wire; self.lease = lease; self.close = close
+        transport = .wire(wire); self.lease = lease; self.close = close
+    }
+
+    /// A reply the engine reads itself (Task 13's probe): no socket, the lease still governs every write.
+    init(capture: GatewayReplyCapture, lease: GatewayLease) {
+        transport = .capture(capture); self.lease = lease; close = true
     }
 
     /// A whole JSON response (any status 200–599; upstream errors are relayed this way).
@@ -392,7 +404,7 @@ public final class GatewayReply: @unchecked Sendable {
         let head = HTTPHead.responseHead(status: status, headers: [
             ("Content-Type", "application/json"), ("Content-Length", String(body.count)), ("Connection", close ? "close" : "keep-alive"),
         ])
-        return await write(head + Array(body), from: .pending, to: .complete)
+        return await write(head + Array(body), frame: .json(status: status, body: body), from: .pending, to: .complete)
     }
 
     /// A refusal in the Anthropic error shape (Task 8–9 cap and policy refusals: `GatewayRefusal.status`/`.type`).
@@ -409,7 +421,7 @@ public final class GatewayReply: @unchecked Sendable {
             ("Content-Type", "text/event-stream"), ("Cache-Control", "no-cache"), ("Transfer-Encoding", "chunked"),
             ("Connection", close ? "close" : "keep-alive"),
         ])
-        return await write(head, from: .pending, to: .streaming)
+        return await write(head, frame: .eventsStart(status: status), from: .pending, to: .streaming)
     }
 
     /// Writes one chunk (one or more whole SSE events) and flushes it. An empty chunk writes nothing (it would end the stream).
@@ -417,19 +429,23 @@ public final class GatewayReply: @unchecked Sendable {
     public func event(_ bytes: Data) async -> Bool {
         if bytes.isEmpty { return lock.withLock { state == .streaming } }
         let chunk = Array(String(bytes.count, radix: 16).utf8) + [13, 10] + Array(bytes) + [13, 10]
-        return await write(chunk, from: .streaming, to: .streaming)
+        return await write(chunk, frame: .event(bytes), from: .streaming, to: .streaming)
     }
 
     /// Ends the stream with the terminating chunk.
     @discardableResult
     public func endEvents() async -> Bool {
-        await write(Array("0\r\n\r\n".utf8), from: .streaming, to: .complete)
+        await write(Array("0\r\n\r\n".utf8), frame: .eventsEnd, from: .streaming, to: .complete)
     }
 
     /// Whether the request was cut (token revoked, stop, grace over) or the connection broke.
-    public var isCut: Bool { lease.wasCut || wire.wasCut || lock.withLock { state == .failed } }
+    public var isCut: Bool {
+        if lease.wasCut { return true }
+        if case .wire(let wire) = transport, wire.wasCut { return true }
+        return lock.withLock { state == .failed }
+    }
 
-    private func write(_ bytes: [UInt8], from: State, to: State) async -> Bool {
+    private func write(_ bytes: [UInt8], frame: GatewayReplyCapture.Frame, from: State, to: State) async -> Bool {
         let claimed: Bool = lock.withLock {
             guard state == from, !busy else { return false }
             busy = true
@@ -437,7 +453,12 @@ public final class GatewayReply: @unchecked Sendable {
         }
         guard claimed else { return false }
         var ok = false
-        if lease.mayContinue() { ok = await wire.write(bytes) }
+        if lease.mayContinue() {
+            switch transport {
+            case .wire(let wire): ok = await wire.write(bytes)
+            case .capture(let capture): ok = capture.record(frame)
+            }
+        }
         lock.withLock {
             busy = false
             // A reply finished meanwhile stays closed.
@@ -458,6 +479,51 @@ public final class GatewayReply: @unchecked Sendable {
             case .streaming, .failed, .closed: return .incomplete
             case .complete: return .complete
             }
+        }
+    }
+}
+
+/// What a `GatewayReply` answered, held in memory for the engine's own requests (Plan X1 Task 13: the capability probe puts its
+/// requests through `ModelGateway.handle` with a capture instead of a socket, so they take the whole serve path — policy,
+/// routing, meter, adapter — and no port is involved). Frames arrive in the order the handler wrote them; `record` always
+/// succeeds, so the handler sees the reply as written.
+public final class GatewayReplyCapture: @unchecked Sendable {
+    enum Frame: Sendable, Equatable {
+        case json(status: Int, body: Data)
+        case eventsStart(status: Int)
+        case event(Data)
+        case eventsEnd
+    }
+
+    private let lock = NSLock()
+    private var _status: Int?
+    private var _json: Data?
+    private var _events = Data()
+    private var _streamed = false
+    private var _ended = false
+
+    public init() {}
+
+    /// The HTTP status the reply carried (a JSON answer's or the stream's), nil before any frame.
+    public var status: Int? { lock.withLock { _status } }
+    /// The whole JSON body of a non-streamed answer (a refusal, a relayed error or a whole message).
+    public var json: Data? { lock.withLock { _json } }
+    /// Every SSE event written, concatenated as written (`event: …\ndata: …\n\n`).
+    public var events: Data { lock.withLock { _events } }
+    /// Whether the reply was an event stream.
+    public var streamed: Bool { lock.withLock { _streamed } }
+    /// Whether the stream was ended by the handler (the terminating chunk was written).
+    public var ended: Bool { lock.withLock { _ended } }
+
+    func record(_ frame: Frame) -> Bool {
+        lock.withLock {
+            switch frame {
+            case .json(let status, let body): _status = status; _json = body
+            case .eventsStart(let status): _status = status; _streamed = true
+            case .event(let bytes): _events.append(bytes)
+            case .eventsEnd: _ended = true
+            }
+            return true
         }
     }
 }

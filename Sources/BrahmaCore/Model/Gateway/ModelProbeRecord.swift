@@ -32,6 +32,12 @@ public struct ModelProbeRecord: Codable, Equatable, Sendable {
     /// A record older than this is re-probed.
     public static let maxAge: TimeInterval = 30 * 86_400
 
+    /// Whether the record still stands at `now`: younger than `maxAge` (and not from the future).
+    public func isCurrent(now: Date) -> Bool {
+        let age = now.timeIntervalSince(probedAt)
+        return age >= 0 && age < Self.maxAge
+    }
+
     public init(provider: String, model: String, adapterVersion: String, cliVersion: String, level: ModelProbeLevel,
                 steps: [ProbeStepResult], declaredContext: Int?, probedAt: Date) {
         self.provider = provider; self.model = model; self.adapterVersion = adapterVersion; self.cliVersion = cliVersion
@@ -39,10 +45,14 @@ public struct ModelProbeRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// A queued request to probe a model (`modelProbeRequest`, `"vX1-gateway"`); the engine runs the oldest queued one.
+/// A queued request to probe a model (`modelProbeRequest`, `"vX1-gateway"`); the engine claims the oldest queued one
+/// (`queued` → `running`, Ruling 68) and finishes it `done` or `failed`.
 public struct ModelProbeRequest: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Sendable, CaseIterable {
-        case queued, done, failed
+        case queued, running, done, failed
+
+        /// Still to be answered: the CLI's `--wait` polls while this holds.
+        public var isOpen: Bool { self == .queued || self == .running }
     }
 
     public var id: String

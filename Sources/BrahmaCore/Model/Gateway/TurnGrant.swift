@@ -29,12 +29,16 @@ public struct TurnGrant: Sendable, Equatable {
     /// Provider-side tool types (e.g. `web_search_20260209`) this turn may declare (Ruling 45). Empty unless Task 14 grants
     /// one; cleared for good when the turn is tainted (`TurnTokenRegistry.markTainted`). Every other server tool is refused.
     public var serverTools: Set<String>
+    /// Plan X1 Task 13: an engine-minted capability-probe grant (`agentId` `"engine"`). The engine has no turn row for a probe,
+    /// so its charges are recorded with no turn (`GatewayCharge.turnId` nil) under the company's caps; `turnId` is then the
+    /// probe's own label, for the registry and the log only.
+    public var probe: Bool
 
     public init(turnId: String, companyId: String, agentId: String, itemId: String? = nil, provider: String,
                 aliases: [String: RoutedTarget] = [:], passThroughFamilies: Set<String> = [], textOnlyModels: Set<String> = [],
-                serverTools: Set<String> = []) {
+                serverTools: Set<String> = [], probe: Bool = false) {
         self.turnId = turnId; self.companyId = companyId; self.agentId = agentId; self.itemId = itemId; self.provider = provider
         self.aliases = aliases; self.passThroughFamilies = passThroughFamilies; self.textOnlyModels = textOnlyModels
-        self.serverTools = serverTools
+        self.serverTools = serverTools; self.probe = probe
     }
 }

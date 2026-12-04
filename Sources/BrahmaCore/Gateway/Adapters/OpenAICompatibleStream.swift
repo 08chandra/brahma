@@ -259,6 +259,10 @@ public struct OpenAICompatibleStream {
             switch function["arguments"] {
             case .none, .some(.null): break
             case .some(.string(let s)): arguments = s
+            // Some providers send the arguments as a JSON object rather than its text (Task 10 minor, Task 13): the strictly
+            // parsed object is serialized, so `toolInput` reads exactly what the provider sent.
+            case .some(.object(let members)):
+                arguments = String(decoding: StrictJSON.object(members).serialized(), as: UTF8.self)
             default: return malformed()
             }
         }
