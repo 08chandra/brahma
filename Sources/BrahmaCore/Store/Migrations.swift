@@ -2040,6 +2040,11 @@ enum Migrations {
             }
             try db.create(index: "taintHold_company", on: "taintHold", columns: ["companyId"])
         }
+        m.registerMigration("vC-short-secret") { db in
+            // Final wave B4 item 7 (owner decision 11/22): a per-secret opt-in to gate a value shorter than `Redactor.minLength`
+            // as an exact whole token on every gate path (`SecretMeta.protectShort`). Off for every existing secret.
+            try db.alter(table: "secret") { t in t.add(column: "protectShort", .boolean).notNull().defaults(to: false) }
+        }
     }
 }
 

@@ -45,9 +45,15 @@ extension Store {
     }
 
     public func knownSecretValues(companyId: String, vault: any SecretVault) throws -> [(name: String, value: String)] {
-        try secrets(companyId: companyId).compactMap { meta in
-            try vault.value(companyId: companyId, name: meta.name).map { (name: meta.name, value: $0) }
+        var short = Set<String>()
+        let values: [(name: String, value: String)] = try secrets(companyId: companyId).compactMap { meta in
+            guard let value = try vault.value(companyId: companyId, name: meta.name) else { return nil }
+            if meta.protectShort { short.insert(value) }
+            return (name: meta.name, value: value)
         }
+        // Final wave B4 item 7: the gates this process builds from these values protect the opted-in short ones as whole tokens.
+        Redactor.protectShortValues(short)
+        return values
     }
 
     // MARK: remember

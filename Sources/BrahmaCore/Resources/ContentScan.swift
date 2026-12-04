@@ -103,8 +103,13 @@ public enum ContentScan {
         for p in SecretScan.textCompiled {
             for m in p.regex.matches(in: text, range: whole) where m.range.length > 0 { spans.append((m.range, p.label)) }
         }
-        for (name, value) in knownValues where value.count >= Redactor.minLength {
+        for (name, value) in knownValues where Redactor.gates(value) {
             for form in Redactor.forms(of: value) where !form.isEmpty {
+                // Final wave B4 item 7: a protected short value matches as a whole token only.
+                if value.count < Redactor.minLength {
+                    for r in Redactor.wholeTokenRanges(of: form, in: ns) { spans.append((r, "stored secret \(name)")) }
+                    continue
+                }
                 var search = whole
                 while search.length > 0 {
                     let r = ns.range(of: form, options: .literal, range: search)
