@@ -17,10 +17,12 @@ import Foundation
 ///   the trusted tip and the PR's `base.sha`), this company's engine-landed heads, and its parents (already on the trusted
 ///   tip, or judged trusted earlier in this fetch). Anything GitHub could not tell is untrusted. A PR timeline event outside
 ///   the known list (Ruling X8-40) withholds trust, holds the fetch and tells the owner once naming it.
-///   Any untrusted commit marks the company `import: github` (never touching `importedFrom`); local `main` then fast-forwards
-///   to the tip either way, through the merge queue's own path (`GitLock`, the main guard, the pending head, `fastForwardMain`,
-///   the recorded head) — the decision is the import's (`RepoImport.stage`): untrusted content may sit on `main` while the
-///   company carries the mark that taints every turn until the owner's `trust-import`.
+///   Any untrusted commit marks the company `import: github` (never touching `importedFrom`); then — and only then (Ruling 42:
+///   every hold above leaves it where it was, so no turn's `git log --all` reaches unjudged content) — `refs/brahma/remote/main`
+///   moves to the tip, compare-and-set, and local `main` fast-forwards to it either way, through the merge queue's own path
+///   (`GitLock`, the main guard, the pending head, `fastForwardMain`, the recorded head) — the decision is the import's
+///   (`RepoImport.stage`): untrusted content may sit on `main` while the company carries the mark that taints every turn until
+///   the owner's `trust-import`.
 /// Every git step runs on the engine's `Blocking`. Not wired into production (no `GitHubAPI` conformer on this tree): tests
 /// wire it through `MergeQueue.wirePR(landing:remoteMain:)` and `PRLandingMachine`.
 public actor RemoteMain: RemoteMainFetching {
@@ -70,12 +72,14 @@ public actor RemoteMain: RemoteMainFetching {
         let (fetcher, token, store) = (self.fetcher, self.token, self.store)
         let request = GitFetchRequest(gitCommonDir: gitDir, url: repo.pushURL, branch: info.defaultBranch)
 
-        // The trusted tip, then the fetch.
-        let (known, outcome) = try await blocking.tryRun { () throws -> (String, GitFetchOutcome) in
+        // The trusted tip and the judged remote ref as they stand, then the fetch.
+        let (known, before, outcome) = try await blocking.tryRun { () throws -> (String, String?, GitFetchOutcome) in
             guard let known = try git.head(of: GitWorkspace.mainRef), RemoteCommit.isSHA(known) else {
                 throw Held(reason: "the company has no main to compare the remote main with")
             }
-            return (known, try fetcher.run(request, token: try token(companyId)))
+            let before = try git.head(of: GitFetch.remoteRef)
+            if let before, !RemoteCommit.isSHA(before) { throw Held(reason: "\(GitFetch.remoteRef) names no commit") }
+            return (known, before, try fetcher.run(request, token: try token(companyId)))
         }
         let tip: String
         switch outcome {
@@ -91,26 +95,28 @@ public actor RemoteMain: RemoteMainFetching {
             throw Held(reason: why)
         }
 
-        // Rewound, the commit cap, the new commits — all from the engine's own repository.
+        // Rewound, the commit cap, the new commits — all from the engine's own repository. Ruling 42: `refs/brahma/remote/main`
+        // stays where it was through every hold below; it moves only once every new commit is judged and any mark is written.
         let (rewound, commits) = try await blocking.tryRun { () throws -> (Bool, [String]?) in
             let rewound = try !git.strictlyIsAncestor(known, of: tip)
             let count = try git.newCommitCount(from: known, to: tip)
             guard count <= Self.maxCommits else { return (rewound, nil) }
             return (rewound, try git.newCommits(from: known, to: tip, limit: Self.maxCommits))
         }
-        guard let commits else {
-            let why = "more than \(Self.maxCommits) new commits arrived on \(repo.owner)/\(repo.name)'s \(info.defaultBranch) (now \(tip.prefix(12)))"
-            try alert(company, "remotemain-commits:\(companyId)@\(tip)", "\(company.name): \(why). Brahma judged none of them and "
-                      + "moved nothing; look at them on GitHub.")
-            throw Held(reason: why)
-        }
+        // A rewritten main is marked whatever came with it (fix round 1: ahead of the commit cap).
         if rewound {
             try store.markRemoteMainImported(companyId: companyId, rewrittenAt: tip, from: known,
                                              why: "the remote main was rewritten (now \(tip.prefix(12)); \(known.prefix(12)) is not on it)", now: clock())
             try alert(company, "remotemain-rewound:\(companyId)@\(tip)", "\(company.name): \(repo.owner)/\(repo.name)'s "
                       + "\(info.defaultBranch) was rewritten (now \(tip.prefix(12))); its local main stays at \(known.prefix(12)). Look at "
                       + "it, then brahma company trust-import \(company.name) resets main to it.")
-            return FetchResult(newTip: tip, commits: commits.reversed(), rewound: true)
+            return FetchResult(newTip: tip, commits: (commits ?? []).reversed(), rewound: true)
+        }
+        guard let commits else {
+            let why = "more than \(Self.maxCommits) new commits arrived on \(repo.owner)/\(repo.name)'s \(info.defaultBranch) (now \(tip.prefix(12)))"
+            try alert(company, "remotemain-commits:\(companyId)@\(tip)", "\(company.name): \(why). Brahma judged none of them and "
+                      + "moved nothing; look at them on GitHub.")
+            throw Held(reason: why)
         }
 
         // Each new commit judged, parents first.
@@ -135,16 +141,23 @@ public actor RemoteMain: RemoteMainFetching {
                                              why: "the remote main again contains the local main (\(known.prefix(12))); the hold on a rewritten main is over",
                                              now: clock())
         }
+        // Judged and marked: the remote ref follows (compare-and-set on the value read before the fetch), then local main.
+        if before != tip {
+            guard try await blocking.tryRun({ try git.moveRemoteMainRef(to: tip, expecting: before) }) else {
+                throw Held(reason: "\(GitFetch.remoteRef) moved while the remote main was judged; nothing was advanced")
+            }
+        }
         if tip != known { try await advanceMain(company: company, from: known, to: tip, git: git) }
         return FetchResult(newTip: tip, commits: commits.reversed(), rewound: false)
     }
 
     /// The untrusted commits of `commits` (parents first), judged one by one; trust withheld for anything GitHub could not tell.
-    /// Throws `Held` (after one owner alert) for a PR timeline event outside the known list.
+    /// Throws `Held` (after one owner alert) for a PR timeline event outside the known list, and (fix round 1) for a trusted
+    /// commit whose pull requests could not be read — the X8-40 check is never skipped for content that would advance.
     private func judge(_ commits: [String], company: Company, repo: GitHubRepoRef, defaultBranch: String, known: String,
                        git: GitWorkspace) async throws -> [String] {
         let list = TrustList(logins: try store.trustedLogins(companyId: company.id).map(\.login))
-        let landed = try store.engineLandedSHAs(companyId: company.id)
+        let landings = try store.engineLandings(companyId: company.id)
         let newSet = Set(commits)
         var trusted: Set<String> = []
         var untrusted: [String] = []
@@ -166,7 +179,12 @@ public actor RemoteMain: RemoteMainFetching {
             var ok = list.isTrusted(commit: base, approvals: [], engineLanded: [], defaultBranch: defaultBranch, trustedParents: trustedParents)
             // Every merged PR GitHub associates with the commit is read, whatever route trusts it: an unknown timeline event
             // holds the whole fetch (Ruling X8-40).
-            for pr in await readOrNil({ try await self.github.commitPulls(repo, sha: sha) }) ?? [] {
+            let pulls: [GitHubPR]
+            do { pulls = try await github.commitPulls(repo, sha: sha) } catch {
+                guard !ok else { throw Held(reason: "the pull requests of \(sha.prefix(12)) could not be read: \(Store.flat("\(error)", max: 160))") }
+                pulls = []   // untrusted already: nothing a PR could tell changes that, and the mark follows
+            }
+            for pr in pulls {
                 guard pr.mergedAt != nil, pr.baseRef == defaultBranch, RemoteCommit.isSHA(pr.headSHA) else { continue }
                 var candidate = base
                 candidate.prNumber = pr.number; candidate.prHeadSHA = pr.headSHA; candidate.prMergedAt = pr.mergedAt
@@ -193,6 +211,8 @@ public actor RemoteMain: RemoteMainFetching {
                         try git.prContentMatches(sha, head: pr.headSHA, base: known, prBase: prBase, otherParentTrusted: { done.contains($0) })
                     }
                 }
+                // Route (c), Ruling 42 (I2): this company's landing of exactly this PR number, and the commit it pushed is the head.
+                let landed = Set(landings.filter { $0.prNumber == pr.number }.map(\.pushedSHA))
                 if list.isTrusted(commit: candidate, approvals: reviews, engineLanded: landed, defaultBranch: defaultBranch,
                                   trustedParents: trustedParents) { ok = true }
             }
@@ -238,7 +258,7 @@ public actor RemoteMain: RemoteMainFetching {
     }
 
     private func alert(_ company: Company, _ reason: String, _ text: String) throws {
-        try store.alertOwnerOnce(companyId: company.id, reason: reason, text: text, now: clock())
+        try store.alertOwnerWhilePending(companyId: company.id, reason: reason, text: text, now: clock())
     }
 
     // MARK: The completion proof's questions (Plan X8 Task 5)

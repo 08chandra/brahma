@@ -40,9 +40,11 @@ import GRDB
         let list = TrustList(logins: seeded.map(\.login))
         #expect(list.isTrusted(login: "ALICE-DEV") && list.isTrusted(login: "alice-dev"))
         #expect(!list.isTrusted(login: "bob") && !list.isTrusted(login: "alice"))
-        for bad in ["", "  ", "two words", "\u{212A}evin", "al\nice", "web-flow", "Web-Flow"] {
+        for bad in ["", "  ", "two words", "\u{212A}evin", "al\nice", "web-flow", "Web-Flow", "a_b", "a.b", "al@ice",
+                    String(repeating: "a", count: 40)] {
             #expect(TrustList.seed(login: bad, companyId: "co1", now: now).isEmpty, "\(bad.debugDescription)")
         }
+        #expect(TrustList.seed(login: String(repeating: "a", count: 39), companyId: "co1", now: now).count == 1)
     }
 
     /// (a): GitHub verified the signature, and the account it verified (the committer) is the listed author.

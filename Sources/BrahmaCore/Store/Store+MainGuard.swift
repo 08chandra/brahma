@@ -76,13 +76,15 @@ extension Store {
     /// uncommitted edits). Writes activity `main adopted at <sha7> by the owner|the engine`, closes 3a's "main changed
     /// outside Brahma" alert, and returns the recorded commit. Runs git: call it off the actor.
     @discardableResult
-    public func adoptMain(companyId: String, by sender: Sender, commit: String? = nil, now: Date = Store.now()) throws -> String {
-        try adoptMain(companyId: companyId, by: sender, commit: commit, now: now, command: "adopt")
+    public func adoptMain(companyId: String, by sender: Sender, commit: String? = nil, expecting: String? = nil, now: Date = Store.now()) throws -> String {
+        try adoptMain(companyId: companyId, by: sender, commit: commit, expecting: expecting, now: now, command: "adopt")
     }
 
     /// `adoptMain`, its refusals worded for the command the owner ran (`adopt` for `brahma merge adopt-main`, `accept` for
     /// `brahma main accept`): the rules are the same, only the verb differs (N5).
-    func adoptMain(companyId: String, by sender: Sender, commit: String?, now: Date, command: String) throws -> String {
+    /// `expecting` (Ruling X8-42, fix round 1): the head `main` must still have under the lock for the move to happen — the
+    /// check and the swap are one compare-and-set; another head is `conflict`.
+    func adoptMain(companyId: String, by sender: Sender, commit: String?, expecting: String? = nil, now: Date, command: String) throws -> String {
         if case .agent = sender { throw WorkError.forbidden("only the owner can adopt main") }
         guard let company = try company(id: companyId) else { throw WorkError.notFound("no such company") }
         let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
@@ -90,6 +92,9 @@ extension Store {
         do {
             return try git.withMainLock { () throws -> String in
                 let head = try adoptableMainHead(companyId: companyId, name: name, git: git, command: command)
+                if let expecting, head != expecting {
+                    throw WorkError.conflict("main of \(name) is at \(head.prefix(12)), not \(expecting.prefix(12)); it moved since")
+                }
                 var target = head
                 if case .system = sender {
                     guard try self.company(id: companyId)?.mainCommit == head, commit == nil || commit == head else {

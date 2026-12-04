@@ -20,7 +20,8 @@ public struct GitFetchRequest: Equatable, Sendable {
 
 /// What a fetch came to.
 public enum GitFetchOutcome: Equatable, Sendable {
-    /// `refs/brahma/remote/main` now names `tip`.
+    /// The fetched tip; its objects are in the store, no shared ref names it yet (Ruling 42: `RemoteMain` moves `remoteRef`
+    /// after judging).
     case fetched(tip: String)
     /// Refused before git started (an argument, the repository's config).
     case refused(String)
@@ -59,10 +60,10 @@ public enum GitFetchEnvironment {
 /// <uuid>`, an engine-only place on the same volume (the git dir's root is not among any turn's writable paths:
 /// `SandboxScope` grants `.git/objects`, `.git/worktrees/<key>` and the item's own refs, never `.git` itself), created through
 /// `EngineFiles` and held open by descriptor — whose objects directory is the quarantine (the store its alternate, every pack
-/// kept as a pack) and whose refs hold the fetched tip. Nothing of it reaches the repository's shared refs or objects until the
-/// fetch succeeded within its caps and the quarantine is verified to be the directory it made (same device and inode); then
-/// its packs move into the store by descriptor, and only then `refs/brahma/remote/main` moves, compare-and-set on the value it
-/// had. Any failure removes the temporary repository; past `maxRepositoryBytes` no fetch starts.
+/// kept as a pack) and whose refs hold the fetched tip. Nothing of it reaches the repository's shared objects until the fetch
+/// succeeded within its caps and the quarantine is verified to be the directory it made (same device and inode); then its
+/// packs move into the store by descriptor. No shared ref moves here (Ruling 42): `RemoteMain` moves `refs/brahma/remote/main`
+/// after judging. Any failure removes the temporary repository; past `maxRepositoryBytes` no fetch starts.
 ///
 /// Bounds it sets itself (the live runner ignores `GitCommand.sizeWatch`): `timeout` (300 s, awake time), and a size watch on
 /// the quarantine (`maxGrowth`, the import's own 2 GB cap): past it the fetch is killed and nothing is kept or advanced.
@@ -73,8 +74,9 @@ public struct GitFetch: Sendable {
     public static let maxGrowth: Int64 = RepoImport.maxBytes
     public static let outputCap = 1 << 20
     public static let maxShownError = 300
-    /// The engine ref the remote `main` is fetched into (`refs/brahma/` is the engine's namespace): it moves only after a fetch
-    /// succeeded within its caps and its objects were kept.
+    /// The engine ref that names the judged remote `main` (`refs/brahma/` is the engine's namespace): `RemoteMain` moves it,
+    /// compare-and-set, only after a fetch succeeded within its caps, its objects were kept, every new commit was judged and any
+    /// mark written (Ruling 42). `GitFetch` itself never touches it.
     public static let remoteRef = "refs/brahma/remote/main"
     /// Where git writes the fetched tip, inside the temporary repository only (never the shared refs).
     static let stagingRef = "refs/brahma/remote/fetching"
@@ -130,17 +132,10 @@ public struct GitFetch: Sendable {
         let call = try GitCredentialCall(gitCommonDir: r.gitCommonDir, tempRoot: tempRoot, engineEnvironment: engineEnvironment,
                                          timeout: Self.timeout, prefix: "brahma-fetch")
         defer { call.close() }
-        // The value `remoteRef` has now: the compare-and-set's expected old value.
-        let beforeLine = try call.commandLine(["rev-parse", "--verify", "--quiet", "\(Self.remoteRef)^{commit}"])
-        guard let beforeArgs = beforeLine.value else { return .refused(beforeLine.refusal ?? "refused") }
-        let readBefore = try runner.run(args: beforeArgs.args, env: GitFetchEnvironment.make(beforeArgs.environment), credential: nil,
-                                        workingDirectory: call.callDir, timeout: Self.localTimeout, outputCap: 4096)
-        let beforeText = String(decoding: readBefore.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        let before: String
-        if readBefore.status == 0, RemoteCommit.isSHA(beforeText) { before = beforeText }
-        else if readBefore.status == 1, beforeText.isEmpty, !readBefore.timedOut { before = "" }
-        else { return .failed("\(Self.remoteRef) could not be read") }
-
+        // The repository's own config is checked by `GitCommand`'s allowlist (a remote, a URL rewrite, a helper, a proxy refuses
+        // the repository) before anything is made or run: the fetch itself runs in the temporary repository, whose config is
+        // the engine's, and the objects it keeps go into this store.
+        if let why = try call.commandLine(["rev-parse", "--git-dir"]).refusal { return .refused(why) }
         // The temporary repository: engine-only, held by descriptor from its creation.
         let name = "\(Self.quarantinePrefix)\(UUID().uuidString)"
         let temp = r.gitCommonDir.appending(path: name, directoryHint: .isDirectory)
@@ -189,12 +184,11 @@ public struct GitFetch: Sendable {
         let tipRead = try git(fetchCall, ["rev-parse", "--verify", "--quiet", "\(Self.stagingRef)^{commit}"])
         let tip = tipRead.map { String(decoding: $0.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         guard tipRead?.status == 0, RemoteCommit.isSHA(tip) else { return .failed("the fetched remote main names no commit") }
-        // Kept: the packs move into the store, then `remoteRef` moves from the value it had.
+        // Kept: the packs move into the store. Ruling 42: no shared ref moves here — `RemoteMain` moves `remoteRef` (compare-and-
+        // set) only after it judged every new commit and wrote any mark, so an item turn's `git log --all` never reaches
+        // unjudged content; every hold leaves the ref where it was.
         do { try Self.migrate(name, gitCommonDir: r.gitCommonDir) } catch let e as UnsafeEngineFile {
             return .refused("the engine's repository is not safe to fetch into: \(e.path) \(e.problem)")
-        }
-        guard let moved = try git(call, ["update-ref", Self.remoteRef, tip, before]), moved.status == 0 else {
-            return .failed("\(Self.remoteRef) moved while the remote main was fetched; nothing was advanced")
         }
         return .fetched(tip: tip)
     }
@@ -284,11 +278,18 @@ public struct GitFetch: Sendable {
         GitCredentialCall.remove(gitCommonDir.appending(path: name), under: gitCommonDir)
     }
 
-    /// Ruling 40 (M1): removes every temporary repository of this engine's an earlier fetch left (a crash) — its own names
-    /// only; the caller runs one fetch per company at a time.
-    static func sweep(_ gitCommonDir: URL) {
+    /// Ruling 40 (M1): removes the temporary repositories an earlier fetch of this engine's left (a crash) — its own names only,
+    /// and only those older than `timeout` by their directory's modification time (fix round 1: a fetch of another company's
+    /// repository sharing this git dir, or one this process still runs, is younger than that: no live fetch outlasts `timeout`).
+    static func sweep(_ gitCommonDir: URL, now: Date = Date()) {
         let names: [String]
         do { names = try FileManager.default.contentsOfDirectory(atPath: gitCommonDir.path) } catch { return }
-        for name in names where name.hasPrefix(quarantinePrefix) { discard(name, gitCommonDir: gitCommonDir) }
+        for name in names where name.hasPrefix(quarantinePrefix) {
+            var st = stat()
+            guard lstat(gitCommonDir.appending(path: name).path, &st) == 0 else { continue }
+            let modified = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+            guard now.timeIntervalSince(modified) > SafeGit.seconds(timeout) else { continue }
+            discard(name, gitCommonDir: gitCommonDir)
+        }
     }
 }

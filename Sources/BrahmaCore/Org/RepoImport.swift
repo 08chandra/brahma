@@ -321,11 +321,11 @@ public enum RepoImport {
             let main = try store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
                 .head(of: GitWorkspace.mainRef)
             if main != held.tip {
-                guard main == held.from else {
-                    throw LabProvenance.ClearRefused(message: "main moved since this import was held (now \(main.map { String($0.prefix(12)) } ?? "none"), "
-                                                     + "held at \(held.from.prefix(12))); fetch again and re-check")
+                // The check and the reset are one compare-and-set under main's lock (`adoptMain(expecting:)`).
+                do { try store.adoptMain(companyId: company.id, by: .owner, commit: held.tip, expecting: held.from, now: now) } catch WorkError.conflict(let why) {
+                    throw LabProvenance.ClearRefused(message: "main moved since this import was held (\(why); held at \(held.from.prefix(12))); "
+                                                     + "fetch again and re-check")
                 }
-                try store.adoptMain(companyId: company.id, by: .owner, commit: held.tip, now: now)
             }
         }
         return try store.trustImport(companyId: company.id, now: now)

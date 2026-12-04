@@ -31,8 +31,7 @@ public struct TrustList: Equatable, Sendable {
     /// trust <login>`). Empty for a login GitHub could not have: empty, with a space or control character, or non-ASCII.
     public static func seed(login: String, companyId: String, now: Date = Store.now()) -> [TrustedLogin] {
         let key = normalize(login)
-        guard isASCII(login), !key.isEmpty, key.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }),
-              !isReserved(key) else { return [] }
+        guard isASCII(login), isValidLogin(key), !isReserved(key) else { return [] }
         return [TrustedLogin(companyId: companyId, login: key, addedBy: Sender.owner.id, addedAt: now)]
     }
 
@@ -146,6 +145,15 @@ public struct TrustList: Equatable, Sendable {
 
     /// Every scalar is ASCII.
     public static func isASCII(_ login: String) -> Bool { login.unicodeScalars.allSatisfy(\.isASCII) }
+
+    /// GitHub's login syntax, on the `normalize`d form: 1 to 39 ASCII letters, digits and hyphens — no space, dot, underscore or
+    /// control character. `seed` and `Store.addTrustedLogin` both refuse anything else (fix round 1; check `isASCII` on the
+    /// typed form first: a non-ASCII scalar can fold onto an ASCII letter). Task 8 may add the lowercase e-mail form for
+    /// issue authors a tracker reports by address; it is not a login and would be a second predicate, not a loosening of this one.
+    public static func isValidLogin(_ key: String) -> Bool {
+        !key.isEmpty && key.count <= 39
+            && key.unicodeScalars.allSatisfy { ($0.value >= 0x61 && $0.value <= 0x7A) || ($0.value >= 0x30 && $0.value <= 0x39) || $0.value == 0x2D }
+    }
 
     /// The form logins are stored and compared in: trimmed and lowercased.
     public static func normalize(_ login: String) -> String {

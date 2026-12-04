@@ -60,6 +60,26 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         return f
     }
 
+    /// Fix round 1: the sweep removes only quarantines older than `GitFetch.timeout` (by the directory's modification time) — a
+    /// young one may belong to a fetch still running elsewhere in this engine.
+    @Test func sweepRemovesOnlyOldQuarantines() throws {
+        let fx = try Self.workspace()
+        let gitDir = fx.root.appending(path: ".git", directoryHint: .isDirectory)
+        let fm = FileManager.default
+        let old = gitDir.appending(path: "\(GitFetch.quarantinePrefix)old", directoryHint: .isDirectory)
+        let young = gitDir.appending(path: "\(GitFetch.quarantinePrefix)young", directoryHint: .isDirectory)
+        let foreign = gitDir.appending(path: "someone-elses", directoryHint: .isDirectory)
+        for dir in [old, young, foreign] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-SafeGit.seconds(GitFetch.timeout) - 60)], ofItemAtPath: old.path)
+        GitFetch.sweep(gitDir)
+        #expect(!fm.fileExists(atPath: old.path), "the old quarantine is swept")
+        #expect(fm.fileExists(atPath: young.path), "a young quarantine stays")
+        #expect(fm.fileExists(atPath: foreign.path), "only the engine's own names")
+        // Later, it too is old.
+        GitFetch.sweep(gitDir, now: Date().addingTimeInterval(SafeGit.seconds(GitFetch.timeout) + 60))
+        #expect(!fm.fileExists(atPath: young.path))
+    }
+
     @Test func hardenedFlagsPinned() throws {
         let fx = try Self.workspace()
         let runner = RecordingFetchRunner()
@@ -102,12 +122,12 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         #expect(temp.hasPrefix(gitDir + "/brahma-incoming-") && call.env["GIT_OBJECT_DIRECTORY"] == nil)
         #expect(call.sizeWatch?.directory.path == temp && call.sizeWatch?.limit == RepoImport.maxBytes)
         #expect(!FileManager.default.fileExists(atPath: temp), "the temporary repository is gone afterwards")
-        // The shared refs move once, last: the value read before, the fetch, the tip read in the temporary repository, then the
-        // compare-and-set on the value read before.
-        #expect(runner.calls.map { $0.args.drop { !["fetch", "rev-parse", "update-ref"].contains($0) }.first ?? "" }
-                == ["rev-parse", "fetch", "rev-parse", "update-ref"])
-        #expect(runner.calls[0].env["GIT_DIR"] == gitDir && runner.calls[2].env["GIT_DIR"] == temp && runner.calls[3].env["GIT_DIR"] == gitDir)
-        #expect(runner.calls.last?.args.suffix(3) == ["refs/brahma/remote/main", runner.tip, runner.tip])
+        // Ruling 42: the fetch, then the tip read in the temporary repository — and no shared ref moves here (RemoteMain moves
+        // `refs/brahma/remote/main` after judging).
+        #expect(runner.calls.map { $0.args.drop { !["fetch", "rev-parse", "update-ref"].contains($0) }.first ?? "" } == ["fetch", "rev-parse"])
+        #expect(runner.calls[0].env["GIT_DIR"] == temp && runner.calls[1].env["GIT_DIR"] == temp)
+        #expect(!runner.calls.contains { $0.args.contains("update-ref") }, "GitFetch never touches the shared refs")
+        _ = gitDir
         // The tip is read back without the credential.
         #expect(runner.calls.filter { $0.args.contains("rev-parse") }.allSatisfy { !$0.hadCredential } && call.hadCredential)
         // A runner that cannot watch size refuses the fetch rather than run it unbounded.
@@ -148,7 +168,7 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
                        "GIT_TRACE": "/tmp/trace", "HOME": "/Users/owner", "HTTPS_PROXY": "http://proxy.invalid:1"]
         let fetch = try Self.fetch(runner, engineEnvironment: hostile)
         _ = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: Self.token)))
-        #expect(runner.calls.count == 4, "the value before, the fetch, the tip read, the engine ref set")
+        #expect(runner.calls.count == 2, "the fetch, the tip read (Ruling 42: no shared ref is set here)")
         for call in runner.calls {
             for arg in call.args { #expect(!arg.contains(Self.token), "argv: \(arg)") }
             for (name, value) in call.env { #expect(!value.contains(Self.token) && !name.contains(Self.token), "env \(name)") }
@@ -182,7 +202,8 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         fetch.loopbackRemote = server.base
         let outcome = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token)))
         #expect(outcome == .fetched(tip: upstream), "\(outcome)")
-        #expect(try fx.git(["rev-parse", GitFetch.remoteRef]) == upstream)
+        #expect(try fx.git(["cat-file", "-t", upstream]) == "commit", "the objects are in the store")
+        #expect(try fx.git(["for-each-ref", "refs/brahma/"]).isEmpty, "Ruling 42: no shared ref moved; RemoteMain moves it after judging")
         #expect(server.counts.authorized >= 1)
         let trail = String(decoding: FileManager.default.contents(atPath: trace.path) ?? Data(), as: UTF8.self)
         #expect(trail.contains("credential-helper") && trail.contains("remote-http"), "\(trail.prefix(300))")
@@ -274,16 +295,19 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         let gitDir = fx.root.appending(path: ".git", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: gitDir.appending(path: "brahma-incoming-old/objects/pack"), withIntermediateDirectories: true)
         try Data(count: 1024).write(to: gitDir.appending(path: "brahma-incoming-old/objects/pack/tmp_pack_x1"))
+        // Older than a fetch can live (fix round 1: the sweep leaves younger quarantines alone).
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-SafeGit.seconds(GitFetch.timeout) - 60)],
+                                              ofItemAtPath: gitDir.appending(path: "brahma-incoming-old").path)
         try FileManager.default.createDirectory(at: gitDir.appending(path: "someone-elses"), withIntermediateDirectories: true)
         guard case .overCap = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("not stopped"); return }
         #expect(listing() == before, "\(listing().subtracting(before))")
         let left = try FileManager.default.contentsOfDirectory(atPath: gitDir.path)
         #expect(!left.contains { $0.hasPrefix("brahma-incoming-") } && left.contains("someone-elses"))
-        // Within the cap the objects are kept and the ref moves.
+        // Within the cap the objects are kept (no ref moves here: Ruling 42).
         fetch.maxGrowth = GitFetch.maxGrowth
         guard case .fetched(let tip) = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token))) else { Issue.record("not fetched"); return }
         #expect(try fx.git(["cat-file", "-t", tip]) == "commit")
-        #expect(try fx.git(["for-each-ref", "--format=%(refname)", "refs/brahma/"]) == GitFetch.remoteRef)
+        #expect(try fx.git(["for-each-ref", "--format=%(refname)", "refs/brahma/"]).isEmpty)
         #expect(try fx.git(["fsck", "--connectivity-only", "--no-dangling"], allowFailure: false).isEmpty)
         #expect(try !FileManager.default.contentsOfDirectory(atPath: gitDir.path).contains { $0.hasPrefix("brahma-incoming-") })
     }

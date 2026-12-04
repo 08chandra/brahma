@@ -15,6 +15,16 @@ extension GitWorkspace {
         return parents
     }
 
+    /// Ruling 42: moves `GitFetch.remoteRef` to `tip` only from `expected` (nil: it must not exist yet), `--no-deref`; false when
+    /// it moved meanwhile. Both must be full object names of commits the repository has.
+    public func moveRemoteMainRef(to tip: String, expecting expected: String?) throws -> Bool {
+        try Self.fullSHA(tip)
+        if let expected { try Self.fullSHA(expected) }
+        guard try hasCommit(tip) else { return false }
+        let out = try main.run(["update-ref", "--no-deref", GitFetch.remoteRef, tip, expected ?? ""], allowFailure: true)
+        return out.status == 0
+    }
+
     /// Ruling 38: only a full object name (40 or 64 lowercase hex), never an abbreviation git would resolve for us.
     static func fullSHA(_ sha: String) throws {
         guard RemoteCommit.isSHA(sha) else { throw GitError.failed(command: "commit \(sha.prefix(40))", status: -1, stderr: "not a full commit sha") }

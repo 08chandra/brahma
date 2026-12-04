@@ -58,12 +58,20 @@ private func issuesCLI(_ args: [String], home: URL, env: [String: String] = [:])
         #expect(try store.trustedLogins(companyId: company.id).map(\.login) == ["bob"])
         let unknown = try issuesCLI(["issues", "Acme", "untrust", "nobody"], home: owner.url)
         #expect(unknown.status == 1 && unknown.stderr.contains("no trusted login"), "\(unknown.stderr)")
-        // web-flow is GitHub's own committer, never a login to trust (Ruling 38); a non-ASCII login is refused.
-        for bad in ["web-flow", "Web-Flow", "ali\u{212A}e"] {
+        // web-flow is GitHub's own committer, never a login to trust (Ruling 38); a non-ASCII login and anything outside
+        // GitHub's login syntax is refused.
+        for bad in ["web-flow", "Web-Flow", "ali\u{212A}e", "bad_login", "a.b", String(repeating: "a", count: 40)] {
             let r = try issuesCLI(["issues", "Acme", "trust", bad], home: owner.url)
             #expect(r.status == 1, "\(bad): \(r.stdout)")
         }
         #expect(try store.trustedLogins(companyId: company.id).map(\.login) == ["bob"])
+        // Fix round 1: every login is checked before any is written.
+        let partial = try issuesCLI(["issues", "Acme", "trust", "carol", "web-flow", "dave"], home: owner.url)
+        #expect(partial.status == 1 && partial.stderr.contains("nothing was trusted"), "\(partial.stderr)")
+        #expect(try store.trustedLogins(companyId: company.id).map(\.login) == ["bob"], "carol was not added")
+        let partialUntrust = try issuesCLI(["issues", "Acme", "untrust", "bob", "nobody"], home: owner.url)
+        #expect(partialUntrust.status == 1 && partialUntrust.stderr.contains("nothing was changed"), "\(partialUntrust.stderr)")
+        #expect(try store.trustedLogins(companyId: company.id).map(\.login) == ["bob"], "bob was not removed")
         // No login named: refused by the parser.
         #expect(try issuesCLI(["issues", "Acme", "trust"], home: owner.url).status != 0)
         // Without the owner key: refused, nothing written.

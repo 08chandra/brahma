@@ -84,8 +84,9 @@ extension Store {
         // Fix round 1: a non-ASCII login could fold onto an ASCII one (U+212A KELVIN SIGN lowercases to `k`); checked as typed.
         guard TrustList.isASCII(login) else { throw WorkError.invalid("a login is ASCII letters, digits and punctuation") }
         let login = TrustList.normalize(login)
-        guard !login.isEmpty, login.unicodeScalars.allSatisfy({ !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
-            throw WorkError.invalid("a login has no spaces")
+        // Fix round 1: the same syntax `TrustList.seed` admits — GitHub's logins.
+        guard TrustList.isValidLogin(login) else {
+            throw WorkError.invalid("a GitHub login is 1 to 39 letters, digits and hyphens")
         }
         // Ruling 38: GitHub's own committer signs for whoever is signed in; it is never a person to trust.
         guard !TrustList.isReserved(login) else { throw WorkError.invalid("\(TrustList.webFlowLogin) is GitHub's own committer, never a login to trust") }

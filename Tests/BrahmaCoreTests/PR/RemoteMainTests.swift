@@ -97,6 +97,8 @@ final class Upstream {
         }
 
         var main: String { get throws { try fx.git(["rev-parse", "refs/heads/main"]) } }
+        /// The judged remote ref as `for-each-ref` shows it (empty before the first judged fetch).
+        var remoteRef: String { get throws { try fx.git(["for-each-ref", "refs/brahma/remote/"]) } }
         var mark: String? { get throws { try store.importTaint(companyId: company.id) } }
         func alerts() throws -> [Ask] { try store.asks(companyId: company.id).filter { $0.kind == .engineAlert } }
     }
@@ -238,26 +240,7 @@ final class Upstream {
     func overCapNotifiesOwner() async throws {
         let env = try Env()
         defer { env.server.stop() }
-        // 501 commits in one fast-import stream.
-        var stream = ""
-        for i in 0...RemoteMain.maxCommits {
-            let message = "c\(i)"
-            stream += "commit refs/heads/main\ncommitter T <t@example.com> \(1_800_000_000 + i) +0000\ndata \(message.utf8.count)\n\(message)\n"
-            if i == 0 { stream += "from \(env.base)\n" }
-            stream += "M 644 inline n.txt\ndata \(String(i).utf8.count)\n\(i)\n\n"
-        }
-        let input = try tempDir().appending(path: "stream")
-        try stream.write(to: input, atomically: true, encoding: .utf8)
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["git", "-C", env.upstream.work.path, "fast-import", "--quiet", "--force"]
-        var e = ProcessInfo.processInfo.environment
-        e["GIT_CONFIG_GLOBAL"] = "/dev/null"
-        p.environment = e
-        p.standardInput = try FileHandle(forReadingFrom: input)
-        try p.run(); p.waitUntilExit()
-        #expect(p.terminationStatus == 0)
-        let tip = try env.upstream.git(["rev-parse", "refs/heads/main"])
+        let tip = try Self.manyCommits(env, from: env.base)
         try env.upstream.push("refs/heads/main")
         let rm = try env.remoteMain()
         for _ in 0..<2 {
@@ -270,6 +253,7 @@ final class Upstream {
         }
         #expect(try env.alerts().count == 1, "told once")
         #expect(try env.mark == nil && env.main == env.base, "nothing marked or advanced")
+        #expect(try env.remoteRef.isEmpty, "Ruling 42: the hold leaves refs/brahma/remote/main where it was")
         #expect(!env.github.requests.contains { $0.contains("/commits/") }, "nothing judged")
         _ = tip
 
@@ -287,6 +271,47 @@ final class Upstream {
         }
         #expect(try big.alerts().count == 1 && big.main == big.base && big.mark == nil)
         #expect(try big.fx.git(["for-each-ref", "refs/brahma/remote/"]).isEmpty)
+    }
+
+    /// 501 commits on the upstream's main in one fast-import stream, from `from`; returns the new tip.
+    static func manyCommits(_ env: Env, from: String) throws -> String {
+        var stream = ""
+        for i in 0...RemoteMain.maxCommits {
+            let message = "c\(i)"
+            stream += "commit refs/heads/main\ncommitter T <t@example.com> \(1_800_000_000 + i) +0000\ndata \(message.utf8.count)\n\(message)\n"
+            if i == 0 { stream += "from \(from)\n" }
+            stream += "M 644 inline n.txt\ndata \(String(i).utf8.count)\n\(i)\n\n"
+        }
+        let input = try tempDir().appending(path: "stream")
+        try stream.write(to: input, atomically: true, encoding: .utf8)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["git", "-C", env.upstream.work.path, "fast-import", "--quiet", "--force"]
+        var e = ProcessInfo.processInfo.environment
+        e["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        p.environment = e
+        p.standardInput = try FileHandle(forReadingFrom: input)
+        try p.run(); p.waitUntilExit()
+        #expect(p.terminationStatus == 0)
+        return try env.upstream.git(["rev-parse", "refs/heads/main"])
+    }
+
+    /// Fix round 1: a rewritten remote main that also brings more than `maxCommits` commits is still marked and the owner told —
+    /// the rewrite is judged before the cap; the remote ref and local main stay.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func rewoundPastTheCapStillMarks() async throws {
+        let env = try Env()
+        defer { env.server.stop() }
+        try env.upstream.git(["commit", "-q", "--allow-empty", "--amend", "-m", "rewritten"])
+        let rewritten = try env.upstream.git(["rev-parse", "HEAD"])
+        let tip = try Self.manyCommits(env, from: rewritten)
+        try env.upstream.push("refs/heads/main", force: true)
+        let rm = try env.remoteMain()
+        let fetched = try await rm.fetch(companyId: env.company.id)
+        #expect(fetched.rewound && fetched.newTip == tip && fetched.commits.isEmpty)
+        #expect(try env.mark == "import: github (main rewritten at \(tip) from \(env.base))", "marked although over the cap")
+        #expect(try env.alerts().count == 1 && env.alerts().first?.summary.contains("was rewritten") == true)
+        #expect(try env.main == env.base && env.remoteRef.isEmpty)
     }
 
     /// Ruling X8-39: past the absolute cap on the repository's objects the fetch refuses before git starts; the owner is told once.
@@ -307,6 +332,11 @@ final class Upstream {
         }
         #expect(try env.alerts().count == 1)
         #expect(env.server.counts.authorized == 0, "no request reached the server")
+        // Fix round 1: once the owner has settled the card, a recurrence alerts again.
+        let settled = try #require(try env.alerts().first)
+        _ = try env.store.acknowledge(askId: settled.id)
+        do { _ = try await rm.fetch(companyId: env.company.id); Issue.record("fetched past the absolute cap") } catch is RemoteMain.Held {}
+        #expect(try env.alerts().count == 2, "told again after the owner settled the first")
     }
 
     // MARK: Inert content (S)
@@ -416,7 +446,7 @@ final class Upstream {
         let item = try env.store.createWorkItem(companyId: other.id, by: .owner, draft: WorkItemDraft(type: .task, title: "x"))
         try env.store.upsertPRLanding(PRLanding(itemId: item.id, companyId: other.id, branch: "brahma/x", pushedSHA: head, state: .merged,
                                                 updatedAt: Date()))
-        #expect(try env.store.engineLandedSHAs(companyId: env.company.id).isEmpty)
+        #expect(try env.store.engineLandings(companyId: env.company.id).isEmpty)
         // The timeline holds an event Brahma does not know: held, told once, nothing marked or advanced — even for a commit
         // route (a) trusts by itself (the PR's head here, signed by alice).
         env.says(head, author: "alice", verified: true)
@@ -428,10 +458,12 @@ final class Upstream {
             }
         }
         #expect(try env.alerts().count == 1 && env.mark == nil && env.main == env.base)
+        #expect(try env.remoteRef.isEmpty, "Ruling 42: the hold leaves refs/brahma/remote/main where it was")
         // Known events only: trusted through the approval.
         env.github.update(Self.repo) { r in r.pulls[0].timelineEvents = [GitHubTimelineEvent(event: "reviewed", createdAt: Date())] }
         let ok = try await rm.fetch(companyId: env.company.id)
         #expect(try ok.newTip == merge && env.mark == nil && env.main == merge)
+        #expect(try env.remoteRef.hasPrefix(merge), "judged: the remote ref follows")
         let reads = env.github.requests.filter { $0.contains("/reviews") || $0.contains("/timeline") }
         #expect(!reads.isEmpty && reads.allSatisfy { $0.contains("/pulls/7/") || $0.contains("/issues/7/") }, "\(reads)")
 
@@ -485,6 +517,73 @@ final class Upstream {
         // Done: the next fetch runs.
         let again = try await rm.fetch(companyId: env.company.id)
         #expect(again.commits.isEmpty && again.newTip == next)
+    }
+
+    /// Ruling 42 (I1), isolated: ONE commit, signed by a listed login (route (a) trusts it by itself), whose merged PR has a
+    /// timeline event Brahma does not know — the fetch holds, the owner is told once, and `refs/brahma/remote/main` and local
+    /// main stay where they were; the commit's objects are in the store but no ref names them.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func unknownEventHoldsARouteASignedCommitAndLeavesTheRef() async throws {
+        let env = try Env()
+        defer { env.server.stop() }
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, by: .owner)
+        let rm = try env.remoteMain()
+        // A first judged fetch so the remote ref has a value to keep.
+        let first = try env.upstream.commit(["a.txt": "a\n"])
+        env.says(first, author: "alice", verified: true)
+        try env.upstream.push()
+        _ = try await rm.fetch(companyId: env.company.id)
+        #expect(try env.remoteRef.hasPrefix(first) && env.main == first)
+        // The signed commit, pushed straight to main, and a merged PR GitHub associates with it carrying an unknown event.
+        let signed = try env.upstream.commit(["b.txt": "b\n"])
+        env.says(signed, author: "alice", verified: true)
+        try env.upstream.push()
+        env.github.update(Self.repo) { r in
+            r.pulls.append(FakeGitHub.PullRequest(number: 3, head: "feature", headSHA: signed, base: "main", baseSHA: first, state: "closed",
+                                                  merged: true, mergeCommitSHA: signed, timelineEvents: [GitHubTimelineEvent(event: "never_seen_before", createdAt: Date())],
+                                                  mergedAt: Date(), commits: [signed]))
+        }
+        for _ in 0..<2 {
+            do { _ = try await rm.fetch(companyId: env.company.id); Issue.record("a route (a) commit under an unknown event advanced") } catch let held as RemoteMain.Held {
+                #expect(held.reason.contains("never_seen_before"), "\(held.reason)")
+            }
+        }
+        #expect(try env.alerts().count == 1 && env.mark == nil)
+        #expect(try env.main == first && env.remoteRef.hasPrefix(first), "nothing moved")
+        #expect(try env.fx.git(["cat-file", "-t", signed]) == "commit", "the objects came, unreferenced")
+        #expect(try env.fx.git(["rev-list", "--all"]).split(separator: "\n").map(String.init).contains(signed) == false, "no ref reaches it")
+    }
+
+    /// Ruling 42 (I2): route (c) is this company's landing of exactly the PR's number whose pushed commit is the PR's head — in
+    /// any state but abandoned/closedUpstream (the machine records `merged` only at its next poll): a landing still `open` in
+    /// the database trusts the engine's own merged PR (an unverified author, no approval); a landing whose pushed commit is not
+    /// the head trusts nothing.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func engineLandedRouteMatchesThisCompanysLandingByNumberAndHead() async throws {
+        for matches in [true, false] {
+            let env = try Env(matches ? "Match" : "Mismatch")
+            defer { env.server.stop() }
+            try env.upstream.git(["checkout", "-q", "-b", "brahma/x"])
+            let head = try env.upstream.commit(["x.txt": "x\n"], message: "the engine's commit")
+            try env.upstream.git(["checkout", "-q", "main"])
+            try env.upstream.git(["merge", "-q", "--no-ff", "--no-edit", head])
+            let merge = try env.upstream.git(["rev-parse", "HEAD"])
+            try env.upstream.push()
+            env.says(head, author: "mallory", verified: false)
+            env.github.update(Self.repo) { r in
+                r.pulls.append(FakeGitHub.PullRequest(number: 7, head: "brahma/x", headSHA: head, base: "main", baseSHA: env.base, state: "closed",
+                                                      merged: true, mergeCommitSHA: merge, mergedAt: Date(), commits: [head]))
+            }
+            let item = try env.store.createWorkItem(companyId: env.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "x"))
+            try env.store.upsertPRLanding(PRLanding(itemId: item.id, companyId: env.company.id, branch: "brahma/x",
+                                                    pushedSHA: matches ? head : String(repeating: "f", count: 40), prNumber: 7, state: .open,
+                                                    updatedAt: Date()))
+            let rm = try env.remoteMain()
+            let fetched = try await rm.fetch(companyId: env.company.id)
+            #expect(fetched.newTip == merge)
+            #expect(try env.mark == (matches ? nil : "import: github"), "matches \(matches)")
+            #expect(try env.main == merge)
+        }
     }
 
     // MARK: The completion proof's questions

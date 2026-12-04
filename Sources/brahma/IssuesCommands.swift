@@ -39,12 +39,27 @@ struct IssuesGroup: ParsableCommand {
         case .list:
             try list(store, c)
         case .trust:
+            // Every login is checked before any is written: `trust a web-flow b` adds nothing.
+            for login in logins {
+                let key = TrustList.normalize(login)
+                guard TrustList.isASCII(login), TrustList.isValidLogin(key) else {
+                    throw fail("\(safe(String(login.prefix(60)))) is not a GitHub login (1 to 39 ASCII letters, digits and hyphens); nothing was trusted")
+                }
+                guard !TrustList.isReserved(key) else {
+                    throw fail("\(TrustList.webFlowLogin) is GitHub's own committer, never a login to trust; nothing was trusted")
+                }
+            }
             for login in logins {
                 do { try store.addTrustedLogin(login, companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
             }
             let now = try store.trustedLogins(companyId: c.id)
             print(safe("\(c.name): trusted \(logins.map { TrustList.normalize($0) }.joined(separator: ", ")); now \(Self.count(now))"))
         case .untrust:
+            // Every login must be listed before any is removed.
+            let listed = Set(try store.trustedLogins(companyId: c.id).map { TrustList.normalize($0.login) })
+            if let missing = logins.first(where: { !listed.contains(TrustList.normalize($0)) }) {
+                throw fail("no trusted login '\(safe(String(missing.prefix(60))))'; nothing was changed")
+            }
             for login in logins {
                 do { try store.removeTrustedLogin(login, companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
             }

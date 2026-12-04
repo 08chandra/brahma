@@ -297,7 +297,7 @@ final class RecordingPushRunner: GitPushRunning, @unchecked Sendable {
     /// structured sign of a refused credential (`GitCredentialCall.credentialRejected`). Any other action makes nothing.
     @Test func helperErasedMarksTheRefusal() throws {
         let dir = try tempDir().appending(path: "call", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let helper = dir.appending(path: "credential-helper")
         try GitCredentialCall.writeHelper(helper, loopback: nil)
         let marker = dir.appending(path: GitCredentialCall.rejectedMarker)

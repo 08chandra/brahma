@@ -139,6 +139,10 @@ import GRDB
         #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) { try store.addTrustedLogin("x", companyId: c.id, by: .agent("a1")) }
         #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) { try store.removeTrustedLogin("Hubot", companyId: c.id, by: .system) }
         #expect(throws: WorkError.self) { try store.addTrustedLogin(" ", companyId: c.id, by: .owner) }
+        // Fix round 1: the same syntax `TrustList.seed` admits.
+        for bad in ["a_b", "a.b", String(repeating: "a", count: 40)] {
+            #expect(throws: WorkError.self, "\(bad)") { try store.addTrustedLogin(bad, companyId: c.id, by: .owner) }
+        }
         try store.removeTrustedLogin("octocat", companyId: c.id, by: .owner)
         #expect(try store.trustedLogins(companyId: c.id).map(\.login) == ["hubot"])
         #expect(throws: WorkError.notFound("no trusted login 'ghost'")) { try store.removeTrustedLogin("ghost", companyId: c.id, by: .owner) }

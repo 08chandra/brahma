@@ -64,24 +64,29 @@ extension Store {
         return Self.rewrittenMark(inMark: mark)
     }
 
-    /// One engine alert per `reason`, ever (a later raise for the same reason changes nothing). Returns whether it was raised.
+    /// One engine alert per `reason` while one is pending (as `raiseMainUnrecordedAlert`): a later raise changes nothing until
+    /// the owner has settled the card, after which a recurrence (a size cap hit again, the repository still full) alerts again.
+    /// Returns whether it was raised.
     @discardableResult
-    func alertOwnerOnce(companyId: String, reason: String, text: String, now: Date) throws -> Bool {
+    func alertOwnerWhilePending(companyId: String, reason: String, text: String, now: Date) throws -> Bool {
         try writer.write { db in
-            let filed = try Ask.filter(Column("companyId") == companyId && Column("kind") == AskKind.engineAlert
-                                       && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
-            guard filed == 0 else { return false }
+            let pending = try Ask.filter(Column("companyId") == companyId && Column("kind") == AskKind.engineAlert
+                                         && Column("status") == AskStatus.pendingOwner.rawValue
+                                         && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
+            guard pending == 0 else { return false }
             try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: companyId)
             return true
         }
     }
 
-    /// The commits this company's engine pushed whose PRs GitHub reported merged (`prLanding.pushedSHA` of its `merged`
-    /// landings): trust route (c). Only this company's.
-    func engineLandedSHAs(companyId: String) throws -> Set<String> {
+    /// Trust route (c), Ruling 42 (I2): the pull requests this company's engine opened and the commit it pushed to each — every
+    /// landing with a PR number in any state but `abandoned` and `closedUpstream` (the machine records `merged` only at its
+    /// next poll; GitHub's `merged_at` is the authority on the merge). Only this company's.
+    func engineLandings(companyId: String) throws -> [(prNumber: Int, pushedSHA: String)] {
         try writer.read { db in
-            Set(try String.fetchAll(db, sql: "SELECT pushedSHA FROM prLanding WHERE companyId = ? AND state = ?",
-                                    arguments: [companyId, PRLandingState.merged.rawValue]))
+            try Row.fetchAll(db, sql: "SELECT prNumber, pushedSHA FROM prLanding WHERE companyId = ? AND prNumber IS NOT NULL AND state NOT IN (?, ?)",
+                             arguments: [companyId, PRLandingState.abandoned.rawValue, PRLandingState.closedUpstream.rawValue])
+                .map { (prNumber: $0["prNumber"] as Int, pushedSHA: $0["pushedSHA"] as String) }
         }
     }
 }
