@@ -191,7 +191,26 @@ struct RestoreCarry {
     /// Writes into the staged (migrated) snapshot: the stop, the live database's grant ends and taint marks (or, when it could
     /// not be read, every grant revoked and every session and open item marked), and the machine-wide lab mark. Returns the
     /// notes the owner should see.
+    /// Controller Ruling FW-29b follow-up (a): the files of a purge the carry redid, removed from the data home after the restore
+    /// (`removePurgedFiles`): the company's vault copies (`Vault` paths: resources, snapshots, flattened copies) and its workspace
+    /// mirror files (`Store.resourceMirrorDir`).
+    struct PurgedFiles: Equatable {
+        var companyId: String
+        var workspacePath: String
+        var vaultPaths: [String] = []
+        var mirrorNames: [String] = []
+    }
+
     static func apply(_ live: Live, to db: Database, snapshot: String, now: Date, gitTempRoot: URL? = nil) throws -> [String] {
+        try apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot, redact: nil).notes
+    }
+
+    /// `apply`, returning the files the redone purges leave to remove (`removePurgedFiles`) as well. `redact`: a redactor built from
+    /// the data home's secrets (`BackupService.purgeRedactor`), so a purged name's redacted spelling is scrubbed too; nil scrubs the
+    /// raw spelling only and says so.
+    static func apply(_ live: Live, to db: Database, snapshot: String, now: Date, gitTempRoot: URL?,
+                      redact: ((String) throws -> String)?) throws -> (notes: [String], files: [PurgedFiles]) {
+        var files: [PurgedFiles] = []
         var notes: [String] = []
         // What the restore rolled back of what the owner had turned off (F2), read before anything is written.
         let rolledBack: [String]
@@ -219,7 +238,7 @@ struct RestoreCarry {
         case .read(let c):
             try carry(c, into: db, now: now)
             try keepStricterSettings(c.settings, into: db, now: now)
-            notes += try carryPurges(c.purgedResources, c.purgeLogs, into: db, now: now)
+            notes += try carryPurges(c.purgedResources, c.purgeLogs, into: db, now: now, redact: redact, files: &files)
         case .unreadable(let why):
             try db.execute(sql: #"UPDATE "grant" SET revokedAt = ?, revokedBy = 'restore' WHERE revokedAt IS NULL"#, arguments: [now])
             try db.execute(sql: """
@@ -246,7 +265,29 @@ struct RestoreCarry {
             ON CONFLICT(id) DO UPDATE SET source = COALESCE(machineTaint.source, excluded.source),
               markedAt = COALESCE(machineTaint.markedAt, excluded.markedAt)
             """, arguments: [source, now])
-        return notes
+        return (notes, files)
+    }
+
+    /// Controller Ruling FW-29b follow-up (a): removes the vault copies and mirror files of every purge the carry redid, through the
+    /// live purge's own routines (`Vault.remove`, `EngineFiles.remove`: by descriptor, a missing file no error), after the data
+    /// home's files were put back and before the owner can resume. A file that would not go is named for the owner.
+    static func removePurgedFiles(_ files: [PurgedFiles], paths: BrahmaPaths) -> [String] {
+        var problems: [String] = []
+        let content = ContentVault(paths: paths)
+        for f in files {
+            let vault = Vault(paths: paths, companyId: f.companyId, content: content)
+            for path in f.vaultPaths {
+                do { try vault.remove(path) } catch { problems.append("\(Store.flat(path, max: 120)) (\(Store.flat("\(error)", max: 120)))") }
+            }
+            let workspace = URL(fileURLWithPath: f.workspacePath, isDirectory: true)
+            for name in f.mirrorNames {
+                do { try EngineFiles.remove(workspace: workspace, dir: Store.resourceMirrorDir, name: name) } catch {
+                    problems.append("mirror \(Store.flat(name, max: 120)) (\(Store.flat("\(error)", max: 120)))")
+                }
+            }
+        }
+        guard !problems.isEmpty else { return [] }
+        return ["after the restore, purged content could not remove its files: " + problems.joined(separator: "; ") + " — purge it again"]
     }
 
     /// Final-review m7: what a release approved in the snapshot but never started records after the restore.
@@ -460,16 +501,32 @@ struct RestoreCarry {
     /// optimized once. Every `purgeLog` row is carried with its message refs set `purged`; one whose purge cannot be run again is
     /// named in the owner's note and never counted. The vault bytes and mirror files are the live data home's (a restore with files
     /// is noted for the owner). Returns the owner's notes.
-    static func carryPurges(_ resources: [PurgedResource], _ logs: [PurgeLogRow], into db: Database, now: Date) throws -> [String] {
+    static func carryPurges(_ resources: [PurgedResource], _ logs: [PurgeLogRow], into db: Database, now: Date,
+                            redact: ((String) throws -> String)?, files: inout [PurgedFiles]) throws -> [String] {
         guard !resources.isEmpty || !logs.isEmpty else { return [] }
         try db.execute(sql: "PRAGMA secure_delete = ON")
         var rePurged = 0, redone = 0
         var failed: [String] = []
+        var workspaces: [String: String] = [:]
+        func filesOf(_ companyId: String) throws -> Int? {
+            if workspaces[companyId] == nil {
+                guard let path = try String.fetchOne(db, sql: "SELECT workspacePath FROM company WHERE id = ?", arguments: [companyId]) else { return nil }
+                workspaces[companyId] = path
+                files.append(PurgedFiles(companyId: companyId, workspacePath: path))
+            }
+            return files.firstIndex { $0.companyId == companyId }
+        }
+        let scrub: (String) throws -> String = redact ?? { $0 }
         if try db.tableExists("resource"), try db.columns(in: "resource").contains(where: { $0.name == "purgedAt" }) {
             for r in resources {
                 guard let row = try Resource.fetchOne(db, sql: "SELECT * FROM resource WHERE companyId = ? AND id = ?", arguments: [r.companyId, r.id]),
                       row.purgedAt == nil else { continue }
-                try Store.rePurgeResource(db: db, row, purgedAt: r.purgedAt, reportText: r.purgeReport, now: now, redact: { $0 })
+                // The bytes the restored row names, read before the row is blanked (follow-up (a)).
+                if let i = try filesOf(r.companyId) {
+                    if let path = row.vaultPath { files[i].vaultPaths.append(path) }
+                    if row.mirrorPath != nil, let ext = row.ext { files[i].mirrorNames.append("\(row.ref).\(ext)") }
+                }
+                try Store.rePurgeResource(db: db, row, purgedAt: r.purgedAt, reportText: r.purgeReport, now: now, redact: scrub)
                 rePurged += 1
             }
         }
@@ -482,8 +539,12 @@ struct RestoreCarry {
                 if try db.tableExists("messageRef") {
                     try db.execute(sql: "UPDATE messageRef SET state = 'purged' WHERE companyId = ? AND canonical = ?", arguments: [l.companyId, l.canonical])
                 }
-                switch try Store.rePurgeRef(db: db, companyId: l.companyId, canonical: l.canonical, now: now) {
-                case .redone: redone += 1
+                switch try Store.rePurgeRef(db: db, companyId: l.companyId, canonical: l.canonical, now: now, redact: scrub) {
+                case .redone(let vaultPaths):
+                    redone += 1
+                    // The files the live purge removed (its log), and the ones the restored rows name (follow-up (a)).
+                    let logged = (try? JSONDecoder().decode([String].self, from: Data(l.vaultPaths.utf8))) ?? []
+                    if let i = try filesOf(l.companyId) { for p in Set(logged + vaultPaths).sorted() where !files[i].vaultPaths.contains(p) { files[i].vaultPaths.append(p) } }
                 case .cannot(let why): failed.append("\(Store.flat(l.canonical, max: 120)) (\(why))")
                 }
             }
@@ -491,12 +552,16 @@ struct RestoreCarry {
         if (rePurged > 0 || redone > 0), try db.tableExists("memoryFts") { try Store.optimizeMemoryFts(db: db) }
         var notes: [String] = []
         if rePurged > 0 || redone > 0 {
-            notes.append("\(rePurged) resource(s) and \(redone) ref purge(s) made after the snapshot were purged again in the restored database; "
-                + "files restored alongside it (vault copies, mirrors) are not covered — purge them again if the restore brought files back")
+            notes.append("\(rePurged) resource(s) and \(redone) ref purge(s) made after the snapshot were purged again in the restored database, "
+                + "their vault copies and mirror files removed")
         }
         if !failed.isEmpty {
             notes.append("\(failed.count) purge(s) made after the snapshot could not be run again in the restored database and are NOT purged there: "
                 + failed.joined(separator: "; ") + " — purge them again")
+        }
+        if redact == nil, rePurged > 0 || redone > 0 {
+            notes.append("no secrets vault was at hand for the restore, so purged names were scrubbed in their raw spelling only: a redacted spelling "
+                + "of a purged name may remain in engine-built lines (restore from the CLI or the app to scrub it)")
         }
         return notes
     }

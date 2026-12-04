@@ -221,7 +221,7 @@ public struct RestoreOutcome: Equatable, Sendable {
     public let previousCopy: URL?
     /// The verified pre-restore snapshot, when the old database could still be snapshotted.
     public let preRestoreSnapshot: URL?
-    public let warnings: [String]
+    public var warnings: [String]
     /// With `withFiles`: the files put back from the data-home snapshot, and where the ones they replaced were kept.
     public var filesRestored: Int = 0
     public var filesPreRestore: URL?
@@ -324,7 +324,9 @@ extension BackupService {
     /// With `withFiles` the data home's files are then put back from `plan.homeSnapshot` (`HomeSnapshot.restore`): that snapshot is
     /// verified against its manifest before anything changes, and what the restore overwrites is kept in `.pre-restore-<stamp>/`.
     @discardableResult
-    public func restore(_ plan: RestorePlan, withFiles: Bool = false) throws -> RestoreOutcome {
+    /// `redact` (Ruling FW-29b follow-up (b)): a redactor built from the data home's secrets (`purgeRedactor`), so the carry scrubs
+    /// a purged name's redacted spelling too; nil scrubs the raw spelling only, and the outcome says so.
+    public func restore(_ plan: RestorePlan, withFiles: Bool = false, redact: ((String) throws -> String)? = nil) throws -> RestoreOutcome {
         let lock: OrchestratorLock
         do { lock = try OrchestratorLock.acquire(paths: lockPaths) } catch OrchestratorLockError.alreadyRunning {
             throw RestoreError.engineRunning
@@ -345,6 +347,7 @@ extension BackupService {
             do { try HomeSnapshot.verify(home) } catch { throw RestoreError.failed("\(error); nothing was changed") }
         }
         var warnings: [String] = []
+        var purgedFiles: [RestoreCarry.PurgedFiles] = []
         var preSnapshot: URL?
         let stamp = Self.stamp(now())
         let sibling = database.deletingLastPathComponent()
@@ -409,8 +412,10 @@ extension BackupService {
             // is listed (the restore epoch then fails closed).
             let gitTemp = home.appending(path: "tmp", directoryHint: .isDirectory)
             let gitTempRoot: URL? = (try? BrahmaPaths.ensurePrivateDirectory(gitTemp)) != nil ? gitTemp : nil
-            warnings += try Self.carryForward(carried, into: staging, snapshot: plan.snapshot.lastPathComponent, now: now(),
-                                              gitTempRoot: gitTempRoot)
+            let carriedForward = try Self.carryForward(carried, into: staging, snapshot: plan.snapshot.lastPathComponent, now: now(),
+                                                       gitTempRoot: gitTempRoot, redact: redact)
+            warnings += carriedForward.notes
+            purgedFiles = carriedForward.files
             try Self.syncFile(staging)
         } catch {
             if !alreadyStaged { try? fm.removeItem(at: staging) }
@@ -478,18 +483,50 @@ extension BackupService {
                     + "run 'brahma restore' again with --with-files, or copy them from \(homeSnapshot.url.path)")
             }
         }
+        // 9. Ruling FW-29b follow-up (a): the files of every purge the carry redid go too (whether or not files were put back: a
+        // missing file is no error), before the owner can resume.
+        // (The content vault refuses a home used as the workspaces folder, so the real root is needed; without one the removal fails
+        // closed and the note says so.)
+        outcome.warnings += RestoreCarry.removePurgedFiles(purgedFiles, paths: BrahmaPaths(home: home, workspaces: workspaces ?? home))
         return outcome
+    }
+
+    /// Ruling FW-29b follow-up (b): a redactor over every stored secret of the data home at `database` (names from its `secret`
+    /// table, values from `vault`, read without prompting), as a closure the restore scrubs purged names' redacted spellings with.
+    /// Nil when the database or its table can't be read, or no secret's value could; a value that could not be read is left out
+    /// (its spelling stays a residual the restore does not name per secret). The database is closed again before this returns.
+    public static func purgeRedactor(database: URL, vault: (any SecretVault)?) -> ((String) throws -> String)? {
+        guard let vault, FileManager.default.fileExists(atPath: database.path) else { return nil }
+        var metas: [(companyId: String, name: String)] = []
+        do {
+            let queue = try DatabaseQueue(path: database.path)
+            defer { try? queue.close() }
+            metas = try queue.read { db in
+                guard try db.tableExists("secret") else { return [] }
+                return try Row.fetchAll(db, sql: "SELECT companyId, name FROM secret ORDER BY companyId, name").map { ($0["companyId"], $0["name"]) }
+            }
+        } catch { return nil }
+        guard !metas.isEmpty else { return { $0 } }
+        let quiet = vault.nonInteractive()
+        var values: [(name: String, value: String)] = []
+        for meta in metas {
+            if let value = try? quiet.value(companyId: meta.companyId, name: meta.name) { values.append((meta.name, value)) }
+        }
+        guard !values.isEmpty else { return nil }
+        let redactor = Redactor()
+        redactor.update(values, version: "restore")
+        return { redactor.apply($0) }
     }
 
     /// Migrates the staged snapshot and writes `RestoreCarry.apply` into it in one transaction, then empties its log and closes
     /// it, so the file renamed into place holds everything. Returns the notes for the owner.
     static func carryForward(_ live: RestoreCarry.Live, into staged: URL, snapshot: String, now: Date,
-                             gitTempRoot: URL? = nil) throws -> [String] {
+                             gitTempRoot: URL? = nil, redact: ((String) throws -> String)? = nil) throws -> (notes: [String], files: [RestoreCarry.PurgedFiles]) {
         let queue = try DatabaseQueue(path: staged.path)
         var closed = false
         defer { if !closed { try? queue.close() } }
         try Migrations.migrator().migrate(queue)
-        let notes = try queue.write { db in try RestoreCarry.apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot) }
+        let notes = try queue.write { db in try RestoreCarry.apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot, redact: redact) }
         let row = try queue.writeWithoutTransaction { db in try Row.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") }
         let busy: Int = row?[0] ?? 0
         guard busy == 0 else { throw RestoreError.failed("the staged snapshot's log could not be emptied") }

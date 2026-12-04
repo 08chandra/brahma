@@ -217,8 +217,9 @@ extension Store {
 
     /// Controller Ruling FW-29b: what a carried purge-log row's purge does again on a restored database.
     enum RePurge: Equatable {
-        /// The content was purged again (or there was nothing of it left to purge).
-        case redone
+        /// The content was purged again (or there was nothing of it left to purge); the vault paths its restored rows name, for the
+        /// caller to remove from the data home (Ruling FW-29b follow-up (a)).
+        case redone(vaultPaths: [String])
         /// The purge could not be run again: the owner's note names the ref with this reason, and it never counts as purged.
         case cannot(String)
     }
@@ -229,7 +230,8 @@ extension Store {
     /// snapshots and committed-diff caches get `purgedAt` and its vouches are withdrawn (the git side was pruned live, and a restore
     /// never rolls git back; the vault files are the live data home's). Anything else cannot be purged again. Runs inside the
     /// caller's transaction; the caller optimizes the FTS afterwards.
-    static func rePurgeRef(db: Database, companyId: String, canonical: String, now: Date) throws -> RePurge {
+    static func rePurgeRef(db: Database, companyId: String, canonical: String, now: Date, redact: (String) throws -> String = { $0 }) throws -> RePurge {
+        var vaultPaths: [String] = []
         let context = RefContext(companyId: companyId, keyPrefixes: try GlobalSearch.keyPrefixes(db, companyId: companyId))
         let parsed = WorkRef.parse(canonical, context: context)
         // The message refs that carried it name its kind too (an item key the restored database no longer has still reads).
@@ -242,16 +244,19 @@ extension Store {
                 SELECT * FROM resource WHERE companyId = ? AND (number = ? OR parentId = (SELECT id FROM resource WHERE companyId = ? AND number = ?))
                 ORDER BY parentId IS NOT NULL, number
                 """, arguments: [companyId, number, companyId, number])
-            for r in rows where r.purgedAt == nil { try rePurgeResource(db: db, r, purgedAt: now, reportText: nil, now: now, redact: { $0 }) }
-            return .redone
+            for r in rows where r.purgedAt == nil {
+                if let path = r.vaultPath { vaultPaths.append(path) }
+                try rePurgeResource(db: db, r, purgedAt: now, reportText: nil, now: now, redact: redact)
+            }
+            return .redone(vaultPaths: vaultPaths)
         case .memory:
             guard let ref = parsed, let number = Int(ref.id) else { return .cannot("the ref could not be read") }
             guard let entry = try MemoryEntry.fetchOne(db, sql: "SELECT * FROM memoryEntry WHERE companyId = ? AND number = ?", arguments: [companyId, number]) else {
-                return .redone
+                return .redone(vaultPaths: [])
             }
             if entry.purgedAt == nil { _ = try tombstoneMemoryEntry(db: db, entry, now: now) }
             try tombstoneMemoryDocs(db: db, companyId: companyId, source: .memory, sourceIds: [entry.id], now: now)
-            return .redone
+            return .redone(vaultPaths: [])
         case .file, .diff, .commit:
             var snapshotIds = Set<String>()
             for row in rows {
@@ -259,23 +264,34 @@ extension Store {
                 if let snapshot = params["snapshot"] { snapshotIds.insert(snapshot) }
             }
             for id in snapshotIds {
+                if let path = try String.fetchOne(db, sql: "SELECT vaultPath FROM refSnapshot WHERE companyId = ? AND id = ?", arguments: [companyId, id]) {
+                    vaultPaths.append(path)
+                }
                 try db.execute(sql: "UPDATE refSnapshot SET purgedAt = COALESCE(purgedAt, ?) WHERE companyId = ? AND id = ?", arguments: [now, companyId, id])
             }
             let worktree = parsed?.isWorktree ?? (rows.first?.branch?.hasPrefix("worktree:") == true)
             if kind == .diff, !worktree {
                 let heads = Set(rows.compactMap(\.rev) + [parsed?.rev].compactMap { $0 }).filter { (try? SafeGit.checkRevShape($0)) != nil }
                 for head in heads {
+                    vaultPaths += try String.fetchAll(db, sql: "SELECT vaultPath FROM refSnapshot WHERE companyId = ? AND kind = ? AND instr(cacheKey, ?) > 0",
+                                                      arguments: [companyId, RefSnapshot.diffCache, "..\(head)"])
                     try db.execute(sql: """
                         UPDATE refSnapshot SET purgedAt = COALESCE(purgedAt, ?) WHERE companyId = ? AND kind = ? AND instr(cacheKey, ?) > 0
                         """, arguments: [now, companyId, RefSnapshot.diffCache, "..\(head)"])
                 }
             }
             let names = Array(Set([canonical, parsed?.canonical].compactMap { $0 }.map(canonicalHash))).sorted()
+            let placeholders = names.map { _ in "?" }.joined(separator: ", ")
+            // The flattened copies of the withdrawn vouches (`flattened/<row id>.pdf`), removed with the rest.
+            for id in try String.fetchAll(db, sql: "SELECT id FROM fileVouch WHERE companyId = ? AND copySha256 IS NOT NULL AND canonicalHash IN (\(placeholders))",
+                                          arguments: StatementArguments([companyId]) + StatementArguments(names)) {
+                vaultPaths.append("\(VaultArea.flattened.rawValue)/\(id).pdf")
+            }
             try db.execute(sql: """
                 UPDATE fileVouch SET copySha256 = NULL, vouchedAt = NULL, vouchedBy = NULL
-                WHERE companyId = ? AND canonicalHash IN (\(names.map { _ in "?" }.joined(separator: ", ")))
+                WHERE companyId = ? AND canonicalHash IN (\(placeholders))
                 """, arguments: StatementArguments([companyId]) + StatementArguments(names))
-            return .redone
+            return .redone(vaultPaths: vaultPaths)
         default:
             return .cannot("not purgeable content")
         }

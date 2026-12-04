@@ -281,13 +281,15 @@ public final class AppModel {
     public func restore(from snapshot: URL) async throws -> RestoreOutcome {
         await engine?.stop(timeout: .seconds(15))
         await closeStore()
-        let paths = self.paths
+        let paths = self.paths, vault = self.secretVault
         var failure: (any Error)?
         var outcome: RestoreOutcome?
         do {
             outcome = try await Task.detached {
                 let service = BackupService(paths: paths)
-                return try service.restore(try service.planRestore(snapshot: snapshot))
+                // Ruling FW-29b follow-up (b): the app's vault lets the restore scrub purged names' redacted spellings too.
+                let redact = BackupService.purgeRedactor(database: paths.database, vault: vault)
+                return try service.restore(try service.planRestore(snapshot: snapshot), redact: redact)
             }.value
         } catch { failure = error }
         await reopenStore()

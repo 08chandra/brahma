@@ -258,6 +258,81 @@ import GRDB
         #expect(outcome.warnings.contains { $0.contains("AR-9") && $0.contains("could not") }, "\(outcome.warnings)")
     }
 
+    /// Controller Ruling FW-29b follow-up (a): the purge guarantee covers bytes on disk. A file whose vault bytes were purged after
+    /// the snapshot comes back with a restore that puts the data home's files back; the restore removes those bytes again, through
+    /// the live purge's own deletion routine, before the owner can resume. Without a secrets vault at hand the restore says the
+    /// names' redacted spellings were not scrubbed (follow-up (b)).
+    @Test func restoreRemovesTheRestoredBytesOfPurgedFiles() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_000)
+        let store = env.store, cId = acme.id
+        let content = ContentVault(paths: env.paths)
+        let vault = Vault(paths: env.paths, companyId: cId, content: content)
+        let written = try vault.write(Data("the pelican bytes\n".utf8), area: .resources, name: "F-1.md")
+        let onDisk = vault.root.appending(path: written.path)
+        #expect(FileManager.default.fileExists(atPath: onDisk.path))
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 18, sha256: written.sha256, vaultPath: written.path, scopeKind: "company", scopeId: nil, readerSet: nil,
+                         provenance: Provenance.owner.raw, tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        try store.writer.write { db in try r.insert(db); _ = try store.ingestResource(db: db, r, text: "the pelican text", now: now) }
+        // The data home's files (the vault copy among them) and the database, snapshotted while the file is live.
+        let home = try HomeSnapshot.take(paths: env.paths, now: now.addingTimeInterval(60)).info
+        #expect(try HomeSnapshot.relativeFiles(under: home.treeURL).contains { $0.hasSuffix("F-1.md") }, "the home snapshot holds the vault copy")
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try store.purgeResource(companyId: cId, number: 1, backups: [], contentVault: content, paths: env.paths, now: now.addingTimeInterval(400), owner: .test)
+        #expect(!FileManager.default.fileExists(atPath: onDisk.path), "the live purge removed the bytes")
+        try store.close()
+        let plan = try service.planRestore(snapshot: snapshot)
+        #expect(plan.homeSnapshot != nil)
+        let outcome = try service.restore(plan, withFiles: true)
+        #expect(outcome.filesRestored > 0, "\(outcome)")
+        #expect(!FileManager.default.fileExists(atPath: onDisk.path), "the restore removed the restored bytes again")
+        #expect(!outcome.warnings.contains { $0.contains("could not remove") }, "\(outcome.warnings)")
+        #expect(outcome.warnings.contains { $0.contains("redacted spelling") }, "no vault at hand: the residual is named: \(outcome.warnings)")
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        #expect(try restored.writer.read { db in try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM resource WHERE id = ?", arguments: [r.id]) } == true)
+    }
+
+    /// Controller Ruling FW-29b follow-up (b): with a redactor built from the data home's secrets (`BackupService.purgeRedactor`,
+    /// what the CLI and the app hand in), the restore scrubs a purged name's redacted spelling from the engine-built lines too.
+    @Test func restoreScrubsTheRedactedSpellingWithARedactor() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_000)
+        let store = env.store, cId = acme.id
+        let value = "zq8-plain-" + "token-77"
+        let secrets = MemoryVault()
+        try store.setSecret(companyId: cId, name: "PAY_TOKEN", value: value, isTest: false, vault: secrets)
+        _ = try store.reloadRedactorIfNeeded(vault: secrets)
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes-\(value).md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 3, sha256: nil, vaultPath: nil, scopeKind: "company", scopeId: nil, readerSet: nil, provenance: Provenance.owner.raw,
+                         tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        let line = try store.redact("Added F-1 \"notes-\(value).md\" to the library")
+        #expect(line == "Added F-1 \"notes-[redacted PAY_TOKEN].md\" to the library")
+        try store.writer.write { db in
+            try r.insert(db)
+            try ActivityEvent(companyId: cId, agentId: nil, turnId: nil, kind: .resource, text: line, createdAt: now).insert(db)
+        }
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try store.purgeResource(companyId: cId, number: 1, backups: [], contentVault: ContentVault(paths: env.paths), paths: env.paths,
+                                    now: now.addingTimeInterval(400), owner: .test)
+        func activity(_ s: Store) throws -> String? {
+            try s.writer.read { db in try String.fetchOne(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND kind = 'resource' ORDER BY id LIMIT 1", arguments: [cId]) }
+        }
+        #expect(try activity(store) == "Added F-1 [purged F-1] to the library")
+        try store.close()
+        let redact = try #require(BackupService.purgeRedactor(database: env.paths.database, vault: secrets))
+        #expect(try redact("x \(value) y") == "x [redacted PAY_TOKEN] y")
+        let outcome = try service.restore(try service.planRestore(snapshot: snapshot), redact: redact)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let after = try activity(restored)
+        #expect(after == "Added F-1 [purged F-1] to the library", "\(String(describing: after))")
+        #expect(!outcome.warnings.contains { $0.contains("redacted spelling") }, "\(outcome.warnings)")
+    }
+
     /// A taint hold placed after the snapshot holds the restored company too, a hold the snapshot has stays although the live
     /// database had it cleared (the stricter state wins, Ruling 23), and an agent's `fullReview` mark is kept.
     @Test func restoreKeepsTaintHoldsAndFullReview() throws {
