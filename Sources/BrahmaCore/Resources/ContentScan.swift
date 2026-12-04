@@ -37,13 +37,15 @@ public enum ContentScan {
     /// The window loop: `source(offset, count)` gives up to `count` bytes at `offset`, fewer only at the end.
     private static func scan(isText: Bool, knownValues: [(name: String, value: String)], chunk: Int,
                              source: (off_t, Int) throws -> [UInt8]) throws -> [ScanFinding] {
-        let known = knownValues.filter { $0.value.count >= Redactor.minLength }
-        let needles: [(name: String, forms: [[UInt8]])] = known.map { kv in
-            (kv.name, Redactor.forms(of: kv.value).map { Array($0.utf8) }.filter { !$0.isEmpty })
+        // FW-7b (1): a protected short value is scanned too, as a whole token (`whole`).
+        let known = knownValues.filter { Redactor.gates($0.value) }
+        let needles: [(name: String, forms: [[UInt8]], whole: Bool)] = known.map { kv in
+            (kv.name, Redactor.forms(of: kv.value).map { Array($0.utf8) }.filter { !$0.isEmpty }, kv.value.count < Redactor.minLength)
         }
         if !isText && needles.isEmpty { return [] }
         let longest = needles.flatMap(\.forms).map(\.count).max() ?? 0
-        let overlap = max(minOverlap, longest)
+        // The overlap covers a whole token and the scalar on either side of it (at most 4 bytes each).
+        let overlap = max(minOverlap, longest + 8)
         let step = max(chunk, 1)
 
         var found: [(order: Int, finding: ScanFinding)] = []
@@ -68,7 +70,7 @@ public enum ContentScan {
                     add(ScanFinding(label: f.label, line: linesBefore + f.line, isKnownValue: f.isKnownValue))
                 }
             } else {
-                for (name, forms) in needles where forms.contains(where: { contains(window, $0) }) {
+                for (name, forms, whole) in needles where forms.contains(where: { whole ? Redactor.holdsWholeToken($0, in: window[...]) : contains(window, $0) }) {
                     add(ScanFinding(label: "stored secret \(name)", line: 0, isKnownValue: true))
                 }
             }

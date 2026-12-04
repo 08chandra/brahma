@@ -126,10 +126,12 @@ public struct GlobalSearch: Sendable {
             for (name, value) in knownValues {
                 let nfkc = value.precomposedStringWithCompatibilityMapping
                 // The value as the display pipeline would print it, so a form the pipeline produces is caught.
-                for form in [value, nfkc, Self.display(value, inert: false), Self.display(value, inert: true)]
-                where !form.isEmpty && seen.insert(name + "\u{0}" + form).inserted {
+                let derived = [value, nfkc, Self.display(value, inert: false), Self.display(value, inert: true)]
+                for form in derived where !form.isEmpty && seen.insert(name + "\u{0}" + form).inserted {
                     forms.append((name, form))
                 }
+                // FW-7b (5): the display forms of a protected short value are protected too (decided from the original).
+                Redactor.protectDerivedForms(of: value, derived)
             }
             expanded = EncodedForms.expand(forms)
             fingerprint = StableHash.fnv1a64(expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}"))

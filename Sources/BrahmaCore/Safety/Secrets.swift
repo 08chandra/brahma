@@ -339,8 +339,10 @@ public final class Redactor: @unchecked Sendable {
             let before: Unicode.Scalar? = r.location > 0 ? scalar(text, before: r.location) : nil
             let afterAt = NSMaxRange(r)
             let after: Unicode.Scalar? = afterAt < text.length ? scalar(text, at: afterAt) : nil
-            if !(before.map(isWordScalar) ?? false), !(after.map(isWordScalar) ?? false) { out.append(r) }
-            let next = r.location + max(r.length, 1)
+            let whole = !(before.map(isWordScalar) ?? false) && !(after.map(isWordScalar) ?? false)
+            if whole { out.append(r) }
+            // FW-7b (4): past a rejected occurrence by one character only, so an overlapping whole occurrence is still found.
+            let next = whole ? NSMaxRange(r) : r.location + 1
             search = NSRange(location: next, length: text.length - next)
         }
         return out
@@ -375,21 +377,49 @@ public final class Redactor: @unchecked Sendable {
         return out as String
     }
 
-    /// Whether `bytes` hold `form` as a whole token (ASCII letters, digits and `_` continue a token; so does any byte of a
-    /// multi-byte character, read as a word character to fail closed).
-    static func holdsWholeToken(_ form: [UInt8], in bytes: ArraySlice<UInt8>) -> Bool {
+    /// Whether `bytes` hold `form` as a whole token. FW-7b (3): the neighbours are read as UTF-8 scalars under the one word rule
+    /// (`isWordScalar`); a neighbour that does not decode (a stray byte) is a boundary, so the hit is reported.
+    public static func holdsWholeToken(_ form: [UInt8], in bytes: ArraySlice<UInt8>) -> Bool {
         guard !form.isEmpty, bytes.count >= form.count else { return false }
-        func word(_ b: UInt8?) -> Bool {
-            guard let b else { return false }
-            return (0x30...0x39).contains(b) || (0x41...0x5A).contains(b) || (0x61...0x7A).contains(b) || b == 0x5F || b >= 0x80
-        }
         var i = bytes.startIndex
         while i + form.count <= bytes.endIndex {
             if bytes[i..<(i + form.count)].elementsEqual(form),
-               !word(i > bytes.startIndex ? bytes[i - 1] : nil), !word(i + form.count < bytes.endIndex ? bytes[i + form.count] : nil) { return true }
+               !(scalarBefore(bytes, i).map(isWordScalar) ?? false), !(scalarAt(bytes, i + form.count).map(isWordScalar) ?? false) { return true }
             i += 1
         }
         return false
+    }
+
+    /// The scalar whose last byte is at `end - 1`, or nil at the start of the slice or when the bytes there do not decode.
+    static func scalarBefore(_ bytes: ArraySlice<UInt8>, _ end: Int) -> Unicode.Scalar? {
+        guard end > bytes.startIndex else { return nil }
+        var start = end - 1
+        // Back over continuation bytes (10xxxxxx) to the lead byte, at most 3 of them.
+        var steps = 0
+        while start > bytes.startIndex, bytes[start] & 0xC0 == 0x80, steps < 3 { start -= 1; steps += 1 }
+        return decodeOne(bytes[start..<end])
+    }
+
+    /// The scalar that starts at `start`, or nil at the end of the slice or when the bytes there do not decode.
+    static func scalarAt(_ bytes: ArraySlice<UInt8>, _ start: Int) -> Unicode.Scalar? {
+        guard start < bytes.endIndex else { return nil }
+        let lead = bytes[start]
+        let length = lead < 0x80 ? 1 : lead & 0xE0 == 0xC0 ? 2 : lead & 0xF0 == 0xE0 ? 3 : lead & 0xF8 == 0xF0 ? 4 : 1
+        return decodeOne(bytes[start..<min(start + length, bytes.endIndex)])
+    }
+
+    /// Exactly one scalar from `slice`, or nil (the replacement character means the bytes did not decode).
+    private static func decodeOne(_ slice: ArraySlice<UInt8>) -> Unicode.Scalar? {
+        let scalars = String(decoding: slice, as: UTF8.self).unicodeScalars
+        guard scalars.count == 1, let s = scalars.first, s != "\u{FFFD}" else { return nil }
+        return s
+    }
+
+    /// FW-7b (5): the forms a gate derives from a protected short value (its display spellings, its encodings) are protected
+    /// too, decided from the original: a short derived form joins the protected set (a long one is gated by its length).
+    public static func protectDerivedForms(of value: String, _ forms: [String]) {
+        guard isProtectedShort(value) else { return }
+        protectShortValues(Set(forms.filter { !$0.isEmpty && $0.count < minLength }))
     }
 
     private let lock = NSLock()
