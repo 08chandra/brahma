@@ -139,18 +139,10 @@ extension Store {
             var result: T?
             try db.inTransaction {
                 result = try body(db)
-                for chunk in stride(from: 0, to: sourceIds.count, by: 500).map({ Array(sourceIds[$0..<min($0 + 500, sourceIds.count)]) }) {
-                    var arguments: StatementArguments = [now, now, companyId, source.rawValue]
-                    arguments += StatementArguments(chunk)
-                    try db.execute(sql: """
-                        UPDATE memoryDoc SET title = '[purged]', body = '', removedAt = COALESCE(removedAt, ?), updatedAt = ?
-                        WHERE companyId = ? AND source = ? AND sourceId IN (\(chunk.map { _ in "?" }.joined(separator: ", ")))
-                        """, arguments: arguments)
-                }
+                try Self.tombstoneMemoryDocs(db: db, companyId: companyId, source: source, sourceIds: sourceIds, now: now)
                 return .commit
             }
-            try db.execute(sql: "INSERT INTO memoryFts(memoryFts) VALUES('optimize')")
-            try db.execute(sql: "INSERT INTO memoryShadowFts(memoryShadowFts) VALUES('optimize')")
+            try Self.optimizeMemoryFts(db: db)
             let checkpoint = try Row.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)")
             guard let result else { throw ResourceError.invalid("the purge did not run") }
             return (result, checkpoint)
@@ -161,6 +153,132 @@ extension Store {
                           + "purged text may stay in brahma.sqlite-wal until the next checkpoint", now: now)
         }
         return result
+    }
+
+    /// The purge's doc tombstones: every `source` doc of `sourceIds` becomes `[purged]` with an empty body (the FTS triggers drop
+    /// its terms). Runs inside the caller's transaction (`purgeMemoryDocs`; the restore carry, Ruling FW-29b).
+    static func tombstoneMemoryDocs(db: Database, companyId: String, source: MemorySource, sourceIds: [String], now: Date) throws {
+        for chunk in stride(from: 0, to: sourceIds.count, by: 500).map({ Array(sourceIds[$0..<min($0 + 500, sourceIds.count)]) }) {
+            var arguments: StatementArguments = [now, now, companyId, source.rawValue]
+            arguments += StatementArguments(chunk)
+            try db.execute(sql: """
+                UPDATE memoryDoc SET title = '[purged]', body = '', removedAt = COALESCE(removedAt, ?), updatedAt = ?
+                WHERE companyId = ? AND source = ? AND sourceId IN (\(chunk.map { _ in "?" }.joined(separator: ", ")))
+                """, arguments: arguments)
+        }
+    }
+
+    /// Merges the memory indexes' segments so the dropped terms go (after `tombstoneMemoryDocs`).
+    static func optimizeMemoryFts(db: Database) throws {
+        try db.execute(sql: "INSERT INTO memoryFts(memoryFts) VALUES('optimize')")
+        try db.execute(sql: "INSERT INTO memoryShadowFts(memoryShadowFts) VALUES('optimize')")
+    }
+
+    /// The purge's row changes for one resource of `rows` (the owner's target `top` and, for a folder, its files): the tombstone
+    /// (`purgedAt`, `purgeReport`), the mirror, index and link fields cleared. A file purged on its own before keeps its own report.
+    /// Shared by `purgeResource` and the restore carry (`rePurgeResource`, Ruling FW-29b).
+    static func tombstoneResource(db: Database, _ r: Resource, top: Resource, reportText: String, purgedAt: Date, now: Date) throws {
+        try db.execute(sql: """
+            UPDATE resource SET purgedAt = COALESCE(purgedAt, ?),
+              purgeReport = CASE WHEN purgedAt IS NULL OR id = ? THEN ? ELSE purgeReport END,
+              mirrorPath = NULL, mirrorSha256 = NULL, textIndexed = 0, url = NULL,
+              displayName = CASE WHEN kind = 'link' THEN '[purged]' ELSE displayName END,
+              sourceDetail = CASE WHEN kind = 'link' THEN NULL ELSE sourceDetail END,
+              updatedAt = ?
+            WHERE companyId = ? AND id = ?
+            """, arguments: [purgedAt, top.id, reportText, now, r.companyId, r.id])
+    }
+
+    /// A folder's size counts its live files only (after a purge of one of them).
+    static func recountFolder(db: Database, companyId: String, folderId: String, now: Date) throws {
+        try db.execute(sql: """
+            UPDATE resource SET bytes = (SELECT COALESCE(SUM(bytes), 0) FROM resource
+                                         WHERE companyId = ? AND parentId = ? AND purgedAt IS NULL AND removedAt IS NULL),
+              updatedAt = ?
+            WHERE companyId = ? AND id = ?
+            """, arguments: [companyId, folderId, now, companyId, folderId])
+    }
+
+    /// Controller Ruling FW-29b (final wave B4, item 29): the purge of one resource row run again on a restored database, from
+    /// the row as the snapshot has it (read before anything is blanked): its shown name scrubbed from the engine-built text that
+    /// carries it (a top-level resource's; a folder's files are never named there), the row tombstoned with the carried report,
+    /// its folder recounted, and its `resource` doc tombstoned. The caller runs it under `secure_delete` and optimizes the FTS
+    /// once afterwards. `redact` is the live redactor's when there is one (the carry has none: the name's redacted spelling, if
+    /// any message carried one, is not scrubbed; the raw spelling is).
+    static func rePurgeResource(db: Database, _ r: Resource, purgedAt: Date, reportText: String?, now: Date,
+                                redact: (String) throws -> String) throws {
+        if r.parentId == nil { try scrubShownName(db: db, r, redact: redact) }
+        let empty = String(decoding: try JSONEncoder().encode(PurgeReport(backups: [], transcripts: [], exports: [])), as: UTF8.self)
+        let report = reportText ?? empty
+        try tombstoneResource(db: db, r, top: r, reportText: report, purgedAt: purgedAt, now: now)
+        if let folderId = r.parentId { try recountFolder(db: db, companyId: r.companyId, folderId: folderId, now: now) }
+        try tombstoneMemoryDocs(db: db, companyId: r.companyId, source: .resource, sourceIds: [r.id], now: now)
+    }
+
+    /// Controller Ruling FW-29b: what a carried purge-log row's purge does again on a restored database.
+    enum RePurge: Equatable {
+        /// The content was purged again (or there was nothing of it left to purge).
+        case redone
+        /// The purge could not be run again: the owner's note names the ref with this reason, and it never counts as purged.
+        case cannot(String)
+    }
+
+    /// Controller Ruling FW-29b: the purge of `canonical` (a `purgeLog` row as the live database shows it) run again on a restored
+    /// database, by the ref's kind: a resource (and a folder's files) through `rePurgeResource`; a memory entry the way
+    /// `ownerDeleteMemory` blanks it (fact, key, hash, `purgedAt`) with its doc tombstoned; a file, diff or commit's worktree-diff
+    /// snapshots and committed-diff caches get `purgedAt` and its vouches are withdrawn (the git side was pruned live, and a restore
+    /// never rolls git back; the vault files are the live data home's). Anything else cannot be purged again. Runs inside the
+    /// caller's transaction; the caller optimizes the FTS afterwards.
+    static func rePurgeRef(db: Database, companyId: String, canonical: String, now: Date) throws -> RePurge {
+        let context = RefContext(companyId: companyId, keyPrefixes: try GlobalSearch.keyPrefixes(db, companyId: companyId))
+        let parsed = WorkRef.parse(canonical, context: context)
+        // The message refs that carried it name its kind too (an item key the restored database no longer has still reads).
+        let rows = try MessageRef.fetchAll(db, sql: "SELECT * FROM messageRef WHERE companyId = ? AND canonical = ?", arguments: [companyId, canonical])
+        guard let kind = parsed?.kind ?? rows.first.flatMap({ WorkRefKind(rawValue: $0.kind) }) else { return .cannot("the ref could not be read") }
+        switch kind {
+        case .resource:
+            guard let ref = parsed, let number = Int(ref.id) else { return .cannot("the ref could not be read") }
+            let rows = try Resource.fetchAll(db, sql: """
+                SELECT * FROM resource WHERE companyId = ? AND (number = ? OR parentId = (SELECT id FROM resource WHERE companyId = ? AND number = ?))
+                ORDER BY parentId IS NOT NULL, number
+                """, arguments: [companyId, number, companyId, number])
+            for r in rows where r.purgedAt == nil { try rePurgeResource(db: db, r, purgedAt: now, reportText: nil, now: now, redact: { $0 }) }
+            return .redone
+        case .memory:
+            guard let ref = parsed, let number = Int(ref.id) else { return .cannot("the ref could not be read") }
+            guard let entry = try MemoryEntry.fetchOne(db, sql: "SELECT * FROM memoryEntry WHERE companyId = ? AND number = ?", arguments: [companyId, number]) else {
+                return .redone
+            }
+            if entry.purgedAt == nil { _ = try tombstoneMemoryEntry(db: db, entry, now: now) }
+            try tombstoneMemoryDocs(db: db, companyId: companyId, source: .memory, sourceIds: [entry.id], now: now)
+            return .redone
+        case .file, .diff, .commit:
+            var snapshotIds = Set<String>()
+            for row in rows {
+                let params = (try? JSONDecoder().decode([String: String].self, from: Data(row.params.utf8))) ?? [:]
+                if let snapshot = params["snapshot"] { snapshotIds.insert(snapshot) }
+            }
+            for id in snapshotIds {
+                try db.execute(sql: "UPDATE refSnapshot SET purgedAt = COALESCE(purgedAt, ?) WHERE companyId = ? AND id = ?", arguments: [now, companyId, id])
+            }
+            let worktree = parsed?.isWorktree ?? (rows.first?.branch?.hasPrefix("worktree:") == true)
+            if kind == .diff, !worktree {
+                let heads = Set(rows.compactMap(\.rev) + [parsed?.rev].compactMap { $0 }).filter { (try? SafeGit.checkRevShape($0)) != nil }
+                for head in heads {
+                    try db.execute(sql: """
+                        UPDATE refSnapshot SET purgedAt = COALESCE(purgedAt, ?) WHERE companyId = ? AND kind = ? AND instr(cacheKey, ?) > 0
+                        """, arguments: [now, companyId, RefSnapshot.diffCache, "..\(head)"])
+                }
+            }
+            let names = Array(Set([canonical, parsed?.canonical].compactMap { $0 }.map(canonicalHash))).sorted()
+            try db.execute(sql: """
+                UPDATE fileVouch SET copySha256 = NULL, vouchedAt = NULL, vouchedBy = NULL
+                WHERE companyId = ? AND canonicalHash IN (\(names.map { _ in "?" }.joined(separator: ", ")))
+                """, arguments: StatementArguments([companyId]) + StatementArguments(names))
+            return .redone
+        default:
+            return .cannot("not purgeable content")
+        }
     }
 
     /// The owner purges `F-<number>` and, for a folder, every file in it (ML-7). Its docs go through the secure purge, its
@@ -237,28 +355,11 @@ extension Store {
         // 1. The tombstones and the docs, under the secure purge.
         try purgeMemoryDocs(companyId: companyId, source: .resource, sourceIds: rows.map(\.id), now: now) { db in
             // Its shown name leaves the engine-built text that carries it (a folder's files are never named there).
-            if top.parentId == nil { try scrubShownName(db: db, top) }
-            for r in rows {
-                // A file purged on its own before keeps its own report. A link's URL, host and shown name are its content.
-                try db.execute(sql: """
-                    UPDATE resource SET purgedAt = COALESCE(purgedAt, ?),
-                      purgeReport = CASE WHEN purgedAt IS NULL OR id = ? THEN ? ELSE purgeReport END,
-                      mirrorPath = NULL, mirrorSha256 = NULL, textIndexed = 0, url = NULL,
-                      displayName = CASE WHEN kind = 'link' THEN '[purged]' ELSE displayName END,
-                      sourceDetail = CASE WHEN kind = 'link' THEN NULL ELSE sourceDetail END,
-                      updatedAt = ?
-                    WHERE companyId = ? AND id = ?
-                    """, arguments: [now, top.id, reportText, now, companyId, r.id])
-            }
+            if top.parentId == nil { try Self.scrubShownName(db: db, top, redact: { try self.redact($0) }) }
+            // A file purged on its own before keeps its own report. A link's URL, host and shown name are its content.
+            for r in rows { try Self.tombstoneResource(db: db, r, top: top, reportText: reportText, purgedAt: now, now: now) }
             // A folder's size counts its live files only.
-            if let folderId = top.parentId {
-                try db.execute(sql: """
-                    UPDATE resource SET bytes = (SELECT COALESCE(SUM(bytes), 0) FROM resource
-                                                 WHERE companyId = ? AND parentId = ? AND purgedAt IS NULL AND removedAt IS NULL),
-                      updatedAt = ?
-                    WHERE companyId = ? AND id = ?
-                    """, arguments: [companyId, folderId, now, companyId, folderId])
-            }
+            if let folderId = top.parentId { try Self.recountFolder(db: db, companyId: companyId, folderId: folderId, now: now) }
             try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .resource,
                               text: "Purged \(top.ref) (\(Self.purgeHolders(report)))",
                               createdAt: now).insert(db)
@@ -557,7 +658,7 @@ extension Store {
     /// `F-<n> · <host/path>`) become `F-<n> [purged F-<n>]` / `F-<n> · [purged F-<n>]`. Matched as those exact ref-tagged
     /// strings (as written and as redacted), never fuzzily, in the activity feed, messages (with `messageFts` kept in step and
     /// optimized), item events, question answers and memory docs (title and body). The owner's own words are not matched.
-    private func scrubShownName(db: Database, _ r: Resource) throws {
+    static func scrubShownName(db: Database, _ r: Resource, redact: (String) throws -> String) throws {
         let tag = "[purged \(r.ref)]"
         var raw: [(String, String)] = [
             ("\(r.ref) \"\(Store.flat(r.displayName, max: 120))\"", "\(r.ref) \(tag)"),

@@ -175,42 +175,87 @@ import GRDB
 
     // MARK: Final wave B4, item 29 (DB audit): purge tombstones, taint holds and full-review marks are carried
 
-    /// A resource purged after the snapshot stays purged in the restored database: the tombstone (`purgedAt`, `purgeReport`) is
-    /// carried and the snapshot's copy of its text is purged again before the store opens — a restore never resurrects purged text.
+    /// Final wave B4 item 29 + controller Ruling FW-29b: content purged after the snapshot stays purged in the restored database — the
+    /// real purge routines run again on the staged snapshot before the store opens. A file (its text, its FTS terms, its shown name in
+    /// engine-built lines), a memory entry (its fact and doc) and a worktree-diff snapshot (`purgedAt`) are purged live, then a
+    /// pre-purge backup is restored: nothing of them comes back. A purge-log row the restore can't redo (a live record) is named in
+    /// the owner's note and never counted as purged.
     @Test func restoreRePurgesWhatWasPurgedAfterTheSnapshot() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
         let service = env.service()
         let now = Date(timeIntervalSince1970: 1_781_107_200)
-        let r = Resource(companyId: acme.id, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+        let store = env.store, cId = acme.id
+        let eng = try store.hire(companyId: cId, name: "eng-1", role: "engineer", model: "sonnet")
+        let ctx = RefContext(companyId: cId, keyPrefixes: ["ENG"])
+        let content = ContentVault(paths: env.paths)
+        // 1. A file with indexed text, named in an engine-built activity line.
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
                          bytes: 3, sha256: nil, vaultPath: nil, scopeKind: "company", scopeId: nil, readerSet: nil, provenance: Provenance.owner.raw,
                          tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
-        try env.store.writer.write { db in
+        try store.writer.write { db in
             try r.insert(db)
-            _ = try env.store.ingestResource(db: db, r, text: "the pelican text", now: now)
+            _ = try store.ingestResource(db: db, r, text: "the pelican text", now: now)
+            try ActivityEvent(companyId: cId, agentId: nil, turnId: nil, kind: .resource, text: "Added F-1 \"notes.md\" to the library", createdAt: now).insert(db)
         }
-        func doc(_ store: Store) throws -> (body: String?, hits: Int) {
-            try store.writer.read { db in
-                (try String.fetchOne(db, sql: "SELECT body FROM memoryDoc WHERE companyId = ? AND source = 'resource' AND sourceId = ?", arguments: [acme.id, r.id]),
-                 try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM memoryFts WHERE memoryFts MATCH 'pelican'") ?? 0)
+        // 2. A memory entry.
+        guard case .created(let entry) = try store.remember(companyId: cId, by: eng.id, fact: "the heron budget is forty", knownValues: [], now: now) else {
+            Issue.record("the memory entry was not created"); return
+        }
+        // 3. A worktree-diff snapshot, carried by a message.
+        let diffRef = try #require(WorkRef.parse("ENG-1:diff@worktree", context: ctx))
+        var pinned = diffRef
+        let snapId = UUID().uuidString
+        pinned.params["snapshot"] = snapId
+        let companyVault = Vault(paths: env.paths, companyId: cId, content: content)
+        let vaultPath = "snapshots/\(snapId).patch"
+        try FileManager.default.createDirectory(at: companyVault.root.appending(path: "snapshots"), withIntermediateDirectories: true)
+        try Data("+the osprey line\n".utf8).write(to: companyVault.root.appending(path: vaultPath))
+        let message = try env.post(acme, "see the diff")
+        let canonical = Store.unpinned(pinned).canonical
+        try store.writer.write { db in
+            try RefSnapshot(id: snapId, companyId: cId, kind: RefSnapshot.worktreeDiff, cacheKey: "k", vaultPath: vaultPath, sha256: "00", bytes: 17, createdAt: now).insert(db)
+            try MessageRef(id: "mr-d", companyId: cId, messageId: message.id, position: 0, canonical: canonical, kind: pinned.kind.rawValue, refId: pinned.id,
+                           branch: pinned.branch, rev: pinned.rev, params: String(decoding: try JSONEncoder().encode(pinned.params), as: UTF8.self),
+                           accessKind: "company", createdAt: now).insert(db)
+        }
+        struct State: Equatable { var resourceBody: String?; var purged: Bool; var activity: String?; var fact: String?; var memBody: String?; var snapshotPurged: Bool; var hits: Int; var logs: Int }
+        func state(_ s: Store) throws -> State {
+            try s.writer.read { db in
+                State(resourceBody: try String.fetchOne(db, sql: "SELECT body FROM memoryDoc WHERE companyId = ? AND source = 'resource' AND sourceId = ?", arguments: [cId, r.id]),
+                      purged: try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL AND purgeReport IS NOT NULL FROM resource WHERE id = ?", arguments: [r.id]) ?? false,
+                      activity: try String.fetchOne(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND kind = 'resource' ORDER BY id LIMIT 1", arguments: [cId]),
+                      fact: try String.fetchOne(db, sql: "SELECT fact FROM memoryEntry WHERE id = ?", arguments: [entry.id]),
+                      memBody: try String.fetchOne(db, sql: "SELECT body FROM memoryDoc WHERE companyId = ? AND source = 'memory' AND sourceId = ?", arguments: [cId, entry.id]),
+                      snapshotPurged: try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM refSnapshot WHERE id = ?", arguments: [snapId]) ?? false,
+                      hits: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM memoryFts WHERE memoryFts MATCH 'pelican OR heron'") ?? 0,
+                      logs: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM purgeLog WHERE companyId = ?", arguments: [cId]) ?? 0)
             }
         }
-        #expect(try doc(env.store) == ("the pelican text", 1))
+        let before = try state(store)
+        #expect(before.resourceBody == "the pelican text" && !before.purged && before.activity?.contains("notes.md") == true && before.fact == "the heron budget is forty"
+                && before.memBody?.contains("heron") == true && !before.snapshotPurged && before.hits == 2 && before.logs == 0, "\(before)")
         let snapshot = try service.snapshot(reason: .manual)
-        _ = try env.store.purgeResource(companyId: acme.id, number: 1, backups: [], contentVault: ContentVault(paths: env.paths), paths: env.paths,
-                                        now: now.addingTimeInterval(60), owner: .test)
-        #expect(try doc(env.store) == ("", 0))
-        try env.store.close()
+        // The live purges, then a purge-log row no restore can redo (an artifact is a live record, not purgeable content).
+        let owner = try OwnerPrincipal.mint()
+        let later = now.addingTimeInterval(60)
+        _ = try store.purge(companyId: cId, ref: try #require(WorkRef.parse("F-1", context: ctx)), contentVault: content, paths: env.paths, now: later, owner: owner)
+        _ = try store.purge(companyId: cId, ref: try #require(WorkRef.parse("mem:\(entry.number)", context: ctx)), contentVault: content, paths: env.paths, now: later, owner: owner)
+        _ = try store.purge(companyId: cId, ref: pinned, contentVault: content, paths: env.paths, now: later, owner: owner)
+        try store.writer.write { try PurgeLog(companyId: cId, canonical: "AR-9", vaultPaths: "[]", gitRefs: "[]", backupsFlagged: "[]", createdAt: later).insert($0) }
+        let gone = State(resourceBody: "", purged: true, activity: "Added F-1 [purged F-1] to the library", fact: "", memBody: "", snapshotPurged: true, hits: 0, logs: 4)
+        let afterPurge = try state(store)
+        #expect(afterPurge == gone, "\(afterPurge)")
+        try store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
-        let row = try restored.writer.read { db in
-            try Row.fetchOne(db, sql: "SELECT purgedAt, purgeReport FROM resource WHERE companyId = ? AND id = ?", arguments: [acme.id, r.id])
-        }
-        #expect(row?["purgedAt"] as Date? != nil && (row?["purgeReport"] as String?)?.isEmpty == false, "the tombstone is carried")
-        #expect(try doc(restored) == ("", 0), "the snapshot's copy of the text is purged again")
-        #expect(outcome.warnings.contains { $0.contains("purged") }, "\(outcome.warnings)")
-        // The purged resource reads as purged (never its text) through the owner's own target lookup.
-        #expect(throws: ResourceError.self) { try restored.writer.read { db in _ = try Store.ownerTarget(db: db, companyId: acme.id, number: 1, allowPurged: false, allowChild: false) } }
+        let afterRestore = try state(restored)
+        #expect(afterRestore == gone, "after the restore: \(afterRestore)")
+        // The purged resource reads as purged through the owner's own target lookup; the restore note counts what it redid and
+        // names what it could not.
+        #expect(throws: ResourceError.self) { try restored.writer.read { db in _ = try Store.ownerTarget(db: db, companyId: cId, number: 1, allowPurged: false, allowChild: false) } }
+        #expect(outcome.warnings.contains { $0.contains("purged again") && $0.contains("3 ref purge") }, "\(outcome.warnings)")
+        #expect(outcome.warnings.contains { $0.contains("AR-9") && $0.contains("could not") }, "\(outcome.warnings)")
     }
 
     /// A taint hold placed after the snapshot holds the restored company too, a hold the snapshot has stays although the live

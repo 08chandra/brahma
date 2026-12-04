@@ -453,59 +453,50 @@ struct RestoreCarry {
         for id in agentIds { try db.execute(sql: "UPDATE agent SET fullReview = 1 WHERE id = ?", arguments: [id]) }
     }
 
-    /// Final wave B4 item 29 (DB audit §6, "restoring a pre-purge snapshot resurrects purged text"): a resource the live database
-    /// records as purged is purged again in the restored database before it opens — the tombstone (`purgedAt`, `purgeReport`) is
-    /// carried, the row's mirror/url/index fields are cleared as `purgeResource` clears them, its `resource` memory docs are
-    /// tombstoned (the FTS triggers drop their terms; the index is optimized) under `secure_delete`, and every `purgeLog` row is
-    /// carried with its message refs set `purged`. The vault bytes and mirror files are the live data home's (a restore with files
+    /// Final wave B4 item 29 (DB audit §6, "restoring a pre-purge snapshot resurrects purged text"), controller Ruling FW-29b: what
+    /// the live database purged after the snapshot is purged again in the restored database before it opens, by the REAL purge
+    /// routines (`Store.rePurgeResource`, `Store.rePurgeRef`: row tombstones, shown names scrubbed from the snapshot's own values,
+    /// folder recounts, doc tombstones, snapshot and cache `purgedAt`, vouches withdrawn), under `secure_delete`, the memory indexes
+    /// optimized once. Every `purgeLog` row is carried with its message refs set `purged`; one whose purge cannot be run again is
+    /// named in the owner's note and never counted. The vault bytes and mirror files are the live data home's (a restore with files
     /// is noted for the owner). Returns the owner's notes.
     static func carryPurges(_ resources: [PurgedResource], _ logs: [PurgeLogRow], into db: Database, now: Date) throws -> [String] {
         guard !resources.isEmpty || !logs.isEmpty else { return [] }
-        var notes: [String] = []
         try db.execute(sql: "PRAGMA secure_delete = ON")
-        var rePurged = 0
+        var rePurged = 0, redone = 0
+        var failed: [String] = []
         if try db.tableExists("resource"), try db.columns(in: "resource").contains(where: { $0.name == "purgedAt" }) {
             for r in resources {
-                guard let wasPurged = try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM resource WHERE companyId = ? AND id = ?",
-                                                        arguments: [r.companyId, r.id]) else { continue }
-                try db.execute(sql: """
-                    UPDATE resource SET purgedAt = COALESCE(purgedAt, ?), purgeReport = COALESCE(purgeReport, ?),
-                      mirrorPath = NULL, mirrorSha256 = NULL, textIndexed = 0, url = NULL,
-                      displayName = CASE WHEN kind = 'link' THEN '[purged]' ELSE displayName END,
-                      sourceDetail = CASE WHEN kind = 'link' THEN NULL ELSE sourceDetail END,
-                      updatedAt = ?
-                    WHERE companyId = ? AND id = ?
-                    """, arguments: [r.purgedAt, r.purgeReport, now, r.companyId, r.id])
-                if try db.tableExists("memoryDoc") {
-                    try db.execute(sql: """
-                        UPDATE memoryDoc SET title = '[purged]', body = '', removedAt = COALESCE(removedAt, ?), updatedAt = ?
-                        WHERE companyId = ? AND source = 'resource' AND sourceId = ? AND (body <> '' OR removedAt IS NULL)
-                        """, arguments: [now, now, r.companyId, r.id])
-                }
-                if !wasPurged { rePurged += 1 }
-            }
-            if rePurged > 0, try db.tableExists("memoryFts") {
-                try db.execute(sql: "INSERT INTO memoryFts(memoryFts) VALUES('optimize')")
+                guard let row = try Resource.fetchOne(db, sql: "SELECT * FROM resource WHERE companyId = ? AND id = ?", arguments: [r.companyId, r.id]),
+                      row.purgedAt == nil else { continue }
+                try Store.rePurgeResource(db: db, row, purgedAt: r.purgedAt, reportText: r.purgeReport, now: now, redact: { $0 })
+                rePurged += 1
             }
         }
-        var logged = 0
         if try db.tableExists("purgeLog") {
             for l in logs {
+                guard try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM company WHERE id = ?)", arguments: [l.companyId]) == true else { continue }
                 try db.execute(sql: """
-                    INSERT OR IGNORE INTO purgeLog (id, companyId, canonical, vaultPaths, gitRefs, backupsFlagged, createdAt) SELECT ?, ?, ?, ?, ?, ?, ?
-                    WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
-                    """, arguments: [l.id, l.companyId, l.canonical, l.vaultPaths, l.gitRefs, l.backupsFlagged, l.createdAt, l.companyId])
-                if db.changesCount > 0 {
-                    logged += 1
-                    if try db.tableExists("messageRef") {
-                        try db.execute(sql: "UPDATE messageRef SET state = 'purged' WHERE companyId = ? AND canonical = ?", arguments: [l.companyId, l.canonical])
-                    }
+                    INSERT OR IGNORE INTO purgeLog (id, companyId, canonical, vaultPaths, gitRefs, backupsFlagged, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [l.id, l.companyId, l.canonical, l.vaultPaths, l.gitRefs, l.backupsFlagged, l.createdAt])
+                if try db.tableExists("messageRef") {
+                    try db.execute(sql: "UPDATE messageRef SET state = 'purged' WHERE companyId = ? AND canonical = ?", arguments: [l.companyId, l.canonical])
+                }
+                switch try Store.rePurgeRef(db: db, companyId: l.companyId, canonical: l.canonical, now: now) {
+                case .redone: redone += 1
+                case .cannot(let why): failed.append("\(Store.flat(l.canonical, max: 120)) (\(why))")
                 }
             }
         }
-        if rePurged > 0 || logged > 0 {
-            notes.append("\(rePurged) resource(s) and \(logged) ref purge(s) made after the snapshot were purged again in the restored database; "
+        if (rePurged > 0 || redone > 0), try db.tableExists("memoryFts") { try Store.optimizeMemoryFts(db: db) }
+        var notes: [String] = []
+        if rePurged > 0 || redone > 0 {
+            notes.append("\(rePurged) resource(s) and \(redone) ref purge(s) made after the snapshot were purged again in the restored database; "
                 + "files restored alongside it (vault copies, mirrors) are not covered — purge them again if the restore brought files back")
+        }
+        if !failed.isEmpty {
+            notes.append("\(failed.count) purge(s) made after the snapshot could not be run again in the restored database and are NOT purged there: "
+                + failed.joined(separator: "; ") + " — purge them again")
         }
         return notes
     }
