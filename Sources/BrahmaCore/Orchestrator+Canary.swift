@@ -12,8 +12,9 @@ public struct SandboxCanaryGate: Sendable {
     public var osVersion: @Sendable () -> String
     /// The fingerprint is a `stat`, cached this many awake seconds (the probe file's digest too).
     public var fingerprintCacheSeconds: Double = 5
-    /// The owner's canary probe file's digest (`CanaryProbes.digest`): part of every canary key, so an edit needs a new pass.
-    public var probesDigest: @Sendable (BrahmaPaths) -> String = { CanaryProbes.digest(paths: $0) }
+    /// The probe set's digest (`CanaryProbeSet.keyDigest`: the built-in templates, the generator, the canary profile's shape and
+    /// the owner's optional probe file): part of every canary key, so a new template, rule or owner edit needs a new pass.
+    public var probesDigest: @Sendable (BrahmaPaths) -> String = { SandboxCanary.keyDigest(paths: $0, baseline: nil) }
 
     public init(canary: any SandboxCanaryRunning, runner: any TurnRunning, claudePath: String, retryAfter: TimeInterval = 600,
                 fingerprint: @escaping @Sendable (String) throws -> CLIFingerprint = { try CLIFingerprint.of(claudePath: $0) },
@@ -48,9 +49,9 @@ extension Orchestrator {
         return fp
     }
 
-    /// The canary key of a sandboxed turn of this shape: the CLI build and the owner's probe file
-    /// (`CanaryProbes.keyFingerprint`, both cached for 5 s of awake time), the shape, this macOS. A missing or invalid probe
-    /// file has a digest no canary row ever carries, so the turn stays blocked (fail closed).
+    /// The canary key of a sandboxed turn of this shape: the CLI build and the probe set's digest
+    /// (`CanaryProbes.keyFingerprint`, both cached for 5 s of awake time), the shape, this macOS. A refused owner probe
+    /// file has a digest no canary row ever carries, so the turn stays blocked (fail closed); a missing one is "none" (B13).
     func canaryKey(gate: SandboxCanaryGate, shape: String) throws -> SandboxCanaryKey {
         let fp = try cliFingerprint(gate: gate)
         let now = AwakeTime.uptime()

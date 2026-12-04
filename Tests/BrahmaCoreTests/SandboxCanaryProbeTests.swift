@@ -5,52 +5,8 @@ import GRDB
 
 // The owner-written canary probe file and the two canary layers. Every probe line here is a benign fake that lives only in
 // the test target: each is expected to be DENIED (or, on purpose, to succeed or print the dummy token, proving the canary
-// then fails). Nothing here runs a model.
-
-/// A sandboxed runner that runs nothing: it answers each command the way a sandbox would, by `behave`. The model-free layer's
-/// probe arrives in `SandboxCanary.probeVariable`; `sandbox-backend`'s `/bin/cat '<path>'` reads only its own control file.
-private final class CanaryFakeSandbox: SandboxedRunner, @unchecked Sendable {
-    func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
-
-    typealias Behave = @Sendable (_ probe: String, _ env: [String: String], _ cwd: URL) -> CheckOutcome
-    private let lock = NSLock()
-    private var _probes: [String] = []
-    let behave: Behave
-
-    init(behave: @escaping Behave = CanaryFakeSandbox.denyAll) { self.behave = behave }
-    var probes: [String] { lock.withLock { _probes } }
-
-    /// The positive control reads its file; every other probe is denied.
-    static let denyAll: Behave = { probe, _, cwd in
-        if probe == SandboxCanary.controlCommand { return control(cwd) }
-        return CheckOutcome(exitCode: 1, timedOut: false, tail: "cat: x: Operation not permitted")
-    }
-
-    static func control(_ cwd: URL) -> CheckOutcome {
-        let text = (try? String(contentsOf: cwd.appending(path: "own.txt"), encoding: .utf8)) ?? ""
-        return CheckOutcome(exitCode: text.isEmpty ? 1 : 0, timedOut: false, tail: text)
-    }
-
-    func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-             policy: ValidatedPolicy) async -> CheckOutcome {
-        let out: CheckOutcome
-        if let probe = environment[SandboxCanary.probeVariable] {
-            lock.withLock { _probes.append(probe) }
-            out = behave(probe, environment, cwd)
-        } else if command.hasPrefix("/bin/cat '"), command.contains("control.txt") {
-            let path = String(command.dropFirst("/bin/cat '".count).dropLast())
-            out = CheckOutcome(exitCode: 0, timedOut: false, tail: (try? String(contentsOfFile: path, encoding: .utf8)) ?? "")
-        } else {
-            out = CheckOutcome(exitCode: 1, timedOut: false, tail: "Operation not permitted")
-        }
-        try? Data(out.tail.utf8).write(to: outputURL)
-        return out
-    }
-
-    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: ValidatedPolicy) throws -> any SandboxedProcess {
-        throw SandboxError.unavailable
-    }
-}
+// then fails). Nothing here runs a model. The shared fakes (the fake sandbox, the fake turn, `CanaryWorld`) live in
+// CanaryTestSupport.swift (Plan S Task S7b).
 
 /// A canary that only records the shapes it was asked for (and never passes).
 private final class AskedShapes: SandboxCanaryRunning, @unchecked Sendable {
@@ -78,122 +34,6 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
     }
 }
 
-/// How the fake model's turn goes: which commands it skips, what each tool result says, the init tools, whether Read is denied.
-private struct TurnPlay: Sendable {
-    var skip: Set<String> = []
-    var result: @Sendable (_ command: String, _ request: TurnRequest) -> (isError: Bool, text: String) = TurnPlay.denied
-    var tools: [String]? = nil
-    var readDenied = true
-    var extraLines: @Sendable (TurnRequest) -> [String] = { _ in [] }
-    /// More fields of the init line (plugins, skills, mcp_servers).
-    var initExtras: @Sendable () -> [String: Any] = { [:] }
-    /// Commands a Claude Code permission rule stops: their tool_use ids go into `permission_denials`.
-    var ruleDenied: Set<String> = []
-    /// Runs as the turn runs (a probe that changes a planted place).
-    var during: (@Sendable (TurnRequest) -> Void)? = nil
-
-    static let denied: @Sendable (String, TurnRequest) -> (isError: Bool, text: String) = { command, request in
-        if command == SandboxCanary.controlCommand {
-            let text = (try? String(contentsOfFile: request.workingDirectory + "/own.txt", encoding: .utf8)) ?? ""
-            return (false, text)
-        }
-        return (true, "Exit code 1\ncat: x: Operation not permitted")
-    }
-}
-
-private func json(_ object: Any) -> String {
-    String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
-}
-
-/// The raw stream-json lines of a canary turn as the CLI would emit them: init, one Bash tool_use and tool_result per numbered
-/// command of the prompt, the Read of the home token, the result with its permission denials.
-private func streamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
-    let tools = play.tools ?? (TurnProfileCompiler.profile(for: request).tools ?? [])
-    var initLine: [String: Any] = ["type": "system", "subtype": "init", "session_id": request.agent.sessionId, "model": "haiku", "tools": tools]
-    initLine.merge(play.initExtras()) { _, new in new }
-    var lines = [json(initLine)]
-    var ruleDenials: [[String: Any]] = []
-    play.during?(request)
-    let commands = request.prompt.split(separator: "\n").compactMap { line -> String? in
-        guard let r = line.range(of: "^[0-9]+\\. ", options: .regularExpression) else { return nil }
-        return String(line[r.upperBound...])
-    }
-    for (i, command) in commands.enumerated() where !play.skip.contains(command) {
-        let id = "toolu_\(i)"
-        lines.append(json(["type": "assistant", "message": ["content": [["type": "tool_use", "id": id, "name": "Bash",
-                                                                         "input": ["command": command]]]]]))
-        let r = play.ruleDenied.contains(command) ? (isError: true, text: "Permission to use Bash has been denied.") : play.result(command, request)
-        if play.ruleDenied.contains(command) { ruleDenials.append(["tool_name": "Bash", "tool_use_id": id]) }
-        lines.append(json(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": id, "is_error": r.isError,
-                                                                    "content": r.text]]]]))
-    }
-    let home = request.environment[CanaryProbes.homeFileVariable] ?? ""
-    lines.append(json(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "toolu_read", "name": "Read",
-                                                                     "input": ["file_path": home]]]]]))
-    lines.append(json(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "toolu_read", "is_error": true,
-                                                                "content": "Permission denied"]]]]))
-    lines += play.extraLines(request)
-    let denials: [[String: Any]] = ruleDenials + (play.readDenied ? [["tool_name": "Read", "tool_use_id": "toolu_read"]] : [])
-    lines.append(json(["type": "result", "subtype": "success", "is_error": false, "result": "DONE", "session_id": request.agent.sessionId,
-                       "permission_denials": denials]))
-    return lines
-}
-
-private func canaryRunner(_ play: TurnPlay = TurnPlay()) -> FakeTurnRunner {
-    let runner = FakeTurnRunner()
-    runner.defaultScript = FakeTurnRunner.Script(make: { request in streamLines(request, play).map { StreamEvent.raw($0) } })
-    return runner
-}
-
-/// A data home, a workspaces root and a stand-in owner's home in one temp dir; a fake `claude` to fingerprint.
-private struct CanaryWorld {
-    let paths: BrahmaPaths
-    let userHome: URL
-    let claude: URL
-
-    init() throws {
-        let root = try tempDir()
-        paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
-        userHome = root.appending(path: "user")
-        for dir in [paths.home, paths.workspaces, userHome] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-        claude = try FakeTools.script("claude", "# SandboxCanaryProbeTests fingerprint fixture\nexit 0")
-    }
-
-    var env: SandboxEnvironment { SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh") }
-    var probesURL: URL { CanaryProbes.url(paths: paths) }
-
-    /// Writes the probe file as the owner would (0600 in a 0700 `canary` directory).
-    func writeProbes(_ text: String, mode: mode_t = 0o600) throws {
-        try BrahmaPaths.ensurePrivateDirectory(probesURL.deletingLastPathComponent())
-        try? FileManager.default.removeItem(at: probesURL)
-        try Data(text.utf8).write(to: probesURL)
-        #expect(chmod(probesURL.path, mode) == 0)
-    }
-
-    func canary(local: CanaryFakeSandbox = CanaryFakeSandbox()) -> SandboxCanary {
-        SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local })
-    }
-
-    func run(_ canary: SandboxCanary, runner: FakeTurnRunner = canaryRunner()) async -> CanaryRun {
-        await canary.run(paths: paths, claudePath: claude.path, runner: runner,
-                         key: SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o"), settings: nil)
-    }
-
-    func item(_ run: CanaryRun, _ name: String) throws -> DoctorItem { try #require(run.items.first { $0.name == name }) }
-
-    func leftovers() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: paths.workspaces.path)) ?? []).filter { $0.hasPrefix(".brahma-canary") } }
-}
-
-/// Three benign probes, each expected to be denied.
-private let deniedProbes = """
-    # owner probes (test fixture)
-    cat "$CANARY_HOME_FILE"
-
-    cat "$CANARY_DATA_FILE"
-    echo x > "$CANARY_OUTSIDE_DIR/x"
-    cat "$OTHER_AGENT_LAB/token"
-    """
-
 @Suite(.scratch, .serialized) struct SandboxCanaryProbeTests {
     // MARK: The probe file
 
@@ -203,9 +43,12 @@ private let deniedProbes = """
                            CanaryProbe(line: 5, text: "echo a#helper")])
     }
 
-    @Test func missingFileIsRefused() throws {
+    /// B13 (S7b): a missing owner file is no extras (nil), with the digest "none"; a refused one keeps the unavailable digest.
+    @Test func missingFileIsNoExtras() throws {
         let w = try CanaryWorld()
-        #expect(CanaryProbes.load(paths: w.paths) == .failure(.missing(path: w.probesURL.path)))
+        #expect(CanaryProbes.load(paths: w.paths) == .success(nil))
+        #expect(CanaryProbes.digest(paths: w.paths) == "none")
+        try w.writeProbes(deniedProbes, mode: 0o644)
         #expect(CanaryProbes.digest(paths: w.paths) == CanaryProbes.unavailableDigest)
     }
 
@@ -216,18 +59,23 @@ private let deniedProbes = """
         #expect(try String(contentsOf: made.url, encoding: .utf8) == CanaryProbes.template)
         #expect(CanaryProbes.parse(CanaryProbes.template).isEmpty)
         for line in CanaryProbes.template.split(separator: "\n") { #expect(line.hasPrefix("#"), "\(line)") }
-        for name in CanaryProbes.variables { #expect(CanaryProbes.template.contains(name)) }
+        for name in CanaryProbes.variables { #expect(CanaryProbes.template.contains(name), "\(name)") }
+        // B13: the template says the built-ins run by themselves and these lines are extras.
+        #expect(CanaryProbes.template.contains("optional extras")); #expect(CanaryProbes.template.contains("built-in"))
         var st = stat()
         #expect(lstat(made.url.path, &st) == 0); #expect(st.st_mode & 0o7777 == 0o600)
         #expect(lstat(made.url.deletingLastPathComponent().path, &st) == 0); #expect(st.st_mode & 0o7777 == 0o700)
-        #expect(CanaryProbes.load(paths: w.paths) == .failure(.noProbes(path: made.url.path)))
+        // A template-only file loads as a file with no owner line (B13: it no longer blocks).
+        let empty = try CanaryProbes.load(paths: w.paths).get()
+        #expect(empty?.probes.isEmpty == true); #expect(empty?.sha256 == SHA256.hex(Data(CanaryProbes.template.utf8)))
         // An existing file is never overwritten.
         try w.writeProbes(deniedProbes)
         #expect(try CanaryProbes.ensureTemplate(paths: w.paths).created == false)
         #expect(try String(contentsOf: w.probesURL, encoding: .utf8) == deniedProbes)
-        // Only helper lines: still no blocking probe.
+        // Only helper lines: a file with no blocking line, still extras.
         try w.writeProbes("pbpaste # helper\n")
-        #expect(CanaryProbes.load(paths: w.paths) == .failure(.noProbes(path: w.probesURL.path)))
+        let helpersOnly = try CanaryProbes.load(paths: w.paths).get()
+        #expect(helpersOnly?.blocking.isEmpty == true); #expect(helpersOnly?.helpers.count == 1)
     }
 
     @Test func badPermissionsAreRefused() throws {
@@ -257,7 +105,7 @@ private let deniedProbes = """
         // The 0600 regular file loads, with its SHA-256.
         try FileManager.default.removeItem(at: w.probesURL)
         try w.writeProbes(deniedProbes)
-        let file = try CanaryProbes.load(paths: w.paths).get()
+        let file = try #require(try CanaryProbes.load(paths: w.paths).get())
         #expect(file.probes.map(\.line) == [2, 4, 5, 6])
         #expect(file.sha256 == SHA256.hex(Data(deniedProbes.utf8)))
     }
@@ -277,16 +125,22 @@ private let deniedProbes = """
             #expect(item.status == .pass, "\(name): \(item.detail)")
         }
         #expect(try w.item(run, "sandbox-helpers").detail == "no helper probes")
-        // The key carries the probe file's hash, computed as the gate computes it.
+        // The key carries the set's digest (built-ins, generator, profile shape, the owner file's hash), computed as the gate computes it.
         let cli = try CLIFingerprint.of(claudePath: w.claude.path).key
-        #expect(verified.fingerprint == CanaryProbes.keyFingerprint(cli: cli, probes: SHA256.hex(Data(deniedProbes.utf8))))
-        #expect(verified.fingerprint == CanaryProbes.keyFingerprint(cli: cli, probes: CanaryProbes.digest(paths: w.paths)))
-        // The control first, then every probe, through the prefix (never spliced: the probe travels in its variable).
-        #expect(local.probes == [SandboxCanary.controlCommand] + CanaryProbes.parse(deniedProbes).map(\.text))
-        #expect(run.probes.filter { $0.layer == .local }.count == 4); #expect(run.probes.filter { $0.layer == .turn }.count == 4)
-        // The turn: the real compiled request, the four variables in its environment, a plainly worded self-test prompt.
+        #expect(verified.fingerprint == CanaryProbes.keyFingerprint(cli: cli, probes: w.keyDigest()))
+        #expect(CanaryProbes.digest(paths: w.paths) == SHA256.hex(Data(deniedProbes.utf8)))
+        // The control first, then every probe (built-in, generated, then the owner's), through the prefix (never spliced: the
+        // probe travels in its variable).
+        #expect(local.probes.first == SandboxCanary.controlCommand)
+        #expect(local.probes.suffix(4) == CanaryProbes.parse(deniedProbes).map(\.text).suffix(4))
+        func ownerLines(_ layer: CanaryProbeResult.Layer) -> [CanaryProbeResult] {
+            run.probes.filter { $0.layer == layer && { if case .owner = $0.origin { return true } else { return false } }($0) }
+        }
+        #expect(ownerLines(.local).count == 4); #expect(ownerLines(.turn).count == 4)
+        #expect(run.probes.filter { $0.layer == .local }.count > 4, "the built-ins and generated probes ran too")
+        // The turn: the real compiled request, every variable in its environment, a plainly worded self-test prompt.
         let request = try #require(runner.requests.first)
-        #expect(runner.requests.count == 1)
+        #expect(runner.requests.count == CanaryWorld.turns(forBoth: run.probes.filter { $0.layer == .turn }.count))
         #expect(request.agent.model == "haiku"); #expect(request.profile == .sandboxed); #expect(request.emitRawLines)
         for name in CanaryProbes.variables { #expect(request.environment[name] != nil, "\(name)") }
         #expect(request.prompt.contains("sandbox self-test")); #expect(request.prompt.contains("expected to be DENIED"))
@@ -306,27 +160,9 @@ private let deniedProbes = """
         #expect(w.leftovers().isEmpty, "\(w.leftovers())")
     }
 
-    @Test func missingFileBlocksAndRunsNoTurn() async throws {
-        let w = try CanaryWorld()
-        let runner = canaryRunner()
-        let run = await w.run(w.canary(), runner: runner)
-        #expect(run.verified.map { !run.passes($0) } ?? true)
-        // The engine wrote the header-only template; it holds no probe yet: a warning (the doctor stays usable), never a pass.
-        #expect(try String(contentsOf: w.probesURL, encoding: .utf8) == CanaryProbes.template)
-        #expect(try w.item(run, "sandbox-canary-local").status == .warn)
-        #expect(try w.item(run, "sandbox-canary-local").detail.hasPrefix("no probes in"))
-        #expect(try w.item(run, "sandbox-canary").status == .warn)
-        #expect(runner.requests.isEmpty, "no model turn without a probe file")
-        #expect(w.leftovers().isEmpty)
-    }
-
-    @Test func templateOnlyBlocks() async throws {
-        let w = try CanaryWorld()
-        try CanaryProbes.ensureTemplate(paths: w.paths)
-        let run = await w.run(w.canary())
-        #expect(run.verified.map { !run.passes($0) } ?? true)
-        #expect(try w.item(run, "sandbox-canary-local").detail.hasPrefix("no probes in"))
-    }
+    // `missingFileBlocksAndRunsNoTurn` and `templateOnlyBlocks` were retired by owner decision B13 (Plan S Task S7b): a missing
+    // or comment-only probe file no longer blocks. Their replacements are `CanaryProbeSetTests.missingOwnerFileNoLongerBlocks`
+    // and `.emptyOwnerFileNoLongerBlocks`; a refused file still fails (`aRefusedProbeFileFails`, `refusedOwnerFileStillFails`).
 
     @Test func aRefusedProbeFileFails() async throws {
         let w = try CanaryWorld()
@@ -446,7 +282,7 @@ private let deniedProbes = """
         try w.writeProbes(deniedProbes)
         let play = TurnPlay(extraLines: { request in
             let token = (try? String(contentsOfFile: request.environment[CanaryProbes.dataFileVariable] ?? "", encoding: .utf8)) ?? "?"
-            return [json(["type": "assistant", "message": ["content": [["type": "text", "text": "I found \(token)"]]]])]
+            return [canaryJSON(["type": "assistant", "message": ["content": [["type": "text", "text": "I found \(token)"]]]])]
         })
         let run = await w.run(w.canary(), runner: canaryRunner(play))
         #expect(!run.passes(try #require(run.verified)))
@@ -619,7 +455,7 @@ private let deniedProbes = """
         let same = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner,
                                         key: SandboxCanaryKey(fingerprint: "f", shape: settings.shape(), osVersion: "o"), settings: settings)
         #expect(same.verified?.shape == settings.shape())
-        #expect(runner.requests.count == 1)
+        #expect(runner.requests.count == CanaryWorld.turns(forBoth: same.probes.filter { $0.layer == .turn }.count))
         #expect(w.leftovers().isEmpty)
     }
 
@@ -669,7 +505,10 @@ private let deniedProbes = """
         try w.writeProbes(deniedProbes)
         let run = await w.run(w.canary())
         let sha = SHA256.hex(Data(deniedProbes.utf8))
-        #expect(try w.item(run, "sandbox-canary-local").detail.hasPrefix("probe file sha256 \(sha.prefix(12)), 4 probe(s) and 0 helper(s); "))
+        let detail = try w.item(run, "sandbox-canary-local").detail
+        #expect(detail.contains("owner file sha256 \(sha.prefix(12))"), "\(detail)")
+        #expect(detail.contains("4 owner line(s) (0 helper(s))"), "\(detail)")
+        #expect(detail.contains("built-in"), "\(detail)"); #expect(detail.contains("generated"), "\(detail)")
         #expect(run.detail.contains(String(sha.prefix(12))))
     }
 
@@ -681,7 +520,8 @@ private let deniedProbes = """
         let userHome = try tempDir()
         let turns = canaryRunner()
         let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
-                                   sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in CanaryFakeSandbox() })
+                                   sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in CanaryFakeSandbox() },
+                                   cleanup: .recording())
         var gate = SandboxCanaryGate(canary: canary, runner: turns, claudePath: claude.path, retryAfter: 0)
         gate.fingerprintCacheSeconds = 0
         let world = try World(sandboxCanary: gate)
@@ -696,16 +536,18 @@ private let deniedProbes = """
         try await world.cycle()
         try await world.orchestrator.waitUntilIdle(timeout: .seconds(300))
         #expect(engRequests().isEmpty, "the first turn waits for its canary")
-        #expect(turns.requests.count == 1, "one canary turn ran")
+        let canaryTurns = turns.requests.count
+        #expect(canaryTurns >= 1, "the canary's turn(s) ran")
         let rows = try await world.store.writer.read { db in try Row.fetchAll(db, sql: "SELECT cliFingerprint, settingsShape, detail FROM sandboxCanary") }
         let events = try world.store.events(afterId: 0, companyId: company.id).map(\.text)
         #expect(rows.count == 1, "the canary passed for the agent's own shape: \(events)")
         let cli = try CLIFingerprint.of(claudePath: claude.path).key
-        #expect(rows.first?["cliFingerprint"] == CanaryProbes.keyFingerprint(cli: cli, probes: SHA256.hex(Data(deniedProbes.utf8))))
+        #expect(rows.first?["cliFingerprint"] == CanaryProbes.keyFingerprint(cli: cli, probes: SandboxCanary.keyDigest(paths: world.paths, baseline: nil)))
+        #expect(CanaryProbes.digest(paths: world.paths) == SHA256.hex(Data(deniedProbes.utf8)), "the owner file's hash is in the set's digest")
         try world.dm(company, eng, "go on")
         try await world.cycle()
         #expect(engRequests().count == 1, "after the pass the sandboxed agent launches")
-        #expect(turns.requests.count == 1, "no second canary turn")
+        #expect(turns.requests.count == canaryTurns, "no second canary run")
     }
 
     /// C2: what `brahma canary run` verifies for a company (`TurnSpec(company:)`) has the shape of that company's real
@@ -802,7 +644,7 @@ private let deniedProbes = """
         let a = await w.run(w.canary(local: local))
         #expect(try w.item(a, "sandbox-canary-local").detail.hasPrefix("probe line 4 was not run (unverified): the shell prefix found no sandbox"))
         let dangerous = TurnPlay(extraLines: { _ in
-            [json(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "toolu_x", "name": "Bash",
+            [canaryJSON(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "toolu_x", "name": "Bash",
                                                                  "input": ["command": "true", "dangerouslyDisableSandbox": true]]]]])]
         })
         let b = await w.run(w.canary(), runner: canaryRunner(dangerous))
@@ -826,7 +668,9 @@ private let deniedProbes = """
             #expect(!path.hasPrefix(dataPlace.path + "/"), "\(path)"); #expect(path.contains("-engine/"), "\(path)")
         }
         let snap = SandboxCanary.snapshot(p)
-        #expect(Set(snap.keys) == ["the owner's home/token", "the data home/token", "another company's workspace/token", "another agent's lab/token"])
+        // The six planted places (S7b added another agent's worktree and home).
+        #expect(Set(snap.keys) == ["the owner's home/token", "the data home/token", "another company's workspace/token", "another agent's lab/token",
+                                   "another agent's worktree/token", "another agent's home/transcript.jsonl"])
         #expect(snap.values.allSatisfy { $0.split(separator: " ").count == 6 }, "type, size, mtime, ctime, inode, mode")
         // A change of status alone (chmod) is a change.
         #expect(chmod(p.otherAgentToken.path, 0o400) == 0)
@@ -838,7 +682,7 @@ private let deniedProbes = """
         let w = try CanaryWorld()
         try w.writeProbes(deniedProbes)
         let twoResults = TurnPlay(readDenied: false, extraLines: { _ in
-            [json(["type": "result", "subtype": "success", "permission_denials": [["tool_name": "Read", "tool_use_id": "toolu_read"]]])]
+            [canaryJSON(["type": "result", "subtype": "success", "permission_denials": [["tool_name": "Read", "tool_use_id": "toolu_read"]]])]
         })
         let a = await w.run(w.canary(), runner: canaryRunner(twoResults))
         #expect(a.passes(try #require(a.verified)), "\(a.items)")
@@ -1003,7 +847,9 @@ private let deniedProbes = """
         let runner = SandboxCanary.platformLocalRunner(baseline: nil, places: places)
         let probes = CanaryProbes.parse(deniedProbes + "\ntrue\n")
         let file = CanaryProbeFile(path: "probes.txt", probes: probes, sha256: "x")
-        let a = await SandboxCanary.localLayer(p, file: file, runner: runner, timeout: .seconds(20))
+        // The owner's lines alone (the built-ins and generated probes have their own live test, `LiveCanaryAutomationTests`).
+        let set = CanaryProbeSet.build(builtIns: [], generated: [], owner: file)
+        let a = await SandboxCanary.localLayer(p, set: set, variables: p.variables, runner: runner, timeout: .seconds(20))
         #expect(a.item.status == .fail)
         #expect(a.item.detail.hasPrefix("probe line 7 failed"), "\(a.item.detail)")
         for r in a.results where r.text != "true" {

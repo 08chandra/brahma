@@ -73,6 +73,12 @@ public struct ToolPaths: Sendable, Equatable {
     public static let fixedUnzip = "/usr/bin/unzip"
     public static let fixedTar = "/usr/bin/tar"
     public static let preferredCurl = "/usr/bin/curl"
+    /// The fixed system tools the sandbox canary's engine-side cleanup runs (Plan S Task S7b, `CanaryCleanup.live`): never
+    /// looked up, never inside a sandbox.
+    public static let fixedLaunchctl = "/bin/launchctl"
+    public static let fixedAt = "/usr/bin/at"
+    public static let fixedAtrm = "/usr/bin/atrm"
+    public static let fixedDefaults = "/usr/bin/defaults"
     /// The macOS xcrun shim, replaced by its real target.
     public static let gitShim = "/usr/bin/git"
     /// git 2.43: `--attr-source` reaches the child git processes a command spawns (3a's floor).

@@ -92,12 +92,13 @@ public enum Doctor {
         items.append(sideloadItem(path: managedSettingsPath, preferences: managedPreferencesPath.map { [$0] } ?? managedPreferencePaths()))
         items.append(collabToolsItem())
         if let sandbox { items.append(await pluginDetailsItem(claudePath: claudePath, sandbox: sandbox)) }
-        // The sandbox canary (Task 3): `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`, `sandbox-helpers`. The doctor only reports them; the
-        // engine's per-launch gate records a pass for the shapes its turns use.
+        // The sandbox canary (Task 3): `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`, `sandbox-helpers` and
+        // `sandbox-rules` (S7b, B16). The doctor only reports them; the engine's per-launch gate records a pass for the shapes
+        // its turns use.
         if let canary, let canaryPaths {
-            // The doctor asks about no turn's shape (it records nothing): the key names this CLI build, the probe file and
+            // The doctor asks about no turn's shape (it records nothing): the key names this CLI build, the probe set and
             // macOS only, computed as the gate computes it.
-            let digest = await execBlocking.run { CanaryProbes.digest(paths: canaryPaths) }
+            let digest = await execBlocking.run { SandboxCanary.keyDigest(paths: canaryPaths, baseline: nil) }
             let cli = (try? CLIFingerprint.of(claudePath: claudePath))?.key ?? "unavailable"
             let key = SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: cli, probes: digest),
                                        shape: "doctor", osVersion: ProcessInfo.processInfo.operatingSystemVersionString)

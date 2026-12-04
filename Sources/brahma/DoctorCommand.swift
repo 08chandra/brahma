@@ -21,7 +21,8 @@ struct Doctor: AsyncParsableCommand {
             report = await BrahmaCore.Doctor.run(claudePath: claude, runner: ClaudeProcessRunner(),
                                                  hookExecutable: hook, sandbox: sandbox,
                                                  canary: SandboxCanary(environment: .owner, sandbox: sandbox, hookExecutable: hook,
-                                                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)),
+                                                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
+                                                                       cleanup: .live),
                                                  canaryPaths: paths)
         } else {
             let override = ProcessInfo.processInfo.environment["BRAHMA_CLAUDE"].flatMap { $0.isEmpty ? nil : $0 }

@@ -264,7 +264,8 @@ public actor Orchestrator {
             ? SandboxCanaryGate(canary: SandboxCanary(environment: sandboxEnvironment,
                                                       sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
                                                       hookExecutable: mcpExecutable,
-                                                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)),
+                                                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
+                                                      cleanup: .live),
                                 runner: runner, claudePath: claudePath)
             : nil)
         self.checkRunner = checkRunner
