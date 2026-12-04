@@ -18,7 +18,18 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     }
     struct Review: Equatable { var user: String; var state: String; var commitId: String; var body = ""; var association = "NONE"; var submittedAt: Date? = nil }
     struct Comment: Equatable { var user: String; var body: String }
-    struct IssueRecord: Equatable { var number: Int; var title: String; var body: String; var user: String; var labels: [String]; var state = "open" }
+    struct IssueRecord: Equatable {
+        var number: Int
+        var title: String
+        var body: String
+        var user: String
+        var labels: [String]
+        var state = "open"
+        /// `updated_at`.
+        var updatedAt = Date(timeIntervalSince1970: 0)
+        /// `pull_request` present: the issues endpoint lists pull requests too.
+        var isPullRequest = false
+    }
     struct Commit: Equatable { var sha: String; var authorLogin: String?; var verified: Bool; var committerLogin: String? = nil }
     struct PullRequest: Equatable {
         var number: Int
@@ -275,6 +286,34 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
             if down { throw Failure.unavailable }
             guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
             return r.pulls.filter { $0.headSHA == sha || $0.mergeCommitSHA == sha || $0.commits.contains(sha) }.map { Self.pr(repo, $0) }
+        }
+    }
+
+    /// `GET /issues?labels=&state=&since=`: the repository's issues (pull requests included, flagged) with the label, in the
+    /// state, updated at or after `since` (GitHub's `since` is inclusive), oldest update first. A `since` GitHub cannot parse
+    /// is its 422.
+    func issues(_ repo: GitHubRepoRef, label: String?, state: String, since: String?) async throws -> [GitHubIssue] {
+        var query = label.map { ["labels=\($0)"] } ?? []
+        query.append("state=\(state)")
+        if let since { query.append("since=\(since)") }
+        return try logged("GET /repos/\(repo.owner)/\(repo.name)/issues?" + query.joined(separator: "&")) {
+            if down { throw Failure.unavailable }
+            guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
+            var floor: Date?
+            if let since {
+                guard let parsed = ISO8601DateFormatter().date(from: since) else {
+                    throw GitHubAPIError.rejected(status: 422, message: "since is not a valid ISO 8601 timestamp")
+                }
+                floor = parsed
+            }
+            return r.issues.filter { issue in
+                (label == nil || issue.labels.contains(label ?? "")) && (state == "all" || issue.state == state)
+                    && (floor == nil || issue.updatedAt >= (floor ?? .distantPast))
+            }.sorted { ($0.updatedAt, $0.number) < ($1.updatedAt, $1.number) }.map { issue in
+                GitHubIssue(number: issue.number, title: issue.title, body: issue.body, user: GitHubUser(login: issue.user),
+                            htmlURL: "https://github.com/\(repo.owner)/\(repo.name)/\(issue.isPullRequest ? "pull" : "issues")/\(issue.number)",
+                            isPullRequest: issue.isPullRequest, updatedAt: issue.updatedAt, state: issue.state, labels: issue.labels)
+            }
         }
     }
 

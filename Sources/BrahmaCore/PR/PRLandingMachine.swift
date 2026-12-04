@@ -216,7 +216,7 @@ public actor PRLandingMachine: PRLandingBeginning {
             request = OpenPullRequest(title: PRBody.title(item: item), head: landing.branch, base: info.defaultBranch,
                                       body: bodyLines.map(\.text).joined(separator: "\n") + "\n")
             action = PRActionRequest(type: .openPR, companyId: item.companyId, itemId: item.id, payload: nil,
-                                     taintedSession: try PushBranchStage.sessionTainted(item, store: store), itemTainted: item.taintedOrigin,
+                                     taintedSession: try PushBranchStage.sessionTainted(item, store: store), itemTainted: item.carriesTaint,
                                      externalInput: false, firstUse: !(try store.hasOpenedPRLanding(companyId: item.companyId)),
                                      repoVisibility: info.visibility)
         } catch {
@@ -390,7 +390,7 @@ public actor PRLandingMachine: PRLandingBeginning {
         let action: PRActionRequest
         do {
             action = PRActionRequest(type: .mergePR, companyId: item.companyId, itemId: item.id, payload: nil,
-                                     taintedSession: try PushBranchStage.sessionTainted(item, store: store), itemTainted: item.taintedOrigin,
+                                     taintedSession: try PushBranchStage.sessionTainted(item, store: store), itemTainted: item.carriesTaint,
                                      externalInput: false, firstUse: false, repoVisibility: info.visibility)
         } catch {
             return hold(landing, "could not prepare the merge: \(Store.flat("\(error)", max: 200))")

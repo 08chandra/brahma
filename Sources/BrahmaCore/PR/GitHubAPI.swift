@@ -25,6 +25,13 @@ public struct GitHubRepoRef: Hashable, Codable, Sendable {
               !name.lowercased().hasSuffix(".git") else { return nil }
         return GitHubRepoRef(owner: owner, name: name)
     }
+
+    /// The repository `<owner>/<name>` names (what `brahma issues <co> link github` takes), under exactly `parse(pushURL:)`'s
+    /// rules; nil for anything else (a URL, a path, a `.git` suffix, a third part).
+    public static func parse(slug: String) -> GitHubRepoRef? {
+        guard !slug.contains("://"), !slug.hasSuffix("/"), !slug.hasPrefix("/"), slug.utf8.count <= 150 else { return nil }
+        return parse(pushURL: "https://github.com/\(slug).git")
+    }
 }
 
 /// What the engine reads of a repository (`GET /repos/{owner}/{repo}`).
@@ -98,4 +105,9 @@ public protocol GitHubAPI: Sendable {
     /// is not `sha` (the branch moved); 405: not mergeable (protection, rules, checks, method); any other error leaves the
     /// outcome unknown: the engine reads the PR back (`pull`), never merges again blind. Never a protection or settings call.
     func mergePR(_ repo: GitHubRepoRef, number: Int, _ request: MergePullRequest) async throws -> GitHubMergeResult
+    /// `GET /repos/{o}/{r}/issues?labels=<label>&state=<state>&since=<since>&sort=updated&direction=asc` (Plan X8 Task 7): the
+    /// issues (pull requests included, `isPullRequest`) carrying `label` (nil: any) in `state`, updated at or after `since`
+    /// (an ISO 8601 time, nil: all), oldest update first. A conformer reads one page of `IssueImport.limits.perPoll`: the step
+    /// moves its cursor to the last `updated_at` it processed and asks again. It needs only the channel's `issues: read`.
+    func issues(_ repo: GitHubRepoRef, label: String?, state: String, since: String?) async throws -> [GitHubIssue]
 }

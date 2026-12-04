@@ -95,5 +95,10 @@ extension Migrations {
                 t.add(column: "holdOrigin", .text)
             }
         }
+        // Task 7: the hash of an imported issue's title and body as last seen (`IssueImport.contentHash`), so an edit after the
+        // import is told apart from a re-read (`Store.recheckImportedIssue` — trust only ever narrows).
+        m.registerMigration("vX5-pr-6") { db in
+            try db.alter(table: "workItem") { t in t.add(column: "originHash", .text) }
+        }
     }
 }

@@ -362,9 +362,9 @@ extension FactsResolver {
             }
             var itemLines: [FactLine] = []
             for i in items {
-                var s = "\(i.key) " + (i.taintedOrigin ? "(untrusted)" : agentText(i.title)) + " · blocked"
+                var s = "\(i.key) " + (i.carriesTaint ? "(untrusted)" : agentText(i.title)) + " · blocked"
                 if let since = i.blockedSinceActive { s += " \(StallExplainer.age(max(0, active - since)))" }
-                s += " · " + (i.taintedOrigin ? "(untrusted)" : agentText(i.blockedReason, empty: "no reason given"))
+                s += " · " + (i.carriesTaint ? "(untrusted)" : agentText(i.blockedReason, empty: "no reason given"))
                 itemLines.append(line(s, [item(i.key)]))
             }
             // Fix round 1: an agent's reason is the stall report's (`StallExplainer.agentReason`, the words of its blocker
@@ -421,7 +421,7 @@ extension FactsResolver {
                 let names = try handles(db)
                 let holder = try Store.leaseHolderId(db: db, itemId: i.id).flatMap { names[$0] }
                 var out: [FactLine] = []
-                let head = "\(i.key) " + (i.taintedOrigin ? "(untrusted)" : agentText(i.title)) + " · \(i.status.rawValue)"
+                let head = "\(i.key) " + (i.carriesTaint ? "(untrusted)" : agentText(i.title)) + " · \(i.status.rawValue)"
                 if let holder {
                     out.append(line(head + " · held by @\(holder)", [item(i.key), agent(holder)]))
                 } else {
@@ -452,7 +452,7 @@ extension FactsResolver {
                     let paths = i.touchPaths.map { gate.matchText($0) }.filter { !$0.isEmpty }
                     guard paths.contains(where: { PathOverlap.overlaps(path: $0, path) }) else { continue }
                     let holder = try Store.leaseHolderId(db: db, itemId: i.id).flatMap { names[$0] }
-                    let s = "\(i.key) " + (i.taintedOrigin ? "(untrusted)" : agentText(i.title)) + " · \(i.status.rawValue)"
+                    let s = "\(i.key) " + (i.carriesTaint ? "(untrusted)" : agentText(i.title)) + " · \(i.status.rawValue)"
                         + (holder.map { " · held by @\($0)" } ?? " · not leased")
                     lines.append(line(s, [item(i.key)] + (holder.map { [agent($0)] } ?? [])))
                 }
@@ -548,7 +548,7 @@ extension FactsResolver {
                 return line("Release \(agentText(row["version"] as String)) deployed \(format(at, "yyyy-MM-dd"))", [WorkRef(kind: .release, id: String(n))])
             })
             let itemLines = scoped(done.map { i in
-                line("\(i.key) " + (i.taintedOrigin ? "(untrusted)" : agentText(i.title)) + " done " + format(i.doneAt ?? now, "yyyy-MM-dd"), [item(i.key)])
+                line("\(i.key) " + (i.carriesTaint ? "(untrusted)" : agentText(i.title)) + " done " + format(i.doneAt ?? now, "yyyy-MM-dd"), [item(i.key)])
             })
             // Merges are counted over the items the reader can read.
             let merges = merged.filter { readable(item($0)) }
@@ -660,7 +660,7 @@ extension FactsResolver {
             }
             let runLines = scoped(r.runs.map { run, i in
                 let exit = run.exitCode.map { " (exit \($0))" } ?? ""
-                return line("\(i.key) " + (i.taintedOrigin ? "(untrusted)" : agentText(i.title)) + " · run \(run.status.rawValue)\(exit) · \(stamp(run.createdAt))",
+                return line("\(i.key) " + (i.carriesTaint ? "(untrusted)" : agentText(i.title)) + " · run \(run.status.rawValue)\(exit) · \(stamp(run.createdAt))",
                             [WorkRef(kind: .run, id: run.id), item(i.key)])
             })
             var redLines: [FactLine] = []

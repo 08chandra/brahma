@@ -98,7 +98,7 @@ public struct EpisodeObserver: WorkItemObserver {
             var text = "\(item.key) \(title)"
             if let sha = item.mergedCommit, !sha.isEmpty { text += " (merged \(sha.prefix(7)))" }
             // Engine text about the item; a title written by a session that read outside content keeps that mark.
-            let taint: String? = item.taintedOrigin ? "outside content" : nil
+            let taint: String? = item.carriesTaint ? "outside content" : nil
             try EpisodeRecorder.record(db: db, companyId: item.companyId, agentId: owner.id, prefix: "Finished ", text: text,
                                        subject: item.key, itemId: item.id, turnId: nil, taint: taint, now: now)
         }

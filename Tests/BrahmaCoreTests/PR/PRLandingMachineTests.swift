@@ -680,9 +680,10 @@ import GRDB
         let created = try w.store.createWorkItem(companyId: w.env.company.id, by: .owner,
                                                  draft: WorkItemDraft(type: .task, title: "Big", ownerId: w.eng.id))
         let summary = Array(repeating: "&", count: 2000).joined(separator: "\n")
-        // Past the store's own 10,000-character limit on criteria (an older or imported item): the card must still file.
+        // Past the store's own 10,000-character limit on criteria (an older or imported item): the card must still file. The
+        // import is a trusted author's (Task 7, Ruling 24: an untrusted origin would make the push itself ask first).
         try await w.store.writer.write { db in
-            try db.execute(sql: "UPDATE workItem SET submitSummary = ?, originURL = ?, acceptanceCriteria = ? WHERE id = ?",
+            try db.execute(sql: "UPDATE workItem SET submitSummary = ?, originURL = ?, originTrusted = 1, acceptanceCriteria = ? WHERE id = ?",
                            arguments: [summary, "https://github.com/acme/app/issues/7", criteria, created.id])
         }
         let item = try #require(try w.store.workItem(id: created.id))

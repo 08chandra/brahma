@@ -154,7 +154,7 @@ extension Store {
             return artifactTaint(a)
         case .item:
             guard let item = try writer.read({ db in try RefAccess.item(db, companyId, ref.id) }) else { return (false, nil) }
-            return item.taintedOrigin ? (true, "outside content") : (false, nil)
+            return item.carriesTaint ? (true, "outside content") : (false, nil)
         case .kb:
             guard let page = try writer.read({ db in try Store.kbPage(db: db, companyId: companyId, path: ref.id) }) else { return (false, nil) }
             return page.tainted ? (true, page.taintReason ?? "outside content") : (false, nil)
@@ -224,7 +224,7 @@ extension Store {
         guard parts.count >= 3 else { return unknown }
         func item(_ key: String) throws -> WorkItem? { try writer.read { db in try RefAccess.item(db, companyId, key) } }
         func itemSource(_ item: WorkItem) throws -> String? {
-            try holderSource(item: item) ?? (item.taintedOrigin ? "outside content" : nil)
+            try holderSource(item: item) ?? (item.carriesTaint ? "outside content" : nil)
         }
         switch parts[1] {
         case "resources" where parts[2] == "company":
@@ -303,7 +303,7 @@ extension Store {
     /// branch (or none of its commits provably clean); nil when clean.
     private func itemTaintSource(_ item: WorkItem) throws -> String? {
         if let source = try holderSource(item: item) { return source }
-        if item.taintedOrigin { return "outside content" }
+        if item.carriesTaint { return "outside content" }
         return try commitSource(WorkRef(kind: .diff, id: item.key), item: item)
     }
 
@@ -420,7 +420,7 @@ extension Store {
     func contentSource(_ ref: WorkRef, item: WorkItem) throws -> String? {
         if ref.isWorktree {
             if let source = try holderSource(item: item) { return source }
-            if item.taintedOrigin { return "outside content" }
+            if item.carriesTaint { return "outside content" }
             if ref.kind == .file {
                 var committed = ref
                 committed.branch = "item/\(item.key)"

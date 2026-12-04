@@ -340,7 +340,7 @@ extension Store {
             pinned.params["was"] = item.status.rawValue
             return Details(title: Self.safe("\(item.key) \(item.title)"),
                            subtitle: item.status.rawValue + (owner.map { " · @\($0)" } ?? ""),
-                           tainted: item.taintedOrigin, taintReason: item.taintedOrigin ? "outside content" : nil, pinned: pinned)
+                           tainted: item.carriesTaint, taintReason: item.carriesTaint ? "outside content" : nil, pinned: pinned)
         case .ask(let ask):
             var pinned = ref
             pinned.params["was"] = ask.status.rawValue

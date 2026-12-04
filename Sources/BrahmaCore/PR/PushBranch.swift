@@ -99,7 +99,7 @@ public struct PushBranchStage: Sendable {
         let request: PRActionRequest
         do {
             request = PRActionRequest(type: .pushBranch, companyId: item.companyId, itemId: item.id, payload: payload,
-                                      taintedSession: try Self.sessionTainted(item, store: store), itemTainted: item.taintedOrigin, externalInput: false,
+                                      taintedSession: try Self.sessionTainted(item, store: store), itemTainted: item.carriesTaint, externalInput: false,
                                       firstUse: !(try store.hasPushedPRLanding(companyId: item.companyId)), repoVisibility: visibility)
         } catch {
             return .refused("could not read the item's state: \(Store.flat("\(error)", max: 200))")

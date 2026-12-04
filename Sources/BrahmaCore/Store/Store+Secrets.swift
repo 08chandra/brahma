@@ -204,7 +204,7 @@ extension Store {
                                              arguments: [item.id])
             var source: String?
             if let writer { source = try Self.currentTaint(db: db, agentId: writer, home: dataHome) } else { source = "an unknown session" }
-            if source == nil, item.taintedOrigin { source = "outside content" }
+            if source == nil, item.carriesTaint { source = "outside content" }
             guard let source else { return }
             try db.execute(sql: """
                 INSERT OR IGNORE INTO taintedCommit (companyId, sha, itemId, agentId, turnId, source, createdAt)

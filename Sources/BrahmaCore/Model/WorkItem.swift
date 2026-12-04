@@ -195,6 +195,9 @@ public struct WorkItem: Codable, Equatable, Sendable, FetchableRecord, Persistab
     public var originAuthor: String? = nil
     public var originTrusted: Bool = false
     public var originId: String? = nil
+    /// `IssueImport.contentHash` of the issue's title and body as last seen (`"vX5-pr-6"`, Task 7): a later `updated_at` with
+    /// another hash is an edit after import, which only ever narrows trust (`Store.recheckImportedIssue`).
+    public var originHash: String? = nil
 
     /// The id of whoever confirmed the spec, without the role.
     public var specConfirmerId: String? { specConfirmedBy?.split(separator: ":").first.map(String.init) }

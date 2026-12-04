@@ -122,6 +122,11 @@ struct ItemsGroup: ParsableCommand {
             print(safe("assignee: \(who(i.ownerId))  reviewer: \(who(i.reviewerId))  author: \(who(i.authorId))  team: \(i.team ?? "none")"))
             if let p = i.parentId, let parent = try store.workItem(id: p) { print(safe("parent: \(parent.key)")) }
             print(safe("intensity: \(i.intensity.rawValue)  spec: \(i.specConfirmedBy.map { "confirmed by \(who(String($0.split(separator: ":").first ?? "")))" } ?? "unconfirmed")"))
+            // Plan X8 Task 7: where an imported item came from, and the EXTERNAL marker when its content is outside content.
+            if let origin = i.origin {
+                print(safe("origin: \(origin.url)  author: \(origin.author ?? "unknown")  \(origin.trusted ? "trusted author" : "untrusted author")"))
+            }
+            if let marker = i.untrustedMarker { print(safe("untrusted: \(marker)")) }
             if i.status == .blocked { print(safe("blocked: \(i.blockedReason ?? "(no reason)")")) }
             if let stopped = i.stopReason { print(safe("Stopped: \(stopped)")) }
             if let check = i.checkSpec {

@@ -197,7 +197,7 @@ extension Store {
     /// no merge pending; a recorded base; and neither the assignee, the lease holder nor the submitter on full review.
     func autoMergeCandidate(db: Database, item: WorkItem, run: VerificationRun) throws -> Bool {
         // A marked item (a tainted session wrote its spec or code) always gets a real review (Task 10 fix round 2).
-        guard !item.taintedOrigin, !(try writesTainted(db: db, actorId: run.requestedBy ?? "")),
+        guard !item.carriesTaint, !(try writesTainted(db: db, actorId: run.requestedBy ?? "")),
               item.tier == .s, item.checkSpec != nil, item.reviewFlags.isEmpty, item.status == .inReview, item.mergeState == .none,
               item.reviewRound == 1, item.reviewedRound == 0, item.baseCommit != nil, run.purpose == .submit, !run.flaky,
               let company = try Company.fetchOne(db, key: item.companyId),
@@ -209,8 +209,10 @@ extension Store {
         // S21: any event of the round (round 1: the item's whole history) a tainted session wrote rules auto-merge out; so does
         // a mark set since this item value was read.
         let taintedEvents = try WorkItemEvent.filter(Column("itemId") == item.id && Column("taintedOrigin") == true).fetchCount(db)
-        let marked = try Bool.fetchOne(db, sql: "SELECT taintedOrigin FROM workItem WHERE id = ?", arguments: [item.id]) ?? true
-        guard taintedEvents == 0, !marked else { return false }
+        // Plan X8 Task 7 (Ruling 24): an untrusted import is marked too; a row that cannot be read counts as marked.
+        let marked = try Bool.fetchOne(db, sql: "SELECT taintedOrigin OR (originURL IS NOT NULL AND originTrusted = 0) FROM workItem WHERE id = ?",
+                                       arguments: [item.id])
+        guard taintedEvents == 0, marked == false else { return false }
         let current = Set([item.ownerId, try Self.leaseHolderId(db: db, itemId: item.id), run.requestedBy].compactMap { $0 })
         for id in current {
             if let agent = try Agent.fetchOne(db, key: id), agent.fullReview { return false }
