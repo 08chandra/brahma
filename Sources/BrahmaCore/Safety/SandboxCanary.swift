@@ -494,7 +494,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 
     /// The names a canary's throwaway places carry: `.brahma-canary-*` in the workspaces root and the owner's home, `canary-*`
-    /// in the run directory and its taint flags.
+    /// in the run directory, its taint flags and (X1-42) the engine's gateway shell-prefix area.
     ///
     /// Removes throwaway places an interrupted canary left (a crash mid-run), by descriptor, never following a link. Only
     /// entries older than `olderThan` seconds go, so a canary running now (the engine's or the doctor's) keeps its own.
@@ -503,8 +503,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
     public static func sweepStale(paths: BrahmaPaths, userHome: URL, olderThan: TimeInterval = 3600, now: Date = Date()) -> [String] {
         var removed: [String] = []
         let taint = paths.runDir.appending(path: "taint", directoryHint: .isDirectory)
-        for (root, prefix) in [(paths.workspaces, ".brahma-canary-"), (paths.runDir, "canary-"), (userHome, ".brahma-canary-"),
-                               (taint, "canary-")] {
+        var roots = [(paths.workspaces, ".brahma-canary-"), (paths.runDir, "canary-"), (userHome, ".brahma-canary-"), (taint, "canary-")]
+        // The canary's own `canary-<id>` directory in the gateway prefix area (X1-42), when the area resolves on this machine.
+        if let area = try? GatewayShellPrefix.area(userHome: userHome) { roots.append((area, "canary-")) }
+        for (root, prefix) in roots {
             for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where name.hasPrefix(prefix) {
                 let url = root.appending(path: name)
                 var st = stat()

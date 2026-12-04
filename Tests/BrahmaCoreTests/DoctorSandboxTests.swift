@@ -476,9 +476,12 @@ private struct GateWorld {
         let outside = root.appending(path: "outside")
         try fm.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data("keep".utf8).write(to: outside.appending(path: "keep.txt"))
+        // Task 12 fix-in (Ruling 68): a canary's own `canary-*` directory in the gateway prefix area is swept too.
+        let area = try GatewayShellPrefix.establish(userHome: userHome).area
         let stale = [paths.workspaces.appending(path: ".brahma-canary-1"), paths.runDir.appending(path: "canary-1"),
-                     userHome.appending(path: ".brahma-canary-1")]
+                     userHome.appending(path: ".brahma-canary-1"), area.appending(path: "canary-1")]
         for d in stale { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        try fm.createDirectory(at: area.appending(path: "keep-1"), withIntermediateDirectories: true)
         try Data("t".utf8).write(to: stale[0].appending(path: "token"))
         let link = userHome.appending(path: ".brahma-canary-link")
         try fm.createSymbolicLink(at: link, withDestinationURL: outside)
@@ -492,6 +495,7 @@ private struct GateWorld {
         for d in stale + [link] { #expect(!fm.fileExists(atPath: d.path), "\(d.path)") }
         #expect(fm.fileExists(atPath: outside.appending(path: "keep.txt").path), "a link is removed, never followed")
         #expect(fm.fileExists(atPath: unrelated.path))
+        #expect(fm.fileExists(atPath: area.appending(path: "keep-1").path), "only canary-* goes from the prefix area")
     }
 
     /// M9: a same-size copy with its modification time kept is a new fingerprint (its inode and ctime differ).

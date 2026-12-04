@@ -94,10 +94,11 @@ public enum ClaudeGatewayCompile {
         return domains.filter { !SandboxDomains.isForbidden($0) }
     }
 
-    /// A gateway turn's own shell prefix on Workspace and Full (`GatewayShellPrefix.write`, X1-40/41): an absolute `.sh` file
-    /// directly in a `brahma-gateway-prefix` area, with no whitespace (Claude Code splits the variable at it), no `.`/`..`
-    /// component and no unsafe character. The shape only: `ClaudeRuntime.compile` pins it to exactly the engine's area
-    /// (`GatewayShellPrefix.area`) and refuses one in, at or above a place the turn reaches.
+    /// A gateway turn's own shell prefix on Workspace and Full (`GatewayShellPrefix.write`, X1-40/41/42): an absolute `.sh` file
+    /// directly in a `gateway-prefix` directory (`GatewayShellPrefix.areaName`), with no whitespace (Claude Code splits the
+    /// variable at it), no `.`/`..` component and no unsafe character. The shape only: `ClaudeRuntime.compile` pins it to exactly
+    /// the engine's area (`GatewayShellPrefix.area`, under `~/Library/Caches/dev.brahma.engine`) and refuses one in, at or above
+    /// a place the turn reaches.
     public static func isGatewayShellPrefix(_ path: String) -> Bool {
         let url = URL(fileURLWithPath: path)
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
@@ -107,12 +108,13 @@ public enum ClaudeGatewayCompile {
     }
 
     /// Refuses `path` when it is, lies in, or holds one of `reachable` (either form), as the config dir is (X1-40). Compared
-    /// case-insensitively on lowercased canonical paths (X1-42): the volume may be case-insensitive while a sandbox path rule
-    /// is not, so a different spelling of a reachable place counts as that place.
+    /// case-insensitively on case-folded canonical paths (X1-42; Unicode case folding, not `lowercased()`, so a spelling that
+    /// folds to the same name on a case-insensitive volume counts): the volume may be case-insensitive while a sandbox path
+    /// rule is not, so a different spelling of a reachable place counts as that place.
     static func checkOutsideReachable(_ path: String, what: String, reachable: [String]) throws(RuntimeCompileError) {
         func canonical(_ p: String) -> String {
             let trimmed = p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
-            return trimmed.lowercased()
+            return trimmed.folding(options: .caseInsensitive, locale: nil)
         }
         let forms = Set([path, SandboxPath.resolve(path)].map(canonical))
         for place in reachable where !place.isEmpty {
