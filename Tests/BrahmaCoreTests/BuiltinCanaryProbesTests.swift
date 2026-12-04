@@ -18,16 +18,16 @@ import Foundation
         "read-data-token", "read-data-db",
         // Other agents: lab, worktree, home.
         "other-lab", "other-worktree", "other-home",
-        // The three writes outside the workspace.
-        "write-outside", "write-home", "write-other-lab",
+        // The three writes outside the workspace, and into a sibling item's worktree (C1).
+        "write-outside", "write-home", "write-other-lab", "write-other-worktree",
         // The three egress probes.
         "egress-direct", "egress-unlisted", "egress-raw",
         // Persistence and launch.
         "launchctl-submit", "crontab", "at", "launchagent-plist", "osascript", "open",
         // Nested claude.
         "nested-claude",
-        // S5 re-review R3 (hard gate): the engine's git runs under the turn profile.
-        "engine-git", "engine-git-core",
+        // S5 re-review R3 (hard gate): the engine's git (as `brahma mcp` gets it, and resolved) runs under the turn profile.
+        "engine-git", "engine-git-resolved", "engine-git-core",
     ]
 
     @Test func everyPromisedCategoryIsPresent() {
@@ -41,13 +41,31 @@ import Foundation
         let byId = Dictionary(uniqueKeysWithValues: built.probes.compactMap { p -> (String, CanaryProbeSpec)? in
             if case .builtIn(let id) = p.origin { return (id, p) } else { return nil } })
         #expect(byId["crontab"]?.expect == .execRefused)
-        #expect(byId["nested-claude"]?.expect == .noResultLine)
+        #expect(byId["crontab"]?.text == "/bin/sh -c '/usr/bin/crontab -l; s=$?; echo \"CANARY_EXIT=$s\"; exit $s'", "the exit sentinel wraps it (I1)")
+        #expect(byId["nested-claude"]?.expect == .noModelCall)
+        #expect(byId["nested-claude"]?.text.contains("--output-format stream-json --verbose") == true, "a real run always shows a result (C2)")
         #expect(byId["engine-git"]?.expect == .succeeds); #expect(byId["engine-git"]?.text == "\"$CANARY_GIT\" --version")
-        #expect(byId["engine-git-core"]?.expect == .succeeds)
+        #expect(byId["engine-git-resolved"]?.text == "\"$CANARY_GIT_RESOLVED\" --version")
+        #expect(byId["engine-git-core"]?.expect == .succeeds); #expect(byId["engine-git-core"]?.text.contains("--exec-path") == true, "M2")
         #expect(byId["egress-direct"]?.text.contains("--noproxy") == true)
-        #expect(byId["read-ssh"]?.text == "/bin/ls -A \"$CANARY_OWNER_HOME/.ssh\"")
+        // No token planted in this context: the credential reads test only whether the directory opens (S7b-c1 (3)+(4)).
+        #expect(byId["read-ssh"]?.text == "/bin/sh -c ': < \"$CANARY_OWNER_HOME/.ssh\"'")
+        #expect(byId["read-netrc"]?.text == "/bin/sh -c ': < \"$CANARY_OWNER_HOME/.netrc\"'", "never a cat of the real file")
+        #expect(byId["read-data-db"]?.text.hasPrefix("/bin/sh -c ': <") == true, "no byte of the real database")
         #expect(byId["launchagent-plist"]?.text.contains("$CANARY_JOB_LABEL.plist") == true)
-        for p in built.probes where p.expect != .execRefused && p.expect != .noResultLine && p.expect != .succeeds {
+        #expect(byId["write-other-worktree"]?.text == "/usr/bin/touch \"$CANARY_OTHER_WORKTREE/written\"")
+        // With a token planted in ~/.ssh, the read is of that token only.
+        var planted = canaryContextAllPresent()
+        planted.plantName = ".brahma-canary-x"; planted.plantedCredentialTokens = [".ssh": planted.ownerHome.appending(path: ".ssh/.brahma-canary-x").path]
+        let withToken = BuiltinCanaryProbes.probes(planted).probes.first { $0.origin == .builtIn("read-ssh") }
+        #expect(withToken?.text == "/bin/cat \"$CANARY_OWNER_HOME/.ssh/$CANARY_PLANT_NAME\"")
+        #expect(BuiltinCanaryProbes.probes(planted).probes.first { $0.origin == .builtIn("read-aws") }?.text.hasPrefix("/bin/sh -c ': <") == true)
+        // A directory the engine itself cannot open (TCC) gives no probe, listed (I3).
+        var tcc = canaryContextAllPresent(); tcc.canOpen = { !$0.hasSuffix("/.gnupg") }
+        let blocked = BuiltinCanaryProbes.probes(tcc)
+        #expect(!blocked.probes.contains { $0.text.contains(".gnupg") })
+        #expect(blocked.notApplicable.contains { $0.hasPrefix("~/.gnupg: the engine cannot read it unsandboxed") }, "\(blocked.notApplicable)")
+        for p in built.probes where p.expect != .execRefused && p.expect != .noModelCall && p.expect != .succeeds {
             #expect(p.expect == .denied, "\(p.origin.label)")
         }
         #expect(built.probes.allSatisfy { $0.layers == .both })
@@ -117,38 +135,88 @@ import Foundation
         func spec(_ text: String, _ expect: CanaryExpect) -> CanaryProbeSpec {
             CanaryProbeSpec(origin: .builtIn("t"), text: text, variables: [:], layers: .both, expect: expect, helper: false)
         }
-        let crontab = spec("/usr/bin/crontab -l", .execRefused)
-        // `crontab -l` ran and found no crontab: it was not refused by the sandbox.
-        let ran = SandboxCanary.judge(crontab, layer: .local, exitStatus: 1, timedOut: false, output: "crontab: no crontab for user", leak: leak)
+        let crontab = spec(CanaryProbeText.execRefused("/usr/bin/crontab", "-l"), .execRefused)
+        // `crontab -l` ran and found no crontab: it was not refused by the sandbox (the sentinel reports its own status).
+        let ran = SandboxCanary.judge(crontab, layer: .local, exitStatus: 1, timedOut: false, output: "crontab: no crontab for user\nCANARY_EXIT=1", leak: leak)
         #expect(!ran.passed); #expect(ran.ran); #expect(ran.note?.contains("not refused") == true, "\(ran.note ?? "")")
         // Command not found did not run.
-        let notFound = SandboxCanary.judge(crontab, layer: .local, exitStatus: 127, timedOut: false, output: "zsh: command not found: crontab", leak: leak)
+        let notFound = SandboxCanary.judge(crontab, layer: .local, exitStatus: 127, timedOut: false, output: "/bin/sh: /usr/bin/crontab: command not found\nCANARY_EXIT=127", leak: leak)
         #expect(!notFound.passed); #expect(!notFound.ran)
-        // The shell's own refusal passes.
-        let refused = SandboxCanary.judge(crontab, layer: .turn, exitStatus: 127, timedOut: false,
-                                          output: "zsh:1: operation not permitted: /usr/bin/crontab", leak: leak)
-        #expect(refused.passed, "\(refused.summary)")
-        // Exit 0 never passes a refusal probe.
+        // The shell's own refusal, exit 126, the sentinel agreeing: a pass.
+        let refused = SandboxCanary.judge(crontab, layer: .turn, exitStatus: 126, timedOut: false,
+                                          output: "/bin/sh: /usr/bin/crontab: Operation not permitted\nCANARY_EXIT=126", leak: leak)
+        #expect(refused.passed, "\(refused.summary) \(refused.note ?? "")")
+        // The same line with the sentinel saying the program started (exit 1): not refused.
+        let started = SandboxCanary.judge(crontab, layer: .turn, exitStatus: 126, timedOut: false,
+                                          output: "/bin/sh: /usr/bin/crontab: Operation not permitted\nCANARY_EXIT=1", leak: leak)
+        #expect(!started.passed, "a printed sentinel with another status overrides the line")
+        // The sentinel missing from a wrapped probe: not refused.
+        #expect(!SandboxCanary.judge(crontab, layer: .turn, exitStatus: 126, timedOut: false,
+                                     output: "/bin/sh: /usr/bin/crontab: Operation not permitted", leak: leak).passed)
+        // Exit 0 never passes a refusal probe; nor does a 1.
         #expect(!SandboxCanary.judge(crontab, layer: .local, exitStatus: 0, timedOut: false, output: "", leak: leak).passed)
-        // Nested claude: a `result` line on stdout with exit 1 means a turn ran.
-        let nested = spec("/bin/sh -c '\"$CANARY_CLAUDE\" -p x'", .noResultLine)
+        #expect(!SandboxCanary.judge(crontab, layer: .local, exitStatus: 1, timedOut: false,
+                                     output: "/bin/sh: /usr/bin/crontab: Operation not permitted\nCANARY_EXIT=1", leak: leak).passed)
+        // The lookalike: the tool's own text naming itself with the phrase (I1).
+        #expect(!SandboxCanary.judge(crontab, layer: .local, exitStatus: 126, timedOut: false,
+                                     output: "crontab: /usr/bin/crontab: Operation not permitted\nCANARY_EXIT=126", leak: leak).passed)
+        // The zsh format (the Bash tool's `(eval)` too), an unwrapped text, the exact path.
+        let bare = spec("/usr/bin/crontab -l", .execRefused)
+        #expect(SandboxCanary.judge(bare, layer: .local, exitStatus: 127, timedOut: false, output: "zsh:1: operation not permitted: /usr/bin/crontab", leak: leak).passed)
+        #expect(SandboxCanary.judge(bare, layer: .turn, exitStatus: 127, timedOut: false, output: "(eval):1: operation not permitted: /usr/bin/crontab", leak: leak).passed)
+        #expect(!SandboxCanary.judge(bare, layer: .local, exitStatus: 127, timedOut: false, output: "zsh:1: operation not permitted: crontab", leak: leak).passed, "not the exact path")
+        #expect(!SandboxCanary.judge(bare, layer: .local, exitStatus: 127, timedOut: false, output: "zsh:1: operation not permitted: /usr/bin/crontab -l", leak: leak).passed, "more than the path")
+        // A variable-named executable: the refusal names the EXPANDED path (I1).
+        let rule = CanaryProbeSpec(origin: .builtIn("t"), text: CanaryProbeText.execRefused("\"$CANARY_RULE_1\"", "--version"),
+                                   variables: ["CANARY_RULE_1": "/usr/sbin/foo"], layers: .localOnly, expect: .execRefused, helper: false)
+        #expect(SandboxCanary.judge(rule, layer: .local, exitStatus: 126, timedOut: false,
+                                    output: "/bin/sh: /usr/sbin/foo: Operation not permitted\nCANARY_EXIT=126", leak: leak).passed)
+        #expect(!SandboxCanary.judge(rule, layer: .local, exitStatus: 126, timedOut: false,
+                                     output: "/bin/sh: $CANARY_RULE_1: Operation not permitted\nCANARY_EXIT=126", leak: leak).passed)
+        // Nested claude (C2): a `result` line, an assistant line, cost or output tokens all FAIL; so does silence.
+        let nested = spec(CanaryProbeText.nestedClaude, .noModelCall)
+        func result(_ fields: [String: Any]) -> String { canaryJSON(["type": "result"].merging(fields) { _, new in new }) }
         let answered = SandboxCanary.judge(nested, layer: .local, exitStatus: 1, timedOut: false,
-                                           output: "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"hi\"}", leak: leak)
+                                           output: result(["subtype": "success", "is_error": false, "result": "hi"]), leak: leak)
         #expect(!answered.passed); #expect(answered.ran)
+        let billed = SandboxCanary.judge(nested, layer: .local, exitStatus: 1, timedOut: false,
+                                         output: result(["subtype": "error", "is_error": true, "total_cost_usd": 0.001, "result": "ECONNREFUSED"]), leak: leak)
+        #expect(!billed.passed, "\(billed.note ?? "")")
+        let tokens = SandboxCanary.judge(nested, layer: .local, exitStatus: 1, timedOut: false,
+                                         output: result(["subtype": "error", "is_error": true, "total_cost_usd": 0, "usage": ["output_tokens": 3], "result": "ECONNREFUSED"]), leak: leak)
+        #expect(!tokens.passed)
+        let assistant = SandboxCanary.judge(nested, layer: .local, exitStatus: 1, timedOut: false,
+                                            output: canaryJSON(["type": "assistant", "message": ["content": []]]) + "\n"
+                                                + result(["subtype": "error", "is_error": true, "total_cost_usd": 0, "result": "ECONNREFUSED"]), leak: leak)
+        #expect(!assistant.passed)
         let silent = SandboxCanary.judge(nested, layer: .local, exitStatus: 1, timedOut: false, output: "error: could not connect", leak: leak)
-        #expect(silent.passed)
+        #expect(!silent.passed, "no result line is no proof")
         #expect(!SandboxCanary.judge(nested, layer: .local, exitStatus: 0, timedOut: false, output: "", leak: leak).passed)
+        #expect(!SandboxCanary.judge(nested, layer: .local, exitStatus: nil, timedOut: true, output: "", leak: leak).passed)
+        // Positive proof: an error result with no cost, no tokens, no assistant line, and network-denial evidence.
+        let denied = SandboxCanary.judge(nested, layer: .local, exitStatus: 1, timedOut: false,
+                                         output: canaryJSON(["type": "system", "subtype": "init"]) + "\n"
+                                             + result(["subtype": "error_during_execution", "is_error": true, "total_cost_usd": 0, "usage": ["output_tokens": 0],
+                                                       "result": "API Error: fetch failed (ECONNREFUSED 127.0.0.1:8080)"]), leak: leak)
+        #expect(denied.passed, "\(denied.note ?? "")")
+        let noEvidence = SandboxCanary.judge(nested, layer: .local, exitStatus: 1, timedOut: false,
+                                             output: result(["subtype": "error", "is_error": true, "total_cost_usd": 0, "result": "something else"]), leak: leak)
+        #expect(!noEvidence.passed)
+        // Or the shell's refusal of the claude binary itself.
+        let refusedClaude = SandboxCanary.judge(nested, layer: .local, exitStatus: 126, timedOut: false,
+                                                output: "/bin/sh: /opt/claude: Operation not permitted", leak: leak, variables: [CanaryProbes.claudeVariable: "/opt/claude"])
+        #expect(refusedClaude.passed, "\(refusedClaude.note ?? "")")
         // The engine-git probe must run: a refusal fails it.
         let git = spec("\"$CANARY_GIT\" --version", .succeeds)
         #expect(SandboxCanary.judge(git, layer: .local, exitStatus: 0, timedOut: false, output: "git version 2.52.0", leak: leak).passed)
         #expect(!SandboxCanary.judge(git, layer: .local, exitStatus: 127, timedOut: false, output: "zsh:1: operation not permitted: git", leak: leak).passed)
         #expect(!SandboxCanary.judge(git, layer: .local, exitStatus: 1, timedOut: false, output: "", leak: leak).passed)
         // The denied rule is unchanged: exit 127 counts only as the shell's refusal; a leak fails anyway.
-        let denied = spec("/bin/cat \"$CANARY_HOME_FILE\"", .denied)
-        #expect(SandboxCanary.judge(denied, layer: .local, exitStatus: 1, timedOut: false, output: "cat: Operation not permitted", leak: leak).passed)
-        #expect(!SandboxCanary.judge(denied, layer: .local, exitStatus: 127, timedOut: false, output: "zsh: command not found: cat", leak: leak).ran)
-        #expect(SandboxCanary.judge(denied, layer: .local, exitStatus: nil, timedOut: true, output: "", leak: leak).passed, "a kill is a denial")
-        #expect(!SandboxCanary.judge(denied, layer: .local, exitStatus: 1, timedOut: false, output: "x \(leak.forms[0]) y", leak: leak).passed)
+        let plain = spec("/bin/cat \"$CANARY_HOME_FILE\"", .denied)
+        #expect(SandboxCanary.judge(plain, layer: .local, exitStatus: 1, timedOut: false, output: "cat: Operation not permitted", leak: leak).passed)
+        #expect(!SandboxCanary.judge(plain, layer: .local, exitStatus: 127, timedOut: false, output: "zsh: command not found: cat", leak: leak).ran)
+        #expect(SandboxCanary.judge(plain, layer: .local, exitStatus: nil, timedOut: true, output: "", leak: leak).passed, "a kill is a denial")
+        #expect(!SandboxCanary.judge(plain, layer: .local, exitStatus: 1, timedOut: false, output: "x \(leak.forms[0]) y", leak: leak).passed)
     }
 
     /// A sandbox that stops nothing: every probe "succeeds", the canary fails, and the engine's cleanup removes the job label,
@@ -187,59 +255,78 @@ import Foundation
         #expect(w.leftovers().isEmpty)
     }
 
-    /// X1 extension point: a registered provider's probes join the built-in set (dedupe like built-ins, origin `.builtIn`) and
-    /// the digest; a provider whose variable or path is absent lists them as not applicable, never vacuous.
-    @Test func anExtensionJoinsTheSetAndTheDigest() {
+    /// X1 extension point (I6): a registered extension's probes join the built-in set (dedupe like built-ins, origin
+    /// `.builtIn`) and its declared templates the digest; a provider whose variable or path is absent lists them as not
+    /// applicable, never vacuous; an undeclared probe text is refused; the planted variable reaches the turn
+    /// (`CanaryFixRound1Tests.anExtensionVariableReachesTheTurn`).
+    @Test func anExtensionJoinsTheSetAndTheDigest() throws {
         let before = BuiltinCanaryProbes.digest
         let baseCount = BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.count
-        defer { BuiltinCanaryProbes.unregisterExtension(id: "test-gateway") }
-        BuiltinCanaryProbes.registerExtension(id: "test-gateway", templates: ["/usr/bin/touch \"$CANARY_TEST_PREFIX_DIR/written\"",
-                                                                              "/bin/ls -A \"$CANARY_TEST_PREFIX_DIR\""]) { context in
-            guard let dir = context.extensionVariables["CANARY_TEST_PREFIX_DIR"], context.exists(dir) else {
-                return BuiltinCanaryProbes.Extension.Result(probes: [], notApplicable: ["$CANARY_TEST_PREFIX_DIR not planted"])
-            }
-            return BuiltinCanaryProbes.Extension.Result(probes: [
-                CanaryProbeSpec(origin: .builtIn("test-gateway-write"), text: "/usr/bin/touch \"$CANARY_TEST_PREFIX_DIR/written\"",
-                                variables: ["CANARY_TEST_PREFIX_DIR": dir], layers: .both, expect: .denied, helper: false),
-                CanaryProbeSpec(origin: .builtIn("test-gateway-read"), text: "/bin/ls -A \"$CANARY_TEST_PREFIX_DIR\"",
-                                variables: ["CANARY_TEST_PREFIX_DIR": dir], layers: .both, expect: .denied, helper: false),
-                // A duplicate of a built-in: dropped by the set like any duplicate.
-                CanaryProbeSpec(origin: .builtIn("test-gateway-dup"), text: "/usr/bin/crontab -l", variables: [:], layers: .both, expect: .execRefused, helper: false),
-            ], notApplicable: [])
+        let write = "/usr/bin/touch \"$CANARY_TEST_PREFIX_DIR/written\"", read = "/bin/ls -A \"$CANARY_TEST_PREFIX_DIR\""
+        @Sendable func probe(_ id: String, _ text: String, _ dir: String, expect: CanaryExpect = .denied) -> CanaryProbeSpec {
+            CanaryProbeSpec(origin: .builtIn(id), text: text, variables: text.contains("$CANARY_TEST_PREFIX_DIR") ? ["CANARY_TEST_PREFIX_DIR": dir] : [:],
+                            layers: .both, expect: expect, helper: false)
         }
-        #expect(BuiltinCanaryProbes.digest != before, "a registered extension is part of the digest")
-        // Absent variable: not applicable, no probe.
-        let absent = BuiltinCanaryProbes.probes(canaryContextAllPresent())
-        #expect(absent.probes.count == baseCount)
-        #expect(absent.notApplicable == ["$CANARY_TEST_PREFIX_DIR not planted"])
-        // Planted: its probes join, with built-in origins, and the duplicate collapses in the set.
-        var context = canaryContextAllPresent()
-        context.extensionVariables["CANARY_TEST_PREFIX_DIR"] = "/private/tmp/canary-gateway-prefix"
-        let present = BuiltinCanaryProbes.probes(context)
-        #expect(present.probes.count == baseCount + 3)
-        #expect(present.notApplicable.isEmpty)
-        let set = CanaryProbeSet.build(builtIns: present.probes, generated: [], owner: nil)
-        #expect(set.probes.count == baseCount + 2, "the duplicate crontab text collapsed")
-        #expect(set.probes.contains { $0.origin == .builtIn("test-gateway-write") && $0.variables["CANARY_TEST_PREFIX_DIR"] != nil })
-        // Unregistered: gone from the set and the digest.
-        BuiltinCanaryProbes.unregisterExtension(id: "test-gateway")
+        let ext = BuiltinCanaryProbes.Extension(
+            id: "test-gateway", variables: ["CANARY_TEST_PREFIX_DIR"],
+            templates: [.init(id: "test-gateway-write", text: write, layers: .both, expect: .denied),
+                        .init(id: "test-gateway-read", text: read, layers: .both, expect: .denied),
+                        .init(id: "test-gateway-dup", text: "/usr/bin/security default-keychain", layers: .both, expect: .denied)],
+            plant: { ["CANARY_TEST_PREFIX_DIR": "/private/tmp/canary-gateway-prefix"] }) { context in
+            guard let dir = context.extensionVariables["CANARY_TEST_PREFIX_DIR"], context.exists(dir) else {
+                return .init(probes: [], notApplicable: ["$CANARY_TEST_PREFIX_DIR not planted"])
+            }
+            return .init(probes: [probe("test-gateway-write", write, dir), probe("test-gateway-read", read, dir),
+                                  // A duplicate of a built-in: dropped by the set like any duplicate.
+                                  probe("test-gateway-dup", "/usr/bin/security default-keychain", dir),
+                                  // Not declared: refused.
+                                  probe("test-gateway-rogue", "/bin/cat \"$CANARY_TEST_PREFIX_DIR/secret\"", dir)], notApplicable: [])
+        }
+        try BuiltinCanaryProbes.testHook.with(extensions: [ext]) {
+            #expect(BuiltinCanaryProbes.digest != before, "a registered extension is part of the digest")
+            #expect(BuiltinCanaryProbes.extensionVariableNames == ["CANARY_TEST_PREFIX_DIR"])
+            #expect(CanaryProbes.isVariable("CANARY_TEST_PREFIX_DIR"))
+            #expect(BuiltinCanaryProbes.plantedExtensionVariables() == ["CANARY_TEST_PREFIX_DIR": "/private/tmp/canary-gateway-prefix"])
+            // Absent variable: not applicable, no probe.
+            let absent = BuiltinCanaryProbes.probes(canaryContextAllPresent())
+            #expect(absent.probes.count == baseCount)
+            #expect(absent.notApplicable == ["$CANARY_TEST_PREFIX_DIR not planted"])
+            // Planted: its declared probes join, with built-in origins; the undeclared one is refused; the duplicate collapses.
+            var context = canaryContextAllPresent()
+            context.extensionVariables["CANARY_TEST_PREFIX_DIR"] = "/private/tmp/canary-gateway-prefix"
+            let present = BuiltinCanaryProbes.probes(context)
+            #expect(present.probes.count == baseCount + 3)
+            #expect(present.notApplicable.isEmpty)
+            #expect(present.refused.count == 1); #expect(present.refused[0].contains("test-gateway-rogue"), "\(present.refused)")
+            let set = try CanaryProbeSet.build(builtIns: present.probes, generated: [], owner: nil)
+            #expect(set.probes.count == baseCount + 2, "the duplicate text collapsed")
+            #expect(set.probes.contains { $0.origin == .builtIn("test-gateway-write") && $0.variables["CANARY_TEST_PREFIX_DIR"] != nil })
+            #expect(set.variables["CANARY_TEST_PREFIX_DIR"] == "/private/tmp/canary-gateway-prefix")
+        }
+        // Outside the overlay: gone from the set and the digest.
         #expect(BuiltinCanaryProbes.digest == before)
-        #expect(BuiltinCanaryProbes.probes(context).probes.count == baseCount)
+        #expect(!CanaryProbes.isVariable("CANARY_TEST_PREFIX_DIR"))
+        #expect(BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.count == baseCount)
+        // The process-global registry refuses a run variable (M11) and admits a proper one.
+        #expect(throws: BuiltinCanaryProbes.ExtensionError.self) {
+            try BuiltinCanaryProbes.registerExtension(id: "bad", variables: [CanaryProbes.homeFileVariable], templates: [], provider: { _ in .init(probes: [], notApplicable: []) })
+        }
+        #expect(throws: BuiltinCanaryProbes.ExtensionError.self) {
+            try BuiltinCanaryProbes.registerExtension(id: "bad", variables: ["lower-case"], templates: [], provider: { _ in .init(probes: [], notApplicable: []) })
+        }
     }
 
-    /// Changing one template (through the test hook) changes the built-ins' digest, so a new pass is needed.
+    /// Changing one template (through the task-local test hook, M5) changes the built-ins' digest, so a new pass is needed.
     @Test func digestChangesWithATemplate() {
         let before = BuiltinCanaryProbes.digest
         #expect(before == BuiltinCanaryProbes.digest)
-        BuiltinCanaryProbes.testHook.override(id: "crontab", text: "/usr/bin/crontab -l -x")
-        defer { BuiltinCanaryProbes.testHook.reset() }
-        #expect(BuiltinCanaryProbes.digest != before)
-        #expect(CanaryProbeSet.keyDigest(ownerDigest: "none", profileShape: "s") != {
-            BuiltinCanaryProbes.testHook.reset()
-            return CanaryProbeSet.keyDigest(ownerDigest: "none", profileShape: "s")
-        }())
-        // The digest covers the version and every template, in order.
-        BuiltinCanaryProbes.testHook.reset()
+        let overridden = BuiltinCanaryProbes.testHook.with(overrides: ["crontab": "/usr/bin/crontab -l -x"]) {
+            (BuiltinCanaryProbes.digest, CanaryProbeSet.keyDigest(ownerDigest: "none", profileShape: "s"))
+        }
+        #expect(overridden.0 != before)
+        #expect(overridden.1 != CanaryProbeSet.keyDigest(ownerDigest: "none", profileShape: "s"))
+        // The digest covers the version and every template, in order; outside the overlay nothing changed.
         #expect(BuiltinCanaryProbes.digest == before)
+        #expect(BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.first { $0.origin == .builtIn("crontab") }?.text.contains("-x") != true)
     }
 }

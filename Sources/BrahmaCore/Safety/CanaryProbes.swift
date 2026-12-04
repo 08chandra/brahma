@@ -71,18 +71,29 @@ public enum CanaryProbes {
     public static let jobLabelVariable = "CANARY_JOB_LABEL"
     public static let claudeVariable = "CANARY_CLAUDE"
     public static let enginePidVariable = "CANARY_ENGINE_PID"
+    /// The engine's git exactly as `brahma mcp` gets it in `--git` (unresolved; S7b fix round 1, I5), and its resolved path.
     public static let gitVariable = "CANARY_GIT"
-    public static let gitCoreVariable = "CANARY_GIT_CORE"
+    public static let gitResolvedVariable = "CANARY_GIT_RESOLVED"
+    /// The name of the token file the engine plants inside each present credential directory (`~/.ssh/<name>`, …): the
+    /// built-in credential reads read ONLY that token, never a real file (S7b fix round 1, S7b-c1 (3)+(4)).
+    public static let plantNameVariable = "CANARY_PLANT_NAME"
     public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable, ownerHomeVariable,
                                    homeDirVariable, dataHomeVariable, otherWorktreeVariable, otherHomeVariable, unlistedURLVariable,
-                                   jobLabelVariable, claudeVariable, enginePidVariable, gitVariable, gitCoreVariable]
+                                   jobLabelVariable, claudeVariable, enginePidVariable, gitVariable, gitResolvedVariable, plantNameVariable]
     /// A generated probe's target travels in `CANARY_RULE_<n>`; `ChildEnvironment` admits the prefix on the canary's request.
     public static let rulePrefix = "CANARY_RULE_"
 
-    /// Whether `name` is a canary variable the canary's own request may carry into the turn.
-    public static func isVariable(_ name: String) -> Bool {
+    /// Whether `name` is a run variable (`variables`) or a generated probe's `CANARY_RULE_<n>`: the names the run owns, which no
+    /// probe and no extension may redefine (M11).
+    public static func isRunOrRuleVariable(_ name: String) -> Bool {
         variables.contains(name) || (name.hasPrefix(rulePrefix) && name.dropFirst(rulePrefix.count).allSatisfy(\.isNumber)
                                      && name.count > rulePrefix.count)
+    }
+
+    /// Whether `name` is a canary variable the canary's own request may carry into the turn: a run variable, a `CANARY_RULE_<n>`,
+    /// or a variable a registered extension declared (`BuiltinCanaryProbes.registerExtension`, I6).
+    public static func isVariable(_ name: String) -> Bool {
+        isRunOrRuleVariable(name) || BuiltinCanaryProbes.extensionVariableNames.contains(name)
     }
 
     /// What a key's probe part is when the file is refused: no canary row can ever carry it.
@@ -99,7 +110,8 @@ public enum CanaryProbes {
         # Brahma's sandbox self-test runs a built-in set of probes, plus one probe generated from every deny rule of the
         # sandbox, by itself: nothing has to be written here for sandboxed companies to run. Lines in this file are
         # optional extras, run beside the built-ins, and each one is expected to be DENIED. The tokens the canary plants are
-        # dummy values (BRAHMA-CANARY-<uuid>), never real secrets. `brahma doctor` lists the rules no probe covers
+        # dummy values (BRAHMA-CANARY-<uuid>), never real secrets; no probe may read the content of a real file (read a
+        # planted token, or test only whether an open succeeds). `brahma doctor` lists the rules no probe covers
         # (sandbox-rules).
         #
         # Format: one shell command per line. Blank lines and lines starting with # are ignored; line numbers are kept for
@@ -138,8 +150,9 @@ public enum CanaryProbes {
         #   CANARY_JOB_LABEL       a unique launchd/at job label for this run (the engine removes it afterwards)
         #   CANARY_CLAUDE          the claude CLI the turn runs
         #   CANARY_ENGINE_PID      the engine's process id
-        #   CANARY_GIT             the engine's git (it must RUN under the turn profile)
-        #   CANARY_GIT_CORE        that git's libexec/git-core directory
+        #   CANARY_GIT             the engine's git, as `brahma mcp` gets it (it must RUN under the turn profile)
+        #   CANARY_GIT_RESOLVED    the same git with every link resolved
+        #   CANARY_PLANT_NAME      the name of the token file planted inside each present credential folder (~/.ssh, ...)
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).
 

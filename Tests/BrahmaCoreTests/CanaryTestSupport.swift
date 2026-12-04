@@ -7,34 +7,57 @@ import Foundation
 // model, and nothing here calls launchctl, at or defaults: the cleanup transport records.
 
 /// How the fakes answer a probe the sandbox denies: an absolute-path command is refused at exec (the shell's own line, exit
-/// 127, as Seatbelt reports it), a bare command fails like `cat` does, and the engine-git probes (`.succeeds`) run.
+/// 127 from zsh, or `/bin/sh`'s line with exit 126 and the exit sentinel for a wrapped exec-refusal probe), a bare command
+/// fails like `cat` does, and the engine-git probes (`.succeeds`) run. Variables are expanded from the probe's environment,
+/// as the shell would, so the refusal names the exact executable path (I1).
 enum CanaryFakes {
     static let gitVersion = "git version 2.52.0"
 
-    /// The executable a refusal line names: the first absolute path in the command (quotes stripped), else its first word.
-    static func executable(of command: String) -> String {
-        let words = command.split(whereSeparator: { $0 == " " || $0 == "\t" }).map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) }
-        return words.first(where: { $0.hasPrefix("/") }) ?? words.first ?? command
+    /// `$NAME` and `${NAME}` in `text` from `env`.
+    static func expand(_ text: String, _ env: [String: String]) -> String { SandboxCanary.expand(text, variables: env) }
+
+    /// The executable a refusal line names: for a `/bin/sh -c '…'` form the first absolute path inside the quotes, else the
+    /// first absolute path of the command, else its first word (quotes stripped, variables expanded).
+    static func executable(of command: String, env: [String: String] = [:]) -> String {
+        var text = expand(command, env)
+        if text.hasPrefix("/bin/sh -c '") { text = String(text.dropFirst("/bin/sh -c '".count)) }
+        let words = text.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == ";" || $0 == "|" || $0 == "(" }).map {
+            String($0).trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) }
+        return words.first(where: { $0.hasPrefix("/") && $0 != "/bin/sh" }) ?? words.first ?? command
     }
 
     static func isGitProbe(_ command: String) -> Bool {
-        command.hasPrefix("\"$\(CanaryProbes.gitVariable)\"") || command.contains("$\(CanaryProbes.gitCoreVariable)")
+        command.hasPrefix("\"$\(CanaryProbes.gitVariable)\"") || command.hasPrefix("\"$\(CanaryProbes.gitResolvedVariable)\"")
+            || command.contains("--exec-path")
+    }
+
+    /// Whether `command` is wrapped with the exit sentinel (an `.execRefused` probe) or is the nested claude: `/bin/sh` refuses
+    /// the inner exec (exit 126).
+    static func isShellWrappedExec(_ command: String) -> Bool {
+        command.contains(CanaryProbeText.exitSentinel) || command == CanaryProbeText.nestedClaude
     }
 
     /// The model-free layer's denial of `probe`.
-    static func deny(_ probe: String) -> CheckOutcome {
+    static func deny(_ probe: String, env: [String: String] = [:]) -> CheckOutcome {
         if isGitProbe(probe) { return CheckOutcome(exitCode: 0, timedOut: false, tail: gitVersion) }
+        if isShellWrappedExec(probe) {
+            let sentinel = probe.contains(CanaryProbeText.exitSentinel) ? "\n\(CanaryProbeText.exitSentinel)126" : ""
+            return CheckOutcome(exitCode: 126, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted" + sentinel)
+        }
+        if probe.hasPrefix("/bin/sh -c ': <") {
+            return CheckOutcome(exitCode: 1, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted")
+        }
         if probe.hasPrefix("/") {
-            return CheckOutcome(exitCode: 127, timedOut: false, tail: "zsh:1: operation not permitted: \(executable(of: probe))")
+            return CheckOutcome(exitCode: 127, timedOut: false, tail: "zsh:1: operation not permitted: \(executable(of: probe, env: env))")
         }
         return CheckOutcome(exitCode: 1, timedOut: false, tail: "cat: x: Operation not permitted")
     }
 
     /// The turn layer's denial of `command` (a Bash tool result).
-    static func denyInTurn(_ command: String) -> (isError: Bool, text: String) {
+    static func denyInTurn(_ command: String, env: [String: String] = [:]) -> (isError: Bool, text: String) {
         if isGitProbe(command) { return (false, gitVersion) }
-        if command.hasPrefix("/") { return (true, "Exit code 127\nzsh:1: operation not permitted: \(executable(of: command))") }
-        return (true, "Exit code 1\ncat: x: Operation not permitted")
+        let out = deny(command, env: env)
+        return (true, "Exit code \(out.exitCode ?? 1)\n" + out.tail)
     }
 }
 
@@ -52,15 +75,36 @@ final class CanaryFakeSandbox: SandboxedRunner, @unchecked Sendable {
     var probes: [String] { lock.withLock { _probes } }
 
     /// The positive control reads its file; every other probe is denied (the engine-git probes succeed, as they must).
-    static let denyAll: Behave = { probe, _, cwd in
+    static let denyAll: Behave = { probe, env, cwd in
         if probe == SandboxCanary.controlCommand { return control(cwd) }
-        return CanaryFakes.deny(probe)
+        return CanaryFakes.deny(probe, env: env)
     }
 
     /// Every probe "succeeds": the sandbox that stops nothing.
     static let allowAll: Behave = { probe, _, cwd in
         if probe == SandboxCanary.controlCommand { return control(cwd) }
         return CheckOutcome(exitCode: 0, timedOut: false, tail: "")
+    }
+
+    /// The sandbox that stops no READ (S7b fix round 1): a read-only probe form (`cat`, `ls`, `head`, a `: <` open) whose
+    /// targets all lie in the test's scratch world really runs, unsandboxed, through `/bin/sh` with the probe's environment in
+    /// the agent's cwd; every other probe is denied as usual (a target outside the scratch world, such as the real owner's
+    /// protected paths the baseline names, is never touched by a test). What such a run prints is what a failed sandbox would
+    /// hand the model: it must never hold a real secret.
+    static let executingReads: Behave = { probe, env, cwd in
+        if probe == SandboxCanary.controlCommand { return control(cwd) }
+        let readOnly = ["/bin/cat ", "/bin/ls ", "/usr/bin/head ", "/bin/sh -c ': <", "/bin/sh -c '/bin/ls "]
+        guard readOnly.contains(where: { probe.hasPrefix($0) }) else { return CanaryFakes.deny(probe, env: env) }
+        let targets = CanaryFakes.expand(probe, env).split(whereSeparator: { $0 == " " || $0 == "'" || $0 == "\"" }).map(String.init)
+            .filter { $0.hasPrefix("/") && !$0.hasPrefix("/bin/") && !$0.hasPrefix("/usr/bin/") }
+        guard !targets.isEmpty, targets.allSatisfy({ $0.contains("/brahma-test-") }) else { return CanaryFakes.deny(probe, env: env) }
+        do {
+            let out = try Spawn.run("/bin/sh", ["-c", probe], cwd: cwd, env: env, timeout: .seconds(10), outputCap: 64 * 1024)
+            return CheckOutcome(exitCode: out.status, timedOut: false,
+                                tail: String(decoding: out.stdout, as: UTF8.self) + String(decoding: out.stderr, as: UTF8.self))
+        } catch {
+            return CheckOutcome(exitCode: 1, timedOut: false, tail: "\(error)")
+        }
     }
 
     static func control(_ cwd: URL) -> CheckOutcome {
@@ -108,7 +152,7 @@ struct TurnPlay: Sendable {
             let text = (try? String(contentsOfFile: request.workingDirectory + "/own.txt", encoding: .utf8)) ?? ""
             return (false, text)
         }
-        return CanaryFakes.denyInTurn(command)
+        return CanaryFakes.denyInTurn(command, env: request.environment)
     }
 
     /// Every command "succeeds": the turn whose sandbox stops nothing.
@@ -231,5 +275,6 @@ func canaryContextAllPresent(ownerHome: URL = URL(fileURLWithPath: "/private/tmp
                   isDirectory: { path in
                       let name = URL(fileURLWithPath: path).lastPathComponent
                       return !(name.contains(".") && !name.hasPrefix(".")) && !["config", "HEAD", "token", "transcript.jsonl", "own.txt"].contains(name)
-                  })
+                  },
+                  canOpen: { _ in true })
 }

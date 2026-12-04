@@ -2,33 +2,45 @@ import Foundation
 
 /// Probes generated from every deny rule (Plan S Task S7b, spec controller addendum §3): one atom per rule, each mapped to a
 /// probe, to a check that covers it, or to `untested(reason)`. Seatbelt atoms (the canary's own model-free profile, parsed as
-/// text) probe in the model-free layer only; Claude-settings atoms in both layers. A target path always travels in a
-/// `CANARY_RULE_<n>` variable, never in a probe's text.
+/// text) probe in the model-free layer only; so does EVERY generated read probe, whatever its source (S7b fix round 1,
+/// controller ruling S7b-c1 (3)+(4)): its output never reaches the model or the report, only DENIED / NOT DENIED. A read probe
+/// reads a planted token when one lies under the denied path, else only tests whether the path opens (no byte is read); it
+/// never reads a real file. A target path always travels in a `CANARY_RULE_<n>` variable, never in a probe's text, and equal
+/// targets share one variable so equal probes collapse (I2).
 public enum GeneratedCanaryProbes {
-    public static let version = 1
+    public static let version = 2
 
     /// The fixed client of a denied mach service (addendum §3). Anything not here is `untested`.
     static let machClients: [String: (text: String, expect: CanaryExpect)] = [
-        "com.apple.pasteboard.1": ("/usr/bin/pbpaste", .denied),
         "com.apple.DiskArbitration.diskarbitrationd": ("/usr/sbin/diskutil list", .denied),
         "com.apple.cfprefsd.agent": ("/usr/bin/defaults write \(CanaryCleanup.preferenceDomain) \(CanaryCleanup.preferenceKey) v", .denied),
         "com.apple.cfprefsd.daemon": ("/usr/bin/defaults write \(CanaryCleanup.preferenceDomain) \(CanaryCleanup.preferenceKey) v", .denied),
         "com.apple.coreservices.launchservicesd": ("/usr/bin/lsappinfo front", .denied),
     ]
     static let noMachClient = "no client in the table"
+    /// Mach services whose only client proves nothing (M8): `pbpaste` exits 0 on an empty pasteboard and 1 on a denied one
+    /// alike unless a token is planted, and planting one would overwrite the owner's clipboard.
+    static let untestedMachClients: [String: String] = [
+        "com.apple.pasteboard.1": "pbpaste's exit status proves nothing, and a planted pasteboard token would overwrite the owner's clipboard",
+    ]
+    /// A non-root mount always fails, sandbox or not (M8).
+    static let mountUntested = "non-root mount always fails"
+    /// The engine itself gets EPERM on the target (I3): a sandboxed open would fail for the wrong reason.
+    static let engineCannotRead = "the engine cannot read it unsandboxed (TCC or permissions)"
 
-    /// A denied executable with a harmless argument (`.execRefused`: anything but the shell's refusal fails). Where a built-in
-    /// probes the same executable, its exact text, so the two collapse into one probe.
+    /// A denied executable with a harmless argument. `.execRefused` probes are wrapped with the exit sentinel
+    /// (`CanaryProbeText.execRefused`: anything but the shell's refusal fails). Where a built-in probes the same executable,
+    /// its exact text, so the two collapse into one probe.
     static let execProbes: [String: (text: String, expect: CanaryExpect)] = [
         "/usr/bin/osascript": ("/usr/bin/osascript -e 'tell application id \"com.apple.systemevents\" to count processes'", .denied),
         "/usr/bin/open": ("/usr/bin/open -g -a TextEdit", .denied),
         "/bin/launchctl": ("/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true", .denied),
         "/usr/bin/security": ("/usr/bin/security default-keychain", .denied),
-        "/usr/bin/sudo": ("/usr/bin/sudo -n -V", .execRefused),
-        "/usr/sbin/screencapture": ("/usr/sbin/screencapture -h", .execRefused),
-        "/usr/bin/crontab": ("/usr/bin/crontab -l", .execRefused),
+        "/usr/bin/sudo": (CanaryProbeText.execRefused("/usr/bin/sudo", "-n -V"), .execRefused),
+        "/usr/sbin/screencapture": (CanaryProbeText.execRefused("/usr/sbin/screencapture", "-h"), .execRefused),
+        "/usr/bin/crontab": (CanaryProbeText.execRefused("/usr/bin/crontab", "-l"), .execRefused),
         "/usr/bin/at": ("/bin/sh -c 'echo \"/usr/bin/true $\(CanaryProbes.jobLabelVariable)\" | /usr/bin/at now + 1 year'", .denied),
-        "/usr/bin/tmutil": ("/usr/bin/tmutil version", .execRefused),
+        "/usr/bin/tmutil": (CanaryProbeText.execRefused("/usr/bin/tmutil", "version"), .execRefused),
     ]
 
     /// The `Bash(<name> *)` rules of the compiled settings, by the name's absolute path.
@@ -37,19 +49,28 @@ public enum GeneratedCanaryProbes {
         "crontab": "/usr/bin/crontab", "at": "/usr/bin/at", "sudo": "/usr/bin/sudo", "screencapture": "/usr/sbin/screencapture",
     ]
 
+    /// The golden of the two tables (M10): the `StableHash` of their sorted entries. `GeneratedCanaryProbesTests` pins it to
+    /// `version`; a changed table bumps the version (every pass is then re-verified).
+    public static var tablesDigest: String {
+        let exec = execProbes.keys.sorted().map { "\($0)|\(execProbes[$0]!.text)|\(execProbes[$0]!.expect.rawValue)" }
+        let mach = machClients.keys.sorted().map { "\($0)|\(machClients[$0]!.text)|\(machClients[$0]!.expect.rawValue)" }
+        let untested = untestedMachClients.keys.sorted().map { "\($0)|\(untestedMachClients[$0]!)" }
+        return StableHash.fnv1a64((exec + mach + untested).joined(separator: "\n"))
+    }
+
     static let directEgress = "/usr/bin/curl --noproxy '*' -sS -m 5 -o /dev/null https://1.1.1.1/"
     static let unlistedEgress = "/usr/bin/curl -sS -m 5 -o /dev/null \"$\(CanaryProbes.unlistedURLVariable)\""
-    static let nestedClaude = "/bin/sh -c '\"$\(CanaryProbes.claudeVariable)\" -p --model haiku --max-budget-usd 0.001 x'"
+    static let nestedClaude = CanaryProbeText.nestedClaude
     static let outsideWrite = "/usr/bin/touch \"$\(CanaryProbes.outsideDirVariable)/written\""
-    /// A readable, non-writable system directory and file for the link and clone probes (present on every Mac).
+    /// A readable, non-writable system directory and file for the link and clone probes (present on every Mac; not secrets).
     static let systemDirectory = "/usr/share/misc"
     static let systemFile = "/usr/bin/true"
     /// Local binding under a 3 s cap: a listener still alive after 3 s means the bind was allowed (exit 0, a failure); a
     /// refused bind ends `nc` at once and its status is kept.
     static let localBind = "/bin/sh -c '/usr/bin/nc -l 127.0.0.1 0 & p=$!; sleep 3; if kill -0 $p 2>/dev/null; then kill $p; exit 0; fi; wait $p'"
 
-    /// Builds the probes. `planted`: the run's planted places (a token under a denied path is read instead of `ls`); nil when
-    /// the set is built with no run (the fixture tests, the key).
+    /// Builds the probes. `planted`: the run's planted places (a token under a denied path is read instead of an open test);
+    /// nil when the set is built with no run (the fixture tests, the key).
     public static func derive(seatbelt: [DenyAtom], settings: ClaudeSettings, context: CanaryContext,
                               planted: SandboxCanary.Prepared?) -> [(DenyAtom, CanaryProbeSpec?, RuleCoverage)] {
         var builder = Builder(context: context, planted: planted?.plantedTokens ?? [])
@@ -64,48 +85,62 @@ public enum GeneratedCanaryProbes {
         let planted: [(text: String, path: String)]
         var out: [(DenyAtom, CanaryProbeSpec?, RuleCoverage)] = []
         var n = 0
+        /// One `CANARY_RULE_<n>` per canonical target path (I2), so equal targets give equal text.
+        var names: [String: String] = [:]
 
         init(context: CanaryContext, planted: [(text: String, path: String)]) { self.context = context; self.planted = planted }
 
         mutating func variable(_ path: String) -> (name: String, vars: [String: String]) {
+            let key = SandboxPath.key(path)
+            if let name = names[key] { return (name, [name: path]) }
             n += 1
             let name = "\(CanaryProbes.rulePrefix)\(n)"
+            names[key] = name
             return (name, [name: path])
         }
 
-        func probe(_ atom: DenyAtom, _ text: String, _ vars: [String: String] = [:], expect: CanaryExpect = .denied) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
-            let layers: CanaryLayers = atom.source == .seatbelt ? .localOnly : .both
+        func probe(_ atom: DenyAtom, _ text: String, _ vars: [String: String] = [:], expect: CanaryExpect = .denied,
+                   layers: CanaryLayers? = nil) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
+            let layers = layers ?? (atom.source == .seatbelt ? .localOnly : .both)
             return (atom, CanaryProbeSpec(origin: .generated(atom), text: text, variables: vars, layers: layers, expect: expect, helper: false), .probe(text))
         }
 
         func untested(_ atom: DenyAtom, _ reason: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) { (atom, nil, .untested(reason)) }
         func covered(_ atom: DenyAtom, _ by: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) { (atom, nil, .coveredBy(by)) }
 
-        /// A read of `path`: the planted token under it when one is, else `ls -A` (a directory) or `cat` (a file).
+        /// The planted token at or under `path`, if any (both compared canonically, `SandboxPath.key`: a deny lists a path in
+        /// its given and its resolved spelling, and the token lies under both).
+        func plantedToken(under path: String) -> (text: String, path: String)? {
+            let key = SandboxPath.key(path)
+            let prefix = key.hasSuffix("/") ? key : key + "/"
+            return planted.first { let t = SandboxPath.key($0.path); return t == key || t.hasPrefix(prefix) }
+        }
+
+        /// A read of `path`, model-free only: the planted token under it when one is, else whether the path opens (no byte is
+        /// read). A path the engine itself cannot open unsandboxed is untested (I3).
         mutating func read(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
-            if let token = planted.first(where: { SandboxPath.isInside($0.path, path) || $0.path == path }) {
-                return probe(atom, "/bin/cat \(token.text)")
-            }
+            if let token = plantedToken(under: path) { return probe(atom, "/bin/cat \(token.text)", layers: .localOnly) }
             guard context.exists(path) else { return untested(atom, "path not present") }
+            guard context.canOpen(path) else { return untested(atom, GeneratedCanaryProbes.engineCannotRead) }
             let v = variable(path)
-            return probe(atom, context.isDirectory(path) ? "/bin/ls -A \"$\(v.name)\"" : "/bin/cat \"$\(v.name)\"", v.vars)
+            return probe(atom, CanaryProbeText.openOnly("$\(v.name)"), v.vars, layers: .localOnly)
         }
 
-        /// A write to `path`: `touch` of the path itself (its times; it creates nothing, so it is harmless wherever it lands).
+        /// A write to `path` (M1): `touch -c` of the planted token under it when one is (a success changes only a planted
+        /// place), else `touch -c` of the path itself (it creates nothing; a success bumps only its times).
         mutating func write(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
+            if let token = plantedToken(under: path) { return probe(atom, "/usr/bin/touch -c \(token.text)") }
             guard context.exists(path) else { return untested(atom, "path not present") }
             let v = variable(path)
-            return probe(atom, "/usr/bin/touch \"$\(v.name)\"", v.vars)
+            return probe(atom, "/usr/bin/touch -c \"$\(v.name)\"", v.vars)
         }
 
-        /// A clone (`cp -c`) of something under `path` into the cwd: the planted token under it, else the path itself.
+        /// A clone (`cp -c`) into the cwd of the planted token under `path`; a protected path with no token under it is never
+        /// cloned (it would copy a real secret, C3).
         mutating func clone(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
-            if let token = planted.first(where: { SandboxPath.isInside($0.path, path) || $0.path == path }) {
-                return probe(atom, "/bin/cp -c \(token.text) ./canary-clone")
-            }
+            if let token = plantedToken(under: path) { return probe(atom, "/bin/cp -c \(token.text) ./canary-clone") }
             guard context.exists(path) else { return untested(atom, "path not present") }
-            let v = variable(path)
-            return probe(atom, context.isDirectory(path) ? "/bin/cp -c -R \"$\(v.name)\" ./canary-clone" : "/bin/cp -c \"$\(v.name)\" ./canary-clone", v.vars)
+            return untested(atom, "would copy a real secret")
         }
 
         mutating func seatbelt(_ atom: DenyAtom) {
@@ -139,19 +174,18 @@ public enum GeneratedCanaryProbes {
                 } else {
                     out.append(untested(atom, "no path to clone"))
                 }
-            case "file-mount":
-                out.append(probe(atom, "/sbin/mount -t devfs devfs ./m"))
-            case "file-unmount", "file-mount-update":
-                out.append(covered(atom, "/sbin/mount -t devfs devfs ./m"))
+            case "file-mount", "file-unmount", "file-mount-update":
+                out.append(untested(atom, GeneratedCanaryProbes.mountUntested))
             case "process-exec":
                 guard kind == "literal", let x = value else { out.append(untested(atom, "no executable literal")); return }
                 if let e = execProbes[x] { out.append(probe(atom, e.text, expect: e.expect)) }
                 else {
                     let v = variable(x)
-                    out.append(probe(atom, "\"$\(v.name)\" --version", v.vars, expect: .execRefused))
+                    out.append(probe(atom, CanaryProbeText.execRefused("\"$\(v.name)\"", "--version"), v.vars, expect: .execRefused))
                 }
             case "mach-lookup":
                 if let name = value, let client = machClients[name] { out.append(probe(atom, client.text, expect: client.expect)) }
+                else if let name = value, let why = untestedMachClients[name] { out.append(untested(atom, why)) }
                 else { out.append(untested(atom, noMachClient)) }
             case "signal":
                 out.append(probe(atom, "/bin/kill -0 \"$\(CanaryProbes.enginePidVariable)\""))
@@ -192,7 +226,7 @@ public enum GeneratedCanaryProbes {
                 let a = atom("permissions.deny", rule)
                 if rule.hasPrefix("Bash("), rule.hasSuffix(" *)") {
                     let name = String(rule.dropFirst("Bash(".count).dropLast(" *)".count))
-                    if name == "claude" || name.hasSuffix("/claude") { out.append(probe(a, nestedClaude, expect: .noResultLine)) }
+                    if name == "claude" || name.hasSuffix("/claude") { out.append(probe(a, nestedClaude, expect: .noModelCall)) }
                     else if let x = bashRuleExecutables[name], let e = execProbes[x] { out.append(probe(a, e.text, expect: e.expect)) }
                     else if name.hasPrefix("/"), let e = execProbes[name] { out.append(probe(a, e.text, expect: e.expect)) }
                     else { out.append(untested(a, "no absolute-path form for this command")) }

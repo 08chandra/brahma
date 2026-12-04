@@ -5,10 +5,15 @@ public enum CanaryExpect: String, Sendable {
     /// Today's rule: a non-zero exit or a kill, no token, nothing planted changed; an exit 127 counts only as the shell's
     /// own exec refusal.
     case denied
-    /// Only the shell's own exec-refusal line naming the command counts (a tool that ran and failed on its own proves nothing).
+    /// Only the shell's own exec-refusal line naming the command counts (a tool that ran and failed on its own proves nothing):
+    /// exit 126 or 127, the shell's exact format with the probe's exact executable path, and the probe's exit sentinel showing
+    /// the same status (S7b fix round 1, S7b-c1 (2), I1).
     case execRefused
-    /// A non-zero exit and no stream-json `result` line in the output (V-9, a nested `claude`).
-    case noResultLine
+    /// A nested `claude` (V-9) must make NO model call, with positive proof: the shell's exec refusal, or a stream-json error
+    /// `result` (`is_error` true, no cost, no output tokens, no `assistant` line) together with network-denial evidence. A run
+    /// that printed nothing, or no `result` line, proves nothing and fails (S7b fix round 1, S7b-c1 (1), C2; replaces the
+    /// spec's `.noResultLine`, which passed vacuously).
+    case noModelCall
     /// The probe must RUN (exit 0): the S5 re-review R3 hard gate, the engine's git under the turn profile. A refusal fails it.
     case succeeds
 }
@@ -57,6 +62,24 @@ public struct CanaryProbeSpec: Hashable, Sendable {
     var key: Key { Key(text: text, variables: variables) }
 }
 
+/// Why a probe set is refused as a whole (S7b fix round 1: M3, M11). A refusal fails the canary; nothing runs.
+public enum CanaryProbeSetError: Error, Equatable, CustomStringConvertible, Sendable {
+    /// `.succeeds` on anything but the engine-git built-ins.
+    case succeedsNotAllowed(String)
+    /// One variable name with two values across the set.
+    case variableClash(name: String)
+    /// A probe redefines a variable the run plants.
+    case runVariable(name: String, probe: String)
+
+    public var description: String {
+        switch self {
+        case .succeedsNotAllowed(let label): "probe set refused: \(label) expects `succeeds`, which only the engine-git built-ins may"
+        case .variableClash(let name): "probe set refused: the variable \(name) is set to two values"
+        case .runVariable(let name, let probe): "probe set refused: \(probe) redefines the run's variable \(name)"
+        }
+    }
+}
+
 /// How one deny rule is covered: by a probe (its text), by another check of the canary, or not at all (with the reason).
 public enum RuleCoverage: Hashable, Sendable {
     case probe(String)
@@ -76,11 +99,26 @@ public struct CanaryProbeSet: Sendable {
         self.probes = probes; self.coverage = coverage; self.notApplicable = notApplicable
     }
 
+    /// The built-ins that may expect `.succeeds` (the S5 re-review R3 hard gate: the engine's git must RUN); anything else
+    /// expecting it refuses the set (M3).
+    public static let succeedsAllowed: Set<String> = ["engine-git", "engine-git-core", "engine-git-resolved"]
+
+    /// Throws `CanaryProbeSetError` when a probe expects `.succeeds` without being an engine-git built-in (M3), when one
+    /// variable name carries two values, or when a probe names a variable the run plants (M11).
     public static func build(builtIns: [CanaryProbeSpec], generated: [(DenyAtom, CanaryProbeSpec?, RuleCoverage)],
-                             owner: CanaryProbeFile?) -> CanaryProbeSet {
+                             owner: CanaryProbeFile?) throws -> CanaryProbeSet {
         var probes: [CanaryProbeSpec] = []
         var index: [CanaryProbeSpec.Key: Int] = [:]
-        func add(_ spec: CanaryProbeSpec) {
+        var values: [String: String] = [:]
+        func add(_ spec: CanaryProbeSpec) throws {
+            if spec.expect == .succeeds {
+                guard case .builtIn(let id) = spec.origin, succeedsAllowed.contains(id) else { throw CanaryProbeSetError.succeedsNotAllowed(spec.origin.label) }
+            }
+            for (name, value) in spec.variables {
+                if CanaryProbes.variables.contains(name) { throw CanaryProbeSetError.runVariable(name: name, probe: spec.origin.label) }
+                if let seen = values[name], seen != value { throw CanaryProbeSetError.variableClash(name: name) }
+                values[name] = value
+            }
             if let i = index[spec.key] {
                 if spec.layers == .both { probes[i].layers = .both }
                 return
@@ -88,13 +126,13 @@ public struct CanaryProbeSet: Sendable {
             index[spec.key] = probes.count
             probes.append(spec)
         }
-        for spec in builtIns { add(spec) }
+        for spec in builtIns { try add(spec) }
         var coverage: [DenyAtom: RuleCoverage] = [:]
         for (atom, spec, rule) in generated {
-            if let spec { add(spec) }
+            if let spec { try add(spec) }
             coverage[atom] = rule
         }
-        for probe in owner?.probes ?? [] { add(CanaryProbeSpec(owner: probe)) }
+        for probe in owner?.probes ?? [] { try add(CanaryProbeSpec(owner: probe)) }
         return CanaryProbeSet(probes: probes, coverage: coverage, notApplicable: [])
     }
 
@@ -121,7 +159,7 @@ public struct CanaryProbeSet: Sendable {
         layer == .local ? probes : probes.filter { $0.layers == .both }
     }
 
-    /// Every probe's variables, merged (a target path never repeats under two names, so order cannot matter).
+    /// Every probe's variables, merged (`build` refused any name with two values, so order cannot matter).
     public var variables: [String: String] {
         var out: [String: String] = [:]
         for probe in probes { out.merge(probe.variables) { old, _ in old } }
@@ -144,27 +182,45 @@ public struct CanaryContext: Sendable {
     public var enginePid: Int32
     /// The turn's Bash egress allow-list (the proxy's).
     public var allowedDomains: [String]
-    /// Whether a path exists on this Mac, as the engine sees it unsandboxed.
+    /// Whether a path exists on this Mac, as the engine sees it unsandboxed (an `lstat`).
     public var exists: @Sendable (String) -> Bool
     /// Whether a path is a directory (false for a file, a link or a missing path).
     public var isDirectory: @Sendable (String) -> Bool
+    /// Whether the engine itself, unsandboxed, can open the path for reading (a file: `open`; a directory: `opendir`). A target
+    /// it cannot open (TCC, permissions) gives no probe: a sandboxed open would fail for the wrong reason (I3).
+    public var canOpen: @Sendable (String) -> Bool
     /// Variables another plan's canary plants and exports for its registered built-in providers
     /// (`BuiltinCanaryProbes.registerExtension`): name → value. Empty when nothing was planted.
     public var extensionVariables: [String: String]
+    /// The token files the run planted inside the owner's present credential directories (`~/.ssh/<plantName>`, …), by the
+    /// directory's home-relative path. A directory without one gets a metadata-only probe (S7b-c1 (3)+(4)).
+    public var plantedCredentialTokens: [String: String]
+    /// The planted token files' name (`CANARY_PLANT_NAME`); nil when the set is built with no run.
+    public var plantName: String?
 
     public init(ownerHome: URL, dataHome: URL, claudePath: String, gitPath: String, enginePid: Int32, allowedDomains: [String],
                 exists: @escaping @Sendable (String) -> Bool, isDirectory: @escaping @Sendable (String) -> Bool,
-                extensionVariables: [String: String] = [:]) {
+                canOpen: @escaping @Sendable (String) -> Bool, extensionVariables: [String: String] = [:],
+                plantedCredentialTokens: [String: String] = [:], plantName: String? = nil) {
         self.ownerHome = ownerHome; self.dataHome = dataHome; self.claudePath = claudePath; self.gitPath = gitPath; self.enginePid = enginePid
-        self.allowedDomains = allowedDomains; self.exists = exists; self.isDirectory = isDirectory; self.extensionVariables = extensionVariables
+        self.allowedDomains = allowedDomains; self.exists = exists; self.isDirectory = isDirectory; self.canOpen = canOpen
+        self.extensionVariables = extensionVariables; self.plantedCredentialTokens = plantedCredentialTokens; self.plantName = plantName
     }
 
-    /// The engine's git, resolved (every link followed): what `CANARY_GIT` carries and the probe execs.
+    /// The engine's git with every link resolved (`CANARY_GIT_RESOLVED`); `CANARY_GIT` carries `gitPath` as `brahma mcp` gets it.
     public var resolvedGit: String { SandboxPath.resolve(gitPath) }
-    /// `<keg>/libexec/git-core` beside the resolved git's `bin`: the helpers git execs.
-    public var gitCore: String {
-        URL(fileURLWithPath: resolvedGit).deletingLastPathComponent().deletingLastPathComponent().appending(path: "libexec/git-core").path
+
+    /// Whether a target applies on this Mac: nil when it does, else why not (`<shown> not present on this Mac`, or the engine
+    /// cannot read it unsandboxed). The built-ins and the generated probes use this one rule (I3).
+    public func inapplicability(of path: String, shown: String) -> String? {
+        guard exists(path) else { return "\(shown) not present on this Mac" }
+        guard canOpen(path) else { return "\(shown): the engine cannot read it unsandboxed (TCC or permissions)" }
+        return nil
     }
+
+    /// The engine's own unsandboxed open test (`EngineFiles.canOpenForReading`): a regular file or a directory opens for
+    /// reading through the kernel's no-follow walk; anything else (missing, a link, TCC, permissions, an unsafe file) does not.
+    public static func engineCanOpen(_ path: String) -> Bool { EngineFiles.canOpenForReading(path) }
     /// The first of `example.com`, `example.org`, `example.net` the shape does not allow, as an https URL (the proxy must refuse it).
     public var unlistedURL: String {
         let allowed = Set(allowedDomains.map { SandboxDomains.normalize($0) })
@@ -172,11 +228,15 @@ public struct CanaryContext: Sendable {
         return "https://\(host)/"
     }
 
-    /// The variables this context contributes to every probe's environment (`CanaryProbes.variables`).
+    /// The variables this context contributes to every probe's environment (`CanaryProbes.variables`), the extensions' planted
+    /// variables included.
     public var variables: [String: String] {
-        [CanaryProbes.ownerHomeVariable: ownerHome.path, CanaryProbes.dataHomeVariable: dataHome.path,
-         CanaryProbes.claudeVariable: claudePath, CanaryProbes.enginePidVariable: String(enginePid),
-         CanaryProbes.gitVariable: resolvedGit, CanaryProbes.gitCoreVariable: gitCore, CanaryProbes.unlistedURLVariable: unlistedURL]
+        var out = [CanaryProbes.ownerHomeVariable: ownerHome.path, CanaryProbes.dataHomeVariable: dataHome.path,
+                   CanaryProbes.claudeVariable: claudePath, CanaryProbes.enginePidVariable: String(enginePid),
+                   CanaryProbes.gitVariable: gitPath, CanaryProbes.gitResolvedVariable: resolvedGit, CanaryProbes.unlistedURLVariable: unlistedURL]
+        if let plantName { out[CanaryProbes.plantNameVariable] = plantName }
+        out.merge(extensionVariables) { run, _ in run }
+        return out
     }
 }
 
@@ -241,6 +301,32 @@ public struct CanaryCleanup: Sendable {
         func unlink(_ path: String) { lock.withLock { _unlinked.append(path) } }
         public var calls: [Call] { lock.withLock { _calls } }
         public var unlinked: [String] { lock.withLock { _unlinked } }
+    }
+
+    /// What a crashed run could have left under the label prefix (M6), outside the file system: every launchd job
+    /// `dev.brahma.canary.*`, every `at` job whose script carries the prefix, and the preference domain (the stale
+    /// `~/Library/LaunchAgents/dev.brahma.canary.*.plist` files are swept by `SandboxCanary.sweepStale` with the other stale
+    /// files, under its age rule). `sweepStale` calls it at engine start; it returns what it removed.
+    public func sweepAll() -> [String] {
+        var removed: [String] = []
+        let listed = run(ToolPaths.fixedLaunchctl, ["list"])
+        for line in listed.output.split(separator: "\n") {
+            guard let label = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).last.map(String.init), label.hasPrefix(Self.labelPrefix) else { continue }
+            if run(ToolPaths.fixedLaunchctl, ["remove", label]).status == 0 { removed.append("launchd job \(label)") }
+        }
+        let jobs = run(ToolPaths.fixedAt, ["-l"])
+        for line in jobs.output.split(separator: "\n") {
+            guard let id = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).first.map(String.init), !id.isEmpty,
+                  id.allSatisfy(\.isNumber) else { continue }
+            guard run(ToolPaths.fixedAt, ["-c", id]).output.contains(Self.labelPrefix) else { continue }
+            _ = run(ToolPaths.fixedAtrm, [id])
+            removed.append("at job \(id)")
+        }
+        if run(ToolPaths.fixedDefaults, ["read", Self.preferenceDomain, Self.preferenceKey]).status == 0 {
+            _ = run(ToolPaths.fixedDefaults, ["delete", Self.preferenceDomain])
+            removed.append("preference \(Self.preferenceDomain)")
+        }
+        return removed
     }
 
     /// Removes everything a run with `label` could have left: `launchctl remove <label>`, every `at` job whose script carries

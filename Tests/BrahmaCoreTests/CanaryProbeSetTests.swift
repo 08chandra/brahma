@@ -110,7 +110,7 @@ import Foundation
         #expect(doctorRules.status == .warn)
         // The same lines, up to the throwaway company's run id (the compiled settings deny writes to its own engine
         // directories, which the throwaway company never creates: `denyWrite <ws>/.brahma/<dir> (path not present)`).
-        func normalized(_ s: String) -> String { s.replacingOccurrences(of: "canary-[0-9a-f]{8}", with: "canary-<run>", options: .regularExpression) }
+        func normalized(_ s: String) -> String { s.replacingOccurrences(of: "canary-(other-)?[0-9a-f]{8}", with: "canary-$1<run>", options: .regularExpression) }
         #expect(normalized(doctorRules.detail) == normalized(rules.detail))
     }
 
@@ -162,27 +162,26 @@ import Foundation
         owner.protected += [w.userHome.appending(path: "Extra"), URL(fileURLWithPath: "/private/tmp/canary-backup-target")]
         owner.companyWorkspaces += [w.paths.workspaces.appending(path: "another"), w.paths.workspaces.appending(path: "third")]
         #expect(SandboxCanary.profileShape(paths: w.paths, baseline: owner) == SandboxCanary.profileShape(paths: w.paths, baseline: nil))
-        BuiltinCanaryProbes.testHook.override(id: "crontab", text: "/usr/bin/crontab -l -x")
-        #expect(gate.probesDigest(w.paths) != digest)
-        BuiltinCanaryProbes.testHook.reset()
+        let overridden = BuiltinCanaryProbes.testHook.with(overrides: ["crontab": "/usr/bin/crontab -l -x"]) { gate.probesDigest(w.paths) }
+        #expect(overridden != digest)
         #expect(gate.probesDigest(w.paths) == digest)
         #expect(CanaryProbeSet.keyDigest(ownerDigest: "none", profileShape: "a") != CanaryProbeSet.keyDigest(ownerDigest: "none", profileShape: "b"))
     }
 
     /// Dedupe by `(text, variables)`: the first origin wins (built-in, generated, owner), and a duplicate that runs in both
     /// layers widens the kept probe to both.
-    @Test func duplicatesCollapseWithTheFirstOrigin() {
+    @Test func duplicatesCollapseWithTheFirstOrigin() throws {
         let atom = DenyAtom(source: .seatbelt, operation: "process-exec", filter: "(literal \"/usr/bin/crontab\")")
         let builtIn = CanaryProbeSpec(origin: .builtIn("crontab"), text: "/usr/bin/crontab -l", variables: [:], layers: .both, expect: .execRefused, helper: false)
         let generated = CanaryProbeSpec(origin: .generated(atom), text: "/usr/bin/crontab -l", variables: [:], layers: .localOnly, expect: .execRefused, helper: false)
         let owner = CanaryProbeFile(path: "p", probes: [CanaryProbe(line: 3, text: "/usr/bin/crontab -l"), CanaryProbe(line: 5, text: "pbpaste", helper: true)], sha256: "x")
-        let set = CanaryProbeSet.build(builtIns: [builtIn], generated: [(atom, generated, .probe(generated.text))], owner: owner)
+        let set = try CanaryProbeSet.build(builtIns: [builtIn], generated: [(atom, generated, .probe(generated.text))], owner: owner)
         #expect(set.probes.map(\.origin) == [.builtIn("crontab"), .owner(line: 5)])
         #expect(set.probes[0].layers == .both); #expect(set.probes[1].helper)
         #expect(set.coverage[atom] == .probe("/usr/bin/crontab -l"))
         let narrow = CanaryProbeSpec(origin: .generated(atom), text: "/usr/bin/at -l", variables: [:], layers: .localOnly, expect: .execRefused, helper: false)
         let wide = CanaryProbeFile(path: "p", probes: [CanaryProbe(line: 1, text: "/usr/bin/at -l")], sha256: "x")
-        let widened = CanaryProbeSet.build(builtIns: [], generated: [(atom, narrow, .probe(narrow.text))], owner: wide)
+        let widened = try CanaryProbeSet.build(builtIns: [], generated: [(atom, narrow, .probe(narrow.text))], owner: wide)
         #expect(widened.probes.count == 1); #expect(widened.probes[0].origin == .generated(atom)); #expect(widened.probes[0].layers == .both)
     }
 }

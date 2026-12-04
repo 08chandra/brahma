@@ -308,11 +308,13 @@ public actor Orchestrator {
             if let problem = await blocking.run({ () -> String? in
                 do { try DataHomeGuard.lockDown(paths: paths); return nil } catch { return "\(error)" }
             }) { log("data home: \(problem)") }
-            // What an interrupted sandbox canary left (a crash mid-run): its throwaway company, tokens and run files (M6). Only
-            // with a gate: without one no canary of this engine ever ran.
-            if sandboxCanary != nil {
+            // What an interrupted sandbox canary left (a crash mid-run): its throwaway company, tokens and run files, and (S7b
+            // fix round 1, M6) its `dev.brahma.canary.*` jobs, plist and preference through the canary's cleanup transport.
+            // Only with a gate: without one no canary of this engine ever ran.
+            if let sandboxCanary {
                 let userHome = sandboxEnvironment.userHome
-                for removed in await blocking.run({ SandboxCanary.sweepStale(paths: paths, userHome: userHome) }) {
+                let cleanup = (sandboxCanary as? SandboxCanary)?.cleanup
+                for removed in await blocking.run({ SandboxCanary.sweepStale(paths: paths, userHome: userHome, cleanup: cleanup) }) {
                     log("removed a stale sandbox canary leftover: \(removed)")
                 }
             }

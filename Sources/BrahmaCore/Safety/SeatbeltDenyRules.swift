@@ -99,32 +99,24 @@ public enum SeatbeltDenyRules {
         return atoms
     }
 
-    /// The `StableHash` of the sorted unique `operation|filterKind|value` of `atoms`, where any path value becomes `"path"` and a
-    /// compound filter's paths likewise (its repeated sub-forms collapsed), so adding a company or a protected path never
-    /// changes it, and a new rule or operation always does.
-    public static func shape(_ atoms: [DenyAtom]) -> String {
+    /// The shape of a rendered profile (S7b fix round 1, I4): the `StableHash` of the sorted unique canonical text of EVERY
+    /// top-level form (`allow` and `deny` alike, `version`, everything), where every path string becomes `path`, the repeated
+    /// children of every list collapse, `require-not` bodies are kept, and regex text is kept with its path segments masked. So
+    /// adding a company or a protected path never changes it, and a new rule, operation, allowance or filter kind always does.
+    /// Throws on malformed text (the run then fails closed).
+    public static func shape(profile: String) throws -> String {
         var lines = Set<String>()
-        for atom in atoms {
-            let kind = atom.filterKind
-            let value: String
-            if atom.filter.isEmpty || atom.filter == DenyAtom.outsideAllowed {
-                value = ""
-            } else if let form = readIfWellFormed(atom.filter) {
-                value = canonical(form)
-            } else {
-                value = atom.filter
-            }
-            lines.insert("\(atom.source.rawValue)|\(atom.operation)|\(kind)|\(value)")
-        }
+        for form in try readAll(profile) { lines.insert(canonical(form)) }
         return StableHash.fnv1a64(lines.sorted().joined(separator: "\n"))
     }
 
-    /// `form` with every path string replaced by `path` and the repeated children of every list collapsed.
+    /// `form` with every path string replaced by `path`, every regex's path segments masked, and the repeated children of every
+    /// list collapsed.
     static func canonical(_ form: Form) -> String {
         switch form {
         case .symbol(let s): return s
         case .string(let s): return s.hasPrefix("/") ? "path" : "\"\(s)\""
-        case .regex(let r): return r.contains("/") ? "regex(path)" : r
+        case .regex(let r): return r.replacingOccurrences(of: "/[A-Za-z0-9_.-]+", with: "/P", options: .regularExpression)
         case .list(let items):
             var seen = Set<String>()
             let parts = items.map(canonical).filter { seen.insert($0).inserted }
@@ -157,10 +149,19 @@ public enum SeatbeltDenyRules {
         var i = 0
         init(_ bytes: [UInt8]) { self.bytes = bytes }
 
-        mutating func skipSpace() {
+        /// Whitespace, `;` line comments and `#| … |#` block comments (M4). An unclosed block comment is malformed text: the
+        /// reader fails closed on it (the shape is then unavailable and no pass is recorded).
+        mutating func skipSpace() throws {
             while i < bytes.count {
                 let b = bytes[i]
                 if b == UInt8(ascii: ";") { while i < bytes.count, bytes[i] != UInt8(ascii: "\n") { i += 1 } }
+                else if b == UInt8(ascii: "#"), i + 1 < bytes.count, bytes[i + 1] == UInt8(ascii: "|") {
+                    let start = i
+                    i += 2
+                    while i < bytes.count, !(bytes[i] == UInt8(ascii: "|") && i + 1 < bytes.count && bytes[i + 1] == UInt8(ascii: "#")) { i += 1 }
+                    guard i < bytes.count else { throw ParseError(offset: start, problem: "unclosed block comment") }
+                    i += 2
+                }
                 else if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { i += 1 }
                 else { break }
             }
@@ -168,20 +169,20 @@ public enum SeatbeltDenyRules {
 
         /// The next top-level form, or nil at the end.
         mutating func next() throws -> Form? {
-            skipSpace()
+            try skipSpace()
             guard i < bytes.count else { return nil }
             return try form()
         }
 
         mutating func form() throws -> Form {
-            skipSpace()
+            try skipSpace()
             guard i < bytes.count else { throw ParseError(offset: i, problem: "unexpected end") }
             let b = bytes[i]
             if b == UInt8(ascii: "(") {
                 i += 1
                 var items: [Form] = []
                 while true {
-                    skipSpace()
+                    try skipSpace()
                     guard i < bytes.count else { throw ParseError(offset: i, problem: "unclosed list") }
                     if bytes[i] == UInt8(ascii: ")") { i += 1; return .list(items) }
                     items.append(try form())

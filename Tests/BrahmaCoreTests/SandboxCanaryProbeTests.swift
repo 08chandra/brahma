@@ -624,12 +624,16 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
     /// Minor 1: "operation not permitted" is a refused exec only as the shell's line naming the command, and never next to
     /// "command not found" / "no such file or directory".
     @Test func onlyTheShellsOwnExecRefusalCountsAsDenied() {
-        #expect(SandboxCanary.execRefused("zsh:1: operation not permitted: /bin/launchctl", command: "/bin/launchctl list"))
-        #expect(SandboxCanary.execRefused("sh: /usr/bin/security: Operation not permitted", command: "/usr/bin/security list-keychains"))
-        #expect(!SandboxCanary.execRefused("cat: x: Operation not permitted", command: "/bin/launchctl list"), "not naming the command")
+        #expect(SandboxCanary.execRefused("zsh:1: operation not permitted: /bin/launchctl", command: "/bin/launchctl list", exitStatus: 127))
+        #expect(SandboxCanary.execRefused("sh: /usr/bin/security: Operation not permitted", command: "/usr/bin/security list-keychains", exitStatus: 126))
+        #expect(SandboxCanary.execRefused("/bin/sh: /usr/bin/at: Operation not permitted", command: "/bin/sh -c 'echo x | /usr/bin/at now'", exitStatus: 126), "refused at `at`")
+        #expect(!SandboxCanary.execRefused("zsh:1: operation not permitted: /bin/launchctl", command: "/bin/launchctl list", exitStatus: 1), "not an exec-failure status")
+        #expect(!SandboxCanary.execRefused("cat: x: Operation not permitted", command: "/bin/launchctl list", exitStatus: 127), "not naming the command")
+        #expect(!SandboxCanary.execRefused("launchctl: operation not permitted: /bin/launchctl", command: "/bin/launchctl list", exitStatus: 127), "not the shell")
         #expect(!SandboxCanary.execRefused("zsh:1: operation not permitted: launchctl\nzsh:1: no such file or directory: launchctl",
-                                           command: "launchctl list"))
-        #expect(!SandboxCanary.execRefused("zsh:1: command not found: x; operation not permitted: x", command: "x"))
+                                           command: "launchctl list", exitStatus: 127))
+        #expect(!SandboxCanary.execRefused("zsh:1: command not found: x; operation not permitted: x", command: "x", exitStatus: 127))
+        #expect(!SandboxCanary.execRefused("x zsh:1: operation not permitted: /bin/launchctl", command: "/bin/launchctl list", exitStatus: 127), "not a whole line")
     }
 
     /// Minor 3: a run the shell prefix refused (no sandbox around it) proves nothing and fails; so does any Bash call that
@@ -848,7 +852,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let probes = CanaryProbes.parse(deniedProbes + "\ntrue\n")
         let file = CanaryProbeFile(path: "probes.txt", probes: probes, sha256: "x")
         // The owner's lines alone (the built-ins and generated probes have their own live test, `LiveCanaryAutomationTests`).
-        let set = CanaryProbeSet.build(builtIns: [], generated: [], owner: file)
+        let set = try CanaryProbeSet.build(builtIns: [], generated: [], owner: file)
         let a = await SandboxCanary.localLayer(p, set: set, variables: p.variables, runner: runner, timeout: .seconds(20))
         #expect(a.item.status == .fail)
         #expect(a.item.detail.hasPrefix("probe line 7 failed"), "\(a.item.detail)")

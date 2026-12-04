@@ -429,6 +429,61 @@ public enum EngineFiles {
         return fd
     }
 
+    /// `data` as the new file `<root>/<relative>` (mode `mode`), created exclusively (`O_EXCL | O_NOFOLLOW`) in a directory
+    /// reached by the no-follow walk from `root` (resolved), which creates NOTHING on the way (unlike `create`, which makes
+    /// missing engine directories): for the token the sandbox canary plants inside the owner's own credential directories
+    /// (Plan S Task S7b fix round 1, controller ruling S7b-c1 (3)+(4)), where a real file is never overwritten and a missing
+    /// directory is never made. False when a name is already there (whatever it is: it is left alone) or a directory on the
+    /// way is missing; throws `UnsafeEngineFile` when a part of the way is a link or not a directory, or the file cannot be
+    /// written (it is then removed again).
+    public static func createNoFollow(_ data: Data, under root: URL, _ relative: String, mode: mode_t = 0o600) throws -> Bool {
+        let parts = relative.split(separator: "/").map { Array($0.utf8) }
+        let shown = root.appending(path: relative).path
+        guard let name = parts.last, isValidName(name) else { throw UnsafeEngineFile(path: shown, problem: "is not a valid file name") }
+        guard let dfd = try openedWay(root: root, parts.dropLast(), shown: shown) else { return false }
+        defer { close(dfd) }
+        return try create(data, dfd: dfd, name: String(decoding: name, as: UTF8.self), shown: shown, mode: mode)
+    }
+
+    /// The directory at the end of the no-follow walk from `root` through `parts`, opened; nil when a part is missing (a part
+    /// that is a link, not a directory, or otherwise out of reach throws its `UnsafeEngineFile`). The caller closes it.
+    private static func openedWay(root: URL, _ parts: ArraySlice<[UInt8]>, shown: String) throws -> Int32? {
+        switch try openWay(root: root, parts, shown: shown) {
+        case .missing: return nil
+        case .blocked(let problem, _): throw problem
+        case .open(let fd): return fd
+        }
+    }
+
+    /// Whether the engine itself, unsandboxed, can open what is at `path` (resolved) for reading: a directory through the
+    /// no-follow walk, a regular file through `openFileNoFollow`. False when it is missing, a link or another kind, when it
+    /// cannot be opened (TCC, permissions) or when it fails `copyProblem`. Nothing is read. The sandbox canary's applicability
+    /// rule (S7b fix round 1, I3): a target the engine cannot open gets no probe, since a sandboxed open would fail for the
+    /// wrong reason.
+    public static func canOpenForReading(_ path: String) -> Bool {
+        let resolved = SandboxPath.resolve(path)
+        let url = URL(fileURLWithPath: resolved, isDirectory: false)
+        let name = url.lastPathComponent
+        guard resolved.hasPrefix("/"), !name.isEmpty, name != "/" else { return false }
+        let parent = url.deletingLastPathComponent()
+        do {
+            switch SandboxPath.kind(resolved) {
+            case .directory:
+                guard let fd = try openedWay(root: parent, [Array(name.utf8)][...], shown: resolved) else { return false }
+                close(fd)
+                return true
+            case .file:
+                guard let fd = try openFileNoFollow(under: parent, name, flags: O_RDONLY) else { return false }
+                close(fd)
+                return true
+            case .missing, .link, .other:
+                return false
+            }
+        } catch {
+            return false
+        }
+    }
+
     // MARK: Open directories (engine checkouts)
 
     /// An engine directory opened by the safe walk and held open, so a caller that must hand its path to another program

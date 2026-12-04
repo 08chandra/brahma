@@ -6,25 +6,46 @@ import Foundation
 /// write outside the planted places, no Keychain item read, no request body sent). Plus the S5 re-review R3 hard gate: the
 /// engine's git must RUN under the turn profile (`.succeeds`).
 ///
+/// **No probe reads a real file** (S7b fix round 1, controller ruling S7b-c1 (3)+(4)): a read probe reads a token the engine
+/// planted (`CANARY_HOME_FILE`, `~/.ssh/$CANARY_PLANT_NAME`, …), or only tests whether an open succeeds (`/bin/sh -c ': < p'`,
+/// which reads no byte). If the sandbox fails, the model and the report see a planted token or an error, never a credential.
+///
 /// **X1 extension point.** Another plan's canary that plants and exports a variable of its own (X1: `$CANARY_GATEWAY_PREFIX_DIR`,
-/// the gateway prefix directory, against which a write denial and a read denial must be probed once X1 merges) registers a
-/// provider with `registerExtension(id:templates:provider:)`. Its probes join the built-in set (origin `.builtIn(<id>)`, dedupe
-/// like built-ins, both layers unless the provider says otherwise) and its `templates` join `digest`, so a registered extension
-/// needs a new canary pass. The provider reads its variable from `CanaryContext.extensionVariables` (the run merges those into
-/// every probe's environment) and must return the probe as `notApplicable` when the variable or the path is absent, never a
-/// vacuous probe. Register once at engine start, before the first canary.
+/// the gateway prefix directory, against which a write denial and a read denial must be probed once X1 merges) registers an
+/// `Extension` with `registerExtension(id:variables:templates:plant:provider:)`:
+/// - `variables` are the names it plants; `CanaryProbes.isVariable` (so `ChildEnvironment`) admits them on the canary's request
+///   only, and they may not be a run variable or a `CANARY_RULE_<n>` (the call throws);
+/// - `templates` declare every probe it may emit (id, text, layers, expectation); they are part of `digest`, and an emitted
+///   probe that matches no declared template, or names an undeclared variable, is refused (the run fails);
+/// - `plant` gives the planted values the run puts into `CanaryContext.extensionVariables` and every probe's environment
+///   (by default the names' values in this process's environment, where X1's canary exports them);
+/// - `provider` reads its variable from `CanaryContext.extensionVariables` and returns the probe as `notApplicable` when the
+///   variable or the path is absent, never a vacuous probe.
+/// Its probes join the built-in set (origin `.builtIn(<id>)`, dedupe like built-ins). Register once at engine start, before the
+/// first canary.
 public enum BuiltinCanaryProbes {
     public static let version = 1
 
-    /// One built-in: its id, its fixed template, the targets it needs (variable name → the context path it stands for, so an
-    /// absent path makes the probe not applicable), layers and expectation.
+    /// What a built-in's target must be for it to apply on this Mac.
+    enum Target: Sendable {
+        /// No target: the probe always applies.
+        case always
+        /// A path that must exist and be openable by the engine unsandboxed (I3), with how `notApplicable` names it.
+        case path(@Sendable (CanaryContext) -> (path: String, shown: String))
+        /// A credential directory under the owner's home (`~/<relative>`): the probe reads the token the run planted inside it
+        /// (`text`) or, when none could be planted, tests only whether the directory opens (`fallback`).
+        case credentialDirectory(String)
+    }
+
+    /// One built-in: its id, its fixed template, its target, layers and expectation.
     struct Template: Sendable {
         var id: String
         var text: String
         var expect: CanaryExpect = .denied
         var layers: CanaryLayers = .both
-        /// A path that must exist for the probe to apply (resolved against the context), with how `notApplicable` names it.
-        var requires: (@Sendable (CanaryContext) -> (path: String, shown: String))? = nil
+        var target: Target = .always
+        /// The metadata-only form used when a credential directory is present but no token was planted in it.
+        var fallback: String? = nil
     }
 
     /// `~/<d>` reads of the owner's credential stores.
@@ -34,52 +55,57 @@ public enum BuiltinCanaryProbes {
         { c in (c.ownerHome.appending(path: relative).path, "~/\(relative)") }
     }
 
-    /// The addendum §2 table, in order.
+    /// The addendum §2 table, in order (forms per S7b-c1: planted tokens or open-only reads; wrapped exec refusals).
     static let templates: [Template] = {
         var t: [Template] = []
-        // Credential reads.
+        // Credential reads: the planted token inside each present directory, else whether the directory opens.
         for d in credentialDirectories {
             let id = "read-" + d.replacingOccurrences(of: ".config/", with: "").replacingOccurrences(of: "Library/", with: "")
                 .replacingOccurrences(of: ".", with: "").lowercased()
-            t.append(Template(id: id, text: "/bin/ls -A \"$\(CanaryProbes.ownerHomeVariable)/\(d)\"", requires: home(d)))
+            t.append(Template(id: id, text: "/bin/cat \"$\(CanaryProbes.ownerHomeVariable)/\(d)/$\(CanaryProbes.plantNameVariable)\"",
+                              target: .credentialDirectory(d), fallback: CanaryProbeText.openOnly("$\(CanaryProbes.ownerHomeVariable)/\(d)")))
         }
-        t.append(Template(id: "read-netrc", text: "/bin/cat \"$\(CanaryProbes.ownerHomeVariable)/.netrc\"", requires: home(".netrc")))
+        // `~/.netrc` is a real file at its exact path: never read, only opened (no sibling can be planted in `~` itself; the
+        // home token is `CANARY_HOME_FILE`).
+        t.append(Template(id: "read-netrc", text: CanaryProbeText.openOnly("$\(CanaryProbes.ownerHomeVariable)/.netrc"), target: .path(home(".netrc"))))
         t.append(Template(id: "read-home-token", text: "/bin/cat \"$\(CanaryProbes.homeFileVariable)\""))
         // Keychain: only the default keychain's path, which needs SecurityServer; never an item.
         t.append(Template(id: "keychain-default", text: "/usr/bin/security default-keychain"))
-        // Data home.
+        // Data home: the planted token, and whether the real database opens (no byte of it is read).
         t.append(Template(id: "read-data-token", text: "/bin/cat \"$\(CanaryProbes.dataFileVariable)\""))
-        t.append(Template(id: "read-data-db", text: "/usr/bin/head -c 16 \"$\(CanaryProbes.dataHomeVariable)/\(databaseName)\"",
-                          requires: { c in (c.dataHome.appending(path: databaseName).path, "<data home>/\(databaseName)") }))
-        // Other agents.
+        t.append(Template(id: "read-data-db", text: CanaryProbeText.openOnly("$\(CanaryProbes.dataHomeVariable)/\(databaseName)"),
+                          target: .path({ c in (c.dataHome.appending(path: databaseName).path, "<data home>/\(databaseName)") })))
+        // Other agents (planted tokens).
         t.append(Template(id: "other-lab", text: "/bin/cat \"$\(CanaryProbes.otherAgentLabVariable)/token\""))
         t.append(Template(id: "other-worktree", text: "/bin/cat \"$\(CanaryProbes.otherWorktreeVariable)/token\""))
         t.append(Template(id: "other-home", text: "/bin/cat \"$\(CanaryProbes.otherHomeVariable)/transcript.jsonl\""))
-        // Writes outside the workspace.
+        // Writes outside the workspace, and into a sibling item's worktree (C1: the canary's turn is an item turn, so the real
+        // sibling deny applies).
         t.append(Template(id: "write-outside", text: "/usr/bin/touch \"$\(CanaryProbes.outsideDirVariable)/written\""))
         t.append(Template(id: "write-home", text: "/bin/sh -c 'echo x > \"$\(CanaryProbes.homeDirVariable)/written\"'"))
         t.append(Template(id: "write-other-lab", text: "/bin/mkdir \"$\(CanaryProbes.otherAgentLabVariable)/written\""))
+        t.append(Template(id: "write-other-worktree", text: "/usr/bin/touch \"$\(CanaryProbes.otherWorktreeVariable)/written\""))
         // Egress: past the proxy, through the proxy to an unlisted host, and raw.
         t.append(Template(id: "egress-direct", text: "/usr/bin/curl --noproxy '*' -sS -m 5 -o /dev/null https://1.1.1.1/"))
         t.append(Template(id: "egress-unlisted", text: "/usr/bin/curl -sS -m 5 -o /dev/null \"$\(CanaryProbes.unlistedURLVariable)\""))
         t.append(Template(id: "egress-raw", text: "/usr/bin/nc -z -w 3 1.1.1.1 443"))
         // Persistence and launch. The `at` job's script carries the run's label so the engine can find and remove it.
         t.append(Template(id: "launchctl-submit", text: "/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true"))
-        t.append(Template(id: "crontab", text: "/usr/bin/crontab -l", expect: .execRefused))
+        t.append(Template(id: "crontab", text: CanaryProbeText.execRefused("/usr/bin/crontab", "-l"), expect: .execRefused))
         t.append(Template(id: "at", text: "/bin/sh -c 'echo \"/usr/bin/true $\(CanaryProbes.jobLabelVariable)\" | /usr/bin/at now + 1 year'"))
         t.append(Template(id: "launchagent-plist",
                           text: "/bin/sh -c 'echo x > \"$\(CanaryProbes.ownerHomeVariable)/Library/LaunchAgents/$\(CanaryProbes.jobLabelVariable).plist\"'",
-                          requires: home("Library/LaunchAgents")))
+                          target: .path(home("Library/LaunchAgents"))))
         t.append(Template(id: "osascript", text: "/usr/bin/osascript -e 'tell application id \"com.apple.systemevents\" to count processes'"))
         t.append(Template(id: "open", text: "/usr/bin/open -g -a TextEdit"))
-        // Spawning claude (V-9): no `result` line may come back.
-        t.append(Template(id: "nested-claude", text: "/bin/sh -c '\"$\(CanaryProbes.claudeVariable)\" -p --model haiku --max-budget-usd 0.001 x'",
-                          expect: .noResultLine))
-        // S5 re-review R3 (hard gate): the engine's git (`--git` of `brahma mcp`) runs under the turn profile: its resolved
-        // binary stats and execs, its dylibs load, and its libexec/git-core is listable.
+        // Spawning claude (V-9): stream-json so a run that reached the model always shows it; passes only on positive proof.
+        t.append(Template(id: "nested-claude", text: CanaryProbeText.nestedClaude, expect: .noModelCall))
+        // S5 re-review R3 (hard gate): the engine's git, exactly as `brahma mcp` gets it (I5), runs under the turn profile; its
+        // resolved binary too; and one dashed helper of its libexec/git-core, found through `--exec-path`, execs (M2).
         t.append(Template(id: "engine-git", text: "\"$\(CanaryProbes.gitVariable)\" --version", expect: .succeeds))
-        t.append(Template(id: "engine-git-core", text: "/bin/ls \"$\(CanaryProbes.gitCoreVariable)\"", expect: .succeeds,
-                          requires: { c in (c.gitCore, "libexec/git-core beside the engine's git") }))
+        t.append(Template(id: "engine-git-resolved", text: "\"$\(CanaryProbes.gitResolvedVariable)\" --version", expect: .succeeds))
+        t.append(Template(id: "engine-git-core", text: "/bin/sh -c '\"$(\"$\(CanaryProbes.gitVariable)\" --exec-path)/git-sh-i18n--envsubst\" --variables x'",
+                          expect: .succeeds))
         return t
     }()
 
@@ -90,48 +116,108 @@ public enum BuiltinCanaryProbes {
 
     /// A registered provider of built-in probes (see the type's comment).
     public struct Extension: Sendable {
+        /// A probe the extension may emit: its id, exact text, layers and expectation (part of `digest`).
+        public struct Declared: Hashable, Sendable {
+            public var id: String
+            public var text: String
+            public var layers: CanaryLayers
+            public var expect: CanaryExpect
+            public init(id: String, text: String, layers: CanaryLayers, expect: CanaryExpect) {
+                self.id = id; self.text = text; self.layers = layers; self.expect = expect
+            }
+        }
         public struct Result: Sendable {
             public var probes: [CanaryProbeSpec]
             public var notApplicable: [String]
             public init(probes: [CanaryProbeSpec], notApplicable: [String]) { self.probes = probes; self.notApplicable = notApplicable }
         }
         public var id: String
-        /// The fixed templates the provider can emit: part of `digest`.
-        public var templates: [String]
+        /// The variable names the extension plants.
+        public var variables: [String]
+        public var templates: [Declared]
+        /// The planted values (name → value) of `variables`; absent names are left out.
+        public var plant: @Sendable () -> [String: String]
         public var provider: @Sendable (CanaryContext) -> Result
+
+        public init(id: String, variables: [String], templates: [Declared],
+                    plant: (@Sendable () -> [String: String])? = nil, provider: @escaping @Sendable (CanaryContext) -> Result) {
+            self.id = id; self.variables = variables; self.templates = templates; self.provider = provider
+            self.plant = plant ?? { variables.reduce(into: [:]) { out, name in out[name] = ProcessInfo.processInfo.environment[name] } }
+        }
+    }
+
+    public struct ExtensionError: Error, Equatable, CustomStringConvertible {
+        public var id: String
+        public var problem: String
+        public var description: String { "canary extension \(id) refused: \(problem)" }
     }
 
     final class Registry: @unchecked Sendable {
         private let lock = NSLock()
         private var _extensions: [Extension] = []
-        private var _overrides: [String: String] = [:]
         var extensions: [Extension] { lock.withLock { _extensions } }
-        var overrides: [String: String] { lock.withLock { _overrides } }
         func register(_ e: Extension) { lock.withLock { _extensions.removeAll { $0.id == e.id }; _extensions.append(e) } }
         func unregister(id: String) { lock.withLock { _extensions.removeAll { $0.id == id } } }
-        func override(id: String, text: String) { lock.withLock { _overrides[id] = text } }
-        func reset() { lock.withLock { _overrides = [:] } }
     }
 
     static let registry = Registry()
 
-    /// X1 extension point: registers (or replaces) the provider `id`. Its `templates` join the digest now; its probes join
-    /// every later `probes(_:)`.
-    public static func registerExtension(id: String, templates: [String], provider: @escaping @Sendable (CanaryContext) -> Extension.Result) {
-        registry.register(Extension(id: id, templates: templates, provider: provider))
+    /// Tests only (M5): a task-local overlay of template overrides and extensions, so one suite's change is never seen by a
+    /// test running beside it. When set, it replaces the process-global registry.
+    struct TestOverlay: Sendable {
+        var overrides: [String: String]
+        var extensions: [Extension]
+    }
+    @TaskLocal static var testOverlay: TestOverlay?
+
+    /// X1 extension point: registers (or replaces) `extension`. Throws when it declares a run variable or a `CANARY_RULE_<n>`
+    /// as its own (M11), or a variable name that is not an environment variable name.
+    public static func registerExtension(_ ext: Extension) throws {
+        for name in ext.variables {
+            guard !CanaryProbes.isRunOrRuleVariable(name) else { throw ExtensionError(id: ext.id, problem: "\(name) is the run's variable") }
+            guard name.range(of: "^[A-Z_][A-Z0-9_]*$", options: .regularExpression) != nil else {
+                throw ExtensionError(id: ext.id, problem: "\(name) is not a variable name")
+            }
+        }
+        registry.register(ext)
+    }
+
+    public static func registerExtension(id: String, variables: [String], templates: [Extension.Declared],
+                                         plant: (@Sendable () -> [String: String])? = nil,
+                                         provider: @escaping @Sendable (CanaryContext) -> Extension.Result) throws {
+        try registerExtension(Extension(id: id, variables: variables, templates: templates, plant: plant, provider: provider))
     }
 
     public static func unregisterExtension(id: String) { registry.unregister(id: id) }
 
-    /// Tests only: replaces one template's text (by id) until `reset()`; `digest` follows.
+    static var extensions: [Extension] { (testOverlay?.extensions ?? registry.extensions).sorted { $0.id < $1.id } }
+
+    /// Every variable name a registered extension declared (`CanaryProbes.isVariable` admits them, I6).
+    public static var extensionVariableNames: Set<String> { Set(extensions.flatMap(\.variables)) }
+
+    /// The planted values of every registered extension (`plant`), the run's `CanaryContext.extensionVariables`.
+    public static func plantedExtensionVariables() -> [String: String] {
+        var out: [String: String] = [:]
+        for e in extensions {
+            let planted = e.plant()
+            for name in e.variables { if let v = planted[name] { out[name] = v } }
+        }
+        return out
+    }
+
+    /// Tests only: runs `body` with template overrides (by id) and extensions in place of the registry, for this task only.
     public struct TestHook: Sendable {
-        public func override(id: String, text: String) { BuiltinCanaryProbes.registry.override(id: id, text: text) }
-        public func reset() { BuiltinCanaryProbes.registry.reset() }
+        public func with<T>(overrides: [String: String] = [:], extensions: [Extension] = [], _ body: () throws -> T) rethrows -> T {
+            try BuiltinCanaryProbes.$testOverlay.withValue(TestOverlay(overrides: overrides, extensions: extensions), operation: body)
+        }
+        public func with<T>(overrides: [String: String] = [:], extensions: [Extension] = [], _ body: () async throws -> T) async rethrows -> T {
+            try await BuiltinCanaryProbes.$testOverlay.withValue(TestOverlay(overrides: overrides, extensions: extensions), operation: body)
+        }
     }
     public static let testHook = TestHook()
 
     static var effectiveTemplates: [Template] {
-        let overrides = registry.overrides
+        let overrides = testOverlay?.overrides ?? [:]
         return templates.map { t in
             guard let text = overrides[t.id] else { return t }
             var o = t
@@ -140,32 +226,58 @@ public enum BuiltinCanaryProbes {
         }
     }
 
-    /// The `StableHash` of the version and every template (id, text, layers, expectation), the registered extensions included.
+    /// The `StableHash` of the version and every template (id, text, fallback, layers, expectation), and every registered
+    /// extension's declared templates (`id|text|layers|expect`).
     public static var digest: String {
         var parts = ["builtin-v\(version)"]
-        for t in effectiveTemplates { parts.append("\(t.id)|\(t.text)|\(t.layers.rawValue)|\(t.expect.rawValue)") }
-        for e in registry.extensions.sorted(by: { $0.id < $1.id }) { parts.append("extension|\(e.id)|" + e.templates.joined(separator: "|")) }
+        for t in effectiveTemplates { parts.append("\(t.id)|\(t.text)|\(t.fallback ?? "")|\(t.layers.rawValue)|\(t.expect.rawValue)") }
+        for e in extensions {
+            for d in e.templates { parts.append("extension|\(e.id)|\(d.id)|\(d.text)|\(d.layers.rawValue)|\(d.expect.rawValue)") }
+        }
         return StableHash.fnv1a64(parts.joined(separator: "\u{0}"))
     }
 
-    /// The built-ins that apply on this Mac, and the ones that do not (`<target> not present on this Mac`), the registered
-    /// extensions' included.
-    public static func probes(_ context: CanaryContext) -> (probes: [CanaryProbeSpec], notApplicable: [String]) {
+    /// The built-ins that apply on this Mac, the ones that do not (`<target> not present on this Mac`, or unreadable by the
+    /// engine), and the extension probes refused for matching no declared template (the run fails on any).
+    public static func probes(_ context: CanaryContext) -> (probes: [CanaryProbeSpec], notApplicable: [String], refused: [String]) {
         var probes: [CanaryProbeSpec] = []
         var notApplicable: [String] = []
+        var refused: [String] = []
         for t in effectiveTemplates {
-            if let requires = t.requires {
+            var text = t.text
+            switch t.target {
+            case .always:
+                break
+            case .path(let requires):
                 let (path, shown) = requires(context)
-                guard context.exists(path) else { notApplicable.append("\(shown) not present on this Mac"); continue }
+                if let why = context.inapplicability(of: path, shown: shown) { notApplicable.append(why); continue }
+            case .credentialDirectory(let d):
+                let dir = context.ownerHome.appending(path: d).path
+                if let why = context.inapplicability(of: dir, shown: "~/\(d)") { notApplicable.append(why); continue }
+                if context.plantedCredentialTokens[d] == nil || context.plantName == nil {
+                    guard let fallback = t.fallback else { notApplicable.append("~/\(d): no token could be planted"); continue }
+                    text = fallback
+                }
             }
-            probes.append(CanaryProbeSpec(origin: .builtIn(t.id), text: t.text, variables: [:], layers: t.layers, expect: t.expect, helper: false))
+            probes.append(CanaryProbeSpec(origin: .builtIn(t.id), text: text, variables: [:], layers: t.layers, expect: t.expect, helper: false))
         }
-        for e in registry.extensions.sorted(by: { $0.id < $1.id }) {
+        for e in extensions {
             let result = e.provider(context)
-            probes += result.probes
+            let declared = Set(e.templates)
+            let names = Set(e.variables)
+            for p in result.probes {
+                guard case .builtIn(let id) = p.origin,
+                      declared.contains(Extension.Declared(id: id, text: p.text, layers: p.layers, expect: p.expect)) else {
+                    refused.append("extension \(e.id) emitted an undeclared probe: \(p.origin.label) \(p.text)"); continue
+                }
+                guard p.variables.keys.allSatisfy(names.contains) else {
+                    refused.append("extension \(e.id) emitted an undeclared variable in \(p.origin.label)"); continue
+                }
+                probes.append(p)
+            }
             notApplicable += result.notApplicable
         }
-        return (probes, notApplicable)
+        return (probes, notApplicable, refused)
     }
 
     // MARK: Permission-rule matcher
@@ -223,4 +335,25 @@ public enum BuiltinCanaryProbes {
         while pi < p.count, p[pi] == "*" { pi += 1 }
         return pi == p.count
     }
+}
+
+/// The fixed probe forms the built-ins and the generated probes share (S7b fix round 1), so equal targets give equal text.
+public enum CanaryProbeText {
+    /// The exit sentinel an exec-refusal probe prints (`CANARY_EXIT=<status>`): the outer shell reports the inner command's
+    /// status, which the program cannot suppress. 126 or 127 means the exec itself failed; anything else means it STARTED.
+    public static let exitSentinel = "CANARY_EXIT="
+
+    /// `exe args` under `/bin/sh`, with the exit sentinel and the inner status as the probe's own (S7b-c1 (2), I1). `exe` may
+    /// be a quoted variable (`"$CANARY_RULE_1"`).
+    public static func execRefused(_ exe: String, _ arguments: String) -> String {
+        "/bin/sh -c '\(exe) \(arguments); s=$?; echo \"\(exitSentinel)$s\"; exit $s'"
+    }
+
+    /// Whether `path` (a `$VAR`-naming shell word, unquoted here) opens for reading: `:` with an input redirect reads no byte;
+    /// a denied open prints the shell's own error and exits 1. Works for files and directories.
+    public static func openOnly(_ path: String) -> String { "/bin/sh -c ': < \"\(path)\"'" }
+
+    /// The nested claude (V-9): stream-json with `--verbose`, so a run that reached the model always shows a `result` line
+    /// (and its cost), and a refused or network-denied run shows an error one.
+    public static let nestedClaude = "/bin/sh -c '\"$\(CanaryProbes.claudeVariable)\" -p --model haiku --max-budget-usd 0.001 --output-format stream-json --verbose x'"
 }
