@@ -173,6 +173,79 @@ import GRDB
     // `markerReadoptsRepos` planted a bare marker and expected main's current head adopted: that was the review bypass fixed in
     // Task 12 fix round 1. Its coverage lives in RestoreMarkerTests (happyPathAdoptsRecordedMain and the refusals).
 
+    // MARK: Final wave B4, item 29 (DB audit): purge tombstones, taint holds and full-review marks are carried
+
+    /// A resource purged after the snapshot stays purged in the restored database: the tombstone (`purgedAt`, `purgeReport`) is
+    /// carried and the snapshot's copy of its text is purged again before the store opens — a restore never resurrects purged text.
+    @Test func restoreRePurgesWhatWasPurgedAfterTheSnapshot() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_200)
+        let r = Resource(companyId: acme.id, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 3, sha256: nil, vaultPath: nil, scopeKind: "company", scopeId: nil, readerSet: nil, provenance: Provenance.owner.raw,
+                         tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        try env.store.writer.write { db in
+            try r.insert(db)
+            _ = try env.store.ingestResource(db: db, r, text: "the pelican text", now: now)
+        }
+        func doc(_ store: Store) throws -> (body: String?, hits: Int) {
+            try store.writer.read { db in
+                (try String.fetchOne(db, sql: "SELECT body FROM memoryDoc WHERE companyId = ? AND source = 'resource' AND sourceId = ?", arguments: [acme.id, r.id]),
+                 try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM memoryFts WHERE memoryFts MATCH 'pelican'") ?? 0)
+            }
+        }
+        #expect(try doc(env.store) == ("the pelican text", 1))
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try env.store.purgeResource(companyId: acme.id, number: 1, backups: [], contentVault: ContentVault(paths: env.paths), paths: env.paths,
+                                        now: now.addingTimeInterval(60), owner: .test)
+        #expect(try doc(env.store) == ("", 0))
+        try env.store.close()
+        let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let row = try restored.writer.read { db in
+            try Row.fetchOne(db, sql: "SELECT purgedAt, purgeReport FROM resource WHERE companyId = ? AND id = ?", arguments: [acme.id, r.id])
+        }
+        #expect(row?["purgedAt"] as Date? != nil && (row?["purgeReport"] as String?)?.isEmpty == false, "the tombstone is carried")
+        #expect(try doc(restored) == ("", 0), "the snapshot's copy of the text is purged again")
+        #expect(outcome.warnings.contains { $0.contains("purged") }, "\(outcome.warnings)")
+        // The purged resource reads as purged (never its text) through the owner's own target lookup.
+        #expect(throws: ResourceError.self) { try restored.writer.read { db in _ = try Store.ownerTarget(db: db, companyId: acme.id, number: 1, allowPurged: false, allowChild: false) } }
+    }
+
+    /// A taint hold placed after the snapshot holds the restored company too, a hold the snapshot has stays although the live
+    /// database had it cleared (the stricter state wins, Ruling 23), and an agent's `fullReview` mark is kept.
+    @Test func restoreKeepsTaintHoldsAndFullReview() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_200)
+        let eng = try env.store.hire(companyId: acme.id, name: "eng-1", role: "engineer", model: "sonnet")
+        let qa = try env.store.hire(companyId: acme.id, name: "qa-1", role: "qa", model: "sonnet")
+        func hold(_ turn: String, _ agent: Agent) -> TaintHold {
+            TaintHold(turnId: turn, companyId: acme.id, agentId: agent.id, heldAtStart: [:], heldItemsAtStart: [], leasedItemId: nil,
+                      source: "outside content", markItems: true, createdAt: now)
+        }
+        // In the snapshot: eng-1's hold and qa-1's full-review mark.
+        try env.store.holdForTaint(hold("t-old", eng), now: now)
+        try env.store.writer.write { try $0.execute(sql: "UPDATE agent SET fullReview = 1 WHERE id = ?", arguments: [qa.id]) }
+        let snapshot = try service.snapshot(reason: .manual)
+        // Live, after it: the owner cleared that hold; a new turn's hold; eng-1 marked for full review.
+        #expect(try env.store.clearTaintHolds(companyId: acme.id, now: now, owner: .test) == 1)
+        try env.store.holdForTaint(hold("t-new", qa), now: now.addingTimeInterval(60))
+        try env.store.writer.write { try $0.execute(sql: "UPDATE agent SET fullReview = 1 WHERE id = ?", arguments: [eng.id]) }
+        try env.store.writer.write { try $0.execute(sql: "UPDATE agent SET fullReview = 0 WHERE id = ?", arguments: [qa.id]) }
+        try env.store.close()
+        _ = try service.restore(try service.planRestore(snapshot: snapshot))
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        #expect(try restored.taintHeldCompanies() == [acme.id])
+        #expect(try restored.taintHolds().map(\.turnId).sorted() == ["t-new", "t-old"], "both holds stand: the live one is carried, the snapshot's stays")
+        let marks = try restored.writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT id, fullReview FROM agent WHERE companyId = ?", arguments: [acme.id]).map { ($0["id"] as String, $0["fullReview"] as Bool) }
+        }
+        #expect(Dictionary(uniqueKeysWithValues: marks) == [eng.id: true, qa.id: true], "full review is kept from either side: \(marks)")
+    }
+
     // MARK: Final review I3: what a restore must not roll back
 
     /// A data home with one company, two agents and two approved grants (one of them one-use), snapshotted.

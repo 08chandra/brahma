@@ -71,6 +71,21 @@ struct RestoreCarry {
     /// A row of C4b's `turnCommit`.
     struct CommitAuthor { var companyId: String, sha: String, itemId: String?, agentId: String, turnId: String?, createdAt: Date }
 
+    /// Final wave B4 item 29 (DB audit §6): a purge made after the snapshot. The restored copy of the resource still holds its
+    /// text and bytes record, so the tombstone is carried and the content purged again before the store opens (`carryPurges`).
+    struct PurgedResource { var companyId: String; var id: String; var purgedAt: Date; var purgeReport: String? }
+    /// A `purgeLog` row (a ref purge): carried so the purged ref stays recorded and its message refs stay `purged`.
+    struct PurgeLogRow {
+        var id: String, companyId: String, canonical: String, vaultPaths: String, gitRefs: String, backupsFlagged: String, createdAt: Date
+    }
+    /// A `taintHold` row (Ruling 23): a company held because a turn's taint could not be recorded stays held after a restore.
+    struct TaintHoldRow { var turnId: String, companyId: String, agentId: String, payload: String, createdAt: Date }
+    var purgedResources: [PurgedResource] = []
+    var purgeLogs: [PurgeLogRow] = []
+    var taintHolds: [TaintHoldRow] = []
+    /// Agents marked for a full review of every change (`agent.fullReview`): the stricter value (true) wins.
+    var fullReviewAgents: [String] = []
+
     /// What the live database says, or why it could not be read.
     enum Live {
         /// There was no live database: nothing newer than the snapshot exists.
@@ -150,6 +165,26 @@ struct RestoreCarry {
                              createdAt: $0["createdAt"])
             }
         }
+        // Final wave B4 item 29: purge tombstones, taint holds and full-review marks.
+        if try has("resource"), try db.columns(in: "resource").contains(where: { $0.name == "purgedAt" }) {
+            c.purgedResources = try Row.fetchAll(db, sql: "SELECT companyId, id, purgedAt, purgeReport FROM resource WHERE purgedAt IS NOT NULL").map {
+                PurgedResource(companyId: $0["companyId"], id: $0["id"], purgedAt: $0["purgedAt"], purgeReport: $0["purgeReport"])
+            }
+        }
+        if try has("purgeLog") {
+            c.purgeLogs = try Row.fetchAll(db, sql: "SELECT id, companyId, canonical, vaultPaths, gitRefs, backupsFlagged, createdAt FROM purgeLog").map {
+                PurgeLogRow(id: $0["id"], companyId: $0["companyId"], canonical: $0["canonical"], vaultPaths: $0["vaultPaths"], gitRefs: $0["gitRefs"],
+                            backupsFlagged: $0["backupsFlagged"], createdAt: $0["createdAt"])
+            }
+        }
+        if try has("taintHold") {
+            c.taintHolds = try Row.fetchAll(db, sql: "SELECT turnId, companyId, agentId, payload, createdAt FROM taintHold").map {
+                TaintHoldRow(turnId: $0["turnId"], companyId: $0["companyId"], agentId: $0["agentId"], payload: $0["payload"], createdAt: $0["createdAt"])
+            }
+        }
+        if agentColumns.contains("fullReview") {
+            c.fullReviewAgents = try String.fetchAll(db, sql: "SELECT id FROM agent WHERE fullReview = 1")
+        }
         return c
     }
 
@@ -184,6 +219,7 @@ struct RestoreCarry {
         case .read(let c):
             try carry(c, into: db, now: now)
             try keepStricterSettings(c.settings, into: db, now: now)
+            notes += try carryPurges(c.purgedResources, c.purgeLogs, into: db, now: now)
         case .unreadable(let why):
             try db.execute(sql: #"UPDATE "grant" SET revokedAt = ?, revokedBy = 'restore' WHERE revokedAt IS NULL"#, arguments: [now])
             try db.execute(sql: """
@@ -393,6 +429,85 @@ struct RestoreCarry {
         try carryItemCommitTaints(c.itemCommitTaints, into: db)
         try carryCommitAuthors(c.commitAuthors, into: db)
         try carryRefCounters(c.refCounters, into: db)
+        try carryTaintHolds(c.taintHolds, into: db)
+        try carryFullReview(c.fullReviewAgents, into: db)
+    }
+
+    /// Final wave B4 item 29 (Ruling 23): every hold the live database records is recorded in the restored one too (a hold the
+    /// snapshot has stays: the stricter state wins). The restored engine comes back stopped and re-reads the rows when it resumes;
+    /// the per-company alert is the restore's own alert here (`raiseRestoreAlert`), not a second one.
+    static func carryTaintHolds(_ rows: [TaintHoldRow], into db: Database) throws {
+        guard !rows.isEmpty, try db.tableExists("taintHold") else { return }
+        for h in rows {
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO taintHold (turnId, companyId, agentId, payload, createdAt) SELECT ?, ?, ?, ?, ?
+                WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
+                """, arguments: [h.turnId, h.companyId, h.agentId, h.payload, h.createdAt, h.companyId])
+        }
+    }
+
+    /// Final wave B4 item 29: an agent marked for a full review of every change in the live database is marked in the restored
+    /// one too (a mark the snapshot has stays).
+    static func carryFullReview(_ agentIds: [String], into db: Database) throws {
+        guard !agentIds.isEmpty, try db.columns(in: "agent").contains(where: { $0.name == "fullReview" }) else { return }
+        for id in agentIds { try db.execute(sql: "UPDATE agent SET fullReview = 1 WHERE id = ?", arguments: [id]) }
+    }
+
+    /// Final wave B4 item 29 (DB audit §6, "restoring a pre-purge snapshot resurrects purged text"): a resource the live database
+    /// records as purged is purged again in the restored database before it opens — the tombstone (`purgedAt`, `purgeReport`) is
+    /// carried, the row's mirror/url/index fields are cleared as `purgeResource` clears them, its `resource` memory docs are
+    /// tombstoned (the FTS triggers drop their terms; the index is optimized) under `secure_delete`, and every `purgeLog` row is
+    /// carried with its message refs set `purged`. The vault bytes and mirror files are the live data home's (a restore with files
+    /// is noted for the owner). Returns the owner's notes.
+    static func carryPurges(_ resources: [PurgedResource], _ logs: [PurgeLogRow], into db: Database, now: Date) throws -> [String] {
+        guard !resources.isEmpty || !logs.isEmpty else { return [] }
+        var notes: [String] = []
+        try db.execute(sql: "PRAGMA secure_delete = ON")
+        var rePurged = 0
+        if try db.tableExists("resource"), try db.columns(in: "resource").contains(where: { $0.name == "purgedAt" }) {
+            for r in resources {
+                guard let wasPurged = try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM resource WHERE companyId = ? AND id = ?",
+                                                        arguments: [r.companyId, r.id]) else { continue }
+                try db.execute(sql: """
+                    UPDATE resource SET purgedAt = COALESCE(purgedAt, ?), purgeReport = COALESCE(purgeReport, ?),
+                      mirrorPath = NULL, mirrorSha256 = NULL, textIndexed = 0, url = NULL,
+                      displayName = CASE WHEN kind = 'link' THEN '[purged]' ELSE displayName END,
+                      sourceDetail = CASE WHEN kind = 'link' THEN NULL ELSE sourceDetail END,
+                      updatedAt = ?
+                    WHERE companyId = ? AND id = ?
+                    """, arguments: [r.purgedAt, r.purgeReport, now, r.companyId, r.id])
+                if try db.tableExists("memoryDoc") {
+                    try db.execute(sql: """
+                        UPDATE memoryDoc SET title = '[purged]', body = '', removedAt = COALESCE(removedAt, ?), updatedAt = ?
+                        WHERE companyId = ? AND source = 'resource' AND sourceId = ? AND (body <> '' OR removedAt IS NULL)
+                        """, arguments: [now, now, r.companyId, r.id])
+                }
+                if !wasPurged { rePurged += 1 }
+            }
+            if rePurged > 0, try db.tableExists("memoryFts") {
+                try db.execute(sql: "INSERT INTO memoryFts(memoryFts) VALUES('optimize')")
+            }
+        }
+        var logged = 0
+        if try db.tableExists("purgeLog") {
+            for l in logs {
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO purgeLog (id, companyId, canonical, vaultPaths, gitRefs, backupsFlagged, createdAt) SELECT ?, ?, ?, ?, ?, ?, ?
+                    WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
+                    """, arguments: [l.id, l.companyId, l.canonical, l.vaultPaths, l.gitRefs, l.backupsFlagged, l.createdAt, l.companyId])
+                if db.changesCount > 0 {
+                    logged += 1
+                    if try db.tableExists("messageRef") {
+                        try db.execute(sql: "UPDATE messageRef SET state = 'purged' WHERE companyId = ? AND canonical = ?", arguments: [l.companyId, l.canonical])
+                    }
+                }
+            }
+        }
+        if rePurged > 0 || logged > 0 {
+            notes.append("\(rePurged) resource(s) and \(logged) ref purge(s) made after the snapshot were purged again in the restored database; "
+                + "files restored alongside it (vault copies, mirrors) are not covered — purge them again if the restore brought files back")
+        }
+        return notes
     }
 
     /// Final wave B1 item 26: each live counter comes back as the greater of the live and the restored value (a counter only
