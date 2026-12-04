@@ -29,6 +29,15 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         var updatedAt = Date(timeIntervalSince1970: 0)
         /// `pull_request` present: the issues endpoint lists pull requests too.
         var isPullRequest = false
+        /// `userContentEdits` (Ruling X8-43), oldest first; `editsPaged`: more than one page (never trusted); `editsUnreadable`:
+        /// the history call fails.
+        var edits: [GitHubIssueEdit] = []
+        var editsPaged = false
+        var editsUnreadable = false
+        /// The timeline's `RenamedTitleEvent`s (Ruling X8-43b), read with the edits; `renamesUnreadable`: that half of the call fails.
+        var renames: [GitHubIssueEdit] = []
+        var renamesPaged = false
+        var renamesUnreadable = false
     }
     struct Commit: Equatable { var sha: String; var authorLogin: String?; var verified: Bool; var committerLogin: String? = nil }
     struct PullRequest: Equatable {
@@ -314,6 +323,20 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
                             htmlURL: "https://github.com/\(repo.owner)/\(repo.name)/\(issue.isPullRequest ? "pull" : "issues")/\(issue.number)",
                             isPullRequest: issue.isPullRequest, updatedAt: issue.updatedAt, state: issue.state, labels: issue.labels)
             }
+        }
+    }
+
+    /// GraphQL `issue(number:) { userContentEdits { nodes { editor { login } editedAt } pageInfo { hasNextPage } } }` (Ruling
+    /// X8-43): the issue's edits oldest first, `complete` unless paged; unreadable when the record says so or GitHub is down.
+    func issueEdits(_ repo: GitHubRepoRef, number: Int) async throws -> GitHubIssueEdits {
+        try logged("POST /graphql userContentEdits \(repo.owner)/\(repo.name)#\(number)") {
+            if down { throw Failure.unavailable }
+            guard let r = repos[repo], let issue = r.issues.first(where: { $0.number == number }) else {
+                throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)/issues/\(number)")
+            }
+            if issue.editsUnreadable || issue.renamesUnreadable { throw Failure.unavailable }
+            let renames = issue.renames.map { GitHubIssueEdit(editor: $0.editor, editedAt: $0.editedAt, kind: .title) }
+            return GitHubIssueEdits(edits: (issue.edits + renames).sorted { $0.editedAt < $1.editedAt }, complete: !issue.editsPaged && !issue.renamesPaged)
         }
     }
 

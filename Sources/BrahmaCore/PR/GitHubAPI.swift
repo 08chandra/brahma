@@ -110,4 +110,11 @@ public protocol GitHubAPI: Sendable {
     /// (an ISO 8601 time, nil: all), oldest update first. A conformer reads one page of `IssueImport.limits.perPoll`: the step
     /// moves its cursor to the last `updated_at` it processed and asks again. It needs only the channel's `issues: read`.
     func issues(_ repo: GitHubRepoRef, label: String?, state: String, since: String?) async throws -> [GitHubIssue]
+    /// Rulings X8-43/43b: the issue's edit history — GraphQL `repository(owner:name:) { issue(number:) { userContentEdits(first: 100)
+    /// { nodes { editor { login } editedAt } pageInfo { hasNextPage } } timelineItems(first: 100, itemTypes: [RENAMED_TITLE_EVENT])
+    /// { nodes { ... on RenamedTitleEvent { actor { login } createdAt } } pageInfo { hasNextPage } } } }` — body edits and title
+    /// renames together, oldest first, `complete` = neither has `hasNextPage`; throws when either cannot be read. The import
+    /// trusts an issue only when every editor and renamer is a listed login; a history it cannot read, finish, or attribute is
+    /// untrusted. Read only for a listed author (an unlisted author's issue is untrusted already). Needs `issues: read`.
+    func issueEdits(_ repo: GitHubRepoRef, number: Int) async throws -> GitHubIssueEdits
 }

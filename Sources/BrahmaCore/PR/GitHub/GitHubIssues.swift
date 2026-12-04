@@ -27,10 +27,44 @@ public struct GitHubIssue: Equatable, Sendable {
     }
 }
 
+/// One edit of an issue as GitHub reports it: a body edit (`userContentEdits.nodes`: `editor.login`, `editedAt`) or — Ruling
+/// X8-43b — a title rename (the timeline's `RenamedTitleEvent`: `actor.login`, `createdAt`), since GitHub keeps the two apart.
+/// `editor` is nil when the account is gone or hidden (a ghost) — never trusted; `editedAt` is GitHub's clock.
+public struct GitHubIssueEdit: Equatable, Sendable {
+    public enum Kind: String, Sendable { case body, title }
+
+    public var editor: String?
+    public var editedAt: Date
+    public var kind: Kind
+
+    public init(editor: String?, editedAt: Date, kind: Kind = .body) {
+        self.editor = editor; self.editedAt = editedAt; self.kind = kind
+    }
+}
+
+/// The edit history of one issue (Rulings X8-43, X8-43b): every body edit AND every title rename GitHub returned, oldest first,
+/// and whether that is all of them (`complete` = neither list has a further page; a paged-out or truncated history is never
+/// trusted). A conformer that cannot read either list throws — the whole issue is then untrusted. `unedited` is an issue nobody
+/// edited or renamed.
+public struct GitHubIssueEdits: Equatable, Sendable {
+    public var edits: [GitHubIssueEdit]
+    public var complete: Bool
+
+    public init(edits: [GitHubIssueEdit], complete: Bool) {
+        self.edits = edits; self.complete = complete
+    }
+
+    public static let unedited = GitHubIssueEdits(edits: [], complete: true)
+}
+
 /// How a GitHub issue becomes a backlog item (spec §8.5.2, §9.4, decision 18): its title and body are EXTERNAL text
 /// (`ExternalText`, never instructions), bounded by `limits` — cut with a marker, never stretched — and the item carries its
-/// origin (`ItemOrigin`) and its author's trust at import (`TrustList.isTrusted(login:)`). An unlisted author's item is
-/// tainted at creation; an edit after import only ever narrows trust (`Store.recheckImportedIssue`). Comments are not imported.
+/// origin (`ItemOrigin`) and its trust at import: the author listed (`TrustList.isTrusted(login:)`) AND — Ruling X8-43 — never
+/// edited by an account that is not (`untrustedEditor`: an unreadable, paged-out or editor-less history counts as an untrusted
+/// edit). Anything else is tainted at creation; an edit after import only ever narrows trust (`Store.recheckImportedIssue`).
+///
+/// Comments are not imported in v1 (the brief). When they are, each comment is judged by the same rule as the issue: trusted
+/// only if its author and every account that edited it are listed; everything else EXTERNAL and tainting its reader.
 public enum IssueImport {
     /// What one poll may import and how much of an issue is kept. Refused or truncated, never stretched.
     public struct Limits: Equatable, Sendable {
@@ -56,30 +90,57 @@ public enum IssueImport {
         public var author: String
         public var title: ExternalText
         public var body: ExternalText
+        /// The author listed and no edit by an unlisted account (`untrustedEditor` nil).
         public var trusted: Bool
+        /// Ruling X8-43: the first account not on the trust list that edited or renamed the issue (`unknown` for one GitHub does
+        /// not name, a history it did not finish, or one it could not give); nil when every edit is a listed account's. The
+        /// whole history is judged on every read (Ruling X8-43c: no timestamp cutoff — edit times are not an ordering).
+        public var editor: String?
         public var hash: String
         public var updatedAt: Date
 
         /// The source a reader of an untrusted import is tainted with.
-        public var source: String { IssueImport.taintSource(number: String(number), login: author) }
+        public var source: String { IssueImport.taintSource(number: String(number), login: author, editor: editor) }
     }
 
-    /// The snapshot of an issue, or nil when it is not imported: a pull request, or a title that is empty once flattened
-    /// (refused, never padded).
-    public static func snapshot(_ issue: GitHubIssue, trust: TrustList) -> Snapshot? {
-        guard !issue.isPullRequest, let title = boundedTitle(issue.title) else { return nil }
-        let source = taintSource(number: String(issue.number), login: issue.user.login)
+    /// Whether `issue` is one the import takes at all: not a pull request, and a title left once flattened (refused, never padded).
+    public static func importable(_ issue: GitHubIssue) -> Bool { !issue.isPullRequest && boundedTitle(issue.title) != nil }
+
+    /// The snapshot of an issue, or nil when it is not `importable`. `edits` is the issue's whole edit history as read (nil: it
+    /// could not be read — untrusted), judged in full every time (Ruling X8-43c). Trust needs the author listed and no untrusted
+    /// edit; the history is judged only for a listed author (an unlisted author's issue is untrusted whatever its history, and
+    /// its source names the author alone).
+    public static func snapshot(_ issue: GitHubIssue, trust: TrustList, edits: GitHubIssueEdits?) -> Snapshot? {
+        guard importable(issue), let title = boundedTitle(issue.title) else { return nil }
+        let editor = trust.isTrusted(login: issue.user.login) ? untrustedEditor(in: edits, trust: trust) : nil
+        let source = taintSource(number: String(issue.number), login: issue.user.login, editor: editor)
         return Snapshot(number: issue.number, url: issue.htmlURL, author: issue.user.login,
                         title: ExternalText(text: title, source: source),
                         body: ExternalText(text: boundedBody(issue.body, bytes: issue.body.utf8.count), source: source),
-                        trusted: trust.isTrusted(login: issue.user.login), hash: contentHash(title: issue.title, body: issue.body),
+                        trusted: trust.isTrusted(login: issue.user.login) && editor == nil, editor: editor,
+                        hash: contentHash(title: issue.title, body: issue.body),
                         updatedAt: issue.updatedAt)
     }
 
-    /// The taint source of an untrusted import: `github issue #<n> by <login>`. The login is shown only in GitHub's own
-    /// charset (letters, digits, hyphens, at most 39), else `unknown`: the source line is engine text.
-    public static func taintSource(number: String?, login: String?) -> String {
-        "github issue #\(shownNumber(number)) by \(shownLogin(login))"
+    /// Ruling X8-43 — fail closed: the login of the first edit or rename by an account not on the trust list; `unknown` when the
+    /// history could not be read (nil), was not complete, or names no editor; nil only when every edit is a listed account's.
+    /// Every edit counts, whatever its `editedAt` (Ruling X8-43c: an edit can surface late or carry a skewed time, so there is
+    /// no cutoff; re-judging an edit already judged is harmless because trust only ever narrows). Trust is never widened by
+    /// this: an issue nobody edited gives nil.
+    public static func untrustedEditor(in edits: GitHubIssueEdits?, trust: TrustList) -> String? {
+        guard let edits, edits.complete else { return "unknown" }
+        for edit in edits.edits {
+            guard let login = edit.editor else { return "unknown" }
+            guard trust.isTrusted(login: login) else { return shownLogin(login) }
+        }
+        return nil
+    }
+
+    /// The taint source of an untrusted import: `github issue #<n> by <login>`, with ` (edited by <editor>)` when an unlisted
+    /// account edited it (Ruling X8-43). Logins are shown only in GitHub's own charset (letters, digits, hyphens, at most 39),
+    /// else `unknown`: the source line is engine text.
+    public static func taintSource(number: String?, login: String?, editor: String? = nil) -> String {
+        "github issue #\(shownNumber(number)) by \(shownLogin(login))" + (editor.map { " (edited by \(shownLogin($0)))" } ?? "")
     }
 
     static func shownNumber(_ number: String?) -> String {

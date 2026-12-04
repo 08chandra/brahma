@@ -108,12 +108,34 @@ public actor IssueImportStep {
         var outcome = Outcome.ok
         for issue in batch {
             let seen = Self.cursorText(issue.updatedAt)
-            guard let snapshot = IssueImport.snapshot(issue, trust: trust) else {
+            guard IssueImport.importable(issue) else {
                 cursor = Self.later(cursor, seen)   // a pull request or an untitled issue: skipped, never imported
                 continue
             }
+            let existing: WorkItem?
+            do { existing = try store.itemByOrigin(companyId: company.id, originURL: issue.htmlURL) } catch {
+                note("\(company.name): issue #\(issue.number) of \(repo.owner)/\(repo.name) could not be looked up: \(Store.flat("\(error)", max: 200))")
+                outcome = .retry
+                break
+            }
+            // Ruling X8-43: the edit history decides trust, so it is read only where trust is at stake — a listed author's
+            // issue that is new, or already imported and still trusted. Unreadable: a new issue imports untrusted (fail
+            // closed); a trusted item is left as it is and the poll stops here (the cursor holds, the issue is read again).
+            var edits: GitHubIssueEdits?
+            let stillTrusted: Bool
+            if let existing { stillTrusted = existing.originTrusted } else { stillTrusted = true }
+            if trust.isTrusted(login: issue.user.login), stillTrusted {
+                do { edits = try await github.issueEdits(repo, number: issue.number) } catch {
+                    note("\(company.name): the edit history of issue #\(issue.number) of \(repo.owner)/\(repo.name) could not be read: \(Store.flat("\(error)", max: 200))")
+                    if existing != nil { outcome = .retry; break }
+                }
+            }
+            guard let snapshot = IssueImport.snapshot(issue, trust: trust, edits: edits) else {
+                cursor = Self.later(cursor, seen)
+                continue
+            }
             do {
-                if let existing = try store.itemByOrigin(companyId: company.id, originURL: snapshot.url) {
+                if let existing {
                     try store.recheckImportedIssue(item: existing, snapshot: snapshot, now: now)
                 } else {
                     try store.importIssue(companyId: company.id, snapshot: snapshot, now: now)

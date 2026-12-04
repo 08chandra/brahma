@@ -100,5 +100,10 @@ extension Migrations {
         m.registerMigration("vX5-pr-6") { db in
             try db.alter(table: "workItem") { t in t.add(column: "originHash", .text) }
         }
+        // Ruling X8-43: who edited or renamed an imported issue without being trusted (the taint source names them). No "last
+        // judged" mark: the whole history is re-judged on every sync (Ruling X8-43c).
+        m.registerMigration("vX5-pr-7") { db in
+            try db.alter(table: "workItem") { t in t.add(column: "originEditor", .text) }
+        }
     }
 }

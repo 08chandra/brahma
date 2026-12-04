@@ -36,9 +36,10 @@ extension WorkItem {
     /// import (`externalOrigin`).
     public var carriesTaint: Bool { taintedOrigin || externalOrigin }
 
-    /// The source an untrusted import taints its reader with (`github issue #<n> by <login>`), nil for anything else.
+    /// The source an untrusted import taints its reader with (`github issue #<n> by <login>`, plus ` (edited by <editor>)` when an
+    /// unlisted account's edit is why — Ruling X8-43), nil for anything else.
     public var originTaintSource: String? {
-        externalOrigin ? IssueImport.taintSource(number: originId, login: originAuthor) : nil
+        externalOrigin ? IssueImport.taintSource(number: originId, login: originAuthor, editor: originEditor) : nil
     }
 
     /// What a reader of this item is marked tainted with: the import's own source when it is one, else the session relay.
