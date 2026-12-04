@@ -174,4 +174,73 @@ import GRDB
         }
         #expect(try brahma(["providers"], home: nokey.url).status == 0)
     }
+
+    /// Plan X1 Task 13: `providers probe <id> <model> --company <co>` queues a probe under that company (owner only; a
+    /// search-capable model, an unknown provider or company is refused), `--wait` polls the request and prints the level, and
+    /// `providers [list]` gains a PROBES section once a record or an open request exists.
+    @Test func probeQueuesWaitsAndLists() async throws {
+        let owner = try OwnerTestHome(); let home = owner.url
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
+        let before = try brahma(["providers"], home: home)
+        #expect(before.status == 0 && !before.stdout.contains("PROBES"), before.stdout.isEmpty ? "" : Comment(rawValue: before.stdout))
+
+        let queued = try brahma(["providers", "probe", "anthropic", "claude-sonnet-5-5", "--company", "Acme"], home: home)
+        #expect(queued.status == 0, "\(queued.stderr)")
+        #expect(queued.stdout.hasPrefix("probe queued: anthropic/claude-sonnet-5-5 under Acme's key and caps (request "), "\(queued.stdout)")
+        let store = try Store(path: ownerPaths(home).database.path)
+        let company = try #require(try store.companies().first)
+        let request = try #require(try store.nextQueuedProbe())
+        #expect(request.provider == "anthropic" && request.model == "claude-sonnet-5-5" && request.companyId == company.id && request.requestedBy == "owner")
+        // Queued again: the same request, not a second row.
+        #expect(try brahma(["providers", "probe", "anthropic", "claude-sonnet-5-5", "--company", "Acme"], home: home).stdout.contains(request.id))
+        #expect(try store.openProbeRequests().count == 1)
+        let listed = try brahma(["providers"], home: home).stdout
+        #expect(listed.contains("PROBES\nanthropic/claude-sonnet-5-5  queued  requested by owner\n"), "\(listed)")
+
+        // Refusals: a search-capable model (Ruling 59), an unknown provider, an unknown company, no --company.
+        let search = try brahma(["providers", "probe", "openrouter", "perplexity/sonar:online", "--company", "Acme"], home: home)
+        #expect(search.status == 1 && search.stderr.contains("search-capable models are not probed"), "\(search.stderr)")
+        let unknown = try brahma(["providers", "probe", "nope", "m", "--company", "Acme"], home: home)
+        #expect(unknown.status == 1 && unknown.stderr.contains("no such provider: nope"), "\(unknown.stderr)")
+        let noCompany = try brahma(["providers", "probe", "anthropic", "claude-sonnet-5-5", "--company", "Nope"], home: home)
+        #expect(noCompany.status == 1 && noCompany.stderr.contains("no company named 'Nope'"), "\(noCompany.stderr)")
+        #expect(try brahma(["providers", "probe", "anthropic", "claude-sonnet-5-5"], home: home).status != 0)
+        #expect(try store.openProbeRequests().count == 1)
+
+        // --wait polls the request (the database is the bus): the "engine" (this test) finishes it while the CLI waits, and the
+        // CLI prints the level; the PROBES section then shows the record.
+        let waiting = Process()
+        waiting.executableURL = brahmaExecutableURL()
+        waiting.arguments = ["providers", "probe", "anthropic", "claude-sonnet-5-5", "--company", "Acme", "--wait"]
+        waiting.environment = cliEnvironment(home: home)
+        let out = Pipe(), err = Pipe()
+        waiting.standardOutput = out; waiting.standardError = err; waiting.standardInput = FileHandle.nullDevice
+        try waiting.run()
+        // The CLI's first line names the request it polls (the queued one again); only then does the "engine" finish it.
+        var queuedLine = String(decoding: out.fileHandleForReading.availableData, as: UTF8.self)
+        while !queuedLine.contains("\n"), waiting.isRunning { queuedLine += String(decoding: out.fileHandleForReading.availableData, as: UTF8.self) }
+        #expect(queuedLine.contains("(request \(request.id))"), "\(queuedLine)")
+        #expect(try store.probeRequest(id: request.id)?.status == .queued)
+        let steps = [ProbeStepResult(step: "streaming", passed: true, score: "", detail: ""), ProbeStepResult(step: "context", passed: true, score: "64k", detail: ""),
+                     ProbeStepResult(step: "tools", passed: true, score: "19/20", detail: ""), ProbeStepResult(step: "smoke", passed: true, score: "", detail: "")]
+        try store.saveProbe(ModelProbeRecord(provider: "anthropic", model: "claude-sonnet-5-5", adapterVersion: "1", cliVersion: "fp-1", level: .agent,
+                                             steps: steps, declaredContext: nil, probedAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        try store.finishProbeRequest(id: request.id, status: .done)
+        try store.close()
+        let stdout = queuedLine + String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        waiting.waitUntilExit()
+        #expect(waiting.terminationStatus == 0, "\(stderr)")
+        #expect(stdout.hasSuffix("anthropic/claude-sonnet-5-5: agent (streaming ✓, context 64k ✓, tools 19/20 ✓, smoke ✓)\n"), "\(stdout)")
+        let after = try brahma(["providers"], home: home).stdout
+        #expect(after.contains("PROBES\nanthropic/claude-sonnet-5-5  agent  streaming ✓, context 64k ✓, tools 19/20 ✓, smoke ✓  2027-01-15  claude fp-1 adapter 1\n"),
+                "\(after)")
+
+        // Owner only, and never inside an agent turn (both refused before the company is looked up).
+        let turn = try brahma(["providers", "probe", "anthropic", "claude-sonnet-5-5", "--company", "Acme"], home: home, extra: ["BRAHMA_AGENT_ID": "a1"])
+        #expect(turn.status == 1 && turn.stderr.contains("owner commands can't run inside an agent turn"), "\(turn.stderr)")
+        let nokey = try OwnerTestHome(initOwner: false)
+        let unowned = try brahma(["providers", "probe", "anthropic", "claude-sonnet-5-5", "--company", "Acme"], home: nokey.url)
+        #expect(unowned.status == 1 && unowned.stderr.contains("owner key missing or invalid"), "\(unowned.stderr)")
+    }
 }

@@ -22,21 +22,27 @@ final class ScriptedModel: UpstreamTransport, @unchecked Sendable {
         /// OpenAI: Mistral-style 9-character tool-call ids, an empty assistant content delta first, and `arguments` sent as a
         /// JSON object rather than its text (the Task 10 compat minors).
         var quirks = false
+        /// Streams this many bytes of text deltas, lazily, instead of answering (X1-43: the capture must cut it at its cap).
+        var flood: Int?
     }
 
     private let lock = NSLock()
     private var behaviour: Behaviour
     private var recorded: [UpstreamRequest] = []
+    private var _yielded = 0
 
     init(_ behaviour: Behaviour = Behaviour()) { self.behaviour = behaviour }
 
     var requests: [UpstreamRequest] { lock.withLock { recorded } }
+    /// Flood bytes pulled by the gateway so far.
+    var yieldedBytes: Int { lock.withLock { _yielded } }
     func set(_ change: (inout Behaviour) -> Void) { lock.withLock { change(&behaviour) } }
 
     enum Answer { case text(String), toolUse(name: String, input: [String: JSONValue]) }
 
     func send(_ r: UpstreamRequest) async throws(GatewayError) -> UpstreamResponse {
         let b: Behaviour = lock.withLock { recorded.append(r); return behaviour }
+        if let flood = b.flood { return floodResponse(flood) }
         let answer = Self.answer(for: r.body, b)
         let (headers, chunks): ([String: String], [Data])
         switch b.format {
@@ -56,6 +62,33 @@ final class ScriptedModel: UpstreamTransport, @unchecked Sendable {
         for chunk in chunks { continuation.yield(chunk) }
         continuation.finish()
         return UpstreamResponse(status: 200, headers: headers, body: stream)
+    }
+
+    /// An endless-looking stream: `message_start`, then 1 KiB text deltas until `total` bytes went out, produced on demand (one
+    /// element per pull, `unfolding`), so what was yielded is what the gateway consumed: a consumer that stops reading stops the
+    /// flood, and the yielded count shows where.
+    private func floodResponse(_ total: Int) -> UpstreamResponse {
+        let delta = Data(("event: content_block_delta\ndata: " + Self.serialized(["type": "content_block_delta", "index": 0,
+                                                                                 "delta": ["type": "text_delta", "text": String(repeating: "x", count: 1000)]]) + "\n\n").utf8)
+        let head = Data(Self.anthropicStream(.text("")).prefix(2).joined().utf8)
+        let state = FloodState()
+        let stream = AsyncThrowingStream<Data, Error> { [self] in
+            let sent = lock.withLock { () -> Int? in
+                if !state.started { state.started = true; return -1 }
+                guard state.sent < total else { return nil }
+                state.sent += delta.count
+                _yielded += delta.count
+                return state.sent
+            }
+            guard let sent else { return nil }
+            return sent < 0 ? head : delta
+        }
+        return UpstreamResponse(status: 200, headers: ["content-type": "text/event-stream"], body: stream)
+    }
+
+    private final class FloodState: @unchecked Sendable {
+        var started = false
+        var sent = 0
     }
 
     // MARK: Reading the request
@@ -401,6 +434,39 @@ final class ProbeRig: @unchecked Sendable {
         }
         #expect(Set(ProbeCatalog.toolPrompts.map(\.tool.name)).count == 20)
         #expect(FileManager.default.fileExists(atPath: dir.appending(path: "smoke/notes.txt").path))
+    }
+
+    /// Ruling X1-43: the capture is bounded while it buffers. A provider streaming ten times the cap is cut at the cap (the
+    /// relay's write fails, the upstream stream is ended), the bytes kept never pass the cap, and the step reads as malformed.
+    @Test func oversizedStreamIsCutAtTheCap() async throws {
+        let cap = 256 * 1024
+        let rig = try ProbeRig(.init(flood: 10 * cap))
+        let company = try rig.newCompany()
+        var probe = rig.probe()
+        probe.replyLimit = cap
+        let token = rig.registry.mint(ModelProbe.grant(provider: rig.provider, model: Self.model, companyId: company))
+        let streaming = await probe.streamingStep(token)
+        rig.registry.endTurn(token)
+        #expect(!streaming.passed && streaming.detail == "unreadable reply: reply too large", "\(streaming)")
+        // Cut near the cap: the gateway pulled well short of the flood, within a few events of the limit (its read-ahead), so
+        // nothing past the cap was ever buffered.
+        #expect(rig.model.yieldedBytes < cap + 16 * 1024 && rig.model.yieldedBytes >= cap - 2_048, "\(rig.model.yieldedBytes)")
+        // The charge is settled at the estimate, never at nothing (X1-37): the stream ended abnormally.
+        let charges = try rig.charges()
+        #expect(charges.count == 1 && charges[0].turnId == nil, "\(charges)")
+
+        // The capture itself: bytes never pass the limit plus nothing (the crossing frame is refused, not kept), and once
+        // overflowed every later frame is refused; a JSON body over the limit is refused the same way.
+        let capture = GatewayReplyCapture(limit: 100)
+        #expect(capture.record(.eventsStart(status: 200)) && capture.record(.event(Data(repeating: 1, count: 60))))
+        #expect(capture.record(.event(Data(repeating: 2, count: 40))) && capture.bytes == 100 && !capture.overflowed)
+        #expect(!capture.record(.event(Data(repeating: 3, count: 1))) && capture.overflowed && capture.bytes == 100)
+        #expect(!capture.record(.event(Data())) && !capture.record(.eventsEnd) && !capture.ended)
+        #expect(capture.events.count == 100)
+        #expect(ModelProbe.read(capture) == .malformed("reply too large"))
+        let json = GatewayReplyCapture(limit: 10)
+        #expect(!json.record(.json(status: 200, body: Data(repeating: 1, count: 11))) && json.overflowed && json.json == nil)
+        #expect(ModelProbe.read(json) == .malformed("reply too large"))
     }
 
     /// The pinned thresholds (global constraints) and the step names in order.

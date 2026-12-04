@@ -8,7 +8,7 @@ import Foundation
 // `TurnGrant.probe`: charges recorded with no turn) and an in-memory `GatewayReplyCapture` instead of a socket. The probe's token
 // is minted for the run and ended when it is over.
 //
-// Nothing here fails open (`GatewayFailOpenLintTests`): no `try?`, no `?? true` / `?? false`, no empty `catch`. A refusal from
+// Nothing here fails open (`GatewayFailOpenLintTests`: no optional try, no defaulted boolean, no empty catch). A refusal from
 // the gateway (no cap, no price, a policy refusal, no key) fails the step with the gateway's reason; a model that does not stream,
 // does not find the needle in the context, or calls tools below the thresholds is recorded as it is, never rounded up.
 
@@ -54,6 +54,8 @@ public struct ModelProbe: Sendable {
     let clock: any AwakeClock
     let thresholds: ProbeThresholds
     let log: @Sendable (String) -> Void
+    /// The capture's bound (`maxReplyBytes`; tests lower it to flood a small cap).
+    var replyLimit = ModelProbe.maxReplyBytes
 
     public init(gateway: ModelGateway, clock: any AwakeClock, thresholds: ProbeThresholds = ModelProbe.thresholds,
                 log: @escaping @Sendable (String) -> Void = { _ in }) {
@@ -267,10 +269,11 @@ public struct ModelProbe: Sendable {
         }
     }
 
-    /// One request through the gateway's serve path, answered into a capture, cut at `deadline` (awake time).
+    /// One request through the gateway's serve path, answered into a capture bounded at `maxReplyBytes` (X1-43), cut at
+    /// `deadline` (awake time).
     func send(_ body: Data, token: GatewayToken, deadline: Duration) async -> Reply {
         guard let lease = gateway.registry.open(token.value) else { return .refused(status: 0, message: "the probe token is not live") }
-        let capture = GatewayReplyCapture()
+        let capture = GatewayReplyCapture(limit: replyLimit)
         let reply = GatewayReply(capture: capture, lease: lease)
         defer { _ = reply.finish(); lease.finish() }
         let request = GatewayRequest(endpoint: .messages, query: "", headers: [GatewayHeader(name: "content-type", value: "application/json")],
@@ -282,7 +285,8 @@ public struct ModelProbe: Sendable {
                 do { try await clock.sleep(until: deadline) } catch { return true }
                 return false
             }
-            let first = await group.next() ?? false
+            // Neither child returning (impossible: both return) would read as timed out, never as finished.
+            guard let first = await group.next() else { group.cancelAll(); return false }
             group.cancelAll()
             return first
         }
@@ -290,8 +294,11 @@ public struct ModelProbe: Sendable {
         return Self.read(capture)
     }
 
-    /// The captured reply as a message, a refusal or a malformation.
+    /// The captured reply as a message, a refusal or a malformation. A capture that overflowed `maxReplyBytes` (X1-43: bounded
+    /// while buffering, the relay cut at the cap) is too large, whatever it holds.
     static func read(_ capture: GatewayReplyCapture) -> Reply {
+        if capture.overflowed { return .malformed("reply too large") }
+        guard capture.bytes <= maxReplyBytes else { return .malformed("the reply is over \(maxReplyBytes) bytes") }
         if let json = capture.json {
             let status = capture.status ?? 0
             guard json.count <= maxReplyBytes else { return .malformed("the reply is over \(maxReplyBytes) bytes") }

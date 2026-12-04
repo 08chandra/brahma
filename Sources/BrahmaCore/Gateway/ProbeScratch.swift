@@ -11,7 +11,7 @@ import GRDB
 // the scratch database holds a `post_message` from the scratch agent. The scratch home is removed afterwards (best effort;
 // what could not be removed is reported, `SandboxCanary.sweepStale`'s pattern covers `probe-*` leftovers).
 //
-// Gateway/ is under the fail-open lint: no `try?`, no `?? true`/`?? false`, no empty `catch`.
+// Gateway/ is under the fail-open lint (`GatewayFailOpenLintTests`): no optional try, no defaulted boolean, no empty catch.
 
 /// A throwaway data home for one agentic smoke turn.
 public struct ProbeScratch: Sendable {
@@ -72,9 +72,11 @@ public struct ProbeScratch: Sendable {
             company.usageMode = .low
             try store.updateCompany(company)
             let agent = try store.hire(companyId: company.id, name: agentHandle, role: "engineer", model: "sonnet")
-            // The turn row the MCP credential names; the agent runs it (as `beginTurnRecord` does for a real turn).
+            // The turn row the MCP credential names; the agent runs it (as `beginTurnRecord` does for a real turn: a hire sleeps,
+            // so ready first).
             let turnId = UUID().uuidString
             try store.writer.write { db in
+                _ = try Store.transition(db: db, agentId: agent.id, to: .ready, now: now)
                 _ = try Store.transition(db: db, agentId: agent.id, to: .running, now: now)
                 let turn = Turn(id: turnId, agentId: agent.id, companyId: company.id, startedAt: now, endedAt: nil, outcome: .inProgress,
                                 summary: nil, costUSD: nil)

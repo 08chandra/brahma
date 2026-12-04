@@ -113,6 +113,8 @@ struct ProvidersGroup: ParsableCommand {
             do { requestId = try store.queueProbe(provider: id, model: model, requestedBy: "owner", companyId: selected.id) } catch { throw fail("\(error)") }
             print(safe("probe queued: \(id)/\(model) under \(selected.name)'s key and caps (request \(requestId))"))
             guard wait else { return }
+            // The queued line reaches the owner (or a pipe) before the long poll starts.
+            fflush(stdout)
             let deadline = Date().addingTimeInterval(Self.waitLimit)
             while Date() < deadline {
                 guard let request = try store.probeRequest(id: requestId) else { throw fail("the probe request vanished") }

@@ -485,8 +485,9 @@ public final class GatewayReply: @unchecked Sendable {
 
 /// What a `GatewayReply` answered, held in memory for the engine's own requests (Plan X1 Task 13: the capability probe puts its
 /// requests through `ModelGateway.handle` with a capture instead of a socket, so they take the whole serve path — policy,
-/// routing, meter, adapter — and no port is involved). Frames arrive in the order the handler wrote them; `record` always
-/// succeeds, so the handler sees the reply as written.
+/// routing, meter, adapter — and no port is involved). Frames arrive in the order the handler wrote them. The capture is bounded
+/// while it buffers (Ruling X1-43): once the bytes recorded pass `limit`, `record` returns false and the capture is `overflowed`,
+/// so the handler's write fails and the relay stops, as a client that hung up would stop it; nothing past the cap is kept.
 public final class GatewayReplyCapture: @unchecked Sendable {
     enum Frame: Sendable, Equatable {
         case json(status: Int, body: Data)
@@ -496,13 +497,22 @@ public final class GatewayReplyCapture: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let limit: Int
     private var _status: Int?
     private var _json: Data?
     private var _events = Data()
     private var _streamed = false
     private var _ended = false
+    private var _bytes = 0
+    private var _overflowed = false
 
-    public init() {}
+    /// `limit`: the most body bytes (a JSON answer's, or every event's together) the capture keeps.
+    public init(limit: Int = ModelProbe.maxReplyBytes) { self.limit = limit }
+
+    /// The body bytes recorded so far (never more than `limit` plus the frame that crossed it, which is refused and not kept).
+    public var bytes: Int { lock.withLock { _bytes } }
+    /// A frame would have taken the capture past `limit`: it was refused, and the reply is not to be read.
+    public var overflowed: Bool { lock.withLock { _overflowed } }
 
     /// The HTTP status the reply carried (a JSON answer's or the stream's), nil before any frame.
     public var status: Int? { lock.withLock { _status } }
@@ -517,11 +527,20 @@ public final class GatewayReplyCapture: @unchecked Sendable {
 
     func record(_ frame: Frame) -> Bool {
         lock.withLock {
+            guard !_overflowed else { return false }
             switch frame {
-            case .json(let status, let body): _status = status; _json = body
-            case .eventsStart(let status): _status = status; _streamed = true
-            case .event(let bytes): _events.append(bytes)
-            case .eventsEnd: _ended = true
+            case .json(let status, let body):
+                guard _bytes + body.count <= limit else { _overflowed = true; return false }
+                _bytes += body.count
+                _status = status; _json = body
+            case .eventsStart(let status):
+                _status = status; _streamed = true
+            case .event(let bytes):
+                guard _bytes + bytes.count <= limit else { _overflowed = true; return false }
+                _bytes += bytes.count
+                _events.append(bytes)
+            case .eventsEnd:
+                _ended = true
             }
             return true
         }
