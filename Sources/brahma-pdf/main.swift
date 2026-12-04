@@ -538,7 +538,9 @@ final class Extraction {
         if !unopened.isEmpty && !(unopened == [0] && linearized) { anomaly("a revision the reader could not open") }
         // Breaker B-1: one chain of sections, and every view consistent with its own.
         checkChain()
-        for view in views { check(view) }
+        // Final wave B4 item 8: the legacy half of a Word-style hybrid revision is checked through its completing update's view.
+        let legacyHalves = Set(views.indices.filter { legacyHalfOfHybrid($0) })
+        for (index, view) in views.enumerated() where !legacyHalves.contains(index) { check(view) }
         // Step 5 (after the walks, so a stream that can't be decoded says so first): every `stream` keyword in one object,
         // one per object; every stream body named exactly and placed by some revision's walk; every in-use entry exactly a
         // header.
@@ -698,6 +700,39 @@ final class Extraction {
         if trailerKeywords.contains(where: { !trailers.contains($0) }) { anomaly("a trailer no table on the chain owns") }
     }
 
+    /// Final wave B4 item 8 (the owner-delegated ruling of 11/22; PDF 32000-1 §7.5.8.4, Microsoft Word's hybrid-reference layout):
+    /// a revision A whose trailer names no `/XRefStm`, followed by an update B whose classic table is EMPTY and whose trailer names
+    /// `/Prev` = A's table and `/XRefStm` = a cross-reference stream S lying inside A's own bytes (with no `/Prev` of its own), is
+    /// the legacy half of ONE hybrid revision: a reader that supports cross-reference streams opens B's view (B's table, then S,
+    /// then A's table — checked like every view), and one that does not sees A's table alone, by design incomplete (the objects S
+    /// names read as null; nothing is rebuilt). So A's standalone view is not checked on its own. S may only ADD numbers A's table
+    /// lacks (no row, or a free row): an in-use row of A's that S names differently is an anomaly. S off its offset, with a `/Prev`,
+    /// or outside A's bytes (in the update's) is no completion: A is then checked alone, and refused as before (Ruling 35 b).
+    func legacyHalfOfHybrid(_ index: Int) -> Bool {
+        guard index + 1 < views.count else { return false }
+        let a = views[index], b = views[index + 1]
+        let start = index > 0 ? views[index - 1].end : 0
+        guard tables[a.previous] != nil, finalChain.contains(where: { $0.offset == b.previous }), let chain = chain(from: b.previous),
+              chain.count >= 3, let update = tables[chain[0].offset], update.rows.isEmpty, chain[0].xrefStm == chain[1].offset,
+              tables[chain[1].offset] == nil, chain[1].prev == nil, chain[1].offset >= start, chain[1].end <= a.end,
+              chain[2].offset == a.previous else { return false }
+        guard !conflicts(table: chain[2].rows, stream: chain[1].rows) else {
+            anomaly("a hybrid cross-reference stream that conflicts with its table")
+            return false
+        }
+        return true
+    }
+
+    /// Whether a classic table and the cross-reference stream completing it (`/XRefStm`) both hold a number in use and disagree
+    /// on it: the stream may only add what the table lacks (no row, or a free row).
+    func conflicts(table: [Int: Row], stream: [Int: Row]) -> Bool {
+        stream.contains { number, row in
+            if case .free = row { return false }
+            guard let own = table[number], own != .free else { return false }
+            return own != row
+        }
+    }
+
     /// Rules (b) and (c) in one opened view (its own chain, from the section its `startxref` names, which must be on the
     /// final chain and lie inside the view): what the view's sections say (newest first) must be what the reader resolved,
     /// number for number; every header inside the view, and every member of every object stream inside it, resolves in
@@ -708,6 +743,10 @@ final class Extraction {
               chain.allSatisfy({ $0.end <= view.end }) else {
             anomaly("a revision whose startxref is not on the chain")
             return
+        }
+        // Final wave B4 item 8: a table's `/XRefStm` stream may only add what that table lacks.
+        for (i, node) in chain.enumerated() where i + 1 < chain.count && node.xrefStm == chain[i + 1].offset {
+            if conflicts(table: node.rows, stream: chain[i + 1].rows) { anomaly("a hybrid cross-reference stream that conflicts with its table") }
         }
         var says: [Int: Row] = [:]
         for node in chain { for (number, row) in node.rows where says[number] == nil { says[number] = row } }

@@ -190,6 +190,32 @@ import Foundation
         }
     }
 
+    /// Final wave B4 item 8 (owner-delegated ruling 11/22; Ruling 35 b kept): a Word-style hybrid-reference file — a revision whose
+    /// classic table marks the compressed objects free, completed by an empty update naming `/Prev` and an `/XRefStm` inside that
+    /// revision's bytes — reads, with the key in its page content caught. A completion that conflicts with the table, sits off its
+    /// offset, or lies in the update's own bytes is refused as before; so is every other anomaly. The real Word file is read when
+    /// this Mac has it.
+    @Test func wordHybridReadsAndItsForgeriesAreRefused() throws {
+        guard EmbeddedContentTests.helperReady else { return }
+        let cf = try CollabFixture()
+        let reader = try EmbeddedContentTests.reader(cf)
+        let word = SplitBuild.wordHybrid()
+        #expect(!String(decoding: word, as: UTF8.self).contains(Self.aws))
+        let caught = outcome { try check(cf, word, canonical: "word.pdf", archives: reader) }
+        #expect(caught.contains("looks like it contains a secret"), Comment(rawValue: caught))
+        for (name, file) in [("conflict.pdf", SplitBuild.wordHybrid(.conflict)), ("offoffset.pdf", SplitBuild.wordHybrid(.offOffset)),
+                             ("elsewhere.pdf", SplitBuild.wordHybrid(.streamInUpdate))] {
+            #expect(unverifiable { try check(cf, file, canonical: name, archives: reader) },
+                    "\(name): \(outcome { try check(cf, file, canonical: name, archives: reader) })")
+        }
+        // The controls of the other hybrid shapes still read, and the reviewer's forged hybrid is still refused.
+        #expect(outcome { try check(cf, SplitBuild.hybridOnce(), canonical: "hybrid.pdf", archives: reader) } == "clean")
+        #expect(unverifiable { try check(cf, R37Build.hybrid("[]", bogus: true), canonical: "h_arr.pdf", archives: reader) })
+        if let license = try? Data(contentsOf: URL(fileURLWithPath: "/Applications/Developer.app/Contents/Resources/License.pdf")) {
+            #expect(outcome { try check(cf, license, canonical: "License.pdf", archives: reader) } == "clean")
+        }
+    }
+
     /// C2b-carry (a), the last breaker review's Critical: a number padded with leading zeros is read in full, as poppler
     /// reads it (its lexer takes leading zeros without limit, and its table rebuild reads a header's number with atoi).
     /// The reviewer's `mkh.py` files, rebuilt here:
@@ -412,6 +438,52 @@ enum SplitBuild {
         for n in 1...5 { t += PDFBuild.pad10(w.offsets[n]!) + " 00000 n \n" }
         t += "trailer\n<< /Size 9 /Root 1 0 R /XRefStm \(o7) >>\nstartxref\n\(x)\n%%EOF\n"
         w.out += Data(t.utf8)
+        return w.out
+    }
+
+    enum WordVariant { case clean, conflict, offOffset, streamInUpdate }
+
+    /// Final wave B4 item 8 (the owner-delegated ruling of 11/22): Microsoft Word's hybrid-reference layout, as
+    /// `/Applications/Developer.app/Contents/Resources/License.pdf` has it. Revision A: objects 1–5 (4 the page content holding
+    /// the key), object stream 6 holding 8 (3 refers to 8), cross-reference stream 7 naming 6, 7 and 8 — INSIDE A — then a classic
+    /// table of 0–8 marking 6 and 8 FREE (7 in use) under a trailer that names no `/XRefStm`, its own `startxref`. Update B: an
+    /// EMPTY table (`xref 0 0`) under a trailer `/Prev A /XRefStm 7`. Variants (each refused): `conflict` — 7 also names 5, which A's
+    /// table has in use at its header, as a member of 6; `offOffset` — B's `/XRefStm` is one byte off; `streamInUpdate` — 7 lies in
+    /// B's bytes (A's table marks it free), so A's own view refers to 8 with nothing to complete it.
+    static func wordHybrid(_ variant: WordVariant = .clean) -> Data {
+        var w = Writer()
+        w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
+        w.obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        w.obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Note 8 0 R >>")
+        let secret = R37Build.content(SecretGateTests.aws)
+        w.obj(4, "<< /Length \(secret.count) /Filter /FlateDecode >>", stream: secret)
+        w.obj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        let o6 = w.out.count
+        w.offsets[6] = o6
+        w.out += R37Build.objectStream(6, [(8, "<< /Note (member) >>")])
+        func stream(at o7: Int) -> Data {
+            var rows = [6: R37Build.row(1, o6, 0), 7: R37Build.row(1, o7, 0), 8: R37Build.row(2, 6, 0)]
+            if variant == .conflict { rows[5] = R37Build.row(2, 6, 1) }
+            return R37Build.xrefStream(7, rows, size: 9, prev: nil)
+        }
+        var o7 = w.out.count
+        if variant != .streamInUpdate { w.out += stream(at: o7) }
+        let xa = w.out.count
+        var t = "xref\n0 9\n0000000000 65535 f \n"
+        for n in 1...8 {
+            if n == 6 || n == 8 || (n == 7 && variant == .streamInUpdate) { t += "0000000000 00001 f \n" }
+            else if n == 7 { t += PDFBuild.pad10(o7) + " 00000 n \n" }
+            else { t += PDFBuild.pad10(w.offsets[n]!) + " 00000 n \n" }
+        }
+        t += "trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n\(xa)\n%%EOF\n"
+        w.out += Data(t.utf8)
+        if variant == .streamInUpdate {
+            o7 = w.out.count
+            w.out += stream(at: o7)
+        }
+        let xb = w.out.count
+        let named = variant == .offOffset ? o7 + 1 : o7
+        w.out += Data("xref\n0 0\ntrailer\n<< /Size 9 /Root 1 0 R /Prev \(xa) /XRefStm \(named) >>\nstartxref\n\(xb)\n%%EOF\n".utf8)
         return w.out
     }
 
