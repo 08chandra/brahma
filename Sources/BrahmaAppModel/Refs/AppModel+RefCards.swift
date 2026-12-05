@@ -14,7 +14,8 @@ public struct RefAskCard: Equatable, Sendable {
     public var task: HumanTaskCard?
     public var access: AccessCard?
     /// Controller Ruling FW-B6-2: false when a field the owner decides on was withheld in the gated copy (a deploy's commands,
-    /// an access ask's value or role, a human task's post text or a field prefix): the ref body then draws the card READ-ONLY
+    /// an access ask's value or role, a human task's post text or a field prefix), or (FW-B6-3b) any field of the gated row
+    /// (title, summary, details, options, proposal, …): the ref body then draws the card READ-ONLY
     /// (no Approve, Done, Reject or Decline) with a notice to decide it with the CLI, so nothing is approved unseen. Ruling
     /// FW-B6-3: the Inbox draws the same copy, so it is read-only there too.
     public var actionable: Bool
@@ -98,11 +99,12 @@ extension AppModel {
 
     nonisolated static func gatedAskCard(row: InboxRow, deploy: DeployCard?, task: HumanTaskCard?, access: AccessCard?,
                                          gate: GlobalSearch.TextGate) -> RefAskCard {
-        RefAskCard(row: gatedInboxRow(row, gate: gate),
-                   deploy: deploy.map { gatedDeployCard($0, gate: gate) },
-                   task: task.map { gatedHumanTaskCard($0, gate: gate) },
-                   access: access.map { gatedAccessCard($0, gate: gate) },
-                   actionable: !hidesDecisionDetails(deploy: deploy, task: task, access: access, gate: gate))
+        let (shown, rowWithheld) = gatedInboxRowWithholding(row, gate: gate)
+        return RefAskCard(row: shown,
+                          deploy: deploy.map { gatedDeployCard($0, gate: gate) },
+                          task: task.map { gatedHumanTaskCard($0, gate: gate) },
+                          access: access.map { gatedAccessCard($0, gate: gate) },
+                          actionable: !rowWithheld && !hidesDecisionDetails(deploy: deploy, task: task, access: access, gate: gate))
     }
 
     /// Ruling FW-B6-2: whether the gated copies of these (ungated) cards withhold a field the owner decides on: a deploy's
@@ -163,10 +165,27 @@ extension AppModel {
     }
 
     nonisolated static func gatedInboxRow(_ row: InboxRow, gate: GlobalSearch.TextGate) -> InboxRow {
-        func one(_ s: String) -> String { s.isEmpty ? s : (gate.final(s, max: 400) ?? RefBodies.withheldLine) }
-        func block(_ s: String) -> String { gate.holdsSecret(s) ? RefBodies.withheldText : s }
+        gatedInboxRowWithholding(row, gate: gate).row
+    }
+
+    /// The gated row and whether any of its fields was withheld (Ruling FW-B6-3b (b): the card is then read-only). The original
+    /// `documentChanged` is kept (FW-B6-3b (c): approving still asks to acknowledge the change); the document itself is left to
+    /// the Inbox's own read (`documentPath` nil).
+    nonisolated static func gatedInboxRowWithholding(_ row: InboxRow, gate: GlobalSearch.TextGate) -> (row: InboxRow, withheld: Bool) {
+        var withheld = false
+        func one(_ s: String) -> String {
+            if s.isEmpty { return s }
+            if let shown = gate.final(s, max: 400) { return shown }
+            withheld = true
+            return RefBodies.withheldLine
+        }
+        func block(_ s: String) -> String {
+            guard gate.holdsSecret(s) else { return s }
+            withheld = true
+            return RefBodies.withheldText
+        }
         var r = row
-        r.title = gate.final(row.title, max: SafeTitle.max) ?? RefBodies.withheldLine
+        if let title = gate.final(row.title, max: SafeTitle.max) { r.title = title } else { r.title = RefBodies.withheldLine; withheld = true }
         r.kindTitle = one(row.kindTitle); r.categoryLabel = one(row.categoryLabel); r.requester = one(row.requester)
         r.summary = block(row.summary); r.question = row.question.map(block); r.details = row.details.map(block)
         r.internalLine = one(row.internalLine); r.decidedLine = one(row.decidedLine)
@@ -176,8 +195,7 @@ extension AppModel {
         }
         r.fileVouchSides = row.fileVouchSides.map { side in var side = side; side.shown = one(side.shown); return side }
         r.documentPath = nil
-        r.documentChanged = false
-        return r
+        return (r, withheld)
     }
 
     /// L's release inspector for release `ref` (`R-<n>`), its row gated (version, URL host, proposer, rollback plan); no Open (a

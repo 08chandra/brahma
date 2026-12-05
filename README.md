@@ -140,8 +140,9 @@ rejected, answered, rescinded or expired, with reminders to you at 1 and 3 activ
 `brahma approve`, `answer` and `rescind` decide them (rescinding reverses what the ask started; for a sprint plan it
 cancels the sprint). If a proposed document changes after it was proposed, approval requires acknowledging the change.
 In the app, a deploy, human-task or access-request card shows every agent-written field checked against your stored
-values. When a field you decide on (a deploy's commands, an access request's value or role, a task's post text or a field
-prefix) holds one of them, the card is read-only and tells you to decide it with the CLI.
+values. When a field holds one of them (a deploy's commands, an access request's value or role, a task's post text or a
+field prefix, or the ask's own summary, details or proposal), the card is read-only and tells you to decide it with the CLI.
+A card whose details can't be shown or checked is read-only too; none of them falls back to a card with Approve.
 Autonomy presets (`brahma company autonomy <name> everything|important|auto`): Everything asks you for every ask,
 Important (the default) asks you for the ones that matter and shows internally approved PRDs as waiting for you,
 Auto lets ordinary asks go through once the C-suite approves and gives you an FYI. **Reserved matters** (money,

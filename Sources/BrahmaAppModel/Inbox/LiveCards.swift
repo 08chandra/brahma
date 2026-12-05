@@ -110,3 +110,59 @@ public enum LiveCardFallback: Equatable, Sendable {
     public var canReject: Bool { self == .deployUnavailable }
     public var canDecline: Bool { self == .humanTaskUnreadable }
 }
+
+/// Rulings FW-B6-3/3b: which card an Inbox row, or an ask ref's body, draws from its gated card (`AppModel.gatedAskCard`). The
+/// Inbox passes a gated card for every deploy, human-task and access-request row; a ref body passes one for every ask.
+public enum InboxCardChoice: Equatable, Sendable {
+    /// A pending deploy, human task or access request whose stored-value check hasn't run, or can't: its ref only, no actions.
+    case unchecked
+    case access(AccessCard, readOnly: Bool)
+    case deploy(DeployCard, readOnly: Bool)
+    case humanTask(HumanTaskCard, readOnly: Bool)
+    /// A pending deploy or human task without its live card (I3): Reject or Can't do… only.
+    case liveFallback(LiveCardFallback, row: InboxRow)
+    /// A pending access request without its card: read-only, details unavailable (never the generic card's Approve).
+    case accessUnavailable(row: InboxRow)
+    case fileRequest(row: InboxRow)
+    case secretRequest(row: InboxRow)
+    /// The generic card; `readOnly` (a field of the gated row or card withheld) hides its decide, answer and vouch actions.
+    case generic(row: InboxRow, readOnly: Bool)
+
+    static let liveKinds: Set<AskKind> = [.deploy, .humanTask, .grant]
+
+    public static func choose(row: InboxRow, gated: RefAskCard?, isFileRequest: Bool) -> InboxCardChoice {
+        let pending = row.section == .pending
+        // FW-B6-3b (a): a pending live kind is drawn only from its gated card, and never falls back to a decidable card.
+        if pending, liveKinds.contains(row.kind), gated == nil { return .unchecked }
+        let shown = gated?.row ?? row
+        // FW-B6-3b (b): a withheld field of the gated row or live card makes every card drawn from it read-only.
+        let readOnly = !(gated?.actionable ?? true)
+        if pending {
+            switch row.kind {
+            case .grant:
+                if let a = gated?.access { return .access(a, readOnly: readOnly) }
+                return .accessUnavailable(row: shown)
+            case .deploy:
+                if let d = gated?.deploy { return .deploy(d, readOnly: readOnly) }
+                return .liveFallback(.deployUnavailable, row: shown)
+            case .humanTask:
+                if let t = gated?.task { return .humanTask(t, readOnly: readOnly) }
+                return .liveFallback(.humanTaskUnreadable, row: shown)
+            case .request:
+                return isFileRequest ? .fileRequest(row: shown) : .secretRequest(row: shown)
+            default:
+                break
+            }
+        }
+        return .generic(row: shown, readOnly: readOnly)
+    }
+
+    /// Whether the drawn card offers Approve (or a human task's Done).
+    public var offersApprove: Bool {
+        switch self {
+        case .unchecked, .accessUnavailable, .liveFallback, .fileRequest, .secretRequest: false
+        case .access(_, let readOnly), .deploy(_, let readOnly), .humanTask(_, let readOnly): !readOnly
+        case .generic(let row, let readOnly): !readOnly && row.canDecide
+        }
+    }
+}

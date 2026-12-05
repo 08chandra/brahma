@@ -313,6 +313,61 @@ import GRDB
         #expect(text.contains("model.gatedAskCard(row:"))
     }
 
+    // MARK: Ruling FW-B6-3b: no fail-open fallback; a withheld row field is read-only; documentChanged survives gating
+
+    /// A pending deploy, human task or access request never falls back to a decidable card: with no gated card at all (the
+    /// stored values aren't read) it is `unchecked`; with a gated card but no live card of its kind it is the read-only
+    /// fallback (grant: details unavailable). None offers Approve.
+    @Test func pendingLiveKindWithoutItsGatedCardOffersNoApprove() throws {
+        for kind in [AskKind.deploy, .humanTask, .grant] {
+            let row = try Self.inboxRow(LiveCardsTests.ask(kind, title: "Pending \(kind)", payload: nil))
+            #expect(row.section == .pending)
+            let none = InboxCardChoice.choose(row: row, gated: nil, isFileRequest: false)
+            #expect(none == .unchecked && !none.offersApprove, Comment(rawValue: "\(kind)"))
+            let gated = AppModel.gatedAskCard(row: row, deploy: nil, task: nil, access: nil, gate: Self.gate)
+            let choice = InboxCardChoice.choose(row: row, gated: gated, isFileRequest: false)
+            #expect(!choice.offersApprove, Comment(rawValue: "\(kind): \(choice)"))
+            if case .generic = choice { Issue.record("\(kind) fell back to the generic, decidable card") }
+        }
+        let grant = try Self.inboxRow(LiveCardsTests.ask(.grant, title: "Reach the API", payload: nil))
+        #expect(InboxCardChoice.choose(row: grant, gated: AppModel.gatedAskCard(row: grant, deploy: nil, task: nil, access: nil, gate: Self.gate),
+                                       isFileRequest: false) == .accessUnavailable(row: AppModel.gatedInboxRow(grant, gate: Self.gate)))
+    }
+
+    /// A withheld field on the row itself (summary, details, proposal, …) makes the card read-only: no Approve or Reject.
+    @Test func withheldRowFieldMakesTheCardReadOnly() throws {
+        let v = Self.hiddenValue
+        let ask = LiveCardsTests.ask(.other, title: "Pick a vendor", summary: "the old one leaks \(v)", payload: AskPayload(details: "plain"))
+        let row = try Self.inboxRow(ask)
+        #expect(row.canDecide)
+        let hidden = AppModel.gatedAskCard(row: row, deploy: nil, task: nil, access: nil, gate: Self.hiddenGate)
+        #expect(!hidden.actionable && hidden.row.summary == RefBodies.withheldText)
+        let choice = InboxCardChoice.choose(row: hidden.row, gated: hidden, isFileRequest: false)
+        #expect(choice == .generic(row: hidden.row, readOnly: true) && !choice.offersApprove)
+        let plain = AppModel.gatedAskCard(row: row, deploy: nil, task: nil, access: nil, gate: Self.gate)
+        #expect(plain.actionable && InboxCardChoice.choose(row: plain.row, gated: plain, isFileRequest: false).offersApprove)
+        // A proposal holding a value, too.
+        let proposed = try Self.inboxRow(LiveCardsTests.ask(.other, title: "Ship it", payload: AskPayload(proposal: "run \(v)")))
+        #expect(!AppModel.gatedAskCard(row: proposed, deploy: nil, task: nil, access: nil, gate: Self.hiddenGate).actionable)
+        // An access card whose own fields are clean, on a row whose summary holds a value: read-only.
+        let grantAsk = LiveCardsTests.ask(.grant, title: "Reach the API", summary: "fetch \(v)", payload: nil)
+        let access = AccessCard(id: grantAsk.id, ref: grantAsk.ref, kind: .networkDomain, value: "api.example.com", requester: "@eng-1",
+                                itemKey: nil, reason: "fetch", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
+        let gatedGrant = AppModel.gatedAskCard(row: try Self.inboxRow(grantAsk), deploy: nil, task: nil, access: access, gate: Self.hiddenGate)
+        let grantChoice = InboxCardChoice.choose(row: try Self.inboxRow(grantAsk), gated: gatedGrant, isFileRequest: false)
+        #expect(!gatedGrant.actionable && !grantChoice.offersApprove)
+    }
+
+    /// The gated row keeps the original `documentChanged` (approving still asks to acknowledge the change).
+    @Test func documentChangedSurvivesGating() throws {
+        var row = try Self.inboxRow(LiveCardsTests.ask(.other, title: "PRD", payload: AskPayload(documentPath: "docs/prd.md")))
+        row.documentChanged = true
+        #expect(AppModel.gatedInboxRow(row, gate: Self.gate).documentChanged)
+        #expect(AppModel.gatedInboxRow(row, gate: Self.hiddenGate).documentChanged)
+        row.documentChanged = false
+        #expect(!AppModel.gatedInboxRow(row, gate: Self.gate).documentChanged)
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {

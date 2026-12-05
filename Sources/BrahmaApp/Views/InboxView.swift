@@ -48,7 +48,10 @@ struct InboxView: View {
     }
 
     @ViewBuilder private func card(_ row: InboxRow) -> some View {
-        InboxRowCard(model: model, row: row, gated: gate.map { model.gatedAskCard(row: row, gate: $0) }, gateRead: gateRead)
+        // The Inbox's own deploy, human-task and access cards are drawn only from the gated copy (Rulings FW-B6-3/3b); other
+        // rows keep their own card (their document is read here).
+        let live = row.kind == .deploy || row.kind == .humanTask || row.kind == .grant
+        InboxRowCard(model: model, row: row, gated: live ? gate.map { model.gatedAskCard(row: row, gate: $0) } : nil, gateRead: gateRead)
     }
 }
 
@@ -67,41 +70,49 @@ struct InboxRowCard: View {
     /// In an ask ref's body (the read-only notice offers Open in Inbox).
     var inRefBody = false
 
-    private static let liveKinds: Set<AskKind> = [.deploy, .humanTask, .grant]
-
     var body: some View {
-        let pending = row.section == .pending
-        if pending, Self.liveKinds.contains(row.kind), gated == nil {
+        let isFile = row.kind == .request && model.work.inbox.first(where: { $0.id == row.id }).map(FileRequests.isFileRequest) == true
+        // Rulings FW-B6-3/3b: the model picks the card (`InboxCardChoice`); a pending live kind never falls back to a decidable
+        // card, and a withheld field makes the card read-only.
+        switch InboxCardChoice.choose(row: row, gated: gated, isFileRequest: isFile) {
+        case .unchecked:
             UncheckedLiveCard(row: row, checking: !gateRead)
-        } else {
-            liveOrOther(pending: pending)
-                .environment(\.askCardInRefBody, inRefBody)
+        case .access(let card, let readOnly):
+            AccessCardView(model: model, card: card, readOnly: readOnly).id(card.id).environment(\.askCardInRefBody, inRefBody)
+        case .deploy(let card, let readOnly):
+            DeployCardView(model: model, card: card, readOnly: readOnly).id(card.askId).environment(\.askCardInRefBody, inRefBody)
+        case .humanTask(let card, let readOnly):
+            HumanTaskCardView(model: model, card: card, readOnly: readOnly).id(card.askId).environment(\.askCardInRefBody, inRefBody)
+        case .liveFallback(let fallback, let shown):
+            LiveCardFallbackView(model: model, row: shown, fallback: fallback).id(row.id)
+        case .accessUnavailable(let shown):
+            UnavailableAccessCard(row: shown)
+        case .fileRequest(let shown):
+            // Plan C C7a: an agent's file request (`details.request == "file"`): the engine's gated card with a drop zone.
+            FileRequestCardView(model: model, row: shown).id(row.id)
+        case .secretRequest(let shown):
+            SecretRequestCard(model: model, row: shown)
+        case .generic(let shown, let readOnly):
+            InboxCard(model: model, row: shown, readOnly: readOnly).environment(\.askCardInRefBody, inRefBody)
         }
     }
+}
 
-    @ViewBuilder private func liveOrOther(pending: Bool) -> some View {
-        let shown = Self.liveKinds.contains(row.kind) ? (gated?.row ?? row) : row
-        let deploy = pending && row.kind == .deploy ? gated?.deploy : nil
-        let task = pending && row.kind == .humanTask ? gated?.task : nil
-        let access = pending && row.kind == .grant ? gated?.access : nil
-        // Ruling FW-B6-2/3: a gated copy that withholds a field the owner decides on is read-only.
-        let readOnly = !(gated?.actionable ?? true)
-        if let card = access {
-            AccessCardView(model: model, card: card, readOnly: readOnly).id(card.id)
-        } else if let deploy {
-            DeployCardView(model: model, card: deploy, readOnly: readOnly).id(deploy.askId)
-        } else if let task {
-            HumanTaskCardView(model: model, card: task, readOnly: readOnly).id(task.askId)
-        } else if let fallback = LiveCardFallback.for(row: shown, deployCard: deploy, humanTaskCard: task) {
-            LiveCardFallbackView(model: model, row: shown, fallback: fallback).id(row.id)
-        } else if pending, row.kind == .request, let ask = model.work.inbox.first(where: { $0.id == row.id }), FileRequests.isFileRequest(ask) {
-            // Plan C C7a: an agent's file request (`details.request == "file"`): the engine's gated card with a drop zone.
-            FileRequestCardView(model: model, row: row).id(row.id)
-        } else if pending, row.kind == .request {
-            SecretRequestCard(model: model, row: row)
-        } else {
-            InboxCard(model: model, row: shown)
+/// Ruling FW-B6-3b: a pending access request whose card can't be built: read-only, no Approve (never the generic card).
+private struct UnavailableAccessCard: View {
+    let row: InboxRow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
+            Text(verbatim: "ACCESS REQUEST · " + row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            Text(verbatim: "The details of this request are unavailable, so it can't be decided here. Open it again later, or check "
+                 + "and decide it with the brahma CLI (brahma access).")
+                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
         }
+        .padding(BrahmaTheme.spaceM)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrahmaTheme.bg2)
+        .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
     }
 }
 
@@ -158,6 +169,9 @@ struct HiddenDetailsNotice: View {
 private struct InboxCard: View {
     let model: AppModel
     let row: InboxRow
+    /// Ruling FW-B6-3b (b): a field of the gated row is withheld: no decide, answer, acknowledge, vouch or rescind actions, only
+    /// the notice.
+    var readOnly = false
     @State private var note = ""
     @State private var answer = ""
     @State private var redirect = ""
@@ -183,7 +197,7 @@ private struct InboxCard: View {
             brief
             documentView
             fileVouchSides
-            controls
+            if readOnly { HiddenDetailsNotice(model: model, askId: row.id) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -196,7 +210,7 @@ private struct InboxCard: View {
         .task(id: row.canAnswer) {
             drops = row.canAnswer ? ResourceDropModel(app: model, context: .inbox(askId: row.id), defaults: model.dropDefaults) : nil
         }
-        .resourceDrops(drops, enabled: row.canAnswer) { sendAnswer() }
+        .resourceDrops(drops, enabled: row.canAnswer && !readOnly) { sendAnswer() }
         .alert("The document changed after it was proposed. Approve the current version?", isPresented: $confirmChanged) {
             Button("Approve") { decide(true, acknowledgeChange: true) }
             Button("Cancel", role: .cancel) {}
