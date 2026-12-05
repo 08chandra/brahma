@@ -6,7 +6,33 @@ struct SettingsGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "settings", abstract: "Owner-wide settings: time zone, plan tier, weekly share and model prices.",
         subcommands: [TimeZoneSetting.self, Plan.self, Share.self, HotPaths.self, AutoMerge.self, AutoMergePaths.self, UltraShare.self,
-                      ModelPrice.self])
+                      ModelPrice.self, ProviderPolicy.self])
+
+    /// Plan X1 Ruling 7b: the owner-wide provider-policy switch. Off, no company runs a subscription turn (api-key turns and a
+    /// fallback company's key turns go on). Showing refuses inside an agent turn; setting needs the owner shell.
+    struct ProviderPolicy: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "provider-policy",
+            abstract: "Show or switch whether any company may run turns on your Claude subscription.",
+            discussion: "Off: every subscription turn is refused ('subscription turns are off by provider policy'); companies on "
+                + "api-key, and fallback companies on their key, keep running. \(BillingCommand.onboarding)\n\n"
+                + "EXAMPLES:\n  brahma settings provider-policy\n  brahma settings provider-policy subscription off")
+        @Argument(help: ArgumentHelp("subscription (the one route the switch covers).", valueName: "route")) var route: String?
+        @Argument(help: "on or off; omit to show.") var value: CompanyGroup.OnOff?
+
+        func run() throws {
+            try refuseInsideAgentTurn()  // first: inside a turn nothing else is checked (Ruling 21)
+            if let route, route != "subscription" { throw fail("the provider policy covers 'subscription' only") }
+            if let value {
+                guard route != nil else { throw fail("usage: brahma settings provider-policy subscription on|off") }
+                try requireOwnerShell()
+                let (store, _) = try openStore()
+                try store.setSubscriptionAllowed(value == .on)
+            }
+            let (store, _) = try openStore()
+            print("provider policy: subscription turns \(try store.subscriptionAllowed() ? "on" : "off")")
+        }
+    }
 
     struct TimeZoneSetting: ParsableCommand {
         static let configuration = CommandConfiguration(

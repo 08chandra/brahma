@@ -219,11 +219,14 @@ struct CompanyGroup: ParsableCommand {
             commandName: "set",
             abstract: "Change a company setting. auto-merge-small: small, lead-configured tier S changes whose allowlisted check "
                 + "passes land without a review turn and are audited after (off until you switch it on; 'brahma settings "
-                + "auto-merge' must be on too).")
-        enum Setting: String, ExpressibleByArgument { case autoMergeSmall = "auto-merge-small" }
+                + "auto-merge' must be on too). auth subscription [--unattended]: run on your Claude subscription; "
+                + "--unattended records your opt-in to unattended runs on it (otherwise those need an API key).")
+        enum Setting: String, ExpressibleByArgument { case autoMergeSmall = "auto-merge-small", auth }
         @Argument var company: String
-        @Argument(help: "auto-merge-small.") var setting: Setting
-        @Argument(help: "on or off.") var value: OnOff
+        @Argument(help: "auto-merge-small or auth.") var setting: Setting
+        @Argument(help: "auto-merge-small: on or off. auth: subscription (api-key and fallback: brahma billing).") var value: String
+        @Flag(help: "With auth subscription: let the company run unattended (owner away, scheduled or overnight) on your subscription.")
+        var unattended = false
 
         func run() throws {
             try requireOwnerShell()
@@ -231,8 +234,19 @@ struct CompanyGroup: ParsableCommand {
             let c = try resolveCompany(store, company)
             switch setting {
             case .autoMergeSmall:
-                try store.setAutoMergeSmall(companyId: c.id, value == .on)
-                print(safe("\(c.name): auto-merge-small \(value.rawValue) (owner-wide auto-merge: \(store.autoMergeEnabled() ? "on" : "off"))"))
+                guard let on = OnOff(rawValue: value) else { throw fail("auto-merge-small is on or off") }
+                guard !unattended else { throw fail("--unattended goes with auth subscription") }
+                try store.setAutoMergeSmall(companyId: c.id, on == .on)
+                print(safe("\(c.name): auto-merge-small \(on.rawValue) (owner-wide auto-merge: \(store.autoMergeEnabled() ? "on" : "off"))"))
+            case .auth:
+                // Plan X1 Ruling 7′: the opt-in is recorded with its time; without --unattended it is cleared.
+                guard value == BillingMode.subscription.rawValue else {
+                    throw fail("auth sets the subscription only; for api-key or fallback use brahma billing \(c.slug) <mode> --monthly-cap <usd>")
+                }
+                try store.setBillingMode(.subscription, companyId: c.id)
+                try store.setUnattendedSubscription(unattended, companyId: c.id)
+                print(safe("\(c.name): auth subscription (\(BillingCommand.personalMode)); unattended runs on it: "
+                           + (unattended ? "on (recorded)" : "off (they need an API key)")))
             }
         }
     }

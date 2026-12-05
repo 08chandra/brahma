@@ -224,6 +224,9 @@ public final class Store: Sendable {
                 status: .running, usageMode: .balanced, priorityWeight: 1, createdAt: createdAt,
                 packId: packId, packVersion: packVersion ?? pack.version)
             company.cadence = CadenceKind(rawValue: pack.defaultCadence) ?? .sprint
+            // Plan X1 Ruling 7′ (Ruling 34: at creation, never by the column default): api-key once the owner keeps a provider key
+            // in the vault, else the subscription ("personal mode").
+            company.billingMode = try Store.providerKeyStored(db) ? .apiKey : .subscription
             if let staged {
                 company.importedFrom = staged.source.importedFrom
                 company.importedCommit = staged.head

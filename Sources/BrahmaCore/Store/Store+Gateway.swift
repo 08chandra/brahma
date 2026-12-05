@@ -21,6 +21,13 @@ extension Store {
         }
     }
 
+    /// Whether the vault holds an engine-held provider key (`ANTHROPIC_API_KEY` or `BRAHMA_KEY_*`, never a test key) for any
+    /// company: a new company then starts on `apiKey` (Ruling 7′).
+    static func providerKeyStored(_ db: Database) throws -> Bool {
+        let names = try String.fetchAll(db, sql: "SELECT DISTINCT name FROM secret WHERE isTest = 0")
+        return names.contains(where: Provider.isKeyName)
+    }
+
     /// Whether the owner opted the company in to unattended runs on the subscription (Ruling 7′).
     public func unattendedSubscription(companyId: String) throws -> Bool {
         guard let company = try company(id: companyId) else { throw WorkError.notFound("no such company") }
