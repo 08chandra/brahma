@@ -101,29 +101,54 @@ public struct ModelProbe: Sendable {
 
     // MARK: Steps 1–3
 
+    /// Steps 1–3 and whether they say anything about the model (Ruling 70, Important 4): `localFailure` names the first gateway
+    /// or meter refusal (no cap, no price, no key, busy, unavailable), transport failure or timeout seen on the way — a failure
+    /// of the engine's own, after which the steps are no verdict and no record may be saved.
+    public struct Run: Equatable, Sendable {
+        public var steps: [ProbeStepResult]
+        public var localFailure: String?
+        /// Every step ran and passed.
+        public var passed: Bool { localFailure == nil && steps.count == 3 && steps.allSatisfy(\.passed) }
+    }
+
+    /// What one run's `send`s saw of the gateway itself.
+    final class Local: @unchecked Sendable {
+        private let lock = NSLock()
+        private var first: String?
+        var failure: String? { lock.withLock { first } }
+        func note(_ why: String) { lock.withLock { if first == nil { first = why } } }
+    }
+
     /// Steps 1 (`streaming`), 2 (`context`) and 3 (`tools`), in order, each at most `thresholds.stepTimeout` of awake time, under
     /// one probe grant whose token is ended when this returns. A refused model (`refusal`) gets one failed `streaming` step with
     /// the refusal. `declaredContext`: the model's context window when known; the probe fills `min(declared, 64 000)` tokens.
     public func runGatewaySteps(provider: Provider, model: String, companyId: String, declaredContext: Int? = nil) async -> [ProbeStepResult] {
+        await run(provider: provider, model: model, companyId: companyId, declaredContext: declaredContext).steps
+    }
+
+    /// `runGatewaySteps` with the local-failure verdict (what the engine's pass uses).
+    public func run(provider: Provider, model: String, companyId: String, declaredContext: Int? = nil) async -> Run {
         if let why = Self.refusal(provider: provider, model: model) {
-            return [ProbeStepResult(step: ProbeStepName.streaming, passed: false, score: "", detail: "refused: \(why)")]
+            return Run(steps: [ProbeStepResult(step: ProbeStepName.streaming, passed: false, score: "", detail: "refused: \(why)")])
         }
         let token = gateway.registry.mint(Self.grant(provider: provider, model: model, companyId: companyId))
         defer { gateway.registry.endTurn(token) }
-        let streaming = await streamingStep(token)
-        let context = await contextStep(token, declared: declaredContext)
-        let tools = await toolsStep(token)
+        let local = Local()
+        let streaming = await streamingStep(token, local: local)
+        let context = await contextStep(token, declared: declaredContext, local: local)
+        let tools = await toolsStep(token, local: local)
         for s in [streaming, context, tools] {
             log("model probe \(provider.id)/\(model): \(s.step) \(s.passed ? "passed" : "failed") \(s.score) — \(s.detail)")
         }
-        return [streaming, context, tools]
+        if let why = local.failure { log("model probe \(provider.id)/\(model): no verdict, the gateway itself failed: \(why)") }
+        return Run(steps: [streaming, context, tools], localFailure: local.failure)
     }
 
     /// Step 1: one streamed request; passes when the reply came as a complete event stream with text in it.
-    func streamingStep(_ token: GatewayToken) async -> ProbeStepResult {
+    func streamingStep(_ token: GatewayToken, local: Local = Local()) async -> ProbeStepResult {
         let deadline = clock.now + thresholds.stepTimeout
         let body = Self.body(messages: [.user("Reply with exactly the word PONG and nothing else.")], maxTokens: 32)
-        let reply = await send(body, token: token, deadline: deadline)
+        let reply = await send(body, token: token, deadline: deadline, local: local)
         switch reply {
         case .message(let m) where m.streamed && m.complete && !m.text.isEmpty:
             return ProbeStepResult(step: ProbeStepName.streaming, passed: true, score: "", detail: "streamed a complete reply: \(Self.shown(m.text))")
@@ -139,7 +164,7 @@ public struct ModelProbe: Sendable {
 
     /// Step 2: a document of `min(declared, contextTokens)` tokens with one needle line in its middle; passes when the reply
     /// names the needle. The score is the context filled (`64k`).
-    func contextStep(_ token: GatewayToken, declared: Int?) async -> ProbeStepResult {
+    func contextStep(_ token: GatewayToken, declared: Int?, local: Local = Local()) async -> ProbeStepResult {
         let deadline = clock.now + thresholds.stepTimeout
         let tokens = min(declared.map { max($0, 1) } ?? thresholds.contextTokens, thresholds.contextTokens)
         let score = tokens >= 1000 ? "\(tokens / 1000)k" : "\(tokens)"
@@ -147,7 +172,7 @@ public struct ModelProbe: Sendable {
         let prompt = "Below is a long document. One line in it reads `KEY: <value>`. Reply with that value alone.\n\n"
             + Self.filler(tokens: tokens, needle: "KEY: \(needle)")
         let body = Self.body(messages: [.user(prompt)], maxTokens: 64)
-        let reply = await send(body, token: token, deadline: deadline)
+        let reply = await send(body, token: token, deadline: deadline, local: local)
         guard case .message(let m) = reply else {
             return ProbeStepResult(step: ProbeStepName.context, passed: false, score: score, detail: reply.failure)
         }
@@ -157,14 +182,16 @@ public struct ModelProbe: Sendable {
     }
 
     /// Step 3: the 20 single-tool prompts, then the 5 multi-step scripts; passes at ≥ `toolPasses` single and every script.
-    /// The score is the single count (`19/20`); the detail carries both.
-    func toolsStep(_ token: GatewayToken) async -> ProbeStepResult {
+    /// The score is the single count (`19/20`); the detail carries both. Past the step's deadline nothing more is sent: the
+    /// prompts left count as misses (and the deadline is a local failure, no verdict).
+    func toolsStep(_ token: GatewayToken, local: Local = Local()) async -> ProbeStepResult {
         let deadline = clock.now + thresholds.stepTimeout
         var single = 0
         var misses: [String] = []
         for prompt in ProbeCatalog.toolPrompts.prefix(thresholds.toolPrompts) {
+            guard clock.now < deadline else { misses.append("\(prompt.tool.name): \(Reply.timedOut.failure)"); local.note("the tools step timed out"); break }
             let body = Self.body(messages: [.user(prompt.prompt)], maxTokens: 300, tools: [prompt.tool])
-            let reply = await send(body, token: token, deadline: deadline)
+            let reply = await send(body, token: token, deadline: deadline, local: local)
             if let why = Self.toolMismatch(reply, expectName: prompt.tool.name, expectInput: prompt.expect) {
                 misses.append("\(prompt.tool.name): \(why)")
             } else {
@@ -173,7 +200,8 @@ public struct ModelProbe: Sendable {
         }
         var multi = 0
         for script in ProbeCatalog.scripts.prefix(thresholds.multiStepScripts) {
-            if let why = await runScript(script, token: token, deadline: deadline) { misses.append("\(script.name): \(why)") } else { multi += 1 }
+            guard clock.now < deadline else { misses.append("\(script.name): \(Reply.timedOut.failure)"); local.note("the tools step timed out"); break }
+            if let why = await runScript(script, token: token, deadline: deadline, local: local) { misses.append("\(script.name): \(why)") } else { multi += 1 }
         }
         let singlePassed = single >= min(thresholds.toolPasses, thresholds.toolPrompts)
         let multiPassed = multi >= thresholds.multiStepScripts
@@ -185,26 +213,30 @@ public struct ModelProbe: Sendable {
 
     /// One multi-step script: each step's expected tool call, its result fed back, then the final answer. Nil when it passed,
     /// else why not.
-    func runScript(_ script: ProbeCatalog.Script, token: GatewayToken, deadline: Duration) async -> String? {
+    func runScript(_ script: ProbeCatalog.Script, token: GatewayToken, deadline: Duration, local: Local = Local()) async -> String? {
         var messages: [Line] = [.user(script.prompt)]
         for (i, step) in script.steps.enumerated() {
-            let reply = await send(Self.body(messages: messages, maxTokens: 400, tools: script.tools), token: token, deadline: deadline)
+            guard clock.now < deadline else { return "step \(i + 1): \(Reply.timedOut.failure)" }
+            let reply = await send(Self.body(messages: messages, maxTokens: 400, tools: script.tools), token: token, deadline: deadline, local: local)
             if let why = Self.toolMismatch(reply, expectName: step.tool, expectInput: step.expect) { return "step \(i + 1): \(why)" }
             guard case .message(let m) = reply, let call = m.toolUses.first else { return "step \(i + 1): no tool call" }
             messages.append(.assistant(m.blocks))
             messages.append(.toolResult(id: call.id, content: step.result))
         }
-        let final = await send(Self.body(messages: messages, maxTokens: 300, tools: script.tools), token: token, deadline: deadline)
-        guard case .message(let m) = final else { return "final answer: \(final.failure)" }
+        guard clock.now < deadline else { return "final answer: \(Reply.timedOut.failure)" }
+        let final = await send(Self.body(messages: messages, maxTokens: 300, tools: script.tools), token: token, deadline: deadline, local: local)
+        guard case .message(let m) = final, m.complete else { return "final answer: \(final.failure)" }
         guard m.text.lowercased().contains(script.answer.lowercased()) else {
             return "final answer did not contain \(script.answer): \(Self.shown(m.text))"
         }
         return nil
     }
 
-    /// Why `reply` is not exactly one call of `expectName` whose input carries every `expectInput` value, or nil when it is.
+    /// Why `reply` is not exactly one call of `expectName`, in a complete message, whose input carries every `expectInput`
+    /// value, or nil when it is.
     static func toolMismatch(_ reply: Reply, expectName: String, expectInput: [String: JSONValue]) -> String? {
         guard case .message(let m) = reply else { return reply.failure }
+        guard m.complete else { return "the reply ended without message_stop" }
         guard m.toolUses.count == 1, let call = m.toolUses.first else { return m.toolUses.isEmpty ? "no tool call" : "\(m.toolUses.count) tool calls" }
         guard call.name == expectName else { return "called \(shown(call.name)) instead" }
         for (key, want) in expectInput.sorted(by: { $0.key < $1.key }) {
@@ -267,10 +299,29 @@ public struct ModelProbe: Sendable {
             case .malformed(let why): "unreadable reply: \(ModelProbe.shown(why))"
             }
         }
+
+        /// A failure of the engine's own, not the model's (Ruling 70, Important 4): a refusal (the gateway's or a provider error
+        /// the gateway relayed — a cap, a price, a key, a busy gateway, an unavailable provider), the deadline, or a gateway that
+        /// answered nothing or cut the reply. A model's own malformed or wrong answer is not local.
+        var localFailure: String? {
+            switch self {
+            case .message: nil
+            case .refused, .timedOut: failure
+            case .malformed(let why): why == ModelProbe.nothingAnswered ? failure : nil
+            }
+        }
     }
+
+    static let nothingAnswered = "the gateway answered nothing"
 
     /// One request through the gateway's serve path, answered into a capture bounded at `maxReplyBytes` (X1-43), cut at
     /// `deadline` (awake time).
+    func send(_ body: Data, token: GatewayToken, deadline: Duration, local: Local = Local()) async -> Reply {
+        let reply = await send(body, token: token, deadline: deadline)
+        if let why = reply.localFailure { local.note(why) }
+        return reply
+    }
+
     func send(_ body: Data, token: GatewayToken, deadline: Duration) async -> Reply {
         guard let lease = gateway.registry.open(token.value) else { return .refused(status: 0, message: "the probe token is not live") }
         let capture = GatewayReplyCapture(limit: replyLimit)
@@ -282,7 +333,8 @@ public struct ModelProbe: Sendable {
         let finished = await withTaskGroup(of: Bool.self) { group in
             group.addTask { await gateway.handle(request, grant: grant, reply: reply); return true }
             group.addTask {
-                do { try await clock.sleep(until: deadline) } catch { return true }
+                // A cancelled wait is not a finished reply (Ruling 70, Minor 1): it reads as timed out, never as finished.
+                do { try await clock.sleep(until: deadline) } catch { return false }
                 return false
             }
             // Neither child returning (impossible: both return) would read as timed out, never as finished.
@@ -314,7 +366,7 @@ public struct ModelProbe: Sendable {
             }
             return .message(m)
         }
-        guard capture.streamed else { return .malformed("the gateway answered nothing") }
+        guard capture.streamed else { return .malformed(nothingAnswered) }
         return assemble(events: capture.events, ended: capture.ended)
     }
 

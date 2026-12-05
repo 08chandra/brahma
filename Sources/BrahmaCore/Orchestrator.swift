@@ -54,6 +54,11 @@ public actor Orchestrator {
     nonisolated let sandboxCanary: SandboxCanaryGate?
     /// Plan X1 Task 13: the capability probe's seam (gateway, runner, clock, CLI fingerprint). Nil: no probing (no gateway).
     nonisolated let modelProbe: ModelProbeGate?
+    /// Whether this engine has put `running` probe requests of an earlier engine back in the queue (its first probe pass).
+    var modelProbeRecovered = false
+    /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
+    /// a requeued probe does not spend steps 1–3 again on every tick while the canary runs or backs off.
+    var modelProbeCanaryWait: SandboxCanaryKey?
     /// Agent id → the canary key its last turn waited for: not launched again until that key passed.
     var canaryWaiting: [String: SandboxCanaryKey] = [:]
     /// Keys whose wait was logged (once per key), and when each key's last canary failed (awake seconds).

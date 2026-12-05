@@ -24,6 +24,8 @@ final class ScriptedModel: UpstreamTransport, @unchecked Sendable {
         var quirks = false
         /// Streams this many bytes of text deltas, lazily, instead of answering (X1-43: the capture must cut it at its cap).
         var flood: Int?
+        /// Called with the request's ordinal (1-based) as it arrives, before it is answered.
+        var onRequest: (@Sendable (Int) -> Void)?
     }
 
     private let lock = NSLock()
@@ -41,7 +43,8 @@ final class ScriptedModel: UpstreamTransport, @unchecked Sendable {
     enum Answer { case text(String), toolUse(name: String, input: [String: JSONValue]) }
 
     func send(_ r: UpstreamRequest) async throws(GatewayError) -> UpstreamResponse {
-        let b: Behaviour = lock.withLock { recorded.append(r); return behaviour }
+        let (b, n): (Behaviour, Int) = lock.withLock { recorded.append(r); return (behaviour, recorded.count) }
+        b.onRequest?(n)
         if let flood = b.flood { return floodResponse(flood) }
         let answer = Self.answer(for: r.body, b)
         let (headers, chunks): ([String: String], [Data])
@@ -381,9 +384,15 @@ final class ProbeRig: @unchecked Sendable {
         let uncapped = try ProbeRig()
         let company = try uncapped.store.createCompany(name: "Co", goal: "g", workspacesRoot: tempDir()).id
         try uncapped.enable(companyId: company, caps: nil)
-        let steps = await uncapped.probe().runGatewaySteps(provider: uncapped.provider, model: Self.model, companyId: company)
+        let run = await uncapped.probe().run(provider: uncapped.provider, model: Self.model, companyId: company)
+        let steps = run.steps
         #expect(steps.count == 3 && steps.allSatisfy { !$0.passed && $0.detail.contains("refused 400: Brahma: no cap set for anthropic") }, "\(steps)")
         #expect(steps[2].score == "0/20")
+        // Ruling 70, Important 4: a refusal is the engine's failure, no verdict on the model.
+        #expect(run.localFailure?.contains("no cap set for anthropic") == true && !run.passed, "\(String(describing: run.localFailure))")
+        let fine = try ProbeRig()
+        let good = await fine.probe().run(provider: fine.provider, model: Self.model, companyId: try fine.newCompany())
+        #expect(good.localFailure == nil && good.passed)
         let charges = try uncapped.charges()
         #expect(uncapped.model.requests.isEmpty && charges.isEmpty)
 
@@ -448,6 +457,10 @@ final class ProbeRig: @unchecked Sendable {
         let streaming = await probe.streamingStep(token)
         rig.registry.endTurn(token)
         #expect(!streaming.passed && streaming.detail == "unreadable reply: reply too large", "\(streaming)")
+        // A model's oversized answer is the model's doing, not a local failure (a verdict may be recorded).
+        #expect(ModelProbe.Reply.malformed("reply too large").localFailure == nil)
+        #expect(ModelProbe.Reply.malformed(ModelProbe.nothingAnswered).localFailure != nil && ModelProbe.Reply.timedOut.localFailure == "timed out")
+        #expect(ModelProbe.Reply.refused(status: 429, message: "Brahma: gateway busy").localFailure?.hasPrefix("refused 429") == true)
         // Cut near the cap: the gateway pulled well short of the flood, within a few events of the limit (its read-ahead), so
         // nothing past the cap was ever buffered.
         #expect(rig.model.yieldedBytes < cap + 16 * 1024 && rig.model.yieldedBytes >= cap - 2_048, "\(rig.model.yieldedBytes)")
@@ -467,6 +480,33 @@ final class ProbeRig: @unchecked Sendable {
         let json = GatewayReplyCapture(limit: 10)
         #expect(!json.record(.json(status: 200, body: Data(repeating: 1, count: 11))) && json.overflowed && json.json == nil)
         #expect(ModelProbe.read(json) == .malformed("reply too large"))
+    }
+
+    /// Ruling 70, Minor 3: past the tools step's deadline nothing more is sent — the prompts left count as misses and the run
+    /// is no verdict (a local failure).
+    @Test func toolsStopAtTheDeadline() async throws {
+        let rig = try ProbeRig()
+        let company = try rig.newCompany()
+        let clock = rig.clock, timeout = ModelProbe.thresholds.stepTimeout
+        // Requests 1 and 2 are steps 1 and 2; request 5 is the third tool prompt, during which the step's deadline passes.
+        rig.model.set { $0.onRequest = { n in if n == 5 { clock.advance(by: timeout + .seconds(1)) } } }
+        let run = await rig.probe().run(provider: rig.provider, model: Self.model, companyId: company)
+        #expect(rig.model.requests.count == 5, "\(rig.model.requests.count)")
+        #expect(run.steps.count == 3 && run.steps[0].passed && run.steps[1].passed && !run.steps[2].passed, "\(run.steps)")
+        #expect(run.steps[2].detail.contains("timed out") && run.localFailure != nil && !run.passed, "\(run)")
+        // The loops stop at the deadline: at most the cut request, the next prompt and the first script read "timed out", never
+        // every prompt and script left.
+        #expect(run.steps[2].detail.components(separatedBy: "timed out").count - 1 <= 3, "\(run.steps[2].detail)")
+    }
+
+    /// Ruling 70, Minor 4: a tool call counts only in a complete message (one that saw `message_stop`).
+    @Test func toolCallsNeedACompleteReply() {
+        let call = ModelProbe.ToolUse(id: "t1", name: "get_weather", input: ["city": .string("Paris")])
+        var m = ModelProbe.ProbeMessage(toolUses: [call], streamed: true, complete: true)
+        #expect(ModelProbe.toolMismatch(.message(m), expectName: "get_weather", expectInput: ["city": .string("Paris")]) == nil)
+        m.complete = false
+        #expect(ModelProbe.toolMismatch(.message(m), expectName: "get_weather", expectInput: ["city": .string("Paris")])
+                == "the reply ended without message_stop")
     }
 
     /// The pinned thresholds (global constraints) and the step names in order.

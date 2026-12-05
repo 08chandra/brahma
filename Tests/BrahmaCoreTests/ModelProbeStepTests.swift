@@ -14,6 +14,32 @@ final class CLIVersion: @unchecked Sendable {
     var key: String { try! fingerprint("claude").key }
 }
 
+/// The same place, whichever symlink form (`/var` vs `/private/var`) names it.
+private func same(_ a: String, _ b: String) -> Bool {
+    URL(fileURLWithPath: a).resolvingSymlinksInPath().standardizedFileURL.path == URL(fileURLWithPath: b).resolvingSymlinksInPath().standardizedFileURL.path
+}
+
+/// A sandbox canary that passes for the key it is asked (the engine records the pass and the shape is verified from then on),
+/// or fails while `passes` is false.
+final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _runs = 0
+    private var _passes: Bool
+    var runs: Int { lock.withLock { _runs } }
+    var passes: Bool {
+        get { lock.withLock { _passes } }
+        set { lock.withLock { _passes = newValue } }
+    }
+
+    init(passes: Bool = true) { _passes = passes }
+
+    func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey, settings: ClaudeSettings?) async -> CanaryRun {
+        let pass: Bool = lock.withLock { _runs += 1; return _passes }
+        guard pass else { return CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .fail, detail: "fake failure")], verified: nil) }
+        return CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .pass, detail: "fake pass")], verified: key)
+    }
+}
+
 /// Plan X1 Task 13: the engine's probe pass (`Orchestrator+ModelProbe`, Rulings 15 and 68): one queued request at a time as a
 /// detached health task right after the canary pass, steps 1–3 through the gateway, the agentic smoke only after them, the
 /// record keyed by versions and stale after 30 days, held by the owner's stop and the engine hold, and the owner notice.
@@ -29,14 +55,15 @@ final class CLIVersion: @unchecked Sendable {
         let version = CLIVersion()
         let company: Company
 
-        init(_ behaviour: ScriptedModel.Behaviour = .init()) throws {
+        init(_ behaviour: ScriptedModel.Behaviour = .init(), caps: ProviderCaps? = ProviderCaps(monthlyUSD: 1000),
+             canaryGate: SandboxCanaryGate? = nil) throws {
             let store = try Store.inMemory()
             probe = try ProbeRig(behaviour, store: store)
             let gate = ModelProbeGate(gateway: probe.gateway, runner: fake, claudePath: "claude", baseURL: "http://127.0.0.1:4242/t/",
                                       claudeProxy: { _ in "http://127.0.0.1:4243" }, clock: probe.clock, fingerprint: version.fingerprint)
-            world = try World(store: store, modelProbe: gate)
+            world = try World(store: store, sandboxCanary: canaryGate, modelProbe: gate)
             company = try world.company("Acme")
-            try probe.enable(companyId: company.id)
+            try probe.enable(companyId: company.id, caps: caps)
         }
 
         var store: Store { world.store }
@@ -62,9 +89,10 @@ final class CLIVersion: @unchecked Sendable {
             try store.probeRecord(provider: "anthropic", model: ModelProbeStepTests.model, adapterVersion: "1", cliVersion: version.key)
         }
 
-        /// The smoke turn done right: the expected line appended to `notes.txt`, one message posted into the scratch store.
+        /// The smoke turn done right, as the sandboxed agent would do it: the expected line appended to `notes.txt` in the turn's
+        /// cwd (the item worktree, the one writable place; never the workspace path), one message posted into the scratch store.
         static let passingSmoke: @Sendable (TurnRequest) throws -> Void = { request in
-            let notes = URL(fileURLWithPath: request.company.workspacePath).appending(path: ProbeScratch.notesName)
+            let notes = URL(fileURLWithPath: request.workingDirectory, isDirectory: true).appending(path: ProbeScratch.notesName)
             let before = try String(contentsOf: notes, encoding: .utf8)
             try (before + ProbeScratch.expectedLine + "\n").write(to: notes, atomically: true, encoding: .utf8)
             let scratch = try Store(path: try #require(request.taintDatabase))
@@ -78,7 +106,7 @@ final class CLIVersion: @unchecked Sendable {
             let fm = FileManager.default
             let run = (try? fm.contentsOfDirectory(atPath: world.paths.runDir.path)) ?? []
             let ws = (try? fm.contentsOfDirectory(atPath: world.paths.workspaces.path)) ?? []
-            return run.filter { $0.hasPrefix("probe-") } + ws.filter { $0.hasPrefix("brahma-probe-") }
+            return run.filter { $0.hasPrefix("probe-") } + ws.filter { $0.hasPrefix(".brahma-probe-") || $0.hasPrefix("brahma-probe-") }
         }
     }
 
@@ -120,6 +148,14 @@ final class CLIVersion: @unchecked Sendable {
         #expect(launch.baseURL == "http://127.0.0.1:4242/t/" && launch.claudeProxy == "http://127.0.0.1:4243")
         #expect(launch.aliases == [.deep: "brahma-deep", .standard: "brahma-standard", .fast: "brahma-fast"])
         #expect(smoke.mcpConfigPath.contains("/probe-") && smoke.taintDatabase?.contains("/probe-") == true)
+        // The itemful work shape (Ruling 70, Critical 1): the cwd is the item worktree under the dot-named scratch root, the one
+        // place the turn writes; the prefix starts the scratch store's MCP server.
+        #expect(smoke.workingDirectory.contains("/.brahma-probe-") && smoke.workingDirectory.contains("/.brahma/wt/"), smoke.workingDirectory.isEmpty ? "" : Comment(rawValue: smoke.workingDirectory))
+        // The itemful shape's cwd is the worktree (writable as the cwd), not the itemless shape's lab.
+        #expect(smoke.sandbox?.cwd.path == smoke.workingDirectory && smoke.workingDirectory.hasSuffix("/.brahma/labs/probe") == false)
+        #expect(smoke.shellPrefix?.hasSuffix("/.brahma/bin/shell-probe.sh") == true)
+        // Every engine-store company's workspace is protected in the smoke's scope (Important 2).
+        #expect(smoke.sandbox?.protected.contains { same($0.path, rig.company.workspacePath) } == true)
         #expect(smoke.prompt.contains(ProbeScratch.expectedLine) && smoke.prompt.contains("post_message"))
         #expect(smoke.wallClock == .seconds(300))
         // Nothing left behind: the scratch home and workspace are gone, the probe tokens ended, the charges carry no turn.
@@ -158,7 +194,7 @@ final class CLIVersion: @unchecked Sendable {
         // A turn that appends the line but posts nothing: still not an agent.
         let silent = try Rig()
         silent.fake.script(ProbeScratch.agentHandle, .init(sideEffect: { request in
-            let notes = URL(fileURLWithPath: request.company.workspacePath).appending(path: ProbeScratch.notesName)
+            let notes = URL(fileURLWithPath: request.workingDirectory, isDirectory: true).appending(path: ProbeScratch.notesName)
             try (try String(contentsOf: notes, encoding: .utf8) + ProbeScratch.expectedLine + "\n").write(to: notes, atomically: true, encoding: .utf8)
         }))
         _ = try silent.queue()
@@ -289,23 +325,45 @@ final class CLIVersion: @unchecked Sendable {
     }
 
     /// The scratch turn compiles through `ClaudeRuntime.compile` with its `GatewayLaunch`: the token only in `ANTHROPIC_API_KEY`,
-    /// `--model brahma-standard`, the MCP config naming the scratch database, the fixture's notes, the judge, and the removal.
+    /// `--model brahma-standard`, the MCP config naming the scratch database, the fixture's notes in the item worktree (the cwd),
+    /// the prefix that starts the scratch MCP server, the other workspaces and backup folders protected, the judge, the removal.
     @Test func scratchRequestCompilesAndJudges() throws {
         let rig = try Rig()
         let paths = rig.world.paths
         let fixture = try #require(Bundle.module.url(forResource: "notes", withExtension: "txt", subdirectory: "Fixtures/probe/smoke")).deletingLastPathComponent()
-        let environment = SandboxEnvironment(userHome: rig.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh", canSeeSandboxes: { true })
-        let scratch = try ProbeScratch.make(under: paths.runDir, fixture: fixture, enginePaths: paths, environment: environment,
-                                            hookExecutable: "/usr/local/bin/brahma")
+        // Claude Code's temp root must be short (`SandboxScope.claudeTmpMaxLength`): one of this test's own, removed after it.
+        let tmpRoot = URL(fileURLWithPath: "/private/tmp/bp-\(String(UUID().uuidString.prefix(6)))", isDirectory: true)
+        defer { _ = try? FileManager.default.removeItem(at: tmpRoot) }
+        let environment = SandboxEnvironment(userHome: rig.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh", canSeeSandboxes: { true },
+                                             claudeTmpRoot: tmpRoot)
+        // The `brahma` the prefix starts as the MCP server: a script that prints its argv (`engineMCPServerRunsAFixedArgv`).
+        let brahma = try FakeTools.script("brahma", "echo \"args:$*\"")
+        var scratch = try ProbeScratch.make(under: paths.runDir, fixture: fixture, enginePaths: paths, environment: environment,
+                                            hookExecutable: brahma.path)
         #expect(scratch.notesBefore.hasPrefix("Smoke fixture notes"))
         #expect(scratch.paths.home.path.hasPrefix(paths.runDir.path) && scratch.paths.database.path != paths.database.path)
-        #expect(scratch.workspace.path.hasPrefix(paths.workspaces.path) && scratch.workspace.lastPathComponent.hasPrefix("brahma-probe-"))
+        // The workspace lives under the dot-named root (no slug can produce it); its worktree holds the notes.
+        let root = URL(fileURLWithPath: paths.workspaces.path).appending(path: ".brahma-probe-" + scratch.workspace.deletingLastPathComponent().lastPathComponent.dropFirst(".brahma-probe-".count))
+        #expect(scratch.workspace.deletingLastPathComponent().path == root.path && root.lastPathComponent.hasPrefix(".brahma-probe-"))
+        #expect(scratch.worktree.path == scratch.workspace.appending(path: ".brahma/wt/\(scratch.item.key)").path)
+        #expect(scratch.notes.path == scratch.worktree.appending(path: "notes.txt").path && FileManager.default.fileExists(atPath: scratch.notes.path))
         let provider = AnthropicFixture.provider()
         let token = rig.probe.registry.mint(ProbeSmoke.grant(provider: provider, model: Self.model, companyId: rig.company.id))
         let configDir = try GatewayConfigDir.prepare(paths: paths, agentId: scratch.agent.id, alert: { _ in }).url
         let launch = GatewayLaunch(baseURL: "http://127.0.0.1:4242/t/", token: token, aliases: GatewayLaunch.aliases(for: ModelClass.allCases),
                                    claudeProxy: "http://127.0.0.1:4243", configDir: configDir.path)
-        let request = try scratch.request(gateway: launch)
+        let other = URL(fileURLWithPath: rig.company.workspacePath, isDirectory: true)
+        let backup = try tempDir().appending(path: "backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        let request = try scratch.request(gateway: launch, otherWorkspaces: [other], backupTargets: [backup])
+        #expect(same(request.workingDirectory, scratch.worktree.path) && request.kind == .work && request.profile == .sandboxed)
+        let scope = try #require(request.sandbox)
+        #expect(same(scope.cwd.path, scratch.worktree.path) && !scope.cwd.path.hasSuffix("/.brahma/labs/probe"))
+        #expect(scope.protected.contains { same($0.path, other.path) } && scope.protected.contains { same($0.path, backup.path) })
+        #expect(scope.protected.contains { same($0.path, paths.home.path) })
+        // The scratch agent's claude temp dir is made for the turn (Minor 6: and removed with the scratch, below).
+        let claudeTmp = try #require(scope.claudeTmp)
+        #expect(FileManager.default.fileExists(atPath: claudeTmp.path))
         let spec = try ClaudeRuntime(baseEnvironment: ["PATH": "/usr/bin:/bin", "HOME": rig.world.userHome.path], userHome: rig.world.userHome)
             .compile(request, RuntimeProbe(runtime: RuntimeCatalog.claude))
         #expect(spec.environment["ANTHROPIC_API_KEY"] == token.value)
@@ -314,21 +372,170 @@ final class CLIVersion: @unchecked Sendable {
         #expect(spec.environment["CLAUDE_CONFIG_DIR"] == configDir.path)
         #expect(!spec.arguments.contains { $0.contains(token.value) })
         if let i = spec.arguments.firstIndex(of: "--model") { #expect(spec.arguments[i + 1] == "brahma-standard") } else { Issue.record("no --model") }
+        #expect(same(spec.workingDirectory, scratch.worktree.path))
         let mcp = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: request.mcpConfigPath))) as? [String: Any])
         let server = try #require((mcp["mcpServers"] as? [String: Any])?["company"] as? [String: Any])
         let args = try #require(server["args"] as? [String])
         #expect(args.contains(scratch.paths.database.path) && !args.contains(paths.database.path))
         #expect(!String(decoding: try Data(contentsOf: URL(fileURLWithPath: request.mcpConfigPath)), as: UTF8.self).contains(token.value))
-        // The judge: unchanged, then the exact line and a post.
+        // The built prefix accepts the MCP command and runs the FIXED argv against the scratch database (Critical 1b).
+        let prefix = try #require(request.shellPrefix)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = [prefix, "\(brahma.path) mcp --db x"]
+        p.environment = ["PATH": "/usr/bin:/bin", "BRAHMA_TURN_TOKEN": "tok"]
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
+        try p.run()
+        let o = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let e = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        #expect(p.terminationStatus == 0, "\(e)")
+        #expect(o.hasPrefix("args:mcp --db \(scratch.paths.database.path) --company \(scratch.company.id) --agent \(scratch.agent.id)\n"), "\(o)")
+        // The judge: unchanged, then the exact line and a post, then an extra line.
         #expect(scratch.judge() == "notes.txt was not changed")
         try Rig.passingSmoke(request)
         #expect(scratch.judge() == nil)
         try (try String(contentsOf: scratch.notes, encoding: .utf8) + "extra\n").write(to: scratch.notes, atomically: true, encoding: .utf8)
         #expect(scratch.judge()?.hasPrefix("notes.txt did not get exactly the expected line") == true)
-        // Removal: the scratch home and workspace are gone.
+        // Removal: the scratch home and the dot-named workspace root are gone.
         #expect(scratch.remove(log: { _ in }) == [])
-        #expect(!FileManager.default.fileExists(atPath: scratch.paths.home.path) && !FileManager.default.fileExists(atPath: scratch.workspace.path))
+        #expect(!FileManager.default.fileExists(atPath: scratch.paths.home.path) && !FileManager.default.fileExists(atPath: root.path))
+        #expect(!FileManager.default.fileExists(atPath: claudeTmp.path))
         #expect(try rig.scratchLeftovers() == [])
         rig.probe.registry.endTurn(token)
+    }
+
+    /// Ruling 70, Important 1: step 4 runs only once the smoke turn's settings shape is sandbox-verified. Until then the probe
+    /// is requeued (no record, no smoke turn) and the canary scheduled; after the canary passed, the next pass runs the smoke.
+    @Test func smokeWaitsForTheCanary() async throws {
+        let canary = ProbeStepPassingCanary()
+        let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
+        let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path)
+        let rig = try Rig(canaryGate: gate)
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke), .init(sideEffect: Rig.passingSmoke))
+        let id = try rig.queue()
+        try await rig.cycle()
+        // Not verified: requeued, nothing recorded, no smoke turn, the canary asked for the smoke's shape (and run, as it is a fake).
+        #expect(try rig.request(id).status == .queued)
+        #expect(try rig.store.probeRecords().isEmpty)
+        #expect(rig.fake.requests.isEmpty)
+        #expect(canary.runs == 1)
+        #expect(try rig.scratchLeftovers() == [])
+        // The canary passed (recorded by canaryFinished): the next pass runs the smoke and records the verdict.
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .done)
+        let records = try rig.store.probeRecords()
+        #expect(records.first?.level == .agent, "\(records)")
+        #expect(rig.fake.requests.count == 1 && canary.runs == 1)
+    }
+
+    /// Ruling 70, Important 1: while the smoke's canary has not passed (failed, backing off), no probe is claimed again — steps
+    /// 1–3 are not re-spent on every tick — and the canary is retried at its pace; once it passes, the probe runs.
+    @Test func probesHeldWhileTheSmokeCanaryFails() async throws {
+        let canary = ProbeStepPassingCanary(passes: false)
+        let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
+        let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
+        let rig = try Rig(canaryGate: gate)
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
+        let id = try rig.queue()
+        try await rig.cycle()
+        let sent = rig.probe.model.requests.count
+        #expect(try rig.request(id).status == .queued && canary.runs == 1 && sent > 0)
+        // Next ticks: the canary is retried (retryAfter 0 here), nothing is claimed, nothing more reaches the provider.
+        try await rig.cycle()
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .queued && rig.probe.model.requests.count == sent && canary.runs == 3, "\(canary.runs)")
+        #expect(try rig.store.probeRecords().isEmpty && rig.fake.requests.isEmpty)
+        // The canary passes: the tick that sees it claims the probe, which runs whole.
+        canary.passes = true
+        try await rig.cycle()
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .done && rig.fake.requests.count == 1)
+        #expect(try rig.store.probeRecords().first?.level == .agent)
+    }
+
+    /// Ruling 70, Important 4: a gateway or meter refusal is the engine's failure, not the model's — the request fails with an
+    /// owner notice and no record is saved; a later request with the cap set probes normally.
+    @Test func localFailureSavesNoRecord() async throws {
+        let rig = try Rig(caps: nil)
+        let id = try rig.queue()
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .failed)
+        #expect(try rig.store.probeRecords().isEmpty)
+        let notice = try #require(try rig.store.allNotices().first { $0.title.hasPrefix("model anthropic/") })
+        #expect(notice.title == "model anthropic/claude-sonnet-5-5: not probed" && notice.body.contains("no cap set for anthropic"), notice.body.isEmpty ? "" : Comment(rawValue: notice.body))
+        #expect(rig.fake.requests.isEmpty)
+        try rig.probe.enable(companyId: rig.company.id)
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
+        _ = try rig.queue()
+        try await rig.cycle()
+        #expect(try rig.store.probeRecords().first?.level == .agent)
+    }
+
+    /// Ruling 70, Minor 2: a request left `running` by an earlier engine goes back to the queue at this engine's first pass.
+    @Test func runningRequestsRequeuedAtStart() async throws {
+        let rig = try Rig()
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
+        let id = try rig.queue()
+        #expect(try rig.store.claimNextQueuedProbe()?.id == id)
+        #expect(try rig.request(id).status == .running)
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .done)
+        #expect(try rig.store.probeRecords().count == 1)
+    }
+
+    /// Ruling 70, Important 3: the sweep removes stale `.brahma-probe-*` roots and `probe-*` scratch homes only — never a real
+    /// company's `brahma-probe-*` workspace, and never a fresh scratch.
+    @Test func staleScratchIsSweptButNoCompanyIs() throws {
+        let rig = try Rig()
+        let fm = FileManager.default
+        let lab = try rig.world.company("Brahma Probe Lab")
+        #expect(URL(fileURLWithPath: lab.workspacePath).lastPathComponent == "brahma-probe-lab")
+        let stale = [rig.world.paths.workspaces.appending(path: ".brahma-probe-1"), rig.world.paths.runDir.appending(path: "probe-1")]
+        let fresh = rig.world.paths.workspaces.appending(path: ".brahma-probe-2")
+        for d in stale + [fresh] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        try Data("x".utf8).write(to: stale[0].appending(path: "token"))
+        let old = Date().addingTimeInterval(-7200)
+        for d in stale { try fm.setAttributes([.modificationDate: old], ofItemAtPath: d.path) }
+        let removed = SandboxCanary.sweepStale(paths: rig.world.paths, userHome: rig.world.userHome)
+        #expect(Set(removed) == Set(stale.map(\.path)), "\(removed)")
+        #expect(fm.fileExists(atPath: lab.workspacePath) && fm.fileExists(atPath: fresh.path))
+        for d in stale { #expect(!fm.fileExists(atPath: d.path)) }
+    }
+
+    /// Ruling 70, Important 3: a scratch never lands on a place that exists — a link or a directory at the dot-named workspace
+    /// root, or a scratch home of the same id in the run dir, refuses (`lstat`), and nothing that was there is touched.
+    @Test func scratchRefusesAnExistingPlace() throws {
+        let rig = try Rig()
+        let paths = rig.world.paths
+        let fm = FileManager.default
+        let environment = SandboxEnvironment(userHome: rig.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh", canSeeSandboxes: { true })
+        func make(_ id: String) throws -> ProbeScratch {
+            try ProbeScratch.make(under: paths.runDir, fixture: nil, enginePaths: paths, environment: environment, hookExecutable: "/usr/bin/true", id: id)
+        }
+        try fm.createDirectory(at: paths.workspaces, withIntermediateDirectories: true)
+        try fm.createDirectory(at: paths.runDir, withIntermediateDirectories: true)
+        // A link at the workspace root (to a real company's workspace): refused, the link and its target untouched.
+        let target = URL(fileURLWithPath: rig.company.workspacePath, isDirectory: true)
+        let link = paths.workspaces.appending(path: ".brahma-probe-link1")
+        try fm.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(throws: DataHomeError.self) { try make("link1") }
+        #expect((try? fm.destinationOfSymbolicLink(atPath: link.path)) == target.path && fm.fileExists(atPath: target.path))
+        #expect(!fm.fileExists(atPath: paths.runDir.appending(path: "probe-link1").path))
+        // A scratch home of the same id in the run dir: refused, its contents kept, no workspace root made.
+        let home = paths.runDir.appending(path: "probe-home1")
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: home.appending(path: "keep"))
+        #expect(throws: DataHomeError.self) { try make("home1") }
+        #expect(fm.fileExists(atPath: home.appending(path: "keep").path))
+        #expect(!fm.fileExists(atPath: paths.workspaces.appending(path: ".brahma-probe-home1").path))
+        // An id that is not a plain name is refused before anything is made.
+        #expect(throws: DataHomeError.self) { try make("../x") }
+        // A fresh id works, and its removal leaves nothing.
+        let scratch = try make("fresh1")
+        #expect(scratch.remove(log: { _ in }) == [])
+        #expect(!fm.fileExists(atPath: paths.workspaces.appending(path: ".brahma-probe-fresh1").path)
+                && !fm.fileExists(atPath: paths.runDir.appending(path: "probe-fresh1").path))
     }
 }

@@ -124,7 +124,8 @@ extension Orchestrator {
     /// Forgets the failure state (time and count) of every key no agent waits on any more, so a stale failing key never holds
     /// back answering the sandbox-check alert and a key asked for again starts its back-off over.
     func pruneCanaryFailures() {
-        let live = Set(canaryWaiting.values.map(\.text))
+        // The probe's smoke key (Task 13) keeps its back-off too, so its retries stay paced.
+        let live = Set(canaryWaiting.values.map(\.text) + [modelProbeCanaryWait?.text].compactMap { $0 })
         canaryFailedAt = canaryFailedAt.filter { live.contains($0.key) }
         canaryFailures = canaryFailures.filter { live.contains($0.key) }
     }
@@ -204,6 +205,7 @@ extension Orchestrator {
         if let verified = run.verified, verified.fingerprint != key.fingerprint || verified.osVersion != key.osVersion {
             canaryWaiting = canaryWaiting.filter { $0.value != key }
             canarySettings[key.text] = nil
+            if modelProbeCanaryWait == key { modelProbeCanaryWait = nil }  // the next probe asks for the current key
             pruneCanaryFailures()
         }
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }

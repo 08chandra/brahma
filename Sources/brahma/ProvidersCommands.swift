@@ -115,11 +115,17 @@ struct ProvidersGroup: ParsableCommand {
             guard wait else { return }
             // The queued line reaches the owner (or a pipe) before the long poll starts.
             fflush(stdout)
-            let deadline = Date().addingTimeInterval(Self.waitLimit)
-            while Date() < deadline {
+            // Awake time (a sleeping Mac does not count), and the record this request produced: the newest one for (provider,
+            // model) saved at or after the request was made — the engine's version key (adapter and claude version, which only
+            // the engine knows) is the one it just wrote, never an older key's record.
+            let started = AwakeTime.uptime()
+            while AwakeTime.uptime() - started < Self.waitLimit {
                 guard let request = try store.probeRequest(id: requestId) else { throw fail("the probe request vanished") }
                 if !request.status.isOpen {
-                    guard request.status == .done, let record = try store.probeRecords().first(where: { $0.provider == id && $0.model == model }) else {
+                    guard request.status == .done,
+                          let record = try store.probeRecords()
+                            .filter({ $0.provider == id && $0.model == model && $0.probedAt >= request.createdAt })
+                            .max(by: { $0.probedAt < $1.probedAt }) else {
                         throw fail("the probe did not run (see the owner notices)")
                     }
                     print(safe("\(id)/\(model): \(record.level.rawValue) (\(ModelProbe.summary(record.steps)))"))

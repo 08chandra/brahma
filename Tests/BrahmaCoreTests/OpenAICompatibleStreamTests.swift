@@ -302,6 +302,23 @@ import Foundation
                                                as: UTF8.self)), "\(response.text)")
     }
 
+    /// Task 13 (Ruling 70, Minor 7): `arguments` sent as a JSON object is the whole argument list. A text piece before or after
+    /// it, or a second object, is malformed; a lone object reads as the call's input.
+    @Test func objectArgumentsAreWholeOrMalformed() {
+        let head = #"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Read","arguments":"#
+        let tail = #"}}]},"finish_reason":null}]}"#
+        let object = head + #"{"path":"a.txt"}"# + tail
+        let piece = head + #""{\"pa"# + tail
+        let finish = #"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#
+        let (events, _) = Self.run(Self.sse([object, finish]))
+        #expect(Self.read(events).tools.map(\.input) == [#"{"path":"a.txt"}"#], "\(events)")
+        for bad in [[object, piece, finish], [piece, object, finish], [object, object, finish]] {
+            var s = OpenAICompatibleStream()
+            let got = s.feed(Self.sse(bad), redact: OpenAIFixture.redact)
+            #expect(s.isEnded && got.last == .error(type: "api_error", message: "Brahma: the provider stream is malformed"), "\(bad.count): \(String(describing: got.last))")
+        }
+    }
+
     /// Ruling 58 m2: `tool_use` exactly when the reply made tool calls (unless it stopped at `length`), whatever the finish
     /// reason says; never `tool_use` without a call.
     @Test func stopReasonFollowsToolCalls() {

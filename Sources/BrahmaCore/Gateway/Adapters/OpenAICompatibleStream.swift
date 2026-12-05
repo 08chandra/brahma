@@ -39,6 +39,8 @@ public struct OpenAICompatibleStream {
         var id = ""
         var name = ""
         var arguments = ""
+        /// The arguments arrived whole, as a JSON object (Task 13): no further piece may follow, and none may precede.
+        var objectArguments = false
     }
 
     /// The current line, not yet ended (at most `maxLineBytes`).
@@ -244,6 +246,7 @@ public struct OpenAICompatibleStream {
             index = n
         }
         var id = "", name = "", arguments = ""
+        var argumentsObject = false
         switch d["id"] {
         case .none, .some(.null): break
         case .some(.string(let s)): id = s
@@ -263,6 +266,7 @@ public struct OpenAICompatibleStream {
             // parsed object is serialized, so `toolInput` reads exactly what the provider sent.
             case .some(.object(let members)):
                 arguments = String(decoding: StrictJSON.object(members).serialized(), as: UTF8.self)
+                argumentsObject = true
             default: return malformed()
             }
         }
@@ -273,6 +277,11 @@ public struct OpenAICompatibleStream {
             callOrder.append(index)
         }
         var call = calls[index] ?? ToolCall()
+        // An object is the whole argument list: one that follows text pieces, repeats, or is followed by more text is malformed
+        // (Ruling 70, Minor 7); it would otherwise read as concatenated JSON.
+        if argumentsObject, !call.arguments.isEmpty { return events + malformed() }
+        if call.objectArguments, !arguments.isEmpty { return events + malformed() }
+        if argumentsObject { call.objectArguments = true }
         var added = arguments.utf8.count
         if call.id.isEmpty, !id.isEmpty { call.id = id; added += id.utf8.count }
         if call.name.isEmpty, !name.isEmpty { call.name = name; added += name.utf8.count }

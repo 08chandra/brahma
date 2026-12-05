@@ -471,6 +471,16 @@ extension Store {
         return claimed
     }
 
+    /// Every `running` request goes back to `queued` (the engine starting: a run cut by a crash or a kill is not lost, the
+    /// pattern of `requeueOrError`). Returns how many.
+    public func requeueRunningProbes() throws -> Int {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE modelProbeRequest SET status = ? WHERE status = ?",
+                           arguments: [ModelProbeRequest.Status.queued.rawValue, ModelProbeRequest.Status.running.rawValue])
+            return db.changesCount
+        }
+    }
+
     /// One request by id, or nil.
     public func probeRequest(id: String) throws -> ModelProbeRequest? {
         try writer.read { db in

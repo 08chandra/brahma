@@ -47,6 +47,26 @@ extension Orchestrator {
     func modelProbeTick(now: Date, held: Bool) {
         guard let gate = modelProbe, !engineStoppedNow, !held else { return }
         guard !healthTasks.keys.contains(where: { $0.hasPrefix(Self.modelProbeTaskPrefix) }) else { return }
+        // Engine start (Ruling 70, Minor 2): a request left `running` by a crash or a kill goes back to the queue, as
+        // `Store.requeueOrError` does for a merge smoke; this engine has no probe in flight yet.
+        if !modelProbeRecovered {
+            modelProbeRecovered = true
+            attempt {
+                let requeued = try store.requeueRunningProbes()
+                if requeued > 0 { log("model probe: \(requeued) request(s) left running by an earlier engine requeued") }
+            }
+        }
+        // A smoke shape waiting for its canary holds every probe (each would reach the same smoke): the canary is asked again
+        // (single-flight, with its back-off) and nothing is claimed until it passed.
+        if let key = modelProbeCanaryWait {
+            let passed: Bool
+            do { passed = try store.sandboxVerified(key) } catch {
+                log("model probe: the smoke's canary state could not be read: \(error)")
+                return
+            }
+            guard passed else { scheduleCanary(key); return }
+            modelProbeCanaryWait = nil
+        }
         let request: ModelProbeRequest
         do {
             guard let claimed = try store.claimNextQueuedProbe() else { return }
@@ -71,18 +91,57 @@ extension Orchestrator {
         }
         let name = Self.modelProbeTaskName(request.id)
         let probe = ModelProbe(gateway: gate.gateway, clock: gate.clock, thresholds: gate.thresholds, log: { [self] in self.log($0) })
-        let smoke = ProbeSmoke.Inputs(gateway: gate.gateway, runner: gate.runner, baseURL: gate.baseURL, claudeProxy: gate.claudeProxy,
-                                      enginePaths: paths, environment: sandboxEnvironment, hookExecutable: mcpExecutable,
-                                      fixture: gate.smokeFixture, clock: gate.clock, timeout: gate.thresholds.smokeTimeout)
+        let engineStore = self.store, paths = self.paths, environment = sandboxEnvironment, mcp = mcpExecutable
         log("model probe \(plan.provider.id)/\(plan.request.model) started for company \(plan.companyId)")
         healthTasks[name] = Task.detached { [self] in  // scope-escape: the probe sends provider requests and runs claude off the tick, like the canary
-            var steps = await probe.runGatewaySteps(provider: plan.provider, model: plan.request.model, companyId: plan.companyId)
-            if !Task.isCancelled, steps.count == 3, steps.allSatisfy(\.passed) {
-                steps.append(await ProbeSmoke.run(provider: plan.provider, model: plan.request.model, companyId: plan.companyId, inputs: smoke,
-                                                  log: { [self] in self.log($0) }))
+            let run = await probe.run(provider: plan.provider, model: plan.request.model, companyId: plan.companyId)
+            guard !Task.isCancelled else { return await modelProbeStopped(plan) }
+            // A gateway or meter refusal, a transport failure or a timeout says nothing about the model (Ruling 70, Important 4).
+            if let why = run.localFailure { return await modelProbeFailed(plan, why: why) }
+            guard run.passed else { return await modelProbeFinished(plan, steps: run.steps) }
+            // Step 4, as every sandboxed turn: every engine-store company's workspace and the owner's backup folders are
+            // protected (Important 2; a database error is a local failure, never an unprotected turn), and the shape must have
+            // passed the canary (Important 1).
+            let others: [URL], backups: [URL]
+            do {
+                others = try engineStore.companies().map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false) }
+                backups = try BackupTargets.requiredProtectedFolders(store: engineStore)
+            } catch {
+                return await modelProbeFailed(plan, why: "the smoke turn's protected places could not be read: \(error)")
             }
-            if Task.isCancelled { await modelProbeStopped(plan) } else { await modelProbeFinished(plan, steps: steps) }
+            let inputs = ProbeSmoke.Inputs(gateway: gate.gateway, runner: gate.runner, baseURL: gate.baseURL, claudeProxy: gate.claudeProxy,
+                                           enginePaths: paths, environment: environment, hookExecutable: mcp, otherWorkspaces: others,
+                                           backupTargets: backups, verified: { [self] in await self.smokeShapeVerified($0) },
+                                           fixture: gate.smokeFixture, clock: gate.clock, timeout: gate.thresholds.smokeTimeout)
+            let smoke = await ProbeSmoke.run(provider: plan.provider, model: plan.request.model, companyId: plan.companyId, inputs: inputs,
+                                             log: { [self] in self.log($0) })
+            guard !Task.isCancelled else { return await modelProbeStopped(plan) }
+            switch smoke {
+            case .step(let step): await modelProbeFinished(plan, steps: run.steps + [step])
+            case .notVerified: await modelProbeRequeued(plan, why: "its sandbox shape is not canary-verified yet")
+            case .local(let why): await modelProbeFailed(plan, why: why)
+            }
         }
+    }
+
+    /// The sandbox gate for the smoke turn (Task 3, as `requireSandboxVerified`): whether `settings`' shape passed the canary for
+    /// this CLI build, probe file and macOS. When not, the canary is scheduled for that key (with these settings), the key is
+    /// held (`modelProbeCanaryWait`: no probe is claimed until it passed) and false is returned, so the probe is requeued and
+    /// runs once the canary passed. No canary gate (a fake runner): nothing to verify.
+    func smokeShapeVerified(_ settings: ClaudeSettings) -> Bool {
+        guard let gate = sandboxCanary else { return true }
+        let key: SandboxCanaryKey
+        do {
+            key = try canaryKey(gate: gate, shape: CanaryShape.key(settings, launch: nil))
+            if try store.sandboxVerified(key) { return true }
+        } catch {
+            log("model probe: the smoke turn's canary key could not be read: \(error)")
+            return false
+        }
+        if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
+        modelProbeCanaryWait = key
+        scheduleCanary(key)
+        return false
     }
 
     static func modelProbeTaskName(_ requestId: String) -> String { modelProbeTaskPrefix + requestId }
@@ -133,13 +192,29 @@ extension Orchestrator {
 
     /// Cut short by the owner's stop: the request goes back to the queue and runs again after the resume.
     func modelProbeStopped(_ plan: ModelProbePlan) {
+        modelProbeRequeued(plan, why: "cut short by the owner's stop; it runs again after the resume")
+    }
+
+    /// Back to the queue, nothing recorded.
+    func modelProbeRequeued(_ plan: ModelProbePlan, why: String) {
         healthTasks[Self.modelProbeTaskName(plan.request.id)] = nil
         attempt { try store.requeueProbe(id: plan.request.id) }
-        log("model probe \(plan.provider.id)/\(plan.request.model) cut short by the owner's stop; it runs again after the resume")
+        log("model probe \(plan.provider.id)/\(plan.request.model) requeued: \(why)")
+    }
+
+    /// A failure of the engine's own (Ruling 70, Important 4): the request finishes `failed` with the reason as an owner notice,
+    /// and no record is saved, so an earlier verdict stands and a missing one stays missing.
+    func modelProbeFailed(_ plan: ModelProbePlan, why: String) {
+        healthTasks[Self.modelProbeTaskName(plan.request.id)] = nil
+        let now = clock()
+        attempt { try store.finishProbeRequest(id: plan.request.id, status: .failed) }
+        attempt { try store.notifyOwner(companyId: plan.companyId, title: "model \(plan.provider.id)/\(plan.request.model): not probed", body: why, now: now) }
+        log("model probe \(plan.provider.id)/\(plan.request.model) not probed: \(why)")
     }
 
     /// The record is saved under the version key, the request finished, and the owner told the level with each step's mark
-    /// (`model <p/m>: <level> (streaming ✓, context 64k ✓, tools 19/20 ✓, smoke ✓)`).
+    /// (`model <p/m>: <level> (streaming ✓, context 64k ✓, tools 19/20 ✓, smoke ✓)`). A record that cannot be saved fails the
+    /// request instead (never `done` without its record).
     func modelProbeFinished(_ plan: ModelProbePlan, steps: [ProbeStepResult]) {
         healthTasks[Self.modelProbeTaskName(plan.request.id)] = nil
         let now = clock()
@@ -147,7 +222,12 @@ extension Orchestrator {
         let summary = ModelProbe.summary(steps)
         let record = ModelProbeRecord(provider: plan.provider.id, model: plan.request.model, adapterVersion: plan.adapterVersion,
                                       cliVersion: plan.cliVersion, level: level, steps: steps, declaredContext: nil, probedAt: now)
-        attempt { try store.saveProbe(record) }
+        do {
+            try store.saveProbe(record)
+        } catch {
+            modelProbeFailed(plan, why: "the probe record could not be saved: \(error)")
+            return
+        }
         attempt { try store.finishProbeRequest(id: plan.request.id, status: .done) }
         let title = "model \(plan.provider.id)/\(plan.request.model): \(level.rawValue)"
         attempt { try store.notifyOwner(companyId: plan.companyId, title: title, body: "\(title) (\(summary))", now: now) }

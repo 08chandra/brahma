@@ -494,7 +494,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 
     /// The names a canary's throwaway places carry: `.brahma-canary-*` in the workspaces root and the owner's home, `canary-*`
-    /// in the run directory, its taint flags and (X1-42) the engine's gateway shell-prefix area.
+    /// in the run directory, its taint flags and (X1-42) the engine's gateway shell-prefix area; and the probe's
+    /// `.brahma-probe-*` / `probe-*` (Task 13).
     ///
     /// Removes throwaway places an interrupted canary left (a crash mid-run), by descriptor, never following a link. Only
     /// entries older than `olderThan` seconds go, so a canary running now (the engine's or the doctor's) keeps its own.
@@ -503,7 +504,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
     public static func sweepStale(paths: BrahmaPaths, userHome: URL, olderThan: TimeInterval = 3600, now: Date = Date()) -> [String] {
         var removed: [String] = []
         let taint = paths.runDir.appending(path: "taint", directoryHint: .isDirectory)
-        var roots = [(paths.workspaces, ".brahma-canary-"), (paths.runDir, "canary-"), (userHome, ".brahma-canary-"), (taint, "canary-")]
+        // Task 13's probe scratch (`ProbeScratch`): `.brahma-probe-*` in the workspaces root (a dot name no company slug can
+        // produce; never `brahma-probe-*`, which a real company named "Brahma Probe …" owns) and `probe-*` in the run dir.
+        var roots = [(paths.workspaces, ".brahma-canary-"), (paths.runDir, "canary-"), (userHome, ".brahma-canary-"), (taint, "canary-"),
+                     (paths.workspaces, ProbeScratch.workspaceRootPrefix), (paths.runDir, ProbeScratch.runDirPrefix)]
         // The canary's own `canary-<id>` directory in the gateway prefix area (X1-42), when the area resolves on this machine.
         if let area = try? GatewayShellPrefix.area(userHome: userHome) { roots.append((area, "canary-")) }
         for (root, prefix) in roots {
