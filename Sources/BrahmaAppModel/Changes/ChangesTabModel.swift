@@ -50,6 +50,10 @@ public struct DiffMarkerKey: Hashable, Sendable {
     @ObservationIgnored let knownValues: @Sendable () throws -> [(name: String, value: String)]
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let clock: @Sendable () -> Date
+    /// Final wave B5 (item 14, C6b-3): how the board loop and a retry wait (`Task.sleep` in the app; a test clock in tests), and the
+    /// retry schedule (`backoff` in the app; tests shorten it). Nothing of the model's timing is on the wall clock otherwise.
+    @ObservationIgnored let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored let retryDelay: @Sendable (Int) -> Duration
 
     /// Every leased worktree's live changes vs `main` (the engine's rows), and the same as the view draws them.
     public private(set) var board: [BoardRow] = []
@@ -114,9 +118,11 @@ public struct DiffMarkerKey: Hashable, Sendable {
 
     public init(store: Store, live: LiveChanges, companyId: String, owner: OwnerPrincipal?,
                 knownValues: @escaping @Sendable () throws -> [(name: String, value: String)],
-                defaults: UserDefaults = .standard, clock: @escaping @Sendable () -> Date = { Store.now() }) {
+                defaults: UserDefaults = .standard, clock: @escaping @Sendable () -> Date = { Store.now() },
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                retryDelay: @escaping @Sendable (Int) -> Duration = { ChangesTabModel.backoff($0) }) {
         self.store = store; self.live = live; self.companyId = companyId; self.owner = owner; self.knownValues = knownValues
-        self.defaults = defaults; self.clock = clock
+        self.defaults = defaults; self.clock = clock; self.sleep = sleep; self.retryDelay = retryDelay
         modeStorage = Self.loadMode(companyId: companyId, defaults: defaults)
     }
 
@@ -303,6 +309,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
         retryAttempt = 0
         resubscribe()
         boardTask?.cancel()
+        let sleep = self.sleep
         boardTask = Task { [weak self] in
             // N-5 / R2-2: the model is held only inside the `do` scope, around its reload; the strong reference ends before the
             // sleep, and the weak one is re-checked after it (a dropped model ends the loop).
@@ -311,7 +318,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
                     guard let model = self, model.isRunning else { return }
                     await model.refreshBoard()
                 }
-                try? await Task.sleep(for: Self.boardInterval)
+                try? await sleep(Self.boardInterval)
             }
         }
         if selectedKey != nil { Task { await refreshItem() } }
@@ -386,16 +393,16 @@ public struct DiffMarkerKey: Hashable, Sendable {
             boardTask = nil
             return
         }
-        let wait = Self.backoff(retryAttempt)
+        let (wait, sleep) = (retryDelay(retryAttempt), self.sleep)
         retryTask = Task { [weak self] in
-            try? await Task.sleep(for: wait)
+            try? await sleep(wait)
             guard let self, !Task.isCancelled, gen == self.generation, self.isRunning else { return }
             self.resubscribe()
         }
     }
 
     /// 500 ms, 1 s, 2 s, … (doubling; never over 30 s).
-    public static func backoff(_ attempt: Int) -> Duration {
+    public nonisolated static func backoff(_ attempt: Int) -> Duration {
         let n = max(1, min(attempt, 7))
         return min(.milliseconds(500 << (n - 1)), .seconds(30))
     }

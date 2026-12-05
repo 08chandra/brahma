@@ -10,6 +10,7 @@ import Foundation
 @MainActor @Suite(.scratch) struct ChangesReviewSessionTests {
     @Test func reviewDraftSurvivesYields() async throws {
         let cw = try ChangesWorld()
+        try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
         m.select(cw.key)
@@ -22,6 +23,7 @@ import Foundation
         // A live yield (the holder keeps editing) leaves the draft as typed.
         let before = try #require(m.snapshot?.patchHash)
         try cw.write("src/b.ts", "new\n")
+        try await cw.yield()
         try await eventually { m.snapshot?.patchHash != before }
         #expect(m.review?.draft.text == "half typed" && m.review?.draft.anchor == anchor)
         // A second "+" never replaces a draft with text in it.
@@ -30,6 +32,7 @@ import Foundation
         #expect(!m.beginReview(other) && m.review?.draft.anchor == anchor)
         // Another compare keeps the draft (it posts against the compare it was started on); nothing can be posted until a diff of
         // the selected key is shown again.
+        try await cw.publish(compare: .head)
         m.setCompare(.head)
         #expect(m.review?.draft.text == "half typed" && m.review?.compare == .main && !m.canPostReview)
         m.setCompare(.main)
@@ -88,6 +91,7 @@ import Foundation
 
     @Test func liveYieldsScrollOnlyToAFollowedStop() async throws {
         let cw = try ChangesWorld()
+        try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
         m.select(cw.key)

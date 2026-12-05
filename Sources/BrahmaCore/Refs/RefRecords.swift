@@ -239,6 +239,18 @@ final class RefHooks: @unchecked Sendable {
     /// Runs between the purge's first running-turn check and its fence (a turn starting in that window).
     var afterPurgeTurnCheck: (@Sendable () throws -> Void)? { lock.withLock { afterTurnCheck } }
     func setFenceHome(_ home: URL?) { lock.withLock { fence = home } }
+    private var gitBudget: Duration?
+    /// Final wave B5 (item 14, C6b-3): the per-call budget of every `refGit` in place of `SafeGit.timeout`. Tests of what a live
+    /// diff shows lift it, so a loaded machine never trips the budget under them; nil is the pinned 10 s.
+    var gitTimeout: Duration? { lock.withLock { gitBudget } }
+    func setGitTimeout(_ budget: Duration?) { lock.withLock { gitBudget = budget } }
+    private var boardSource: (@Sendable (_ companyId: String, _ key: String, _ compare: CompareMode) throws -> RawChanges)?
+    /// Final wave B5 (item 14, C6b-3): where `changesBoard` reads each row's raw changes in place of `changesRaw` — the live
+    /// tests' scripted readings, so the board's reload runs no git under them; nil (the app) is `changesRaw`.
+    var boardRaw: (@Sendable (_ companyId: String, _ key: String, _ compare: CompareMode) throws -> RawChanges)? { lock.withLock { boardSource } }
+    func setBoardRaw(_ source: (@Sendable (_ companyId: String, _ key: String, _ compare: CompareMode) throws -> RawChanges)?) {
+        lock.withLock { boardSource = source }
+    }
     private var wait: Duration?
     /// How long an item check or an extension trial waits for a purge holding the fence (R4-6), and (round 5) a purge for
     /// the fence; nil: `PurgeFence.defaultWait`.
