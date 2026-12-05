@@ -505,7 +505,7 @@ and Full profiles an agent shell can still read the key, the hash and the MCP co
 
 For temp or demo data homes only, `BRAHMA_OWNER_KEY_STORE=file` keeps the owner-key hash in a 0600 file `<data home>/owner/keyhash` instead of the Keychain (a rebuilt dev binary re-prompts for the login password on every Keychain access); the CLI and app refuse it for the default data home and for any other value, and print a warning when it is used.
 
-**Secrets.** `brahma secret set <company> NAME [--test]` stores the value in the Keychain (service `dev.brahma.secrets`); the database holds only names and flags. Each item trusts only the running Brahma binary and its sibling (the app and its bundled `brahma`), so other programs, `/usr/bin/security` included, get the system prompt instead of the value. Residual risk: Keychain asks once per item per binary build to allow access (a rebuilt or re-signed binary is a new application to macOS, and only the binaries trusted by the build that last wrote an item can read it). Background reads (the engine, `brahma mcp`, other CLI commands, app launch) never show a prompt: a read that needs your permission fails, is retried with backoff (5 s doubling to 5 min) and pauses agents, and Brahma posts one notice; run `brahma secret load` (or press Load secrets in the app) to allow access. Values are redacted from everything the engine stores; until every secret has loaded, the engine starts no turns, checks or merges, `brahma mcp` refuses tool calls ("secrets are not loaded yet; try again shortly") and text writes fail instead of storing unredacted text. Read-only CLI commands never read secrets. A test key (`--test`) needs a name containing `KEY`, `TOKEN` or `SECRET` that is not a variable that changes how programs run (`GIT_*`, `SSH_*`, `DYLD_*`, `LD_*`, `NODE_*`, `PYTHON*`, `*PATH`, `*_OPTIONS`, ...). For temp or demo data homes only, `BRAHMA_SECRET_STORE=file` keeps values in a 0600 file `<data home>/secrets/vault.json` (`memory` is for in-process tests and the CLI and app refuse it); like the owner-key switch it is refused for the default data home and for any other value.
+**Secrets.** `brahma secret set <company> NAME [--test] [--protect-short]` stores the value in the Keychain (service `dev.brahma.secrets`); the database holds only names and flags. Each item trusts only the running Brahma binary and its sibling (the app and its bundled `brahma`), so other programs, `/usr/bin/security` included, get the system prompt instead of the value. Residual risk: Keychain asks once per item per binary build to allow access (a rebuilt or re-signed binary is a new application to macOS, and only the binaries trusted by the build that last wrote an item can read it). Background reads (the engine, `brahma mcp`, other CLI commands, app launch) never show a prompt: a read that needs your permission fails, is retried with backoff (5 s doubling to 5 min) and pauses agents, and Brahma posts one notice; run `brahma secret load` (or press Load secrets in the app) to allow access. Values are redacted from everything the engine stores; until every secret has loaded, the engine starts no turns, checks or merges, `brahma mcp` refuses tool calls ("secrets are not loaded yet; try again shortly") and text writes fail instead of storing unredacted text. Read-only CLI commands never read secrets. A value shorter than 8 characters is not matched by the secret gate unless you set it with `--protect-short` (or turn on Protect short value in the app's secret sheet); a protected short value is withheld wherever it appears as a whole word, so a common word or number withholds ordinary text too. A test key (`--test`) needs a name containing `KEY`, `TOKEN` or `SECRET` that is not a variable that changes how programs run (`GIT_*`, `SSH_*`, `DYLD_*`, `LD_*`, `NODE_*`, `PYTHON*`, `*PATH`, `*_OPTIONS`, ...). For temp or demo data homes only, `BRAHMA_SECRET_STORE=file` keeps values in a 0600 file `<data home>/secrets/vault.json` (`memory` is for in-process tests and the CLI and app refuse it); like the owner-key switch it is refused for the default data home and for any other value.
 
 A test key (`--test`) can be put in an agent's environment, and its checks', for an item it holds (`use_secret`), from its
 next turn until it releases the item or the item is done. Every other secret is engine-held: no agent is ever given it.
@@ -1011,7 +1011,15 @@ are grouped (TOP HIT, ANSWER, ITEMS, FILES, …), at most 5 per group.
   and 60 s, one run at a time, stopped at 1 % of the five-hour window) and shows its estimated cost, e.g.
   `Ask Brahma · quick · ~0.1% of 5H`. Tab routes it to an agent instead (`~1% of 5H`, plus "busy: answers after its current
   turn" when it is working). A waiting chip shows until the answer arrives; the answer opens in the OPENED tab with its
-  steps. Budget shows one `OWNER REQUESTS · …% 5H · …% 7D` line.
+  steps, and under the step chips a note strip shows that step's note from the answer (else the answer's own note), checked
+  against your stored values and flagged when it claims to be you. Budget shows one `OWNER REQUESTS · …% 5H · …% 7D` line.
+- **What an opened ref shows:** an item opens as the backlog inspector's read view (check, people, branch, MERGE section,
+  what it waits for, last events), an ask as its Inbox card (with its actions), a release as the Releases inspector (Roll
+  Back… asks first; no Open link), a run as the terminal view, and a Handbook page with its revision picker (newest first;
+  picking one shows that revision, read as the current one is). An item's diff carries its check and merge chips (`CHECK
+  FAILED`, `M-3 · QUEUED`, `2nd in queue`). At the foot of every ref: SHARED (the messages that share or attach it),
+  MENTIONED (the messages that name it) and READ BY (every recorded read: you, an agent's `open_ref`, `show`, export).
+  Every agent-written string there is checked against your stored values when it is shown, and nothing in it is a link.
 - **Cited answers:** Brahma's answers, and every `show` an agent sends you, end each claim with the sources it relies on
   (`[1]`). Plain code checks the note: an answer where any claim of three or more words has no valid source is shown
   **UNVERIFIED**. A source is a ref already resolved for you, so a citation can't point at something you can't open.
@@ -1031,7 +1039,8 @@ sooner. Opening a row shows its diff:
   files.`). The review never touches the agent's worktree. The hunk quote goes only to the live reader set (below); the
   item event every item reader sees carries only your words and the compare mode.
 
-Context folds can't appear yet, because the engine's patches carry git's default 3 lines of context (final wave).
+- **Folds:** the CHANGES patches carry 10 lines of context around each change, so a long unchanged run between two edits
+  folds to `⋯ N unchanged lines` (click to expand). Diffs an agent reads keep git's default 3 lines.
 
 ### Sharing, quotes, threads and file asks
 
@@ -1055,7 +1064,7 @@ Context folds can't appear yet, because the engine's patches carry git's default
   copied passes the secret gate with the company's stored secret values. Agent-written titles (an ask's, an artifact's,
   a resource's) and quoted message lines are checked against the stored values when they are shown, on owner and agent
   surfaces alike, not only redacted when written. A stored value of 8 or more characters refuses the read or share, naming the line,
-  never the value (shorter stored values are not matched yet; see below); a
+  never the value (a shorter value is matched only if you protect it, as a whole word: `brahma secret set … --protect-short`); a
   secret pattern is redacted in what is shown and copied; an archive, Office file or PDF is scanned by a sandboxed helper
   the engine runs, never inside a turn, and one that can't be scanned is refused. If the stored values can't be read,
   nothing is shown (fail closed).
@@ -1080,8 +1089,10 @@ Context folds can't appear yet, because the engine's patches carry git's default
 - **Owner-only actions.** Rendering a ref for you, your shares and thread replies, review comments and revert requests,
   View original, vouching an item and purging a shared ref take the owner principal. Only the app and the owner CLI can
   mint one; `brahma mcp` and every agent turn run as agent processes and can't. No agent tool reaches Save As or purge.
-  The older owner decisions (asks, resource and file vouches, resource purge, access approvals, secrets, file requests)
-  refuse in an agent process through an interim guard; passing the principal through them is final-wave work.
+  The owner decisions (asks, resource and file vouches, resource purge and scope, access approvals, secrets, file requests,
+  Handbook vouches, restore vouches, exports, file asks, show requests) take the owner principal too. The remaining owner
+  settings (autonomy, auto-merge, merge settings, rollback, hosting, …) refuse in an agent process through an interim
+  guard; passing the principal through them is later work (Plan S).
 - **Save As.** Exports go only to a folder you choose outside the data home, the vault, the workspaces and every `.brahma`
   folder. The bytes pass the gate again (a vouched PDF as its flattened copy), the file is marked downloaded
   (`com.apple.quarantine`, so Gatekeeper asks before opening anything), and the export is recorded.
@@ -1100,10 +1111,6 @@ the company's one git object store, which every turn reads to use git. Any turn 
 `git cat-file --batch-all-objects`), so any turn can read every blob a holder stages or commits, without knowing its id.
 (Live diffs Brahma computes hash uncommitted bytes into a private object directory under the data home, not this store;
 builds from before that change may have left such blobs in `.git/objects` until git prunes them.)
-
-**Not built yet (final wave):** the SHARED / MENTIONED / READ BY footer on a ref, the Handbook revision picker in the
-preview, diff folds, the concierge citing PDFs, short-secret protection (a stored value shorter than 8 characters is not
-matched by the gate today; the per-secret opt-in is still owed), and Word-style hybrid PDFs (still refused).
 
 **The seed.** `scripts/seed-demo.sh` gives Initech one of each: @devops-1's share of `index.html:1-20` in #general,
 @mgr-1's share of `INITE-5:diff` with a three-message thread under it, your file ask to @devops-1, a company resource
