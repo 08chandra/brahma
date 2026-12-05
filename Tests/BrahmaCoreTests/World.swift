@@ -80,6 +80,7 @@ struct World {
          modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, ownerPresence: OwnerPresence = .present) throws {
         self.store = try store ?? Store.inMemory()
         try self.store.setPlanTier(.max20x)   // Plan 1 tests assume the 2/6/16 mode caps
+        try self.store.setPacingPreset(.standard)   // and today's pacing (X1 Task 15's default is conservative: PacingStepTests)
         router = MessageRouter(store: self.store)
         let root = try tempDir()
         let worldPaths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))

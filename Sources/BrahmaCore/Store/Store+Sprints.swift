@@ -290,11 +290,14 @@ extension Store {
 
     /// The tick's standup pass: every active sprint whose last standup (or start) is `Sprint.standupInterval` active seconds
     /// ago gets one system post in its team channel (or #general), built from item events. No LLM turn runs and nobody wakes.
+    /// `skipping`: companies whose standups wait (Plan X1 Task 15: nothing landed today under `conservative` pacing); their
+    /// sprints keep their last standup, so the next pass that includes them posts at once.
     @discardableResult
-    public func postStandups(now: Date = Store.now()) throws -> Int {
+    public func postStandups(now: Date = Store.now(), skipping: Set<String> = []) throws -> Int {
         try writer.write { db in
             var posted = 0
-            for var sprint in try Sprint.filter(Column("status") == SprintStatus.active.rawValue).order(Column("companyId"), Column("number")).fetchAll(db) {
+            for var sprint in try Sprint.filter(Column("status") == SprintStatus.active.rawValue).order(Column("companyId"), Column("number")).fetchAll(db)
+            where !skipping.contains(sprint.companyId) {
                 let active = try Store.activeNow(db: db, companyId: sprint.companyId)
                 let since = sprint.lastStandupActive ?? sprint.startedActive ?? active
                 guard active - since >= Sprint.standupInterval else { continue }

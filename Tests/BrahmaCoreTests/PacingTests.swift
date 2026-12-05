@@ -302,6 +302,7 @@ private func reset(_ i: RateLimitInfo) -> Date { i.sevenDayResetsAt! }
             store = try Store.inMemory(); router = MessageRouter(store: store)
             let root = try tempDir()
             try store.setPlanTier(tier)
+            try store.setPacingPreset(.standard)   // today's pacing (X1 Task 15's conservative default has PacingStepTests)
             var co = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: root.appending(path: "ws"))
             co.usageMode = .max; try store.updateCompany(co); c = try onWorkspaceProfile(store, co)
             o = Orchestrator(store: store, runner: fake,

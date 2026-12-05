@@ -388,6 +388,15 @@ public enum Doctor {
                          detail: "configured \(configured.rawValue), CLI reports \(tier.rawValue); keeping \(configured.rawValue) (see `brahma settings plan`)")
     }
 
+    /// Plan X1 Task 15: the owner-wide pacing preset and its effective numbers (`ownerReserve`: `1 − weeklyShare`). `pass`;
+    /// `warn` on `full`, with the terms reminder.
+    public static func pacingItem(_ preset: PacingPreset, ownerReserve: Double) -> DoctorItem {
+        let detail = preset.summary(ownerReserve: ownerReserve)
+        return preset.name == .full
+            ? DoctorItem(name: "pacing", status: .warn, detail: detail + ". " + PacingPreset.fullReminder)
+            : DoctorItem(name: "pacing", status: .pass, detail: detail)
+    }
+
     /// A doctor command that did not finish within `execTimeout` of awake time; it was killed.
     public struct ExecTimedOut: Error, Sendable, CustomStringConvertible {
         public var command: String

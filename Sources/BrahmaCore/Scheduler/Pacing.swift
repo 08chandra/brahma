@@ -49,7 +49,9 @@ extension UsageGate {
     /// closed when util >= allowed:
     ///   until = util >= 1 - reserve ? reset : reset - week + week * (util / (1 - reserve) - burst); open if until <= now
     /// ```
-    public static func pace(_ info: RateLimitInfo?, reserve: Double, now: Date, pctPerDollar: Double? = nil) -> Pace? {
+    /// `burst`: the pacing preset's weekly burst (Plan X1 Task 15); the default is today's 0.15.
+    public static func pace(_ info: RateLimitInfo?, reserve: Double, now: Date, pctPerDollar: Double? = nil,
+                            burst: Double = UsageGate.burst) -> Pace? {
         guard let info, let reset = info.sevenDayResetsAt, let util = info.sevenDayUtilization else { return nil }
         let share = 1 - reserve
         let elapsed = min(max(1 - reset.timeIntervalSince(now) / week, 0), 1)

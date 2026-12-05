@@ -73,6 +73,44 @@ extension Store {
         }
     }
 
+    /// The daily share's baseline (Task 15): the weekly utilization at the first usage snapshot of the owner-calendar day
+    /// `date` (`yyyy-MM-dd` in the owner's stored zone). Nil before any snapshot.
+    public struct DayStart: Equatable, Sendable {
+        public var util: Double
+        public var date: String
+    }
+
+    public func dayStart() throws -> DayStart? {
+        try writer.read { db in try Store.dayStart(db) }
+    }
+
+    static func dayStart(_ db: Database) throws -> DayStart? {
+        guard let row = try Row.fetchOne(db, sql: "SELECT dayStartUtil, dayStartDate FROM ownerSettings WHERE id = 1"),
+              let util = row["dayStartUtil"] as Double?, let date = row["dayStartDate"] as String? else { return nil }
+        return DayStart(util: util, date: date)
+    }
+
+    /// Records the baseline from a usage snapshot observed `at` (`saveRateLimit`): the first snapshot of an owner-calendar day
+    /// sets it; a later one only lowers it (the weekly window reset during the day). Unused share never carries over.
+    static func recordDayStart(_ db: Database, util: Double, at: Date) throws {
+        try ensureOwnerSettings(db)
+        guard let id = try String.fetchOne(db, sql: "SELECT timeZone FROM ownerSettings WHERE id = 1"), let zone = TimeZone(identifier: id) else {
+            throw SettingsError.invalid("the owner's time zone")
+        }
+        let day = DailyShare.day(at, timeZone: zone)
+        if let current = try dayStart(db), current.date == day, util >= current.util { return }
+        try db.execute(sql: "UPDATE ownerSettings SET dayStartUtil = ?, dayStartDate = ? WHERE id = 1", arguments: [util, day])
+    }
+
+    /// Items of the company that landed in main since `since` (Task 15's idle-day rule): the merge step's `merged` records
+    /// (`finishMerge`, whichever path landed the item).
+    public func landedCount(companyId: String, since: Date) throws -> Int {
+        try writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM workItemEvent WHERE companyId = ? AND kind = 'merged' AND createdAt >= ?",
+                             arguments: [companyId, since]) ?? 0
+        }
+    }
+
     // MARK: Providers
 
     /// Every provider, by id.

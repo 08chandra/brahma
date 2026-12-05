@@ -25,6 +25,10 @@ struct Doctor: AsyncParsableCommand {
         if let item = BrahmaCore.Doctor.planTierItem(configured: store.planTier(), reported: report.reportedSubscription) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }
+        // Plan X1 Task 15: the pacing preset (a warning on full; never fails the doctor). Unreadable: conservative, as the engine.
+        let pacing = PacingPreset.named((try? store.pacingPreset()) ?? .conservative)
+        let pacingItem = BrahmaCore.Doctor.pacingItem(pacing, ownerReserve: 1 - store.weeklyShare())
+        print("\(pacingItem.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(pacingItem.name)  \(safe(pacingItem.detail))")
         // F9 (Task 14u): why Ultra cannot run, per running company (informational; never fails the doctor).
         let fingerprint = try? CLIFingerprint.of(claudePath: ExtLint.claudePath() ?? "claude").key
         for company in (try? store.companies()) ?? [] where company.status == .running {

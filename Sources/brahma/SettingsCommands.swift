@@ -6,7 +6,7 @@ struct SettingsGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "settings", abstract: "Owner-wide settings: time zone, plan tier, weekly share and model prices.",
         subcommands: [TimeZoneSetting.self, Plan.self, Share.self, HotPaths.self, AutoMerge.self, AutoMergePaths.self, UltraShare.self,
-                      ModelPrice.self, ProviderPolicy.self])
+                      ModelPrice.self, ProviderPolicy.self, Pacing.self])
 
     /// Plan X1 Ruling 7b: the owner-wide provider-policy switch. Off, no company runs a subscription turn (api-key turns and a
     /// fallback company's key turns go on). Showing refuses inside an agent turn; setting needs the owner shell.

@@ -65,6 +65,8 @@ public actor Orchestrator {
     var subscriptionOpenByCompany: [String: Bool] = [:]
     /// Companies whose provider-policy closure was logged (cleared when the subscription is allowed again).
     var loggedPolicyClosed = Set<String>()
+    /// Plan X1 Task 15: companies whose daily-share closure was logged (cleared when it reopens).
+    var loggedDailyClosed = Set<String>()
     /// Whether this engine has put `running` probe requests of an earlier engine back in the queue (its first probe pass).
     var modelProbeRecovered = false
     /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
@@ -591,6 +593,11 @@ public actor Orchestrator {
         var cfg = config
         cfg.planTier = store.planTier()
         cfg.ownerReserve = 1 - store.weeklyShare()
+        // Plan X1 Task 15: the owner-wide pacing preset narrows the hard cap (every company and both auth routes together) and,
+        // below, the subscription's usage gate; read every tick like the tier and the share.
+        let preset = pacingPreset()
+        cfg.hardCap = preset.hardCap(cfg.hardCap)
+        let ownerZone = store.ownerTimeZone()
         let companies = try store.companies()
         // Turns, checks and merges in flight keep the Mac awake (and for a minute after the last one), if the owner allows it.
         sleepGuard.update(running: awakeWork, enabled: (try? store.ownerPrefs().preventSleep) ?? false, now: now)
@@ -624,9 +631,11 @@ public actor Orchestrator {
         // Plan C Task C4c: open show requests past an active hour expire.
         for c in companies { attempt { _ = try store.sweepShowRequests(companyId: c.id, now: now) } }
 
-        // Sprints (company-active time): timeboxes, then engine standups (system posts, no LLM turns, nobody wakes).
+        // Sprints (company-active time): timeboxes, then engine standups (system posts, no LLM turns, nobody wakes). Under
+        // `conservative` pacing, a company with no landing since the owner's midnight gets no standup and no audit (Task 15).
+        let idleRituals = idleRitualCompanies(preset, companies: companies, timeZone: ownerZone, now: now)
         attempt { _ = try store.enforceTimeboxes(now: now) }
-        attempt { _ = try store.postStandups(now: now) }
+        attempt { _ = try store.postStandups(now: now, skipping: idleRituals) }
 
         // Deadlocks and item aging, every `Liveness.scanInterval` company-active seconds (a frozen clock never rescans).
         for c in companies {
@@ -669,7 +678,9 @@ public actor Orchestrator {
         }
 
         // Audits of auto-merges (9c): every waiting sample is routed to an auditor (a cheap read when there is nothing to do).
-        for c in companies where c.status == .running { attempt { try store.scheduleAudit(companyId: c.id, now: now) } }
+        for c in companies where c.status == .running && !idleRituals.contains(c.id) {
+            attempt { try store.scheduleAudit(companyId: c.id, now: now) }
+        }
 
         // 1. Timed blockers that have expired.
         for a in try store.agents(states: [.blocked]) {
@@ -702,6 +713,7 @@ public actor Orchestrator {
         //    `select`, so raising the share, a company reserve or the plan tier reopens work at once and an agent that
         //    becomes critical-path is admitted without waiting for a stored blocker to expire.
         let info = try store.latestRateLimit()
+        let dayStart = try store.dayStart()
         var decisions: [String: UsageDecision] = [:]
         var paceClosed = Set<String>()
         var paceStrict = Set<String>()
@@ -711,9 +723,11 @@ public actor Orchestrator {
         var gatewayAgents = Set<String>()
         let subscriptionAllowed = providerPolicyAllowsSubscription()
         for c in companies {
-            let reserve = cfg.reserve(for: c)
+            // Task 15: the preset's reserve (a floor under conservative and full), five-hour threshold and weekly burst.
+            let reserve = preset.reserve(today: cfg.reserve(for: c))
             let parts = UsageGate.evaluateParts(info, mode: c.usageMode, now: now, reserve: reserve,
-                                                openReservationLE: reservedLE, pctPerDollar5h: calibration.pctPerDollar5h)
+                                                openReservationLE: reservedLE, pctPerDollar5h: calibration.pctPerDollar5h,
+                                                threshold: preset.fiveHourThreshold(c.usageMode), burst: preset.weeklyBurst)
             let readyHere = try store.agents(companyId: c.id, states: [.ready])
             let gatewayHere = gatewayAgentIds(company: c, agents: readyHere)
             gatewayAgents.formUnion(gatewayHere)
@@ -727,6 +741,7 @@ public actor Orchestrator {
                 // Only a fallback company's holds are the subscription's (an api-key company's are its caps', which keep to their reset).
                 if c.billingMode == .fallback { releaseUsageHolds(companyId: c.id, now: now) }
                 loggedPaceClosed.remove(c.id)
+                loggedDailyClosed.remove(c.id)
                 continue
             case .capReached(let until, let text):
                 // A reached cap is the company's usage closure (`brahma why` and the activity line say which).
@@ -755,12 +770,23 @@ public actor Orchestrator {
                     "usage gate closed (\(c.usageMode.rawValue) mode) until \(until.ISO8601Format()); \(stopped) agent(s) waiting"
                 }
             }
+            // Task 15: the daily share (conservative), the short-window guard: it closes every subscription turn of the company,
+            // the critical path included, until the owner's midnight. Re-evaluated every tick (nothing is persisted).
+            if case .closed(let dayEnd) = dailyShareDecision(preset, info: info, reserve: reserve, dayStart: dayStart, timeZone: ownerZone, now: now) {
+                if case .closed(let earlier)? = decisions[c.id] { decisions[c.id] = .closed(until: max(earlier, dayEnd)) } else { decisions[c.id] = .closed(until: dayEnd) }
+                closeForDailyShare(company: c, until: dayEnd, used: (info?.sevenDayUtilization ?? 0) - (dayStart?.util ?? 0),
+                                   share: preset.dailyShare(reserve: reserve) ?? 0, now: now)
+            } else {
+                loggedDailyClosed.remove(c.id)
+            }
             if case .closed(let paceUntil) = parts.pace {
                 paceClosed.insert(c.id)
                 // Past the owner's reserve nothing runs, not even the critical path.
-                if let pace = UsageGate.pace(info, reserve: reserve, now: now), !pace.criticalPathExempt { paceStrict.insert(c.id) }
+                if let pace = UsageGate.pace(info, reserve: reserve, now: now, burst: preset.weeklyBurst), !pace.criticalPathExempt {
+                    paceStrict.insert(c.id)
+                }
                 if loggedPaceClosed.insert(c.id).inserted {
-                    let text = UsageGate.pace(info, reserve: reserve, now: now)?.text ?? "ahead"
+                    let text = UsageGate.pace(info, reserve: reserve, now: now, burst: preset.weeklyBurst)?.text ?? "ahead"
                     attempt {
                         try store.appendEvent(ActivityEvent(
                             companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
