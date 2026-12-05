@@ -123,8 +123,11 @@ public enum InboxCardChoice: Equatable, Sendable {
     case liveFallback(LiveCardFallback, row: InboxRow)
     /// A pending access request without its card: read-only, details unavailable (never the generic card's Approve).
     case accessUnavailable(row: InboxRow)
-    case fileRequest(row: InboxRow)
-    case secretRequest(row: InboxRow)
+    /// Re-review 2, I-C: read-only (no Send file / Can't provide) when a field of the gated row is withheld; the view also
+    /// locks it when the engine's own file-request card withholds a field (`FileRequestCard.withholds`).
+    case fileRequest(row: InboxRow, readOnly: Bool)
+    /// I-C: read-only (no Provide… / Deny…) when a field of the gated row is withheld.
+    case secretRequest(row: InboxRow, readOnly: Bool)
     /// The generic card; `readOnly` (a field of the gated row or card withheld) hides its decide, answer and vouch actions.
     case generic(row: InboxRow, readOnly: Bool)
 
@@ -149,7 +152,7 @@ public enum InboxCardChoice: Equatable, Sendable {
                 if let t = gated?.task { return .humanTask(t, readOnly: readOnly) }
                 return .liveFallback(.humanTaskUnreadable, row: shown)
             case .request:
-                return isFileRequest ? .fileRequest(row: shown) : .secretRequest(row: shown)
+                return isFileRequest ? .fileRequest(row: shown, readOnly: readOnly) : .secretRequest(row: shown, readOnly: readOnly)
             default:
                 break
             }
@@ -157,11 +160,13 @@ public enum InboxCardChoice: Equatable, Sendable {
         return .generic(row: shown, readOnly: readOnly)
     }
 
-    /// Whether the drawn card offers Approve (or a human task's Done).
+    /// Whether the drawn card offers a deciding action: Approve, a human task's Done, a secret request's Provide…, a file
+    /// request's Send file.
     public var offersApprove: Bool {
         switch self {
-        case .unchecked, .accessUnavailable, .liveFallback, .fileRequest, .secretRequest: false
-        case .access(_, let readOnly), .deploy(_, let readOnly), .humanTask(_, let readOnly): !readOnly
+        case .unchecked, .accessUnavailable, .liveFallback: false
+        case .access(_, let readOnly), .deploy(_, let readOnly), .humanTask(_, let readOnly), .fileRequest(_, let readOnly),
+             .secretRequest(_, let readOnly): !readOnly
         case .generic(let row, let readOnly): !readOnly && row.canDecide
         }
     }

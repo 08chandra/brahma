@@ -69,6 +69,9 @@ public struct FileRequestCard: Equatable, Sendable {
 
     public static let withheld = "[withheld: holds a stored secret]"
     public static let titleMax = 120
+
+    /// Re-review 2, I-C: a field was withheld, so the card is read-only (no Send file, no Can't provide).
+    public var withholds: Bool { title == Self.withheld || question == Self.withheld || details == Self.withheld }
     public static let textMax = 600
 }
 

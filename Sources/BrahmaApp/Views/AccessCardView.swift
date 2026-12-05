@@ -123,6 +123,8 @@ struct AccessCardView: View {
 struct SecretRequestCard: View {
     let model: AppModel
     let row: InboxRow
+    /// Re-review 2, I-C: a field of the gated row is withheld: no Provide… or Deny…, only the notice.
+    var readOnly = false
     @State private var showSheet = false
     @State private var reason = ""
     @State private var showDeny = false
@@ -147,11 +149,15 @@ struct SecretRequestCard: View {
             }
             Text(verbatim: "The value goes to Brahma's vault, never to the agent's chat. Test keys reach the agent's environment on its next turn; other keys stay with the engine.")
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: BrahmaTheme.spaceS) {
-                Button("Provide…") { showSheet = true }.buttonStyle(.brahmaPrimary).disabled(busy)
-                Button("Deny…") { showDeny = true }.buttonStyle(.brahma).disabled(busy)
-                    .popover(isPresented: $showDeny, arrowEdge: .bottom) { denyPopover }
-                Spacer()
+            if readOnly {
+                HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind)
+            } else {
+                HStack(spacing: BrahmaTheme.spaceS) {
+                    Button("Provide…") { showSheet = true }.buttonStyle(.brahmaPrimary).disabled(busy)
+                    Button("Deny…") { showDeny = true }.buttonStyle(.brahma).disabled(busy)
+                        .popover(isPresented: $showDeny, arrowEdge: .bottom) { denyPopover }
+                    Spacer()
+                }
             }
         }
         .padding(BrahmaTheme.spaceM)

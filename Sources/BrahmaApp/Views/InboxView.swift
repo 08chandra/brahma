@@ -87,11 +87,11 @@ struct InboxRowCard: View {
             LiveCardFallbackView(model: model, row: shown, fallback: fallback).id(row.id)
         case .accessUnavailable(let shown):
             UnavailableAccessCard(row: shown)
-        case .fileRequest(let shown):
+        case .fileRequest(let shown, let readOnly):
             // Plan C C7a: an agent's file request (`details.request == "file"`): the engine's gated card with a drop zone.
-            FileRequestCardView(model: model, row: shown).id(row.id)
-        case .secretRequest(let shown):
-            SecretRequestCard(model: model, row: shown)
+            FileRequestCardView(model: model, row: shown, readOnly: readOnly).id(row.id).environment(\.askCardInRefBody, inRefBody)
+        case .secretRequest(let shown, let readOnly):
+            SecretRequestCard(model: model, row: shown, readOnly: readOnly).environment(\.askCardInRefBody, inRefBody)
         case .generic(let shown, let readOnly):
             InboxCard(model: model, row: shown, readOnly: readOnly).environment(\.askCardInRefBody, inRefBody)
         }

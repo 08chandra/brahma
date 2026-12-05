@@ -10,6 +10,8 @@ import BrahmaAppModel
 struct FileRequestCardView: View {
     let model: AppModel
     let row: InboxRow
+    /// Re-review 2, I-C: a field of the gated row is withheld (the card is also locked when the engine's card withholds one).
+    var readOnly = false
     @State private var card: FileRequestCard?
     @State private var loaded = false
     @State private var drops: ResourceDropModel?
@@ -36,7 +38,13 @@ struct FileRequestCardView: View {
                 if let details = card.details, !details.isEmpty {
                     Text(verbatim: details).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
                 }
-                if card.status == .pendingOwner { dropArea; controls }
+                if card.status == .pendingOwner {
+                    if readOnly || card.withholds {
+                        HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind)
+                    } else {
+                        dropArea; controls
+                    }
+                }
             } else if loaded {
                 Text(verbatim: "REFUSED · the stored secrets can't be read, so this request isn't shown.")
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
@@ -54,7 +62,7 @@ struct FileRequestCardView: View {
             loaded = true
             drops = ResourceDropModel(app: model, context: .inbox(askId: row.id), defaults: model.dropDefaults)
         }
-        .resourceDrops(card?.status == .pendingOwner ? drops : nil) { send() }
+        .resourceDrops(card?.status == .pendingOwner && !readOnly && card?.withholds == false ? drops : nil) { send() }
     }
 
     /// The drop zone: drop files here (ML's chips once dropped), or choose them.

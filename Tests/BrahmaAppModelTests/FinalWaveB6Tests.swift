@@ -482,6 +482,30 @@ import GRDB
                                       gate: Self.gate).actionable)
     }
 
+    // MARK: Re-review 2, I-C: secret- and file-request cards honour read-only (Provide / Send count as deciding)
+
+    @Test func requestCardsAreReadOnlyWhenAFieldIsWithheld() throws {
+        let v = Self.hiddenValue
+        let ask = LiveCardsTests.ask(.request, title: "Need STRIPE_KEY", summary: "for \(v)", payload: nil)
+        let row = try Self.inboxRow(ask)
+        for isFile in [false, true] {
+            let hidden = AppModel.gatedAskCard(row: row, deploy: nil, task: nil, access: nil, gate: Self.hiddenGate)
+            let choice = InboxCardChoice.choose(row: row, gated: hidden, isFileRequest: isFile)
+            #expect(choice == (isFile ? .fileRequest(row: hidden.row, readOnly: true) : .secretRequest(row: hidden.row, readOnly: true)))
+            #expect(!choice.offersApprove)
+            let plain = AppModel.gatedAskCard(row: row, deploy: nil, task: nil, access: nil, gate: Self.gate)
+            #expect(InboxCardChoice.choose(row: row, gated: plain, isFileRequest: isFile).offersApprove, "Provide / Send offered")
+        }
+        // The engine's own file-request card: a withheld field locks Send and Can't provide.
+        var card = FileRequestCard(askId: "a", ref: "A-1", requesterHandle: "eng-1", title: "The logo", question: "Send the logo",
+                                   details: nil, claimsOwner: false, status: .pendingOwner)
+        #expect(!card.withholds)
+        card.question = FileRequestCard.withheld
+        #expect(card.withholds)
+        card.question = "Send the logo"; card.details = FileRequestCard.withheld
+        #expect(card.withholds)
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {
