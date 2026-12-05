@@ -29,7 +29,9 @@ public struct Reach: Hashable, Sendable {
     /// canonicalized (a link at it, a relative or unsafe spelling). nil for a reach that admits what its entries say.
     let problem: String?
 
-    public init(allowed: [String], denied: [String]) {
+    /// Internal (S7 fix re-review m1): production reaches a `Reach` only through `owner`, `agent` (which canonicalizes its
+    /// entries) and `intersection`, never from raw strings.
+    init(allowed: [String], denied: [String]) {
         self.init(allowed: allowed, denied: denied, alsoWithin: [], problem: nil)
     }
 
@@ -61,8 +63,8 @@ public struct Reach: Hashable, Sendable {
         return Reach(allowed: [workspace.resolvedPath] + canonicalOwn, denied: canonicalDenied, alsoWithin: [], problem: nil)
     }
 
-    /// A reach that admits nothing, saying why.
-    static func denyAll(_ why: String) -> Reach { Reach(allowed: [], denied: [], alsoWithin: [], problem: why) }
+    /// A reach that admits nothing, saying why (the engine's builder uses it for a subject it cannot place, S8).
+    package static func denyAll(_ why: String) -> Reach { Reach(allowed: [], denied: [], alsoWithin: [], problem: why) }
 
     /// `entry` as the engine's layout names it, canonical: absolute, safe, no `.`/`..` part; its parent resolved by
     /// `SandboxPath.resolve` (realpath where the path exists); the entry itself kept as spelled and never followed, so a link

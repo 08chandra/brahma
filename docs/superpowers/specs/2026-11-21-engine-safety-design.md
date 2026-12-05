@@ -835,19 +835,19 @@ Conclusions:
 
 ### 9.2 Budgets (asserted by `HelperBenchTests`, `BRAHMA_BENCH=1`, release build, S8, re-run in S10–S12)
 
-| Metric | Budget (p95) | Measured analogue |
-|---|---|---|
-| `selftest` round trip (spawn, request, response, sweep, cleanup) | ≤ 60 ms | 21 ms (debug `brahma` under Seatbelt) |
-| `worktreeDiff`, 10 000-file worktree, ≤ 10 changed | ≤ 400 ms | 269 ms |
-| `worktreeDiff`, 1 000-file worktree | ≤ 120 ms | — (S8 measures) |
-| `worktreeStatus`, 10 000 files | ≤ 150 ms | 59 ms (`status` sandboxed) |
-| `loopbackHTTP` overhead beyond the server's own time, per call | ≤ 60 ms | — |
-| `stageCopy` of one 20 MB file | ≤ 400 ms | — |
-| `extractText` of a 5 MB docx | ≤ 2 s | — |
-| `worktreeCommit`, 10 000-file worktree, 10 changed files | ≤ 600 ms (including the engine's `index-pack` and verification) | the diff pipeline's 269 ms plus `write-tree`/`commit-tree`/`pack-objects`; S10b measures |
-| `httpsProbe` overhead beyond the request's own network time, per round | ≤ 80 ms | — |
-| Engine-side CPU per observed live diff at the 2 s cadence, 10 000 files | ≤ 15 % of one core | ≈ 13 % (269 ms / 2 s) |
-| Helper peak RSS (`selftest`, `worktreeDiff` 10k) | ≤ 64 MB / ≤ 160 MB | — |
+| Metric | Budget (p95) | Measured analogue | Measured (S8) |
+|---|---|---|---|
+| `selftest` round trip (spawn, request, response, sweep, cleanup) | ≤ 60 ms | 21 ms (debug `brahma` under Seatbelt) | p50 20–23 ms, p95 23–24 ms (`HelperBenchTests`, 40 runs after 3 warm-ups, 2 runs each with the release and the debug `brahma-helper`; engine side debug, see S8 report) |
+| `worktreeDiff`, 10 000-file worktree, ≤ 10 changed | ≤ 400 ms | 269 ms | — |
+| `worktreeDiff`, 1 000-file worktree | ≤ 120 ms | — (S8 measures) | — |
+| `worktreeStatus`, 10 000 files | ≤ 150 ms | 59 ms (`status` sandboxed) | — |
+| `loopbackHTTP` overhead beyond the server's own time, per call | ≤ 60 ms | — | — |
+| `stageCopy` of one 20 MB file | ≤ 400 ms | — | — |
+| `extractText` of a 5 MB docx | ≤ 2 s | — | — |
+| `worktreeCommit`, 10 000-file worktree, 10 changed files | ≤ 600 ms (including the engine's `index-pack` and verification) | the diff pipeline's 269 ms plus `write-tree`/`commit-tree`/`pack-objects`; S10b measures | — |
+| `httpsProbe` overhead beyond the request's own network time, per round | ≤ 80 ms | — | — |
+| Engine-side CPU per observed live diff at the 2 s cadence, 10 000 files | ≤ 15 % of one core | ≈ 13 % (269 ms / 2 s) | — |
+| Helper peak RSS (`selftest`, `worktreeDiff` 10k) | ≤ 64 MB / ≤ 160 MB | — | — |
 
 ### 9.3 Limits stated
 

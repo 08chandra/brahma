@@ -7,6 +7,7 @@ C="${1:-release}"
 
 swift build -c "$C" --product brahma
 swift build -c "$C" --product brahma-pdf
+swift build -c "$C" --product brahma-helper
 swift build -c "$C" --product BrahmaApp
 BIN="$(swift build -c "$C" --show-bin-path)"
 
@@ -17,6 +18,8 @@ cp "$BIN/BrahmaApp" "$APP/Contents/MacOS/Brahma"
 cp "$BIN/brahma" "$APP/Contents/Helpers/brahma"
 # The sandboxed PDF extraction helper the secret gate runs (SandboxedPDFReader.locate finds it beside the CLI).
 cp "$BIN/brahma-pdf" "$APP/Contents/Helpers/brahma-pdf"
+# The sandboxed helper (Plan S, spec §6.4.2): the engine runs it as the sibling of the CLI and verifies it at start.
+cp "$BIN/brahma-helper" "$APP/Contents/Helpers/brahma-helper"
 for b in "$BIN"/*.bundle; do
   [ -e "$b" ] || continue
   case "$b" in *Tests.bundle) continue ;; esac
@@ -47,6 +50,7 @@ PLIST
 
 codesign --force --sign - "$APP/Contents/Helpers/brahma"
 codesign --force --sign - "$APP/Contents/Helpers/brahma-pdf"
+codesign --force --sign - "$APP/Contents/Helpers/brahma-helper"
 codesign --force --sign - --identifier dev.brahma.app "$APP"
 codesign --verify --strict "$APP"
 echo "built $APP"

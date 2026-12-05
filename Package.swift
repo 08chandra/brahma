@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "BrahmaCore", targets: ["BrahmaCore"]),
         .executable(name: "brahma", targets: ["brahma"]),
         .executable(name: "brahma-pdf", targets: ["brahma-pdf"]),
+        .executable(name: "brahma-helper", targets: ["brahma-helper"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
@@ -39,6 +40,10 @@ let package = Package(
         // The sandboxed PDF extraction helper (C2b, ruling 33): PDFKit and CoreGraphics decode a PDF outside the engine, under
         // Seatbelt; BrahmaCore never parses a PDF. Foundation, PDFKit and CoreGraphics only (nothing of Brahma's own).
         .executableTarget(name: "brahma-pdf"),
+        // Plan S Task S8: the sandboxed helper (spec §6.4.2) runs the engine's operations on agent-controlled data under
+        // Seatbelt. It depends on the safety kernel alone, so no Store, no GRDB and no engine code ever runs inside the sandbox
+        // (`KernelBoundaryTests.helperDependsOnlyOnKernel`).
+        .executableTarget(name: "brahma-helper", dependencies: ["BrahmaSafety"]),
         .testTarget(name: "BrahmaSafetyTests", dependencies: ["BrahmaSafety"]),
         .testTarget(
             name: "BrahmaCoreTests",

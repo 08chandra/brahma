@@ -32,6 +32,7 @@ import Foundation
 /// (allow network-outbound (remote ip "localhost:<proxyPort>"))                  ; .outbound / .loopbackListen
 /// (allow network-bind network-inbound (local ip "localhost:<each port>"))       ; .loopbackListen only
 /// (allow network-outbound (remote ip "localhost:<each port>"))                  ; .loopbackListen only
+/// (allow network-outbound (remote ip "localhost:<port>"))                       ; .loopbackConnect only (S8), no proxy
 /// ```
 ///
 /// Deltas from the brief, both stricter, both found by running Seatbelt:
@@ -270,6 +271,10 @@ public enum SeatbeltProfile {
         if !ports.isEmpty {
             lines.append("(allow network-bind network-inbound " + ports.map { "(local ip \(quote("localhost:\($0)")))" }.joined(separator: " ") + ")")
             lines.append("(allow network-outbound " + ports.map { "(remote ip \(quote("localhost:\($0)")))" }.joined(separator: " ") + ")")
+        }
+        // Plan S Task S8: a helper's one loopback port, outbound only; no proxy port (`allowedDomains` is nil for it).
+        for port in policy.network.connectPorts {
+            lines.append("(allow network-outbound (remote ip \(quote("localhost:\(port)"))))")
         }
         return lines.joined(separator: "\n") + "\n"
     }

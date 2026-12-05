@@ -71,9 +71,21 @@ public enum SandboxPolicyFactory {
             // The targets are the subjects' (checked against their reach, each with its whole subtree); the call directory,
             // the helper's directory and the engine's own places of the call (Ruling S7-R2: the git common dir a worktree op
             // reads, supplied by the engine from its records, never agent-named) are exempt.
+            // S8 (m2): the exempt places are directories, and only a worktree op reads an engine place.
+            guard call.kind == .directory, helperDir.kind == .directory, engine.allSatisfy({ $0.kind == .directory }) else {
+                return .refused("a helper call's own places (call dir, helper dir, engine places) must be directories")
+            }
+            guard engine.isEmpty || HelperOp.worktreeOps.contains(op) else {
+                return .refused("a \(purpose.name) call names no engine place (only the worktree ops read the git common dir)")
+            }
             if case .deny(let why) = inReach(targets, principals: principals, reach: reach) { return .refused(why) }
+            let decidedNetwork: SandboxNetwork
+            switch helperNetwork(op, network) {
+            case .allow(let decided, _): decidedNetwork = decided
+            case .deny(let why): return .refused(why)
+            }
             policy = SandboxPolicy(writable: [call.url], readable: targets.map(\.url) + [helperDir.url] + engine.map(\.url),
-                                   network: op == .httpsProbe ? .outbound(allow: network.allowedDomains) : .none, toolchain: false)
+                                   network: decidedNetwork, toolchain: false)
         case (.pdfReader(let memoryLimit), .pdfReader(let helper, let held, let out)):
             var p = SandboxPolicy(writable: [out.url], readable: [held.url], network: .none, toolchain: false)
             p.confined = SandboxConfinement(executables: [helper.url], readableFiles: [helper.url],
@@ -112,6 +124,22 @@ public enum SandboxPolicyFactory {
     private static func withGrants(_ domains: [String], _ grants: [String]) -> [String] {
         guard !grants.isEmpty else { return domains }
         return Array(Set((domains + grants).map(SandboxDomains.normalize))).sorted()
+    }
+
+    /// A helper call's network (spec §6.4.4): `httpsProbe` its base host through the egress proxy; `loopbackHTTP` exactly its
+    /// one loopback port (`.loopbackConnect`, no proxy), which it needs; `selftest` its test port when given, else none; every
+    /// other op none, and a loopback port given to one of them (or to `httpsProbe`) is refused.
+    private static func helperNetwork(_ op: HelperOp, _ network: NetworkScope) -> Decision<SandboxNetwork> {
+        switch (op, network.loopbackPort) {
+        case (.httpsProbe, nil): return .allow(.outbound(allow: network.allowedDomains), because: "the probe's base host")
+        case (.loopbackHTTP, let port?), (.selftest, let port?): return .allow(.loopbackConnect(port: port), because: "its one loopback port")
+        case (.loopbackHTTP, nil): return .deny("a loopback request names its loopback port")
+        case (.selftest, nil): return .allow(.none, because: "no test port")
+        case (.worktreeDiff, nil), (.worktreeStatus, nil), (.worktreeCommit, nil), (.stageCopy, nil), (.extractText, nil):
+            return .allow(.none, because: "no network")
+        case (.worktreeDiff, _?), (.worktreeStatus, _?), (.worktreeCommit, _?), (.stageCopy, _?), (.extractText, _?), (.httpsProbe, _?):
+            return .deny("a helper (\(op.rawValue)) call reaches no loopback port")
+        }
     }
 
     /// Every target of a helper call inside the subjects' reach, its whole subtree included (spec §6.4.4, §10.1; S7 fix round

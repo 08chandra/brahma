@@ -705,7 +705,7 @@ import GRDB
     /// The domains a policy's network allows.
     static func domains(_ network: SandboxNetwork) -> [String] {
         switch network {
-        case .none: return []
+        case .none, .loopbackConnect: return []
         case .outbound(let allow): return allow
         case .loopbackListen(let allow, _): return allow
         }

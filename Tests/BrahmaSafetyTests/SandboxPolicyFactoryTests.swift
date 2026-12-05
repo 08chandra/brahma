@@ -495,4 +495,69 @@ import Foundation
         let v = Self.sandboxed(Self.decide(.helper(.worktreeDiff), places, principals: a, network: .none, reach: reach))
         #expect(v == (try Self.legacy([t.call], [t.ownLab, t.helperDir, t.gitDir], .none, toolchain: false)))
     }
+    // MARK: Plan S Task S8
+
+    /// S7 fix re-review m2: the helper's own places are directories, and an `engine:` place (the git common dir, Ruling S7-R2)
+    /// only for the worktree ops; any other op naming one is refused.
+    @Test func helperEnginePlacesOnlyForWorktreeOps() throws {
+        let t = try Tree()
+        let ws = try t.place(t.workspace)
+        let a = Self.set([Self.agent("a")])
+        let reach = Self.agentReach(t, ws)
+        for op in HelperOp.allCases {
+            let places = PurposePlaces.helper(op: op, targets: [try t.place(t.ownLab)], call: try t.place(t.call),
+                                              helperDir: try t.place(t.helperDir), engine: [try t.place(t.gitDir)])
+            let network: NetworkScope = op == .httpsProbe ? .fixed(["site.example"]) : (op == .loopbackHTTP ? .loopback(4000) : .none)
+            let decided = Self.decide(.helper(op), places, principals: a, network: network, reach: reach)
+            switch op {
+            case .worktreeDiff, .worktreeStatus, .worktreeCommit:
+                guard case .sandboxed = decided else { Issue.record("\(op) with its common dir was refused: \(decided)"); continue }
+            case .loopbackHTTP, .httpsProbe, .stageCopy, .extractText, .selftest:
+                guard case .refused = decided else { Issue.record("\(op) took an engine place"); continue }
+            }
+        }
+        // A file is no call dir, helper dir or engine place.
+        let file = t.helperDir.appending(path: "brahma-helper")
+        for places in [PurposePlaces.helper(op: .worktreeDiff, targets: [], call: try t.place(file, .file), helperDir: try t.place(t.helperDir)),
+                       .helper(op: .worktreeDiff, targets: [], call: try t.place(t.call), helperDir: try t.place(file, .file)),
+                       .helper(op: .worktreeDiff, targets: [], call: try t.place(t.call), helperDir: try t.place(t.helperDir),
+                               engine: [try t.place(file, .file)])] {
+            guard case .refused = Self.decide(.helper(.worktreeDiff), places, principals: Self.engineSet, network: .none) else {
+                Issue.record("a file was taken as a helper directory: \(places)"); continue
+            }
+        }
+    }
+
+    /// The helper's loopback network (spec §6.4.4): `.loopbackConnect(port)` for `loopbackHTTP` (which needs a port) and
+    /// `selftest` (optional); any other op given a port is refused; port 0 is refused by the policy check.
+    @Test func helperLoopbackConnect() throws {
+        let t = try Tree()
+        func places(_ op: HelperOp) throws -> PurposePlaces {
+            .helper(op: op, targets: [], call: try t.place(t.call), helperDir: try t.place(t.helperDir))
+        }
+        let http = Self.sandboxed(Self.decide(.helper(.loopbackHTTP), try places(.loopbackHTTP), principals: Self.engineSet, network: .loopback(4100)))
+        #expect(http?.network == .loopbackConnect(port: 4100))
+        #expect(http == (try Self.legacy([t.call], [t.helperDir], .loopbackConnect(port: 4100), toolchain: false)))
+        guard case .refused = Self.decide(.helper(.loopbackHTTP), try places(.loopbackHTTP), principals: Self.engineSet, network: .none) else {
+            Issue.record("loopbackHTTP ran with no port"); return
+        }
+        #expect(Self.sandboxed(Self.decide(.helper(.selftest), try places(.selftest), principals: Self.engineSet, network: .loopback(4100)))?.network
+                == .loopbackConnect(port: 4100))
+        #expect(Self.sandboxed(Self.decide(.helper(.selftest), try places(.selftest), principals: Self.engineSet, network: .none))?.network == SandboxNetwork.none)
+        for op in [HelperOp.worktreeDiff, .worktreeStatus, .worktreeCommit, .stageCopy, .extractText, .httpsProbe] {
+            guard case .refused = Self.decide(.helper(op), try places(op), principals: Self.engineSet, network: .loopback(4100)) else {
+                Issue.record("\(op) took a loopback port"); continue
+            }
+        }
+        guard case .refused = Self.decide(.helper(.selftest), try places(.selftest), principals: Self.engineSet, network: .loopback(0)) else {
+            Issue.record("port 0 was taken"); return
+        }
+        // Rendered with no proxy: every network denied, then the one outbound port.
+        let profile = SeatbeltProfile.render(try #require(http), baseline: Self.baseline, proxyPort: 9999)
+        let lines = profile.split(separator: "\n").map(String.init)
+        let deny = try #require(lines.firstIndex(of: "(deny network*)"))
+        #expect(Array(lines[deny...]) == ["(deny network*)", #"(allow network-outbound (remote ip "localhost:4100"))"#])
+        #expect(!profile.contains("9999") && !profile.contains("network-bind"))
+        #expect(http?.allowedDomains == nil)
+    }
 }

@@ -135,6 +135,19 @@ public enum Doctor {
         }
     }
 
+    /// `helper` (Plan S Task S8, spec §6.4.2, B4): the `brahma-helper` beside the engine, as `HelperBinary.verify` found it.
+    /// Fails when it did not verify: every helper-backed feature (live diffs, `wt:` refs, smoke requests, publishing,
+    /// OpenAPI copies, document text) then says unavailable. Not an engine hold.
+    public static func helperItem(_ binary: Decision<URL>) -> DoctorItem {
+        switch binary {
+        case .allow(let url, _):
+            return DoctorItem(name: "helper", status: .pass, detail: "brahma-helper \(url.path) (protocol \(HelperProtocol.version))")
+        case .deny(let why):
+            return DoctorItem(name: "helper", status: .fail,
+                              detail: "\(why); live diffs, refs, smoke requests, publishing and document text are unavailable until it is fixed")
+        }
+    }
+
     /// Plan C Task C4c: what Collab's tools add to every turn's prompt (`CollabToolBudget`), against its budget.
     public static func collabToolsItem(tokens: Int = CollabToolBudget.addedTokens()) -> DoctorItem {
         tokens <= CollabToolBudget.maxTokens

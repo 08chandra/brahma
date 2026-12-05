@@ -8,6 +8,9 @@ public struct NetworkScope: Equatable, Sendable {
     /// WebFetch.
     public var webDomains: [String]
     public var allowLocalBinding: Bool
+    /// Plan S Task S8: the one loopback port a helper call may connect to (`loopbackHTTP`'s preview, `selftest`'s test port),
+    /// rendered as `SandboxNetwork.loopbackConnect`; nil for every other scope.
+    public var loopbackPort: UInt16? = nil
 
     public init(allowedDomains: [String], webDomains: [String], allowLocalBinding: Bool) {
         self.allowedDomains = allowedDomains; self.webDomains = webDomains; self.allowLocalBinding = allowLocalBinding
@@ -20,6 +23,13 @@ public struct NetworkScope: Equatable, Sendable {
     /// it is: no registry, no grant.
     public static func fixed(_ domains: [String]) -> NetworkScope {
         NetworkScope(allowedDomains: domains, webDomains: [], allowLocalBinding: false)
+    }
+
+    /// One loopback port and nothing else (Plan S Task S8: a helper's `loopbackHTTP` or `selftest`).
+    public static func loopback(_ port: UInt16) -> NetworkScope {
+        var scope = NetworkScope.none
+        scope.loopbackPort = port
+        return scope
     }
 }
 
@@ -49,6 +59,10 @@ public enum CanaryRunPlaces: String, Hashable, Sendable {
 /// the helper and its protocol over these exact cases.
 public enum HelperOp: String, Codable, Sendable, CaseIterable {
     case worktreeDiff, worktreeStatus, worktreeCommit, loopbackHTTP, httpsProbe, stageCopy, extractText, selftest
+
+    /// The ops that read a worktree through the repository's git common dir: the only ones that may name an engine place
+    /// (`PurposePlaces.helper(engine:)`, Ruling S7-R2; S7 fix re-review m2).
+    public static let worktreeOps: Set<HelperOp> = [.worktreeDiff, .worktreeStatus, .worktreeCommit]
 }
 
 /// Why the engine runs something under Seatbelt (spec §6.3.1). Exhaustive: a new purpose must be added here and decided in
@@ -133,7 +147,10 @@ public enum PurposePlaces: Hashable, Sendable {
     case canary(writable: [Place], readable: [Place], denyRead: [Place] = [])
     /// `targets` are the subjects' places (checked against their reach); `call` and `helperDir` the call's own; `engine` the
     /// engine's own places of the call (Ruling S7-R2: the repository's git common dir a worktree op reads), supplied by the
-    /// engine from its records, never agent-named, and exempt from reach like `call` and `helperDir`.
+    /// engine from its records, never agent-named, and exempt from reach like `call` and `helperDir`. Since S8 (m2) `call`,
+    /// `helperDir` and every `engine` place must be directories, and only a worktree op (`HelperOp.worktreeOps`) may name an
+    /// `engine` place; `HelperClient` builds `call` and `helperDir` itself (M10), and `engine` comes only from the repository
+    /// record (`GitWorkspace.helperCommonDir`).
     case helper(op: HelperOp, targets: [Place], call: Place, helperDir: Place, engine: [Place] = [])
     case pdfReader(helper: Place, held: Place, out: Place)
 

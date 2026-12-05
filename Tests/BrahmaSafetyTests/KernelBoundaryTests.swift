@@ -43,10 +43,9 @@ import Foundation
         #expect(hits == ["import GRDB", "Store", "Company(", "Agent("])
     }
 
-    /// `Package.swift`'s `brahma-helper` target lists `BrahmaSafety` as its only dependency. Written now, enabled in S8, when
-    /// the target exists.
-    @Test(.disabled("enabled in S8: the brahma-helper target does not exist yet"))
-    func helperDependsOnlyOnKernel() throws {
+    /// `Package.swift`'s `brahma-helper` target lists `BrahmaSafety` as its only dependency (spec §6.4.2: no Store, no GRDB,
+    /// no engine code inside the sandbox). Written in S3, enabled in S8 with the target.
+    @Test func helperDependsOnlyOnKernel() throws {
         let manifest = try String(contentsOf: Self.packageRoot.appending(path: "Package.swift"), encoding: .utf8)
         let target = try NSRegularExpression(
             pattern: #"\.executableTarget\(\s*name:\s*"brahma-helper"\s*,\s*dependencies:\s*\[([^\]]*)\]"#)

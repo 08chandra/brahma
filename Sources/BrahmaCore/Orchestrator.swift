@@ -178,6 +178,12 @@ public actor Orchestrator {
 
     /// The engine's tools (B9), resolved once at init (`ToolPaths.installForEngine`); `start` logs them.
     public nonisolated let tools: Result<ToolPaths, ToolPathsError>
+    /// Plan S Task S8 (spec §6.4): `brahma-helper` beside `mcpExecutable`, verified once at init (`HelperBinary.verify`;
+    /// the doctor's `helper` item), and the one client every helper-assigned operation goes through (no in-process
+    /// fallback). An unverified helper makes every call `.unavailable`; the owner's emergency stop lets only the read-only
+    /// ops through (`HelperGate`).
+    public nonisolated let helperBinary: Decision<URL>
+    public nonisolated let helper: HelperClient
     /// The engine's git, handed to every turn's `brahma mcp` as `--git` (Ruling S5-4); nil when the engine has none (the
     /// server's git then refuses too).
     nonisolated var engineGit: String? {
@@ -218,11 +224,29 @@ public actor Orchestrator {
         // every company workspace and the data home, and installed for every child the engine starts (git, claude, tar …).
         // A store that cannot list its companies installs nothing (Ruling S-c1: never without the real forbidden roots); the
         // engine then has what an earlier install of this process set (the CLI's `openStore`), else `notInstalled`.
+        var companyWorkspaces: [String]?
         do {
-            self.tools = ToolPaths.installForEngine(paths: paths, workspacePaths: try store.companies().map(\.workspacePath))
+            let workspaces = try store.companies().map(\.workspacePath)
+            companyWorkspaces = workspaces
+            self.tools = ToolPaths.installForEngine(paths: paths, workspacePaths: workspaces)
         } catch {
             self.tools = ToolPaths.engine()
         }
+        // Plan S Task S8 (spec §6.4.2): the helper is the sibling of the engine's own executable, checked against the same
+        // forbidden roots as the tools (the data home, the workspaces directory, every company workspace); without the
+        // company list nothing can be checked, so it is unavailable (fail closed).
+        let helperBinary: Decision<URL> = companyWorkspaces.map { workspaces in
+            HelperBinary.verifySibling(of: mcpExecutable, forbiddenRoots: [paths.home, paths.workspaces]
+                                       + workspaces.map { URL(fileURLWithPath: $0, isDirectory: true) })
+        } ?? .deny("the company list could not be read, so the helper's place cannot be checked")
+        self.helperBinary = helperBinary
+        let helperTools: ToolPaths?
+        if case .success(let resolved) = tools { helperTools = resolved } else { helperTools = nil }
+        self.helper = HelperClient.live(binary: helperBinary, tools: helperTools, home: paths.home,
+                                        baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
+                                        groups: ChildGroups(dir: ChildGroups.directory(runDir: paths.runDir), kind: "helper"),
+                                        gate: { [store] op in HelperGate.decide(op, stopped: Result { try store.engineStopped() != nil }) },
+                                        log: { FileHandle.standardError.write(Data("brahma orchestrator: \($0)\n".utf8)) })
         let engineBlocking = Blocking()
         self.blocking = engineBlocking
         let engineId = UUID().uuidString
@@ -311,6 +335,7 @@ public actor Orchestrator {
             // Raise the descriptor limit so the egress proxies' pooled sockets cannot starve the engine's own files (A-I2).
             if let raised = FileLimit.raise() { log("file descriptor limit: \(raised)") }
             log("tools: \(Doctor.toolPathsItem(tools).detail)")
+            log("helper: \(Doctor.helperItem(helperBinary).detail)")
             // The first load of the secrets, in a Blocking body (vault reads may block; never on the actor).
             let (store, vault) = (self.store, self.vault)
             let failure: String? = await blocking.run {
@@ -328,6 +353,9 @@ public actor Orchestrator {
             if let problem = await blocking.run({ () -> String? in
                 do { try DataHomeGuard.lockDown(paths: paths); return nil } catch { return "\(error)" }
             }) { log("data home: \(problem)") }
+            // Plan S Task S8 (spec §6.4.5 step 10): helper call dirs an earlier engine left (older than an hour), and every
+            // quarantined one, go by descriptor.
+            for problem in await blocking.run({ HelperClient.removeStaleCallDirs(home: paths.home) }) { log("helper call dirs: \(problem)") }
             // What an interrupted sandbox canary left (a crash mid-run): its throwaway company, tokens and run files, and (S7b
             // fix round 1, M6) its `dev.brahma.canary.*` jobs, plist and preference through the canary's cleanup transport.
             // Only with a gate: without one no canary of this engine ever ran.

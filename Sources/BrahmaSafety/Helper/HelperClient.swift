@@ -1,0 +1,334 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+
+/// How a helper call reaches a helper: the live Seatbelt child (`SeatbeltHelperTransport`), or the in-process op code (tests,
+/// `InProcessHelperTransport`). A transport runs one call in a call dir the client made, under the policy the client
+/// decided, and hands back the op's result and listed files (unverified; the client verifies them), or a `HelperError`.
+public protocol HelperTransport: Sendable {
+    /// The verified helper's own directory, resolved (the policy's `helperDir`, M10).
+    var helperDirectory: URL { get }
+    /// The baseline the policy is decided and checked against.
+    func policyBaseline() -> SandboxBaseline
+    /// Whether calls can run at all (a verified binary, Seatbelt present).
+    func available() -> Decision<Void>
+    func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, policy: ValidatedPolicy, callDir: URL,
+                                                            limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R>
+}
+
+extension HelperTransport {
+    public func available() -> Decision<Void> { .allow((), because: "always") }
+}
+
+/// A transport for a helper that failed `HelperBinary.verify` (or a platform with no Seatbelt): every call is
+/// `.unavailable(why)`, before anything is made or started.
+public struct UnavailableHelperTransport: HelperTransport {
+    public let reason: String
+    public init(reason: String) { self.reason = reason }
+    public var helperDirectory: URL { URL(fileURLWithPath: "/nonexistent-brahma-helper", isDirectory: false) }
+    public func policyBaseline() -> SandboxBaseline {
+        SandboxBaseline(userHome: URL(fileURLWithPath: "/"), protected: [], darwinUserTemp: nil, darwinUserCache: nil, problem: reason)
+    }
+    public func available() -> Decision<Void> { .deny(reason) }
+    public func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, policy: ValidatedPolicy, callDir: URL,
+                                                                   limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R> {
+        throw .unavailable(reason)
+    }
+}
+
+/// An engine place of a helper call (Ruling S7-R2, S7 fix re-review m2): made only from the engine's records (the
+/// repository's git common dir, `GitWorkspace.helperCommonDir` in BrahmaCore), never agent-named. `package`: nothing outside
+/// this package makes one.
+public struct HelperEnginePlace: Hashable, Sendable {
+    public let place: Place
+    package init(place: Place) { self.place = place }
+}
+
+/// What a caller names for a helper call: the subjects' places (`targets`, checked against `reach`), the engine's own
+/// places (the git common dir), and the reach the engine built for the subject set (nil for an engine, external or unknown
+/// set, which reaches its purpose's places only). The call dir and the helper dir are never a caller's: the client makes
+/// them (M10, Ruling S7-R4).
+public struct HelperTargets: Sendable {
+    public let targets: [Place]
+    public let engine: [HelperEnginePlace]
+    public let reach: Reach?
+
+    public init(targets: [Place] = [], engine: [HelperEnginePlace] = [], reach: Reach? = nil) {
+        self.targets = targets; self.engine = engine; self.reach = reach
+    }
+}
+
+/// The engine's gate before a helper call (spec §6.4.5 step 1): during the owner's emergency stop only the owner-requested
+/// read-only ops run (`readOnlyDuringStop`); a stop that cannot be read refuses every op (fail closed).
+public enum HelperGate {
+    public static let readOnlyDuringStop: Set<HelperOp> = [.worktreeDiff, .worktreeStatus, .extractText]
+
+    public static func decide(_ op: HelperOp, stopped: Result<Bool, any Error>) -> Decision<Void> {
+        switch stopped {
+        case .failure(let error): return .deny("the emergency stop could not be read (\(error))")
+        case .success(false): return .allow((), because: "no emergency stop")
+        case .success(true):
+            return readOnlyDuringStop.contains(op) ? .allow((), because: "a read-only op during the stop")
+                : .deny("the engine is in emergency stop")
+        }
+    }
+}
+
+/// Runs helper calls (Plan S Task S8, spec §6.4.5): every helper-assigned operation goes through `run`, with no in-process
+/// fallback. One call:
+/// 1. the gate (the emergency stop), the transport's availability (a verified binary, Seatbelt), a git the engine resolved
+///    (`HelperGitNaming`), then a slot from the pool (`.busy` past its wait);
+/// 2. the subjects arrive resolved (`PrincipalSet`, by the caller, once) with their places (`HelperTargets`);
+/// 3. the call dir `<home>/run/helper/<uuid>/{home,tmp,out}`, 0700, made by `EngineFiles` descriptors and verified as a
+///    `Place` under the engine's own call-dir root; the helper dir is the verified helper's (M10);
+/// 4. the policy from `SandboxPolicyFactory.decide(.helper(op), …)`: a refusal ends the call (`.refused`, code `policy`);
+/// 5. the transport runs it (spawn, I/O, timeouts, the straggler sweep) and decodes the response strictly;
+/// 6. every listed `out/` file is checked through `EngineFiles` (regular, one link, size and SHA-256 as listed);
+/// 7. the call dir goes when the reply is finished (or released); on any failure at once (a quarantined one at the next start).
+/// No error ever becomes a value.
+public final class HelperClient: Sendable {
+    /// Where call dirs live, under the data home.
+    public static let callDirRelative = "run/helper"
+    /// A call dir whose run could not be accounted for is renamed with this prefix: never read, removed at the next start.
+    public static let quarantinePrefix = "q-"
+    /// An earlier engine's call dirs older than this go at start (spec §6.4.5 step 10).
+    public static let staleAfter: TimeInterval = 3600
+
+    let transport: any HelperTransport
+    let home: URL
+    let pool: HelperPool
+    let gate: @Sendable (HelperOp) -> Decision<Void>
+    let limits: @Sendable (HelperOp) -> HelperLimits.Op
+    let log: @Sendable (String) -> Void
+
+    public convenience init(transport: any HelperTransport, home: URL, pool: HelperPool, gate: @escaping @Sendable (HelperOp) -> Decision<Void>) {
+        self.init(transport: transport, home: home, pool: pool, gate: gate, limits: { HelperLimits.forOp($0) }, log: { _ in })
+    }
+
+    init(transport: any HelperTransport, home: URL, pool: HelperPool, gate: @escaping @Sendable (HelperOp) -> Decision<Void>,
+         limits: @escaping @Sendable (HelperOp) -> HelperLimits.Op, log: @escaping @Sendable (String) -> Void) {
+        self.transport = transport; self.home = home; self.pool = pool; self.gate = gate; self.limits = limits; self.log = log
+    }
+
+    /// The engine's client: the live Seatbelt transport over `binary` when it verified (`HelperBinary.verify`), else one that
+    /// refuses every call `.unavailable(why)`.
+    public static func live(binary: Decision<URL>, tools: ToolPaths?, home: URL, baseline: @escaping @Sendable () -> SandboxBaseline,
+                            groups: ChildGroups?, pool: HelperPool = HelperPool(), gate: @escaping @Sendable (HelperOp) -> Decision<Void>,
+                            log: @escaping @Sendable (String) -> Void = { _ in }) -> HelperClient {
+        let transport: any HelperTransport
+        switch binary {
+        case .allow(let url, _): transport = SeatbeltHelperTransport(executable: url, tools: tools, baseline: baseline, groups: groups, log: log)
+        case .deny(let why): transport = UnavailableHelperTransport(reason: why)
+        }
+        return HelperClient(transport: transport, home: home, pool: pool, gate: gate, limits: { HelperLimits.forOp($0) }, log: log)
+    }
+
+    /// Whether calls can run (the doctor; the gate's emergency stop aside).
+    public var availability: Decision<Void> { transport.available() }
+
+    public func run<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, principals: PrincipalSet, places: HelperTargets,
+                                                                  network: NetworkScope) async throws(HelperError) -> HelperReply<R> {
+        if case .deny(let why) = gate(op) { throw .unavailable(why) }
+        if case .deny(let why) = transport.available() { throw .unavailable(why) }
+        if let named = args as? any HelperGitNaming, case .deny(let why) = HelperServer.acceptGit(named.git, candidates: ToolPaths.gitCandidates) {
+            throw .refused(HelperRefusal(code: HelperRefusal.badGit, detail: why))
+        }
+        try await pool.acquire()
+        let dir: CallDir
+        let reply: HelperTransportReply<R>
+        do throws(HelperError) {
+            dir = try CallDir.make(home: home)
+        } catch {
+            pool.release()
+            throw error
+        }
+        do throws(HelperError) {
+            let helperDir: Place
+            do { helperDir = try Place.verify(transport.helperDirectory, kind: .directory, under: transport.helperDirectory) } catch {
+                throw HelperError.unavailable("the helper's directory is not a real directory: \(error)")
+            }
+            let decided = SandboxPolicyFactory.decide(.helper(op), principals: principals,
+                                                      places: .helper(op: op, targets: places.targets, call: dir.place, helperDir: helperDir,
+                                                                      engine: places.engine.map(\.place)),
+                                                      network: network, baseline: transport.policyBaseline(), reach: places.reach)
+            let policy: ValidatedPolicy
+            switch decided {
+            case .sandboxed(let v): policy = v
+            case .refused(let why): throw HelperError.refused(HelperRefusal(code: HelperRefusal.policy, detail: why))
+            case .fullOptOut: throw HelperError.failed("a helper call was decided Full")   // the factory never does (spec §6.4.4)
+            }
+            reply = try await transport.call(op, args: args, policy: policy, callDir: dir.url, limits: limits(op))
+        } catch {
+            pool.release()
+            dir.remove(log: log)
+            throw error
+        }
+        pool.release()
+        // Step 9: the listed files, checked now (the tree is quiescent: the sweep was clean).
+        let single = op != .stageCopy
+        for file in reply.files {
+            if case .deny(let why) = dir.check(file, singleName: single, limit: limits(op).fileSize) {
+                dir.remove(log: log)
+                throw .failed("the helper's out file \(HelperStrict.oneLine(file.name, max: 120)) \(why)")
+            }
+        }
+        return HelperReply(result: reply.result, files: reply.files, dir: dir, singleName: single, log: log)
+    }
+
+    /// Start-up (spec §6.4.5 step 10): removes, by descriptor, every quarantined call dir and every other one older than
+    /// `staleAfter`. Returns what could not be done (the root not a real directory, a dir that would not go).
+    public static func removeStaleCallDirs(home: URL, now: Date = .now) -> [String] {
+        let rootPath = SandboxPath.resolve(home.path) + "/" + callDirRelative
+        switch SandboxPath.kind(rootPath) {
+        case .missing: return []
+        case .directory: break
+        default: return ["\(rootPath) is not a real directory; its call dirs were left"]
+        }
+        let names: [String]
+        do { names = try SandboxPath.entries(rootPath) } catch { return ["\(rootPath) cannot be listed: \(error)"] }
+        var problems: [String] = []
+        let resolvedHome = URL(fileURLWithPath: SandboxPath.resolve(home.path), isDirectory: false)
+        for name in names where !name.hasPrefix(".") {
+            let quarantined = name.hasPrefix(quarantinePrefix)
+            if !quarantined {
+                var st = stat()
+                guard lstat(rootPath + "/" + name, &st) == 0 else { continue }
+                #if canImport(Darwin)
+                let modified = TimeInterval(st.st_mtimespec.tv_sec)
+                #else
+                let modified = TimeInterval(st.st_mtim.tv_sec)
+                #endif
+                guard now.timeIntervalSince1970 - modified > staleAfter else { continue }
+            }
+            do {
+                if case .failed(let why) = try EngineFiles.clear(workspace: resolvedHome, dir: callDirRelative, name: name) {
+                    problems.append("\(rootPath)/\(name): \(why)")
+                }
+            } catch {
+                problems.append("\(rootPath)/\(name): \(error)")
+            }
+        }
+        return problems
+    }
+}
+
+/// One call's directory: `<home>/run/helper/<uuid>`, its `Place`, and how it goes.
+struct CallDir: Sendable {
+    let home: URL
+    let name: String
+    let url: URL
+    let place: Place
+
+    /// Makes `<home>/run/helper/<uuid>/{home,tmp,out}`, each 0700, through `EngineFiles` descriptors (never through a link),
+    /// and verifies it as a directory `Place` under the engine's own call-dir root.
+    static func make(home: URL) throws(HelperError) -> CallDir {
+        let resolvedHome = URL(fileURLWithPath: SandboxPath.resolve(home.path), isDirectory: false)
+        let name = UUID().uuidString.lowercased()
+        let relative = HelperClient.callDirRelative + "/" + name
+        do {
+            try EngineFiles.directory(workspace: resolvedHome, HelperClient.callDirRelative, mode: 0o700)
+            try EngineFiles.directory(workspace: resolvedHome, relative, mode: 0o700)
+            for sub in ["home", "tmp", "out"] { try EngineFiles.directory(workspace: resolvedHome, relative + "/" + sub, mode: 0o700) }
+        } catch {
+            throw .failed("the call dir could not be made: \(error)")
+        }
+        let root = resolvedHome.appending(path: HelperClient.callDirRelative)
+        let url = root.appending(path: name)
+        do {
+            return CallDir(home: resolvedHome, name: name, url: url, place: try Place.verify(url, kind: .directory, under: root))
+        } catch {
+            let made = CallDir(home: resolvedHome, name: name, url: url, place: Place(resolvedPath: url.path, kind: .directory))
+            made.remove(log: { _ in })
+            throw .failed("the call dir is not the engine's own: \(error)")
+        }
+    }
+
+    /// Removes the call dir by descriptor (`EngineFiles.clear`); a problem is logged.
+    func remove(log: @Sendable (String) -> Void) {
+        do {
+            if case .failed(let why) = try EngineFiles.clear(workspace: home, dir: HelperClient.callDirRelative, name: name) {
+                log("the helper call dir \(url.path) could not be removed: \(why)")
+            }
+        } catch {
+            log("the helper call dir \(url.path) could not be removed: \(error)")
+        }
+    }
+
+    /// Where `file` lives under `out/`: its directory (relative to the call dir) and its last name. One name, or (for
+    /// `stageCopy`) a relative path of `SafeFS.components` names.
+    func location(_ file: HelperOutFile, singleName: Bool) -> Decision<(dir: String, name: String)> {
+        let parts: [String]
+        do { parts = try SafeFS.components(file.name) } catch { return .deny("is not a valid name") }
+        guard let last = parts.last, !singleName || parts.count == 1 else { return .deny("is not one name") }
+        return .allow((dir: (["out"] + parts.dropLast()).joined(separator: "/"), name: last), because: "valid names under out/")
+    }
+
+    /// `file` read through `EngineFiles` (no link followed, regular, one link, this user's), at most `limit` bytes: its size
+    /// and SHA-256 must be the listed ones.
+    func read(_ file: HelperOutFile, singleName: Bool, limit: Int64) -> Decision<Data> {
+        guard Int64(file.size) <= limit else { return .deny("is larger than the op may write (\(file.size) bytes)") }
+        let at: (dir: String, name: String)
+        switch location(file, singleName: singleName) {
+        case .allow(let found, _): at = found
+        case .deny(let why): return .deny(why)
+        }
+        let data: Data?
+        do { data = try EngineFiles.read(workspace: url, dir: at.dir, name: at.name, limit: file.size + 1) } catch {
+            return .deny("cannot be read safely: \(error)")
+        }
+        guard let data else { return .deny("is missing") }
+        guard data.count == file.size else { return .deny("is \(data.count) bytes, not the \(file.size) listed") }
+        guard SHA256.hex(data) == file.sha256 else { return .deny("does not match its listed SHA-256") }
+        return .allow(data, because: "regular, single-link, size and SHA-256 as listed")
+    }
+
+    func check(_ file: HelperOutFile, singleName: Bool, limit: Int64) -> Decision<Void> {
+        switch read(file, singleName: singleName, limit: limit) {
+        case .allow: return .allow((), because: "verified")
+        case .deny(let why): return .deny(why)
+        }
+    }
+}
+
+/// A finished helper call: the op's result, the files it listed (verified), and their bytes on demand. The call dir stays
+/// until `finish()` (or until the reply is released); reading after that throws.
+public final class HelperReply<R: Sendable>: @unchecked Sendable {
+    public let result: R
+    public let files: [HelperOutFile]
+    private let dir: CallDir
+    private let singleName: Bool
+    private let log: @Sendable (String) -> Void
+    private let lock = NSLock()
+    private var finished = false
+
+    init(result: R, files: [HelperOutFile], dir: CallDir, singleName: Bool, log: @escaping @Sendable (String) -> Void) {
+        self.result = result; self.files = files; self.dir = dir; self.singleName = singleName; self.log = log
+    }
+
+    /// The bytes of a listed file, checked again (regular, one link, size and SHA-256 as listed); at most `limit` bytes.
+    public func read(_ file: HelperOutFile, limit: Int) throws(HelperError) -> Data {
+        // Held for the read, so `finish` cannot remove the dir in the middle of it.
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { throw .failed("the call is finished; its files are gone") }
+        guard files.contains(file) else { throw .failed("\(HelperStrict.oneLine(file.name, max: 120)) is not a file of this call") }
+        switch dir.read(file, singleName: singleName, limit: Int64(limit)) {
+        case .allow(let data, _): return data
+        case .deny(let why): throw .failed("the helper's out file \(HelperStrict.oneLine(file.name, max: 120)) \(why)")
+        }
+    }
+
+    /// Removes the call dir (once).
+    public func finish() {
+        let first = lock.withLock { () -> Bool in
+            defer { finished = true }
+            return !finished
+        }
+        if first { dir.remove(log: log) }
+    }
+
+    deinit { finish() }
+}

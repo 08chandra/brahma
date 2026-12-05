@@ -40,6 +40,16 @@ struct Doctor: AsyncParsableCommand {
         // B9: the engine's tools by absolute path (resolved when the store was opened, as the engine does at its start).
         let tools = BrahmaCore.Doctor.toolPathsItem()
         print("\(tools.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(tools.name)  \(safe(tools.detail))")
+        // Plan S Task S8 (B4): the sandboxed helper beside this executable, verified as the engine verifies it at start.
+        let helperVerdict: Decision<URL>
+        do {
+            let workspaces = try store.companies().map { URL(fileURLWithPath: $0.workspacePath, isDirectory: true) }
+            helperVerdict = HelperBinary.verifySibling(of: hook, forbiddenRoots: [paths.home, paths.workspaces] + workspaces)
+        } catch {
+            helperVerdict = .deny("the company list could not be read, so the helper's place cannot be checked (\(error))")
+        }
+        let helper = BrahmaCore.Doctor.helperItem(helperVerdict)
+        print("\(helper.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(helper.name)  \(safe(helper.detail))")
         // B16/B17: the tested claude build (the newest canary pass) against the installed one; warn-only.
         let build = BrahmaCore.Doctor.claudeBuildItem(store: store, claudePath: claude, installedVersion: report.cliVersion)
         print("\(build.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(build.name)  \(safe(build.detail))")
@@ -58,6 +68,8 @@ struct Doctor: AsyncParsableCommand {
         if let item = await BrahmaCore.Doctor.npmItem(store: store) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }
+        // The helper item never fails the doctor itself nor keeps a hold (spec §6.4.2: an unverified helper is not an engine
+        // hold; only helper-backed features stop, each saying "unavailable (helper: …)").
         if !report.ok || tools.status == .fail { throw ExitCode.failure }
         // A passing doctor is what ends an account or CLI hold (the running engine sees it on its next tick).
         try? store.clearHoldAfterDoctor(now: Date())

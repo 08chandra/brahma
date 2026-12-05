@@ -8,14 +8,24 @@ public enum SandboxNetwork: Equatable, Sendable {
     case outbound(allow: [String])
     /// As `.outbound`, plus listening on and connecting to its own loopback `ports` (a preview server).
     case loopbackListen(allow: [String], ports: [UInt16])
+    /// Plan S Task S8 (spec §6.4.4): connecting to one loopback `port` and nothing else, with no egress proxy (a helper's
+    /// `loopbackHTTP` to a preview, `selftest`'s port). Rendered `(deny network*)(allow network-outbound (remote ip
+    /// "localhost:<port>"))`, so a request to any other local service is refused by the kernel.
+    case loopbackConnect(port: UInt16)
 
-    /// The domains the egress proxy lets through, or nil for `.none`.
+    /// The domains the egress proxy lets through, or nil for `.none` and `.loopbackConnect` (no proxy).
     var allowedDomains: [String]? {
         switch self {
-        case .none: nil
+        case .none, .loopbackConnect: nil
         case .outbound(let allow): allow
         case .loopbackListen(let allow, _): allow
         }
+    }
+
+    /// The one loopback port `.loopbackConnect` reaches.
+    var connectPorts: [UInt16] {
+        if case .loopbackConnect(let port) = self { return [port] }
+        return []
     }
 
     var loopbackPorts: [UInt16] {
@@ -120,7 +130,7 @@ enum SandboxPolicyCheck {
     /// - a policy path overlaps a protected path, or equals or contains the home, an engine home, `/Volumes` or `/`
     ///   (`.overlapsProtected`);
     /// - a writable path equals or contains a company workspace (the workspace deny covers reads only) (`.overlapsProtected`);
-    /// - an allowed domain is Anthropic's or not a valid pattern; a loopback port is 0.
+    /// - an allowed domain is Anthropic's or not a valid pattern; a loopback port (listened on or connected to) is 0.
     static func validate(_ policy: SandboxPolicy, baseline: SandboxBaseline) throws -> ValidatedPolicy {
         // A confinement keeps its paths as strings too (each a plain file URL of its path), so two policies naming the same
         // places are equal however their URLs were spelled.
@@ -182,6 +192,6 @@ enum SandboxPolicyCheck {
             if SandboxDomains.isForbidden(domain) { throw SandboxError.forbiddenDomain(SandboxDomains.normalize(domain)) }
             if !DomainMatcher.isValidPattern(domain) { throw SandboxError.invalidDomain(domain) }
         }
-        if policy.loopbackPorts.contains(0) { throw SandboxError.invalidPath("loopback port 0") }
+        if policy.loopbackPorts.contains(0) || policy.network.connectPorts.contains(0) { throw SandboxError.invalidPath("loopback port 0") }
     }
 }

@@ -1,0 +1,72 @@
+import Foundation
+
+/// What the subjects of a helper call may have it read (Plan S Task S8; spec §6.4.4; S7 fix re-review m3): the engine builds
+/// the reach from its own layout, the WHOLE deny set here, and `SandboxPolicyFactory.decide` refuses any target outside it.
+/// - An agent: the company workspace minus the common git dir's internals (`SandboxScope.gitInternals`), minus the
+///   engine-only `.brahma` children (`SandboxScope.engineOnlyDotBrahma`), minus every agent's lab, home and notes (the
+///   other agents' among them) and every item worktree (B19, Ruling S7b-R3: an item turn reads only its own); plus its own
+///   lab, home and notes and the worktrees of the items it holds (an allowance inside a denied area is its own).
+/// - The owner: the company workspace.
+/// - An engine, external or unknown member: nothing of its own (the purpose's places only; the factory needs no reach for a
+///   set of those alone).
+/// - A set: the intersection of its members' reaches (least privilege wins, spec §6.2.4).
+/// A member the engine cannot place (no agent record, another company, an unsafe handle or item key) reaches nothing.
+public enum HelperReach {
+    /// What the engine knows of an agent for its reach: its handle (`Agent.name`, the layout's) and the keys of the items it
+    /// holds.
+    public struct AgentLayout: Sendable, Equatable {
+        public let handle: String
+        public let itemKeys: [String]
+        public init(handle: String, itemKeys: [String]) { self.handle = handle; self.itemKeys = itemKeys }
+    }
+
+    /// The agent deny set, relative to the workspace (spec §6.4.4, plus B19's worktrees).
+    public static var agentDenied: [String] {
+        SandboxScope.gitInternals.map { ".git/\($0)" } + SandboxScope.engineOnlyDotBrahma.map { ".brahma/\($0)" }
+            + [".brahma/labs", ".brahma/home", ".brahma/notes", ".brahma/wt"]
+    }
+
+    /// The reach of the agent with `handle`, holding the items `ownItemKeys`, in `workspace`.
+    public static func agent(workspace: Place, handle: String, ownItemKeys: [String]) -> Reach {
+        do { try SandboxLayout.validate(handle: handle) } catch { return .denyAll("the agent's handle is not a safe name") }
+        guard ownItemKeys.allSatisfy({ $0.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", options: .regularExpression) != nil }) else {
+            return .denyAll("an item key is not a safe name")
+        }
+        let ws = workspace.resolvedPath
+        let own = [".brahma/labs/\(handle)", ".brahma/home/\(handle)", ".brahma/notes/agents/\(handle).md"]
+            + ownItemKeys.map { ".brahma/wt/\($0)" }
+        return .agent(workspace: workspace, denied: agentDenied.map { ws + "/" + $0 }, own: own.map { ws + "/" + $0 })
+    }
+
+    /// The reach of `set` in `workspace` (its company's), or nil when no member is an agent or the owner. `layout` gives the
+    /// engine's record of an agent member (nil: unknown to the engine).
+    public static func of(_ set: PrincipalSet, workspace: Place, layout: (AgentPrincipal) -> AgentLayout?) -> Reach? {
+        var reaches: [Reach] = []
+        for member in set.members {
+            switch member {
+            case .owner(let companyId):
+                reaches.append(companyId == set.companyId ? .owner(workspace: workspace) : .denyAll("the owner of another company"))
+            case .agent(let agent):
+                guard agent.companyId == set.companyId, let known = layout(agent) else {
+                    reaches.append(.denyAll("an agent the engine cannot place in this company"))
+                    continue
+                }
+                reaches.append(Self.agent(workspace: workspace, handle: known.handle, ownItemKeys: known.itemKeys))
+            case .engine, .external, .unknown:
+                continue
+            }
+        }
+        guard let first = reaches.first else { return nil }
+        return reaches.dropFirst().reduce(first) { $0.intersection($1) }
+    }
+}
+
+extension GitWorkspace {
+    /// The repository's git common dir as an engine place of a helper call (Ruling S7-R2; S7 fix re-review m2): made from
+    /// the repository record only (this workspace's root, resolved), a real directory `<root>/.git` reached without a link.
+    /// A `.git` that is a link or a file (a linked worktree's) is refused.
+    public func helperCommonDir() throws -> HelperEnginePlace {
+        let resolved = URL(fileURLWithPath: SandboxPath.resolve(root.path), isDirectory: false)
+        return HelperEnginePlace(place: try Place.verify(resolved.appending(path: ".git"), kind: .directory, under: resolved))
+    }
+}
