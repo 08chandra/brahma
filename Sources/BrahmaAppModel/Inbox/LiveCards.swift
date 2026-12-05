@@ -29,7 +29,7 @@ public struct DeployCard: Equatable, Sendable {
 }
 
 /// The Inbox card of a `humanTask` ask. Titles, steps, link titles, the reason and the post text are agent-controlled
-/// (`Text(verbatim:)`); links render as their host plus an Open button.
+/// (`Text(verbatim:)`); links render as their title and host plus Copy link (B6 fix round 1: never opened from Brahma).
 public struct HumanTaskCard: Equatable, Sendable {
     public var askId: String
     public var ref: String

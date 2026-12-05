@@ -631,7 +631,8 @@ restore's warnings name each one.
 their links, steps and paste-back fields: `hosting-account` (the provider token into your Keychain, plus the account ID),
 `domain` (buy or connect a domain, with the DNS records to add), `stripe-test-keys` (test-mode keys only; a live key is
 refused) and `launch-post` (the text to post, with links that open the post pre-filled on X, LinkedIn and Hacker News, and a
-field for the posted URL). An agent's own custom task can only ask for https links and URL fields; whatever you type in a
+field for the posted URL). Brahma never opens a task's link: the card shows it as text with Copy link, and you paste it into
+your browser. An agent's own custom task can only ask for https links and URL fields; whatever you type in a
 non-secret field is shown to the agent that asked, so the form says so. Secret values go to the Keychain and are recorded only
 as "saved". Do a task with `brahma task done <co> A-<n> --field name=value [--secret NAME]` (secrets read from standard input)
 or in the Inbox; decline it with `brahma task decline`. A work item an agent blocked on the task resumes when you answer.
@@ -1018,8 +1019,9 @@ are grouped (TOP HIT, ANSWER, ITEMS, FILES, …), at most 5 per group.
   Back… asks first; no Open link), a run as the terminal view, and a Handbook page with its revision picker (newest first;
   picking one shows that revision, read as the current one is). An item's diff carries its check and merge chips (`CHECK
   FAILED`, `M-3 · QUEUED`, `2nd in queue`). At the foot of every ref: SHARED (the messages that share or attach it),
-  MENTIONED (the messages that name it) and READ BY (every recorded read: you, an agent's `open_ref`, `show`, export).
-  Every agent-written string there is checked against your stored values when it is shown, and nothing in it is a link.
+  MENTIONED (the messages that name it) and READ BY (the latest recorded reads: you, an agent's `open_ref`, `show`, export).
+  Every agent-written string there, the ask's deploy, human-task and access cards included, is checked against your stored
+  values when it is shown, and nothing in it is a link: a human task's links are plain text with Copy link.
 - **Cited answers:** Brahma's answers, and every `show` an agent sends you, end each claim with the sources it relies on
   (`[1]`). Plain code checks the note: an answer where any claim of three or more words has no valid source is shown
   **UNVERIFIED**. A source is a ref already resolved for you, so a citation can't point at something you can't open.

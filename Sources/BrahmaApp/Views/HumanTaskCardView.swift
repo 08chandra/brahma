@@ -4,7 +4,7 @@ import BrahmaCore
 import BrahmaAppModel
 
 /// The Inbox card of a `humanTask` ask: what an agent (or the engine) needs the owner to do by hand, with numbered steps,
-/// links as host plus Open, the editable launch post, and paste-back fields. Secret fields are `SecureField`s whose values
+/// links as their title and URL as text plus Copy link (never opened from Brahma; B6 fix round 1), the editable launch post, and paste-back fields. Secret fields are `SecureField`s whose values
 /// go to the owner's Keychain through `AppModel.completeHumanTask`; everything agent-written is `Text(verbatim:)`.
 struct HumanTaskCardView: View {
     let model: AppModel
@@ -74,10 +74,17 @@ struct HumanTaskCardView: View {
             ForEach(Array(card.links.enumerated()), id: \.offset) { _, link in
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Text(verbatim: link.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
-                    Text(verbatim: link.host).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                    // B6 fix round 1: an agent-supplied link is inert text, never opened from Brahma; the owner copies it and decides.
+                    Text(verbatim: link.url).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                        .truncationMode(.middle).textSelection(.enabled)
                     Spacer(minLength: 0)
-                    if let url = URL(string: link.url), url.scheme == "https" {
-                        Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.brahma)
+                    if !link.url.isEmpty {
+                        Button("Copy link") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(link.url, forType: .string)
+                        }
+                        .buttonStyle(.brahma)
+                        .help(Text(verbatim: link.url))
                     }
                 }
             }

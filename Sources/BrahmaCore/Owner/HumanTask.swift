@@ -8,7 +8,7 @@ public enum HumanTaskTemplate: String, Codable, CaseIterable, Sendable {
     case launchPost = "launch-post"
 }
 
-/// A link on a human task: always `https`, shown to the owner as its host plus an Open button.
+/// A link on a human task: always `https`, shown to the owner as inert text with Copy link (never opened from Brahma).
 public struct HumanTaskLink: Codable, Equatable, Sendable {
     public var title: String
     /// https only (`HumanTasks.isValidLink`).

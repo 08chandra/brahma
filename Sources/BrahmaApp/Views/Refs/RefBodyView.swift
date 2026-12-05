@@ -319,15 +319,15 @@ private struct ItemRefBody: View {
 private struct AskRefBody: View {
     let model: AppModel
     let askId: String
-    @State private var row: InboxRow?
+    @State private var card: RefAskCard?
     @State private var loaded = false
 
     var body: some View {
         Group {
-            if let row {
+            if let card {
                 ScrollView {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                        InboxRowCard(model: model, row: row)
+                        InboxRowCard(model: model, row: card.row, gated: card)
                         HStack {
                             Spacer()
                             Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
@@ -350,7 +350,7 @@ private struct AskRefBody: View {
             }
         }
         .task(id: "\(askId)|\(model.inboxRows.first { $0.id == askId }.map { "\($0.section)" } ?? "-")") {
-            row = await model.refAskRow(askId: askId)
+            card = await model.refAskRow(askId: askId)
             loaded = true
         }
     }

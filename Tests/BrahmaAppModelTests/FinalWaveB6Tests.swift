@@ -160,4 +160,59 @@ import GRDB
         let shown = AppModel.gatedReleaseRow(release, gate: GlobalSearch.TextGate(knownValues: [(name: "H", value: "acme.pages.dev")]))
         #expect(shown.openURL == nil && shown.urlHost == RefBodies.withheldLine && shown.proposer == "@devops-1")
     }
+
+    // MARK: Fix round 1 (I-1): the live cards of an ask ref are gated, and no agent link is clickable
+
+    /// A human task's reason, steps, link titles, fields and post text, a deploy's commands, and an access ask's value and reason
+    /// are gated as final strings (a block withheld whole); a link that holds a value keeps no URL (nothing to copy, never opened).
+    @Test func liveAskCardsAreGatedAndTheirLinksInert() throws {
+        let value = "zq8-" + "plain-99"
+        let gate = GlobalSearch.TextGate(knownValues: [(name: "V", value: value)])
+        let task = HumanTask(template: nil, title: "Create the keys", steps: ["Open the dashboard", "Copy \(value)"],
+                             links: [HumanTaskLink(title: "Keys", url: "https://dash.example.com/\(value)"),
+                                     HumanTaskLink(title: "Docs \(value)", url: "https://docs.example.com/keys")],
+                             fields: [HumanTaskField(name: "account_id", label: "Account \(value)", kind: .text, required: false,
+                                                     prefix: "id-\(value)")],
+                             postText: "We launched \(value)")
+        let ask = try LiveCardsTests.taskAsk(task, summary: "needs \(value)")
+        let card = try #require(HumanTaskCard.make(ask: ask, shownTitle: ask.title, handles: [:], itemKeys: [:]))
+        let shown = AppModel.gatedHumanTaskCard(card, gate: gate)
+        #expect(shown.reason == RefBodies.withheldText && shown.postText == RefBodies.withheldText)
+        #expect(shown.steps == ["Open the dashboard", RefBodies.withheldLine])
+        #expect(shown.links.map(\.title) == ["Keys", RefBodies.withheldLine])
+        #expect(shown.links.map(\.url) == ["", "https://docs.example.com/keys"], "a link holding a value keeps no URL")
+        #expect(shown.fields.map(\.label) == [RefBodies.withheldLine] && shown.fields.map(\.prefix) == [RefBodies.withheldLine])
+        #expect(shown.title == "Create the keys" && shown.requester == "@a1")
+        let plain = AppModel.gatedHumanTaskCard(card, gate: Self.gate)
+        #expect(plain.reason == "needs \(value)" && plain.links == card.links && plain.fields == card.fields)
+
+        let proposal = "Deploy (engine), in order:\n  wrangler pages deploy dist --branch \(value)"
+        let deployAsk = LiveCardsTests.ask(.deploy, title: "Deploy 0.1.0", payload: AskPayload(proposal: proposal))
+        let deploy = try #require(DeployCard.make(ask: deployAsk, shownTitle: "Deploy 0.1.0", release: try ReleaseFixtures.release(1, .proposed),
+                                                  health: MainHealth(title: "SMOKE PASSED", tone: .good), handles: [:]))
+        let gatedDeploy = AppModel.gatedDeployCard(deploy, gate: gate)
+        #expect(gatedDeploy.commands == RefBodies.withheldText && gatedDeploy.version == "release 0.1.0")
+
+        let access = AccessCard(id: "ask1", ref: "A-9", kind: .networkDomain, value: "\(value).example.com", requester: "@eng-1", itemKey: nil,
+                                reason: "fetch \(value)", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
+        let gatedAccess = AppModel.gatedAccessCard(access, gate: gate)
+        #expect(gatedAccess.value == RefBodies.withheldLine && gatedAccess.reason == RefBodies.withheldText && gatedAccess.requester == "@eng-1")
+    }
+
+    /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
+    /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
+    @Test func askAndRefViewsOpenNoLinks() throws {
+        let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/BrahmaApp/Views")
+        let refs = try FileManager.default.contentsOfDirectory(at: views.appendingPathComponent("Refs"), includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        let files = ["HumanTaskCardView.swift", "DeployCardView.swift", "AccessCardView.swift", "InboxView.swift"]
+            .map { views.appendingPathComponent($0) } + refs
+        #expect(refs.count > 3)
+        let opener = try Regex(#"NSWorkspace|openURL|(^|[^A-Za-z])Link\("#)
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.contains(opener), Comment(rawValue: file.lastPathComponent))
+        }
+    }
 }

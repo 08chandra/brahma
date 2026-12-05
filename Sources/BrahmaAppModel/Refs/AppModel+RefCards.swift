@@ -6,6 +6,15 @@ import BrahmaCore
 /// (every agent-written field built as its final display string, then gated against the stored values of the injected vault;
 /// Rulings 53–56). Each loader reads the stored values per call and returns nil when it can't (fail closed: the view shows no
 /// agent text), or when there is no owner principal.
+/// B6 fix round 1 (I-1): an ask ref's Inbox card, every part gated — the row, and the live card its kind has (deploy, human
+/// task, access), nil when it has none.
+public struct RefAskCard: Equatable, Sendable {
+    public var row: InboxRow
+    public var deploy: DeployCard?
+    public var task: HumanTaskCard?
+    public var access: AccessCard?
+}
+
 public struct RefItemCard: Equatable, Sendable {
     /// The backlog row (title, blocked reason, review flags, people, team and sprint gated).
     public var row: ItemRow
@@ -62,10 +71,53 @@ extension AppModel {
 
     /// The Inbox card of ask `askId` (`InboxRowCard`), its row gated: summary, question, details, options, recommendation,
     /// stakes, proposal and the decided/internal lines. The proposal's document is left to the Inbox (nil here: it is read
-    /// there, not in a ref body).
-    public func refAskRow(askId: String) async -> InboxRow? {
+    /// there, not in a ref body). B6 fix round 1 (I-1): a deploy, human-task or grant ask's live card is a gated copy too
+    /// (`gatedDeployCard`, `gatedHumanTaskCard`, `gatedAccessCard`), never the Inbox's own card.
+    public func refAskRow(askId: String) async -> RefAskCard? {
         guard let row = inboxRows.first(where: { $0.id == askId }), let gate = await cardGate() else { return nil }
-        return Self.gatedInboxRow(row, gate: gate)
+        return RefAskCard(row: Self.gatedInboxRow(row, gate: gate),
+                          deploy: deployCard(for: askId).map { Self.gatedDeployCard($0, gate: gate) },
+                          task: humanTaskCard(for: askId).map { Self.gatedHumanTaskCard($0, gate: gate) },
+                          access: accessCard(askId: askId).map { Self.gatedAccessCard($0, gate: gate) })
+    }
+
+    /// A deploy card's agent-supplied fields gated: the version, provider, proposer and smoke line as final strings, the
+    /// commands (the agent's proposal) as a block, withheld whole when it holds a value. The title is already the owner-shown one.
+    nonisolated static func gatedDeployCard(_ card: DeployCard, gate: GlobalSearch.TextGate) -> DeployCard {
+        func one(_ s: String) -> String { gate.final(s, max: 400) ?? RefBodies.withheldLine }
+        var c = card
+        c.title = gate.final(card.title, max: SafeTitle.max) ?? RefBodies.withheldLine
+        c.version = one(card.version); c.provider = one(card.provider); c.proposer = one(card.proposer); c.smokeLine = one(card.smokeLine)
+        c.commands = gate.holdsSecret(card.commands) ? RefBodies.withheldText : card.commands
+        return c
+    }
+
+    /// A human task's agent-supplied fields gated: the reason and post text as blocks, each step, link title, field label and
+    /// field prefix as a final string. A link's URL is its final string too (https, ASCII, no spaces: shown as stored), and a
+    /// URL that holds a value keeps none (nothing shows, nothing to copy). Links are never opened from a card
+    /// (`HumanTaskCardView` shows the URL as text with Copy link only). A withheld prefix fails the card's own check (fail
+    /// closed: the task is done in the Inbox).
+    nonisolated static func gatedHumanTaskCard(_ card: HumanTaskCard, gate: GlobalSearch.TextGate) -> HumanTaskCard {
+        func one(_ s: String) -> String { s.isEmpty ? s : (gate.final(s, max: 400) ?? RefBodies.withheldLine) }
+        func block(_ s: String) -> String { gate.holdsSecret(s) ? RefBodies.withheldText : s }
+        var c = card
+        c.title = gate.final(card.title, max: SafeTitle.max) ?? RefBodies.withheldLine
+        c.requester = one(card.requester); c.itemKey = card.itemKey.map(one)
+        c.reason = block(card.reason); c.postText = card.postText.map(block); c.caption = card.caption.map(one)
+        c.steps = card.steps.map(one)
+        c.links = card.links.map { HumanTaskLink(title: one($0.title), url: gate.final($0.url, max: .max) ?? "") }
+        c.fields = card.fields.map { f in var f = f; f.label = one(f.label); f.prefix = f.prefix.map(one); return f }
+        return c
+    }
+
+    /// An access ask's agent-supplied fields gated: the requested value and requester as final strings, the reason as a block.
+    nonisolated static func gatedAccessCard(_ card: AccessCard, gate: GlobalSearch.TextGate) -> AccessCard {
+        var c = card
+        c.value = gate.final(card.value, max: 400) ?? RefBodies.withheldLine
+        c.requester = gate.final(card.requester, max: 400) ?? RefBodies.withheldLine
+        c.reason = gate.holdsSecret(card.reason) ? RefBodies.withheldText : card.reason
+        c.role = card.role.flatMap { gate.final($0, max: 400) }
+        return c
     }
 
     nonisolated static func gatedInboxRow(_ row: InboxRow, gate: GlobalSearch.TextGate) -> InboxRow {

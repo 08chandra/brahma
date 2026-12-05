@@ -51,12 +51,16 @@ struct InboxView: View {
 struct InboxRowCard: View {
     let model: AppModel
     let row: InboxRow
+    /// B6 fix round 1 (I-1): in a ref body, the gated copies of the live cards (`AppModel.refAskRow`); the Inbox's own cards are
+    /// never drawn there. Nil in the Inbox itself.
+    var gated: RefAskCard? = nil
 
     var body: some View {
         let pending = row.section == .pending
-        let deploy = pending && row.kind == .deploy ? model.deployCard(for: row.id) : nil
-        let task = pending && row.kind == .humanTask ? model.humanTaskCard(for: row.id) : nil
-        if pending, row.kind == .grant, let card = model.accessCard(askId: row.id) {
+        let deploy = pending && row.kind == .deploy ? (gated.map { $0.deploy } ?? model.deployCard(for: row.id)) : nil
+        let task = pending && row.kind == .humanTask ? (gated.map { $0.task } ?? model.humanTaskCard(for: row.id)) : nil
+        let access = gated.map { $0.access } ?? model.accessCard(askId: row.id)
+        if pending, row.kind == .grant, let card = access {
             AccessCardView(model: model, card: card).id(card.id)
         } else if let deploy {
             DeployCardView(model: model, card: deploy).id(deploy.askId)
