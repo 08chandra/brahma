@@ -161,9 +161,9 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
 
     @Test func selectingRowOpensLiveDiff() async throws {
         let cw = try ChangesWorld()
+        try await cw.publish()
         let suite = TestDefaults.make("changes")
         let (m, live) = try cw.model(defaults: suite)
-        try await cw.publish()
         #expect(m.selectedKey == nil && m.snapshot == nil && m.diff == nil && m.compare == .main && m.mode == .unified)
         m.start()
         await m.refresh()
@@ -184,9 +184,9 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         let again = ChangesTabModel(store: cw.w.store, live: live, companyId: cw.w.company.id, owner: owner, knownValues: { [] }, defaults: suite, clock: { cw.w.now })
         #expect(again.mode == .split)
         #expect(ChangesTabModel(store: cw.w.store, live: live, companyId: "other", owner: owner, knownValues: { [] }, defaults: suite, clock: { cw.w.now }).mode == .unified)
+        #expect(cw.live.source.reads == 1, "one reading, the published one")
         // The file rows point at their hunks through the engine's identity.
         #expect(m.files.map(\.path) == ["Sources/App.swift", "src/a.ts"] && m.files.map(\.fileIndex) == [0, 1])
-        #expect(cw.live.source.reads == 1, "one reading, the published one")
         #expect(m.isLive && m.chips.map(\.text) == ["UNCOMMITTED", "LIVE"])
         // Deselecting clears the diff and ends the watch.
         m.select(nil)
@@ -224,10 +224,10 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
 
     @Test func liveYieldKeepsScrollStop() async throws {
         let cw = try ChangesWorld()
+        try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
         m.select(cw.key)
-        try await cw.publish()
         try await eventually { m.diff != nil }
         let first = try #require(m.snapshot)
         #expect(m.stopIndex == nil)
@@ -239,10 +239,10 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(path == "src/a.ts" && stop.file == 1)
         // A new file that sorts first shifts every file index; the yield keeps the stop on the same file.
         try RefWorld.write("AAA.ts", "aaa\n", in: cw.wt)
+        try await cw.yield()
         try await eventually { m.snapshot?.patchHash != first.patchHash }
         #expect(m.diff?.files.count == 3)
         let kept = try #require(m.currentStop)
-        try await cw.yield()
         #expect(m.diff?.files[kept.file].path == "src/a.ts" && kept.file == 2 && kept.line == stop.line, "\(kept)")
         #expect(m.changeStops.count == 3)
         // Stepping clamps at both ends.
@@ -254,10 +254,10 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         m.nextChange(); m.nextChange()
         #expect(m.currentStop.map { m.diff?.files[$0.file].path } == "src/a.ts")
         try RefWorld.write("src/a.ts", "one\ntwo\n", in: cw.wt)  // back to main's content: no change in that file
+        try await cw.yield()
         try await eventually { m.diff?.files.contains { $0.path == "src/a.ts" } == false }
         #expect(m.stopIndex == nil)
         m.stop()
-        try await cw.yield()
     }
 
     @Test func subscribesOnlyWhileVisible() async throws {
@@ -306,10 +306,10 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
 
     @Test func commentMarkersPlaced() async throws {
         let cw = try ChangesWorld()
+        try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
         m.select(cw.key)
-        try await cw.publish()
         try await eventually { m.diff != nil }
         let owner = try cw.w.owner()
         let anchor = try cw.anchor(m, path: "src/a.ts", lineText: "three")
@@ -440,10 +440,10 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         let cw = try ChangesWorld()
         let hostile = ["src/we ird.ts", "src/caf\u{E9}.ts", "src/two  spaces.ts", "src/qu\"ote.ts"]
         for (i, p) in hostile.enumerated() { try cw.write(p, "line \(i)\n") }
+        try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
         m.select(cw.key)
-        try await cw.publish()
         try await eventually { m.diff?.files.count == 2 + hostile.count }
         let snapshot = try #require(m.snapshot), diff = try #require(m.diff)
         #expect(snapshot.files.count == 2 + hostile.count)
@@ -470,12 +470,12 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         // A hidden-character name: the engine refuses the walk (the reading throws), the stream ends, and after the retries — each
         // a fresh subscription whose first reading refuses the same way — the model shows the refusal.
         try cw.write("src/zw\u{200B}sp.ts", "x\n")
-        try await eventually { !m.isRunning }
-        #expect(m.error == Store.refUnavailable && !m.isLive && m.chips.contains { $0.text == "STALE" })
-        #expect(m.diff?.files.count == 2 + hostile.count, "what was shown stays, marked stale")
         await #expect(throws: WorkError.self) { try await cw.publish() }
         cw.fail(times: 1 + ChangesTabModel.maxRetries)
         await cw.tick()
+        try await eventually { !m.isRunning }
+        #expect(m.error == Store.refUnavailable && !m.isLive && m.chips.contains { $0.text == "STALE" })
+        #expect(m.diff?.files.count == 2 + hostile.count, "what was shown stays, marked stale")
     }
 
     /// I-2: a stream that ends is shown STALE and resubscribed with backoff; after `maxRetries` ends in a row the model shows the
@@ -486,29 +486,29 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(ChangesTabModel.backoff(4) == .seconds(4) && ChangesTabModel.backoff(5) == .seconds(8))
         #expect(ChangesTabModel.maxRetries == 5)
         let cw = try ChangesWorld()
+        try await cw.publish()
         let (m, live) = try cw.model()
         m.start()
         m.select(cw.key)
-        try await cw.publish()
         try await eventually { m.isLive }
         #expect(m.chips.contains { $0.text == "LIVE" } && m.retryAttempt == 0 && m.error == nil)
         // The worktree goes away: the engine's next reading throws (as `changesRaw` does), so the stream ends; every retry
         // subscribes afresh and its first reading throws the same way, until the model gives up.
         try RefWorld.git(["worktree", "remove", "--force", cw.wt.path], in: cw.w.workspace)
-        try await eventually { !m.isLive }
-        #expect(m.snapshot != nil && m.diff != nil, "what was shown stays, marked stale")
-        #expect(m.chips.contains { $0.text == "STALE" } && !m.chips.contains { $0.text == "LIVE" })
         await #expect(throws: WorkError.self) { try await cw.publish() }
         cw.fail(times: 1 + ChangesTabModel.maxRetries)
         await cw.tick()
+        try await eventually { !m.isLive }
+        #expect(m.snapshot != nil && m.diff != nil, "what was shown stays, marked stale")
+        #expect(m.chips.contains { $0.text == "STALE" } && !m.chips.contains { $0.text == "LIVE" })
         try await eventually { m.error != nil }
         #expect(m.error == Store.refUnavailable && !m.isRunning && m.retryAttempt == ChangesTabModel.maxRetries + 1, "the first end plus the retries")
         try await eventuallyAsync { await !live.isWatching(companyId: cw.w.company.id, key: cw.key, compare: .main) }
         // A new start tries again (and gives up the same way while the worktree is gone).
+        cw.fail(times: 1 + ChangesTabModel.maxRetries)
         m.start()
         #expect(m.isRunning && m.retryAttempt == 0)
         try await eventually { !m.isRunning }
-        cw.fail(times: 1 + ChangesTabModel.maxRetries)
         #expect(m.error == Store.refUnavailable)
         // `changes:<KEY>` for a key with nothing to watch: the refusal, never a blank live pane.
         let (other, _) = try cw.model()
@@ -562,10 +562,10 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         let git = SafeGit(workspace: cw.w.workspace, timeout: LiveHarness.gitTimeout)
         try cw.w.store.recordTaintedCommits(companyId: cw.w.company.id, itemId: cw.w.item.id, agentId: cw.w.eng1.id, turnId: nil, headBefore: cw.r1,
                                             headAfter: cw.r2, source: "docs.example.com token \(secret)", git: git, now: cw.w.now)
+        try await cw.publish()
         // The control: with no known values the value is plain text and shows (no pattern catches it).
         let (control, _) = try cw.model(known: [])
         control.start()
-        try await cw.publish()
         control.select(cw.key)
         try await eventually { control.isLive }
         #expect(control.snapshot?.patch.contains(secret) == true)
@@ -681,13 +681,13 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         try cw.write("A.txt", "x\r\n")   // sorts first: its CR-terminated last line precedes Sources/App.swift's `diff --git` (N-1)
         try cw.write("win.txt", "a\r\nb\r\n")
         try cw.write("src/caf\u{E9}.ts", "x\n")
+        try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
         m.select(cw.key)
         try await eventually { m.diff != nil }
         let snapshot = try #require(m.snapshot), diff = try #require(m.diff)
         #expect(snapshot.sectionPaths == ["A.txt", "Sources/App.swift", "src/a.ts", "src/caf\u{E9}.ts", "win.txt"], "\(snapshot.sectionPaths)")
-        try await cw.publish()
         #expect(snapshot.sectionPaths == diff.files.map(\.path))
         #expect(snapshot.sectionHunks == ChangesTabModel.spans(diff) && snapshot.sectionHunks.count == 5 && snapshot.sectionHunks.allSatisfy { !$0.isEmpty })
         #expect(snapshot.files.compactMap(\.patchIndex).sorted() == [0, 1, 2, 3, 4] && m.files.allSatisfy { $0.fileIndex != nil })
@@ -796,6 +796,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// `stop()` is freed long before the next `boardInterval`.
     @Test func droppedModelIsFreedDuringBoardSleep() async throws {
         let cw = try ChangesWorld()
+        try await cw.publish()   // the board's reload reads this (no git of its own)
         weak var dropped: ChangesTabModel?
         do {
             let (m, _) = try cw.model()
@@ -843,7 +844,6 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(m.chips.map(\.text) == ["UNCOMMITTED", "LIVE"])
         #expect(cw.live.source.reads == 3, "the first reading, the failed one, the retry's")
         m.stop()
-        try await cw.publish()   // the board's reload reads this (no git of its own)
     }
 
     // MARK: Fix round 4 (N3-1)
