@@ -2027,6 +2027,25 @@ enum Migrations {
                 t.add(column: "messageId", .text)
             }
         }
+        m.registerMigration("vS-canary-auto") { db in
+            // Plan S Task S7c (addendum §5, B15): the canary key gains the macOS build, and each pass records the CLI build alone
+            // (`cliKey`, what "tested" means for the hold on claude updates). Every old pass is dropped: the probe part of every
+            // key changed (S7b), so none can ever match again, and the automatic run re-verifies. The owner's hold on claude
+            // updates starts off.
+            try db.drop(table: "sandboxCanary")
+            try db.create(table: "sandboxCanary") { t in
+                t.column("cliFingerprint", .text).notNull()
+                t.column("settingsShape", .text).notNull()
+                t.column("osVersion", .text).notNull()
+                t.column("macOSBuild", .text).notNull()
+                t.column("cliKey", .text).notNull()
+                t.column("cliVersion", .text)
+                t.column("passedAt", .datetime).notNull()
+                t.column("detail", .text)
+                t.primaryKey(["cliFingerprint", "settingsShape", "osVersion", "macOSBuild"])
+            }
+            try db.alter(table: "ownerPrefs") { t in t.add(column: "holdClaudeUpdates", .boolean).notNull().defaults(to: false) }
+        }
     }
 }
 

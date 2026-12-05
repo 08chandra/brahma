@@ -16,14 +16,17 @@ struct Doctor: AsyncParsableCommand {
         // N2: with no claude the doctor reports it missing and runs nothing by a bare name (no `plugin-details-inert` against
         // a name resolved in the current directory).
         let claude = try ExtLint.claudePath()
+        // Plan S Task S7c (B17): every `claude` the doctor starts carries the owner's hold on claude updates.
+        let held = store.holdClaudeUpdates()
         let report: DoctorReport
         if let claude {
             report = await BrahmaCore.Doctor.run(claudePath: claude, runner: ClaudeProcessRunner(),
+                                                 exec: BrahmaCore.Doctor.exec(holdClaudeUpdates: held),
                                                  hookExecutable: hook, sandbox: sandbox,
                                                  canary: SandboxCanary(environment: .owner, sandbox: sandbox, hookExecutable: hook,
                                                                        baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                                                       cleanup: .live),
-                                                 canaryPaths: paths)
+                                                                       cleanup: .live, holdClaudeUpdates: { held }),
+                                                 canaryPaths: paths, holdClaudeUpdates: held)
         } else {
             let override = ProcessInfo.processInfo.environment["BRAHMA_CLAUDE"].flatMap { $0.isEmpty ? nil : $0 }
             let why = override.map { "BRAHMA_CLAUDE (\($0)) is not an executable file" } ?? "\(ToolPathsError.claudeMissing)"
@@ -37,6 +40,9 @@ struct Doctor: AsyncParsableCommand {
         // B9: the engine's tools by absolute path (resolved when the store was opened, as the engine does at its start).
         let tools = BrahmaCore.Doctor.toolPathsItem()
         print("\(tools.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(tools.name)  \(safe(tools.detail))")
+        // B16/B17: the tested claude build (the newest canary pass) against the installed one; warn-only.
+        let build = BrahmaCore.Doctor.claudeBuildItem(store: store, claudePath: claude, installedVersion: report.cliVersion)
+        print("\(build.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(build.name)  \(safe(build.detail))")
         if let item = BrahmaCore.Doctor.planTierItem(configured: store.planTier(), reported: report.reportedSubscription) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }

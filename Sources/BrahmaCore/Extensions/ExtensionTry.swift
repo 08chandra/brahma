@@ -262,6 +262,7 @@ extension Orchestrator {
                                   environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,
                                                 "BRAHMA_WORKSPACES": paths.workspaces.path])
         request.kind = .work
+        request.holdClaudeUpdates = store.holdClaudeUpdates()
         request.mounts = mounts.map(\.url) + [devPlugin]
         request.mode = mode
         request.hookExecutable = mcpExecutable

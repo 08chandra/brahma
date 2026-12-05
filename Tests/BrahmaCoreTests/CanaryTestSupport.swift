@@ -241,7 +241,7 @@ struct CanaryWorld {
 
     func run(_ canary: SandboxCanary, runner: FakeTurnRunner = canaryRunner()) async -> CanaryRun {
         await canary.run(paths: paths, claudePath: claude.path, runner: runner,
-                         key: SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o"), settings: nil)
+                         key: SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b"), settings: nil)
     }
 
     func item(_ run: CanaryRun, _ name: String) throws -> DoctorItem { try #require(run.items.first { $0.name == name }) }

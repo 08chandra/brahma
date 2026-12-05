@@ -95,7 +95,9 @@ public final class EngineHost {
         }
         // An injected probe stands for the doctor in tests; otherwise Retry runs the real one and saves its report.
         self.freshProbe = freshProbe ?? probe ?? { [store] path in
-            let report = await Doctor.run(claudePath: path, runner: ClaudeProcessRunner(claudePath: path))
+            let held = store.holdClaudeUpdates()
+            let report = await Doctor.run(claudePath: path, runner: ClaudeProcessRunner(claudePath: path),
+                                          exec: Doctor.exec(holdClaudeUpdates: held), holdClaudeUpdates: held)
             try? store.saveProbe(report)
             return report
         }

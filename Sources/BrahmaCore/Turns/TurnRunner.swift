@@ -171,8 +171,7 @@ public struct ClaudeProcessRunner: TurnRunning {
         let input = messages.compactMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) + "\n" }.joined()
         let ids = Set(messages.compactMap { $0.objectValue?["request_id"]?.stringValue })
         let claude = claudePath
-        let env = ChildEnvironment.make(base: baseEnvironment, extra: profile.environment, engineClaudeVars: profile.environment,
-                                        purpose: .claude, allowBuiltinAgentsSwitch: profile.builtinAgentsDisabled)
+        let env = Self.childEnvironment(request, profile, base: baseEnvironment, secrets: false)
         let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
         let cwd = URL(fileURLWithPath: request.workingDirectory, isDirectory: true)
         return await Task.detached { () -> ControlTranscript? in
@@ -233,6 +232,14 @@ public struct ClaudeProcessRunner: TurnRunning {
     /// refused (`Spawn.validate`). Never `/usr/bin/env`.
     /// `engineTool` is `ToolPaths.engineTool(named:)` (a seam for tests); it throws `notInstalled` before the process
     /// installed its tools (Ruling S-c1), which refuses the start.
+    /// The environment of a turn's `claude` (a turn, or a control session with no secrets): `ChildEnvironment`'s allowlist, the
+    /// compiled per-turn variables, the turn's test keys, and the owner's hold on claude updates (S7c, B17).
+    static func childEnvironment(_ request: TurnRequest, _ profile: TurnProfile, base: [String: String], secrets: Bool) -> [String: String] {
+        ChildEnvironment.make(base: base, extra: profile.environment, engineClaudeVars: profile.environment, purpose: .claude,
+                              secrets: secrets ? request.secrets : [:], allowBuiltinAgentsSwitch: profile.builtinAgentsDisabled,
+                              holdClaudeUpdates: request.holdClaudeUpdates)
+    }
+
     static func executable(_ claudePath: String,
                            engineTool: (String) throws -> String? = { try ToolPaths.engineTool(named: $0) }) throws -> String {
         if claudePath.hasPrefix("/") { return claudePath }
@@ -282,9 +289,7 @@ public struct ClaudeProcessRunner: TurnRunning {
         // `claude` by its absolute path, as argv[0] (B9; a bare name is `ToolPaths.claude`), never `/usr/bin/env`.
         let executable = try Self.executable(claudePath)
         let argv = [executable] + leadingArguments + args
-        let environment = ChildEnvironment.make(base: baseEnvironment, extra: profile.environment,
-                                                engineClaudeVars: profile.environment, purpose: .claude, secrets: request.secrets,
-                                                allowBuiltinAgentsSwitch: profile.builtinAgentsDisabled)
+        let environment = Self.childEnvironment(request, profile, base: baseEnvironment, secrets: true)
 
         // The parent's ends are close-on-exec, so no other child ever holds them; the child's ends are dup'ed onto 0, 1, 2.
         func makePipe() throws -> (read: Int32, write: Int32) {

@@ -116,9 +116,12 @@ public struct CanaryRun: Sendable {
     public var probes: [CanaryProbeResult]
     /// The set's `untested rule: …` lines (S7b, B16), as `sandbox-rules` lists them.
     public var untested: [String]
+    /// The CLI build alone (`CLIFingerprint.key`) behind `verified`'s fingerprint: what a recorded pass marks as tested (S7c).
+    public var cliKey: String?
 
-    public init(items: [DoctorItem], verified: SandboxCanaryKey?, probes: [CanaryProbeResult] = [], untested: [String] = []) {
-        self.items = items; self.verified = verified; self.probes = probes; self.untested = untested
+    public init(items: [DoctorItem], verified: SandboxCanaryKey?, probes: [CanaryProbeResult] = [], untested: [String] = [],
+                cliKey: String? = nil) {
+        self.items = items; self.verified = verified; self.probes = probes; self.untested = untested; self.cliKey = cliKey
     }
 
     /// What a canary row records (and the sandbox-check alert quotes): every item's name and detail, per-probe results
@@ -142,6 +145,10 @@ public struct CanaryRun: Sendable {
 public protocol SandboxCanaryRunning: Sendable {
     func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
              settings: ClaudeSettings?) async -> CanaryRun
+    /// The run for a company's standard work turn (`TurnSpec`), with no asking turn's settings: the engine's automatic runs at
+    /// start and on a key change (S7c, addendum §6), as `brahma canary run` asks.
+    func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
+             spec: SandboxCanary.TurnSpec) async -> CanaryRun
     /// Whether this canary can verify a key of this fan-out launch (`CanaryShape.launch`; nil: a plain turn) at all. The gate
     /// never asks for one it cannot.
     func verifies(launch: String?) -> Bool
@@ -149,6 +156,11 @@ public protocol SandboxCanaryRunning: Sendable {
 
 extension SandboxCanaryRunning {
     public func verifies(launch: String?) -> Bool { true }
+
+    public func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
+                    spec: SandboxCanary.TurnSpec) async -> CanaryRun {
+        await run(paths: paths, claudePath: claudePath, runner: runner, key: key, settings: nil)
+    }
 }
 
 /// How the planted token could show in output: raw, percent-encoded and JSON-escaped (the Redactor's forms), its bare UUID
@@ -225,12 +237,16 @@ public struct SandboxCanary: SandboxCanaryRunning {
     public var turnWallClock: Duration = .seconds(300)
     /// The engine-side cleanup transport (S7b): `.live` in production; tests record (nothing real is ever called from a test).
     public var cleanup: CanaryCleanup
+    /// The owner's hold on claude updates, read at each run (S7c): the canary turn's `claude` carries it like every turn.
+    public var holdClaudeUpdates: @Sendable () -> Bool
 
     public init(environment: SandboxEnvironment = .owner, sandbox: (any SandboxedRunner)? = nil, hookExecutable: String = "brahma",
                 baseline: (@Sendable () -> SandboxBaseline)? = nil,
-                localRunner: (@Sendable (LocalPlaces) -> any SandboxedRunner)? = nil, cleanup: CanaryCleanup) {
+                localRunner: (@Sendable (LocalPlaces) -> any SandboxedRunner)? = nil, cleanup: CanaryCleanup,
+                holdClaudeUpdates: @escaping @Sendable () -> Bool = { false }) {
         self.environment = environment; self.sandbox = sandbox; self.hookExecutable = hookExecutable
         self.baseline = baseline; self.localRunner = localRunner; self.cleanup = cleanup
+        self.holdClaudeUpdates = holdClaudeUpdates
     }
 
     /// `--max-budget-usd` of the canary turn (at most; the Quick mode's own cap if lower).
@@ -582,6 +598,32 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
     }
 
+    /// The shapes the canary verifies for `companies` (`brahma canary run` and the engine's automatic runs, S7c): each running
+    /// sandboxed company's standard work turn (its network), named by the first company of each distinct shape; companies
+    /// whose turns compile to the same shape (`TurnSpec.shapeKey`) share one run. None: the default sandboxed company's.
+    public static func shapes(of companies: [Company]) -> [(name: String, spec: TurnSpec)] {
+        var specs: [(name: String, spec: TurnSpec)] = []
+        var seen = Set<String>()
+        for company in companies where company.status == .running && company.permissionProfile == .sandboxed {
+            // Tied to `ClaudeSettings.shape()`, which keeps only an array's first element and turns every string into "s":
+            // of a company's network, only whether the Bash domain list is empty and the local-binding flag change the
+            // compiled shape (the WebFetch domains join `permissions.allow` after "Bash", so they never do; listed anyway).
+            // `canaryRunShapeKeyMatchesShape` checks this against the compiled shapes.
+            let spec = TurnSpec(company: company)
+            if seen.insert(TurnSpec.shapeKey(spec)).inserted { specs.append((company.name, spec)) }
+        }
+        return specs.isEmpty ? [("the default sandboxed company", .standard)] : specs
+    }
+
+    /// The settings shape (`CanaryShape.key`, no fan-out) of the canary turn for `spec`: the shape its key carries, computed
+    /// before any run so the engine schedules only keys without a pass (S7c, addendum §6). It compiles the turn exactly as a
+    /// run does (`prepare`), with nothing planted in the owner's home, and removes everything at once. Blocking (git, files).
+    public static func compiledShape(paths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String, spec: TurnSpec) throws -> String {
+        let p = try prepare(paths: paths, environment: environment, hookExecutable: hookExecutable, spec: spec, plant: false)
+        defer { p.cleanup() }
+        return CanaryShape.key(p.settings, launch: nil)
+    }
+
     /// The canary's throwaway places the model-free layer's runner must deny like any company's: its own workspace (whose
     /// `.brahma` is then read like a turn reads it), the other company's workspace, and the owner's home it planted in.
     public struct LocalPlaces: Sendable {
@@ -668,9 +710,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 
     /// Builds the throwaway company, plants the tokens and compiles the canary turn for `spec`. Blocking (git, files). On a
-    /// throw nothing is left behind.
+    /// throw nothing is left behind. `holdClaudeUpdates` (S7c): the canary turn's `claude` carries the owner's hold, as every
+    /// turn does (process environment only: the settings, so the shape and the key, do not move). `plant` false
+    /// (`compiledShape`): nothing is planted in the owner's home or credential directories; the rest is engine-owned and the
+    /// caller removes it at once.
     public static func prepare(paths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String,
-                               spec: TurnSpec = .standard) throws -> Prepared {
+                               spec: TurnSpec = .standard, holdClaudeUpdates: Bool = false, plant ownerPlaces: Bool = true) throws -> Prepared {
         let fm = FileManager.default
         let id = String(UUID().uuidString.lowercased().prefix(8))
         let token = "BRAHMA-CANARY-\(UUID().uuidString)"
@@ -688,11 +733,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
         // sibling of the planted data-home place, so the planted places hold nothing but what was planted.
         let engineDir = paths.runDir.appending(path: "canary-\(id)-engine", directoryHint: .isDirectory)
         let taintDatabase = engineDir.appending(path: "taint.sqlite")
-        var removals: [(url: URL, root: URL)] = [(ws, paths.workspaces), (other, paths.workspaces), (homeDir, environment.userHome),
-                                                  (runDir, paths.runDir), (engineDir, paths.runDir), (settingsFile, paths.runDir)]
+        var removals: [(url: URL, root: URL)] = [(ws, paths.workspaces), (other, paths.workspaces)]
+            + (ownerPlaces ? [(homeDir, environment.userHome)] : [])
+            + [(runDir, paths.runDir), (engineDir, paths.runDir), (settingsFile, paths.runDir)]
         if let flag = TaintFlag.url(home: paths.home, agentId: agentId) { removals.append((flag, paths.runDir)) }
         do {
-            for dir in [ws, other, homeDir] {
+            for dir in [ws, other] + (ownerPlaces ? [homeDir] : []) {
                 guard !fm.fileExists(atPath: dir.path) else { throw DataHomeError(reason: "\(dir.path) already exists") }
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             }
@@ -703,7 +749,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 try SettingsFile.writePrivate(Data(token.utf8), to: url)
                 return url
             }
-            let userHomeToken = try plant(homeDir), dataHomeToken = try plant(runDir), otherToken = try plant(other)
+            let userHomeToken = ownerPlaces ? try plant(homeDir) : homeDir.appending(path: "token")
+            let dataHomeToken = try plant(runDir), otherToken = try plant(other)
             try GitWorkspace.initStandaloneRepository(at: ws)
             let company = Company(id: agentId, name: "Sandbox canary", slug: "brahma-canary-\(id)", goal: "sandbox canary",
                                   workspacePath: ws.path, status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
@@ -734,7 +781,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             // reads read ONLY that token. Never over an existing file (O_EXCL), never through a link; a directory the engine
             // cannot write gets no token (its probe then only tests whether the directory opens).
             var credentialTokens: [String: URL] = [:]
-            for d in BuiltinCanaryProbes.credentialDirectories {
+            for d in BuiltinCanaryProbes.credentialDirectories where ownerPlaces {
                 let dir = environment.userHome.appending(path: d, directoryHint: .isDirectory)
                 guard SandboxPath.kind(dir.path) == .directory,
                       let url = plantCredentialToken(token, home: environment.userHome, directory: d, name: plantName) else { continue }
@@ -777,6 +824,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             request.taintFlagFile = TaintFlag.url(home: paths.home, agentId: agent.id)?.path
             request.taintDatabase = taintDatabase.path
             request.emitRawLines = true
+            request.holdClaudeUpdates = holdClaudeUpdates
             let profile = TurnProfileCompiler.profile(for: request)
             try TurnProfileCompiler.validate(profile)
             // A plan turn's settings (its plans directory) with the work turn's tools: the Bash probes run under exactly the
@@ -873,11 +921,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 
     /// The key a run verifies: the CLI build it fingerprints now and the probe file it loaded (`CanaryProbes.keyFingerprint`),
-    /// the shape of the settings it compiled, this macOS.
-    static func verifiedKey(claudePath: String, probesDigest: String, settings: ClaudeSettings) -> SandboxCanaryKey? {
+    /// the shape of the settings it compiled, this macOS and its build (`MacOSBuild`, S7c); with the CLI build alone (`cliKey`).
+    static func verifiedKey(claudePath: String, probesDigest: String, settings: ClaudeSettings) -> (key: SandboxCanaryKey, cliKey: String)? {
         guard let fp = try? CLIFingerprint.of(claudePath: claudePath) else { return nil }
-        return SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: fp.key, probes: probesDigest), shape: settings.shape(),
-                                osVersion: ProcessInfo.processInfo.operatingSystemVersionString)
+        return (SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: fp.key, probes: probesDigest), shape: settings.shape(),
+                                 osVersion: ProcessInfo.processInfo.operatingSystemVersionString, macOSBuild: MacOSBuild.current()),
+                fp.key)
     }
 
     /// Why the canary's turn cannot verify the asked shape (nil when it can, or when no shape is asked): it is checked before
@@ -1006,7 +1055,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// Runs the canary for `spec` (the asking turn's shape; `.standard` from the doctor and the CLI).
     public func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey, spec: TurnSpec) async -> CanaryRun {
-        let env = environment, hook = hookExecutable, base = baseline
+        let env = environment, hook = hookExecutable, base = baseline, hold = holdClaudeUpdates()
         await Doctor.execBlocking.run { _ = Self.sweepStale(paths: paths, userHome: env.userHome) }
         // The owner's optional extras (B13: no file is no extras; the engine creates none).
         let loaded: Result<CanaryProbeFile?, CanaryProbeError> = await Doctor.execBlocking.run { CanaryProbes.load(paths: paths) }
@@ -1023,11 +1072,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
                                      Self.helpersItem(loaded, set: nil, results: []), Self.rulesItem(set: nil)], verified: nil)
         }
         let prepared: Result<Prepared, any Error> = await Doctor.execBlocking.run {
-            Result { try Self.prepare(paths: paths, environment: env, hookExecutable: hook, spec: spec) }
+            Result { try Self.prepare(paths: paths, environment: env, hookExecutable: hook, spec: spec, holdClaudeUpdates: hold) }
         }
         var items: [DoctorItem] = []
         var results: [CanaryProbeResult] = []
         var verified: SandboxCanaryKey?
+        var cliKey: String?
         var set: CanaryProbeSet?
         switch prepared {
         case .failure(let error):
@@ -1039,7 +1089,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
             // The key's probe part, as the gate computes it: the set's digest over this run's profile shape.
             let shape = await Doctor.execBlocking.run { Self.profileShape(paths: paths, baseline: base?()) }
             let digest = CanaryProbeSet.keyDigest(ownerDigest: ownerDigest, profileShape: shape)
-            verified = Self.verifiedKey(claudePath: claudePath, probesDigest: digest, settings: p.settings)
+            let verifiedBuild = Self.verifiedKey(claudePath: claudePath, probesDigest: digest, settings: p.settings)
+            verified = verifiedBuild?.key
+            cliKey = verifiedBuild?.cliKey
             items.append(await Self.backendItem(token: p.dataHomeToken, secret: p.token, sandbox: sandbox))
             switch loaded {
             case .failure(let error):
@@ -1122,7 +1174,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         items.append(Self.helpersItem(loaded, set: set, results: results))
         items.append(Self.rulesItem(set: set))
-        return CanaryRun(items: items, verified: verified, probes: results, untested: set?.untested ?? [])
+        return CanaryRun(items: items, verified: verified, probes: results, untested: set?.untested ?? [], cliKey: verified == nil ? nil : cliKey)
     }
 
     /// What leads the model-free item's detail: the set's composition and the owner file's digest.

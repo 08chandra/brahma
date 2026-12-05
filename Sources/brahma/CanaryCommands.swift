@@ -64,39 +64,31 @@ struct CanaryGroup: ParsableCommand {
             let (store, paths) = try openStore()
             let hook = Bundle.main.executablePath ?? CommandLine.arguments[0]
             let claude = try ExtLint.claudePath() ?? "claude"
+            let held = store.holdClaudeUpdates()
             let canary = SandboxCanary(environment: .owner, sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
                                        hookExecutable: hook, baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                       cleanup: .live)
-            // The shapes the engine asks for: each running sandboxed company's standard work turn (its network), else the
-            // default one. Companies whose turns compile to the same shape share one run.
-            var specs: [(name: String, spec: SandboxCanary.TurnSpec)] = []
-            var seen = Set<String>()
-            for company in (try? store.companies()) ?? [] where company.status == .running && company.permissionProfile == .sandboxed {
-                let spec = SandboxCanary.TurnSpec(company: company)
-                // Tied to `ClaudeSettings.shape()`, which keeps only an array's first element and turns every string into "s":
-                // of a company's network, only whether the Bash domain list is empty and the local-binding flag change the
-                // compiled shape (the WebFetch domains join `permissions.allow` after "Bash", so they never do; listed anyway).
-                // `canaryRunShapeKeyMatchesShape` checks this against the compiled shapes.
-                let shapeKey = SandboxCanary.TurnSpec.shapeKey(spec)
-                if seen.insert(shapeKey).inserted { specs.append((company.name, spec)) }
-            }
-            if specs.isEmpty { specs = [("the default sandboxed company", .standard)] }
-            let version = await BrahmaCore.Doctor.cliVersion(claudePath: claude)
+                                       cleanup: .live, holdClaudeUpdates: { held })
+            // The shapes the engine asks for (`SandboxCanary.shapes(of:)`, which the engine's automatic runs use too): each
+            // running sandboxed company's standard work turn (its network), else the default one. Companies whose turns compile
+            // to the same shape share one run.
+            let specs = SandboxCanary.shapes(of: (try? store.companies()) ?? [])
+            let version = await BrahmaCore.Doctor.cliVersion(claudePath: claude, exec: BrahmaCore.Doctor.exec(holdClaudeUpdates: held))
             var passed: [SandboxCanaryKey] = []
             var failed = 0
             for (index, entry) in specs.enumerated() {
                 if specs.count > 1 { print(safe("== the work turn shape of \(entry.name) (\(index + 1) of \(specs.count))")) }
-                // The canary verifies its own key (this CLI build, the probe file, the turn's shape, this macOS); that key is recorded.
-                let asked = SandboxCanaryKey(fingerprint: "", shape: SandboxCanary.anyShape, osVersion: "")
+                // The canary verifies its own key (this CLI build, the probe set, the turn's shape, this macOS and its build); that
+                // key is recorded, with the CLI build alone (what the hold on claude updates calls tested).
+                let asked = SandboxCanaryKey(fingerprint: "", shape: SandboxCanary.anyShape, osVersion: "", macOSBuild: "")
                 let run = await canary.run(paths: paths, claudePath: claude, runner: ClaudeProcessRunner(claudePath: claude), key: asked,
                                            spec: entry.spec)
                 for line in CanaryReport.lines(run, redact: { store.redactedForDisplay($0) }) { print(safe(line)) }
-                if var key = run.verified, run.passes(key) {
+                if var key = run.verified, run.passes(key), let cliKey = run.cliKey {
                     key.cliVersion = version
                     passed.append(key)
                     // M2: this command cannot see which keys the engine is still failing, so it never answers the
                     // sandbox-check alert itself; the engine does, once its waiting agents' keys have all passed.
-                    do { try store.recordCanary(key, detail: run.detail, resolveAlert: false) } catch {
+                    do { try store.recordCanary(key, cliKey: cliKey, detail: run.detail, resolveAlert: false) } catch {
                         throw fail("could not record the pass: \(error)")
                     }
                 } else {

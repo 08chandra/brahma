@@ -66,6 +66,20 @@ public actor Orchestrator {
     var fingerprintCache: (value: CLIFingerprint, at: Double)?
     /// The canary probe file's digest (`CanaryProbes.digest`), re-read as often as the fingerprint.
     var probesDigestCache: (value: String, at: Double)?
+    /// Plan S Task S7c (addendum §6): key text → a key the engine wants verified with no agent asking (engine start and the
+    /// watch), and the standard work turn its run is built for (`canarySpecs`; a key an agent asked for runs with that turn's
+    /// settings instead).
+    var canaryWanted: [String: SandboxCanaryKey] = [:]
+    var canarySpecs: [String: SandboxCanary.TurnSpec] = [:]
+    /// The canary turn's settings shape per standard work turn (`SandboxCanary.compiledShape`), compiled once per process.
+    var canarySpecShapes: [String: String] = [:]
+    /// Key text → the CLI build alone (`CLIFingerprint.key`) the key was computed from: what a pass records as tested.
+    var canaryCliKeys: [String: String] = [:]
+    /// Agent id → the CLI build a Workspace or Full turn waits on under the hold on claude updates (S7c, addendum §7); the agent
+    /// is in `canaryWaiting` too, with the standard-shape key scheduled for that build.
+    var buildWaiting: [String: String] = [:]
+    /// When the canary keys were last watched (awake seconds; the engine's start counts as one).
+    var canaryWatchedAt: Double = AwakeTime.uptime()
 
     /// In-memory: turns this orchestrator has in flight, per company. The DB `running` state is the durable record.
     var runningByCompany: [String: Int] = [:]
@@ -265,7 +279,7 @@ public actor Orchestrator {
                                                       sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
                                                       hookExecutable: mcpExecutable,
                                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                                      cleanup: .live),
+                                                      cleanup: .live, holdClaudeUpdates: { store.holdClaudeUpdates() }),
                                 runner: runner, claudePath: claudePath)
             : nil)
         self.checkRunner = checkRunner
@@ -318,6 +332,9 @@ public actor Orchestrator {
                 for removed in await blocking.run({ SandboxCanary.sweepStale(paths: paths, userHome: userHome, cleanup: cleanup) }) {
                     log("removed a stale sandbox canary leftover: \(removed)")
                 }
+                // Plan S Task S7c (B14): the canary runs by itself for the shapes the running sandboxed companies use, before
+                // any agent asks (nothing under the owner's stop).
+                await canaryPrewarm()
             }
             // The shell prefix's backstop: only an unsandboxed process can read it (the sandbox denies the data home).
             if let sentinel = await blocking.run({ () -> String? in
@@ -771,6 +788,8 @@ public actor Orchestrator {
         let mergingHolders = (try? store.agentsLockedOutByMerges()) ?? []
         // Agents waiting for a sandbox canary get no slot (I1): otherwise they would win fair share every tick and be dropped
         // at launch, starving the Workspace and Full companies. From memory, no I/O.
+        // Plan S Task S7c: every `canaryWatchSeconds` the canary keys are computed again; a changed key runs before anyone asks.
+        canaryWatch()
         let canaryHeldIds = canaryTick(ready: ready, companies: byId)
         let candidates = ready.compactMap { a -> Candidate? in
             guard !a.paused, tasks[a.id] == nil, !dispatching.contains(a.id), infraCooldown[a.id] == nil, !mergingHolders.contains(a.id),
@@ -1008,6 +1027,8 @@ public actor Orchestrator {
             var sent = agent
             // The company's profile for this role, under the engine's ceiling.
             let profile = turnProfile(agent: agent, company: company)
+            // Plan S Task S7c (B17): the owner's hold on claude updates, read once for this turn's `claude`.
+            let holdClaudeUpdates = store.holdClaudeUpdates()
             var sandboxed: SandboxedTurn?
             // The system prompt is byte-stable per agent and role: the roster, items and times ride in the orientation.
             var systemPrompt = RolePrompt.render(agent: agent, company: company, template: template, sandboxed: profile == .sandboxed)
@@ -1281,6 +1302,7 @@ public actor Orchestrator {
                     environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,
                                   "BRAHMA_WORKSPACES": paths.workspaces.path])
                 request.kind = review != nil ? .review : audit != nil ? .audit : kind
+                request.holdClaudeUpdates = holdClaudeUpdates
                 request.mounts = mounts.map(\.url)
                 request.planDirectory = planDirectory
                 request.mode = mode
@@ -1304,6 +1326,12 @@ public actor Orchestrator {
                     request.deniedPaths = try workspaceDeniedPaths(company: company, agent: agent)
                 }
                 return request
+            }
+            // Plan S Task S7c (B17), before anything of the turn is consumed or created: under the owner's hold on claude
+            // updates a Workspace or Full turn never runs on a CLI build without a canary pass (a sandboxed turn's key carries
+            // the build already).
+            if profile != .sandboxed, let buildGate = sandboxCanary {
+                try await requireBuildTested(gate: buildGate, agent: agent, company: company)
             }
             // The per-launch sandbox gate (Task 3, I2), before anything of the turn is consumed or created: no one-use grant
             // spent, no session reset, no credential, no MCP file. The shape is the one this turn would run with.

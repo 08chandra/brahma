@@ -143,10 +143,14 @@ public struct ClaudeCheck: Sendable {
     public var scratch: URL
     public var timeout: Duration = .seconds(120)
     public var userHome: URL
+    /// The owner's hold on claude updates (S7c, B17): these `claude` runs carry it like every turn.
+    public var holdClaudeUpdates: Bool
 
-    public init(runner: any SandboxedRunner, claudePath: String, scratch: URL, timeout: Duration = .seconds(120), userHome: URL? = nil) {
+    public init(runner: any SandboxedRunner, claudePath: String, scratch: URL, timeout: Duration = .seconds(120), userHome: URL? = nil,
+                holdClaudeUpdates: Bool = false) {
         self.runner = runner; self.claudePath = claudePath; self.scratch = scratch; self.timeout = timeout
         self.userHome = userHome ?? ExtensionImporter.ownerHome()
+        self.holdClaudeUpdates = holdClaudeUpdates
     }
 }
 
@@ -666,7 +670,8 @@ public enum ExtensionValidator {
             try fm.createDirectory(at: config, withIntermediateDirectories: true)
             try fm.createDirectory(at: home, withIntermediateDirectories: true)
         } catch { return unavailable("\(error)") }
-        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
+        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general,
+                                        holdClaudeUpdates: check.holdClaudeUpdates)
         env["HOME"] = home.path
         env["CLAUDE_CONFIG_DIR"] = config.path
         env.removeValue(forKey: "TMPDIR")

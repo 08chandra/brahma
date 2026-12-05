@@ -66,7 +66,8 @@ extension Orchestrator {
         g.roleMaxRung = inputs.roleMaxRung
         if let first = UltraGate.failures(run.variant, g, skipFresh: true).first { return (nil, first.reason, i.ultraTrigger) }
         // Gate 6, from a reading taken now (zero inference): only once everything cheaper passed.
-        let fresh = await ControlProbe.getUsage(runner: runner, paths: paths, hookExecutable: mcpExecutable)
+        let fresh = await ControlProbe.getUsage(runner: runner, paths: paths, hookExecutable: mcpExecutable,
+                                                holdClaudeUpdates: store.holdClaudeUpdates())
         g.freshFiveHourUtil = fresh?.fiveHourUtil
         g.extraUsageEnabled = fresh?.extraUsageEnabled
         switch UltraGate.admit(run.variant, g) {
@@ -206,16 +207,12 @@ extension Orchestrator {
         log("the sandbox canary does not verify the \(launch) shape yet; those turns run without fan-out")
     }
 
-    /// Schedules a canary run for a key no agent waits on (a fan-out shape's), logged once per key.
+    /// Schedules a canary run for a key no agent waits on (a fan-out shape's), logged once per key in the engine log (Plan S
+    /// Task S7c, B14: the owner sees nothing unless the canary fails).
     func requestCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, company: Company, launch: String) {
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
         if canaryLogged.insert(key.text).inserted {
-            attempt {
-                try store.appendEvent(ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .usage,
-                                                    text: "sandbox not verified for the \(launch) shape (claude \(key.cliVersion ?? "?")); "
-                                                        + "checking; until then those turns run without it",
-                                                    createdAt: clock()))
-            }
+            log("sandbox not verified for the \(launch) shape (claude \(key.cliVersion ?? "?")); checking; until then those turns run without it")
         }
         scheduleCanary(key)
     }

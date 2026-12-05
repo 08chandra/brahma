@@ -110,6 +110,7 @@ public enum TurnProfileCompiler {
             // The engine's `BRAHMA_*` variables join; the concierge's identity is its own.
             for (name, value) in r.environment where p.environment[name] == nil { p.environment[name] = value }
             p.expectations = r.expectations
+            holdUpdates(r, &p)
             return p
         }
         let session: TurnProfile.Session = r.agent.sessionStarted
@@ -157,7 +158,14 @@ public enum TurnProfileCompiler {
             postToolHook: r.postToolHook, preToolHook: p.preToolHook, kind: r.kind, plansDirectory: r.planDirectory,
             deniedPaths: r.profile == .workspace ? r.deniedPaths : [], workflow: r.profile == .sandboxed ? p.workflow : nil,
             machMarker: r.profile == .sandboxed ? r.containmentMarker : nil)
+        holdUpdates(r, &p)
         return p
+    }
+
+    /// Plan S Task S7c (B17): under the owner's hold every turn's `claude`, of every profile, carries `DISABLE_AUTOUPDATER=1` in
+    /// its process environment (`ChildEnvironment.engineClaudeVars` admits it from here), never in the settings.
+    static func holdUpdates(_ r: TurnRequest, _ p: inout TurnProfile) {
+        if r.holdClaudeUpdates { p.environment[ClaudeBuildHold.variable] = "1" }
     }
 
     /// Plan C Task C4c: the concierge's turn (design §2.3), like the doctor's probe: Haiku, no built-in tools (`--tools ""`),
@@ -411,10 +419,13 @@ extension ChildEnvironment {
     /// `secrets` (name → value) are test keys the engine hands to this child, and are applied after the drop step, which
     /// would otherwise remove them (their names contain KEY, TOKEN or SECRET). A name `SecretName.isInjectable` refuses is
     /// silently dropped, so a row written by other means can never set `GIT_SSH_COMMAND`, `LD_PRELOAD`, `PATH` and the
-    /// like; the caller logs `droppedSecretNames(_:)`.
+    /// like; the caller logs `droppedSecretNames(_:)`. `holdClaudeUpdates` (Plan S Task S7c, B17): a caller starting `claude`
+    /// under the owner's hold sets `DISABLE_AUTOUPDATER=1` (`ClaudeBuildHold.variable`), whatever the purpose (the extension
+    /// checks start `claude` as `.general`); the owner's own value of it is never inherited either way.
     public static func make(base: [String: String], extra: [String: String] = [:],
                             engineClaudeVars: [String: String] = [:], purpose: Purpose = .general,
-                            secrets: [String: String] = [:], allowBuiltinAgentsSwitch: Bool = false) -> [String: String] {
+                            secrets: [String: String] = [:], allowBuiltinAgentsSwitch: Bool = false,
+                            holdClaudeUpdates: Bool = false) -> [String: String] {
         var env: [String: String] = [:]
         for (name, value) in base where (allowed.contains(name) || name.hasPrefix("LC_")) && !isSecretName(name) {
             env[name] = value
@@ -435,6 +446,7 @@ extension ChildEnvironment {
             if allowBuiltinAgentsSwitch, engineClaudeVars[builtinAgentsSwitch] == "1" { env[builtinAgentsSwitch] = "1" }
         }
         for (name, value) in secrets where SecretName.isInjectable(name) { env[name] = value }
+        if holdClaudeUpdates { env[ClaudeBuildHold.variable] = "1" }
         return env
     }
 

@@ -152,7 +152,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         for name in CanaryProbes.variables { #expect(childEnv[name] == request.environment[name], "\(name) reaches the turn") }
         // The row a pass records names line, verdict, exit status and leak per probe, never output.
         let store = try Store.inMemory()
-        try store.recordCanary(verified, detail: run.detail)
+        try store.recordCanary(verified, cliKey: try #require(run.cliKey), detail: run.detail)
         #expect(try store.sandboxVerified(verified))
         let detail = try #require(try await store.writer.read { db in try String.fetchOne(db, sql: "SELECT detail FROM sandboxCanary") })
         #expect(detail.contains("line 2: pass, exit 1, leaked false"))
@@ -436,24 +436,24 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         try w.writeProbes(deniedProbes)
         let runner = canaryRunner()
         let mismatch = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner,
-                                            key: SandboxCanaryKey(fingerprint: "f", shape: "not-a-shape", osVersion: "o"), settings: nil)
+                                            key: SandboxCanaryKey(fingerprint: "f", shape: "not-a-shape", osVersion: "o", macOSBuild: "b"), settings: nil)
         #expect(try w.item(mismatch, "sandbox-canary").detail.hasPrefix("not run: the canary's turn would not have the asking turn's settings shape"))
         let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
         let settings = p.settings
         p.cleanup()
         let fanOut = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner,
-                                          key: SandboxCanaryKey(fingerprint: "f", shape: CanaryShape.key(settings, launch: "task"), osVersion: "o"),
+                                          key: SandboxCanaryKey(fingerprint: "f", shape: CanaryShape.key(settings, launch: "task"), osVersion: "o", macOSBuild: "b"),
                                           settings: settings)
         #expect(try w.item(fanOut, "sandbox-canary").detail.contains("fans out (task)"))
         var ultra = settings
         ultra.enableWorkflows = true
         let u = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner,
-                                     key: SandboxCanaryKey(fingerprint: "f", shape: ultra.shape(), osVersion: "o"), settings: ultra)
+                                     key: SandboxCanaryKey(fingerprint: "f", shape: ultra.shape(), osVersion: "o", macOSBuild: "b"), settings: ultra)
         #expect(try w.item(u, "sandbox-canary").detail.contains("Ultra"))
         #expect(runner.requests.isEmpty, "no model turn for a shape the canary cannot build")
         // The asking turn's own shape runs, and its pass is for exactly that shape.
         let same = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner,
-                                        key: SandboxCanaryKey(fingerprint: "f", shape: settings.shape(), osVersion: "o"), settings: settings)
+                                        key: SandboxCanaryKey(fingerprint: "f", shape: settings.shape(), osVersion: "o", macOSBuild: "b"), settings: settings)
         #expect(same.verified?.shape == settings.shape())
         #expect(runner.requests.count == CanaryWorld.turns(forBoth: same.probes.filter { $0.layer == .turn }.count))
         #expect(w.leftovers().isEmpty)
@@ -490,7 +490,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
             try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)], ofItemAtPath: claude.path)
         })
         let run = await w.canary().run(paths: w.paths, claudePath: claude.path, runner: canaryRunner(play),
-                                       key: SandboxCanaryKey(fingerprint: "f", shape: SandboxCanary.anyShape, osVersion: "o"), settings: nil)
+                                       key: SandboxCanaryKey(fingerprint: "f", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b"), settings: nil)
         #expect(run.verified == nil)
         #expect(try w.item(run, "sandbox-canary").detail.hasPrefix("the claude CLI changed during the run"))
     }
@@ -761,7 +761,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(canary.shapes.count == 1)
         let waiting = try #require(await world.orchestrator.canaryWaiting[eng.id])
         #expect(await world.orchestrator.canaryFailedAt[waiting.text] != nil, "the key is in back-off")
-        try world.store.recordCanary(waiting, detail: "brahma canary run", resolveAlert: false)
+        try world.store.recordCanary(waiting, cliKey: try CLIFingerprint.of(claudePath: claude.path).key, detail: "brahma canary run", resolveAlert: false)
         try world.dm(company, eng, "go on")
         try await world.cycle()
         try await world.cycle()

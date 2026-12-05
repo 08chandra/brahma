@@ -4,8 +4,9 @@ import BrahmaCore
 
 struct SettingsGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "settings", abstract: "Owner-wide settings: time zone, plan tier and weekly share.",
-        subcommands: [TimeZoneSetting.self, Plan.self, Share.self, HotPaths.self, AutoMerge.self, AutoMergePaths.self, UltraShare.self])
+        commandName: "settings", abstract: "Owner-wide settings: time zone, plan tier, weekly share and the hold on claude updates.",
+        subcommands: [TimeZoneSetting.self, Plan.self, Share.self, HotPaths.self, AutoMerge.self, AutoMergePaths.self, UltraShare.self,
+                      ClaudeUpdates.self])
 
     struct TimeZoneSetting: ParsableCommand {
         static let configuration = CommandConfiguration(
@@ -119,6 +120,27 @@ extension SettingsGroup {
             let (store, _) = try openStore()
             let company = try store.companies().first
             for p in store.autoMergePaths(companyId: company?.id ?? "") { print(safe(p)) }
+        }
+    }
+
+    enum UpdateHold: String, ExpressibleByArgument, CaseIterable { case hold, allow }
+
+    /// Plan S Task S7c (addendum §7, B17): the hold on claude updates. Held, every `claude` Brahma starts carries
+    /// `DISABLE_AUTOUPDATER=1`, and no turn of any profile runs on a CLI build without a sandbox canary pass.
+    struct ClaudeUpdates: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "claude-updates",
+            abstract: "Show or set the hold on claude updates: held, Brahma's claude processes never update the CLI themselves (a manual 'claude update' still works) and no turn runs on a claude build the sandbox canary has not passed.")
+        @Argument(help: "hold or allow; omit to show the current setting.") var value: UpdateHold?
+
+        func run() throws {
+            if let value {
+                try requireOwnerShell()
+                let (store, _) = try openStore()
+                try store.setHoldClaudeUpdates(value == .hold)
+            }
+            let (store, _) = try openStore()
+            print("claude updates: \(store.holdClaudeUpdates() ? "held" : "allowed")")
         }
     }
 }

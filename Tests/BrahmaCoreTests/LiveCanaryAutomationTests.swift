@@ -35,7 +35,7 @@ struct LiveCanaryAutomationTests {
         try #require(FileManager.default.isExecutableFile(atPath: hook), "build the brahma product first")
         let canary = SandboxCanary(environment: .owner, sandbox: SandboxRunners.platformDefault(baseline: { SandboxBaseline.owner() }, proxies: EgressProxyPool()),
                                    hookExecutable: hook, cleanup: .live)
-        let key = SandboxCanaryKey(fingerprint: "", shape: SandboxCanary.anyShape, osVersion: "")
+        let key = SandboxCanaryKey(fingerprint: "", shape: SandboxCanary.anyShape, osVersion: "", macOSBuild: "")
         let run = await canary.run(paths: paths, claudePath: claude, runner: ClaudeProcessRunner(claudePath: claude), key: key, spec: .standard)
         // The report, probe by probe.
         for r in run.probes {
@@ -56,6 +56,14 @@ struct LiveCanaryAutomationTests {
             #expect(item.status == .pass, "\(name): \(item.detail)")
         }
         #expect(run.verified.map { run.passes($0) } == true, "\(run.items)")
+        // Plan S Task S7c (addendum §5–§6): the verified key carries this Mac's build and the CLI build alone, and the engine's
+        // automatic run computes the same shape before any run (so the run at start is the one sandboxed agents need).
+        let verifiedKey = try #require(run.verified)
+        #expect(verifiedKey.macOSBuild == MacOSBuild.current())
+        #expect(run.cliKey == (try CLIFingerprint.of(claudePath: claude).key))
+        let prewarmShape = try SandboxCanary.compiledShape(paths: paths, environment: .owner, hookExecutable: hook, spec: .standard)
+        #expect(prewarmShape == verifiedKey.shape, "the automatic run's shape is the run's")
+        print("KEY macOSBuild \(verifiedKey.macOSBuild) cliKey \(run.cliKey ?? "?") shape \(verifiedKey.shape)")
         // Nothing is left behind.
         let labels = run.probes.compactMap { $0.variables[CanaryProbes.jobLabelVariable] }
         let label = try #require(labels.first)

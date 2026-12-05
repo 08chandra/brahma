@@ -58,6 +58,9 @@ public struct TurnRequest: Sendable {
     /// Plan C Task C4c: a concierge run. `TurnProfileCompiler.profile(for:)` then compiles `conciergeProfile` (no built-in
     /// tools, no role card, no session to resume, `--max-turns 4`, Haiku) instead of an agent's turn.
     public var concierge: ConciergeTurn? = nil
+    /// Plan S Task S7c (B17): the owner's hold on claude updates, read when the turn was built: the compiled environment then
+    /// carries `DISABLE_AUTOUPDATER=1` (`ClaudeBuildHold`). Never part of the settings, the argv or the canary key.
+    public var holdClaudeUpdates = false
 
     public init(agent: Agent, company: Company, prompt: String, appendSystemPrompt: String?,
                 mcpConfigPath: String, workingDirectory: String, profile: PermissionProfile,

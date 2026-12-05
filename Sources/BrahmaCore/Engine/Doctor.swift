@@ -73,12 +73,15 @@ public enum Doctor {
 
     /// `hookExecutable`: the `brahma` the mode-canary's profiles name in their pre-tool hook, as real turns do.
     /// `sandbox`: the sandboxed runner the `plugin-details-inert` fixture (Task 5a) runs the CLI under; without one that item is skipped.
+    /// `holdClaudeUpdates` (S7c, B17): the probe turns, the mode-canary and the fixture carry the owner's hold (`exec` is the
+    /// caller's: `Doctor.exec(holdClaudeUpdates:)`).
     public static func run(claudePath: String, runner: any TurnRunning, exec: @escaping Exec = defaultExec,
                            now: Date = .now, hookExecutable: String = "brahma",
                            managedSettingsPath: String = Doctor.managedSettingsPath,
                            managedPreferencesPath: String? = nil,
                            sandbox: (any SandboxedRunner)? = nil,
-                           canary: (any SandboxCanaryRunning)? = nil, canaryPaths: BrahmaPaths? = nil) async -> DoctorReport {
+                           canary: (any SandboxCanaryRunning)? = nil, canaryPaths: BrahmaPaths? = nil,
+                           holdClaudeUpdates: Bool = false) async -> DoctorReport {
         let found = await versionOutcome(claudePath: claudePath, exec: exec)
         guard let version = found.version else {
             let detail = found.timedOut?.description ?? "can't run '\(claudePath) --version'; is Claude Code installed?"
@@ -86,27 +89,28 @@ public enum Doctor {
         }
         var items = [versionItem(version)]
         items.append(await flagsItem(claudePath: claudePath, exec: exec))
-        let probe = await runProbe(runner: runner)
+        let probe = await runProbe(runner: runner, holdClaudeUpdates: holdClaudeUpdates)
         items += probe.items
         items.append(toolsItem(probe.tools))
         items.append(sideloadItem(path: managedSettingsPath, preferences: managedPreferencesPath.map { [$0] } ?? managedPreferencePaths()))
         items.append(collabToolsItem())
-        if let sandbox { items.append(await pluginDetailsItem(claudePath: claudePath, sandbox: sandbox)) }
+        if let sandbox { items.append(await pluginDetailsItem(claudePath: claudePath, sandbox: sandbox, holdClaudeUpdates: holdClaudeUpdates)) }
         // The sandbox canary (Task 3): `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`, `sandbox-helpers` and
         // `sandbox-rules` (S7b, B16). The doctor only reports them; the engine's per-launch gate records a pass for the shapes
         // its turns use.
         if let canary, let canaryPaths {
-            // The doctor asks about no turn's shape (it records nothing): the key names this CLI build, the probe set and
-            // macOS only, computed as the gate computes it.
+            // The doctor asks about no turn's shape (it records nothing): the key names this CLI build, the probe set, macOS
+            // and its build only, computed as the gate computes it.
             let digest = await execBlocking.run { SandboxCanary.keyDigest(paths: canaryPaths, baseline: nil) }
             let cli = (try? CLIFingerprint.of(claudePath: claudePath))?.key ?? "unavailable"
             let key = SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: cli, probes: digest),
-                                       shape: "doctor", osVersion: ProcessInfo.processInfo.operatingSystemVersionString)
+                                       shape: "doctor", osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                                       macOSBuild: MacOSBuild.current())
             items += await canary.run(paths: canaryPaths, claudePath: claudePath, runner: runner, key: key, settings: nil).items
         }
         var report = DoctorReport(cliVersion: version, items: items, checkedAt: now)
         // The mode-canary: each mode's compiled argv answers control requests with no model call (design §6.4).
-        if let canary = await ModeCanary.run(runner: runner, hookExecutable: hookExecutable) {
+        if let canary = await ModeCanary.run(runner: runner, hookExecutable: hookExecutable, holdClaudeUpdates: holdClaudeUpdates) {
             report.items.append(canary.item)
             report.builtinAgents = canary.builtinAgents
             report.reportedSubscription = canary.reportedSubscription
@@ -141,13 +145,15 @@ public enum Doctor {
 
     /// Reuses the stored report when it passed, is fresh, and was made by the same CLI version.
     public static func ensure(store: Store, claudePath: String, runner: any TurnRunning,
-                              exec: @escaping Exec = defaultExec, now: Date = .now) async -> DoctorReport {
+                              exec: Exec? = nil, now: Date = .now) async -> DoctorReport {
+        let held = store.holdClaudeUpdates()
+        let exec = exec ?? Doctor.exec(holdClaudeUpdates: held)
         let version = await cliVersion(claudePath: claudePath, exec: exec)
         if let saved = try? store.latestProbe(), saved.ok, saved.cliVersion == version, version != nil,
            now.timeIntervalSince(saved.checkedAt) < maxAge, now >= saved.checkedAt {
             return saved
         }
-        let report = await run(claudePath: claudePath, runner: runner, exec: exec, now: now)
+        let report = await run(claudePath: claudePath, runner: runner, exec: exec, now: now, holdClaudeUpdates: held)
         try? store.saveProbe(report)
         return report
     }
@@ -300,7 +306,7 @@ public enum Doctor {
         return DoctorItem(name: name, status: .pass, detail: documents.isEmpty ? "no managed settings" : "sideload flags allowed")
     }
 
-    private static func runProbe(runner: any TurnRunning) async -> (items: [DoctorItem], tools: [String]?) {
+    private static func runProbe(runner: any TurnRunning, holdClaudeUpdates: Bool) async -> (items: [DoctorItem], tools: [String]?) {
         let dir = FileManager.default.temporaryDirectory.appending(path: "brahma-doctor-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: dir) }
         let config = dir.appending(path: "empty.mcp.json")
@@ -317,9 +323,11 @@ public enum Doctor {
         let company = Company(id: "doctor", name: "Doctor", slug: "doctor", goal: "probe", workspacePath: dir.path,
                               status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
         func request(_ prompt: String) -> TurnRequest {
-            TurnRequest(agent: agent, company: company, prompt: prompt, appendSystemPrompt: probePrompt,
-                        mcpConfigPath: config.path, workingDirectory: dir.path, profile: .workspace,
-                        environment: ["BRAHMA_AGENT_ID": "doctor-probe"])
+            var r = TurnRequest(agent: agent, company: company, prompt: prompt, appendSystemPrompt: probePrompt,
+                                mcpConfigPath: config.path, workingDirectory: dir.path, profile: .workspace,
+                                environment: ["BRAHMA_AGENT_ID": "doctor-probe"])
+            r.holdClaudeUpdates = holdClaudeUpdates
+            return r
         }
 
         let first = await turn(runner, request("Reply with the single word OK."))
@@ -402,8 +410,13 @@ public enum Doctor {
     /// The doctor's own blocking threads, apart from any engine's: a default exec has no engine to borrow a `Blocking` from.
     static let execBlocking = Blocking(maxConcurrent: 4)
 
-    public static let defaultExec: Exec = { executable, arguments in
-        try await execProcess(executable: executable, arguments: arguments, timeout: execTimeout)
+    public static let defaultExec: Exec = exec(holdClaudeUpdates: false)
+
+    /// `defaultExec` whose processes carry the owner's hold on claude updates when `holdClaudeUpdates` (S7c, B17).
+    public static func exec(holdClaudeUpdates: Bool) -> Exec {
+        { executable, arguments in
+            try await execProcess(executable: executable, arguments: arguments, timeout: execTimeout, holdClaudeUpdates: holdClaudeUpdates)
+        }
     }
 
     /// Runs the process on a `Blocking` thread (never a cooperative worker), as its own process group (`GroupExec`, through
@@ -411,14 +424,15 @@ public enum Doctor {
     /// one that is not found cannot run (nil). Past `timeout` awake seconds the group is SIGTERMed, then SIGKILLed, and
     /// `ExecTimedOut` is thrown; the output is never waited on after a kill, so a process holding the pipe cannot hang us.
     static func execProcess(executable: String, arguments: [String], timeout: TimeInterval,
-                            blocking: Blocking = Doctor.execBlocking) async throws -> String? {
+                            blocking: Blocking = Doctor.execBlocking, holdClaudeUpdates: Bool = false) async throws -> String? {
         let outcome: Result<String?, ExecTimedOut> = await blocking.run {
             // Before the process installed its tools (Ruling S-c1) a bare name cannot run, as one not found cannot.
             let found: String?
             do { found = executable.hasPrefix("/") ? executable : try ToolPaths.engineTool(named: executable) } catch { found = nil }
             guard let path = found else { return .success(nil) }
             let r = GroupExec.run(executable: path, arguments: arguments,
-                                  environment: ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .claude),
+                                  environment: ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .claude,
+                                                                     holdClaudeUpdates: holdClaudeUpdates),
                                   output: .capture(cap: 4 << 20, stderr: false), timeout: timeout, killGrace: execKillGrace)
             guard r.launched else { return .success(nil) }
             if r.timedOut {
@@ -476,6 +490,16 @@ extension Doctor {
 extension Doctor {
     /// `npm` when any company has hosting: the engine installs the pinned provider CLI with it. A warning only; it never
     /// blocks turns. The pins and deploy hosts are provisional until the owner's provider probe (PR-14).
+    /// `claude-build` (Plan S Task S7c, B16/B17): the tested claude build (the newest canary pass) against the installed one
+    /// (`claudePath` fingerprinted now, `installedVersion` its `--version`), and whether updates are held. Warn-only.
+    public static func claudeBuildItem(store: Store, claudePath: String?, installedVersion: String?) -> DoctorItem {
+        var installed: (cliKey: String, cliVersion: String?)?
+        if let claudePath {
+            do { installed = (cliKey: try CLIFingerprint.of(claudePath: claudePath).key, cliVersion: installedVersion) } catch { installed = nil }
+        }
+        return ClaudeBuildHold.doctorItem(tested: store.testedClaude(), installed: installed, held: store.holdClaudeUpdates())
+    }
+
     public static func npmItem(store: Store, exec: @escaping Exec = defaultExec) async -> DoctorItem? {
         guard (try? store.anyHosting()) == true else { return nil }
         let out = try? await exec("npm", ["--version"])

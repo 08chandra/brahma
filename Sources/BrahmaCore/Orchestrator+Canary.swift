@@ -15,6 +15,10 @@ public struct SandboxCanaryGate: Sendable {
     /// The probe set's digest (`CanaryProbeSet.keyDigest`: the built-in templates, the generator, the canary profile's shape and
     /// the owner's optional probe file): part of every canary key, so a new template, rule or owner edit needs a new pass.
     public var probesDigest: @Sendable (BrahmaPaths) -> String = { SandboxCanary.keyDigest(paths: $0, baseline: nil) }
+    /// The macOS build (`kern.osversion`, S7c addendum §5): part of every canary key.
+    public var macOSBuild: @Sendable () -> String = { MacOSBuild.current() }
+    /// Awake seconds between two watches of the canary keys (S7c addendum §6): a changed key is verified before an agent asks.
+    public var canaryWatchSeconds: Double = 60
 
     public init(canary: any SandboxCanaryRunning, runner: any TurnRunning, claudePath: String, retryAfter: TimeInterval = 600,
                 fingerprint: @escaping @Sendable (String) throws -> CLIFingerprint = { try CLIFingerprint.of(claudePath: $0) },
@@ -50,8 +54,9 @@ extension Orchestrator {
     }
 
     /// The canary key of a sandboxed turn of this shape: the CLI build and the probe set's digest
-    /// (`CanaryProbes.keyFingerprint`, both cached for 5 s of awake time), the shape, this macOS. A refused owner probe
-    /// file has a digest no canary row ever carries, so the turn stays blocked (fail closed); a missing one is "none" (B13).
+    /// (`CanaryProbes.keyFingerprint`, both cached for 5 s of awake time), the shape, this macOS and its build (S7c). A refused
+    /// owner probe file has a digest no canary row ever carries, so the turn stays blocked (fail closed); a missing one is
+    /// "none" (B13). The CLI build alone is remembered per key (`canaryCliKeys`): what a pass records as tested.
     func canaryKey(gate: SandboxCanaryGate, shape: String) throws -> SandboxCanaryKey {
         let fp = try cliFingerprint(gate: gate)
         let now = AwakeTime.uptime()
@@ -62,8 +67,10 @@ extension Orchestrator {
             digest = gate.probesDigest(paths)
             probesDigestCache = (digest, now)
         }
-        return SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: fp.key, probes: digest), shape: shape,
-                                osVersion: gate.osVersion(), cliVersion: (try? store.latestProbe())?.cliVersion)
+        let key = SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: fp.key, probes: digest), shape: shape,
+                                   osVersion: gate.osVersion(), macOSBuild: gate.macOSBuild(), cliVersion: (try? store.latestProbe())?.cliVersion)
+        canaryCliKeys[key.text] = fp.key
+        return key
     }
 
     /// Before a sandboxed turn launches (before anything of it is consumed or created): its key must have passed the canary.
@@ -82,50 +89,189 @@ extension Orchestrator {
         throw SandboxNotVerified(key: key)
     }
 
+    /// The wait is logged once per key in the engine log (B14: the owner sees nothing unless the canary fails).
     private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company) {
         canaryWaiting[agent.id] = key
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
         if canaryLogged.insert(key.text).inserted {
-            let text = "sandbox not verified (claude \(key.cliVersion ?? "?"), new settings shape or macOS update); checking"
-            attempt {
-                try store.appendEvent(ActivityEvent(companyId: company.id, agentId: agent.id, turnId: nil, kind: .usage,
-                                                    text: text, createdAt: clock()))
-            }
+            log("sandbox not verified (claude \(key.cliVersion ?? "?"), new settings shape, probe set or macOS update); checking")
         }
         scheduleCanary(key)
+    }
+
+    // MARK: Automatic runs (Plan S Task S7c, addendum §6, B14)
+
+    static let canaryWatchTask = "sandbox-canary-watch"
+
+    /// At engine start (after `sweepStale`): a canary for every distinct shape of the running sandboxed companies' standard work
+    /// turns (`SandboxCanary.shapes(of:)`, the set `brahma canary run` uses), or the default shape when there is none; only
+    /// keys not yet verified. Nothing starts under the owner's stop.
+    func canaryPrewarm() async {
+        canaryWatchedAt = AwakeTime.uptime()
+        await refreshCanaryWants()
+    }
+
+    /// Each tick: every `canaryWatchSeconds` awake seconds the keys are computed again in the background (the fingerprint is a
+    /// cached `stat`, the probe set's digest cached too), and a changed key is scheduled before any agent asks for it. One
+    /// watch at a time; the runs stay one at a time with today's back-off.
+    func canaryWatch() {
+        guard let gate = sandboxCanary, healthTasks[Self.canaryWatchTask] == nil else { return }
+        let now = AwakeTime.uptime()
+        guard now - canaryWatchedAt >= gate.canaryWatchSeconds else { return }
+        canaryWatchedAt = now
+        healthTasks[Self.canaryWatchTask] = Task.detached { [self] in
+            await refreshCanaryWants()
+            await canaryWatchDone()
+        }
+    }
+
+    private func canaryWatchDone() { healthTasks[Self.canaryWatchTask] = nil }
+
+    /// The keys the engine wants verified now (`canaryWanted`, replacing the last set: a key no longer current falls away),
+    /// each with the standard work turn its run is built for; those without a pass are scheduled unless the owner's stop holds
+    /// (then the tick schedules them after the resume).
+    func refreshCanaryWants() async {
+        guard let gate = sandboxCanary else { return }
+        let companies: [Company]
+        do { companies = try store.companies() } catch {
+            log("sandbox canary watch: \(error)")
+            return
+        }
+        var wanted: [String: SandboxCanaryKey] = [:]
+        for entry in SandboxCanary.shapes(of: companies) {
+            guard let shape = await canarySpecShape(entry.spec) else { continue }
+            let key: SandboxCanaryKey
+            do { key = try canaryKey(gate: gate, shape: shape) } catch {
+                // No CLI to fingerprint: nothing can be verified (a sandboxed turn fails the same way at its gate).
+                log("sandbox canary watch: \(error)")
+                return
+            }
+            let verified: Bool
+            do { verified = try store.sandboxVerified(key) } catch {
+                log("sandbox canary watch: \(error)")
+                verified = false
+            }
+            guard !verified else { continue }
+            wanted[key.text] = key
+            if canarySettings[key.text] == nil { canarySpecs[key.text] = entry.spec }
+        }
+        // A run that passed while a shape was compiling (the one suspension above) is not wanted again.
+        for (text, key) in wanted {
+            let passed: Bool
+            do { passed = try store.sandboxVerified(key) } catch { passed = false }
+            if passed { wanted[text] = nil }
+        }
+        canaryWanted = wanted
+        let live = Set(canaryWaiting.values.map(\.text)).union(wanted.keys)
+        canarySpecs = canarySpecs.filter { live.contains($0.key) }
+        pruneCanaryFailures()
+        let stopped: Bool
+        do { stopped = try store.engineStopped() != nil } catch { stopped = true }
+        guard !stopped, !engineStoppedNow else { return }
+        for key in wanted.values.sorted(by: { $0.text < $1.text }) { scheduleCanary(key) }
+    }
+
+    /// The settings shape of the canary turn for `spec` (`SandboxCanary.compiledShape`), compiled once per engine process in a
+    /// Blocking body (git, files); nil when it cannot be compiled (logged; the next watch tries again).
+    func canarySpecShape(_ spec: SandboxCanary.TurnSpec) async -> String? {
+        // `.standard` leaves the network to the canary company's defaults: its own entry (`shapeKey` would equate it with an
+        // explicitly empty network).
+        let cacheKey = spec == .standard ? "standard" : "spec:" + SandboxCanary.TurnSpec.shapeKey(spec)
+        if let shape = canarySpecShapes[cacheKey] { return shape }
+        let (paths, environment, hook) = (self.paths, sandboxEnvironment, mcpExecutable)
+        let compiled: Result<String, any Error> = await blocking.run {
+            Result { try SandboxCanary.compiledShape(paths: paths, environment: environment, hookExecutable: hook, spec: spec) }
+        }
+        switch compiled {
+        case .success(let shape):
+            canarySpecShapes[cacheKey] = shape
+            return shape
+        case .failure(let error):
+            log("the sandbox canary's turn shape could not be compiled: \(error)")
+            return nil
+        }
+    }
+
+    // MARK: The hold on claude updates (Plan S Task S7c, addendum §7, B17)
+
+    /// Before a Workspace or Full turn launches (before anything of it is consumed or created), under the owner's hold on claude
+    /// updates: the running CLI build (`cliKey`) must have a canary pass (any shape). Otherwise the agent waits through the same
+    /// `canaryWaiting` path, the standard-shape canary is scheduled for the build, and `SandboxNotVerified` is thrown. With the
+    /// hold off nothing is checked (today's behaviour). Architect's call (addendum §7, controller to confirm): turns never run on
+    /// an untested build while updates are held. A CLI that cannot be fingerprinted fails the turn (`SandboxRefusal`).
+    nonisolated func requireBuildTested(gate: SandboxCanaryGate, agent: Agent, company: Company) async throws {
+        guard store.holdClaudeUpdates() else { return }
+        let fp: CLIFingerprint
+        do { fp = try await cliFingerprint(gate: gate) } catch { throw SandboxRefusal(reason: "\(error)") }
+        if store.claudeBuildTested(cliKey: fp.key) { return }
+        guard let shape = await canarySpecShape(.standard) else {
+            throw SandboxRefusal(reason: "the sandbox canary's turn could not be compiled, so this claude build cannot be verified")
+        }
+        let key: SandboxCanaryKey
+        do { key = try await canaryKey(gate: gate, shape: shape) } catch { throw SandboxRefusal(reason: "\(error)") }
+        await waitForBuild(key, cliKey: fp.key, agent: agent)
+        throw SandboxNotVerified(key: key)
+    }
+
+    private func waitForBuild(_ key: SandboxCanaryKey, cliKey: String, agent: Agent) {
+        canaryWaiting[agent.id] = key
+        buildWaiting[agent.id] = cliKey
+        if canarySettings[key.text] == nil, canarySpecs[key.text] == nil { canarySpecs[key.text] = .standard }
+        if canaryLogged.insert("build|" + cliKey).inserted {
+            log("claude updates are held and this claude build (\(key.cliVersion ?? "?")) has no canary pass; its turns wait for the canary")
+        }
+        scheduleCanary(key)
+    }
+
+    /// Whether a turn waiting on the build (`buildWaiting`) may go back to its gate: the hold is off, the CLI changed (the gate
+    /// asks for the new build), or the build has a pass now (any shape, also one `brahma canary run` recorded).
+    func buildWaitOver(cliKey: String) -> Bool {
+        guard store.holdClaudeUpdates() else { return true }
+        // A CLI that changed (or can no longer be fingerprinted) sends the turn back to its gate, which asks again (or refuses).
+        let current: String?
+        do { current = try sandboxCanary.map { try cliFingerprint(gate: $0).key } } catch { current = nil }
+        if current != cliKey { return true }
+        return store.claudeBuildTested(cliKey: cliKey)
     }
 
     /// Each tick, before `Scheduler.select` (I1): drops waits whose agent no longer runs sandboxed, frees the agents of a key in
     /// back-off that passed meanwhile (`brahma canary run` records passes outside the engine: one query per such key), starts
     /// the next due canary, and returns the agents still waiting, which get no slot. Otherwise from memory only.
+    /// S7c: the engine's own keys (`canaryWanted`: start and the watch) are scheduled after the agents' ones, and an agent
+    /// waiting on the build under the hold (`buildWaiting`) goes back to its gate once `buildWaitOver`.
     func canaryTick(ready: [Agent], companies: [String: Company]) -> Set<String> {
-        guard !canaryWaiting.isEmpty else { return [] }
-        for a in ready where canaryWaiting[a.id] != nil {
+        guard !canaryWaiting.isEmpty || !canaryWanted.isEmpty else { return [] }
+        for (id, cliKey) in buildWaiting where buildWaitOver(cliKey: cliKey) { canaryWaiting[id] = nil }
+        for a in ready where canaryWaiting[a.id] != nil && buildWaiting[a.id] == nil {
             if let c = companies[a.companyId], turnProfile(agent: a, company: c) != .sandboxed { canaryWaiting[a.id] = nil }
         }
         var freed = false
-        for key in Set(canaryWaiting.values) where canaryFailedAt[key.text] != nil {
+        for key in Set(canaryWaiting.values).union(canaryWanted.values) where canaryFailedAt[key.text] != nil {
             guard (try? store.sandboxVerified(key)) == true else { continue }
             canaryWaiting = canaryWaiting.filter { $0.value != key }
+            canaryWanted[key.text] = nil
             canaryFailedAt[key.text] = nil
             canaryFailures[key.text] = nil
             freed = true
             log("sandbox canary pass found for a waiting key (recorded outside the engine); its agents start")
         }
+        buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
         pruneCanaryFailures()
         // The pinned alert is answered once no key that agents still wait on is failing (M2).
         if freed, canaryFailedAt.isEmpty {
             let now = clock()
             attempt { try store.resolveSandboxCheckAlert(now: now) }
         }
-        for key in Set(canaryWaiting.values).sorted(by: { $0.text < $1.text }) { scheduleCanary(key) }
+        let asked = Set(canaryWaiting.values)
+        for key in asked.sorted(by: { $0.text < $1.text }) { scheduleCanary(key) }
+        for key in canaryWanted.values.filter({ !asked.contains($0) }).sorted(by: { $0.text < $1.text }) { scheduleCanary(key) }
         return Set(canaryWaiting.keys)
     }
 
-    /// Forgets the failure state (time and count) of every key no agent waits on any more, so a stale failing key never holds
-    /// back answering the sandbox-check alert and a key asked for again starts its back-off over.
+    /// Forgets the failure state (time and count) of every key no agent waits on and the engine no longer wants (S7c), so a
+    /// stale failing key never holds back answering the sandbox-check alert and a key asked for again starts its back-off over.
     func pruneCanaryFailures() {
-        let live = Set(canaryWaiting.values.map(\.text))
+        let live = Set(canaryWaiting.values.map(\.text)).union(canaryWanted.keys)
         canaryFailedAt = canaryFailedAt.filter { live.contains($0.key) }
         canaryFailures = canaryFailures.filter { live.contains($0.key) }
     }
@@ -134,6 +280,13 @@ extension Orchestrator {
     /// it sandboxed.
     func canaryHeld(_ agent: Agent) -> Bool {
         guard let key = canaryWaiting[agent.id] else { return false }
+        if let cliKey = buildWaiting[agent.id] {
+            guard buildWaitOver(cliKey: cliKey) else { return true }
+            canaryWaiting[agent.id] = nil
+            buildWaiting[agent.id] = nil
+            pruneCanaryFailures()
+            return false
+        }
         let stillSandboxed = (try? store.company(id: agent.companyId)).flatMap { $0 }.map { turnProfile(agent: agent, company: $0) == .sandboxed } ?? false
         if !stillSandboxed || (try? store.sandboxVerified(key)) == true {
             canaryWaiting[agent.id] = nil
@@ -151,9 +304,15 @@ extension Orchestrator {
         guard !healthTasks.keys.contains(where: { $0.hasPrefix(Self.canaryTaskPrefix) }) else { return }
         if let failed = canaryFailedAt[key.text],
            AwakeTime.uptime() - failed < Self.canaryRetryDelay(retryAfter: gate.retryAfter, failures: canaryFailures[key.text] ?? 1) { return }
-        let paths = self.paths, settings = canarySettings[key.text]
+        let paths = self.paths, settings = canarySettings[key.text], spec = canarySpecs[key.text]
         healthTasks[Self.canaryTaskName(key)] = Task.detached { [self] in
-            let run = await gate.canary.run(paths: paths, claudePath: gate.claudePath, runner: gate.runner, key: key, settings: settings)
+            // The asking turn's settings when an agent asked; otherwise the standard work turn the engine wants verified (S7c).
+            let run: CanaryRun
+            if settings == nil, let spec {
+                run = await gate.canary.run(paths: paths, claudePath: gate.claudePath, runner: gate.runner, key: key, spec: spec)
+            } else {
+                run = await gate.canary.run(paths: paths, claudePath: gate.claudePath, runner: gate.runner, key: key, settings: settings)
+            }
             // Cut short by the owner's stop (`enforceStop` cancels it): neither a pass nor a failure, it runs again after the resume.
             if Task.isCancelled { await canaryStopped(key) } else { await canaryFinished(key, run: run) }
         }
@@ -188,23 +347,34 @@ extension Orchestrator {
             canaryFailedAt[key.text] = nil
             canaryFailures[key.text] = nil
             canarySettings[key.text] = nil
-            canaryWaiting = canaryWaiting.filter { $0.value != key }
+            canarySpecs[key.text] = nil
+            canaryWanted[key.text] = nil
+            // The CLI build alone behind the key (S7c): the run's own, else the one the key was computed from. Unknown: a value
+            // no fingerprint ever has, so the hold never counts this pass as a tested build.
+            let cliKey = run.cliKey ?? canaryCliKeys[key.text] ?? "unavailable"
+            // The agents of this key, and those waiting on this build under the hold, start.
+            canaryWaiting = canaryWaiting.filter { id, waited in waited != key && buildWaiting[id] != cliKey }
+            buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
             pruneCanaryFailures()
-            // M2: answered only when no key that agents still wait on is failing.
+            // M2: answered only when no key that agents still wait on (or the engine wants) is failing.
             let resolve = canaryFailedAt.isEmpty
             attempt {
-                try store.recordCanary(key, detail: run.detail, now: now, resolveAlert: resolve)
+                try store.recordCanary(key, cliKey: cliKey, detail: run.detail, now: now, resolveAlert: resolve)
             }
             log("sandbox canary passed (claude \(key.cliVersion ?? "?"))")
             return
         }
         canaryFailedAt[key.text] = AwakeTime.uptime()
         canaryFailures[key.text, default: 0] += 1
-        // The CLI build or macOS changed under the wait: this key can never be verified again, so its agents go back to the
-        // gate, which asks for the current key.
-        if let verified = run.verified, verified.fingerprint != key.fingerprint || verified.osVersion != key.osVersion {
+        // The CLI build or macOS (its version or build, S7c) changed under the wait: this key can never be verified again, so
+        // its agents go back to the gate, which asks for the current key, and the watch computes the engine's keys again.
+        if let verified = run.verified,
+           verified.fingerprint != key.fingerprint || verified.osVersion != key.osVersion || verified.macOSBuild != key.macOSBuild {
             canaryWaiting = canaryWaiting.filter { $0.value != key }
+            buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
+            canaryWanted[key.text] = nil
             canarySettings[key.text] = nil
+            canarySpecs[key.text] = nil
             pruneCanaryFailures()
         }
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }

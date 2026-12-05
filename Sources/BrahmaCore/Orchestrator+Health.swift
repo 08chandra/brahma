@@ -144,7 +144,8 @@ extension Orchestrator {
     private func startDoctor() {
         let (path, exec, runner, now, helper) = (claudePath, self.exec, self.runner, clock(), mcpExecutable)
         spawn("doctor") { [self] in
-            await setDoctorReport(await Doctor.run(claudePath: path, runner: runner, exec: exec, now: now, hookExecutable: helper))
+            await setDoctorReport(await Doctor.run(claudePath: path, runner: runner, exec: exec, now: now, hookExecutable: helper,
+                                                   holdClaudeUpdates: store.holdClaudeUpdates()))
         }
     }
 }

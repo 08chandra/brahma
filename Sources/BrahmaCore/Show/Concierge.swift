@@ -238,6 +238,7 @@ public enum ConciergeRun {
                                addDirs: [workdir.path],
                                environment: ["BRAHMA_AGENT_ID": ConciergeCaps.agentId, "BRAHMA_HOME": paths.home.path])
         turn.kind = .show
+        turn.holdClaudeUpdates = store.holdClaudeUpdates()
         turn.concierge = ConciergeTurn(companyId: request.companyId, requestId: request.id, workdir: workdir)
         turn.wallClock = ConciergeCaps.wallClock
         turn.turnRecordDirectory = turnRecordDirectory

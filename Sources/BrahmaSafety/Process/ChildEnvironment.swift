@@ -22,6 +22,8 @@ public enum ChildEnvironment {
         "CLAUDE_CODE_TMPDIR",
         "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS", "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS",
         "CLAUDE_CODE_SHELL_PREFIX",
+        // Plan S Task S7c (B17): the hold on claude updates (`ClaudeBuildHold.variable`), only from the compiler, never inherited.
+        "DISABLE_AUTOUPDATER",
     ]
 
     public static func isSecretName(_ name: String) -> Bool {

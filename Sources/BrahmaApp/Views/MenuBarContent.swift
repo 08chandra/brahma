@@ -41,6 +41,12 @@ struct MenuBarContent: View {
             Toggle("Prevent sleep while agents run", isOn: Binding(
                 get: { model.preventSleep },
                 set: { value in Task { await model.setPreventSleep(value) } }))
+            // Plan S Task S7c (B17): Brahma's claude processes never update the CLI themselves, and no turn runs on a build the
+            // sandbox canary has not passed; the tested and installed builds under it.
+            Toggle("Hold claude updates for agents", isOn: Binding(
+                get: { model.holdClaudeUpdates },
+                set: { value in Task { await model.setHoldClaudeUpdates(value) } }))
+            if let line = model.claudeBuildLine { Text(verbatim: "    " + line) }
         }
         Button("Open Brahma") { delegate.openMainWindowFromMenu() }
             .keyboardShortcut("o")

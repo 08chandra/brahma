@@ -88,7 +88,8 @@ struct ExtLint: AsyncParsableCommand {
         if ready, let (store, p) = opened, let claude = try Self.claudePath() {
             let runner: any SandboxedRunner = Orchestrator.ownerSandboxRunner(store: store, paths: p)
             let checks = await ExtensionValidator.claudeChecks(staged: staged, check: ClaudeCheck(runner: runner, claudePath: claude,
-                                                                                                  scratch: scratch.appending(path: "claude")))
+                                                                                                  scratch: scratch.appending(path: "claude"),
+                                                                                                  holdClaudeUpdates: store.holdClaudeUpdates()))
             result.issues += checks.issues
             result.issues.sort()
         } else if !noClaude, !json {
@@ -136,7 +137,8 @@ private func proposeInstall(source: ExtensionSource, company: String, roles: [St
     var claude: ClaudeCheck?
     if let path = try ExtLint.claudePath() {
         claude = ClaudeCheck(runner: Orchestrator.ownerSandboxRunner(store: store, paths: paths), claudePath: path,
-                             scratch: try paths.ensureTmpDir().appending(path: "ext-check-\(UUID().uuidString)", directoryHint: .isDirectory))
+                             scratch: try paths.ensureTmpDir().appending(path: "ext-check-\(UUID().uuidString)", directoryHint: .isDirectory),
+                             holdClaudeUpdates: store.holdClaudeUpdates())
     } else {
         FileHandle.standardError.write(Data("note: claude not found on PATH; Claude's own plugin checks were skipped\n".utf8))
     }

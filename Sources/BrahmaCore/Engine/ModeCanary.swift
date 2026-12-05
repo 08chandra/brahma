@@ -30,7 +30,8 @@ public enum ModeCanary {
 
     /// Nil when the runner cannot run control sessions (test fakes).
     /// `hookExecutable`: compiled into each shape's pre-tool hook exactly like a real turn's (the hook never runs: no tool is used).
-    public static func run(runner: any TurnRunning, hookExecutable: String = "brahma") async -> Result? {
+    /// `holdClaudeUpdates` (S7c, B17): each control session's `claude` carries the owner's hold, as every turn does.
+    public static func run(runner: any TurnRunning, hookExecutable: String = "brahma", holdClaudeUpdates: Bool = false) async -> Result? {
         let dir = FileManager.default.temporaryDirectory.appending(path: "brahma-canary-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: dir) }
         let config = dir.appending(path: "empty.mcp.json")
@@ -54,6 +55,7 @@ public enum ModeCanary {
                                       workingDirectory: dir.path, profile: .workspace, environment: ["BRAHMA_AGENT_ID": "doctor-canary"])
             request.mode = d
             request.hookExecutable = hookExecutable
+            request.holdClaudeUpdates = holdClaudeUpdates
             var messages = [message("i\(index)", "initialize"), message("s\(index)", "get_settings")]
             if index == 0 { messages.append(message("u\(index)", "get_usage", ["skip_behaviors": .bool(true)])) }
             guard let transcript = await runner.control(request, messages: messages, timeout: timeout) else { return nil }

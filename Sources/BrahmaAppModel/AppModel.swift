@@ -32,6 +32,12 @@ public final class AppModel {
     @ObservationIgnored public var secretProvider: (any SecretProviding)? = StoreSecretProvider()
     /// The owner's `preventSleep` pref (the menu's "Prevent sleep while agents run"); refreshed every tick.
     public internal(set) var preventSleep = OwnerPrefs.defaults.preventSleep
+    /// Plan S Task S7c (B17): the owner's hold on claude updates (the menu's "Hold claude updates for agents") and the
+    /// tested/installed line under it (`ClaudeBuildHold`); refreshed every tick.
+    public internal(set) var holdClaudeUpdates = false
+    public internal(set) var claudeBuildLine: String?
+    /// The installed CLI's `--version`, per build (`cliKey`): asked again only when the build changes.
+    @ObservationIgnored var claudeVersionCache: (cliKey: String, version: String?)?
     public var activityFilter: ActivityFilter = .all
     /// The item open in the backlog's detail pane (`item:<KEY>`).
     public var selectedItemKey: String?
@@ -322,6 +328,7 @@ public final class AppModel {
         }
         refreshSecrets()
         await refreshPreventSleep()
+        await refreshClaudeUpdates()
         let store = self.store
         let start = cursor
         do {
