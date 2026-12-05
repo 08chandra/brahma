@@ -195,6 +195,8 @@ extension AppModel {
         }
         var r = row
         if let title = gate.final(row.title, max: SafeTitle.max) { r.title = title } else { r.title = RefBodies.withheldLine; withheld = true }
+        // Re-review 2, I-B: a title the engine already held back (it holds a value, or the values aren't loaded) is withheld too.
+        if row.title == FileRequestCard.withheld || row.title == Store.titleHeldText { withheld = true }
         r.kindTitle = one(row.kindTitle); r.categoryLabel = one(row.categoryLabel); r.requester = one(row.requester)
         r.summary = block(row.summary); r.question = row.question.map(block); r.details = row.details.map(block)
         r.internalLine = one(row.internalLine); r.decidedLine = one(row.decidedLine)

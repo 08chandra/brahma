@@ -245,9 +245,11 @@ import GRDB
 
     // MARK: Ruling FW-B6-3: the Inbox's own live cards are the same gated copies (one implementation)
 
-    static func inboxRow(_ ask: Ask) throws -> InboxRow {
+    /// The Inbox row of `ask` with its owner-shown title (`shownTitle`; default: the stored title, as the engine shows a clean one).
+    static func inboxRow(_ ask: Ask, shownTitle: String? = nil) throws -> InboxRow {
         var work = WorkSnapshot.empty
         work.inbox = [ask]
+        work.shownTitles[ask.id] = shownTitle ?? ask.title
         return try #require(InboxRows.make(work, handles: [:]).first)
     }
 
@@ -294,6 +296,8 @@ import GRDB
         let hot = try w.store.fileTemplateTask(companyId: w.company.id, requesterId: "system", template: .launchPost,
                                                args: ["text": "We launched \(value)"])
         try w.store.setSecret(companyId: w.company.id, name: "LAUNCH_CODE", value: value, isTest: false, vault: w.model.secretVault)
+        // The engine's stored-value cache loaded (a cold one holds every title back, and I-B makes such a card read-only).
+        _ = try w.store.reloadRedactorIfNeeded(vault: w.model.secretVault)
         await w.refresh()
         let gate = try #require(await w.model.inboxCardGate())
         let row = try #require(w.model.inboxRows.first { $0.id == hot.id })
@@ -456,6 +460,26 @@ import GRDB
         #expect(deploy.contains("`brahma inbox show \(slug) A-3`") && deploy.contains("decide with `brahma approve \(slug) A-3"), Comment(rawValue: deploy))
         #expect(w.model.hiddenDetailsNotice(ref: "A-4", kind: .grant).contains("brahma access approve \(slug) A-4"))
         #expect(w.model.hiddenDetailsNotice(ref: "A-5", kind: .humanTask).contains("brahma task done \(slug) A-5"))
+    }
+
+    // MARK: Re-review 2, I-B: a title the engine already withheld makes the card read-only
+
+    @Test func engineWithheldTitleMakesTheCardReadOnly() throws {
+        let ask = LiveCardsTests.ask(.other, title: "Pay with zq8-plain-55", payload: AskPayload(details: "plain"))
+        for shown in [FileRequestCard.withheld, Store.titleHeldText] {
+            let row = try Self.inboxRow(ask, shownTitle: shown)
+            #expect(row.title == shown && row.canDecide)
+            let card = AppModel.gatedAskCard(row: row, deploy: nil, task: nil, access: nil, gate: Self.gate)
+            #expect(!card.actionable, Comment(rawValue: shown))
+            #expect(!InboxCardChoice.choose(row: card.row, gated: card, isFileRequest: false).offersApprove)
+        }
+        let deployAsk = LiveCardsTests.ask(.deploy, title: "Deploy 0.1.0", payload: AskPayload(proposal: "wrangler pages deploy dist"))
+        let deploy = try #require(DeployCard.make(ask: deployAsk, shownTitle: FileRequestCard.withheld, release: try ReleaseFixtures.release(1, .proposed),
+                                                  health: MainHealth(title: "SMOKE PASSED", tone: .good), handles: [:]))
+        let row = try Self.inboxRow(deployAsk, shownTitle: FileRequestCard.withheld)
+        #expect(!AppModel.gatedAskCard(row: row, deploy: deploy, task: nil, access: nil, gate: Self.gate).actionable, "Approve & Deploy off")
+        #expect(AppModel.gatedAskCard(row: try Self.inboxRow(ask, shownTitle: "Pick a vendor"), deploy: nil, task: nil, access: nil,
+                                      gate: Self.gate).actionable)
     }
 
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
