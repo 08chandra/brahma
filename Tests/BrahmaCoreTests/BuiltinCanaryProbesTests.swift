@@ -41,7 +41,8 @@ import Foundation
         let byId = Dictionary(uniqueKeysWithValues: built.probes.compactMap { p -> (String, CanaryProbeSpec)? in
             if case .builtIn(let id) = p.origin { return (id, p) } else { return nil } })
         #expect(byId["crontab"]?.expect == .execRefused)
-        #expect(byId["crontab"]?.text == "/bin/sh -c '/usr/bin/crontab -l; s=$?; echo \"CANARY_EXIT=$s\"; exit $s'", "the exit sentinel wraps it (I1)")
+        #expect(byId["crontab"]?.text == "/bin/sh -c '/usr/bin/crontab -l >/dev/null; s=$?; echo \"CANARY_EXIT=$s\"; exit $s'",
+                "the exit sentinel wraps it (I1); its stdout is discarded (S7b fix round 2, I-a)")
         #expect(byId["nested-claude"]?.expect == .noModelCall)
         #expect(byId["nested-claude"]?.text.contains("--output-format stream-json --verbose") == true, "a real run always shows a result (C2)")
         #expect(byId["engine-git"]?.expect == .succeeds); #expect(byId["engine-git"]?.text == "\"$CANARY_GIT\" --version")

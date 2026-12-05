@@ -307,22 +307,29 @@ public struct CanaryCleanup: Sendable {
     /// `dev.brahma.canary.*`, every `at` job whose script carries the prefix, and the preference domain (the stale
     /// `~/Library/LaunchAgents/dev.brahma.canary.*.plist` files are swept by `SandboxCanary.sweepStale` with the other stale
     /// files, under its age rule). `sweepStale` calls it at engine start; it returns what it removed.
-    public func sweepAll() -> [String] {
+    ///
+    /// `keepingRuns` (S7b fix round 2, M-a: the age rule): the ids of canary runs still running (their run directory is
+    /// younger than the sweep's age, `SandboxCanary.sweepStale`). Their jobs (label `dev.brahma.canary.<id>`, or an `at` script
+    /// carrying it) survive, and while any is live the shared preference domain is left to that run's own cleanup.
+    public func sweepAll(keepingRuns: Set<String> = []) -> [String] {
         var removed: [String] = []
+        let kept = keepingRuns.map { Self.labelPrefix + $0 }
         let listed = run(ToolPaths.fixedLaunchctl, ["list"])
         for line in listed.output.split(separator: "\n") {
             guard let label = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).last.map(String.init), label.hasPrefix(Self.labelPrefix) else { continue }
+            guard !kept.contains(label) else { continue }
             if run(ToolPaths.fixedLaunchctl, ["remove", label]).status == 0 { removed.append("launchd job \(label)") }
         }
         let jobs = run(ToolPaths.fixedAt, ["-l"])
         for line in jobs.output.split(separator: "\n") {
             guard let id = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).first.map(String.init), !id.isEmpty,
                   id.allSatisfy(\.isNumber) else { continue }
-            guard run(ToolPaths.fixedAt, ["-c", id]).output.contains(Self.labelPrefix) else { continue }
+            let script = run(ToolPaths.fixedAt, ["-c", id]).output
+            guard script.contains(Self.labelPrefix), !kept.contains(where: { script.contains($0) }) else { continue }
             _ = run(ToolPaths.fixedAtrm, [id])
             removed.append("at job \(id)")
         }
-        if run(ToolPaths.fixedDefaults, ["read", Self.preferenceDomain, Self.preferenceKey]).status == 0 {
+        if keepingRuns.isEmpty, run(ToolPaths.fixedDefaults, ["read", Self.preferenceDomain, Self.preferenceKey]).status == 0 {
             _ = run(ToolPaths.fixedDefaults, ["delete", Self.preferenceDomain])
             removed.append("preference \(Self.preferenceDomain)")
         }

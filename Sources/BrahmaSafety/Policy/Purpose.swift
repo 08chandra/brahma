@@ -128,7 +128,9 @@ public enum PurposePlaces: Hashable, Sendable {
     case extensionUnzip(unzipped: Place, held: Place)
     case extensionValidate(scratch: Place, readable: [Place])
     case doctorExtensions(scratch: Place, readable: [Place])
-    case canary(writable: [Place], readable: [Place])
+    /// `denyRead` (S7b fix round 2, B19): the places inside the run's re-allowed `.brahma` that the turn it mirrors may not
+    /// read (an item turn's sibling worktrees).
+    case canary(writable: [Place], readable: [Place], denyRead: [Place] = [])
     /// `targets` are the subjects' places (checked against their reach); `call` and `helperDir` the call's own; `engine` the
     /// engine's own places of the call (Ruling S7-R2: the repository's git common dir a worktree op reads), supplied by the
     /// engine from its records, never agent-named, and exempt from reach like `call` and `helperDir`.

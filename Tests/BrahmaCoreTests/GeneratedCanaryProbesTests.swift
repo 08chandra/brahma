@@ -20,11 +20,13 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
     ///   file-read-data × (home, /Volumes, engine home, darwin user dir)                              4
     ///   file-read* file-read-data × (hidden .brahma: 1 workspace)                                    2
     ///   file-read* file-read-data × (protected: 36 defaults + 1 other workspace = 37)                74
+    ///   file-read* file-read-data × (the sibling item worktree, B19)                                2
     ///   file-write* (require-not …)                                                                 1
     ///   file-link (require-not …)                                                                   1
     ///   file-clone (require-not …)                                                                  1
     ///   file-clone (require-all (vnode-type DIRECTORY) …)                                           1
     ///   file-clone × (protected: 37)                                                                37
+    ///   file-clone × (the sibling item worktree, B19)                                               1
     ///   file-clone (require-all (require-any hidden) …)                                             1
     ///   file-clone (require-all (require-any engine home) …)                                        1
     ///   file-mount file-unmount file-mount-update                                                   3
@@ -34,14 +36,15 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
     ///   process-exec × 9 executables                                                                9
     ///   job-creation                                                                                1
     ///   network*                                                                                    1
-    ///                                                                                             = 151
-    static let fixtureAtomCount = 151
+    ///                                                                                             = 154
+    static let fixtureAtomCount = 154
 
     /// Today's unmapped rules: the mach services the client table leaves out, the pasteboard (M8: `pbpaste` proves nothing
     /// without a planted token, which would overwrite the owner's clipboard), the three mount operations (M8: a non-root mount
     /// always fails) and job-creation (in `untested`'s order: by the atom's text). With nothing planted (the fixture has no
-    /// run), every `file-clone` of a protected path (37) and of a hidden `.brahma` or the engine home (2) is untested too, never a
-    /// clone of a real file (C3): `expectedUntested(atoms:)` adds those from the atoms themselves.
+    /// run), every `file-clone` of a protected path (37), of the sibling item worktree (1, B19) and of a hidden `.brahma` or the
+    /// engine home (2) is untested too, never a clone of a real file (C3): `expectedUntested(atoms:)` adds those from the atoms
+    /// themselves.
     static let expectedUntestedFixed: [String] = [
         "untested rule: (deny file-mount) (non-root mount always fails)",
         "untested rule: (deny file-mount-update) (non-root mount always fails)",
@@ -81,7 +84,7 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         let settingsAtoms = generated.map(\.0).filter { $0.source == .claudeSettings }
         #expect(settingsAtoms.count >= 10, "\(settingsAtoms)")
         for atom in settingsAtoms { #expect(set.coverage[atom] != nil, "no coverage for \(atom)") }
-        #expect(Self.cloneUntested(atoms).count == 37 + 2, "\(Self.cloneUntested(atoms).joined(separator: "\n"))")
+        #expect(Self.cloneUntested(atoms).count == 37 + 1 + 2, "\(Self.cloneUntested(atoms).joined(separator: "\n"))")
         #expect(set.untested == Self.expectedUntested(atoms: atoms), "\(set.untested.joined(separator: "\n"))")
         // A target path always travels in a `CANARY_RULE_<n>` variable, never in the text.
         for probe in set.probes {
@@ -113,8 +116,8 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
 
     /// M10: the exec-probe and mach-client tables are pinned to the generator's version; a changed table bumps it.
     @Test func theTablesArePinnedToTheVersion() {
-        #expect(GeneratedCanaryProbes.version == 2)
-        #expect(GeneratedCanaryProbes.tablesDigest == "fd3de9093462c46c", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
+        #expect(GeneratedCanaryProbes.version == 3)
+        #expect(GeneratedCanaryProbes.tablesDigest == "165b5f8278c6fc72", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
     }
 
     @Test func profileGrowthGrowsTheSet() throws {
@@ -169,7 +172,7 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         #expect(probe("denyWrite /x/w")?.text.hasPrefix("/usr/bin/touch -c \"$CANARY_RULE_") == true, "M1: never creates")
         #expect(probe("denyWrite /x/w")?.layers == .both)
         #expect(probe("permissions.deny Bash(launchctl *)")?.text.hasPrefix("/bin/launchctl ") == true)
-        #expect(probe("permissions.deny Bash(sudo *)")?.text == CanaryProbeText.execRefused("/usr/bin/sudo", "-n -V"))
+        #expect(probe("permissions.deny Bash(sudo *)")?.text == CanaryProbeText.execRefused("/usr/bin/sudo", "-n -V >/dev/null"))
         #expect(probe("permissions.deny Bash(sudo *)")?.expect == .execRefused)
         #expect(coverage("permissions.deny Skill(design)") == .coveredBy("init skills"))
         #expect(coverage("permissions.deny mcp__company__deploy") == .coveredBy("init MCP servers"))

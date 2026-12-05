@@ -11,12 +11,14 @@ import Foundation
 /// (allow file-read-metadata (literal "<each read workspace>/.brahma"))                                         ; final I1
 /// (allow file-read* file-read-data (subpath "<.brahma/each readableDotBrahma>") <policy entries in .brahma>)    ; final I1
 /// (deny file-read* file-read-data (subpath "<each protected>") (subpath "<each other company workspace>"))
+/// (deny file-read* file-read-data (subpath "<each policy read deny>"))                                         ; B19
 /// (deny file-write* (require-not (require-any (subpath "<each writable>") <toolchain writes>
 ///     (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))))
 /// (deny file-link (require-not (require-any (subpath "<each writable>"))))                              ; fix round 5
 /// (deny file-clone (require-not (require-any (subpath "<each writable>") <each readable + toolchain read>)))  ; fix round 6
 /// (deny file-clone (require-all (vnode-type DIRECTORY) (require-not (require-any (subpath "<each writable>")))))  ; round 7
 /// (deny file-clone (subpath "<each protected>") (subpath "<each other company workspace>"))                      ; round 7
+/// (deny file-clone (subpath "<each policy read deny>"))                                                          ; B19
 /// (deny file-clone (require-all (require-any <each hidden .brahma>) (require-not (require-any <re-allowed>))))  ; final I1
 /// (deny file-clone (require-all (subpath "<each engine home>") (require-not (require-any (subpath "<each writable + readable>")))))
 /// (deny file-mount file-unmount file-mount-update)                                                               ; round 7
@@ -183,6 +185,11 @@ public enum SeatbeltProfile {
         // `protected` already holds each path as given and resolved (`SandboxBaseline`).
         let protected = unique(baseline.protected.map(\.path) + others)
         if !protected.isEmpty { lines.append("(deny file-read* file-read-data " + protected.map(subpath).joined(separator: " ") + ")") }
+        // Plan S Task S7b fix round 2 (B19): the policy's own read denies (a turn-mirroring policy's sibling item worktrees,
+        // inside the `.brahma/wt` the re-allowance above opens), after every read allowance so they win, `file-read-data`
+        // named explicitly for the reason the protected rule names it.
+        let deniedReads = unique(policy.denyRead)
+        if !deniedReads.isEmpty { lines.append("(deny file-read* file-read-data " + deniedReads.map(subpath).joined(separator: " ") + ")") }
 
         let allowedWrites = writable.map(subpath) + writes + ["(literal \"/dev/null\")", "(literal \"/dev/tty\")",
                                                              "(literal \"/dev/dtracehelper\")", "(regex #\"^/dev/fd/\")"]
@@ -212,6 +219,8 @@ public enum SeatbeltProfile {
         // workspaces by the one below.
         let ownAny = "(require-any " + unique(writable + readable).map(subpath).joined(separator: " ") + ")"
         if !protected.isEmpty { lines.append("(deny file-clone " + protected.map(subpath).joined(separator: " ") + ")") }
+        // B19: what the policy may not read it may not clone either.
+        if !deniedReads.isEmpty { lines.append("(deny file-clone " + deniedReads.map(subpath).joined(separator: " ") + ")") }
         if !hidden.isEmpty {
             // The hidden parts of `.brahma` (I1) are not clonable either.
             lines.append("(deny file-clone (require-all (require-any " + unique(hidden).map(subpath).joined(separator: " ")

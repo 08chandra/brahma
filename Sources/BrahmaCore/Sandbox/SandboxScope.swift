@@ -300,6 +300,7 @@ public struct SandboxScope: Equatable, Sendable {
     ///
     /// - Item turn (`work`/`notice` with an item): cwd = the item worktree; writes to the agent's home, lab and cache, the
     ///   common git dir's objects, the item's admin dir, ref, ref lock and reflog, its progress file and the agent's notes.
+    ///   It reads its own worktree only (B19): `.brahma/wt` is not mounted whole and every sibling worktree is read-denied.
     /// - Itemless turn (and every `show` turn, Plan C Task C4c): cwd = lab; writes to home, lab, cache and notes.
     /// - Review / audit: cwd = lab; writes to home and lab; a review also reads the worktree (read-only).
     /// - Plan (needs an item; without one it gets the audit scope): cwd = `plansDir(KEY)`; writes to home and that directory;
@@ -404,7 +405,7 @@ public struct SandboxScope: Equatable, Sendable {
         let deniedRoots = dedupe(both(userHome) + both(paths.home) + both(URL(fileURLWithPath: "/Volumes", isDirectory: false))
                                  + both(dot) + (darwinUserDir.map(both) ?? []) + claudeShared + (tmpRoot.map(both) ?? [])
                                  + both(SandboxEnvironment.defaultClaudeTmpRoot))
-        let denyRead = dedupe(deniedRoots + protected)
+        var denyRead = dedupe(deniedRoots + protected)
 
         // Read paths the owner or a grant added are checked whether or not they exist yet; only existing ones are mounted.
         // None may reach into `.brahma` (other agents' labs, homes and notes, the engine's files).
@@ -438,7 +439,12 @@ public struct SandboxScope: Equatable, Sendable {
             guard kind == .directory || kind == .file, SandboxPath.linkedComponent(url.path, under: ws.path) == nil else { return nil }
             return url
         }
-        readable += readableDotBrahma.compactMap(engineChild)
+        // B19 (Plan S Task S7b fix round 2, Ruling S7b-R3): an item turn reads only its OWN item worktree (its cwd, below),
+        // so `.brahma/wt` is not mounted whole there (nor listable: nothing on an item turn lists it; git reaches the
+        // worktree's admin dir through `.git`, and the cwd is granted by path). Every other turn mounts it as before.
+        let itemTurn: Bool
+        if case .item = shape { itemTurn = true } else { itemTurn = false }
+        readable += readableDotBrahma.filter { !(itemTurn && $0 == "wt") }.compactMap(engineChild)
         // The review pages of the asks this agent pre-checks (B-M9): exactly those files, real and unlinked, never the directory.
         for page in reviewPages {
             let parts = page.pathComponents.suffix(3)
@@ -502,6 +508,16 @@ public struct SandboxScope: Equatable, Sendable {
         try denySiblings("labs", keeping: agentPlaces ? h : nil)
         try denySiblings("progress", keeping: ownKey.map { "\($0).md" })
         try denySiblings("wt", keeping: ownKey)
+        if itemTurn {
+            // B19: every other item's worktree is read-denied too (both spellings, like the write denies). The deny keeps the
+            // turn's own worktree and every worktree the scope mounts readable (a reader-set mount of an item this agent may
+            // read, C5b-8), so it never removes a read grant; an unsafe sibling name refuses the turn, as the write side does.
+            let wt = l(".brahma/wt")
+            let mounted = Set((readable + readOnly).filter { $0.deletingLastPathComponent().path == wt.path }.map(\.lastPathComponent))
+            let names = try listedEntries(wt.path).filter { !mounted.contains($0) && $0 != ownKey }
+            if let bad = names.first(where: SandboxPath.isUnsafe) { throw SandboxError.unsafePathCharacter(wt.appending(path: bad).path) }
+            denyRead = dedupe(denyRead + names.flatMap { both(wt.appending(path: $0)) })
+        }
         if case .plan(let key) = shape { try denySiblings("plans", keeping: key) } else { try denySiblings("plans", keeping: nil) }
         // The common git dir.
         denyWrite += gitInternals.map { l(".git/\($0)") }.flatMap(both)

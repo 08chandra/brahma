@@ -313,7 +313,8 @@ public actor Orchestrator {
             // Only with a gate: without one no canary of this engine ever ran.
             if let sandboxCanary {
                 let userHome = sandboxEnvironment.userHome
-                let cleanup = (sandboxCanary as? SandboxCanary)?.cleanup
+                // S7b fix round 2 (M-a): the gate's canary is the `SandboxCanary` (the gate itself never is one).
+                let cleanup = (sandboxCanary.canary as? SandboxCanary)?.cleanup
                 for removed in await blocking.run({ SandboxCanary.sweepStale(paths: paths, userHome: userHome, cleanup: cleanup) }) {
                     log("removed a stale sandbox canary leftover: \(removed)")
                 }

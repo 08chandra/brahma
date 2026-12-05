@@ -12,9 +12,10 @@ extension ValidatedPolicy {
 
     /// Tests only: a fixture policy taken as validated, for adapters and runners driven directly with a context of their own
     /// (no factory, no baseline); the strings are the URLs' paths.
-    static func fixture(writable: [URL], readable: [URL] = [], network: SandboxNetwork = .none, toolchain: Bool = false) -> ValidatedPolicy {
+    static func fixture(writable: [URL], readable: [URL] = [], network: SandboxNetwork = .none, toolchain: Bool = false,
+                        denyRead: [URL] = []) -> ValidatedPolicy {
         ValidatedPolicy(writable: writable.map(\.path), readable: readable.map(\.path), network: network, toolchain: toolchain,
-                        memoryLimit: nil, confined: nil)
+                        memoryLimit: nil, confined: nil, denyRead: denyRead.map(\.path))
     }
 
     /// Tests only: `policy` validated as the factory validates it (`SandboxPolicyCheck`), against `baseline`.

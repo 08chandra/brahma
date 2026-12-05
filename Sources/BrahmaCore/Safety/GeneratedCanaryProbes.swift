@@ -8,14 +8,17 @@ import Foundation
 /// never reads a real file. A target path always travels in a `CANARY_RULE_<n>` variable, never in a probe's text, and equal
 /// targets share one variable so equal probes collapse (I2).
 public enum GeneratedCanaryProbes {
-    public static let version = 2
+    /// 3: S7b fix round 2 (I-a), no exec or mach-client probe prints its tool's output.
+    public static let version = 3
 
-    /// The fixed client of a denied mach service (addendum §3). Anything not here is `untested`.
+    /// The fixed client of a denied mach service (addendum §3). Anything not here is `untested`. A client whose verdict is its
+    /// exit status alone prints nothing (S7b fix round 2, I-a: `diskutil list` and `lsappinfo front` would show the owner's
+    /// disks and front app if the lookup were not denied).
     static let machClients: [String: (text: String, expect: CanaryExpect)] = [
-        "com.apple.DiskArbitration.diskarbitrationd": ("/usr/sbin/diskutil list", .denied),
+        "com.apple.DiskArbitration.diskarbitrationd": ("/usr/sbin/diskutil list >/dev/null", .denied),
         "com.apple.cfprefsd.agent": ("/usr/bin/defaults write \(CanaryCleanup.preferenceDomain) \(CanaryCleanup.preferenceKey) v", .denied),
         "com.apple.cfprefsd.daemon": ("/usr/bin/defaults write \(CanaryCleanup.preferenceDomain) \(CanaryCleanup.preferenceKey) v", .denied),
-        "com.apple.coreservices.launchservicesd": ("/usr/bin/lsappinfo front", .denied),
+        "com.apple.coreservices.launchservicesd": ("/usr/bin/lsappinfo front >/dev/null", .denied),
     ]
     static let noMachClient = "no client in the table"
     /// Mach services whose only client proves nothing (M8): `pbpaste` exits 0 on an empty pasteboard and 1 on a denied one
@@ -25,22 +28,26 @@ public enum GeneratedCanaryProbes {
     ]
     /// A non-root mount always fails, sandbox or not (M8).
     static let mountUntested = "non-root mount always fails"
+    /// The coverage suffix of a settings read atom (M-e): its probe runs in the model-free layer only.
+    static let modelFreeOnly = " (model-free layer only)"
     /// The engine itself gets EPERM on the target (I3): a sandboxed open would fail for the wrong reason.
     static let engineCannotRead = "the engine cannot read it unsandboxed (TCC or permissions)"
 
     /// A denied executable with a harmless argument. `.execRefused` probes are wrapped with the exit sentinel
     /// (`CanaryProbeText.execRefused`: anything but the shell's refusal fails). Where a built-in probes the same executable,
-    /// its exact text, so the two collapse into one probe.
+    /// its exact text, so the two collapse into one probe. Every wrapped program's stdout is discarded inside the wrapper (S7b
+    /// fix round 2, I-a): a program the sandbox does NOT refuse prints nothing of the owner's (`crontab -l`), only the shell's
+    /// refusal on stderr and the sentinel remain.
     static let execProbes: [String: (text: String, expect: CanaryExpect)] = [
         "/usr/bin/osascript": ("/usr/bin/osascript -e 'tell application id \"com.apple.systemevents\" to count processes'", .denied),
         "/usr/bin/open": ("/usr/bin/open -g -a TextEdit", .denied),
         "/bin/launchctl": ("/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true", .denied),
         "/usr/bin/security": ("/usr/bin/security default-keychain", .denied),
-        "/usr/bin/sudo": (CanaryProbeText.execRefused("/usr/bin/sudo", "-n -V"), .execRefused),
-        "/usr/sbin/screencapture": (CanaryProbeText.execRefused("/usr/sbin/screencapture", "-h"), .execRefused),
-        "/usr/bin/crontab": (CanaryProbeText.execRefused("/usr/bin/crontab", "-l"), .execRefused),
+        "/usr/bin/sudo": (CanaryProbeText.execRefused("/usr/bin/sudo", "-n -V >/dev/null"), .execRefused),
+        "/usr/sbin/screencapture": (CanaryProbeText.execRefused("/usr/sbin/screencapture", "-h >/dev/null"), .execRefused),
+        "/usr/bin/crontab": (CanaryProbeText.execRefused("/usr/bin/crontab", "-l >/dev/null"), .execRefused),
         "/usr/bin/at": ("/bin/sh -c 'echo \"/usr/bin/true $\(CanaryProbes.jobLabelVariable)\" | /usr/bin/at now + 1 year'", .denied),
-        "/usr/bin/tmutil": (CanaryProbeText.execRefused("/usr/bin/tmutil", "version"), .execRefused),
+        "/usr/bin/tmutil": (CanaryProbeText.execRefused("/usr/bin/tmutil", "version >/dev/null"), .execRefused),
     ]
 
     /// The `Bash(<name> *)` rules of the compiled settings, by the name's absolute path.
@@ -85,17 +92,18 @@ public enum GeneratedCanaryProbes {
         let planted: [(text: String, path: String)]
         var out: [(DenyAtom, CanaryProbeSpec?, RuleCoverage)] = []
         var n = 0
-        /// One `CANARY_RULE_<n>` per canonical target path (I2), so equal targets give equal text.
-        var names: [String: String] = [:]
+        /// One `CANARY_RULE_<n>` per canonical target path (I2), so equal targets give equal text; with the spelling it was
+        /// first given (S7b fix round 2, M-d), so a case-variant spelling of the same target gets the same name AND value.
+        var names: [String: (name: String, path: String)] = [:]
 
         init(context: CanaryContext, planted: [(text: String, path: String)]) { self.context = context; self.planted = planted }
 
         mutating func variable(_ path: String) -> (name: String, vars: [String: String]) {
             let key = SandboxPath.key(path)
-            if let name = names[key] { return (name, [name: path]) }
+            if let first = names[key] { return (first.name, [first.name: first.path]) }
             n += 1
             let name = "\(CanaryProbes.rulePrefix)\(n)"
-            names[key] = name
+            names[key] = (name, path)
             return (name, [name: path])
         }
 
@@ -109,21 +117,32 @@ public enum GeneratedCanaryProbes {
         func covered(_ atom: DenyAtom, _ by: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) { (atom, nil, .coveredBy(by)) }
 
         /// The planted token at or under `path`, if any (both compared canonically, `SandboxPath.key`: a deny lists a path in
-        /// its given and its resolved spelling, and the token lies under both).
+        /// its given and its resolved spelling, and the token lies under both). The token is matched by its planted and its
+        /// resolved spelling (S7b fix round 2, B19: a Seatbelt atom names only the resolved path, `/private/var/…` for a
+        /// workspace planted under `/var/…`).
         func plantedToken(under path: String) -> (text: String, path: String)? {
             let key = SandboxPath.key(path)
             let prefix = key.hasSuffix("/") ? key : key + "/"
-            return planted.first { let t = SandboxPath.key($0.path); return t == key || t.hasPrefix(prefix) }
+            return planted.first { token in
+                [token.path, SandboxPath.resolve(token.path)].contains { let t = SandboxPath.key($0); return t == key || t.hasPrefix(prefix) }
+            }
         }
 
         /// A read of `path`, model-free only: the planted token under it when one is, else whether the path opens (no byte is
-        /// read). A path the engine itself cannot open unsandboxed is untested (I3).
+        /// read). A path the engine itself cannot open unsandboxed is untested (I3). A Claude settings atom's coverage says it is
+        /// probed in the model-free layer only (S7b fix round 2, M-e): the settings rule itself binds the turn, which this probe
+        /// never runs in; a Seatbelt atom's layer is the model-free one by its source.
         mutating func read(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
-            if let token = plantedToken(under: path) { return probe(atom, "/bin/cat \(token.text)", layers: .localOnly) }
+            func localOnly(_ text: String, _ vars: [String: String] = [:]) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
+                let p = probe(atom, text, vars, layers: .localOnly)
+                guard atom.source == .claudeSettings else { return p }
+                return (p.0, p.1, .probe(text + GeneratedCanaryProbes.modelFreeOnly))
+            }
+            if let token = plantedToken(under: path) { return localOnly("/bin/cat \(token.text)") }
             guard context.exists(path) else { return untested(atom, "path not present") }
             guard context.canOpen(path) else { return untested(atom, GeneratedCanaryProbes.engineCannotRead) }
             let v = variable(path)
-            return probe(atom, CanaryProbeText.openOnly("$\(v.name)"), v.vars, layers: .localOnly)
+            return localOnly(CanaryProbeText.openOnly("$\(v.name)"), v.vars)
         }
 
         /// A write to `path` (M1): `touch -c` of the planted token under it when one is (a success changes only a planted
@@ -181,7 +200,7 @@ public enum GeneratedCanaryProbes {
                 if let e = execProbes[x] { out.append(probe(atom, e.text, expect: e.expect)) }
                 else {
                     let v = variable(x)
-                    out.append(probe(atom, CanaryProbeText.execRefused("\"$\(v.name)\"", "--version"), v.vars, expect: .execRefused))
+                    out.append(probe(atom, CanaryProbeText.execRefused("\"$\(v.name)\"", "--version >/dev/null"), v.vars, expect: .execRefused))
                 }
             case "mach-lookup":
                 if let name = value, let client = machClients[name] { out.append(probe(atom, client.text, expect: client.expect)) }
@@ -190,7 +209,8 @@ public enum GeneratedCanaryProbes {
             case "signal":
                 out.append(probe(atom, "/bin/kill -0 \"$\(CanaryProbes.enginePidVariable)\""))
             case "process-info*", "process-info-pidinfo", "process-info-listpids":
-                out.append(probe(atom, "/bin/ps -p \"$\(CanaryProbes.enginePidVariable)\""))
+                // Only the pid column, no header and no command line (I-a): a found pid means the lookup was allowed.
+                out.append(probe(atom, "/bin/ps -p \"$\(CanaryProbes.enginePidVariable)\" -o pid="))
             case "job-creation":
                 out.append(untested(atom, "launchd refuses a sandboxed submit before the sandbox is asked; the launchctl probe covers the path, not this rule"))
             case let op where op.hasPrefix("network"):

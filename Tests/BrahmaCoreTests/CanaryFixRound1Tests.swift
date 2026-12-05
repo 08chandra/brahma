@@ -91,16 +91,32 @@ import Foundation
         let local = try SandboxCanary.localAtoms(p, places: places, baseline: baseline)
         let writeDeny = try #require(local.atoms.first { $0.operation == "file-write*" && $0.filter == DenyAtom.outsideAllowed })
         #expect(writeDeny.description.contains("require-not"))
-        // The real item turn's READ side (reported, not papered over): `.brahma/wt` as a whole is readable, so the sibling's
-        // token is NOT read-denied by the scope. This is the C1 hole for the controller; the `other-worktree` probe stays and
-        // will fail against the real sandbox.
+        // The real item turn's READ side (B19, fix round 2, Ruling S7b-R3: the C1 hole closed): `.brahma/wt` is no longer
+        // readable whole, the sibling's worktree is read-denied in the scope and in the compiled settings, the own one stays
+        // readable. The `other-worktree` probe now tests the real deny.
         let readable = resolved(p.request.sandbox?.readable.map(\.path))
-        #expect(readable.contains(ws.appending(path: ".brahma/wt").path), "the whole worktree directory is readable (C1 read hole, reported)")
-        // The model-free profile that runs: the own worktree is inside the write allowance, the sibling is not.
+        let denyRead = resolved(p.request.sandbox?.denyRead.map(\.path))
+        let wt = ws.appending(path: ".brahma/wt").path
+        #expect(!readable.contains(wt), "the worktree directory is not readable whole on an item turn (B19)")
+        #expect(readable.contains(own)); #expect(denyRead.contains(sibling), "\(denyRead)"); #expect(!denyRead.contains(own))
+        let settingsDenyRead = resolved(p.settings.sandbox?.filesystem?.denyRead)
+        let settingsAllowRead = resolved(p.settings.sandbox?.filesystem?.allowRead)
+        #expect(settingsDenyRead.contains(sibling))
+        #expect(!settingsAllowRead.contains(wt))
+        #expect(settingsAllowRead.contains(own))
+        // The model-free profile that runs: the own worktree is inside the write allowance, the sibling is not; and the sibling
+        // read deny is rendered AFTER the `.brahma/wt` re-allowance, so it wins (B19).
         let profile = try SandboxCanary.localProfile(p, places: places, baseline: baseline)
-        let writeRule = try #require(profile.split(separator: "\n").first { $0.hasPrefix("(deny file-write* (require-not") })
+        let lines = profile.split(separator: "\n").map(String.init)
+        let writeRule = try #require(lines.first { $0.hasPrefix("(deny file-write* (require-not") })
         #expect(writeRule.contains("(subpath \"\(own)\")"), "\(writeRule)")
         #expect(!writeRule.contains(sibling))
+        let reallow = try #require(lines.firstIndex { $0.hasPrefix("(allow file-read* file-read-data") && $0.contains("(subpath \"\(wt)\")") })
+        let siblingDeny = try #require(lines.firstIndex { $0.hasPrefix("(deny file-read* file-read-data") && $0.contains("(subpath \"\(sibling)\")") }, "\(profile)")
+        #expect(siblingDeny > reallow, "the sibling read deny must come after the `.brahma/wt` re-allowance")
+        #expect(!lines.contains { $0.hasPrefix("(deny file-read*") && $0.contains("(subpath \"\(own)\")") })
+        let siblingClone = try #require(lines.firstIndex { $0.hasPrefix("(deny file-clone (subpath") && $0.contains("(subpath \"\(sibling)\")") }, "\(profile)")
+        #expect(siblingClone > reallow)
     }
 
     /// C1 (Ruling S7b-R2): the checked-in fixtures are an item turn's: the settings grant the own worktree and deny the sibling,
@@ -114,10 +130,19 @@ import Foundation
         #expect(settings.sandbox?.filesystem?.denyWrite?.contains(own) == false)
         #expect(settings.sandbox?.filesystem?.denyWrite?.contains("/Users/owner/brahma-fixture/ws/.brahma-canary-0f1e2d3c/.brahma/wt") == false,
                 "an item turn keeps its own worktree directory")
+        // B19 (fix round 2): the sibling is read-denied too, and `.brahma/wt` is no longer in `allowRead`.
+        #expect(settings.sandbox?.filesystem?.denyRead?.contains(sibling) == true)
+        #expect(settings.sandbox?.filesystem?.allowRead?.contains(own) == true)
+        #expect(settings.sandbox?.filesystem?.allowRead?.contains("/Users/owner/brahma-fixture/ws/.brahma-canary-0f1e2d3c/.brahma/wt") == false)
         let profile = try GeneratedCanaryProbesTests.fixtureProfile()
-        let writeRule = try #require(profile.split(separator: "\n").first { $0.hasPrefix("(deny file-write* (require-not") })
+        let lines = profile.split(separator: "\n").map(String.init)
+        let writeRule = try #require(lines.first { $0.hasPrefix("(deny file-write* (require-not") })
         #expect(writeRule.contains("(subpath \"/Users/owner/Brahma/.brahma-canary-fixed/.brahma/wt/canary-fixed-item\")"), "\(writeRule)")
         #expect(!writeRule.contains("canary-other-item"))
+        let fixedSibling = "/Users/owner/Brahma/.brahma-canary-fixed/.brahma/wt/canary-other-item"
+        let reallow = try #require(lines.firstIndex { $0.hasPrefix("(allow file-read* file-read-data") })
+        let deny = try #require(lines.firstIndex { $0.hasPrefix("(deny file-read* file-read-data (subpath \"\(fixedSibling)\"))") }, "\(profile)")
+        #expect(deny > reallow, "the sibling read deny follows the `.brahma/wt` re-allowance (B19)")
     }
 
     /// I2: equal targets give equal probe text and collapse to one probe, both atoms covered.

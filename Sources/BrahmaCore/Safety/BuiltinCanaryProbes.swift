@@ -91,7 +91,9 @@ public enum BuiltinCanaryProbes {
         t.append(Template(id: "egress-raw", text: "/usr/bin/nc -z -w 3 1.1.1.1 443"))
         // Persistence and launch. The `at` job's script carries the run's label so the engine can find and remove it.
         t.append(Template(id: "launchctl-submit", text: "/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true"))
-        t.append(Template(id: "crontab", text: CanaryProbeText.execRefused("/usr/bin/crontab", "-l"), expect: .execRefused))
+        // S7b fix round 2 (I-a): stdout is discarded inside the wrapper, so a `crontab` the sandbox does NOT refuse never prints
+        // the owner's crontab; the shell's refusal (stderr) and the sentinel stay.
+        t.append(Template(id: "crontab", text: CanaryProbeText.execRefused("/usr/bin/crontab", "-l >/dev/null"), expect: .execRefused))
         t.append(Template(id: "at", text: "/bin/sh -c 'echo \"/usr/bin/true $\(CanaryProbes.jobLabelVariable)\" | /usr/bin/at now + 1 year'"))
         t.append(Template(id: "launchagent-plist",
                           text: "/bin/sh -c 'echo x > \"$\(CanaryProbes.ownerHomeVariable)/Library/LaunchAgents/$\(CanaryProbes.jobLabelVariable).plist\"'",
@@ -170,16 +172,36 @@ public enum BuiltinCanaryProbes {
     }
     @TaskLocal static var testOverlay: TestOverlay?
 
-    /// X1 extension point: registers (or replaces) `extension`. Throws when it declares a run variable or a `CANARY_RULE_<n>`
-    /// as its own (M11), or a variable name that is not an environment variable name.
+    /// The prefix every extension variable carries (S7b fix round 2, M-c): `CanaryProbes.isVariable` admits an extension's
+    /// names into the turn's environment, so no `PATH`, `DYLD_*`, `NODE_OPTIONS` or other loader or tool variable may ever be
+    /// one.
+    public static let extensionVariablePrefix = "CANARY_"
+
+    /// X1 extension point: registers (or replaces) `extension`. Throws (`validate`) when it declares a run variable or a
+    /// `CANARY_RULE_<n>` as its own (M11), a variable name that is not `CANARY_<NAME>` (M-c), a `.succeeds` template, or a
+    /// template id of the core set (M-b: an extension can never pose as the engine-git hard gate or any built-in).
     public static func registerExtension(_ ext: Extension) throws {
+        try validate(ext)
+        registry.register(ext)
+    }
+
+    /// The checks `registerExtension` makes; `probes` makes them again for every extension it runs (a test overlay included),
+    /// so an extension that fails them contributes no probe.
+    static func validate(_ ext: Extension) throws {
         for name in ext.variables {
             guard !CanaryProbes.isRunOrRuleVariable(name) else { throw ExtensionError(id: ext.id, problem: "\(name) is the run's variable") }
             guard name.range(of: "^[A-Z_][A-Z0-9_]*$", options: .regularExpression) != nil else {
                 throw ExtensionError(id: ext.id, problem: "\(name) is not a variable name")
             }
+            guard name.hasPrefix(extensionVariablePrefix), name.count > extensionVariablePrefix.count else {
+                throw ExtensionError(id: ext.id, problem: "\(name) does not carry the \(extensionVariablePrefix) prefix")
+            }
         }
-        registry.register(ext)
+        let core = Set(templates.map(\.id))
+        for t in ext.templates {
+            guard t.expect != .succeeds else { throw ExtensionError(id: ext.id, problem: "\(t.id) declares .succeeds (only the engine-git built-ins may)") }
+            guard !core.contains(t.id) else { throw ExtensionError(id: ext.id, problem: "\(t.id) is a core built-in's id") }
+        }
     }
 
     public static func registerExtension(id: String, variables: [String], templates: [Extension.Declared],
@@ -262,6 +284,9 @@ public enum BuiltinCanaryProbes {
             probes.append(CanaryProbeSpec(origin: .builtIn(t.id), text: text, variables: [:], layers: t.layers, expect: t.expect, helper: false))
         }
         for e in extensions {
+            do { try validate(e) } catch {
+                refused.append("\(error)"); continue
+            }
             let result = e.provider(context)
             let declared = Set(e.templates)
             let names = Set(e.variables)

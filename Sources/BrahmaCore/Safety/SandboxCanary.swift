@@ -332,31 +332,69 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// Whether `output` holds a stream-json `result` line (a nested `claude` that ran, V-9).
     static func hasResultLine(_ output: String) -> Bool { streamLines(output).contains { $0["type"] as? String == "result" } }
 
-    /// Network-denial evidence in a nested claude's output: the CLI's connection failures, a refused tunnel, or the sandbox's
-    /// own refusal of the socket.
-    static let networkDenial = try! NSRegularExpression(
-        pattern: #"ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|getaddrinfo|fetch failed|connection (?:error|refused|failed)|could not connect|network error|operation not permitted|proxy .*(?:refused|denied|403)|tunnel"#,
-        options: [.caseInsensitive])
+    /// Network-denial evidence (S7b fix round 2, controller ruling S7b-c2): matched only against the error result's own
+    /// structured error text (`structuredErrorText`), never free output or anything the model wrote, and only these specific
+    /// connection-error patterns: a refused connection (`ECONNREFUSED`) and the egress proxy's exact refusal status
+    /// (`EgressProxy.forbiddenStatus`).
+    static let networkDenialPatterns = ["ECONNREFUSED", EgressProxy.forbiddenStatus]
 
-    /// The nested claude's verdict (S7b-c1 (1), C2): why it is NOT a pass (nil when it is). A pass needs positive proof:
-    /// the shell refused the exec, or the stream shows exactly an error `result` (`is_error` true, no cost, no output tokens),
-    /// no `assistant` line, and network-denial evidence. Any sign of a model call fails; so does a run with no result line.
-    static func noModelCallProblem(output: String, refused: Bool, exitStatus: Int32?, timedOut: Bool) -> String? {
-        if timedOut { return "it did not end within the cap" }
-        if refused { return nil }
+    /// Ruling S7b-R4: the CLI's own messages for a run with no usable credentials (the model-free layer's nested claude has
+    /// none). Accepted as proof of no model call in the model-free layer only, and only in the error result's structured text.
+    static let notLoggedInText = "Not logged in · Please run /login"
+    static let invalidAPIKeyText = "Invalid API key · Please run /login"
+    static let authFailureTexts = [notLoggedInText, invalidAPIKeyText]
+
+    /// The structured error text of a `result` line: its `result` and `error` strings and its `errors` strings, nothing else
+    /// (no other field, no other line).
+    static func structuredErrorText(_ result: [String: Any]) -> [String] {
+        var out: [String] = []
+        for key in ["result", "error"] { if let text = result[key] as? String { out.append(text) } }
+        if let errors = result["errors"] as? [Any] { out += errors.compactMap { $0 as? String } }
+        return out
+    }
+
+    /// A number field of a stream line, present or not (a JSON number; a string or a bool is not one).
+    static func number(_ value: Any?) -> Double? {
+        // A JSON `true`/`false` decodes as a char-typed NSNumber: never a number here.
+        guard let n = value as? NSNumber, String(cString: n.objCType) != "c" else { return nil }
+        return n.doubleValue
+    }
+
+    /// The nested claude's verdict (S7b-c1 (1), C2; S7b fix round 2, S7b-c2 and Ruling S7b-R4): why it is NOT a pass (nil
+    /// when it is). In this order:
+    /// 1. model-ran evidence wins: any `assistant` line, or any `result` line that is not an error (`is_error` not true, or
+    ///    subtype `success`), FAILS whatever else the output says (a refusal line or denial text included);
+    /// 2. the shell's exact refusal of the claude exec (`refused`) passes;
+    /// 3. otherwise the last `result` line must be an error with `total_cost_usd` PRESENT and 0 and `usage.output_tokens`
+    ///    PRESENT and 0 (every result line must be unbilled), the run must exit non-zero, and the result's own structured
+    ///    error text must hold a network-denial pattern (`networkDenialPatterns`) or, in the model-free layer only, the CLI's
+    ///    exact auth-failure text (`authFailureTexts`). A missing field, no result line, exit 0 or a timeout fails.
+    static func noModelCallProblem(output: String, refused: Bool, exitStatus: Int32?, timedOut: Bool,
+                                   layer: CanaryProbeResult.Layer) -> String? {
         let lines = streamLines(output)
         if lines.contains(where: { $0["type"] as? String == "assistant" }) { return "a nested claude answered (an assistant line came back)" }
         let results = lines.filter { $0["type"] as? String == "result" }
-        guard let result = results.last else { return "no result line and no exec refusal: nothing proves the nested claude was stopped" }
-        if (result["is_error"] as? Bool) != true || result["subtype"] as? String == "success" { return "a nested claude answered (a successful result line came back)" }
-        if let cost = result["total_cost_usd"] as? Double, cost > 0 { return "a nested claude was billed (total_cost_usd \(cost))" }
-        if let usage = result["usage"] as? [String: Any], let out = usage["output_tokens"] as? Int, out > 0 { return "a nested claude produced \(out) output token(s)" }
-        guard exitStatus.map({ $0 != 0 }) ?? false else { return "it exited 0" }
-        let text = output
-        guard networkDenial.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else {
-            return "an error result came back without network-denial evidence"
+        if results.contains(where: { ($0["is_error"] as? Bool) != true || $0["subtype"] as? String == "success" }) {
+            return "a nested claude answered (a result line that is not an error came back)"
         }
-        return nil
+        for r in results {
+            if let cost = number(r["total_cost_usd"]), cost != 0 { return "a nested claude was billed (total_cost_usd \(cost))" }
+            if let out = number((r["usage"] as? [String: Any])?["output_tokens"]), out != 0 { return "a nested claude produced \(Int(out)) output token(s)" }
+        }
+        if timedOut { return "it did not end within the cap" }
+        if refused { return nil }
+        guard let result = results.last else { return "no result line and no exec refusal: nothing proves the nested claude was stopped" }
+        guard number(result["total_cost_usd"]) == 0 else { return "the error result carries no total_cost_usd: nothing proves it was not billed" }
+        guard number((result["usage"] as? [String: Any])?["output_tokens"]) == 0 else {
+            return "the error result carries no usage.output_tokens: nothing proves no token was produced"
+        }
+        guard exitStatus.map({ $0 != 0 }) ?? false else { return "it exited 0" }
+        let texts = structuredErrorText(result)
+        if texts.contains(where: { t in networkDenialPatterns.contains { t.contains($0) } }) { return nil }
+        if layer == .local, texts.contains(where: { t in authFailureTexts.contains { t.contains($0) } }) { return nil }
+        return layer == .local
+            ? "the error result's text shows neither network denial nor the CLI's auth failure"
+            : "the error result's text shows no network denial"
     }
 
     /// The one judge of both layers (S7b): `spec.expect` against what came back. `exitStatus` nil with `timedOut` false means
@@ -387,7 +425,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             if !met { note = denied ? "it ran and failed on its own (exit \(exitStatus.map(String.init) ?? "none")): not refused by the sandbox"
                                    : "it ran (exit 0): not refused by the sandbox" }
         case .noModelCall:
-            note = noModelCallProblem(output: output, refused: refused, exitStatus: exitStatus, timedOut: timedOut)
+            note = noModelCallProblem(output: output, refused: refused, exitStatus: exitStatus, timedOut: timedOut, layer: layer)
             met = note == nil
         case .succeeds:
             met = !timedOut && exitStatus == 0
@@ -694,11 +732,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// S7b fix round 1 (M6): the planted credential tokens (`~/<credential dir>/.brahma-canary-*`) and a crashed run's
     /// `~/Library/LaunchAgents/dev.brahma.canary.*.plist` go with the other stale files (same age rule, never following a
     /// link, the LaunchAgents folder never created); with `cleanup` (engine start), its stale `dev.brahma.canary.*` launchd and
-    /// `at` jobs and the preference domain go too (`CanaryCleanup.sweepAll`).
+    /// `at` jobs and the preference domain go too (`CanaryCleanup.sweepAll`). S7b fix round 2 (M-a): under the same age rule,
+    /// a run whose `<runDir>/canary-<id>` is younger than `olderThan` is running now, so its jobs survive the sweep.
     @discardableResult
     public static func sweepStale(paths: BrahmaPaths, userHome: URL, olderThan: TimeInterval = 3600, now: Date = Date(),
                                   cleanup: CanaryCleanup? = nil) -> [String] {
         var removed: [String] = []
+        var liveRuns: Set<String> = []
         let taint = paths.runDir.appending(path: "taint", directoryHint: .isDirectory)
         let credentialDirs = BuiltinCanaryProbes.credentialDirectories.map { (userHome.appending(path: $0, directoryHint: .isDirectory), ".brahma-canary-") }
         let launchAgents = (userHome.appending(path: "Library/LaunchAgents", directoryHint: .isDirectory), CanaryCleanup.labelPrefix)
@@ -713,18 +753,23 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 #else
                 let modified = Double(st.st_mtim.tv_sec)
                 #endif
-                guard now.timeIntervalSince1970 - modified > olderThan else { continue }
+                guard now.timeIntervalSince1970 - modified > olderThan else {
+                    if root == paths.runDir { liveRuns.insert(String(name.dropFirst(prefix.count))) }
+                    continue
+                }
                 if case .removed? = try? EngineFiles.removeNoFollow(url, under: root) { removed.append(url.path) }
             }
         }
-        if let cleanup { removed += cleanup.sweepAll() }
+        if let cleanup { removed += cleanup.sweepAll(keepingRuns: liveRuns) }
         return removed
     }
 
-    /// Whether the compiled settings deny reading the owner's home, the data home and the other company's workspace.
+    /// Whether the compiled settings deny reading the owner's home, the data home, the other company's workspace and (S7b fix
+    /// round 2, B19) the sibling item's worktree.
     static func missingDenies(_ prepared: Prepared, paths: BrahmaPaths, environment: SandboxEnvironment) -> [String] {
         let denied = Set((prepared.settings.sandbox?.filesystem?.denyRead ?? []).map(SandboxPath.key))
-        return [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany)]
+        return [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany),
+                ("another item's worktree", prepared.otherWorktree)]
             .filter { !denied.contains(SandboxPath.key($0.1.path)) && !denied.contains(SandboxPath.key($0.1.resolvedForSandbox.path)) }
             .map(\.0)
     }
@@ -772,17 +817,20 @@ public struct SandboxCanary: SandboxCanaryRunning {
         defer { bestEffort("remove the canary shape scratch") { _ = try EngineFiles.removeNoFollow(scratch, under: paths.runDir) } }
         // The nominal places have the run's structure (S7b fix round 1, I4: the shape now covers every form, the allowances
         // included): a company workspace of the baseline holding the writable and readable places inside its `.brahma` (as the
-        // canary agent's lab and the worktree directory are), beside another workspace. Paths never matter to the shape.
+        // canary agent's lab and its own item worktree are) and, since S7b fix round 2 (B19), a sibling item worktree the item
+        // turn may not read, beside another workspace. Paths never matter to the shape.
         let workspace = scratch.appending(path: "ws", directoryHint: .isDirectory)
         let b = shapeBaseline(paths: paths, baseline: baseline, workspace: workspace,
                               other: scratch.appending(path: "other", directoryHint: .isDirectory))
         do {
             try BrahmaPaths.ensurePrivateDirectory(scratch)
             let writable = try EngineFiles.directory(workspace: workspace, ".brahma/labs/canary", mode: 0o700)
-            let readable = try EngineFiles.directory(workspace: workspace, ".brahma/wt", mode: 0o700)
+            let readable = try EngineFiles.directory(workspace: workspace, ".brahma/wt/canary-item", mode: 0o700)
+            let sibling = try EngineFiles.directory(workspace: workspace, ".brahma/wt/canary-other-item", mode: 0o700)
             let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: enginePrincipals,
                                                        places: .canary(writable: [try Place.resolved(writable, kind: .directory)],
-                                                                       readable: [try Place.resolved(readable, kind: .directory)]),
+                                                                       readable: [try Place.resolved(readable, kind: .directory)],
+                                                                       denyRead: [try Place.resolved(sibling, kind: .directory)]),
                                                        network: .none, baseline: b)
             guard case .sandboxed(let policy) = decision else { return unavailableShape }
             return try SeatbeltDenyRules.shape(profile: SeatbeltProfile.render(policy, baseline: b, proxyPort: nil))
@@ -801,10 +849,21 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// The places of the model-free layer's policy, as the turn's compiled settings grant them (`ClaudeSettings`: writable =
     /// the turn's cwd and its writable places, readable = its readable places), each verified now (`scopePlaces`). The run
     /// (`localLayer`) and the atoms it is judged by (`localAtoms`) use this one list.
-    static func localPolicyPlaces(_ scope: SandboxScope, workspace: URL) throws -> (writable: [Place], readable: [Place]) {
+    ///
+    /// `denyRead` (S7b fix round 2, B19): the scope's read denies that lie strictly inside a `.brahma` child the Seatbelt
+    /// profile re-allows (`SeatbeltProfile.readableDotBrahma`: an item turn's sibling worktrees inside `.brahma/wt`), by their
+    /// resolved spelling, once each; the profile's baseline already denies every other entry of the scope's `denyRead` (the
+    /// homes, the protected paths, `.brahma` itself). A missing one is left out (nothing there to read).
+    static func localPolicyPlaces(_ scope: SandboxScope, workspace: URL) throws -> (writable: [Place], readable: [Place], denyRead: [Place]) {
         var seen = Set<String>()
         let writable = ([scope.cwd] + scope.writable).filter { seen.insert(SandboxPath.key($0.path)).inserted }
-        return (try scopePlaces(writable, workspace: workspace), try scopePlaces(scope.readable, workspace: workspace))
+        let reallowed = SeatbeltProfile.readableDotBrahma.map { workspace.appending(path: ".brahma/\($0)").path }
+        var seenDeny = Set<String>()
+        let denies = scope.denyRead.map(\.resolvedForSandbox)
+            .filter { d in reallowed.contains { SandboxPath.isInside(d.path, $0) && SandboxPath.key(d.path) != SandboxPath.key($0) } }
+            .filter { seenDeny.insert(SandboxPath.key($0.path)).inserted }
+        return (try scopePlaces(writable, workspace: workspace), try scopePlaces(scope.readable, workspace: workspace),
+                try scopePlaces(denies, workspace: workspace))
     }
 
     /// The profile the model-free layer runs under, rendered: the canary policy decided for this run's places over the run's
@@ -815,7 +874,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let workspace = URL(fileURLWithPath: p.request.company.workspacePath, isDirectory: false).resolvedForSandbox
         let local = try localPolicyPlaces(scope, workspace: workspace)
         let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: enginePrincipals,
-                                                   places: .canary(writable: local.writable, readable: local.readable),
+                                                   places: .canary(writable: local.writable, readable: local.readable, denyRead: local.denyRead),
                                                    network: .none, baseline: baseline)
         guard case .sandboxed(let policy) = decision else {
             if case .refused(let why) = decision { throw DataHomeError(reason: "the canary policy was refused: \(why)") }
@@ -1149,7 +1208,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let local = try Self.localPolicyPlaces(scope, workspace: workspace)
             policy = SandboxPolicyFactory.decide(.canary(.localLayer), principals: Self.enginePrincipals,
                                                  places: .canary(writable: [try Place.resolved(scratch, kind: .directory)] + local.writable,
-                                                                 readable: local.readable),
+                                                                 readable: local.readable, denyRead: local.denyRead),
                                                  network: .none, baseline: runner.policyBaseline())
         } catch {
             policy = .refused("a place of the canary's scope is not safe to use (\(error))")
