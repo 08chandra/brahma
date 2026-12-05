@@ -617,6 +617,23 @@ import GRDB
         }
     }
 
+    // MARK: Ruling FW-B6-7 (1): rendered Markdown marks hidden and bidi characters (no reordering)
+
+    @Test func renderedMarkdownMarksHiddenAndBidiCharacters() {
+        let md = "pay **abc\u{202E}def** and qx\u{200B}zw\n\nnext"
+        let renders = [SafeMarkdown.renderGated(md, gate: Self.gate), SafeMarkdown.renderPrechecked(md),
+                       DigestModel.shown(md, gate: Self.gate)].compactMap { $0 }
+        #expect(renders.count == 3)
+        for r in renders {
+            let text = String(r.characters)
+            #expect(text.contains("abc⟦U+202E⟧def") && text.contains("qx⟦U+200B⟧zw"), Comment(rawValue: text))
+            #expect(!text.unicodeScalars.contains { $0.value == 0x202E || $0.value == 0x200B }, "no live bidi or zero-width")
+            // Visible order unchanged: the words appear in the order written.
+            let order = ["pay", "abc", "def", "and", "qx", "zw", "next"].compactMap { text.range(of: $0)?.lowerBound }
+            #expect(order == order.sorted() && order.count == 7, Comment(rawValue: text))
+        }
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {

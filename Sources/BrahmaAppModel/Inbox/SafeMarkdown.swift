@@ -34,13 +34,29 @@ public enum SafeMarkdown {
     /// Ruling FW-B6-6: the one way the app renders Markdown: nil when the raw or the rendered text holds a stored value.
     public static func renderGated(_ markdown: String, gate: GlobalSearch.TextGate) -> AttributedString? {
         let rendered = render(markdown)
-        return gate.holdsSecret(markdown) || gate.holdsSecret(String(rendered.characters)) ? nil : rendered
+        return gate.holdsSecret(markdown) || gate.holdsSecret(String(rendered.characters)) ? nil : marked(rendered)
+    }
+
+    /// Ruling FW-B6-7: every hidden or bidi character of rendered text (`InvisibleMarkers.isHidden`, line breaks aside) as its
+    /// `⟦U+XXXX⟧` marker, each run keeping its attributes: nothing the renderer shows can reorder or hide text. Applied after the
+    /// gate (which checks the unmarked text).
+    static func marked(_ rendered: AttributedString) -> AttributedString {
+        func hidden(_ s: Unicode.Scalar) -> Bool { s.value != 0x0A && InvisibleMarkers.isHidden(s) }
+        var out = AttributedString()
+        for run in rendered.runs {
+            let piece = String(rendered[run.range].characters)
+            guard piece.unicodeScalars.contains(where: hidden) else { out += AttributedString(rendered[run.range]); continue }
+            var text = ""
+            for s in piece.unicodeScalars { if hidden(s) { text += InvisibleMarkers.marker(s) } else { text.unicodeScalars.append(s) } }
+            out += AttributedString(text, attributes: run.attributes)
+        }
+        return out
     }
 
     /// Ruling FW-B6-6: renders text the model has ALREADY gated raw and rendered (`SafeMarkdown.holdsSecret`): a KB page's
     /// `RefBodies.kbMarkdown` and a Handbook section of `HandbookPresentation.blocks(_:gate:)`, withheld whole when either
     /// form held a value. Any other text goes through `renderGated`.
-    public static func renderPrechecked(_ markdown: String) -> AttributedString { render(markdown) }
+    public static func renderPrechecked(_ markdown: String) -> AttributedString { marked(render(markdown)) }
 
     /// Ungated rendering: internal, so no app view can skip the gate (`renderGated`, `holdsSecret`).
     static func render(_ markdown: String) -> AttributedString {
@@ -82,7 +98,7 @@ public enum SafeMarkdown {
     /// Reads `documentPath` (relative to the workspace, or absolute) with symlinks followed, requires it to lie inside the
     /// workspace and to be a small regular text file, and renders it.
     public static func load(documentPath: String, workspace: String) -> Result<AttributedString, SafeMarkdownError> {
-        loadText(documentPath: documentPath, workspace: workspace).map(render)
+        loadText(documentPath: documentPath, workspace: workspace).map { marked(render($0)) }
     }
 
     /// The document's text under the same checks as `load` (inside the workspace, a regular file, size-capped, UTF-8, no NUL):
