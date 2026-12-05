@@ -63,6 +63,12 @@ public enum SafeMarkdown {
     /// Reads `documentPath` (relative to the workspace, or absolute) with symlinks followed, requires it to lie inside the
     /// workspace and to be a small regular text file, and renders it.
     public static func load(documentPath: String, workspace: String) -> Result<AttributedString, SafeMarkdownError> {
+        loadText(documentPath: documentPath, workspace: workspace).map(render)
+    }
+
+    /// The document's text under the same checks as `load` (inside the workspace, a regular file, size-capped, UTF-8, no NUL):
+    /// re-review 2, I-A gates it against the stored values before it is rendered.
+    public static func loadText(documentPath: String, workspace: String) -> Result<String, SafeMarkdownError> {
         let trimmed = documentPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { return .failure(.notFound) }
         let root = URL(fileURLWithPath: workspace).standardizedFileURL.resolvingSymlinksInPath()
@@ -82,6 +88,6 @@ public enum SafeMarkdown {
         guard let data = try? handle.read(upToCount: maxBytes + 1) else { return .failure(.notFound) }
         guard data.count <= maxBytes else { return .failure(.tooLarge) }
         guard !data.contains(0), let text = String(data: data, encoding: .utf8) else { return .failure(.notText) }
-        return .success(render(text))
+        return .success(text)
     }
 }

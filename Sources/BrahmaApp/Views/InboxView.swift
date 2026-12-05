@@ -48,10 +48,8 @@ struct InboxView: View {
     }
 
     @ViewBuilder private func card(_ row: InboxRow) -> some View {
-        // The Inbox's own deploy, human-task and access cards are drawn only from the gated copy (Rulings FW-B6-3/3b); other
-        // rows keep their own card (their document is read here).
-        let live = row.kind == .deploy || row.kind == .humanTask || row.kind == .grant
-        InboxRowCard(model: model, row: row, gated: live ? gate.map { model.gatedAskCard(row: row, gate: $0) } : nil, gateRead: gateRead)
+        // Rulings FW-B6-3/3b and re-review 2 I-A: every Inbox row is drawn only from its gated copy.
+        InboxRowCard(model: model, row: row, gated: gate.map { model.gatedAskCard(row: row, gate: $0) }, gateRead: gateRead)
     }
 }
 
@@ -185,6 +183,8 @@ private struct InboxCard: View {
     @State private var rescindNote = ""
     @State private var busy = false
     @State private var document: Result<AttributedString, SafeMarkdownError>?
+    /// Re-review 2, I-A: the proposal document holds a stored value (or the values can't be read): not shown, read-only.
+    @State private var documentWithheld = false
     /// A pending question from an agent takes dropped files as (part of) the answer.
     @State private var drops: ResourceDropModel?
 
@@ -199,7 +199,7 @@ private struct InboxCard: View {
             brief
             documentView
             fileVouchSides
-            if readOnly { HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind) } else { controls }
+            if readOnly || documentWithheld { HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -207,12 +207,16 @@ private struct InboxCard: View {
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
         .overlay(alignment: .leading) { Rectangle().fill(accent).frame(width: 2) }
         .task(id: "\(row.documentPath ?? "")|\(row.documentChanged)") {
-            document = row.section == .recent ? nil : model.document(for: row)
+            // Re-review 2, I-A: the document is read through the stored values; one holding a value is withheld, read-only.
+            if row.section == .recent { document = nil; documentWithheld = false; return }
+            let gated = await model.gatedDocument(for: row)
+            document = gated.result
+            documentWithheld = gated.withheld
         }
         .task(id: row.canAnswer) {
             drops = row.canAnswer ? ResourceDropModel(app: model, context: .inbox(askId: row.id), defaults: model.dropDefaults) : nil
         }
-        .resourceDrops(drops, enabled: row.canAnswer && !readOnly) { sendAnswer() }
+        .resourceDrops(drops, enabled: row.canAnswer && !readOnly && !documentWithheld) { sendAnswer() }
         .alert("The document changed after it was proposed. Approve the current version?", isPresented: $confirmChanged) {
             Button("Approve") { decide(true, acknowledgeChange: true) }
             Button("Cancel", role: .cancel) {}
@@ -328,7 +332,11 @@ private struct InboxCard: View {
     // MARK: Document
 
     @ViewBuilder private var documentView: some View {
-        if let document {
+        if documentWithheld {
+            label("Document")
+            Text(verbatim: "(withheld: the document holds one of your stored values, or they can't be read)")
+                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+        } else if let document {
             label("Document")
             switch document {
             case .success(let text):

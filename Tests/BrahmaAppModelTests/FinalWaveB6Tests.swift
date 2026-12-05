@@ -150,7 +150,8 @@ import GRDB
         let gate = GlobalSearch.TextGate(knownValues: [(name: "V", value: value)])
         let gated = AppModel.gatedInboxRow(row, gate: gate)
         #expect(gated.summary == RefBodies.withheldText && gated.details == RefBodies.withheldText)
-        #expect(gated.options.map(\.label) == [RefBodies.withheldLine] && gated.documentPath == nil)
+        // Re-review 2, I-A: the document path is kept; the document itself is gated when it is read (`gatedDocument`).
+        #expect(gated.options.map(\.label) == [RefBodies.withheldLine] && gated.documentPath == "docs/vendor.md")
         #expect(AppModel.gatedInboxRow(row, gate: Self.gate).summary == "the old one leaks \(value)")
 
         var snap = ReleasesSnapshot.empty
@@ -526,6 +527,40 @@ import GRDB
         let access = try source("AccessCardView.swift")
         #expect(!access.contains("Text(verbatim: row.summary)") && !access.contains("Text(verbatim: details)"), "secret request blocks")
         #expect(!access.contains("value: card.reason"), "the access reason is a marked block, not a grid string")
+    }
+
+    // MARK: Re-review 2, I-A: every Inbox row is drawn from its gated card; the document is gated too
+
+    /// With no gated card (the stored values not read yet, or unreadable) no row of any kind falls back to its raw text: it
+    /// is `unchecked`, pending or not.
+    @Test func everyInboxRowNeedsItsGatedCard() throws {
+        for kind in [AskKind.other, .info, .request, .engineAlert, .prd] {
+            let row = try Self.inboxRow(LiveCardsTests.ask(kind, title: "T \(kind)", payload: nil))
+            let choice = InboxCardChoice.choose(row: row, gated: nil, isFileRequest: false)
+            #expect(choice == .unchecked && !choice.offersApprove, Comment(rawValue: "\(kind)"))
+        }
+    }
+
+    /// The proposal document is read through the owner's stored values: one holding a value is withheld (and the card is
+    /// read-only); a clean one renders.
+    @Test func proposalDocumentIsGated() async throws {
+        let w = try await WorkWorld.make()
+        let value = "zq8-" + "plain-33"
+        try w.store.setSecret(companyId: w.company.id, name: "DOC_KEY", value: value, isTest: false, vault: w.model.secretVault)
+        _ = try w.store.reloadRedactorIfNeeded(vault: w.model.secretVault)
+        await w.model.selectCompany(w.company.id)
+        await w.refresh()
+        let docs = URL(fileURLWithPath: w.model.work.workspace).appending(path: "docs")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try "# Plan\nuse \(value) here\n".write(to: docs.appending(path: "hot.md"), atomically: true, encoding: .utf8)
+        try "# Plan\nall clean\n".write(to: docs.appending(path: "clean.md"), atomically: true, encoding: .utf8)
+        let hot = try Self.inboxRow(LiveCardsTests.ask(.prd, title: "PRD", payload: AskPayload(documentPath: "docs/hot.md")))
+        let clean = try Self.inboxRow(LiveCardsTests.ask(.prd, title: "PRD", payload: AskPayload(documentPath: "docs/clean.md")))
+        let hidden = await w.model.gatedDocument(for: hot)
+        #expect(hidden.withheld && hidden.result == nil)
+        let shown = await w.model.gatedDocument(for: clean)
+        #expect(!shown.withheld)
+        if case .success = shown.result {} else { Issue.record("the clean document renders: \(String(describing: shown.result))") }
     }
 
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no

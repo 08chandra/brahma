@@ -139,8 +139,8 @@ approver, who may be the CEO or another executive, before they reach you. Ask li
 rejected, answered, rescinded or expired, with reminders to you at 1 and 3 active days. `brahma inbox` lists asks;
 `brahma approve`, `answer` and `rescind` decide them (rescinding reverses what the ask started; for a sprint plan it
 cancels the sprint). If a proposed document changes after it was proposed, approval requires acknowledging the change.
-In the app, a deploy, human-task or access-request card shows every agent-written field checked against your stored
-values. When a field holds one of them (a deploy's commands, an access request's value or role, a task's post text or a
+In the app, every Inbox card (and a proposal's document) shows every agent-written field checked against your stored
+values, with hidden and bidi characters drawn as visible markers. When a field holds one of them (a deploy's commands, an access request's value or role, a task's post text or a
 field prefix, or the ask's own summary, details or proposal), the card is read-only and names the commands: read it in full
 with `brahma inbox show <co> A-<n>` (your stored secrets redacted by name, hidden characters marked), then decide it.
 A card whose details can't be shown or checked is read-only too; none of them falls back to a card with Approve.

@@ -21,6 +21,14 @@ public struct RefAskCard: Equatable, Sendable {
     public var actionable: Bool
 }
 
+/// Re-review 2, I-A: an ask's proposal document as a card shows it (`AppModel.gatedDocument`).
+public struct GatedDocument: Sendable {
+    /// The rendered document (or why it can't be shown); nil without one, or when withheld.
+    public var result: Result<AttributedString, SafeMarkdownError>?
+    /// It holds a stored value (or the values can't be read): not shown, and the card is read-only.
+    public var withheld: Bool
+}
+
 public struct RefItemCard: Equatable, Sendable {
     /// The backlog row (title, blocked reason, review flags, people, team and sprint gated).
     public var row: ItemRow
@@ -76,12 +84,25 @@ extension AppModel {
     }
 
     /// The Inbox card of ask `askId` (`InboxRowCard`), its row gated: summary, question, details, options, recommendation,
-    /// stakes, proposal and the decided/internal lines. The proposal's document is left to the Inbox (nil here: it is read
-    /// there, not in a ref body). B6 fix round 1 (I-1): a deploy, human-task or grant ask's live card is a gated copy too
+    /// stakes, proposal and the decided/internal lines. The proposal's document is read through the stored values when the
+    /// card shows it (`gatedDocument`, re-review 2 I-A). B6 fix round 1 (I-1): a deploy, human-task or grant ask's live card is a gated copy too
     /// (`gatedDeployCard`, `gatedHumanTaskCard`, `gatedAccessCard`), never the Inbox's own card.
     public func refAskRow(askId: String) async -> RefAskCard? {
         guard let row = inboxRows.first(where: { $0.id == askId }), let gate = await cardGate() else { return nil }
         return gatedAskCard(row: row, gate: gate)
+    }
+
+    /// Re-review 2, I-A: the proposal document of `row`, read through the owner's stored values. `withheld` when its text holds
+    /// one, or when the values can't be read (fail closed): nothing of it is shown and the card is read-only.
+    public func gatedDocument(for row: InboxRow) async -> GatedDocument {
+        guard let path = row.documentPath else { return GatedDocument(result: nil, withheld: false) }
+        guard let gate = await cardGate() else { return GatedDocument(result: nil, withheld: true) }
+        switch SafeMarkdown.loadText(documentPath: path, workspace: work.workspace) {
+        case .failure(let e): return GatedDocument(result: .failure(e), withheld: false)
+        case .success(let text):
+            if gate.holdsSecret(text) { return GatedDocument(result: nil, withheld: true) }
+            return GatedDocument(result: .success(SafeMarkdown.render(text)), withheld: false)
+        }
     }
 
     /// Ruling FW-B6-5: what a read-only card says in place of its actions: the exact Terminal commands that print ask `ref` in
@@ -178,8 +199,8 @@ extension AppModel {
     }
 
     /// The gated row and whether any of its fields was withheld (Ruling FW-B6-3b (b): the card is then read-only). The original
-    /// `documentChanged` is kept (FW-B6-3b (c): approving still asks to acknowledge the change); the document itself is left to
-    /// the Inbox's own read (`documentPath` nil).
+    /// `documentChanged` is kept (FW-B6-3b (c): approving still asks to acknowledge the change), and so is `documentPath`: the
+    /// document itself is gated when it is read (`gatedDocument`, re-review 2 I-A).
     nonisolated static func gatedInboxRowWithholding(_ row: InboxRow, gate: GlobalSearch.TextGate) -> (row: InboxRow, withheld: Bool) {
         var withheld = false
         func one(_ s: String) -> String {
@@ -205,7 +226,7 @@ extension AppModel {
             AskOption(label: one(o.label), pros: block(o.pros), cons: block(o.cons), effort: one(o.effort), risk: one(o.risk))
         }
         r.fileVouchSides = row.fileVouchSides.map { side in var side = side; side.shown = one(side.shown); return side }
-        r.documentPath = nil
+        // Re-review 2, I-A: the document path is kept; the document is gated when it is read (`gatedDocument`).
         return (r, withheld)
     }
 

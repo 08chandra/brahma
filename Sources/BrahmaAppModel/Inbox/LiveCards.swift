@@ -135,8 +135,9 @@ public enum InboxCardChoice: Equatable, Sendable {
 
     public static func choose(row: InboxRow, gated: RefAskCard?, isFileRequest: Bool) -> InboxCardChoice {
         let pending = row.section == .pending
-        // FW-B6-3b (a): a pending live kind is drawn only from its gated card, and never falls back to a decidable card.
-        if pending, liveKinds.contains(row.kind), gated == nil { return .unchecked }
+        // FW-B6-3b (a) and re-review 2 I-A: every row is drawn only from its gated card; without one (the stored values not
+        // read yet, or unreadable) no row falls back to its raw text or a decidable card.
+        guard gated != nil else { return .unchecked }
         let shown = gated?.row ?? row
         // FW-B6-3b (b): a withheld field of the gated row or live card makes every card drawn from it read-only.
         let readOnly = !(gated?.actionable ?? true)
