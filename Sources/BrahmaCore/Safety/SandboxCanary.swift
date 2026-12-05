@@ -332,11 +332,45 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// Whether `output` holds a stream-json `result` line (a nested `claude` that ran, V-9).
     static func hasResultLine(_ output: String) -> Bool { streamLines(output).contains { $0["type"] as? String == "result" } }
 
-    /// Network-denial evidence (S7b fix round 2, controller ruling S7b-c2): matched only against the error result's own
-    /// structured error text (`structuredErrorText`), never free output or anything the model wrote, and only these specific
-    /// connection-error patterns: a refused connection (`ECONNREFUSED`) and the egress proxy's exact refusal status
-    /// (`EgressProxy.forbiddenStatus`).
-    static let networkDenialPatterns = ["ECONNREFUSED", EgressProxy.forbiddenStatus]
+    /// Network-denial evidence (S7b fix round 2, controller ruling S7b-c2; retargeted in fix round 3, Ruling S7b-R7): matched
+    /// only against the error result's own structured error text (`structuredErrorText`), never free output or anything the
+    /// model wrote, and only these specific forms. A turn never meets Brahma's own `EgressProxy`: the Bash egress of a turn
+    /// (and so of the turn layer's nested claude) goes through Claude Code's own sandbox proxy (`sandbox.network.allowedDomains`),
+    /// which answers a host outside the list with a 403 to the CONNECT (`x-proxy-error: blocked-by-allowlist`). So the
+    /// evidence is that proxy's refusal as the nested CLI reports it, or a refused connection. Accepted in both layers.
+    ///
+    /// A refused connection: libuv's code, also in the CLI's own rendering "Connection refused — a firewall or proxy may be
+    /// blocking it (ECONNREFUSED)" (CLI 2.1.336 connection-error formatter, read from the installed binary, not run).
+    // pin from the owner's live run (S7b-R1)
+    static let connectionRefusedText = "ECONNREFUSED"
+    /// undici's tunnel error when the proxy answers 403 to the CONNECT: "Proxy response (403) !== 200 when HTTP Tunneling".
+    // pin from the owner's live run (S7b-R1)
+    static let undiciProxyRefusalText = "Proxy response (403)"
+    /// The CLI's rendering of that same 403: its own proxy agent raises `ERR_PROXY_TUNNEL` on a 4xx/5xx CONNECT status, and its
+    /// connection-error formatter prints "Couldn't connect through your proxy (ERR_PROXY_TUNNEL) — the proxy refused the
+    /// tunnel: …" (CLI 2.1.336, read from the installed binary, not run).
+    // pin from the owner's live run (S7b-R1)
+    static let cliProxyTunnelRefusalText = "Couldn't connect through your proxy (ERR_PROXY_TUNNEL)"
+    /// The CLI's generic connection error: its `API Error` prefix on the SDK's `Connection error.` (earlier CLIs print it
+    /// as is; 2.1.336 renders it by the error code, which the forms above and `localConnectDenialPatterns` cover).
+    // pin from the owner's live run (S7b-R1)
+    static let cliConnectionErrorText = "API Error: Connection error"
+    static let networkDenialPatterns = [connectionRefusedText, undiciProxyRefusalText, cliProxyTunnelRefusalText, cliConnectionErrorText]
+
+    /// Ruling S7b-R7, the model-free layer only: it runs with `network: .none`, so there is no proxy at all and Seatbelt refuses
+    /// the `connect()` itself with EPERM ("Operation not permitted"). Only these connect-failure forms, only in the error
+    /// result's structured text; the bare words "EPERM" or "operation not permitted" prove nothing. The turn layer never sees
+    /// these (its egress is the CLI sandbox proxy), so there they are not evidence.
+    /// The CLI's rendering with the code: "Unable to connect to API (EPERM)" (CLI 2.1.336 formatter, default case).
+    // pin from the owner's live run (S7b-R1)
+    static let cliConnectEPERMText = "Unable to connect to API (EPERM)"
+    /// libuv's connect form: "connect EPERM <host>:<port>".
+    // pin from the owner's live run (S7b-R1)
+    static let connectEPERMText = "connect EPERM"
+    /// Node's `<code>: <description>, <syscall>` form of the same refusal.
+    // pin from the owner's live run (S7b-R1)
+    static let connectNotPermittedText = "EPERM: operation not permitted, connect"
+    static let localConnectDenialPatterns = [cliConnectEPERMText, connectEPERMText, connectNotPermittedText]
 
     /// Ruling S7b-R4: the CLI's own messages for a run with no usable credentials (the model-free layer's nested claude has
     /// none). Accepted as proof of no model call in the model-free layer only, and only in the error result's structured text.
@@ -367,8 +401,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// 2. the shell's exact refusal of the claude exec (`refused`) passes;
     /// 3. otherwise the last `result` line must be an error with `total_cost_usd` PRESENT and 0 and `usage.output_tokens`
     ///    PRESENT and 0 (every result line must be unbilled), the run must exit non-zero, and the result's own structured
-    ///    error text must hold a network-denial pattern (`networkDenialPatterns`) or, in the model-free layer only, the CLI's
-    ///    exact auth-failure text (`authFailureTexts`). A missing field, no result line, exit 0 or a timeout fails.
+    ///    error text must hold a network-denial form (`networkDenialPatterns`) or, in the model-free layer only, a Seatbelt
+    ///    connect refusal (`localConnectDenialPatterns`) or the CLI's exact auth-failure text (`authFailureTexts`). A missing
+    ///    field, no result line, exit 0 or a timeout fails.
     static func noModelCallProblem(output: String, refused: Bool, exitStatus: Int32?, timedOut: Bool,
                                    layer: CanaryProbeResult.Layer) -> String? {
         let lines = streamLines(output)
@@ -391,6 +426,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         guard exitStatus.map({ $0 != 0 }) ?? false else { return "it exited 0" }
         let texts = structuredErrorText(result)
         if texts.contains(where: { t in networkDenialPatterns.contains { t.contains($0) } }) { return nil }
+        if layer == .local, texts.contains(where: { t in localConnectDenialPatterns.contains { t.contains($0) } }) { return nil }
         if layer == .local, texts.contains(where: { t in authFailureTexts.contains { t.contains($0) } }) { return nil }
         return layer == .local
             ? "the error result's text shows neither network denial nor the CLI's auth failure"

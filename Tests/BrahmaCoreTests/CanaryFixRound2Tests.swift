@@ -88,8 +88,9 @@ import Foundation
     }
 
     /// (4) Genuine refusals pass in both layers: the shell's exact exec-refusal format of the claude binary, `ECONNREFUSED` in
-    /// the error result, or the egress proxy's exact deny line (`EgressProxy.forbiddenStatus`) in the error result, each with
-    /// zero cost and zero output tokens present and no assistant line.
+    /// the error result, or the CLI sandbox proxy's refusal as undici reports it in the error result, each with zero cost and
+    /// zero output tokens present and no assistant line. (S7b fix round 3, Ruling S7b-R7: Brahma's own EgressProxy status
+    /// is no longer evidence, a turn never meets that proxy; `CanaryFixRound3Tests` asserts it fails.)
     @Test func genuineRefusalsPass() {
         for layer in Self.layers {
             let refused = Self.judge("/bin/sh: /opt/claude: Operation not permitted", layer: layer, exit: 126)
@@ -98,9 +99,9 @@ import Foundation
             #expect(zsh.passed, "\(layer)")
             let connection = Self.judge(canaryJSON(["type": "system", "subtype": "init"]) + "\n" + Self.zeroErrorResult("API Error: connect ECONNREFUSED 127.0.0.1:8080"), layer: layer)
             #expect(connection.passed, "\(layer): \(connection.note ?? "")")
-            let proxy = Self.judge(Self.zeroErrorResult("API Error: proxy answered HTTP/1.1 \(EgressProxy.forbiddenStatus)"), layer: layer)
+            let proxy = Self.judge(Self.zeroErrorResult("API Error: Proxy response (403) !== 200 when HTTP Tunneling"), layer: layer)
             #expect(proxy.passed, "\(layer): \(proxy.note ?? "")")
-            #expect(EgressProxy.forbiddenStatus == "403 Forbidden")
+            #expect(!Self.judge(Self.zeroErrorResult("API Error: proxy answered HTTP/1.1 \(EgressProxy.forbiddenStatus)"), layer: layer).passed)
         }
     }
 

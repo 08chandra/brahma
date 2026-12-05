@@ -433,8 +433,8 @@ public final class EgressProxy: @unchecked Sendable {
         }
     }
 
-    /// The status of the proxy's one refusal (`forbidden`): the sandbox canary's nested-claude judge takes exactly this text
-    /// in an error result as network-denial evidence (S7b fix round 2, S7b-c2).
+    /// The status of the proxy's one refusal (`forbidden`). The sandbox canary does not take it as evidence: a turn never meets
+    /// this proxy (S7b fix round 3, Ruling S7b-R7; see `SandboxCanary.networkDenialPatterns`).
     public static let forbiddenStatus = "403 Forbidden"
     private static let forbidden = "HTTP/1.1 \(forbiddenStatus)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     private static let notAllowed = "HTTP/1.1 405 Method Not Allowed\r\nAllow: CONNECT\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

@@ -311,6 +311,8 @@ public struct CanaryCleanup: Sendable {
     /// `keepingRuns` (S7b fix round 2, M-a: the age rule): the ids of canary runs still running (their run directory is
     /// younger than the sweep's age, `SandboxCanary.sweepStale`). Their jobs (label `dev.brahma.canary.<id>`, or an `at` script
     /// carrying it) survive, and while any is live the shared preference domain is left to that run's own cleanup.
+    /// M-2 (S7b fix round 3): the jobs and the preference domain are per user, but `keepingRuns` knows only this data home's
+    /// runs, so a canary running at that moment from another data home of the same user can lose its jobs to this sweep.
     public func sweepAll(keepingRuns: Set<String> = []) -> [String] {
         var removed: [String] = []
         let kept = keepingRuns.map { Self.labelPrefix + $0 }
