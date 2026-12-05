@@ -120,6 +120,8 @@ public struct SafeGit: Sendable {
     static let extraEnvironment = ["GIT_LITERAL_PATHSPECS": "1"]
     static let extraConfig = ["-c", "core.untrackedCache=false", "-c", "core.excludesFile=/dev/null", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "core.quotePath=false"]
     static let sharesPrefix = "refs/brahma/shares/"
+    /// Final wave B6 (item 18): the `-U<n>` a caller may ask for (`diff`, `worktreeDiff`).
+    public static let contextRange = 0...50
     static let noDiffPrograms = ["--no-textconv", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"]
 
     public struct TreeEntry: Equatable, Sendable {
@@ -293,14 +295,16 @@ public struct SafeGit: Sendable {
     /// The patch and numstat between two commits, `--no-textconv --no-ext-diff`, cut at `maxDiffLines`. Plan C Task C5b:
     /// with `patchSkipOver`, a changed file larger than that at either end (sizes by one `cat-file --batch-check` per end)
     /// is listed in `stat` and `skipped` but keeps its hunks out of the patch, so it never eats the line budget.
-    public func diff(base: String, head: String, path: String?, patchSkipOver: Int? = nil) throws -> DiffText {
+    /// Final wave B6 (item 18, folds): `context` is the patch's unchanged lines around each change (`-U<n>`, clamped to
+    /// `contextRange`); nil is git's default of 3.
+    public func diff(base: String, head: String, path: String?, patchSkipOver: Int? = nil, context: Int? = nil) throws -> DiffText {
         let revs = ["--end-of-options", try Self.sha(base), try Self.sha(head), "--"] + (try path.map { [try Self.checkPath($0)] } ?? [])
-        guard let cap = patchSkipOver, path == nil else { return try diffText(["diff"] + Self.noDiffPrograms, revs) }
+        guard let cap = patchSkipOver, path == nil else { return try diffText(["diff"] + Self.noDiffPrograms, revs, context: context) }
         let names = try output(["diff", "--name-only", "-z"] + Self.noDiffPrograms + revs)
             .split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
         let before = try blobSizes(rev: base, paths: names), after = try blobSizes(rev: head, paths: names)
         let skipping = Set(names.filter { max(before[$0] ?? 0, after[$0] ?? 0) > cap })
-        return try diffText(["diff"] + Self.noDiffPrograms, revs, skipping: skipping)
+        return try diffText(["diff"] + Self.noDiffPrograms, revs, skipping: skipping, context: context)
     }
 
     /// The blob sizes of `paths` at `rev` (one `cat-file --batch-check`); a path that is not a blob there, or whose name
@@ -554,7 +558,8 @@ public struct SafeGit: Sendable {
     /// changed paths, `maxDiffBytes` changed bytes, `maxBinaryBytes` per file, git output at its cap — each refuses the whole
     /// diff with `.tooManyChanges`; one time budget (`timeout`) for the call. No agent-controlled or git-reported name reaches
     /// an error's text. The agent's own index is never read or written.
-    public func worktreeDiff(key: String, worktree: URL, against: String? = nil, tempDir: URL, fs: SafeFS, patchSkipOver: Int? = nil) throws -> WorktreeDiff {
+    public func worktreeDiff(key: String, worktree: URL, against: String? = nil, tempDir: URL, fs: SafeFS, patchSkipOver: Int? = nil,
+                             context: Int? = nil) throws -> WorktreeDiff {
         guard (try? GitWorkspace.validKey(key)) != nil else { throw SafeGitError.badRef }
         guard worktree.standardizedFileURL.path == GitWorkspace(root: workspace).worktreePath(key: key).standardizedFileURL.path else {
             throw SafeGitError.io("the worktree given is not .brahma/wt/\(key)")
@@ -736,6 +741,7 @@ public struct SafeGit: Sendable {
         }
         let text: DiffText
         do { text = try diffText(cached, ["--end-of-options", base, "--"], workTree: shadow, anchor: anchor, index: index, budget: budget, skipping: skipping,
+                                 context: context,
                                  objects: privateObjects) }
         catch SafeGitError.outputTooLarge { throw SafeGitError.tooManyChanges(files: changed.count, bytes: total) }
         let counts = Dictionary(text.stat.map { ($0.path, ($0.added, $0.removed)) }, uniquingKeysWith: { a, _ in a })
@@ -901,7 +907,7 @@ public struct SafeGit: Sendable {
     /// literal pathspec (`GIT_LITERAL_PATHSPECS=1`); only when `tail` ends at `--` (no path given), every kept path passes
     /// `checkPath`, and the pathspecs fit `maxPathspecBytes` — else the whole patch is taken as usual and nothing is skipped.
     private func diffText(_ command: [String], _ tail: [String], workTree: URL? = nil, anchor: Anchor? = nil, index: URL? = nil, budget: Budget? = nil,
-                          skipping: Set<String> = [], objects: [String: String] = [:]) throws -> DiffText {
+                          skipping: Set<String> = [], context: Int? = nil, objects: [String: String] = [:]) throws -> DiffText {
         let numstat = try output(command + ["--numstat", "-z"] + tail, workTree: workTree, anchor: anchor, index: index, budget: budget, objects: objects)
         var stat: [(path: String, added: Int?, removed: Int?)] = []
         for record in numstat.split(separator: 0, omittingEmptySubsequences: true) {
@@ -924,7 +930,9 @@ public struct SafeGit: Sendable {
                 }
             }
         }
-        let patch = Self.text(try output(command + ["-p"] + patchTail, workTree: workTree, anchor: anchor, index: index, budget: budget, objects: objects))
+        // Final wave B6 (item 18): the context lines of the patch alone (numstat counts are the same at any context).
+        let unified = context.map { ["-U\(min(max($0, Self.contextRange.lowerBound), Self.contextRange.upperBound))"] } ?? []
+        let patch = Self.text(try output(command + ["-p"] + unified + patchTail, workTree: workTree, anchor: anchor, index: index, budget: budget, objects: objects))
         let lines = patch.split(separator: "\n", omittingEmptySubsequences: false)
         if lines.count > Self.maxDiffLines {
             return DiffText(stat: stat, patch: lines.prefix(Self.maxDiffLines).joined(separator: "\n") + "\n", truncated: true, skipped: skipped)

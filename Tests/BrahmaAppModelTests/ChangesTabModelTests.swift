@@ -881,42 +881,43 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// right after `@@ `, up to the closing ` @@`), never from the function context git appends after it (a line of the agent's
     /// file); the snapshot's spans carry the engine's starts, so a parse that numbers a hunk from anywhere else is refused.
     @Test func hunkStartsAgree() async throws {
-        // Real git: the agent's first line `fn -1 +11` becomes the function context of the hunk around line 15.
+        // Real git: the agent's first line `fn -1 +11` becomes the function context of the hunk around line 30 (final wave B6:
+        // the CHANGES patches carry `ChangesLimits.contextLines` = 10 lines of context, so that hunk starts at line 20).
         let cw = try await ChangesWorld.make()
-        let original = ["fn -1 +11"] + (2...20).map { "    line \($0)" }
+        let original = ["fn -1 +11"] + (2...40).map { "    line \($0)" }
         _ = try RefWorld.write("src/fn.ts", original.joined(separator: "\n") + "\n", in: cw.wt)
         _ = try RefWorld.git(["add", "-A"], in: cw.wt)
         _ = try RefWorld.git(["commit", "-q", "-m", "fn"], in: cw.wt)
         var edited = original
-        edited[14] = "    line 15 changed"
+        edited[29] = "    line 30 changed"
         _ = try RefWorld.write("src/fn.ts", edited.joined(separator: "\n") + "\n", in: cw.wt)
         let snapshot = Store.finishChanges(try cw.w.store.changesRaw(companyId: cw.w.company.id, key: cw.key, compare: .head), knownValues: [], now: cw.w.now)
         let index = try #require(snapshot.sectionPaths.firstIndex(of: "src/fn.ts"))
         let engineHunks = DiffAnchoring.hunks(in: snapshot.patch, sectionIndex: index)
         try #require(engineHunks.count == 1)
-        #expect(engineHunks[0].header == "@@ -12,7 +12,7 @@ fn -1 +11", "\(engineHunks[0].header)")
+        #expect(engineHunks[0].header == "@@ -20,21 +20,21 @@ fn -1 +11", "\(engineHunks[0].header)")
         let app = DiffModel.parse(patch: snapshot.patch)
         try #require(app.files.count == snapshot.sectionPaths.count && app.files[index].hunks.count == 1)
-        func agrees(_ engine: DiffAnchoring.Hunk, _ file: DiffFile, patch: String, section: Int, _ label: String) {
+        func agrees(_ engine: DiffAnchoring.Hunk, _ file: DiffFile, patch: String, section: Int, _ label: String, start: Int = 12, changed: Int = 15) {
             let hunk = file.hunks[0]
             let shown = engine.numbered.filter { $0.old != nil || $0.new != nil }
             #expect(shown.map { [$0.old, $0.new] } == hunk.lines.map { [$0.oldNo, $0.newNo] }, "\(label)")
-            #expect(hunk.lines.first.map { [$0.oldNo, $0.newNo] } == [12, 12], "\(label)")
-            #expect([hunk.oldStart, hunk.newStart] == [12, 12] && [engine.oldStart, engine.newStart] == [12, 12], "\(label)")
-            #expect(hunk.lines.first { $0.kind == .add }?.newNo == 15 && hunk.lines.first { $0.kind == .del }?.oldNo == 15, "\(label)")
+            #expect(hunk.lines.first.map { [$0.oldNo, $0.newNo] } == [start, start], "\(label)")
+            #expect([hunk.oldStart, hunk.newStart] == [start, start] && [engine.oldStart, engine.newStart] == [start, start], "\(label)")
+            #expect(hunk.lines.first { $0.kind == .add }?.newNo == changed && hunk.lines.first { $0.kind == .del }?.oldNo == changed, "\(label)")
             // The holder's quote row (`DiffQuote`) for new line 15 is the edited line; the marker lands on the same text.
-            let row = engine.numbered.firstIndex { $0.new == 15 }
-            #expect(row.map { engine.lines[$0] } == "+    line 15 changed", "\(label)")
+            let row = engine.numbered.firstIndex { $0.new == changed }
+            #expect(row.map { engine.lines[$0] } == "+    line \(changed) changed", "\(label)")
             let comment = DiffComment(id: UUID().uuidString, companyId: "c", itemId: "i", kind: DiffComment.comment, path: "src/fn.ts", side: "new",
-                                      line: 15, lineHash: StableHash.fnv1a64("    line 15 changed"), hunkHeader: engine.header,
+                                      line: changed, lineHash: StableHash.fnv1a64("    line \(changed) changed"), hunkHeader: engine.header,
                                       compare: "ENG-1:diff@worktree", baseSha: nil, text: "look", eventId: nil, createdAt: .now, resolvedAt: nil)
             let relocated = DiffAnchoring.relocate(comment, in: patch, sectionIndex: section)
-            #expect(relocated == 15, "\(label)")
-            #expect(relocated.flatMap { ChangesTabModel.anchor(in: file, path: "src/fn.ts", side: "new", line: $0)?.lineText } == "    line 15 changed",
+            #expect(relocated == changed, "\(label)")
+            #expect(relocated.flatMap { ChangesTabModel.anchor(in: file, path: "src/fn.ts", side: "new", line: $0)?.lineText } == "    line \(changed) changed",
                     "\(label)")
         }
-        agrees(engineHunks[0], app.files[index], patch: snapshot.patch, section: index, "git")
-        #expect(ChangesTabModel.spans(app) == snapshot.sectionHunks && snapshot.sectionHunks[index] == [HunkSpan(oldStart: 12, newStart: 12, old: 7, new: 7, shown: 8)])
+        agrees(engineHunks[0], app.files[index], patch: snapshot.patch, section: index, "git", start: 20, changed: 30)
+        #expect(ChangesTabModel.spans(app) == snapshot.sectionHunks && snapshot.sectionHunks[index] == [HunkSpan(oldStart: 20, newStart: 20, old: 21, new: 21, shown: 22)])
         #expect(ChangesTabModel.verify(app, against: snapshot) == nil)
 
         // The same hunk under function contexts holding `-N`, `+N`, `@@` and `,`: the same starts on both sides, the same rows.

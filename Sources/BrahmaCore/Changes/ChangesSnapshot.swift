@@ -15,6 +15,11 @@ public enum ChangesLimits {
     /// Hunk lines kept per file; the rest is "N more lines not shown".
     public static let maxFileHunkLines = 1500
     public static let maxFiles = 2000
+    /// Final wave B6 (item 18, C7c C-1): the unchanged lines around each change in the owner's CHANGES patches (`-U<n>`), wider
+    /// than git's 3 so a long unchanged run inside a hunk exists for the app to fold (`DiffModel.collapsed(context: 3)` folds a
+    /// run over 6 lines). Every reading of the changes path (the live stream, the board, comments, a show's `at` hash) uses it,
+    /// so one patch hash means one patch.
+    public static let contextLines = 10
 }
 
 /// What a changes view compares (design: Codex-style live diffs). `main` is the live worktree against the merge base with
@@ -257,7 +262,8 @@ extension Store {
         var sizes: [String: Int] = [:]
         do {
             if let target {
-                let diff = try git.diff(base: base, head: target, path: nil, patchSkipOver: ChangesLimits.maxFileBytes)
+                let diff = try git.diff(base: base, head: target, path: nil, patchSkipOver: ChangesLimits.maxFileBytes,
+                                        context: ChangesLimits.contextLines)
                 let parsed = ChangesPatch.parse(diff.patch)
                 truncated = diff.truncated
                 var stat = diff.stat
@@ -282,7 +288,7 @@ extension Store {
                 defer { try? FileManager.default.removeItem(at: temp) }
                 let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
                 let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs,
-                                                patchSkipOver: ChangesLimits.maxFileBytes)
+                                                patchSkipOver: ChangesLimits.maxFileBytes, context: ChangesLimits.contextLines)
                 let parsed = ChangesPatch.parse(diff.patch)
                 let binaryByParse = Set(parsed.filter(\.binary).map(\.path))
                 let skipped = Set(diff.skipped)
