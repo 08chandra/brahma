@@ -129,7 +129,8 @@ public actor IssueImportStep {
         // `settleSeconds` before GitHub's own clock (the response `Date`; the engine's when none was read); from `openFrom` on,
         // every poll reads the issues again. A conformer that stopped early (`complete == false`) may have left out issues of
         // the last second it returned (GitHub orders one second's issues arbitrarily), so that second stays open too.
-        var openFrom = Self.cursorText((list.serverDate ?? now).addingTimeInterval(-Self.settleSeconds))
+        // GitHub's `Date` is never trusted to be later than the engine's clock (a far-future one would settle every second).
+        var openFrom = Self.cursorText(min(list.serverDate ?? now, now).addingTimeInterval(-Self.settleSeconds))
         if !list.complete, let last = issues.map({ Self.cursorText($0.updatedAt) }).max(), last < openFrom { openFrom = last }
         // Ruling 46: the cursor is the last issue processed, (updated_at, number), and only issues strictly after it count — so
         // any number of issues updated in one second are taken `perPoll` at a time, and none already judged is read again.
@@ -227,11 +228,13 @@ public actor IssueImportStep {
     public static let settleSeconds: TimeInterval = 120
 
     /// The cursor to record: `cursor` itself when its second is settled (before `openFrom`), else `<openFrom>#0` — that second
-    /// and every later one read again next poll — never before `previous` (the cursor never moves back).
+    /// and every later one read again next poll. A previous cursor is kept only when it is itself `#0` at or after `openFrom`
+    /// (an open second already re-read); a NUMBERED one in a second that is open now moves back to `<openFrom>#0` (fix round
+    /// 3: a number in an open second could pass a same-second edit).
     static func settle(_ cursor: String?, openFrom: String, previous: String?) -> String? {
         guard let cursor, let at = position(cursor), at.since >= openFrom else { return cursor }
         let open = "\(openFrom)#0"
-        guard let previous, let before = position(previous), (before.since, before.number) > (openFrom, 0) else { return open }
+        guard let previous, let before = position(previous), before.number == 0, before.since > openFrom else { return open }
         return previous
     }
 

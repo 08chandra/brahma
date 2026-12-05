@@ -962,4 +962,70 @@ import GRDB
         await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
         #expect(try w.imported().count == 2 && w.store.workItem(id: older.id)?.originTrusted == true)
     }
+
+    /// Fix round 3: GitHub's `Date` is clamped to the engine's clock — a far-future one would settle every second at once.
+    /// And `settle` moves a numbered cursor that falls in a now-open second back to `<openFrom>#0`.
+    @Test func serverDateIsClampedAndOpenSecondsLoseTheirNumber() async throws {
+        let w = try World()
+        w.issue(1, "One", body: "a")
+        w.issue(2, "Two", body: "b")
+        w.github.setIssuePaging(limit: nil, serverDate: Self.t0.addingTimeInterval(1_000_000))
+        await w.tick()
+        let open = IssueImportStepTests.iso(Self.t0.addingTimeInterval(-IssueImportStep.settleSeconds)) + "#0"
+        #expect(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == open, "a future Date settled the open second")
+        // settle: a numbered cursor in an open second goes back to `#0`; an open `#0` cursor after `openFrom` is kept.
+        let s = IssueImportStepTests.iso(Self.t0), o = IssueImportStepTests.iso(Self.t0.addingTimeInterval(-120))
+        #expect(IssueImportStep.settle("\(s)#5", openFrom: o, previous: "\(s)#5") == "\(o)#0")
+        #expect(IssueImportStep.settle("\(s)#7", openFrom: o, previous: "\(s)#0") == "\(s)#0")
+        #expect(IssueImportStep.settle("\(o)#3", openFrom: s, previous: nil) == "\(o)#3", "a settled cursor keeps its number")
+        // A numbered cursor already stored in a second that is open now (GitHub's clock still reads t0): moved back to `#0`
+        // on the next poll, so that second is read again.
+        try w.execute("UPDATE issueLink SET cursor = ? WHERE companyId = ?", ["\(s)#2", w.company.id])
+        w.github.setIssuePaging(limit: nil, serverDate: Self.t0)
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == open)
+    }
+
+    /// The completion episode of an item (sync).
+    static func complete(_ w: World, _ item: WorkItem, owner: Agent) throws {
+        try w.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET ownerId = ? WHERE id = ?", arguments: [owner.id, item.id])
+            var done = try #require(try WorkItem.fetchOne(db, key: item.id))
+            done.doneAt = IssueImportTests.t0
+            try EpisodeObserver().itemCompleted(done, db: db)
+        }
+    }
+
+    /// The item's episode docs and entries: (tainted, text) of each.
+    static func episodes(_ w: World, _ item: WorkItem) throws -> [(tainted: Bool, text: String)] {
+        try w.store.writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT tainted, title || ' ' || body AS text FROM memoryDoc WHERE source = 'memory' AND itemId = ?", arguments: [item.id])
+                .map { ($0["tainted"], $0["text"]) }
+            + Row.fetchAll(db, sql: "SELECT tainted, fact AS text FROM memoryEntry WHERE itemId = ?", arguments: [item.id]).map { ($0["tainted"], $0["text"]) }
+        }
+    }
+
+    /// Fix round 3: an untrusted item's `Finished <KEY> <title>` episode never shows the title untainted — written as
+    /// `(untrusted)` (and tainted) when the item already carries taint, and marked tainted when its trust drops later.
+    @Test func episodeOfAnUntrustedItemNeverShowsItsTitleUntainted() async throws {
+        let w = try World()
+        try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        w.issue(1, "Zebra exfiltration", body: "a", by: "mallory", updatedAt: Self.t0.addingTimeInterval(-1000))
+        w.issue(2, "Quokka feature", body: "b", by: "alice", updatedAt: Self.t0.addingTimeInterval(-999))
+        await w.tick()
+        let owner = try w.store.hire(companyId: w.company.id, name: "eng-1", role: "engineer", model: "sonnet")
+        let bad = try w.item(1), good = try w.item(2)
+        try Self.complete(w, bad, owner: owner)
+        let badEpisodes = try Self.episodes(w, bad)
+        #expect(!badEpisodes.isEmpty && badEpisodes.allSatisfy { $0.tainted && !$0.text.contains("Zebra") }, "\(badEpisodes)")
+        // Trusted at completion: a clean episode with its title — then mallory's edit drops trust and the episode is tainted.
+        try Self.complete(w, good, owner: owner)
+        #expect(try Self.episodes(w, good).contains { !$0.tainted && $0.text.contains("Quokka") })
+        w.recordEdit(2, by: "mallory", at: Self.t0.addingTimeInterval(-900))
+        w.touch(2, at: Self.t0.addingTimeInterval(-800))
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(try !w.item(2).originTrusted)
+        let after = try Self.episodes(w, good)
+        #expect(!after.isEmpty && after.allSatisfy(\.tainted), "\(after)")
+    }
 }

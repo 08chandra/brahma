@@ -731,4 +731,57 @@ import GRDB
         let body = try JSONSerialization.jsonObject(with: try encoder.encode(MergePullRequest(sha: sha, mergeMethod: .squash, commitTitle: "t", commitMessage: "m")))
         #expect((body as? [String: String]).map { Set($0.keys) } == ["sha", "merge_method", "commit_title", "commit_message"])
     }
+
+    /// Ruling X8-45: a tainted item never merges by rebase (it ignores `commit_title`/`commit_message`). Merge, else squash;
+    /// a rebase-only repository holds the merge for good with one owner alert, no card, no PUT. A clean item on a rebase-only
+    /// repository still rebases, with no commit text.
+    @Test func taintedItemNeverRebases() async throws {
+        func info(merge: Bool, squash: Bool, rebase: Bool) -> RepoInfo {
+            RepoInfo(visibility: "private", defaultBranch: "main", allowMergeCommit: merge, allowSquashMerge: squash, allowRebaseMerge: rebase)
+        }
+        #expect(MergeMethod.preferredKeyOnly(info(merge: true, squash: false, rebase: true)) == .merge)
+        #expect(MergeMethod.preferredKeyOnly(info(merge: false, squash: true, rebase: true)) == .squash)
+        #expect(MergeMethod.preferredKeyOnly(info(merge: false, squash: false, rebase: true)) == nil)
+        #expect(MergeMethod.preferred(info(merge: false, squash: false, rebase: true)) == .rebase)
+
+        // Tainted, rebase only: held, told once, nothing sent.
+        let w = try Self.world(engineMerge: true)
+        let step = PRStep(store: w.store, machine: w.machine)
+        let ticks = Ticks()
+        let (item, _) = try await Self.mergeable(w, step, ticks, "Rebase only")
+        try Self.markTainted(w.store, itemId: item.id)
+        w.github.update(Self.repo) { $0.allowMergeCommit = false; $0.allowSquashMerge = false; $0.allowRebaseMerge = true }
+        await step.tick(now: ticks.next())
+        await step.tick(now: ticks.next())
+        let landing = try w.landing(item)
+        #expect(landing.state == .mergeable && landing.lastError?.contains(PRLandingMachine.rebaseOnlyTaintedText) == true, "\(landing)")
+        #expect(try Self.mergeCards(w).isEmpty && Self.puts(w).isEmpty)
+        let alerts = try PRStepTests.alerts(w.store)
+        #expect(alerts.count == 1 && alerts.first?.summary.contains("is held: PR #1 cannot be merged by Brahma") == true, "\(alerts.map(\.summary))")
+
+        // Tainted, merge + rebase allowed: merge, with the key-only text.
+        let m = try Self.world(engineMerge: true)
+        let mStep = PRStep(store: m.store, machine: m.machine)
+        let mTicks = Ticks()
+        m.github.update(Self.repo) { $0.allowSquashMerge = false }
+        let (mItem, mSha) = try await Self.mergeable(m, mStep, mTicks, "Merge and rebase")
+        try Self.markTainted(m.store, itemId: mItem.id)
+        await mStep.tick(now: mTicks.next())
+        _ = try m.store.ownerDecide(askId: try #require(try Self.mergeCards(m).first).id, approve: true)
+        await mStep.tick(now: mTicks.next())
+        let keyed = "\(mItem.key): (untrusted)"
+        #expect(m.github.mergeBodies == ["{\"commit_message\":\"\(keyed)\",\"commit_title\":\"\(keyed)\",\"merge_method\":\"merge\",\"sha\":\"\(mSha)\"}"],
+                "\(m.github.mergeBodies)")
+
+        // Clean, rebase only: still rebases, no commit text.
+        let c = try Self.world(engineMerge: true)
+        let cStep = PRStep(store: c.store, machine: c.machine)
+        let cTicks = Ticks()
+        c.github.update(Self.repo) { $0.allowMergeCommit = false; $0.allowSquashMerge = false; $0.allowRebaseMerge = true }
+        let (_, cSha) = try await Self.mergeable(c, cStep, cTicks, "Clean rebase")
+        await cStep.tick(now: cTicks.next())
+        _ = try c.store.ownerDecide(askId: try #require(try Self.mergeCards(c).first).id, approve: true)
+        await cStep.tick(now: cTicks.next())
+        #expect(c.github.mergeBodies == ["{\"merge_method\":\"rebase\",\"sha\":\"\(cSha)\"}"], "\(c.github.mergeBodies)")
+    }
 }

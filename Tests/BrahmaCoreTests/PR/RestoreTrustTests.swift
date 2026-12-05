@@ -186,6 +186,14 @@ import GRDB
         let item = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: draft)
         try Self.setOrigin(env.store, item, url: "https://github.com/acme/app/issues/7", author: "alice", trusted: true)
         try MemoryIngest.run(store: env.store, companyId: acme.id, paths: env.paths, now: Self.now)
+        // Its completion episode, recorded while it was trusted (its title in clear).
+        let owner = try env.store.hire(companyId: acme.id, name: "eng-0", role: "engineer", model: "sonnet")
+        try env.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET ownerId = ? WHERE id = ?", arguments: [owner.id, item.id])
+            var done = try #require(try WorkItem.fetchOne(db, key: item.id))
+            done.doneAt = Self.now
+            try EpisodeObserver().itemCompleted(done, db: db)
+        }
         func docTainted(_ store: Store) throws -> Bool? {
             try store.writer.read { db in
                 try Bool.fetchOne(db, sql: "SELECT tainted FROM memoryDoc WHERE source = 'item' AND sourceId = ?", arguments: [item.id])
@@ -203,6 +211,12 @@ import GRDB
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
         #expect(try #require(try restored.workItem(id: item.id)).carriesTaint)
         #expect(try docTainted(restored) == true, "the snapshot's untainted doc of a narrowed item survived the restore")
+        // Fix round 3: an episode naming the item (recorded clean before the snapshot) is marked too.
+        let episodeTainted = try restored.writer.read { db in
+            try Bool.fetchAll(db, sql: "SELECT tainted FROM memoryDoc WHERE source = 'memory' AND itemId = ?", arguments: [item.id])
+            + Bool.fetchAll(db, sql: "SELECT tainted FROM memoryEntry WHERE itemId = ?", arguments: [item.id])
+        }
+        #expect(episodeTainted.count == 2 && episodeTainted.allSatisfy { $0 }, "\(episodeTainted)")
         // No re-ingest has run: search shows the hit as untrusted, no text, and does not taint; recall does.
         let vault = MemoryVault()
         _ = try restored.reloadRedactorIfNeeded(vault: vault, logFailures: false, force: true)

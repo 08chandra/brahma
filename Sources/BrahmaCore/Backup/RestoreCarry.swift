@@ -237,18 +237,16 @@ struct RestoreCarry {
         return notes
     }
 
-    /// Ruling 47: the item memory docs (`memoryDoc`, source `item`) of every item that `carriesTaint` in the restored database
+    /// Ruling 47 (+ fix round 3: also the episodes and memory entries naming it, `itemId`): the item memory docs (`memoryDoc`,
+    /// source `item`) of every item that `carriesTaint` in the restored database
     /// (the same predicate in SQL: `taintedOrigin`, or `originURL IS NOT NULL AND originTrusted = 0`) are marked tainted, with
     /// the reason the ingest gives such an item. Only ever marks; the next ingest writes the same.
     static func markTaintedItemDocs(_ db: Database) throws {
-        guard try db.tableExists("memoryDoc") else { return }
         let columns = Set(try db.columns(in: "workItem").map(\.name))
         guard columns.contains("taintedOrigin") else { return }
         let imported = columns.isSuperset(of: ["originURL", "originTrusted"]) ? " OR (originURL IS NOT NULL AND originTrusted = 0)" : ""
-        try db.execute(sql: """
-            UPDATE memoryDoc SET tainted = 1, taintReason = COALESCE(taintReason, ?)
-            WHERE source = ? AND tainted = 0 AND sourceId IN (SELECT id FROM workItem WHERE taintedOrigin = 1\(imported))
-            """, arguments: [MemoryIngest.Batch.reason("outside content"), MemorySource.item.rawValue])
+        // Fix round 3: the item doc and every doc and memory entry naming the item (its completion episodes).
+        try Store.markItemMemoryTainted(db, itemIds: "SELECT id FROM workItem WHERE taintedOrigin = 1\(imported)", arguments: [])
     }
 
     /// Final-review m7: what a release approved in the snapshot but never started records after the restore.

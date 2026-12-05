@@ -61,6 +61,9 @@ public actor PRLandingMachine: PRLandingBeginning {
     /// How a merge refused for good reads (recorded `durableHold`, Ruling X8-36: the owner is told once).
     static let mergeHeldMarker = " cannot be merged by Brahma: "
     static func mergeHeldText(_ number: Int, _ why: String) -> String { "PR #\(number)\(mergeHeldMarker)\(why)" }
+    /// Ruling X8-45: why a tainted item's merge is held on a rebase-only repository.
+    static let rebaseOnlyTaintedText = "the item carries outside content and the repository allows only rebase merges, which would "
+        + "land its commits under their own messages instead of its key; allow merge commits or squash on GitHub, or merge it yourself"
 
     // MARK: Entry points
 
@@ -382,9 +385,20 @@ public actor PRLandingMachine: PRLandingBeginning {
                                                     + "\(Store.flat(info.defaultBranch, max: 100)); merge it yourself or abandon the landing"),
                         durable: true, origin: .engine)
         }
-        guard let method = MergeMethod.preferred(info) else {
+        guard let anyMethod = MergeMethod.preferred(info) else {
             return hold(landing, Self.mergeHeldText(number, "the repository allows no merge method (merge, squash or rebase); "
                                                     + "allow one on GitHub, or merge it yourself"), durable: true, origin: .engine)
+        }
+        // Ruling X8-45: an item that carries taint merges only by merge commit or squash (both carry `<KEY>: (untrusted)`);
+        // a repository that allows only rebase is a merge refused for good — held, the owner told once.
+        let method: MergeMethod
+        if item.carriesTaint {
+            guard let keyOnly = MergeMethod.preferredKeyOnly(info) else {
+                return hold(landing, Self.mergeHeldText(number, Self.rebaseOnlyTaintedText), durable: true, origin: .engine)
+            }
+            method = keyOnly
+        } else {
+            method = anyMethod
         }
         // Ruling 47: an item that carries taint merges under its key and `(untrusted)`, never GitHub's default message.
         let untrusted = item.carriesTaint ? MergePullRequest.untrustedText(key: item.key) : nil

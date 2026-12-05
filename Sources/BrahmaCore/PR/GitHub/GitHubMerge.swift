@@ -13,6 +13,15 @@ public enum MergeMethod: String, Codable, CaseIterable, Sendable {
         if info.allowRebaseMerge { return .rebase }
         return nil
     }
+
+    /// Ruling X8-45: the method for an item that carries taint — merge, else squash, never rebase (a rebase ignores
+    /// `commit_title`/`commit_message` and lands the item's own commits under their own messages); nil when the repository
+    /// allows neither (the merge is then held for the owner).
+    public static func preferredKeyOnly(_ info: RepoInfo) -> MergeMethod? {
+        if info.allowMergeCommit { return .merge }
+        if info.allowSquashMerge { return .squash }
+        return nil
+    }
 }
 
 /// The body of `PUT /repos/{o}/{r}/pulls/{n}/merge` (the `merge-pr` action), and all of it: the head commit the owner approved
