@@ -79,9 +79,9 @@ import GRDB
         #expect(unlaunched.authRoute == nil && unlaunched.runtime == nil)
     }
 
-    /// The item's metered dollars come from the turns its `costLE` counts (work turns, not review, infra or session resets), plus
-    /// any charge whose turn is not a turn row of the company (fail closed).
-    @Test func itemMeteredCountsTheSameTurnsAsCostLE() throws {
+    /// Ruling X1-44: the item's metered dollars are every gateway charge carrying it, whatever turn made it (billed is billed);
+    /// the report-only `meteredUSDCounted` is the part from the turns `costLE` counts, plus charges with no turn row.
+    @Test func itemMeteredIsEveryChargeAndTheCountedPartIsReportOnly() throws {
         let f = try Fixture()
         let work = try f.begin()
         try f.charge(1, turnId: work.id)
@@ -92,6 +92,33 @@ import GRDB
         _ = try f.end(review, cost: 0, telemetry: t)
         try f.charge(4, turnId: nil)
         try f.charge(8, turnId: "no-such-turn")
-        #expect(try f.store.itemUsage(itemId: f.item.id).meteredUSD == 13)
+        let usage = try f.store.itemUsage(itemId: f.item.id)
+        #expect(usage.meteredUSD == 15)
+        #expect(usage.meteredUSDCounted == 13)
+        #expect(usage.cost == usage.costLE + 15, "the cap is held against the full total")
+    }
+
+    /// Ruling X1-44: an item that spends through an infra turn and a session-reset turn reaches its cost cap at the full total:
+    /// the next counted work turn takes it over and it is blocked over budget.
+    @Test func itemCapCountsInfraAndSessionResetDollars() throws {
+        let f = try Fixture()   // tier M: a $10 cap
+        var t = TurnTelemetry(); t.auth = .gateway
+        let infra = try f.begin()
+        try f.charge(4, turnId: infra.id)
+        _ = try f.end(infra, cost: 0, telemetry: t)
+        let reset = try f.begin()
+        try f.charge(5, turnId: reset.id)
+        _ = try f.end(reset, cost: 0, telemetry: t)
+        try f.store.writer.write { db in
+            try db.execute(sql: "UPDATE turn SET infra = 1 WHERE id = ?", arguments: [infra.id])
+            try db.execute(sql: "UPDATE turn SET sessionResetReason = 'session not found' WHERE id = ?", arguments: [reset.id])
+        }
+        #expect(try f.store.itemUsage(itemId: f.item.id).meteredUSD == 9)
+        #expect(try f.store.workItem(id: f.item.id)?.status != .blocked)
+        let work = try f.begin()
+        try f.charge(1.5, turnId: work.id)
+        _ = try f.end(work, cost: 0, telemetry: t)
+        let item = try #require(try f.store.workItem(id: f.item.id))
+        #expect(item.status == .blocked && item.blockedReason?.hasPrefix("over budget") == true, "\(item.status) \(item.blockedReason ?? "")")
     }
 }
