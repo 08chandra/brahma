@@ -40,9 +40,19 @@ struct InboxView: View {
         }
     }
 
-    /// A pending deploy or human task gets its live card; without one (missing release record, unreadable payload) it gets
-    /// the read-only fallback (`LiveCardFallback`), never the generic card's Approve.
     @ViewBuilder private func card(_ row: InboxRow) -> some View {
+        InboxRowCard(model: model, row: row)
+    }
+}
+
+/// One Inbox row's card (final wave B6, item 18: shared with an ask ref's body, which passes a gated row): a pending deploy or
+/// human task gets its live card; without one (missing release record, unreadable payload) it gets the read-only fallback
+/// (`LiveCardFallback`), never the generic card's Approve.
+struct InboxRowCard: View {
+    let model: AppModel
+    let row: InboxRow
+
+    var body: some View {
         let pending = row.section == .pending
         let deploy = pending && row.kind == .deploy ? model.deployCard(for: row.id) : nil
         let task = pending && row.kind == .humanTask ? model.humanTaskCard(for: row.id) : nil

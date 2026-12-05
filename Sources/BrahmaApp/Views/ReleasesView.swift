@@ -9,7 +9,6 @@ import BrahmaAppModel
 struct ReleasesView: View {
     let model: AppModel
     @State private var selectedId: String?
-    @State private var rollbackTarget: ReleaseRow?
 
     var body: some View {
         let rows = model.releaseRows
@@ -29,7 +28,7 @@ struct ReleasesView: View {
                         table(rows, selectedId: selectedId)
                         if let row = rows.first(where: { $0.id == selectedId }) {
                             Hairline().frame(width: 1)
-                            inspector(row).frame(width: 300)
+                            ReleaseInspector(model: model, row: row).frame(width: 300)
                         }
                     }
                 }
@@ -38,14 +37,6 @@ struct ReleasesView: View {
         }
         .padding(BrahmaTheme.spaceS)
         .background(BrahmaTheme.bg0)
-        // `version` is "release <version>", so the title reads "Roll back release <version>?".
-        .alert(Text(verbatim: "Roll back \(rollbackTarget?.version ?? "release")?"),
-               isPresented: Binding(get: { rollbackTarget != nil }, set: { if !$0 { rollbackTarget = nil } }), presenting: rollbackTarget) { row in
-            Button("Roll Back", role: .destructive) { Task { await model.rollback(releaseRef: row.ref) } }
-            Button("Cancel", role: .cancel) { rollbackTarget = nil }
-        } message: { row in
-            Text(verbatim: "The engine runs the rollback recorded before this deploy: \(row.rollbackDisplay). main is not changed.")
-        }
     }
 
     // MARK: Path to live
@@ -136,39 +127,6 @@ struct ReleasesView: View {
         }
     }
 
-    private func inspector(_ row: ReleaseRow) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PanelHeader(title: row.ref)
-            ScrollView {
-                VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                    KeyValueGrid(rows: [
-                        KeyValueRow(label: "Version", value: row.version, mono: true),
-                        KeyValueRow(label: "Status", value: row.statusTitle, mono: true, valueColor: Self.toneColor(ReleaseTone(row.status))),
-                        KeyValueRow(label: "Commit", value: row.commit, mono: true),
-                        KeyValueRow(label: "URL", value: row.urlHost, mono: true),
-                        KeyValueRow(label: "Smoke", value: row.smoke, mono: true),
-                        KeyValueRow(label: "By", value: row.proposer, mono: true),
-                        KeyValueRow(label: "When", value: row.when, mono: true),
-                    ] + (row.rollbackTitle.map { [KeyValueRow(label: "Rollback", value: $0, mono: true, valueColor: BrahmaTheme.warning)] } ?? []))
-                    // The actions sit above the (long) rollback plan, so they stay in view in a short pane.
-                    HStack(spacing: BrahmaTheme.spaceS) {
-                        if let url = row.openURL {
-                            Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.brahma).help(Text(verbatim: row.urlHost))
-                        }
-                        if row.canRollBack {
-                            Button("Roll Back…") { rollbackTarget = row }.buttonStyle(.brahma)
-                        }
-                    }
-                    Hairline()
-                    CapsLabel("Rollback plan")
-                    MonoBlock(text: row.rollbackDisplay.isEmpty ? "—" : row.rollbackDisplay, maxHeight: 160)
-                }
-                .padding(BrahmaTheme.spaceM)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
     static func toneColor(_ tone: ReleaseTone) -> Color {
         switch tone {
         case .ready: BrahmaTheme.ready
@@ -220,5 +178,57 @@ private struct HostingSummaryPanel: View {
     static func smokeLine(_ h: HostingSettings?) -> String {
         guard let h, !h.smoke.isEmpty else { return "—" }
         return h.smoke.map { "\($0.method) \($0.path)" + ($0.expectStatus.map { " \($0)" } ?? "") }.joined(separator: " · ")
+    }
+}
+
+// MARK: - Release inspector (L), shared with release ref bodies
+
+/// L's release inspector: version, status, commit, URL host, smoke, proposer and when, the rollback state, Open (https only, and
+/// only where the row offers it: a ref body's gated row never does), Roll Back… (asks first, then `AppModel.rollback`: the engine
+/// runs the recorded commands; `main` is not changed) and the rollback plan. Every field is `Text(verbatim:)`.
+struct ReleaseInspector: View {
+    let model: AppModel
+    let row: ReleaseRow
+    @State private var rollbackTarget: ReleaseRow?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            PanelHeader(title: row.ref)
+            ScrollView {
+                VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
+                    KeyValueGrid(rows: [
+                        KeyValueRow(label: "Version", value: row.version, mono: true),
+                        KeyValueRow(label: "Status", value: row.statusTitle, mono: true, valueColor: ReleasesView.toneColor(ReleaseTone(row.status))),
+                        KeyValueRow(label: "Commit", value: row.commit, mono: true),
+                        KeyValueRow(label: "URL", value: row.urlHost, mono: true),
+                        KeyValueRow(label: "Smoke", value: row.smoke, mono: true),
+                        KeyValueRow(label: "By", value: row.proposer, mono: true),
+                        KeyValueRow(label: "When", value: row.when, mono: true),
+                    ] + (row.rollbackTitle.map { [KeyValueRow(label: "Rollback", value: $0, mono: true, valueColor: BrahmaTheme.warning)] } ?? []))
+                    // The actions sit above the (long) rollback plan, so they stay in view in a short pane.
+                    HStack(spacing: BrahmaTheme.spaceS) {
+                        if let url = row.openURL {
+                            Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.brahma).help(Text(verbatim: row.urlHost))
+                        }
+                        if row.canRollBack {
+                            Button("Roll Back…") { rollbackTarget = row }.buttonStyle(.brahma)
+                        }
+                    }
+                    Hairline()
+                    CapsLabel("Rollback plan")
+                    MonoBlock(text: row.rollbackDisplay.isEmpty ? "—" : row.rollbackDisplay, maxHeight: 160)
+                }
+                .padding(BrahmaTheme.spaceM)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        // `version` is "release <version>", so the title reads "Roll back release <version>?".
+        .alert(Text(verbatim: "Roll back \(rollbackTarget?.version ?? "release")?"),
+               isPresented: Binding(get: { rollbackTarget != nil }, set: { if !$0 { rollbackTarget = nil } }), presenting: rollbackTarget) { row in
+            Button("Roll Back", role: .destructive) { Task { await model.rollback(releaseRef: row.ref) } }
+            Button("Cancel", role: .cancel) { rollbackTarget = nil }
+        } message: { row in
+            Text(verbatim: "The engine runs the rollback recorded before this deploy: \(row.rollbackDisplay). main is not changed.")
+        }
     }
 }

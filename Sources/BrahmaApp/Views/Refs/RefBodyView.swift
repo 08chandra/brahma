@@ -9,7 +9,9 @@ import BrahmaAppModel
 /// `FactCardView` — with the engine's words as a mono empty state when it is unavailable.
 ///
 /// The view adds no rule of its own: every string is the model's, every action an `AppModel` method that holds the owner
-/// principal (Ruling C6-3).
+/// principal (Ruling C6-3). Final wave B6 (item 18): under the header, an item diff's MergeRow chips and a show answer's step
+/// note; at the foot, the owner's SHARED / MENTIONED / READ BY footer; item, ask, release and run bodies are the 3a item read
+/// view, the Inbox card, L's release inspector and `TerminalPreviewView`, each over a gated copy of its row.
 struct RefBodyView: View {
     let model: AppModel
     let refBody: RefBody
@@ -23,12 +25,20 @@ struct RefBodyView: View {
             RefHeaderView(model: model, header: refBody.header, opened: opened, inspector: inspector)
             Hairline()
             if !inspector, let opened, let chips = opened.stepChips {
-                StepChips(chips: chips, current: opened.stepIndex, select: { i in Task { await model.step(to: i) } }, note: nil,
+                StepChips(chips: chips, current: opened.stepIndex, select: { i in Task { await model.step(to: i) } }, note: refBody.stepNote,
                           from: opened.origin.answeredBy)
+                Hairline()
+            }
+            if !refBody.mergeChips.isEmpty {
+                RefMergeChipsRow(chips: refBody.mergeChips)
                 Hairline()
             }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let footer = refBody.footer, !footer.isEmpty {
+                Hairline()
+                RefFooterView(footer: footer) { id in Task { await model.openInChat(messageId: id) } }
+            }
         }
         .background(BrahmaTheme.bg0)
     }
@@ -49,8 +59,10 @@ struct RefBodyView: View {
             ItemRefBody(model: model, itemId: itemId)
         case .ask(let askId):
             AskRefBody(model: model, askId: askId)
-        case .kb(let markdown, let revision, let backlinks):
-            KBRefBody(model: model, markdown: markdown, revision: revision, backlinks: backlinks, path: opened?.ref.id)
+        case .kb(let markdown, let revision, _):
+            // Item 18: the messages that name the page are the footer's MENTIONED (no second list here).
+            KBRefBody(model: model, markdown: markdown, revision: revision, revisions: refBody.revisions, path: opened?.ref.id,
+                      section: opened?.ref.params["section"])
         case .preview(let surfaceId, let path, let viewport, let builtBy):
             PreviewRefBody(model: model, surfaceId: surfaceId, path: path, viewport: viewport, builtBy: builtBy)
         case .run(let lines, let footer):
@@ -262,79 +274,127 @@ private struct LiveDiffBody: View {
     }
 }
 
-/// An item ref: its key, status, holder and type (engine fields), with "Open in backlog" for the item sheet. The title is the
-/// header's (gated); the item's own text is read in the backlog.
+/// An item ref: the 3a item sheet's read view (`ItemReadView`, its last events and "Open in backlog" to edit), over the model's
+/// gated copy of the item (`AppModel.refItemCard`); the engine's words while it loads or when it can't be read.
 private struct ItemRefBody: View {
     let model: AppModel
     let itemId: String
+    @State private var card: RefItemCard?
+    @State private var loaded = false
 
     var body: some View {
-        if let item = model.work.items.first(where: { $0.id == itemId }) {
-            VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                KeyValueGrid(rows: [
-                    KeyValueRow(label: "Key", value: item.key, mono: true),
-                    KeyValueRow(label: "Type", value: item.type.rawValue),
-                    KeyValueRow(label: "Owner", value: item.ownerId.flatMap { model.handles[$0] }.map { "@" + $0 } ?? "—", mono: true),
-                ])
-                HStack(spacing: BrahmaTheme.spaceS) {
-                    ItemStatusChip(status: item.status)
-                    Spacer()
-                    Button("Open in backlog") { model.apply(.item(key: item.key)) }.buttonStyle(.brahma)
+        Group {
+            if let card {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
+                        HStack {
+                            Spacer()
+                            Button("Open in backlog") { model.apply(.item(key: card.row.key)) }.buttonStyle(.brahma)
+                        }
+                        ItemReadView(row: card.row, status: card.status, checkCommand: card.checkCommand, detail: card.detail, merge: card.merge)
+                        if let events = card.detail?.events, !events.isEmpty {
+                            Hairline()
+                            ItemEventsView(events: events, timeZone: model.ownerTimeZone)
+                        }
+                    }
+                    .padding(BrahmaTheme.spaceM)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer(minLength: 0)
+            } else if loaded {
+                RefUnavailableView(text: RefBodies.unavailableText)
+            } else {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(BrahmaTheme.spaceM)
-        } else {
-            RefUnavailableView(text: RefBodies.unavailableText)
+        }
+        .task(id: "\(itemId)|\(model.work.items.first { $0.id == itemId }?.updatedAt.timeIntervalSince1970 ?? 0)") {
+            card = await model.refItemCard(itemId: itemId)
+            loaded = true
         }
     }
 }
 
-/// An ask ref: a file request is its Inbox card (gated, with the drop zone); any other ask its status and "Open in Inbox".
+/// An ask ref: its Inbox card (`InboxRowCard`: the live deploy / human-task / access card, a file request's card with its drop
+/// zone, or the decision card with its actions), over the model's gated row (`AppModel.refAskRow`); an ask that left the Inbox
+/// says so, with "Open in Inbox".
 private struct AskRefBody: View {
     let model: AppModel
     let askId: String
+    @State private var row: InboxRow?
+    @State private var loaded = false
 
     var body: some View {
-        if let row = model.inboxRows.first(where: { $0.id == askId }),
-           let ask = model.work.inbox.first(where: { $0.id == askId }), FileRequests.isFileRequest(ask) {
-            ScrollView { FileRequestCardView(model: model, row: row).padding(BrahmaTheme.spaceS) }
-        } else {
-            VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                if let row = model.inboxRows.first(where: { $0.id == askId }) {
-                    KeyValueGrid(rows: [
-                        KeyValueRow(label: "Ask", value: row.ref, mono: true),
-                        KeyValueRow(label: "Kind", value: row.kindTitle),
-                        KeyValueRow(label: "Risk", value: row.riskLabel),
-                        KeyValueRow(label: "From", value: row.requester, mono: true),
-                    ])
-                } else {
+        Group {
+            if let row {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
+                        InboxRowCard(model: model, row: row)
+                        HStack {
+                            Spacer()
+                            Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
+                        }
+                    }
+                    .padding(BrahmaTheme.spaceS)
+                }
+            } else if loaded {
+                VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                     Text(verbatim: "DECIDED OR CLOSED").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    HStack {
+                        Spacer()
+                        Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
+                    }
+                    Spacer(minLength: 0)
                 }
-                HStack {
-                    Spacer()
-                    Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
-                }
-                Spacer(minLength: 0)
+                .padding(BrahmaTheme.spaceM)
+            } else {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(BrahmaTheme.spaceM)
+        }
+        .task(id: "\(askId)|\(model.inboxRows.first { $0.id == askId }.map { "\($0.section)" } ?? "-")") {
+            row = await model.refAskRow(askId: askId)
+            loaded = true
         }
     }
 }
 
-/// A handbook page: the gated Markdown through `SafeMarkdown` (links inert, images never fetched), its revision, the pages and
-/// messages that mention it (each opens), and "Open in Handbook" for its revisions.
+/// A handbook page: the gated Markdown through `SafeMarkdown` (links inert, images never fetched), with the Handbook's revision
+/// picker (item 18: the model's gated labels, newest first; a pick shows that revision here, read as the current one is) and
+/// "Open in Handbook" for edits and rollbacks.
 private struct KBRefBody: View {
     let model: AppModel
     let markdown: String
     let revision: String
-    let backlinks: [Backlink]
+    let revisions: [RefRevisionChoice]
     let path: String?
+    let section: String?
+    @State private var picked: RefKBRevision?
+    @State private var refused = false
 
     var body: some View {
+        let current = Int(revision)
+        let shownNumber = picked?.revision ?? current
         VStack(spacing: 0) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                MonoChip(text: "REV \(revision)", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                if revisions.isEmpty {
+                    MonoChip(text: "REV \(revision)", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                } else {
+                    Menu {
+                        ForEach(revisions) { r in
+                            Button { pick(r.number, current: current) } label: {
+                                Text(verbatim: r.label + (r.number == shownNumber ? "  \u{2713}" : ""))
+                            }
+                        }
+                    } label: {
+                        Text(verbatim: "REV \(shownNumber.map(String.init) ?? revision) of \(revision)").font(BrahmaTheme.monoSmall)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Revisions, newest first, with what each changed")
+                    .accessibilityLabel(Text("Revision"))
+                }
+                if picked != nil {
+                    StatusChip(label: "Old revision · current \(revision)", color: BrahmaTheme.text1).fixedSize()
+                }
+                if refused { WarningChip(label: "That revision can't be shown") }
                 Spacer()
                 if let path { Button("Open in Handbook") { model.apply(.kb(path: path)) }.buttonStyle(.brahma) }
             }
@@ -343,28 +403,25 @@ private struct KBRefBody: View {
             .background(BrahmaTheme.bg2)
             Hairline()
             ScrollView {
-                VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                    Text(SafeMarkdown.render(markdown))
-                        .font(BrahmaTheme.bodyLarge)
-                        .foregroundStyle(BrahmaTheme.text0)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if !backlinks.isEmpty {
-                        Hairline()
-                        CapsLabel("Mentioned in")
-                        ForEach(Array(backlinks.enumerated()), id: \.offset) { _, link in
-                            HStack(spacing: BrahmaTheme.spaceS) {
-                                Text(verbatim: link.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
-                                Spacer(minLength: 0)
-                                if let id = link.messageId {
-                                    RefLinkChip(label: "MESSAGE") { Task { await model.openInChat(messageId: id) } }
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(BrahmaTheme.spaceM)
+                Text(SafeMarkdown.render(picked?.markdown ?? markdown))
+                    .font(BrahmaTheme.bodyLarge)
+                    .foregroundStyle(BrahmaTheme.text0)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(BrahmaTheme.spaceM)
             }
+        }
+        .onChange(of: markdown) { picked = nil; refused = false }
+    }
+
+    private func pick(_ number: Int, current: Int?) {
+        refused = false
+        guard number != current else { picked = nil; return }
+        guard let path else { return }
+        Task {
+            let r = await model.refKBRevision(path: path, section: section, number: number)
+            picked = r
+            refused = r == nil
         }
     }
 }
@@ -391,57 +448,108 @@ private struct PreviewRefBody: View {
     }
 }
 
-/// A run's log (ANSI parsed by the model, every line gated) under its footer.
+/// A run's log: `TerminalPreviewView` over the lines the model parsed and gated (never re-parsed here), under the engine's footer.
 private struct RunRefBody: View {
     let lines: [[AnsiSpan]]
     let footer: String
 
     var body: some View {
+        TerminalPreviewView(lines: [], footer: footer, spans: lines)
+    }
+}
+
+/// A release ref: L's release inspector (`ReleaseInspector`: Roll Back… asks first and goes through `AppModel.rollback`) over the
+/// model's gated row (`AppModel.refReleaseRow`: no Open, nothing agent-written becomes a link), with "Open in Releases".
+private struct ReleaseRefBody: View {
+    let model: AppModel
+    let release: Release
+    @State private var row: ReleaseRow?
+    @State private var loaded = false
+
+    var body: some View {
+        let ref = "R-\(release.number)"
         VStack(spacing: 0) {
-            if lines.isEmpty {
-                MonoEmptyState("NO OUTPUT")
+            if let row {
+                ReleaseInspector(model: model, row: row)
+            } else if loaded {
+                RefUnavailableView(text: RefBodies.unavailableText)
             } else {
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, spans in
-                            AnsiLinesView.line(spans).font(BrahmaTheme.monoSmall).textSelection(.enabled).fixedSize()
-                        }
-                    }
-                    .padding(BrahmaTheme.spaceS)
-                }
-                .background(BrahmaTheme.bg0)
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Hairline()
             HStack {
-                Text(verbatim: footer).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
-                Spacer(minLength: 0)
-                MonoChip(text: "\(lines.count)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                Spacer()
+                Button("Open in Releases") { model.apply(.release(ref: ref)) }.buttonStyle(.brahma)
             }
-            .padding(.horizontal, BrahmaTheme.spaceS)
-            .frame(height: BrahmaTheme.denseRowHeight)
-            .background(BrahmaTheme.bg2)
+            .padding(BrahmaTheme.spaceS)
+        }
+        .task(id: "\(ref)|\(model.releaseRows.first { $0.ref == ref }.map { $0.statusTitle + ($0.rollbackTitle ?? "") } ?? "-")") {
+            row = await model.refReleaseRow(ref: ref)
+            loaded = true
         }
     }
 }
 
-/// A release ref: its engine fields and "Open in Releases" for L's inspector (rollback stays there).
-private struct ReleaseRefBody: View {
-    let model: AppModel
-    let release: Release
+// MARK: - Footer and merge chips (item 18)
+
+/// The owner's audit footer of a ref: SHARED (the messages that share or attach it), MENTIONED (that name it in their text) and
+/// READ BY (recorded reads). Lines are the model's gated strings; a message line's MESSAGE chip opens it in chat (an engine id).
+struct RefFooterView: View {
+    let footer: RefFooter
+    let open: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            KeyValueGrid(rows: [
-                KeyValueRow(label: "Release", value: "R-\(release.number)", mono: true),
-                KeyValueRow(label: "Status", value: release.status.rawValue.uppercased(), mono: true),
-                KeyValueRow(label: "Commit", value: String(release.commit.prefix(7)), mono: true),
-            ])
-            HStack {
-                Spacer()
-                Button("Open in Releases") { model.apply(.release(ref: "R-\(release.number)")) }.buttonStyle(.brahma)
+        ScrollView {
+            HStack(alignment: .top, spacing: BrahmaTheme.spaceM) {
+                column("Shared", footer.shared)
+                column("Mentioned", footer.mentioned)
+                column("Read by", footer.readBy)
+            }
+            .padding(.horizontal, BrahmaTheme.spaceS)
+            .padding(.vertical, BrahmaTheme.spaceXS)
+        }
+        .frame(maxHeight: 116)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(BrahmaTheme.bg2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Shared, mentioned and read by"))
+    }
+
+    private func column(_ title: String, _ lines: [RefFooterLine]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: BrahmaTheme.spaceXS) {
+                CapsLabel(title)
+                MonoChip(text: "\(lines.count)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+            }
+            if lines.isEmpty {
+                Text(verbatim: "—").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+            }
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                HStack(spacing: BrahmaTheme.spaceXS) {
+                    Text(verbatim: line.text).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.middle)
+                        .help(Text(verbatim: line.text))
+                    if let id = line.messageId { RefLinkChip(label: "MESSAGE") { open(id) } }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// An item diff's MergeRow chips (its check, its merge request, where it stands), in the merge queue's tones.
+struct RefMergeChipsRow: View {
+    let chips: [RefMergeChip]
+
+    var body: some View {
+        HStack(spacing: BrahmaTheme.spaceS) {
+            CapsLabel("Merge")
+            ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                StatusChip(label: chip.text, color: MergeQueueView.toneColor(chip.tone), pulse: chip.tone == .running)
             }
             Spacer(minLength: 0)
         }
-        .padding(BrahmaTheme.spaceM)
+        .padding(.horizontal, BrahmaTheme.spaceS)
+        .frame(height: BrahmaTheme.denseRowHeight + 4)
+        .background(BrahmaTheme.bg1)
     }
 }
