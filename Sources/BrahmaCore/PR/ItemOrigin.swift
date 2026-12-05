@@ -3,7 +3,7 @@ import Foundation
 /// Where an imported work item came from: the `workItem.origin*` columns (`"vX5-pr"`). `(companyId, url)` is unique: one
 /// issue imports once per company.
 public struct ItemOrigin: Equatable, Sendable {
-    /// The issue's URL (`html_url` on GitHub, `url` on Linear).
+    /// The issue's URL (GitHub: built from the linked repository and the number; Linear: `url` without its title slug).
     public var url: String
     /// The author's login (GitHub) or email (Linear) as the provider reported it.
     public var author: String?
@@ -37,9 +37,12 @@ extension WorkItem {
     public var carriesTaint: Bool { taintedOrigin || externalOrigin }
 
     /// The source an untrusted import taints its reader with (`github issue #<n> by <login>`, plus ` (edited by <editor>)` when an
-    /// unlisted account's edit is why — Ruling X8-43), nil for anything else.
+    /// unlisted account's edit is why — Ruling X8-43; `linear <IDENT> by <email>` for a Linear origin — Task 8), nil for
+    /// anything else.
     public var originTaintSource: String? {
-        externalOrigin ? IssueImport.taintSource(number: originId, login: originAuthor, editor: originEditor) : nil
+        guard externalOrigin else { return nil }
+        if let originURL, LinearImport.isLinearOrigin(originURL) { return LinearImport.taintSource(identifier: originId, email: originAuthor) }
+        return IssueImport.taintSource(number: originId, login: originAuthor, editor: originEditor)
     }
 
     /// What a reader of this item is marked tainted with: the import's own source when it is one, else the session relay.

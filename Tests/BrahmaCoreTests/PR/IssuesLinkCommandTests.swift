@@ -27,6 +27,12 @@ private struct StubIssueReadChecker: IssueReadGrantChecking {
     func issuesReadable(companyId: String, repo: GitHubRepoRef) throws -> Bool { readable.contains("\(repo.owner)/\(repo.name)") }
 }
 
+/// A channel core's answer for Linear, as a test gives it.
+private struct StubLinearChecker: LinearChannelChecking {
+    var connected: Bool
+    func linearConnected(companyId: String) throws -> Bool { connected }
+}
+
 /// `brahma issues <company> link github <owner/repo> [--label <l>]` and `unlink github|linear` (Plan X8 Task 7, spec §8.5.2):
 /// owner shell only; `link` needs the github channel's read scope on that repository and fails closed without a channel core;
 /// `unlink` stops the polling and keeps the items.
@@ -73,7 +79,7 @@ private struct StubIssueReadChecker: IssueReadGrantChecking {
             #expect(r.status != 0 && !r.stderr.contains("read scope"), "\(bad): \(r.stderr)")
         }
         #expect(GitHubRepoRef.parse(slug: "Acme-Co/my.app_1") == GitHubRepoRef(owner: "Acme-Co", name: "my.app_1"))
-        // Linear import is not on this tree.
+        // Linear needs its own channel (Task 8, `linearNeedsChannel`): fails closed on this tree.
         let linear = try linkCLI(["issues", "Acme", "link", "linear", "ENG"], home: owner.url)
         #expect(linear.status == 1 && linear.stderr.contains("linear"), "\(linear.stderr)")
         #expect(try store.issueLink(companyId: company.id, provider: .linear) == nil)
@@ -99,6 +105,69 @@ private struct StubIssueReadChecker: IssueReadGrantChecking {
         // The group's help names the new actions.
         let help = try linkCLI(["issues", "--help"], home: owner.url)
         #expect(help.stdout.contains("link github") && help.stdout.contains("unlink"), "\(help.stdout)")
+    }
+
+    /// Plan X8 Task 8: `link linear <team>` needs a connected linear channel (a read-only, non-admin key) and fails closed
+    /// without a channel core — nothing stored, the text names the channel; with a checker that reports one the owner's link is
+    /// stored (team key uppercased, no label, fresh cursor); a team key outside Linear's syntax, or `--label`, is refused
+    /// before any check; `unlink linear` keeps the items; from an agent's shell it is refused; and `trust` takes an email
+    /// (ASCII, stored lowercased) besides a GitHub login.
+    @Test(.tags(.process)) func linearNeedsChannel() throws {
+        let (owner, store, company) = try IssuesTrustCommandTests.home()
+        let refused = try linkCLI(["issues", "Acme", "link", "linear", "ENG"], home: owner.url)
+        #expect(refused.status == 1, "\(refused.stdout)")
+        #expect(refused.stderr.contains(LinearImport.needsChannelText(team: "ENG")), "\(refused.stderr)")
+        #expect(refused.stderr.contains("read-only") && refused.stderr.contains("linear"), "\(refused.stderr)")
+        #expect(try store.issueLink(companyId: company.id, provider: .linear) == nil)
+        #expect(try NoChannelLinearChecker(store: store).linearConnected(companyId: company.id) == false)
+        // The seam a channel core fills in.
+        #expect(throws: WorkError.forbidden(LinearImport.needsChannelText(team: "ENG"))) {
+            try IssueLinkSwitch.linkLinear(companyId: company.id, team: "ENG", store: store, checker: StubLinearChecker(connected: false))
+        }
+        #expect(try store.issueLink(companyId: company.id, provider: .linear) == nil)
+        let linked = try IssueLinkSwitch.linkLinear(companyId: company.id, team: "eng", store: store, checker: StubLinearChecker(connected: true))
+        #expect(linked == IssueLink(companyId: company.id, provider: .linear, target: "ENG"))
+        #expect(try store.issueLink(companyId: company.id, provider: .linear) == linked)
+        #expect(try store.issueLink(companyId: company.id, provider: .github) == nil, "a linear link is no github link")
+        // Team keys: a letter, then letters and digits, at most 10; refused before any check.
+        for bad in ["", "E NG", "ENG-1", "1ENG", "ENGINEERING1", "../x", "eng\n", "ÉNG"] {
+            #expect(LinearImport.validTeam(bad) == nil, "\(bad.debugDescription)")
+            #expect(throws: WorkError.self, "\(bad.debugDescription)") {
+                try IssueLinkSwitch.linkLinear(companyId: company.id, team: bad, store: store, checker: StubLinearChecker(connected: true))
+            }
+        }
+        let badTeam = try linkCLI(["issues", "Acme", "link", "linear", "E/NG"], home: owner.url)
+        #expect(badTeam.status == 1 && badTeam.stderr.contains("team key") && !badTeam.stderr.contains("read-only"), "\(badTeam.stderr)")
+        let labelled = try linkCLI(["issues", "Acme", "link", "linear", "ENG", "--label", "brahma"], home: owner.url)
+        #expect(labelled.status == 1 && labelled.stderr.contains("label"), "\(labelled.stderr)")
+        // From an agent's shell: refused before anything.
+        let agent = try linkCLI(["issues", "Acme", "link", "linear", "ENG"], home: owner.url, env: ["BRAHMA_AGENT_ID": "eng-1"])
+        #expect(agent.status == 1 && agent.stderr.contains("owner commands can't run inside an agent turn"), "\(agent.stderr)")
+        // `unlink linear` stops the polling (the link is gone) and keeps the items.
+        let item = try store.createWorkItem(companyId: company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "imported"))
+        try store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET originURL = ?, originAuthor = ?, originTrusted = 0, originId = ? WHERE id = ?",
+                           arguments: ["https://linear.app/acme/issue/ENG-4", "mallory@evil.test", "ENG-4", item.id])
+        }
+        let listed = try linkCLI(["issues", "Acme", "list"], home: owner.url)
+        #expect(listed.status == 0 && listed.stdout.contains("linear: ENG"), "\(listed.stdout)")
+        let unlinked = try linkCLI(["issues", "Acme", "unlink", "linear"], home: owner.url)
+        #expect(unlinked.status == 0 && unlinked.stdout.contains("unlinked linear (ENG)"), "\(unlinked.stdout) \(unlinked.stderr)")
+        #expect(try store.issueLink(companyId: company.id, provider: .linear) == nil)
+        #expect(try store.workItem(id: item.id)?.originURL == "https://linear.app/acme/issue/ENG-4")
+        // An email is a login the owner may trust (Linear reports creators by address), stored lowercased.
+        let trusted = try linkCLI(["issues", "Acme", "trust", "Alice@Example.COM"], home: owner.url)
+        #expect(trusted.status == 0 && trusted.stdout.contains("alice@example.com"), "\(trusted.stdout) \(trusted.stderr)")
+        #expect(try store.trustedLogins(companyId: company.id).map(\.login) == ["alice@example.com"])
+        for bad in ["a@b@c", "@example.com", "alice@", "al ice@example.com", "ali\u{212A}e@example.com", "a@exa_mple.com",
+                    String(repeating: "a", count: 250) + "@b.cd"] {
+            let r = try linkCLI(["issues", "Acme", "trust", bad], home: owner.url)
+            #expect(r.status == 1, "\(bad): \(r.stdout)")
+        }
+        #expect(try store.trustedLogins(companyId: company.id).map(\.login) == ["alice@example.com"])
+        // The help names the new action.
+        let help = try linkCLI(["issues", "--help"], home: owner.url)
+        #expect(help.stdout.contains("link linear"), "\(help.stdout)")
     }
 
     /// From an agent's shell every `link`/`unlink` is refused before any read or write.

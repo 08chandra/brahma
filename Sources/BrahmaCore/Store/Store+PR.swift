@@ -84,9 +84,9 @@ extension Store {
         // Fix round 1: a non-ASCII login could fold onto an ASCII one (U+212A KELVIN SIGN lowercases to `k`); checked as typed.
         guard TrustList.isASCII(login) else { throw WorkError.invalid("a login is ASCII letters, digits and punctuation") }
         let login = TrustList.normalize(login)
-        // Fix round 1: the same syntax `TrustList.seed` admits — GitHub's logins.
-        guard TrustList.isValidLogin(login) else {
-            throw WorkError.invalid("a GitHub login is 1 to 39 letters, digits and hyphens")
+        // Fix round 1: the syntax `TrustList.seed` admits — GitHub's logins — and (Task 8) an email address, Linear's creators.
+        guard TrustList.isListable(login) else {
+            throw WorkError.invalid("a GitHub login is 1 to 39 letters, digits and hyphens; an email address is ASCII name@domain")
         }
         // Ruling 38: GitHub's own committer signs for whoever is signed in; it is never a person to trust.
         guard !TrustList.isReserved(login) else { throw WorkError.invalid("\(TrustList.webFlowLogin) is GitHub's own committer, never a login to trust") }
@@ -185,6 +185,45 @@ extension Store {
             if !snapshot.trusted { item.taintedOrigin = true }
             try item.update(db)
             return item
+        }
+    }
+
+    /// Plan X8 Task 8: the backlog item for a Linear issue the company has not imported (nil when it has), exactly as
+    /// `importIssue`: one write, `createWorkItem` as the engine, then the origin — canonical URL, the creator's email, the
+    /// identifier, the content hash — never trusted (`LinearImport`'s decision), so `taintedOrigin` is always set.
+    @discardableResult
+    public func importLinearIssue(companyId: String, snapshot: LinearImport.Snapshot, now: Date = Store.now()) throws -> WorkItem? {
+        try writer.write { db in
+            let url = IssueImport.canonicalOriginURL(snapshot.url)
+            guard try WorkItem.filter(Column("companyId") == companyId && Column("originURL") == url).fetchOne(db) == nil else { return nil }
+            let draft = WorkItemDraft(type: .task, title: snapshot.title.text, description: snapshot.body.text)
+            var item = try createWorkItem(db: db, companyId: companyId, by: .system, draft: draft, now: now)
+            item.originURL = url
+            item.originAuthor = snapshot.author
+            item.originTrusted = false
+            item.originId = snapshot.identifier
+            item.originHash = snapshot.hash
+            item.originEditor = nil
+            item.taintedOrigin = true
+            try item.update(db)
+            return item
+        }
+    }
+
+    /// The Linear import cannot move past a full page from its cursor (`LinearImportStep`): one engine alert per company while
+    /// pending; nothing is skipped (the cursor stays).
+    public func raiseLinearImportStalled(companyId: String, team: String, since: String?, now: Date = Store.now()) throws {
+        try writer.write { db in
+            let reason = LinearImportStep.stalledReason
+            let pending = try Ask.filter(Column("companyId") == companyId && Column("kind") == AskKind.engineAlert
+                                         && Column("status") == AskStatus.pendingOwner.rawValue
+                                         && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
+            guard pending == 0 else { return }
+            let text = "Issue import: linear team \(Store.flat(team, max: 20)) is held at \(Store.flat(since ?? "its first poll", max: 40)): "
+                + "\(LinearImport.perPoll) or more open issues were updated after that, and Brahma reads Linear \(LinearImport.perPoll) "
+                + "at a time with no paging, so it cannot move on without skipping some. Nothing was skipped; it moves on once fewer "
+                + "match (close or finish some in Linear), or once the linear channel reads every page."
+            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: companyId)
         }
     }
 
