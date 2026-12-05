@@ -165,7 +165,7 @@ public actor IssueImportStep {
             // Ruling X8-43: the edit history decides trust, so it is read only where trust is at stake — a new issue of a listed
             // author, or an imported item still trusted (whoever its author is now: fix round 1). Unreadable: a new issue imports
             // untrusted at once (fail closed); a trusted item is judged by Ruling 45 below.
-            let readHistory = existing.map(\.originTrusted) ?? trust.isTrusted(login: issue.user.login)
+            let readHistory = existing.map(\.originTrusted) ?? trust.isTrusted(githubLogin: issue.user.login)
             var edits: GitHubIssueEdits?
             var unreadable = false
             if readHistory {

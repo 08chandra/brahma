@@ -33,7 +33,7 @@ public final class TokenHandle: @unchecked Sendable, CustomStringConvertible, Cu
         guard let meta = try store.secrets(companyId: companyId).first(where: { $0.name == name }) else { throw SecretError.notFound }
         guard !meta.isTest else { throw SecretError.engineOnly }
         guard let value = try vault.nonInteractive().value(companyId: companyId, name: name) else { throw SecretError.notFound }
-        guard let handle = TokenHandle(value: value) else { throw SecretError.vaultFailed("\(name) is not a value the push can use") }
+        guard let handle = TokenHandle(value: value) else { throw SecretError.vaultFailed("\(name) is not a value an engine credential can carry") }
         return handle
     }
 

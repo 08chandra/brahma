@@ -188,14 +188,27 @@ extension Store {
         }
     }
 
-    /// Plan X8 Task 8: the backlog item for a Linear issue the company has not imported (nil when it has), exactly as
-    /// `importIssue`: one write, `createWorkItem` as the engine, then the origin — canonical URL, the creator's email, the
-    /// identifier, the content hash — never trusted (`LinearImport`'s decision), so `taintedOrigin` is always set.
+    /// Whether the company already imported this Linear issue: the same canonical origin URL (X8-44) or the same node id (fix
+    /// round 1 M3: a workspace urlKey rename or a team move changes the URL and the identifier, never the node).
+    static func linearItemExists(_ db: Database, companyId: String, snapshot: LinearImport.Snapshot) throws -> Bool {
+        let url = IssueImport.canonicalOriginURL(snapshot.url)
+        return try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM workItem WHERE companyId = ? AND (originURL = ? OR originNodeId = ?)",
+                                arguments: [companyId, url, snapshot.nodeId]) ?? 1 > 0
+    }
+
+    public func linearItemExists(companyId: String, snapshot: LinearImport.Snapshot) throws -> Bool {
+        try writer.read { db in try Self.linearItemExists(db, companyId: companyId, snapshot: snapshot) }
+    }
+
+    /// Plan X8 Task 8: the backlog item for a Linear issue the company has not imported (nil when it has, by URL or node id:
+    /// `linearItemExists`), exactly as `importIssue`: one write, `createWorkItem` as the engine, then the origin — canonical
+    /// URL, the creator's email, the identifier, the node id, the content hash — never trusted (`LinearImport`'s decision), so
+    /// `taintedOrigin` is always set.
     @discardableResult
     public func importLinearIssue(companyId: String, snapshot: LinearImport.Snapshot, now: Date = Store.now()) throws -> WorkItem? {
         try writer.write { db in
             let url = IssueImport.canonicalOriginURL(snapshot.url)
-            guard try WorkItem.filter(Column("companyId") == companyId && Column("originURL") == url).fetchOne(db) == nil else { return nil }
+            guard try !Self.linearItemExists(db, companyId: companyId, snapshot: snapshot) else { return nil }
             let draft = WorkItemDraft(type: .task, title: snapshot.title.text, description: snapshot.body.text)
             var item = try createWorkItem(db: db, companyId: companyId, by: .system, draft: draft, now: now)
             item.originURL = url
@@ -206,23 +219,23 @@ extension Store {
             item.originEditor = nil
             item.taintedOrigin = true
             try item.update(db)
+            try db.execute(sql: "UPDATE workItem SET originNodeId = ? WHERE id = ?", arguments: [snapshot.nodeId, item.id])
             return item
         }
     }
 
-    /// The Linear import cannot move past a full page from its cursor (`LinearImportStep`): one engine alert per company while
-    /// pending; nothing is skipped (the cursor stays).
-    public func raiseLinearImportStalled(companyId: String, team: String, since: String?, now: Date = Store.now()) throws {
+    /// The Linear import could not read every page from its cursor (`LinearImportStep`, Ruling 48): one engine alert per
+    /// company while pending; nothing is skipped (the cursor stays).
+    public func raiseLinearImportStalled(companyId: String, team: String, since: String?, why: String, now: Date = Store.now()) throws {
         try writer.write { db in
             let reason = LinearImportStep.stalledReason
             let pending = try Ask.filter(Column("companyId") == companyId && Column("kind") == AskKind.engineAlert
                                          && Column("status") == AskStatus.pendingOwner.rawValue
                                          && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
             guard pending == 0 else { return }
-            let text = "Issue import: linear team \(Store.flat(team, max: 20)) is held at \(Store.flat(since ?? "its first poll", max: 40)): "
-                + "\(LinearImport.perPoll) or more open issues were updated after that, and Brahma reads Linear \(LinearImport.perPoll) "
-                + "at a time with no paging, so it cannot move on without skipping some. Nothing was skipped; it moves on once fewer "
-                + "match (close or finish some in Linear), or once the linear channel reads every page."
+            let text = "Issue import: linear team \(Store.flat(team, max: 20)) is held at \(Store.flat(since ?? "its first poll", max: 60)): "
+                + "Linear could not be read to its last page (\(Store.flat(why, max: 160))), so the import cannot move on without "
+                + "possibly skipping issues. Nothing was skipped; it moves on once a poll reads every page."
             try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: companyId)
         }
     }

@@ -154,12 +154,12 @@ public enum IssueImport {
     /// from `repo` and the number (fix round 1), never taken from GitHub's `html_url`.
     public static func snapshot(_ issue: GitHubIssue, repo: GitHubRepoRef, trust: TrustList, edits: GitHubIssueEdits?) -> Snapshot? {
         guard importable(issue), let title = boundedTitle(issue.title) else { return nil }
-        let editor = trust.isTrusted(login: issue.user.login) || edits != nil ? untrustedEditor(in: edits, trust: trust) : nil
+        let editor = trust.isTrusted(githubLogin: issue.user.login) || edits != nil ? untrustedEditor(in: edits, trust: trust) : nil
         let source = taintSource(number: String(issue.number), login: issue.user.login, editor: editor)
         return Snapshot(number: issue.number, url: originURL(repo: repo, number: issue.number), author: issue.user.login,
                         title: ExternalText(text: title, source: source),
                         body: ExternalText(text: boundedBody(issue.body, bytes: issue.body.utf8.count), source: source),
-                        trusted: trust.isTrusted(login: issue.user.login) && editor == nil, editor: editor,
+                        trusted: trust.isTrusted(githubLogin: issue.user.login) && editor == nil, editor: editor,
                         hash: contentHash(title: issue.title, body: issue.body),
                         updatedAt: issue.updatedAt)
     }
@@ -173,7 +173,7 @@ public enum IssueImport {
         guard let edits, edits.complete else { return "unknown" }
         for edit in edits.edits {
             guard let login = edit.editor else { return "unknown" }
-            guard trust.isTrusted(login: login) else { return shownLogin(login) }
+            guard trust.isTrusted(githubLogin: login) else { return shownLogin(login) }
         }
         return nil
     }
@@ -206,17 +206,18 @@ public enum IssueImport {
         return String(flat.prefix(limits.titleChars - 1)) + "…"
     }
 
-    /// The marker a cut body ends with (engine text; `bytes` is what GitHub holds).
-    public static func truncationMarker(bytes: Int) -> String {
-        "\n\n[truncated by Brahma: the issue body is \(bytes) bytes on GitHub; only its beginning is kept]"
+    /// The marker a cut body ends with (engine text; `bytes` is what the tracker — `provider`, GitHub unless named — holds).
+    public static func truncationMarker(bytes: Int, provider: String = "GitHub") -> String {
+        "\n\n[truncated by Brahma: the issue body is \(bytes) bytes on \(provider); only its beginning is kept]"
     }
 
     /// The body kept for the item: at most `limits.bodyBytes` bytes and `maxChars` characters (the item's own description
     /// cap), cut on a character boundary and ending with `truncationMarker` when anything was dropped.
-    public static func boundedBody(_ body: String, bytes: Int, maxBytes: Int = limits.bodyBytes, maxChars: Int? = nil) -> String {
+    public static func boundedBody(_ body: String, bytes: Int, maxBytes: Int = limits.bodyBytes, maxChars: Int? = nil,
+                                   provider: String = "GitHub") -> String {
         let maxChars = maxChars ?? Store.maxDescription
         guard body.utf8.count > maxBytes || body.count > maxChars else { return body }
-        let marker = truncationMarker(bytes: bytes)
+        let marker = truncationMarker(bytes: bytes, provider: provider)
         let budgetChars = max(0, maxChars - marker.count), budgetBytes = max(0, maxBytes - marker.utf8.count)
         var cut = String(body.prefix(budgetChars))
         if cut.utf8.count > budgetBytes {

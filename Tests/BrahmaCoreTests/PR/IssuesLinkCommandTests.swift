@@ -158,6 +158,8 @@ private struct StubLinearChecker: LinearChannelChecking {
         // An email is a login the owner may trust (Linear reports creators by address), stored lowercased.
         let trusted = try linkCLI(["issues", "Acme", "trust", "Alice@Example.COM"], home: owner.url)
         #expect(trusted.status == 0 && trusted.stdout.contains("alice@example.com"), "\(trusted.stdout) \(trusted.stderr)")
+        // Fix round 1 (M6): the owner is told an email changes nothing for Linear in v1.
+        #expect(trusted.stdout.contains("Linear imports stay outside content in v1"), "\(trusted.stdout)")
         #expect(try store.trustedLogins(companyId: company.id).map(\.login) == ["alice@example.com"])
         for bad in ["a@b@c", "@example.com", "alice@", "al ice@example.com", "ali\u{212A}e@example.com", "a@exa_mple.com",
                     String(repeating: "a", count: 250) + "@b.cd"] {

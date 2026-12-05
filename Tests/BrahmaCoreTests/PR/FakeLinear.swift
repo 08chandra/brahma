@@ -1,12 +1,14 @@
 import Foundation
 @testable import BrahmaCore
 
-/// An in-memory Linear for the issue import's tests (Plan X8 Task 8): one workspace (`acme`), teams by key, issues with a
-/// workflow state type and an `updatedAt` (Linear's own field; the pinned query does not select it, so it never reaches the
-/// engine), and the key's `viewer`. `issues(team:cursor:first:)` answers the pinned query (`LinearImport.issuesQuery`): the
-/// team's issues whose state type is neither `completed` nor `canceled` and whose `updatedAt` is strictly after `cursor`, in
-/// Linear's default order (creation) — at most `first`, unless `overfill` makes it a conformer that ignores `first`. Every call
-/// is logged (`requests`: `viewer`, `issues team=ENG cursor=<ISO> first=50`); `onRequest` runs a hook on each one first.
+/// An in-memory Linear for the issue import's tests (Plan X8 Task 8): one workspace (`acme`, renamable), teams by key, issues
+/// with a workflow state type and an `updatedAt`, and the key's `viewer`. `issues(team:cursor:after:first:)` answers the
+/// pinned query (`LinearImport.issuesQuery`, fix round 1): the team's issues whose state type is neither `completed` nor
+/// `canceled` and whose `updatedAt` is at or after `cursor`, ordered by `updatedAt` NEWEST first (the import must not rely on
+/// the order), `first` a page from the opaque `after` cursor (`p<offset>`), with `pageInfo`. The page set is computed afresh
+/// on every call, as Linear's is. Faults: `overfill` (a page ignores `first`), `brokenPage` (that page says `hasNextPage` with
+/// no `endCursor`), `failPage` (that page throws). Every call is logged (`requests`: `viewer`,
+/// `issues team=ENG cursor=<ISO> after=<c|-> first=50`); `onRequest` runs a hook on each one first.
 final class FakeLinear: LinearAPI, @unchecked Sendable {
     struct Record: Equatable {
         var number: Int
@@ -24,6 +26,8 @@ final class FakeLinear: LinearAPI, @unchecked Sendable {
         var identifier: String? = nil
 
         var shownIdentifier: String { identifier ?? "\(team)-\(number)" }
+        /// The node id (stable whatever the URL or identifier); nil: `uuid-<number>`.
+        var nodeId: String? = nil
     }
 
     private let lock = NSLock()
@@ -34,6 +38,9 @@ final class FakeLinear: LinearAPI, @unchecked Sendable {
     private var hook: (@Sendable (String) -> Void)?
     private var overfill = false
     private var date: Date?
+    private var brokenPage: Int?
+    private var failPage: Int?
+    private var workspace = "acme"
 
     struct FakeLinearError: Error, Equatable, CustomStringConvertible {
         var message: String
@@ -49,6 +56,12 @@ final class FakeLinear: LinearAPI, @unchecked Sendable {
     func ignoreFirst(_ on: Bool) { lock.withLock { overfill = on } }
     /// The response's `Date` header (nil: none read).
     func serverDate(_ at: Date?) { lock.withLock { date = at } }
+    /// Page `n` (1-based) says `hasNextPage` with no `endCursor`; nil: none.
+    func breakPage(_ n: Int?) { lock.withLock { brokenPage = n } }
+    /// Page `n` (1-based) throws; nil: none.
+    func failOnPage(_ n: Int?) { lock.withLock { failPage = n } }
+    /// The workspace's urlKey (every issue URL moves with it).
+    func renameWorkspace(_ key: String) { lock.withLock { workspace = key } }
 
     private func logged(_ line: String) {
         let hook = lock.withLock { () -> (@Sendable (String) -> Void)? in
@@ -63,19 +76,26 @@ final class FakeLinear: LinearAPI, @unchecked Sendable {
         return try lock.withLock { try viewerResult.get() }
     }
 
-    func issues(team: String, cursor: Date, first: Int) async throws -> LinearPage {
-        logged("issues team=\(team) cursor=\(ISO8601DateFormatter().string(from: cursor)) first=\(first)")
+    func issues(team: String, cursor: Date, after: String?, first: Int) async throws -> LinearPage {
+        logged("issues team=\(team) cursor=\(ISO8601DateFormatter().string(from: cursor)) after=\(after ?? "-") first=\(first)")
         return try lock.withLock {
             if let issuesError { throw issuesError }
-            let matching = records.filter { $0.team == team && !["completed", "canceled"].contains($0.stateType) && $0.updatedAt > cursor }
-                .sorted { $0.number < $1.number }
-            let page = overfill ? matching : Array(matching.prefix(first))
+            let offset = after.flatMap { $0.hasPrefix("p") ? Int($0.dropFirst()) : nil } ?? 0
+            let pageNumber = first > 0 ? offset / first + 1 : 1
+            if failPage == pageNumber { throw FakeLinearError(message: "GraphQL error: query complexity cut on page \(pageNumber)") }
+            let matching = records.filter { $0.team == team && !["completed", "canceled"].contains($0.stateType) && $0.updatedAt >= cursor }
+                .sorted { ($0.updatedAt, $0.number) > ($1.updatedAt, $1.number) }
+            let slice = Array(matching.dropFirst(offset))
+            let page = overfill ? slice : Array(slice.prefix(first))
+            let next = offset + page.count
+            let more = next < matching.count
             let nodes = page.map { r in
-                LinearIssue(id: "uuid-\(r.team)-\(r.number)", identifier: r.shownIdentifier, title: r.title, description: r.description,
-                            url: r.url ?? "https://linear.app/acme/issue/\(r.shownIdentifier)/\(Self.slug(r.title))",
+                LinearIssue(id: r.nodeId ?? "uuid-\(r.number)", identifier: r.shownIdentifier, title: r.title, description: r.description,
+                            url: r.url ?? "https://linear.app/\(workspace)/issue/\(r.shownIdentifier)/\(Self.slug(r.title))", updatedAt: r.updatedAt,
                             creator: (r.creatorEmail == nil && r.creatorName == nil) ? nil : LinearCreator(email: r.creatorEmail, name: r.creatorName))
             }
-            return LinearPage(issues: nodes, serverDate: date)
+            if brokenPage == pageNumber { return LinearPage(issues: nodes, hasNextPage: true, endCursor: nil, serverDate: date) }
+            return LinearPage(issues: nodes, hasNextPage: more, endCursor: more ? "p\(next)" : nil, serverDate: date)
         }
     }
 

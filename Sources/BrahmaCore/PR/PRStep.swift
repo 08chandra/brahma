@@ -273,7 +273,7 @@ public actor PRStep {
     /// Ruling 33: a review may send the item back only when its author is on the owner's trust list or is the repository's
     /// `OWNER`, `MEMBER` or `COLLABORATOR` — on a public repository anyone can review.
     static func mayBounce(_ review: GitHubReview, trust: TrustList) -> Bool {
-        trust.isTrusted(login: review.user.login) || GitHubReview.repositoryAssociations.contains(review.authorAssociation)
+        trust.isTrusted(githubLogin: review.user.login) || GitHubReview.repositoryAssociations.contains(review.authorAssociation)
     }
 
     /// Ruling 33: of the requests for changes (`changesRequested`), those that send the item back now — made on the pushed

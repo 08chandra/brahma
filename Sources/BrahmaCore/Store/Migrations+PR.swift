@@ -116,6 +116,12 @@ extension Migrations {
         // under another case of the owner or name is found again by the re-check; two rows of one company that are the same
         // issue keep the older, and the newer is made a held duplicate (`canonicalizeOrigins`).
         m.registerMigration("vX5-pr-9") { db in try canonicalizeOrigins(db, now: Store.now()) }
+        // Plan X8 Task 8 fix round 1 (M3): a Linear issue's node `id` (stable across a workspace urlKey rename or a team
+        // move, which change its URL and identifier): one item per node per company. Raw SQL only; no `WorkItem` property.
+        m.registerMigration("vX5-pr-10") { db in
+            try db.alter(table: "workItem") { t in t.add(column: "originNodeId", .text) }
+            try db.execute(sql: "CREATE UNIQUE INDEX workItem_originNodeId ON workItem(companyId, originNodeId) WHERE originNodeId IS NOT NULL")
+        }
     }
 
     /// Ruling X8-44 (`"vX5-pr-9"`, raw SQL only: it must run against this schema whatever the models become). Every

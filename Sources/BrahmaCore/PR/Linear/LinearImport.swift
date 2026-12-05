@@ -25,12 +25,21 @@ public enum LinearImport {
     /// The engine-only secret holding the key (Ruling X8-19: `SecretName.engineOnly`; never injectable, never a test key).
     public static let secretName = "LINEAR_API_KEY"
 
-    /// The issues query, pinned byte for byte (the brief; `LinearImportTests.queryPinned`): the linked team's issues not
-    /// completed or canceled, updated strictly after `$cursor`, 50 at a time, and exactly the fields `LinearIssue` holds.
-    public static let issuesQuery = #"issues(filter: { team: { key: { eq: $team } }, state: { type: { nin: ["completed","canceled"] } }, updatedAt: { gt: $cursor } }, first: 50) { nodes { id identifier title description url creator { email name } } }"#
+    /// The issues query, pinned byte for byte (`LinearImportTests.queryPinned`; Ruling 48, re-pinned in Task 8 fix round 1):
+    /// the linked team's issues not completed or canceled, updated at or after `$cursor` (the settle cursor's second; the step
+    /// dedupes by position, canonical URL and node id), ordered by `updatedAt`, 50 nodes a page from `$after`, with
+    /// `pageInfo` to walk every page, and exactly the fields `LinearIssue` holds.
+    ///
+    /// The brief's original pin, kept for traceability (it could not page, carried no `updatedAt` and no order, so a team with
+    /// 50 or more open issues could never be read past its first page):
+    /// `issues(filter: { team: { key: { eq: $team } }, state: { type: { nin: ["completed","canceled"] } }, updatedAt: { gt: $cursor } }, first: 50) { nodes { id identifier title description url creator { email name } } }`
+    public static let issuesQuery = #"issues(filter: { team: { key: { eq: $team } }, state: { type: { nin: ["completed","canceled"] } }, updatedAt: { gte: $cursor } }, first: 50, after: $after, orderBy: updatedAt) { nodes { id identifier title description url updatedAt creator { email name } } pageInfo { hasNextPage endCursor } }"#
 
-    /// Issues per poll: the query's `first`.
+    /// Nodes per page (the query's `first`), and new issues imported per poll at most (the rest next poll).
     public static let perPoll = 50
+
+    /// Pages one poll reads at most (10 000 issues): past it the read is incomplete (the cursor held, one alert).
+    public static let maxPages = 200
 
     /// The cursor of a link never polled: every open issue of the team (a null `$cursor` is never sent).
     public static let epoch = Date(timeIntervalSince1970: 0)
@@ -67,8 +76,15 @@ public enum LinearImport {
     /// Whether a (canonical) origin is a Linear issue's.
     public static func isLinearOrigin(_ url: String) -> Bool { IssueImport.canonicalOriginURL(url).hasPrefix("https://linear.app/") }
 
+    /// A Linear node id as the engine keeps it (dedupe, cursor): 1 to 64 ASCII letters, digits and hyphens (Linear's are UUIDs).
+    static func validNodeId(_ id: String) -> Bool {
+        (1...64).contains(id.unicodeScalars.count) && id.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") }
+    }
+
     /// What the import of one Linear issue holds once typed. Never trusted (the decision above).
     public struct Snapshot: Equatable, Sendable {
+        /// The node's `id` (fix round 1 M3: the dedupe key a workspace rename or a team move does not change).
+        public var nodeId: String
         public var identifier: String
         /// The canonical origin (`originURL`).
         public var url: String
@@ -83,17 +99,19 @@ public enum LinearImport {
         public var source: String { LinearImport.taintSource(identifier: identifier, email: author) }
     }
 
-    /// The snapshot of a node of `team`, or nil when it is not importable: no title left once flattened, or an identifier or
-    /// URL that is not the team's issue on `linear.app`.
+    /// The snapshot of a node of `team`, or nil when it is not importable: no title left once flattened, a node id the engine
+    /// cannot keep, or an identifier or URL that is not the team's issue on `linear.app`.
     public static func snapshot(_ issue: LinearIssue, team: String) -> Snapshot? {
-        guard let url = originURL(url: issue.url, identifier: issue.identifier, team: team),
+        guard validNodeId(issue.id), let url = originURL(url: issue.url, identifier: issue.identifier, team: team),
               let title = IssueImport.boundedTitle(issue.title) else { return nil }
         let body = issue.description ?? ""
-        let author = issue.creator?.email.map(TrustList.normalize).flatMap { TrustList.isASCII($0) && TrustList.isValidEmail($0) ? $0 : nil }
+        // Fix round 1 (M1): ASCII checked on the email as Linear gave it, before `normalize` (a non-ASCII scalar such as
+        // U+212A KELVIN SIGN lowercases onto an ASCII letter).
+        let author = issue.creator?.email.flatMap { TrustList.isASCII($0) && TrustList.isValidEmail(TrustList.normalize($0)) ? TrustList.normalize($0) : nil }
         let source = taintSource(identifier: issue.identifier, email: author)
-        return Snapshot(identifier: issue.identifier, url: url, author: author,
+        return Snapshot(nodeId: issue.id, identifier: issue.identifier, url: url, author: author,
                         title: ExternalText(text: title, source: source),
-                        body: ExternalText(text: IssueImport.boundedBody(body, bytes: body.utf8.count), source: source),
+                        body: ExternalText(text: IssueImport.boundedBody(body, bytes: body.utf8.count, provider: "Linear"), source: source),
                         hash: IssueImport.contentHash(title: issue.title, body: body))
     }
 
@@ -158,27 +176,29 @@ extension IssueLinkSwitch {
     }
 }
 
-/// The Linear import's periodic step (Task 7's `IssueImportStep` shape). Every `IssueImportStep.interval`, for each company
-/// with a `linear` link whose target is a team key: one `LinearAPI.issues` read of the pinned query from the link's cursor;
-/// of the nodes, the first `LinearImport.perPoll`; each new one becomes an item (`Store.importLinearIssue`), one already
-/// imported is left as it is (never trusted, so nothing to narrow), one that is not the team's issue on `linear.app` is
-/// skipped with a note.
+/// The Linear import's periodic step (Task 7's `IssueImportStep` shape; Rulings 46, 47 and 48 as GitHub has them). Every
+/// `IssueImportStep.interval`, for each company with a `linear` link whose target is a team key, one poll:
+/// - EVERY page of the pinned query from the cursor's second (`gte`), walking `endCursor` while `hasNextPage` (at most
+///   `LinearImport.maxPages`). A page that throws, a page with more than `perPoll` nodes, `hasNextPage` with no new
+///   `endCursor`, or the page limit is an incomplete read: nothing is written but the poll's time, the cursor held, the owner
+///   told once (`stalledReason`, while pending), the company backed off.
+/// - Of everything read: each node once (by id), ordered `(updatedAt second, id)`, strictly after the cursor (Ruling 46's
+///   tie-breaker with the node id); the first `LinearImport.perPoll` NEW issues are imported (`Store.importLinearIssue`), the
+///   rest next poll; one already imported (by canonical URL or node id) is passed over — never trusted, so nothing to
+///   narrow; a node that is not the team's issue on `linear.app` is skipped with a note.
+/// - The cursor is the last node passed, `<updatedAt second>#<id>`, settled as GitHub's (Ruling 47): a position only in a
+///   second older than `IssueImportStep.settleSeconds` before Linear's clock (`min(serverDate ?? now, now)`), else
+///   `<openFrom>#` — every open second read again next poll. Written through the engine-only `Store.recordIssuePoll`
+///   (Ruling 24), only on the link that was polled.
 ///
-/// The cursor (Ruling 47's settle horizon; the pinned query gives no `updatedAt` per issue, so there is no per-issue cursor):
-/// after a poll that read fewer than `perPoll` nodes and wrote them all, it moves to `IssueImportStep.settleSeconds` before
-/// Linear's clock (the response `Date`, never later than the engine's), never backward — the last moments are read again next
-/// poll, idempotently. A full page may not be everything (the query has no paging): the cursor stays, nothing is skipped, the
-/// owner gets one alert (`stalledReason`, while pending) and the company backs off; it moves on once fewer than `perPoll`
-/// match. It is written through the engine-only `Store.recordIssuePoll` (Ruling 24), only on the link that was polled.
-///
-/// "Paused": the owner's stop, a company not running, or no link — no call, no write; checked before the call, after it and
-/// before each write; a stop or a relink meanwhile ends the poll with nothing more written (not the cursor, not `lastPolled`).
-/// A Linear error, or an item that could not be written, holds the cursor and backs off (`IssueImportStep`'s back-off).
+/// "Paused": the owner's stop, a company not running, or no link — no call, no write; checked before the first call, after
+/// each page and before each write; a stop or a relink meanwhile ends the poll with nothing more written (not the cursor,
+/// not `lastPolled`). An item that could not be written holds the cursor before it and backs off.
 ///
 /// The step never holds the key: it takes a `LinearAPI`, which X4's adapter builds from `LinearImport.apiKey`. Not wired into
 /// `Orchestrator.schedule`: there is no production `LinearAPI` on this tree (the import is dormant).
 public actor LinearImportStep {
-    /// The engine-alert reason of a poll that cannot move past a full page.
+    /// The engine-alert reason of a poll that could not read every page.
     public static let stalledReason = "linear-import-stalled"
 
     let store: Store
@@ -237,45 +257,105 @@ public actor LinearImportStep {
         }
     }
 
-    /// The cursor read back as a time; nil for one that cannot be read (the poll starts over from `LinearImport.epoch`).
-    static func since(_ cursor: String?) -> Date? {
+    /// The cursor read back: the second (ISO 8601) and the node id it stopped at (empty: before every node of that second).
+    /// A cursor of a time alone (written before fix round 1) stops before that second's nodes; one that cannot be read is no
+    /// cursor (the poll starts over from `LinearImport.epoch`).
+    static func position(_ cursor: String?) -> (since: String, id: String)? {
         guard let cursor else { return nil }
-        return ISO8601DateFormatter().date(from: cursor)
+        let parts = cursor.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard ISO8601DateFormatter().date(from: parts[0]) != nil else { return nil }
+        guard parts.count == 2 else { return (parts[0], "") }
+        guard parts[1].isEmpty || LinearImport.validNodeId(parts[1]) else { return nil }
+        return (parts[0], parts[1])
+    }
+
+    static func cursorText(_ issue: LinearIssue) -> String { "\(IssueImportStep.cursorText(issue.updatedAt))#\(issue.id)" }
+
+    /// Strictly after the cursor in `(updatedAt second, id)` order.
+    static func isAfter(_ issue: LinearIssue, _ cursor: (since: String, id: String)) -> Bool {
+        let at = IssueImportStep.cursorText(issue.updatedAt)
+        return at > cursor.since || (at == cursor.since && issue.id > cursor.id)
+    }
+
+    /// Ruling 47's `settle` with a node id for the number: a position is kept only in a settled second (before `openFrom`);
+    /// otherwise `<openFrom>#`, unless the previous cursor is itself an open-second `#` later than `openFrom`.
+    static func settle(_ cursor: String?, openFrom: String, previous: String?) -> String? {
+        guard let cursor, let at = position(cursor), at.since >= openFrom else { return cursor }
+        let open = "\(openFrom)#"
+        guard let previous, let before = position(previous), before.id.isEmpty, before.since > openFrom else { return open }
+        return previous
     }
 
     private func poll(_ company: Company, link: IssueLink, team: String, now: Date) async -> Outcome {
-        let previous = Self.since(link.cursor)
-        let page: LinearPage
-        do { page = try await linear.issues(team: team, cursor: previous ?? LinearImport.epoch, first: LinearImport.perPoll) } catch {
-            note("\(company.name): the issues of linear team \(team) could not be read: \(Store.flat("\(error)", max: 200))")
-            return .retry
+        let after = Self.position(link.cursor)
+        let since = after.flatMap { ISO8601DateFormatter().date(from: $0.since) } ?? LinearImport.epoch
+        // Every page, or nothing.
+        var nodes: [LinearIssue] = []
+        var serverDate: Date?
+        var page: String?
+        var incomplete: String?
+        for index in 0..<LinearImport.maxPages {
+            let read: LinearPage
+            do { read = try await linear.issues(team: team, cursor: since, after: page, first: LinearImport.perPoll) } catch {
+                incomplete = "page \(index + 1) could not be read (\(Store.flat("\(error)", max: 200)))"
+                break
+            }
+            guard case .yes = IssueImportStep.stillPolling(store, link: link) else { return .ok }
+            if let date = read.serverDate { serverDate = min(serverDate ?? date, date) }
+            guard read.issues.count <= LinearImport.perPoll else { incomplete = "page \(index + 1) held more than \(LinearImport.perPoll) issues"; break }
+            nodes += read.issues
+            guard read.hasNextPage else { break }
+            guard let next = read.endCursor, !next.isEmpty, next != page else { incomplete = "page \(index + 1) named no next page"; break }
+            guard index + 1 < LinearImport.maxPages else { incomplete = "more than \(LinearImport.maxPages) pages"; break }
+            page = next
         }
-        guard case .yes = IssueImportStep.stillPolling(store, link: link) else { return .ok }
-        let full = page.issues.count >= LinearImport.perPoll
-        for issue in page.issues.prefix(LinearImport.perPoll) {
+        if let incomplete {
+            note("\(company.name): linear team \(team) was not read to its end: \(incomplete); held")
+            do { try store.raiseLinearImportStalled(companyId: company.id, team: team, since: link.cursor, why: incomplete, now: now) } catch {
+                note("\(company.name): the incomplete-read alert could not be raised: \(Store.flat("\(error)", max: 200))")
+            }
+            return record(company, link: link, cursor: link.cursor, now: now, .retry)
+        }
+        let openFrom = IssueImportStep.cursorText(min(serverDate ?? now, now).addingTimeInterval(-IssueImportStep.settleSeconds))
+        var seenIds = Set<String>()
+        let ordered = nodes.filter { seenIds.insert($0.id).inserted }
+            .filter { issue in
+                guard let after else { return true }
+                return Self.isAfter(issue, after)
+            }
+            .sorted { (IssueImportStep.cursorText($0.updatedAt), $0.id) < (IssueImportStep.cursorText($1.updatedAt), $1.id) }
+        var cursor = link.cursor
+        var imported = 0
+        var outcome = Outcome.ok
+        for issue in ordered {
             switch IssueImportStep.stillPolling(store, link: link) {
             case .yes: break
             case .paused, .relinked: return .ok   // nothing more written, not even the cursor
             }
+            guard LinearImport.validNodeId(issue.id) else {
+                note("\(company.name): a linear node with an id the engine cannot keep was skipped")
+                continue   // the cursor (which names ids) passes it with the next node
+            }
             guard let snapshot = LinearImport.snapshot(issue, team: team) else {
                 note("\(company.name): a linear node (\(Store.flat(issue.identifier, max: 20))) is not an importable issue of team \(team); skipped")
+                cursor = Self.cursorText(issue)
                 continue
             }
-            do { try store.importLinearIssue(companyId: company.id, snapshot: snapshot, now: now) } catch {
+            do {
+                if try store.linearItemExists(companyId: company.id, snapshot: snapshot) {
+                    cursor = Self.cursorText(issue)
+                    continue
+                }
+                guard imported < LinearImport.perPoll else { break }
+                if try store.importLinearIssue(companyId: company.id, snapshot: snapshot, now: now) != nil { imported += 1 }
+            } catch {
                 note("\(company.name): linear \(LinearImport.shownIdentifier(issue.identifier)) could not be imported: \(Store.flat("\(error)", max: 200))")
-                return record(company, link: link, cursor: link.cursor, now: now, .retry)
+                outcome = .retry
+                break
             }
+            cursor = Self.cursorText(issue)
         }
-        guard !full else {
-            do { try store.raiseLinearImportStalled(companyId: company.id, team: team, since: link.cursor, now: now) } catch {
-                note("\(company.name): the stalled-import alert could not be raised: \(Store.flat("\(error)", max: 200))")
-            }
-            note("\(company.name): linear team \(team) has \(LinearImport.perPoll) or more issues to read from one cursor; held")
-            return record(company, link: link, cursor: link.cursor, now: now, .retry)
-        }
-        let horizon = min(page.serverDate ?? now, now).addingTimeInterval(-IssueImportStep.settleSeconds)
-        let next = max(horizon, previous ?? LinearImport.epoch)
-        return record(company, link: link, cursor: IssueImportStep.cursorText(next), now: now, .ok)
+        return record(company, link: link, cursor: Self.settle(cursor, openFrom: openFrom, previous: link.cursor), now: now, outcome)
     }
 
     /// Records the poll on the link that was polled (never on a link the owner changed meanwhile).

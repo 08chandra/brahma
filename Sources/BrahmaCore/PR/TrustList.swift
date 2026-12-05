@@ -19,6 +19,13 @@ public struct TrustList: Equatable, Sendable {
         return !key.isEmpty && Self.isASCII(login) && !Self.isReserved(key) && logins.contains(key)
     }
 
+    /// Task 8 fix round 1 (M4): the GitHub trust routes (issue authors and editors, review authors, commit authors) ask
+    /// this, never `isTrusted(login:)` directly: the login must have GitHub's login form (`isValidLogin`) as well as be listed,
+    /// so an email the owner listed for Linear can never satisfy a GitHub route, whatever a response puts in `login`.
+    public func isTrusted(githubLogin login: String) -> Bool {
+        Self.isASCII(login) && Self.isValidLogin(Self.normalize(login)) && isTrusted(login: login)
+    }
+
     /// GitHub's own committer for edits and merges made on github.com: it signs for whoever is signed in, so it is never a
     /// person the owner can trust (Ruling 38: never listed, never trusted, refused when the owner adds it).
     public static let webFlowLogin = "web-flow"
@@ -50,7 +57,7 @@ public struct TrustList: Equatable, Sendable {
     public func isTrusted(commit c: RemoteCommit, approvals: [GitHubReview], engineLanded: Set<String>, defaultBranch: String,
                           trustedParents: Set<String>) -> Bool {
         // (a)
-        if c.signatureVerified, let author = c.authorLogin, isTrusted(login: author), let committer = c.committerLogin,
+        if c.signatureVerified, let author = c.authorLogin, isTrusted(githubLogin: author), let committer = c.committerLogin,
            Self.normalize(committer) == Self.normalize(author) {
             return true
         }
@@ -60,7 +67,7 @@ public struct TrustList: Equatable, Sendable {
             if engineLanded.contains(head) { return true }
             if let changes = c.prBaseChanges,
                Self.currentApprovals(approvals).contains(where: { review in
-                   review.commitId == head && isTrusted(login: review.user.login) && Self.isAfter(review, every: changes)
+                   review.commitId == head && isTrusted(githubLogin: review.user.login) && Self.isAfter(review, every: changes)
                }) { return true }
         }
         // (d)
@@ -156,7 +163,8 @@ public struct TrustList: Equatable, Sendable {
     }
 
     /// Plan X8 Task 8: an email address as a tracker that reports authors by address (Linear) gives it, on the `normalize`d
-    /// form — `[a-z0-9._%+-]+@[a-z0-9.-]+`, ASCII only, at most 254 characters. A second predicate beside `isValidLogin` (which
+    /// form — `[a-z0-9._%+-]+@[a-z0-9.-]+` whose domain is two or more dot-separated labels, none empty or starting or ending
+    /// with `-` — ASCII only, at most 254 characters. A second predicate beside `isValidLogin` (which
     /// stays GitHub's syntax for `seed`): an email can never be a GitHub login (no `@` there), so listing one widens nothing
     /// GitHub trusts.
     public static func isValidEmail(_ key: String) -> Bool {
@@ -165,6 +173,9 @@ public struct TrustList: Equatable, Sendable {
         func any(_ s: Substring, _ extra: Set<UInt32>) -> Bool {
             s.unicodeScalars.allSatisfy { ($0.value >= 0x61 && $0.value <= 0x7A) || ($0.value >= 0x30 && $0.value <= 0x39) || extra.contains($0.value) }
         }
+        // Fix round 1 (M5): the domain is dot-separated labels, none empty, none starting or ending with `-`.
+        let labels = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty && $0.first != "-" && $0.last != "-" }) else { return false }
         return any(parts[0], [0x2E, 0x5F, 0x25, 0x2B, 0x2D]) && any(parts[1], [0x2E, 0x2D])
     }
 

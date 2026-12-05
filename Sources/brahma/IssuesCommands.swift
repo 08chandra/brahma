@@ -73,6 +73,10 @@ struct IssuesGroup: ParsableCommand {
             }
             let now = try store.trustedLogins(companyId: c.id)
             print(safe("\(c.name): trusted \(arguments.map { TrustList.normalize($0) }.joined(separator: ", ")); now \(Self.count(now))"))
+            // Fix round 1 (M6): an email is listed for Linear, whose issues the import still keeps as outside content.
+            if arguments.contains(where: { TrustList.isValidEmail(TrustList.normalize($0)) }) {
+                print("note: email addresses are Linear creators; Linear imports stay outside content in v1 whatever the list says")
+            }
         case .untrust:
             // Every login must be listed before any is removed.
             let listed = Set(try store.trustedLogins(companyId: c.id).map { TrustList.normalize($0.login) })

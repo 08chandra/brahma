@@ -60,6 +60,10 @@ import GRDB
             try store.writer.write { db in try db.execute(sql: sql, arguments: arguments) }
         }
 
+        func string(_ sql: String, _ arguments: StatementArguments) throws -> String? {
+            try store.writer.read { db in try String.fetchOne(db, sql: sql, arguments: arguments) }
+        }
+
         func issueRequests() -> [String] { linear.requests.filter { $0.hasPrefix("issues ") } }
 
         func alerts() throws -> [Ask] { try store.asks(companyId: company.id).filter { $0.kind == .engineAlert } }
@@ -98,20 +102,21 @@ import GRDB
         #expect(LinearKeyCheck.viewerQuery == "{ viewer { id admin } }")
     }
 
-    /// The query is the brief's, byte for byte (X4's adapter sends exactly this selection, with `$team` and `$cursor`), to
-    /// the pinned host only; 50 per poll on both sides; the step asks for `first: 50` with the link's team.
+    /// The query is pinned byte for byte (Ruling 48 re-pinned it with paging in fix round 1; the brief's original pin had no
+    /// `after`, `orderBy`, `updatedAt` or `pageInfo` and is kept in `LinearImport`'s doc), to the pinned host only; 50 a page;
+    /// the step asks for `first: 50` with the link's team, from the epoch on the first poll.
     @Test func queryPinned() async throws {
-        let brief = #"issues(filter: { team: { key: { eq: $team } }, state: { type: { nin: ["completed","canceled"] } }, updatedAt: { gt: $cursor } }, first: 50) { nodes { id identifier title description url creator { email name } } }"#
-        #expect(LinearImport.issuesQuery == brief)
+        let pinned = #"issues(filter: { team: { key: { eq: $team } }, state: { type: { nin: ["completed","canceled"] } }, updatedAt: { gte: $cursor } }, first: 50, after: $after, orderBy: updatedAt) { nodes { id identifier title description url updatedAt creator { email name } } pageInfo { hasNextPage endCursor } }"#
+        #expect(LinearImport.issuesQuery == pinned)
         #expect(LinearImport.host == "api.linear.app")
         #expect(LinearImport.endpoint == "https://api.linear.app/graphql")
         #expect(LinearImport.secretName == "LINEAR_API_KEY" && SecretName.engineOnly.contains(LinearImport.secretName))
-        #expect(LinearImport.perPoll == 50 && LinearImport.issuesQuery.contains("first: \(LinearImport.perPoll))"))
+        #expect(LinearImport.perPoll == 50 && LinearImport.issuesQuery.contains("first: \(LinearImport.perPoll),"))
         #expect(!LinearImport.issuesQuery.contains("mutation") && !LinearKeyCheck.viewerQuery.contains("mutation"))
         let w = try World()
         w.issue(1, "One")
         await w.tick()
-        #expect(w.linear.requests == ["issues team=ENG cursor=1970-01-01T00:00:00Z first=50"], "\(w.linear.requests)")
+        #expect(w.linear.requests == ["issues team=ENG cursor=1970-01-01T00:00:00Z after=- first=50"], "\(w.linear.requests)")
     }
 
     /// Every Linear issue is EXTERNAL (the decision above), a listed email included — the trust list itself does take emails
@@ -133,7 +138,10 @@ import GRDB
         w.issue(1, "Rename the helper", description: "Please rename foo.", by: "ALICE@example.com")
         w.issue(2, long, description: body, by: "Mallory@Evil.test")
         w.issue(3, "No description", description: nil, by: nil)
+        // Fix round 1 (M1): a look-alike address (U+212A KELVIN SIGN lowercases to `k`) is no email: the author is unknown.
+        w.issue(4, "Look-alike", by: "ali\u{212A}e@example.com")
         await w.tick()
+        #expect(try w.item("ENG-4").originAuthor == nil && w.item("ENG-4").taintSource == "linear ENG-4 by unknown")
         let alices = try w.item("ENG-1")
         #expect(!alices.originTrusted && alices.taintedOrigin && alices.externalOrigin && alices.carriesTaint, "\(alices)")
         #expect(alices.originAuthor == "alice@example.com" && alices.originId == "ENG-1")
@@ -144,7 +152,7 @@ import GRDB
         let mallorys = try w.item("ENG-2")
         #expect(!mallorys.originTrusted && mallorys.taintedOrigin && mallorys.originAuthor == "mallory@evil.test")
         #expect(mallorys.title.count == IssueImport.limits.titleChars && mallorys.title.hasSuffix("…") && !mallorys.title.contains("\n"))
-        #expect(mallorys.description.utf8.count <= IssueImport.limits.bodyBytes && mallorys.description.contains("\(body.utf8.count) bytes"))
+        #expect(mallorys.description.utf8.count <= IssueImport.limits.bodyBytes && mallorys.description.contains("\(body.utf8.count) bytes on Linear"))
         #expect(!mallorys.description.contains("TAIL-OF-DESCRIPTION"))
         #expect(mallorys.originHash == IssueImport.contentHash(title: long, body: body))
         let anonymous = try w.item("ENG-3")
@@ -161,56 +169,140 @@ import GRDB
         // A rename (the URL's slug moves) and the same issues again: deduped by origin, nothing re-imported or raised.
         w.linear.update { $0[0].title = "Renamed upstream"; $0[0].updatedAt = LinearImportTests.t0.addingTimeInterval(500) }
         await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
-        #expect(try w.imported().map(\.originId) == ["ENG-1", "ENG-2", "ENG-3"])
+        #expect(try w.imported().map(\.originId) == ["ENG-1", "ENG-2", "ENG-3", "ENG-4"])
         #expect(try w.item("ENG-1").title == "Rename the helper" && !w.item("ENG-1").originTrusted)
         // The source shows an email only in its own charset; an identifier only as `<TEAM>-<n>`.
         #expect(LinearImport.taintSource(identifier: "ENG-7", email: "a b@c\nd") == "linear ENG-7 by unknown")
         #expect(LinearImport.taintSource(identifier: "ENG 7\n", email: "x@y.z") == "linear ? by x@y.z")
     }
 
-    /// At most 50 per poll (the query's `first: 50`, and a conformer that returns more is cut to 50). A full page may not be
-    /// all there is (the pinned query has no paging): the cursor stays, nothing is skipped, the owner is told once and the
-    /// company backs off; when the matches fall under 50 the rest imports and the cursor moves to GitHub's settle horizon
-    /// analogue (`serverDate` − `settleSeconds`, never ahead of the engine's clock, never backward).
+    /// At most 50 NEW issues per poll, every page read every time (`first: 50` a page): 60 issues import 50 then 10, with no
+    /// alert; a conformer whose page holds more than `first` is an incomplete read (nothing written, one alert).
     @Test func fiftyPerPoll() async throws {
         let w = try World()
         for n in 1...60 { w.issue(n, "Issue \(n)", updatedAt: Self.t0.addingTimeInterval(Double(n))) }
-        w.linear.serverDate(Self.t0.addingTimeInterval(1000))
         let at = Self.t0.addingTimeInterval(1000)
         await w.tick(at)
         #expect(try w.imported().count == 50)
-        #expect(w.issueRequests().allSatisfy { $0.hasSuffix("first=50") }, "\(w.issueRequests())")
-        #expect(try w.cursor() == nil, "a full page moved the cursor")
-        let stalled = try w.alerts()
-        #expect(stalled.count == 1 && stalled.first?.subjectId == Store.engineAlertKey(LinearImportStep.stalledReason), "\(stalled.map(\.subjectId))")
-        // Backed off: not polled again before `firstBackoff`; then the same 50 (deduped), still one alert.
+        #expect(w.issueRequests().count == 2 && w.issueRequests().allSatisfy { $0.hasSuffix("first=50") }, "\(w.issueRequests())")
         await w.tick(at.addingTimeInterval(IssueImportStep.interval))
-        #expect(w.issueRequests().count == 1)
-        await w.tick(at.addingTimeInterval(IssueImportStep.firstBackoff))
-        #expect(try w.issueRequests().count == 2 && w.imported().count == 50 && w.alerts().count == 1)
-        // Twenty are completed in Linear: forty match, the last ten import, the cursor moves to the horizon.
-        w.linear.update { for i in 0..<20 { $0[i].stateType = "completed" } }
-        let later = at.addingTimeInterval(IssueImportStep.firstBackoff + IssueImportStep.maxBackoff)
-        await w.tick(later)
-        #expect(try w.imported().count == 60)
-        let horizon = IssueImportStep.cursorText(Self.t0.addingTimeInterval(1000 - IssueImportStep.settleSeconds))
-        #expect(try w.cursor() == horizon)
-        #expect(w.issueRequests().last == "issues team=ENG cursor=1970-01-01T00:00:00Z first=50", "\(w.issueRequests())")
-        // The next poll asks from the horizon; a far-future server Date never settles past the engine's clock; never backward.
-        w.linear.serverDate(Date(timeIntervalSince1970: 4_000_000_000))
-        await w.tick(later.addingTimeInterval(IssueImportStep.interval))
-        #expect(w.issueRequests().last == "issues team=ENG cursor=\(horizon) first=50", "\(w.issueRequests())")
-        let clamped = IssueImportStep.cursorText(later.addingTimeInterval(IssueImportStep.interval - IssueImportStep.settleSeconds))
-        #expect(try w.cursor() == clamped)
-        w.linear.serverDate(Self.t0)
-        await w.tick(later.addingTimeInterval(2 * IssueImportStep.interval))
-        #expect(try w.cursor() == clamped, "the cursor moved backward")
-        // A conformer that ignores `first`: 50 taken, the page counted as full.
+        #expect(try w.imported().count == 60 && w.alerts().isEmpty)
+        // A conformer that ignores `first`.
         let o = try World()
         for n in 1...70 { o.issue(n, "Issue \(n)") }
         o.linear.ignoreFirst(true)
         await o.tick()
-        #expect(try o.imported().count == 50 && o.cursor() == nil && o.alerts().count == 1)
+        #expect(try o.imported().isEmpty && o.cursor() == nil && o.alerts().count == 1)
+    }
+
+    /// Ruling 48: a three-page read imports every issue exactly once — 120 issues, three pages a poll (the fake orders newest
+    /// first), 50 + 50 + 20 new across three polls, the cursor a settled `(second, id)` position; an issue updated again after
+    /// its import is read again and passed over; the next poll imports nothing.
+    @Test func threePagesImportEveryIssueOnce() async throws {
+        let w = try World()
+        for n in 1...120 { w.issue(n, "Issue \(n)", updatedAt: Self.t0.addingTimeInterval(Double(n))) }
+        w.linear.serverDate(Self.t0.addingTimeInterval(10_000))
+        var at = Self.t0.addingTimeInterval(10_000)
+        var counts: [Int] = []
+        for poll in 0..<4 {
+            let before = w.issueRequests().count
+            await w.tick(at)
+            if poll == 0 { #expect(w.issueRequests().count - before == 3, "\(w.issueRequests())") }
+            counts.append(try w.imported().count)
+            // Issue 1, already imported, is updated again: read again, never imported twice.
+            w.linear.update { $0[0].updatedAt = at.addingTimeInterval(-5000) }
+            at = at.addingTimeInterval(IssueImportStep.interval)
+        }
+        #expect(counts == [50, 100, 120, 120], "\(counts)")
+        let ids = try w.imported().compactMap(\.originId)
+        #expect(Set(ids).count == 120 && ids.count == 120)
+        #expect(w.issueRequests().prefix(3).map { $0.split(separator: " ")[3] } == ["after=-", "after=p50", "after=p100"])
+        let cursor = try #require(try w.cursor())
+        #expect(cursor.contains("#uuid-"), "a settled position: \(cursor)")
+        #expect(try w.alerts().isEmpty)
+    }
+
+    /// Ruling 48: a read that does not reach the last page — a page that says there is more but names no next one, a page that
+    /// throws (a GraphQL error, a complexity cut) — writes nothing but the poll's time: no item, the cursor held, ONE alert
+    /// (while pending) and a back-off; read whole again, the import goes on from where it was.
+    @Test func partialReadHoldsTheCursor() async throws {
+        let w = try World()
+        for n in 1...120 { w.issue(n, "Issue \(n)", updatedAt: Self.t0.addingTimeInterval(Double(n))) }
+        let at = Self.t0.addingTimeInterval(10_000)
+        await w.tick(at)
+        #expect(try w.imported().count == 50)
+        let held = try w.cursor()
+        w.linear.breakPage(2)
+        await w.tick(at.addingTimeInterval(IssueImportStep.interval))
+        #expect(try w.imported().count == 50 && w.cursor() == held)
+        let alerts = try w.alerts()
+        #expect(alerts.count == 1 && alerts.first?.subjectId == Store.engineAlertKey(LinearImportStep.stalledReason), "\(alerts.map(\.subjectId))")
+        w.linear.breakPage(nil)
+        w.linear.failOnPage(2)
+        await w.tick(at.addingTimeInterval(IssueImportStep.interval + IssueImportStep.firstBackoff))
+        #expect(try w.imported().count == 50 && w.cursor() == held && w.alerts().count == 1)
+        w.linear.failOnPage(nil)
+        await w.tick(at.addingTimeInterval(IssueImportStep.interval + 3 * IssueImportStep.firstBackoff))
+        #expect(try w.imported().count == 100 && w.cursor() != held)
+    }
+
+    /// Ruling 48: hundreds of open issues — 300 in five seconds (60 a second, so the id tie-breaker carries the cursor through a
+    /// second), 30 more in the open seconds before Linear's clock — import across polls, never more than 50 new a poll, none
+    /// skipped, none twice, while some already imported are updated again between polls.
+    @Test func hundredsOfOpenIssuesImportAcrossPolls() async throws {
+        let w = try World()
+        var n = 0
+        for second in 1...5 { for _ in 0..<60 { n += 1; w.issue(n, "Issue \(n)", updatedAt: Self.t0.addingTimeInterval(Double(second))) } }
+        var at = Self.t0.addingTimeInterval(1000)
+        for k in 0..<30 { n += 1; w.issue(n, "Open \(n)", updatedAt: at.addingTimeInterval(Double(-60 + k))) }
+        var previous = 0
+        for poll in 0..<12 {
+            await w.tick(at)
+            let count = try w.imported().count
+            #expect(count - previous <= 50, "poll \(poll): \(count - previous) new")
+            previous = count
+            if poll == 2 { w.linear.update { for i in [0, 59, 61] { $0[i].updatedAt = at.addingTimeInterval(-500) } } }
+            at = at.addingTimeInterval(IssueImportStep.interval)
+        }
+        let ids = try w.imported().compactMap(\.originId)
+        #expect(ids.count == 330 && Set(ids).count == 330, "\(ids.count)")
+        #expect(try w.alerts().isEmpty)
+    }
+
+    /// Fix round 1 (M3): a Linear node imports once whatever its URL says later — a workspace urlKey rename moves every URL
+    /// (and the X8-44 origin stays the URL it was imported under), but the node id is recorded and checked.
+    @Test func workspaceRenameNeverImportsTwice() async throws {
+        let w = try World()
+        w.issue(1, "One")
+        await w.tick()
+        let item = try w.item("ENG-1")
+        #expect(try w.string("SELECT originNodeId FROM workItem WHERE id = ?", [item.id]) == "uuid-1")
+        w.linear.renameWorkspace("acme-renamed")
+        w.linear.update { $0[0].updatedAt = LinearImportTests.t0.addingTimeInterval(400) }
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(try w.imported().count == 1 && w.imported().first?.originURL == "https://linear.app/acme/issue/ENG-1")
+        // A new issue under the new urlKey imports with it.
+        w.issue(2, "Two", updatedAt: Self.t0.addingTimeInterval(401))
+        await w.tick(Self.t0.addingTimeInterval(2 * IssueImportStep.interval))
+        #expect(try w.imported().map(\.originURL) == ["https://linear.app/acme/issue/ENG-1", "https://linear.app/acme-renamed/issue/ENG-2"])
+    }
+
+    /// Fix round 1 (M4, M5): an email on the list never satisfies a GitHub trust route (the login form is required), and an
+    /// email's domain is dot-separated labels, none empty or edged with `-`.
+    @Test func emailsNeverTrustGitHubAndAreWellFormed() throws {
+        let trust = TrustList(logins: ["alice@example.com", "bob"])
+        #expect(trust.isTrusted(login: "alice@example.com") && !trust.isTrusted(githubLogin: "alice@example.com"))
+        #expect(trust.isTrusted(githubLogin: "BOB") && !trust.isTrusted(githubLogin: "b\u{212A}"))
+        let issue = GitHubIssue(number: 1, title: "t", body: "b", user: GitHubUser(login: "alice@example.com"),
+                                htmlURL: "", isPullRequest: false, updatedAt: Self.t0, state: "open", labels: ["brahma"])
+        let snapshot = try #require(IssueImport.snapshot(issue, repo: GitHubRepoRef(owner: "acme", name: "app"), trust: trust, edits: .unedited))
+        #expect(!snapshot.trusted)
+        #expect(IssueImport.untrustedEditor(in: GitHubIssueEdits(edits: [GitHubIssueEdit(editor: "alice@example.com", editedAt: Self.t0)], complete: true),
+                                            trust: trust) != nil)
+        for good in ["a@b.c", "a.b+c@mail.example-x.com", "x_y%z@a1.b2"] { #expect(TrustList.isValidEmail(good), "\(good)") }
+        for bad in ["a@b", "a@-b.c", "a@b-.c", "a@b..c", "a@.b.c", "a@b.c.", "a@b.-c", "a@", "@b.c", "a@b@c.d"] {
+            #expect(!TrustList.isValidEmail(bad), "\(bad)")
+        }
     }
 
     /// Ruling 47's shape: no call when the company is paused, stopped or unlinked; a stop or a relink while Linear is read

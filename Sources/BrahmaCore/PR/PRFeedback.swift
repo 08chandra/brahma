@@ -83,7 +83,7 @@ public enum PRFeedback {
         }
         for review in reviews {
             let login = shownName(review.user.login)
-            if trust.isTrusted(login: review.user.login) {
+            if trust.isTrusted(githubLogin: review.user.login) {
                 all.append(.trusted(login: login, text: redacted(review.body)))
             } else {
                 all.append(.external(ExternalText(text: redacted(review.body),
