@@ -321,8 +321,10 @@ extension BackupService {
     /// 7. rebuild every FTS index (`VACUUM` may have renumbered the implicit rowids the external-content indexes point at) and
     ///    run their integrity check.
     ///
-    /// With `withFiles` the data home's files are then put back from `plan.homeSnapshot` (`HomeSnapshot.restore`): that snapshot is
+    /// With `withFiles` the data home's files are put back from `plan.homeSnapshot` (`HomeSnapshot.restore`) right after step 5, and
+    /// the purged files the carry redid are removed again, before steps 6 and 7 (so the note states what happened): that snapshot is
     /// verified against its manifest before anything changes, and what the restore overwrites is kept in `.pre-restore-<stamp>/`.
+    /// A put-back failure is recorded in the note; steps 6 and 7 still run, and the restore fails after them (B6 NB-1).
     @discardableResult
     /// `redactor` (Ruling FW-29b follow-up (b)): built from the data home's secrets (`purgeRedactor`), so the carry scrubs a purged
     /// name's redacted spelling too; nil scrubs the raw spelling only, and the note says so. Fix round 1 (I-4): the secrets it could
@@ -442,28 +444,36 @@ extension BackupService {
         defer { try? queue.close() }
 
         // 8 (fix round 1, I-2: before the record, so the note states what happened). The files: the database is already where it
-        // should be. A failure here never skips the purged files' removal (step 9): it runs first, and its outcome is in the error.
+        // should be. B6 NB-1: a failure here is recorded, not thrown: the purged files' removal (step 9), the restore record (step 6)
+        // and the index rebuild (step 7) still run and the note carries the failure; the restore fails only after them.
         let purgedFilesPaths = BrahmaPaths(home: home, workspaces: workspaces ?? home)
         var filesRestored = 0, filesPreRestore: URL?, filesSnapshot: HomeSnapshotInfo?, filesRefused: [String] = []
+        var filesFailure: String?
         if withFiles, let homeSnapshot = plan.homeSnapshot {
             do {
-                let result = try HomeSnapshot.restore(homeSnapshot, paths: lockPaths, now: now())
+                let result = try homeRestore(homeSnapshot, lockPaths, now())
                 filesRestored = result.restored
                 filesPreRestore = result.movedAway > 0 || result.restored > 0 ? result.preRestore : nil
                 filesSnapshot = homeSnapshot
                 filesRefused = result.refused
             } catch {
-                let removal = RestoreCarry.removePurgedFiles(purgedFiles, paths: purgedFilesPaths)
-                throw RestoreError.failed("the database was restored, but the files could not be put back (\(error)); "
+                let failure = "the database was restored, but the files could not be put back (\(Self.flatText("\(error)"))); "
                     + "run 'brahma restore' again with --with-files, or copy them from \(homeSnapshot.url.path)"
-                    + (removal.isEmpty ? "" : "; " + removal.joined(separator: "; ")))
+                warnings.append(failure)
+                filesFailure = failure
             }
         }
         // 9. Ruling FW-29b follow-up (a): the files of every purge the carry redid go too (whether or not files were put back: a
         // missing file is no error), before the owner can resume; what happened is in the note (fix round 1, I-2). (The content
         // vault refuses a home used as the workspaces folder, so the real root is needed; without one the removal fails closed and
         // the note names every file.)
-        warnings += RestoreCarry.removePurgedFiles(purgedFiles, paths: purgedFilesPaths)
+        let removal = RestoreCarry.removePurgedFiles(purgedFiles, paths: purgedFilesPaths)
+        warnings += removal
+        /// The put-back's failure, with the removal's outcome, joined to a later step's failure (B6 NB-1): the owner is told both.
+        func failing(_ message: String) -> RestoreError {
+            guard let filesFailure else { return RestoreError.failed(message) }
+            return RestoreError.failed(filesFailure + (removal.isEmpty ? "" : "; " + removal.joined(separator: "; ")) + "; also " + message)
+        }
 
         // 6. The nonce lives in the database the engine reads; the marker only points at it.
         do {
@@ -483,7 +493,7 @@ extension BackupService {
                 throw error
             }
         } catch {
-            throw RestoreError.failed("restored, but the restore could not be recorded (\(error)); repositories are not re-adopted: "
+            throw failing("restored, but the restore could not be recorded (\(error)); repositories are not re-adopted: "
                 + "review each company's main and accept it (brahma main accept)")
         }
 
@@ -491,7 +501,10 @@ extension BackupService {
         do {
             try queue.writeWithoutTransaction { db in try searchRebuild(db) }
         } catch {
-            throw RestoreError.failed("restored, but the search index could not be rebuilt: \(error)")
+            throw failing("restored, but the search index could not be rebuilt: \(error)")
+        }
+        if let filesFailure {
+            throw RestoreError.failed(filesFailure + (removal.isEmpty ? "" : "; " + removal.joined(separator: "; ")))
         }
         var outcome = RestoreOutcome(previousCopy: hadDatabase ? previous : nil, preRestoreSnapshot: preSnapshot, warnings: warnings)
         outcome.filesRestored = filesRestored

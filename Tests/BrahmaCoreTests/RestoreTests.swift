@@ -303,8 +303,8 @@ import GRDB
 
     /// Fix round 1, I-2: a vault copy that will not go is named in the owner's note (never silently); the note is built from what
     /// the removal did. A damaged data-home snapshot is refused before anything changes (so no purged byte can come back from it);
-    /// the step-8 branch itself (a file restore that fails after the checks) runs the removal first and names it in the error —
-    /// it cannot be forced from a test and is covered by reading.
+    /// the step-8 branch itself (a file restore that fails after the checks) is forced through the `homeRestore` seam in
+    /// `failedFilePutBackStillRecordsTheRestoreAndItsNotes` (B6 NB-1).
     @Test func removalFailuresAndFileRestoreFailuresAreNamed() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
@@ -338,6 +338,55 @@ import GRDB
             let text = "\(error)"
             #expect(text.contains("damaged") && text.contains("nothing was changed"), Comment(rawValue: text))
         }
+        #expect(!FileManager.default.fileExists(atPath: vault.root.appending(path: written.path).path), "the purged bytes did not come back")
+    }
+
+    /// B6 NB-1 (FW-B4 re-review 2): a `--with-files` restore whose put-back fails after the checks still records the restore (event,
+    /// `restoreMain`, marker), rebuilds the search index and persists every carry note, with the failure named in the note; only then
+    /// does it fail, naming the files and the removal's outcome.
+    @Test func failedFilePutBackStillRecordsTheRestoreAndItsNotes() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        var service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_000)
+        let store = env.store, cId = acme.id
+        let content = ContentVault(paths: env.paths)
+        let vault = Vault(paths: env.paths, companyId: cId, content: content)
+        let written = try vault.write(Data("the pelican bytes\n".utf8), area: .resources, name: "F-1.md")
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 18, sha256: written.sha256, vaultPath: written.path, scopeKind: "company", scopeId: nil, readerSet: nil,
+                         provenance: Provenance.owner.raw, tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        try store.writer.write { db in try r.insert(db) }
+        _ = try HomeSnapshot.take(paths: env.paths, now: now.addingTimeInterval(60))
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try store.purgeResource(companyId: cId, number: 1, backups: [], contentVault: content, paths: env.paths, now: now.addingTimeInterval(400), owner: .test)
+        try store.close()
+        let plan = try service.planRestore(snapshot: snapshot)
+        #expect(plan.homeSnapshot != nil)
+        // The put-back fails after the snapshot was verified (a full disk, say); the search rebuild is watched.
+        service.homeRestore = { _, _, _ in throw RestoreError.failed("disk full") }
+        let rebuilt = RebuildFlag()
+        service.searchRebuild = { db in rebuilt.hit = true; try BackupService.rebuildSearchIndexes(db, check: true) }
+        do {
+            _ = try service.restore(plan, withFiles: true)
+            Issue.record("a failed put-back was not reported")
+        } catch {
+            let text = "\(error)"
+            #expect(text.contains("could not be put back") && text.contains("disk full") && text.contains("--with-files"), Comment(rawValue: text))
+        }
+        #expect(rebuilt.hit, "step 7 ran")
+        let marker = BackupService.restoreMarker(paths: env.paths)
+        guard case .nonce(let nonce) = RestoreMarker.read(marker) else {
+            Issue.record("no restore marker: \(RestoreMarker.read(marker))"); return
+        }
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let row = try #require(try restored.writer.read { db in try Row.fetchOne(db, sql: "SELECT * FROM restoreEvent WHERE nonce = ?", arguments: [nonce]) })
+        #expect(row["consumedAt"] as Date? == nil)
+        #expect(try restored.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM restoreMain WHERE nonce = ?", arguments: [nonce]) } == 1)
+        let notes: String = row["notes"] ?? ""
+        #expect(notes.contains("could not be put back") && notes.contains("disk full"), Comment(rawValue: notes))
+        #expect(notes.contains("purged again") || notes.contains("were removed"), "the carry's notes are persisted: \(notes)")
+        #expect(notes.contains("redacted spelling"), Comment(rawValue: notes))
         #expect(!FileManager.default.fileExists(atPath: vault.root.appending(path: written.path).path), "the purged bytes did not come back")
     }
 
@@ -1583,4 +1632,14 @@ func snapshotOfTree(_ root: URL) throws -> [String] {
         rows.append("\(rel) \(size) \(mtime)")
     }
     return rows.sorted()
+}
+
+/// B6 NB-1: whether a seam closure ran.
+private final class RebuildFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var hit: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
 }

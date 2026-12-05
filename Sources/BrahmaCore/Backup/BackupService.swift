@@ -55,6 +55,10 @@ public struct BackupService: Sendable {
     var integrityCheck: @Sendable (URL) -> [String] = { BackupService.integrity(of: $0) }
     /// The restore's search-index rebuild and check (step 7 of `restore`).
     var searchRebuild: @Sendable (Database) throws -> Void = { db in try BackupService.rebuildSearchIndexes(db, check: true) }
+    /// The restore's put-back of the data home's files (step 8 of `restore` with `withFiles`); B6 NB-1 forces its failure in a test.
+    var homeRestore: @Sendable (HomeSnapshotInfo, BrahmaPaths, Date) throws -> HomeRestoreResult = { snapshot, paths, now in
+        try HomeSnapshot.restore(snapshot, paths: paths, now: now)
+    }
 
     public init(paths: BrahmaPaths, writer: (any DatabaseWriter)? = nil) {
         database = paths.database; home = paths.home
