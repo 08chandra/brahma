@@ -7,7 +7,7 @@ import BrahmaAppModel
 struct DeployCardView: View {
     let model: AppModel
     let card: DeployCard
-    /// Ruling FW-B6-2: a ref body's gated copy that withholds the commands: no Approve or Reject, only "open in Inbox".
+    /// Rulings FW-B6-2/3: the gated copy (Inbox or ref body) withholds the commands: no Approve or Reject, only the notice.
     var readOnly = false
     @State private var note = ""
     @State private var showReject = false

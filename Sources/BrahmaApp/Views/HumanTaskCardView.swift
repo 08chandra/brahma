@@ -9,8 +9,8 @@ import BrahmaAppModel
 struct HumanTaskCardView: View {
     let model: AppModel
     let card: HumanTaskCard
-    /// Ruling FW-B6-2: a ref body's gated copy that withholds the post text or a field prefix: the post is shown as text, the
-    /// paste-back fields and Done / Can't do… are left out, and the card says to open it in the Inbox.
+    /// Rulings FW-B6-2/3: the gated copy (Inbox or ref body) withholds the post text or a field prefix: the post is shown as
+    /// text, the paste-back fields and Done / Can't do… are left out, and the card says to decide it with the CLI.
     var readOnly = false
     @State private var values: [String: String] = [:]
     @State private var editedPost = ""

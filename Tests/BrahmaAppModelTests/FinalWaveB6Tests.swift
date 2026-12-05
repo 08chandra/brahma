@@ -243,6 +243,76 @@ import GRDB
         #expect(!AppModel.hidesDecisionDetails(deploy: nil, task: nil, access: card(role: nil), gate: Self.hiddenGate))
     }
 
+    // MARK: Ruling FW-B6-3: the Inbox's own live cards are the same gated copies (one implementation)
+
+    static func inboxRow(_ ask: Ask) throws -> InboxRow {
+        var work = WorkSnapshot.empty
+        work.inbox = [ask]
+        return try #require(InboxRows.make(work, handles: [:]).first)
+    }
+
+    @Test func inboxDeployCardIsGatedAndReadOnlyWhenItsCommandsHoldAValue() throws {
+        let v = Self.hiddenValue
+        let ask = LiveCardsTests.ask(.deploy, title: "Deploy 0.1.0", summary: "ship \(v)",
+                                     payload: AskPayload(proposal: "wrangler pages deploy dist --branch \(v)"))
+        let deploy = try #require(DeployCard.make(ask: ask, shownTitle: "Deploy 0.1.0", release: try ReleaseFixtures.release(1, .proposed),
+                                                  health: MainHealth(title: "SMOKE PASSED", tone: .good), handles: [:]))
+        let card = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: deploy, task: nil, access: nil, gate: Self.hiddenGate)
+        #expect(card.deploy?.commands == RefBodies.withheldText && card.row.summary == RefBodies.withheldText && !card.actionable)
+        let plain = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: deploy, task: nil, access: nil, gate: Self.gate)
+        #expect(plain.deploy == deploy && plain.actionable)
+    }
+
+    @Test func inboxHumanTaskCardIsGatedAndReadOnlyWhenItsPostHoldsAValue() throws {
+        let v = Self.hiddenValue
+        let task = HumanTask(template: nil, title: "Post it", steps: ["Paste \(v)"],
+                             links: [HumanTaskLink(title: "Compose", url: "https://x.example.com/intent?text=\(v)")], fields: [],
+                             postText: "We launched \(v)")
+        let ask = try LiveCardsTests.taskAsk(task)
+        let human = try #require(HumanTaskCard.make(ask: ask, shownTitle: ask.title, handles: [:], itemKeys: [:]))
+        let card = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: human, access: nil, gate: Self.hiddenGate)
+        #expect(card.task?.postText == RefBodies.withheldText && card.task?.steps == [RefBodies.withheldLine])
+        #expect(card.task?.links.map(\.url) == [""] && !card.actionable)
+        #expect(AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: human, access: nil, gate: Self.gate).actionable)
+    }
+
+    @Test func inboxAccessCardIsGatedAndReadOnlyWhenItsValueHoldsAValue() throws {
+        let v = Self.hiddenValue
+        let ask = LiveCardsTests.ask(.grant, title: "Reach the API", summary: "fetch \(v)", payload: nil)
+        let access = AccessCard(id: ask.id, ref: ask.ref, kind: .networkDomain, value: "\(v).example.com", requester: "@eng-1", itemKey: nil,
+                                reason: "fetch \(v)", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
+        let card = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: nil, access: access, gate: Self.hiddenGate)
+        #expect(card.access?.value == RefBodies.withheldLine && card.access?.reason == RefBodies.withheldText && !card.actionable)
+        #expect(AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: nil, access: access, gate: Self.gate).actionable)
+    }
+
+    /// Through the app: the Inbox's gate (the owner's stored values) and the Inbox row's gated card. A launch post filed before
+    /// its value was stored is withheld and the card is read-only.
+    @Test func inboxLiveCardThroughTheAppIsGated() async throws {
+        let w = try await WorkWorld.make()
+        let value = "zq8-" + "plain-44"
+        let hot = try w.store.fileTemplateTask(companyId: w.company.id, requesterId: "system", template: .launchPost,
+                                               args: ["text": "We launched \(value)"])
+        try w.store.setSecret(companyId: w.company.id, name: "LAUNCH_CODE", value: value, isTest: false, vault: w.model.secretVault)
+        await w.refresh()
+        let gate = try #require(await w.model.inboxCardGate())
+        let row = try #require(w.model.inboxRows.first { $0.id == hot.id })
+        let card = w.model.gatedAskCard(row: row, gate: gate)
+        #expect(card.task?.postText == RefBodies.withheldText && !card.actionable)
+        #expect(card.task?.links.allSatisfy { !$0.url.contains(value) } == true)
+    }
+
+    /// The Inbox draws its live cards only from the gated copy: no ungated card loader is called from the Inbox view.
+    @Test func inboxViewDrawsNoUngatedLiveCard() throws {
+        let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/BrahmaApp/Views")
+        let text = try String(contentsOf: views.appendingPathComponent("InboxView.swift"), encoding: .utf8)
+        for loader in ["model.deployCard(", "model.humanTaskCard(", "model.accessCard("] {
+            #expect(!text.contains(loader), Comment(rawValue: loader))
+        }
+        #expect(text.contains("model.gatedAskCard(row:"))
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {

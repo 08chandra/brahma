@@ -8,7 +8,7 @@ import BrahmaAppModel
 struct AccessCardView: View {
     let model: AppModel
     let card: AccessCard
-    /// Ruling FW-B6-2: a ref body's gated copy that withholds the value or role: no Approve or Deny, only "open in Inbox".
+    /// Rulings FW-B6-2/3: the gated copy (Inbox or ref body) withholds the value or role: no Approve or Deny, only the notice.
     let readOnly: Bool
     @State private var scope: GrantScope
     @State private var duration: GrantDuration

@@ -6,6 +6,9 @@ import BrahmaAppModel
 /// the last 14 days and can still be rescinded (RECENTLY DECIDED).
 struct InboxView: View {
     let model: AppModel
+    /// Ruling FW-B6-3: the owner's stored values, read once per Inbox load; the live cards are drawn only as gated copies.
+    @State private var gate: GlobalSearch.TextGate?
+    @State private var gateRead = false
 
     var body: some View {
         let rows = model.inboxRows
@@ -26,6 +29,10 @@ struct InboxView: View {
             }
         })
         .padding(BrahmaTheme.spaceS)
+        .task(id: rows.map { "\($0.id):\($0.section)" }.joined(separator: ",")) {
+            gate = await model.inboxCardGate()
+            gateRead = true
+        }
     }
 
     @ViewBuilder private func section(_ title: String, _ section: InboxSection, _ rows: [InboxRow]) -> some View {
@@ -41,7 +48,7 @@ struct InboxView: View {
     }
 
     @ViewBuilder private func card(_ row: InboxRow) -> some View {
-        InboxRowCard(model: model, row: row)
+        InboxRowCard(model: model, row: row, gated: gate.map { model.gatedAskCard(row: row, gate: $0) }, gateRead: gateRead)
     }
 }
 
@@ -51,48 +58,99 @@ struct InboxView: View {
 struct InboxRowCard: View {
     let model: AppModel
     let row: InboxRow
-    /// B6 fix round 1 (I-1): in a ref body, the gated copies of the live cards (`AppModel.refAskRow`); the Inbox's own cards are
-    /// never drawn there. Nil in the Inbox itself.
-    var gated: RefAskCard? = nil
+    /// Ruling FW-B6-3 (and B6 fix round 1, I-1): the gated card of this row (`AppModel.gatedAskCard`), in the Inbox and in an
+    /// ask ref's body alike. A pending deploy, human task or access request is drawn only from it, never from an ungated card;
+    /// nil while the stored values load or when they can't be read (the card then shows no agent text and no actions).
+    let gated: RefAskCard?
+    /// The stored values were read (nil `gated` then means they can't be: say so instead of "checking").
+    var gateRead = true
+    /// In an ask ref's body (the read-only notice offers Open in Inbox).
+    var inRefBody = false
+
+    private static let liveKinds: Set<AskKind> = [.deploy, .humanTask, .grant]
 
     var body: some View {
         let pending = row.section == .pending
-        let deploy = pending && row.kind == .deploy ? (gated.map { $0.deploy } ?? model.deployCard(for: row.id)) : nil
-        let task = pending && row.kind == .humanTask ? (gated.map { $0.task } ?? model.humanTaskCard(for: row.id)) : nil
-        let access = gated.map { $0.access } ?? model.accessCard(askId: row.id)
-        // Ruling FW-B6-2: a gated copy that withholds a field the owner decides on is read-only here.
-        let readOnly = gated.map { !$0.actionable } ?? false
-        if pending, row.kind == .grant, let card = access {
+        if pending, Self.liveKinds.contains(row.kind), gated == nil {
+            UncheckedLiveCard(row: row, checking: !gateRead)
+        } else {
+            liveOrOther(pending: pending)
+                .environment(\.askCardInRefBody, inRefBody)
+        }
+    }
+
+    @ViewBuilder private func liveOrOther(pending: Bool) -> some View {
+        let shown = Self.liveKinds.contains(row.kind) ? (gated?.row ?? row) : row
+        let deploy = pending && row.kind == .deploy ? gated?.deploy : nil
+        let task = pending && row.kind == .humanTask ? gated?.task : nil
+        let access = pending && row.kind == .grant ? gated?.access : nil
+        // Ruling FW-B6-2/3: a gated copy that withholds a field the owner decides on is read-only.
+        let readOnly = !(gated?.actionable ?? true)
+        if let card = access {
             AccessCardView(model: model, card: card, readOnly: readOnly).id(card.id)
         } else if let deploy {
             DeployCardView(model: model, card: deploy, readOnly: readOnly).id(deploy.askId)
         } else if let task {
             HumanTaskCardView(model: model, card: task, readOnly: readOnly).id(task.askId)
-        } else if let fallback = LiveCardFallback.for(row: row, deployCard: deploy, humanTaskCard: task) {
-            LiveCardFallbackView(model: model, row: row, fallback: fallback).id(row.id)
+        } else if let fallback = LiveCardFallback.for(row: shown, deployCard: deploy, humanTaskCard: task) {
+            LiveCardFallbackView(model: model, row: shown, fallback: fallback).id(row.id)
         } else if pending, row.kind == .request, let ask = model.work.inbox.first(where: { $0.id == row.id }), FileRequests.isFileRequest(ask) {
             // Plan C C7a: an agent's file request (`details.request == "file"`): the engine's gated card with a drop zone.
             FileRequestCardView(model: model, row: row).id(row.id)
         } else if pending, row.kind == .request {
             SecretRequestCard(model: model, row: row)
         } else {
-            InboxCard(model: model, row: row)
+            InboxCard(model: model, row: shown)
         }
     }
 }
 
-/// Ruling FW-B6-2: what a read-only ref-body card shows in place of its actions (a field the owner decides on is withheld
-/// there, so the decision is made in the Inbox, where the card is whole).
+/// Ruling FW-B6-3: a pending deploy, human task or access request whose gated copy isn't there yet (the stored values are
+/// loading) or can't be built (they can't be read): no agent text, no actions.
+private struct UncheckedLiveCard: View {
+    let row: InboxRow
+    let checking: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
+            Text(verbatim: row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            Text(verbatim: checking ? "Checking this card against your stored values…"
+                 : "Your stored values can't be read, so this card is hidden. Check and decide it with the brahma CLI (brahma inbox).")
+                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(BrahmaTheme.spaceM)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrahmaTheme.bg2)
+        .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
+    }
+}
+
+private struct AskCardInRefBodyKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// The live card is drawn in an ask ref's body (not the Inbox).
+    var askCardInRefBody: Bool {
+        get { self[AskCardInRefBodyKey.self] }
+        set { self[AskCardInRefBodyKey.self] = newValue }
+    }
+}
+
+/// Rulings FW-B6-2/3: what a read-only live card shows in place of its actions. A field the owner decides on holds one of
+/// their stored values and is withheld, in the Inbox and a ref body alike, so the app doesn't decide it.
 struct HiddenDetailsNotice: View {
     let model: AppModel
     let askId: String
+    @Environment(\.askCardInRefBody) private var inRefBody
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: "Some details are hidden here — open in Inbox to decide")
+            Text(verbatim: "Some details are hidden here (they hold one of your stored values), so this can't be decided in the "
+                 + "app. Check and decide it with the brahma CLI: brahma approve, brahma access approve or brahma task done.")
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
+            if inRefBody {
+                Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
+            }
         }
     }
 }

@@ -139,6 +139,9 @@ approver, who may be the CEO or another executive, before they reach you. Ask li
 rejected, answered, rescinded or expired, with reminders to you at 1 and 3 active days. `brahma inbox` lists asks;
 `brahma approve`, `answer` and `rescind` decide them (rescinding reverses what the ask started; for a sprint plan it
 cancels the sprint). If a proposed document changes after it was proposed, approval requires acknowledging the change.
+In the app, a deploy, human-task or access-request card shows every agent-written field checked against your stored
+values. When a field you decide on (a deploy's commands, an access request's value or role, a task's post text or a field
+prefix) holds one of them, the card is read-only and tells you to decide it with the CLI.
 Autonomy presets (`brahma company autonomy <name> everything|important|auto`): Everything asks you for every ask,
 Important (the default) asks you for the ones that matter and shows internally approved PRDs as waiting for you,
 Auto lets ordinary asks go through once the C-suite approves and gives you an FYI. **Reserved matters** (money,
@@ -1015,10 +1018,9 @@ are grouped (TOP HIT, ANSWER, ITEMS, FILES, …), at most 5 per group.
   steps, and under the step chips a note strip shows that step's note from the answer (else the answer's own note), checked
   against your stored values and flagged when it claims to be you. Budget shows one `OWNER REQUESTS · …% 5H · …% 7D` line.
 - **What an opened ref shows:** an item opens as the backlog inspector's read view (check, people, branch, MERGE section,
-  what it waits for, last events), an ask as its Inbox card (with its actions; read-only, with Open in Inbox, when a
-  field you decide on, such as a deploy's commands or an access request's value, is withheld there), a release as the
-  Releases inspector (Roll Back… asks first; no Open link), a run as the terminal view, and a Handbook page with its revision picker (newest first;
-  picking one shows that revision, read as the current one is). An item's diff carries its check and merge chips (`CHECK
+  what it waits for, last events), an ask as its Inbox card (drawn exactly as the Inbox draws it), a release as the
+  Releases inspector (Roll Back… asks first; no Open link), a run as the terminal view, and a Handbook page with its
+  revision picker (newest first; picking one shows that revision, read as the current one is). An item's diff carries its check and merge chips (`CHECK
   FAILED`, `M-3 · QUEUED`, `2nd in queue`). At the foot of every ref: SHARED (the messages that share or attach it),
   MENTIONED (the messages that name it) and READ BY (the latest recorded reads: you, an agent's `open_ref`, `show`, export).
   Every agent-written string there, the ask's deploy, human-task and access cards included, is checked against your stored

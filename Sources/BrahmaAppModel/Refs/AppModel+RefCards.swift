@@ -6,7 +6,7 @@ import BrahmaCore
 /// (every agent-written field built as its final display string, then gated against the stored values of the injected vault;
 /// Rulings 53–56). Each loader reads the stored values per call and returns nil when it can't (fail closed: the view shows no
 /// agent text), or when there is no owner principal.
-/// B6 fix round 1 (I-1): an ask ref's Inbox card, every part gated — the row, and the live card its kind has (deploy, human
+/// B6 fix round 1 (I-1) and Ruling FW-B6-3: an ask's Inbox card, in the Inbox and in a ref body, every part gated — the row, and the live card its kind has (deploy, human
 /// task, access), nil when it has none.
 public struct RefAskCard: Equatable, Sendable {
     public var row: InboxRow
@@ -15,7 +15,8 @@ public struct RefAskCard: Equatable, Sendable {
     public var access: AccessCard?
     /// Controller Ruling FW-B6-2: false when a field the owner decides on was withheld in the gated copy (a deploy's commands,
     /// an access ask's value or role, a human task's post text or a field prefix): the ref body then draws the card READ-ONLY
-    /// (no Approve, Done, Reject or Decline) with "open in Inbox to decide", so nothing is approved unseen.
+    /// (no Approve, Done, Reject or Decline) with a notice to decide it with the CLI, so nothing is approved unseen. Ruling
+    /// FW-B6-3: the Inbox draws the same copy, so it is read-only there too.
     public var actionable: Bool
 }
 
@@ -79,12 +80,29 @@ extension AppModel {
     /// (`gatedDeployCard`, `gatedHumanTaskCard`, `gatedAccessCard`), never the Inbox's own card.
     public func refAskRow(askId: String) async -> RefAskCard? {
         guard let row = inboxRows.first(where: { $0.id == askId }), let gate = await cardGate() else { return nil }
-        let deploy = deployCard(for: askId), task = humanTaskCard(for: askId), access = accessCard(askId: askId)
-        return RefAskCard(row: Self.gatedInboxRow(row, gate: gate),
-                          deploy: deploy.map { Self.gatedDeployCard($0, gate: gate) },
-                          task: task.map { Self.gatedHumanTaskCard($0, gate: gate) },
-                          access: access.map { Self.gatedAccessCard($0, gate: gate) },
-                          actionable: !Self.hidesDecisionDetails(deploy: deploy, task: task, access: access, gate: gate))
+        return gatedAskCard(row: row, gate: gate)
+    }
+
+    /// Ruling FW-B6-3: the stored-value gate the Inbox's own cards are drawn through (read once per Inbox load); nil when the
+    /// stored values can't be read or there is no owner principal (the Inbox then draws its live cards with no agent text and
+    /// no actions).
+    public func inboxCardGate() async -> GlobalSearch.TextGate? { await cardGate() }
+
+    /// Ruling FW-B6-3: the gated card of ask row `row`, the one implementation behind both the Inbox and an ask ref's body:
+    /// the row and its deploy, human-task or access card as gated copies, `actionable` false when a field the owner decides
+    /// on is withheld.
+    public func gatedAskCard(row: InboxRow, gate: GlobalSearch.TextGate) -> RefAskCard {
+        Self.gatedAskCard(row: row, deploy: deployCard(for: row.id), task: humanTaskCard(for: row.id), access: accessCard(askId: row.id),
+                          gate: gate)
+    }
+
+    nonisolated static func gatedAskCard(row: InboxRow, deploy: DeployCard?, task: HumanTaskCard?, access: AccessCard?,
+                                         gate: GlobalSearch.TextGate) -> RefAskCard {
+        RefAskCard(row: gatedInboxRow(row, gate: gate),
+                   deploy: deploy.map { gatedDeployCard($0, gate: gate) },
+                   task: task.map { gatedHumanTaskCard($0, gate: gate) },
+                   access: access.map { gatedAccessCard($0, gate: gate) },
+                   actionable: !hidesDecisionDetails(deploy: deploy, task: task, access: access, gate: gate))
     }
 
     /// Ruling FW-B6-2: whether the gated copies of these (ungated) cards withhold a field the owner decides on: a deploy's

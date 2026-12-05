@@ -327,7 +327,7 @@ private struct AskRefBody: View {
             if let card {
                 ScrollView {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                        InboxRowCard(model: model, row: card.row, gated: card)
+                        InboxRowCard(model: model, row: card.row, gated: card, inRefBody: true)
                         HStack {
                             Spacer()
                             Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
