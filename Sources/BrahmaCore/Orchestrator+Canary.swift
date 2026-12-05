@@ -136,18 +136,25 @@ extension Orchestrator {
     /// (then the tick schedules them after the resume).
     func refreshCanaryWants() async {
         guard let gate = sandboxCanary else { return }
+        // S7c fix round 2 (m4): every refresh counts, also one that could not compute a key; its problem is kept for the
+        // concierge's reason.
+        canaryWatchProblem = nil
+        defer { canaryWatches += 1 }
         let companies: [Company]
         do { companies = try store.companies() } catch {
             log("sandbox canary watch: \(error)")
+            canaryWatchProblem = "\(error)"
             return
         }
         var wanted: [String: SandboxCanaryKey] = [:]
-        for entry in SandboxCanary.shapes(of: companies) {
+        let entries = SandboxCanary.shapes(of: companies)
+        for entry in entries {
             guard let shape = await canarySpecShape(entry.spec) else { continue }
             let key: SandboxCanaryKey
             do { key = try canaryKey(gate: gate, shape: shape) } catch {
                 // No CLI to fingerprint: nothing can be verified (a sandboxed turn fails the same way at its gate).
                 log("sandbox canary watch: \(error)")
+                canaryWatchProblem = "\(error)"
                 return
             }
             let verified: Bool
@@ -155,6 +162,7 @@ extension Orchestrator {
                 log("sandbox canary watch: \(error)")
                 verified = false
             }
+            settleStaleSpec(entry.spec, key: key, verified: verified)
             guard !verified else { continue }
             wanted[key.text] = key
             if canarySettings[key.text] == nil { canarySpecs[key.text] = entry.spec }
@@ -168,6 +176,11 @@ extension Orchestrator {
         canaryWanted = wanted
         let live = Set(canaryWaiting.values.map(\.text)).union(wanted.keys)
         canarySpecs = canarySpecs.filter { live.contains($0.key) }
+        // A stale-shape record (I-new) of a spec no turn uses any more is dropped. The standard turn stays while the hold is on
+        // (or cannot be read): the build gate (`requireBuildTested`) asks for its key even when no company's turn has it.
+        let used = Set(entries.map { Self.specShapeCacheKey($0.spec) })
+        let standardAsked = store.holdClaudeUpdatesForSpawn()
+        canaryStaleSpecKeys = canaryStaleSpecKeys.filter { used.contains($0.key) || ($0.key == Self.specShapeCacheKey(.standard) && standardAsked) }
         pruneCanaryFailures()
         let stopped: Bool
         do { stopped = try store.engineStopped() != nil } catch { stopped = true }
@@ -190,8 +203,18 @@ extension Orchestrator {
             return shape
         case .failure(let error):
             log("the sandbox canary's turn shape could not be compiled: \(error)")
+            canaryWatchProblem = "the sandbox canary's turn could not be compiled (\(error))"
             return nil
         }
+    }
+
+    /// S7c fix round 2 (I-new): the stale-shape record of `spec` (`canaryStaleSpecKeys`) lives while the spec's key is the one
+    /// whose run verified another shape and has no pass. A new key (a new shape, CLI build, probe set or macOS) or a pass ends
+    /// it, and `pruneCanaryFailures` then forgets that key's failure state unless an agent or the engine still asks for it.
+    func settleStaleSpec(_ spec: SandboxCanary.TurnSpec, key: SandboxCanaryKey, verified: Bool) {
+        let cacheKey = Self.specShapeCacheKey(spec)
+        guard let stale = canaryStaleSpecKeys[cacheKey], stale != key || verified else { return }
+        canaryStaleSpecKeys[cacheKey] = nil
     }
 
     /// The `canarySpecShapes` entry of `spec`. `.standard` leaves the network to the canary company's defaults: its own entry
@@ -218,6 +241,7 @@ extension Orchestrator {
         }
         let key: SandboxCanaryKey
         do { key = try await canaryKey(gate: gate, shape: shape) } catch { throw SandboxRefusal(reason: "\(error)") }
+        await settleStaleSpec(.standard, key: key, verified: false)
         await waitForBuild(key, cliKey: fp.key, agent: agent)
         throw SandboxNotVerified(key: key)
     }
@@ -284,8 +308,10 @@ extension Orchestrator {
 
     /// Forgets the failure state (time and count) of every key no agent waits on and the engine no longer wants (S7c), so a
     /// stale failing key never holds back answering the sandbox-check alert and a key asked for again starts its back-off over.
+    /// A key whose run verified another shape keeps it while its stale-shape record lives (S7c fix round 2, I-new): the same
+    /// key asked for again after a recompile is still in back-off.
     func pruneCanaryFailures() {
-        let live = Set(canaryWaiting.values.map(\.text)).union(canaryWanted.keys)
+        let live = Set(canaryWaiting.values.map(\.text)).union(canaryWanted.keys).union(canaryStaleSpecKeys.values.map(\.text))
         canaryFailedAt = canaryFailedAt.filter { live.contains($0.key) }
         canaryFailures = canaryFailures.filter { live.contains($0.key) }
     }
@@ -363,6 +389,7 @@ extension Orchestrator {
             canarySettings[key.text] = nil
             canarySpecs[key.text] = nil
             canaryWanted[key.text] = nil
+            canaryStaleSpecKeys = canaryStaleSpecKeys.filter { $0.value != key }
             // The CLI build alone behind the key (S7c): the run's own, else the one the key was computed from. Unknown: a value
             // no fingerprint ever has, so the hold never counts this pass as a tested build.
             let cliKey = run.cliKey ?? canaryCliKeys[key.text] ?? "unavailable"
@@ -383,8 +410,11 @@ extension Orchestrator {
         // S7c fix round 1 (M5): an engine-wanted run built from a standard work turn (`canarySpecs`) that verified another shape:
         // the cached compiled shape of that turn is stale. It is forgotten and the key is no longer wanted, so the next watch
         // compiles the shape again and asks for the current key; agents waiting on the build with this key go back to their gate.
+        // S7c fix round 2 (I-new): the key's failure state is kept (`canaryStaleSpecKeys`): a recompile to the same shape asks
+        // for the same key text, which stays in back-off; a new shape is a new key and runs at once.
         if let verified = run.verified, verified.shape != key.shape, canarySettings[key.text] == nil, let spec = canarySpecs[key.text] {
             canarySpecShapes[Self.specShapeCacheKey(spec)] = nil
+            canaryStaleSpecKeys[Self.specShapeCacheKey(spec)] = key
             canaryWanted[key.text] = nil
             canarySpecs[key.text] = nil
             canaryWaiting = canaryWaiting.filter { id, waited in waited != key || buildWaiting[id] == nil }
@@ -400,6 +430,7 @@ extension Orchestrator {
             canaryWanted[key.text] = nil
             canarySettings[key.text] = nil
             canarySpecs[key.text] = nil
+            canaryStaleSpecKeys = canaryStaleSpecKeys.filter { $0.value != key }
             pruneCanaryFailures()
         }
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }

@@ -50,6 +50,14 @@ extension Orchestrator {
     /// cannot be read, or a CLI that cannot be fingerprinted under the hold, refuses the request (expired, fail closed).
     /// Returns the hold for the run's `claude`; nil when the request does not run now. Without a canary gate (no CLI to
     /// fingerprint) nothing is gated, as for agents' turns.
+    ///
+    /// The hold is read once here, when the run is admitted, and that value goes to the run (`ConciergeRun.perform`): the
+    /// hold applies to runs admitted after it is set, and a run already admitted keeps the value it was admitted with. These
+    /// are the semantics of an agent's turn, whose launch reads the hold once (S7c fix round 1, M4).
+    ///
+    /// When no canary is wanted or asked for the running build during `conciergeBuildCheckWatches` watches in a row (the
+    /// standard shape cannot be compiled, or its key cannot be computed), the request expires with the reason the owner sees
+    /// (S7c fix round 2, m4), where it would otherwise wait forever.
     func conciergeBuildGate(_ request: ShowRequest) -> Bool? {
         let held: Bool
         do { held = try store.holdClaudeUpdates() } catch {
@@ -65,12 +73,37 @@ extension Orchestrator {
             return nil
         }
         guard store.claudeBuildTested(cliKey: fp.key) else {
+            if conciergeBuildUnchecked(cliKey: fp.key) {
+                let why = canaryWatchProblem.map { Store.flat($0, max: 300) } ?? "no sandbox check could be scheduled for it"
+                refuseConcierge(request, "waiting for the sandbox check of the new claude build failed: \(why)")
+                return nil
+            }
             if canaryLogged.insert("concierge|" + fp.key).inserted {
                 log("claude updates are held and this claude build has no canary pass; the concierge waits for the canary")
             }
             return nil
         }
+        conciergeUncheckedBuild = nil
         return true
+    }
+
+    /// How many watches of the canary keys in a row may pass with no canary wanted or asked for the running build before a
+    /// concierge request waiting on it expires (S7c fix round 2, m4): five minutes at the default 60-second watch.
+    static let conciergeBuildCheckWatches = 5
+
+    /// Whether no canary for `cliKey` has been wanted (the prewarm and the watch), asked for by an agent, or kept in back-off
+    /// after a stale shape for `conciergeBuildCheckWatches` finished watches since that was first seen.
+    private func conciergeBuildUnchecked(cliKey: String) -> Bool {
+        let keys = Array(canaryWanted.values) + Array(canaryWaiting.values) + Array(canaryStaleSpecKeys.values)
+        if keys.contains(where: { canaryCliKeys[$0.text] == cliKey }) {
+            conciergeUncheckedBuild = nil
+            return false
+        }
+        guard let seen = conciergeUncheckedBuild, seen.cliKey == cliKey else {
+            conciergeUncheckedBuild = (cliKey, canaryWatches)
+            return false
+        }
+        return canaryWatches - seen.since >= Self.conciergeBuildCheckWatches
     }
 
     private func refuseConcierge(_ request: ShowRequest, _ reason: String) {

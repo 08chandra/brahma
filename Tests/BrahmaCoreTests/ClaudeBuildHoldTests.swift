@@ -286,6 +286,88 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(try w.world.store.showRequest(companyId: company.id, id: r.id)?.status == .expired)
     }
 
+    // MARK: S7c fix round 2
+
+    /// m2: under the hold, Ultra's gate 6 (a `get_usage` control session) never starts a claude build without a canary pass.
+    /// The turn's Ultra run is not admitted while the build is untested, and no control probe spawns. Once the build passed,
+    /// the fresh reading is taken (under the hold) and the approved run is still there to be admitted.
+    @Test func ultraProbeWaitsForATestedBuildUnderTheHold() async throws {
+        let u = try UltraWorld(tag: "ultraProbeWaitsForATestedBuild")
+        try u.approveRun()
+        try u.store.setHoldClaudeUpdates(true)
+        let held = CanaryBox<[Bool]>([])
+        let answer = u.world.fake.controlResponder
+        u.world.fake.controlResponder = { r, m in
+            held.value.append(r.holdClaudeUpdates)
+            return answer?(r, m)
+        }
+        #expect(!u.store.claudeBuildTested(cliKey: try u.g.fingerprint()))
+        try u.world.dm(u.company, u.eng, "go")
+        try await u.world.cycle()
+        #expect(u.world.fake.controlRequests == 0, "no control probe on an untested build under the hold")
+        #expect(u.g.requests().isEmpty)
+        // The build passes its canary: the next attempts take the fresh reading, under the hold.
+        for _ in 0..<8 where u.world.fake.controlRequests == 0 {
+            try await u.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+            try u.world.dm(u.company, u.eng, "go")
+            try await u.world.cycle()
+        }
+        #expect(u.store.claudeBuildTested(cliKey: try u.g.fingerprint()))
+        #expect(u.world.fake.controlRequests >= 1, "after the pass the fresh get_usage is taken")
+        #expect(held.value.allSatisfy { $0 } && !held.value.isEmpty, "the probe carries the hold: \(held.value)")
+        let pending = try u.store.pendingUltraRun(itemId: u.item.id) != nil
+        let ranUltra = try u.world.turns(u.eng).contains { $0.mode == "ultra" }
+        #expect(pending || ranUltra, "the approved run was not lost to the wait")
+    }
+
+    #if canImport(Darwin)
+    /// m4: under the hold, a concierge request whose build can never be checked (here the macOS build cannot be read, so no
+    /// canary key can be computed and none is ever wanted) does not wait forever: after `conciergeBuildCheckWatches` watches
+    /// with no canary wanted for the build it expires, and the owner sees why. A build whose canary is wanted (here it keeps
+    /// failing, in back-off) keeps the request waiting past that many watches.
+    @Test func conciergeExpiresWhenTheBuildCannotBeChecked() async throws {
+        let n = Orchestrator.conciergeBuildCheckWatches
+        #expect(n == 5)
+        let w = try AutoWorld(passes: true, watchSeconds: 0)
+        let company = try w.world.company("Open", profile: .workspace)
+        try w.world.store.setHoldClaudeUpdates(true)
+        w.build.value = MacOSBuild.unknown
+        try await w.start()
+        let r = try Self.showRequest(w.world, company)
+        try await w.world.cycle(); try await w.idle()
+        let first = await w.world.orchestrator.canaryWatches
+        #expect(try w.world.store.showRequest(companyId: company.id, id: r.id)?.status == .open, "it waits at first")
+        var expiredAfter: Int?
+        for _ in 0..<(3 * n) {
+            await w.world.orchestrator.canaryWatch(); try await w.idle()
+            try await w.world.cycle(); try await w.idle()
+            if try w.world.store.showRequest(companyId: company.id, id: r.id)?.status == .expired {
+                expiredAfter = await w.world.orchestrator.canaryWatches - first
+                break
+            }
+        }
+        let watches = try #require(expiredAfter, "the request never expired")
+        #expect(watches >= n - 1, "expired after \(watches) watches, before \(n)")
+        #expect(!Self.ran(w.world, r))
+        #expect(w.canary.keys.isEmpty)
+        let lines = try w.world.store.events(afterId: 0, companyId: company.id).map(\.text)
+        #expect(lines.contains { $0.contains("waiting for the sandbox check of the new claude build failed: ") }, "\(lines)")
+
+        // A build whose canary is wanted (failing, in back-off) keeps the request waiting.
+        let failing = try AutoWorld(passes: false, watchSeconds: 0, retryAfter: 600)
+        let open = try failing.world.company("Open", profile: .workspace)
+        try failing.world.store.setHoldClaudeUpdates(true)
+        try await failing.start()
+        let r2 = try Self.showRequest(failing.world, open)
+        for _ in 0..<(2 * n) {
+            await failing.world.orchestrator.canaryWatch(); try await failing.idle()
+            try await failing.world.cycle(); try await failing.idle()
+        }
+        #expect(try failing.world.store.showRequest(companyId: open.id, id: r2.id)?.status == .open)
+        #expect(!Self.ran(failing.world, r2))
+    }
+    #endif
+
     /// M2: the prefs API (`updateOwnerPrefs`, which does not encode the column) keeps the hold set.
     @Test func ownerPrefsUpdateKeepsTheHold() throws {
         let store = try Store.inMemory()

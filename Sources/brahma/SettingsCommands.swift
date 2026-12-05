@@ -126,11 +126,12 @@ extension SettingsGroup {
     enum UpdateHold: String, ExpressibleByArgument, CaseIterable { case hold, allow }
 
     /// Plan S Task S7c (addendum §7, B17): the hold on claude updates. Held, every `claude` Brahma starts carries
-    /// `DISABLE_AUTOUPDATER=1`, and no turn of any profile runs on a CLI build without a sandbox canary pass.
+    /// `DISABLE_AUTOUPDATER=1`, and no agent turn of any profile or concierge run starts on a CLI build without a sandbox canary
+    /// pass (the exempt diagnostic and zero-inference launches are listed in the spec's addendum §7, S7c fix round 2, m3).
     struct ClaudeUpdates: ParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "claude-updates",
-            abstract: "Show or set the hold on claude updates: held, Brahma's claude processes never update the CLI themselves (a manual 'claude update' still works) and no turn runs on a claude build the sandbox canary has not passed.")
+            abstract: "Show or set the hold on claude updates: held, Brahma's claude processes never update the CLI themselves (a manual 'claude update' still works) and no agent or concierge turn runs on a claude build the sandbox canary has not passed.")
         @Argument(help: "hold or allow; omit to show the current setting.") var value: UpdateHold?
 
         func run() throws {

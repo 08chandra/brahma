@@ -309,6 +309,38 @@ struct AutoWorld {
         #expect(try w.rows() == 1)
     }
 
+    // MARK: S7c fix round 2
+
+    /// I-new: a canary turn that keeps verifying another shape than its key's (the run's compile and the engine's cached
+    /// compile disagree every time) keeps its back-off. The recompiled shape is the same, so the key text is the same, and
+    /// neither the watch nor an agent waiting on the build under the hold runs it again before its retry delay. A genuinely
+    /// new key (a new CLI build) still runs at once.
+    @Test func recurringShapeMismatchKeepsItsBackOff() async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0, retryAfter: 600)
+        let company = try w.world.company("Open", profile: .workspace)
+        let dev = try w.world.hire(company, "dev-1", role: "engineer")
+        try w.world.store.setHoldClaudeUpdates(true)
+        w.canary.verifiedShape = "another-shape"
+        try await w.start()
+        #expect(w.canary.keys.count == 1)
+        let key = try #require(w.canary.keys.first)
+        try w.world.dm(company, dev, "go")
+        for _ in 0..<6 {
+            await w.world.orchestrator.canaryWatch()
+            try await w.idle()
+            try await w.world.cycle(); try await w.idle()
+        }
+        #expect(w.canary.keys.count == 1, "the same key ran again inside its back-off: \(w.canary.keys.count) runs")
+        #expect(w.requests(dev).isEmpty, "the agent still waits on the untested build")
+        #expect(await w.world.orchestrator.canaryFailures[key.text] == 1, "the failure is still counted (the delay keeps doubling)")
+        // A new CLI build is a new key: it runs at once.
+        w.size.value += 1
+        await w.world.orchestrator.canaryWatch()
+        try await w.idle()
+        #expect(w.canary.keys.count == 2)
+        #expect(w.canary.keys.last?.text != key.text)
+    }
+
     /// M6: the watch does nothing until the engine's start ran the prewarm: a test (or engine) that ticks past
     /// `canaryWatchSeconds` without `start()` never sees a canary it did not ask for.
     @Test func watchWaitsForThePrewarm() async throws {

@@ -81,6 +81,17 @@ public actor Orchestrator {
     /// When the canary keys were last watched (awake seconds). Nil until the engine's start ran the prewarm (S7c fix round 1,
     /// M6): `canaryWatch()` does nothing before it.
     var canaryWatchedAt: Double?
+    /// S7c fix round 2 (I-new): spec cache key (`specShapeCacheKey`) → the key whose run verified another shape (M5). Its
+    /// failure state (`canaryFailedAt`, `canaryFailures`) is kept while the record lives, so a recompile to the same shape (the
+    /// same key text) keeps its back-off. Dropped on a pass, when the spec's key changes, or when no turn uses the spec any more.
+    var canaryStaleSpecKeys: [String: SandboxCanaryKey] = [:]
+    /// How many refreshes of the engine's canary wants (`refreshCanaryWants`: the prewarm and each watch) have finished, and
+    /// what kept the last one from computing a key (S7c fix round 2, m4).
+    var canaryWatches = 0
+    var canaryWatchProblem: String?
+    /// The claude build the concierge waits on under the hold with no canary wanted for it, and the watch count when that was
+    /// first seen (S7c fix round 2, m4).
+    var conciergeUncheckedBuild: (cliKey: String, since: Int)?
 
     /// In-memory: turns this orchestrator has in flight, per company. The DB `running` state is the durable record.
     var runningByCompany: [String: Int] = [:]
@@ -1067,6 +1078,12 @@ public actor Orchestrator {
             do { holdClaudeUpdates = try store.holdClaudeUpdates() } catch {
                 throw SandboxRefusal(reason: "the owner's hold on claude updates could not be read (\(error)); the turn did not start")
             }
+            // Plan S Task S7c (B17), before anything of the turn is consumed or created and before any `claude` of it starts
+            // (S7c fix round 2, m2: Ultra's control probe below): under the owner's hold on claude updates a Workspace or Full
+            // turn never runs on a CLI build without a canary pass (a sandboxed turn's key carries the build already).
+            if profile != .sandboxed, let buildGate = sandboxCanary {
+                try await requireBuildTested(gate: buildGate, agent: agent, company: company, held: holdClaudeUpdates)
+            }
             var sandboxed: SandboxedTurn?
             // The system prompt is byte-stable per agent and role: the roster, items and times ride in the orientation.
             var systemPrompt = RolePrompt.render(agent: agent, company: company, template: template, sandboxed: profile == .sandboxed)
@@ -1364,12 +1381,6 @@ public actor Orchestrator {
                     request.deniedPaths = try workspaceDeniedPaths(company: company, agent: agent)
                 }
                 return request
-            }
-            // Plan S Task S7c (B17), before anything of the turn is consumed or created: under the owner's hold on claude
-            // updates a Workspace or Full turn never runs on a CLI build without a canary pass (a sandboxed turn's key carries
-            // the build already).
-            if profile != .sandboxed, let buildGate = sandboxCanary {
-                try await requireBuildTested(gate: buildGate, agent: agent, company: company, held: holdClaudeUpdates)
             }
             // The per-launch sandbox gate (Task 3, I2), before anything of the turn is consumed or created: no one-use grant
             // spent, no session reset, no credential, no MCP file. The shape is the one this turn would run with.
