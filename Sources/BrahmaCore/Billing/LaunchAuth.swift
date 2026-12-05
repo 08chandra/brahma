@@ -113,15 +113,18 @@ public enum LaunchAuth {
         }
     }
 
+    /// Ruling 7′'s refusal and nudge (the launch's backstop; the usage step holds such companies at admission, Ruling 80).
+    public static func unattendedNudge(slug: String) -> String {
+        "unattended runs need an API key (brahma billing \(slug) api-key), or the owner's opt-in: "
+            + "brahma company set \(slug) auth subscription --unattended"
+    }
+
     // MARK: Rows
 
     /// The subscription, with the explicit Anthropic route's model when there is one.
     static func subscription(_ i: LaunchAuthInputs, explicit: ResolvedRoute?) -> LaunchDecision<TurnAuth> {
         guard i.subscriptionAllowed else { return .deny(policyOff) }
-        if i.unattended, !i.company.unattendedSubscription {
-            return .deny("unattended runs need an API key (brahma billing \(i.company.slug) api-key), or the owner's opt-in: "
-                         + "brahma company set \(i.company.slug) auth subscription --unattended")
-        }
+        if i.unattended, !i.company.unattendedSubscription { return .deny(unattendedNudge(slug: i.company.slug)) }
         if let explicit, !ModelAllowlist.allows(explicit.model) || ModelAllowlist.isGatewayAlias(explicit.model) {
             return .deny("the route anthropic/\(explicit.model) names a model the subscription does not allow "
                          + "(\(ModelAllowlist.refusal(explicit.model)))")

@@ -622,6 +622,7 @@ extension RestoreCarry {
             "hotPaths": "merge serialization against conflicts; risk tags use the built-in list, not this one",
             "pacingPreset": "spend pacing", "dayStartUtil": "spend pacing (the daily share's baseline)",
             "dayStartDate": "spend pacing (the daily share's baseline)",
+            "ownerAwaySince": "the engine's presence reading, taken again every tick",
         ]
 
         /// Plan X1 (Ruling 35): what a restore changes so the owner-added providers follow the live set — a restored one absent

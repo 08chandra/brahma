@@ -90,7 +90,8 @@ extension Store {
         }
     }
 
-    /// Removes the closure of `companyId` (reopened: the owner's midnight, a weekly reset, or a preset without the daily share).
+    /// Removes the closure of `companyId` (the engine's daily-share step, once it no longer holds: the owner's midnight or a
+    /// weekly reset; a preset without the daily share skips it, never removes it).
     public func clearDailyShareClosure(companyId: String) throws {
         try writer.write { db in _ = try DailyShareClosure.deleteOne(db, key: companyId) }
     }
@@ -123,5 +124,37 @@ extension Store {
     /// (never "open").
     public func dailyShareDisplay(_ company: Company, preset: PacingPreset, now: Date) -> DailyShareDisplay {
         do { return try dailyShareClosureInForce(company, preset: preset, now: now).map { .closed($0) } ?? .open } catch { return .unknown }
+    }
+}
+
+/// Fix round 4 (Ruling 80): the unattended hold. A subscription company without the `--unattended` opt-in runs nothing on the
+/// subscription while the owner is away; the engine records when it read the owner away, so `brahma why` and `brahma status`
+/// name the hold.
+extension Store {
+    /// Since when the engine reads the owner as away; nil: present (or never read).
+    public func ownerAwaySince() throws -> Date? {
+        try writer.read { db in try Date.fetchOne(db, sql: "SELECT ownerAwaySince FROM ownerSettings WHERE id = 1") }
+    }
+
+    /// The engine's presence reading (nil: present).
+    public func setOwnerAwaySince(_ since: Date?) throws {
+        try ProcessRole.refuseInAgentProcess()
+        try writer.write { db in
+            try Store.ensureOwnerSettings(db)
+            try db.execute(sql: "UPDATE ownerSettings SET ownerAwaySince = ? WHERE id = 1", arguments: [since])
+        }
+    }
+
+    /// Whether `company` is held by the unattended rule given the owner's presence: subscription billing, no opt-in.
+    public static func heldUnattended(_ company: Company, ownerAway: Bool) -> Bool {
+        ownerAway && company.billingMode == .subscription && !company.unattendedSubscription
+    }
+
+    /// `brahma why`/status's line for a company the unattended rule holds (nil: not held, or unreadable).
+    public func unattendedHoldText(_ company: Company) -> String? {
+        let away: Date?
+        do { away = try ownerAwaySince() } catch { return nil }
+        guard Store.heldUnattended(company, ownerAway: away != nil) else { return nil }
+        return "paused: the owner is away; " + LaunchAuth.unattendedNudge(slug: company.slug)
     }
 }

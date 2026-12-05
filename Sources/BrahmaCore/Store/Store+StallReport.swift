@@ -80,6 +80,8 @@ extension Store {
            let text = dailyShareDisplay(company, preset: preset, now: now).text(formatTime: { formatTime($0) }) {
             report.reasons.insert(text, at: 0)
         }
+        // Ruling 80: the unattended hold the engine applies (the owner away, a subscription company without the opt-in), first.
+        if let company = try company(id: companyId), let text = unattendedHoldText(company) { report.reasons.insert(text, at: 0) }
         // Round-1 re-review: the preset's turn ceiling, when it is full and this company runs nothing.
         if let ceiling = preset.concurrency, input.running == 0 {
             let total = try writer.read { db in

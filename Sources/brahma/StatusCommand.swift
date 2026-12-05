@@ -25,6 +25,7 @@ struct Status: ParsableCommand {
             if let text = store.dailyShareDisplay(c, preset: preset, now: Date()).text(formatTime: { store.formatTime($0) }) {
                 header += "  " + text
             }
+            if let text = store.unattendedHoldText(c) { header += "  " + text }   // Ruling 80
             print(safe(header))
             print("  inbox: \(try store.ownerWaitingCount(companyId: c.id)) waiting")
             print("  merge queue: \(try store.mergeRequests(companyId: c.id, statuses: [.queued, .running, .landing], limit: 1000).count) open")

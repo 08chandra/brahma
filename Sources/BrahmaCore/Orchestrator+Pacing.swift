@@ -75,6 +75,21 @@ extension Orchestrator {
         }
     }
 
+    /// Ruling 80: whether the owner is away now (`ownerPresence`), recorded in the store when it changes (`ownerAwaySince`), so
+    /// `brahma why` and `brahma status` name the unattended hold the usage step applies.
+    func readOwnerPresence(now: Date) -> Bool {
+        let away = ownerPresence.isAway()
+        if recordedOwnerAway != away {
+            do {
+                try store.setOwnerAwaySince(away ? now : nil)
+                recordedOwnerAway = away
+            } catch {
+                log("the owner's presence could not be recorded (\(error)); retried next tick")
+            }
+        }
+        return away
+    }
+
     /// The companies whose audits and standups wait this tick: under a preset that skips idle rituals, those with no landing
     /// since the owner's midnight (`Store.landedCount`). A count that cannot be read: skipped too (the rituals cost turns; the
     /// next tick asks again).

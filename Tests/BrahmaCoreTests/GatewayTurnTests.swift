@@ -22,7 +22,7 @@ import Glibc
         let upstream: FakeUpstream
         let gateway: EngineGateway
 
-        init(_ script: [FakeUpstream.Reply] = [GatewayTurnTests.ok], probing: Bool = false) async throws {
+        init(_ script: [FakeUpstream.Reply] = [GatewayTurnTests.ok], probing: Bool = false, presence: OwnerPresence = .present) async throws {
             let store = try Store.inMemory()
             upstream = FakeUpstream(script)
             let meter = GatewayMeter(store: store, prices: { PriceBook(owner: []) }, clock: { Date() })
@@ -34,7 +34,7 @@ import Glibc
             // The probe seam with a fixed CLI fingerprint (no `claude` here); its runner never runs in these tests.
             let probeGate = probing ? ModelProbeGate(gateway: model, runner: FakeTurnRunner(), claudePath: "claude", baseURL: gateway.baseURL,
                                                      claudeProxy: { _ in "http://127.0.0.1:1" }, fingerprint: CLIVersion().fingerprint) : nil
-            world = try World(store: store, vault: vault, modelProbe: probeGate, gateway: gateway)
+            world = try World(store: store, vault: vault, modelProbe: probeGate, gateway: gateway, ownerPresence: presence)
             try await world.orchestrator.start()
         }
 
@@ -342,6 +342,64 @@ import Glibc
         #expect(world.fake.requests.isEmpty, "nothing runs before the canary passed")
         #expect(canary.keys.contains { $0.shape.hasSuffix("+gateway") }, "\(canary.keys.map(\.shape))")
         #expect(gateway.registry.liveTokens == 0)
+    }
+
+    // MARK: X1 Task 15 fix round 4 (Ruling 80): the unattended hold at admission
+
+    static let away = OwnerPresence { true }
+
+    /// Owner away, a subscription company without the opt-in: held at admission — no request reaches the runner, no turn row,
+    /// the agent is never marked running, and `brahma why` names the hold with the nudge. With the opt-in it runs.
+    @Test func unattendedSubscriptionIsHeldAtAdmission() async throws {
+        let rig = try await Rig(presence: Self.away)
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.subscription)
+        try rig.world.dm(c, eng)
+        for _ in 0..<3 {
+            await rig.world.orchestrator.tick()
+            try await rig.settle()
+        }
+        #expect(rig.world.fake.requests.isEmpty, "no request to the runner")
+        #expect(try rig.turns(eng).isEmpty, "no turn row")
+        #expect(try rig.world.agent(eng).state == .ready)
+        let changes = try await rig.store.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT text FROM activityEvent WHERE agentId = ? AND kind = 'stateChanged'", arguments: [eng.id])
+        }
+        #expect(!changes.contains { $0.hasSuffix("-> running") }, "never running: \(changes)")
+        let hold = "paused: the owner is away; " + LaunchAuth.unattendedNudge(slug: c.slug)
+        #expect(try rig.store.stallReport(companyId: c.id, now: rig.world.clock.now).reasons.first == hold)
+        #expect(try rig.store.ownerAwaySince() != nil)
+        // The owner's opt-in: it runs on the subscription.
+        try rig.store.setUnattendedSubscription(true, companyId: c.id)
+        let request = try await rig.launch(eng, count: 1)
+        try await rig.settle()
+        #expect(request.gateway == nil)
+        #expect(!(try rig.store.stallReport(companyId: c.id, now: rig.world.clock.now)).reasons.contains(hold))
+    }
+
+    /// Owner away, an api-key company: its turns run through the gateway on its key.
+    @Test func unattendedKeyCompanyRuns() async throws {
+        let rig = try await Rig(presence: Self.away)
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.apiKey)
+        try rig.world.dm(c, eng)
+        let request = try await rig.launch(eng, count: 1)
+        try await rig.settle()
+        #expect(request.gateway != nil)
+        #expect(!(try rig.store.stallReport(companyId: c.id, now: rig.world.clock.now)).reasons.contains { $0.contains("owner is away") })
+    }
+
+    /// The owner present: a subscription company runs, and nothing names a hold.
+    @Test func presentSubscriptionRuns() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.subscription)
+        try rig.world.dm(c, eng)
+        let request = try await rig.launch(eng, count: 1)
+        try await rig.settle()
+        #expect(request.gateway == nil)
+        #expect(try rig.store.ownerAwaySince() == nil)
+        #expect(!(try rig.store.stallReport(companyId: c.id, now: rig.world.clock.now)).reasons.contains { $0.contains("owner is away") })
     }
 }
 

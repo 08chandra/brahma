@@ -65,6 +65,9 @@ public actor Orchestrator {
     var subscriptionOpenByCompany: [String: Bool] = [:]
     /// Companies whose provider-policy closure was logged (cleared when the subscription is allowed again).
     var loggedPolicyClosed = Set<String>()
+    /// Plan X1 Task 15 fix round 4 (Ruling 80): companies whose unattended hold was logged, and the last presence recorded.
+    var loggedUnattended = Set<String>()
+    var recordedOwnerAway: Bool?
     /// Whether this engine has put `running` probe requests of an earlier engine back in the queue (its first probe pass).
     var modelProbeRecovered = false
     /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
@@ -721,6 +724,8 @@ public actor Orchestrator {
         var subscriptionDecisions: [String: UsageDecision] = [:]
         var gatewayAgents = Set<String>()
         let subscriptionAllowed = providerPolicyAllowsSubscription()
+        // Ruling 80: the owner's presence, read once per tick (and recorded for `brahma why`/status when it changes).
+        let ownerAway = readOwnerPresence(now: now)
         for c in companies {
             // Task 15: the preset's reserve (a floor under conservative and full), five-hour threshold and weekly burst.
             let reserve = preset.reserve(today: cfg.reserve(for: c))
@@ -762,6 +767,22 @@ public actor Orchestrator {
                 continue
             case .subscription:
                 loggedPolicyClosed.remove(c.id)
+                // Ruling 80: an unattended subscription company (owner away, no `--unattended` opt-in) is held at admission —
+                // no agent is marked running, no turn row is written; the launch's `decideAuth` stays the backstop. Not a usage
+                // limit (nothing is persisted on the agents). Fallback companies go to their key, api-key companies and the
+                // owner's concierge are unaffected.
+                if Store.heldUnattended(c, ownerAway: ownerAway) {
+                    decisions[c.id] = .closed(until: now.addingTimeInterval(Self.usageRetry))
+                    if loggedUnattended.insert(c.id).inserted {
+                        attempt {
+                            try store.appendEvent(ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
+                                                                text: "paused: the owner is away; " + LaunchAuth.unattendedNudge(slug: c.slug),
+                                                                createdAt: now))
+                        }
+                    }
+                    continue
+                }
+                loggedUnattended.remove(c.id)
             }
             if case .closed(let gateUntil) = parts.fiveHour {
                 decisions[c.id] = parts.fiveHour

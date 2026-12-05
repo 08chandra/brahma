@@ -2167,6 +2167,11 @@ enum Migrations {
                 t.column("reason", .text).notNull()
             }
         }
+        m.registerMigration("vX1-presence") { db in
+            // Plan X1 Task 15 fix round 4 (Ruling 80): since when the engine reads the owner as away (nil: present), so `brahma why`
+            // and `brahma status` name an unattended hold the engine applies.
+            try db.alter(table: "ownerSettings") { t in t.add(column: "ownerAwaySince", .datetime) }
+        }
     }
 }
 

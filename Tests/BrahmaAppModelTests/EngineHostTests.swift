@@ -174,11 +174,14 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
                                                     reason: "daily share used"))
         try dmCeo(store, acme)
         _ = try MessageRouter(store: store).sendDM(companyId: acme.id, from: .owner, to: "cto", text: "hello")
-        let h = host(paths, store, StubRunner(mode: .hangUntilCancelled, childrenNeverExit: true))
+        let runner = StubRunner(mode: .hangUntilCancelled, childrenNeverExit: true)
+        let h = host(paths, store, runner)
         await h.start(tools: tools)
         try await eventually {
             try store.agent(id: ceo.id)?.state == .running && store.agent(id: cto.id)?.state == .running
         }
+        // Fix round 4: both turns reached the runner (the ceiling's two), not just the running state.
+        try await eventually { runner.requestCount == 2 }
         let start = AwakeTime.now
         await h.stop(timeout: .milliseconds(300))
         #expect(AwakeTime.now - start < .seconds(60), "hang guard")

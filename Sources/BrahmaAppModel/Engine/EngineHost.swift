@@ -91,6 +91,8 @@ public final class EngineHost {
                 freshProbe: (@Sendable (String) async -> DoctorReport)? = nil,
                 ownerKeyStore: any OwnerKeyStore, secretVault: any SecretVault = UnavailableVault(),
                 makeGateway: (@Sendable (Store, any SecretVault) throws -> ModelGateway)? = { try EngineGateway.makeGateway(store: $0, vault: $1) },
+                // Ruling 7′/80's presence signal. Test hosts MUST inject one (`.present`, or a stub): `.system` reads the Mac's
+                // input idle time, so a test would depend on whether someone touched the machine in the last 30 minutes.
                 ownerPresence: OwnerPresence = .system) {
         self.makeGateway = makeGateway
         self.ownerPresence = ownerPresence
