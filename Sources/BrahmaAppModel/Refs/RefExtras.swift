@@ -104,7 +104,7 @@ extension RefBodies {
     /// A page's text as the OPENED tab shows it: cut at `maxTextBytes`, withheld whole when it (or its rendered projection) holds a value.
     static func kbMarkdown(_ text: String, gate: GlobalSearch.TextGate) -> String {
         let markdown = cut(text)
-        return gate.holdsSecret(markdown) || gate.holdsSecret(String(SafeMarkdown.render(markdown).characters)) ? withheldText : markdown
+        return SafeMarkdown.holdsSecret(markdown, gate: gate) ? withheldText : markdown
     }
 
     /// The MergeRow chips of item `key`'s diff: its newest check (`CheckText.label`), its newest merge request's ref and status,

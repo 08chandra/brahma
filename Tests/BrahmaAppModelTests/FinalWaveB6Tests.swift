@@ -563,6 +563,60 @@ import GRDB
         if case .success = shown.result {} else { Issue.record("the clean document renders: \(String(describing: shown.result))") }
     }
 
+    // MARK: Ruling FW-B6-6: a stored value split by Markdown markup is never displayed (raw AND rendered text gated)
+
+    static let splitValue = "zq8-" + "plain-22"
+    static let splitGate = GlobalSearch.TextGate(knownValues: [(name: "S", value: splitValue)])
+    /// The value split by bold, a link, a backslash escape and an HTML entity: each renders to the whole value.
+    static let splits = ["use zq8-**plain**-22 here", "use [zq8-pl](https://x.example.com)ain-22 here", "use zq8\\-plain-22 here",
+                         "use zq8-&#112;lain-22 here"]
+
+    @Test func markupSplitValuesAreWithheldByTheSharedHelper() {
+        for md in Self.splits {
+            #expect(!Self.splitGate.holdsSecret(md), Comment(rawValue: "the raw check alone misses it: \(md)"))
+            #expect(SafeMarkdown.holdsSecret(md, gate: Self.splitGate), Comment(rawValue: md))
+            #expect(SafeMarkdown.renderGated(md, gate: Self.splitGate) == nil, Comment(rawValue: md))
+        }
+        #expect(SafeMarkdown.renderGated("use **bold** here", gate: Self.splitGate) != nil)
+    }
+
+    @Test func everyRenderSiteWithholdsMarkupSplitValues() async throws {
+        for md in Self.splits {
+            // Ref bodies: a KB page and a message.
+            #expect(RefBodies.kbMarkdown(md, gate: Self.splitGate) == RefBodies.withheldText, Comment(rawValue: md))
+            // The Handbook's own page view.
+            #expect(HandbookPresentation.blocks(md, gate: Self.splitGate).map(\.markdown) == [RefBodies.withheldText], Comment(rawValue: md))
+            #expect(HandbookPresentation.blocks(md, gate: nil).map(\.markdown) == [RefBodies.withheldText], "unread values: withheld")
+            // The digest.
+            #expect(String(DigestModel.shown(md, gate: Self.splitGate).characters) == DigestModel.withheld, Comment(rawValue: md))
+        }
+        #expect(HandbookPresentation.blocks("all clean", gate: Self.splitGate).map(\.markdown) == ["all clean"])
+        // An ask's proposal document, through the app.
+        let w = try await WorkWorld.make()
+        try w.store.setSecret(companyId: w.company.id, name: "SPLIT_KEY", value: Self.splitValue, isTest: false, vault: w.model.secretVault)
+        await w.model.selectCompany(w.company.id)
+        await w.refresh()
+        let docs = URL(fileURLWithPath: w.model.work.workspace).appending(path: "docs")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try Self.splits[0].write(to: docs.appending(path: "split.md"), atomically: true, encoding: .utf8)
+        let row = try Self.inboxRow(LiveCardsTests.ask(.prd, title: "PRD", payload: AskPayload(documentPath: "docs/split.md")))
+        #expect(await w.model.gatedDocument(for: row).withheld)
+        #expect(await w.model.renderGatedMarkdown(Self.splits[1]) == nil, "a file preview's markdown")
+        // No app view renders Markdown except through the gated helpers.
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/BrahmaApp")
+        let files = FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" } ?? []
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.contains("SafeMarkdown.render("), Comment(rawValue: file.lastPathComponent))
+            // Pre-checked rendering only for the model-gated KB text (kbMarkdown, blocks(_:gate:)).
+            if text.contains("SafeMarkdown.renderPrechecked(") {
+                #expect(["KBPageView.swift", "RefBodyView.swift"].contains(file.lastPathComponent), Comment(rawValue: file.lastPathComponent))
+            }
+        }
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {

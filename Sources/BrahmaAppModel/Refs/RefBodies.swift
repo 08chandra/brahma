@@ -245,7 +245,7 @@ public enum RefBodies {
                     var m = m
                     let text = cut(m.text)
                     // I4: the text as the view shows it (verbatim, or its markdown projection) withheld whole when it holds a value.
-                    m.text = gate.holdsSecret(text) || gate.holdsSecret(String(SafeMarkdown.render(text).characters)) ? withheldText : text
+                    m.text = SafeMarkdown.holdsSecret(text, gate: gate) ? withheldText : text
                     return m
                 }
                 let root = clean(t.root), replies = t.replies.map(clean)

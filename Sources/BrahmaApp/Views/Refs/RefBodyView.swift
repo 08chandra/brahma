@@ -54,7 +54,8 @@ struct RefBodyView: View {
         case .changes(let key, let compare):
             LiveDiffBody(model: model, key: key, compare: compare, shownAt: opened?.ref.params["at"])
         case .file(let file, let provenance):
-            FileBodyView(body: file, provenance: provenance, builtBy: Self.builtBy(provenance, handles: model.handles))
+            FileBodyView(body: file, provenance: provenance, builtBy: Self.builtBy(provenance, handles: model.handles),
+                         renderMarkdown: { await model.renderGatedMarkdown($0) })
         case .item(let itemId):
             ItemRefBody(model: model, itemId: itemId)
         case .ask(let askId):
@@ -403,7 +404,7 @@ private struct KBRefBody: View {
             .background(BrahmaTheme.bg2)
             Hairline()
             ScrollView {
-                Text(SafeMarkdown.render(picked?.markdown ?? markdown))
+                Text(SafeMarkdown.renderPrechecked(picked?.markdown ?? markdown))
                     .font(BrahmaTheme.bodyLarge)
                     .foregroundStyle(BrahmaTheme.text0)
                     .textSelection(.enabled)

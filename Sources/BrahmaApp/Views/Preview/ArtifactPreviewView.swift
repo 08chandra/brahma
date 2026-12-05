@@ -49,7 +49,8 @@ struct ArtifactPreviewView: View {
                 FileBodyView(body: fileBody, provenance: artifact.provenance, builtBy: byHandle, publishedBy: byHandle,
                              phoneFrameOverride: model.phoneFrameOverride[artifact.id],
                              onPhoneFrame: { model.setPhoneFrame($0, artifactId: artifact.id) },
-                             scripts: model.artifactScriptsEnabled(artifact))
+                             scripts: model.artifactScriptsEnabled(artifact),
+                             renderMarkdown: { await model.renderGatedMarkdown($0) })
                     .id(artifact.id)
             } else {
                 MonoEmptyState("NO WORKSPACE", detail: "The company's workspace isn't known yet, so the artifact can't be opened.")

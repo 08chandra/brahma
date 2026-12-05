@@ -100,9 +100,17 @@ extension AppModel {
         switch SafeMarkdown.loadText(documentPath: path, workspace: work.workspace) {
         case .failure(let e): return GatedDocument(result: .failure(e), withheld: false)
         case .success(let text):
-            if gate.holdsSecret(text) { return GatedDocument(result: nil, withheld: true) }
-            return GatedDocument(result: .success(SafeMarkdown.render(text)), withheld: false)
+            // Ruling FW-B6-6: the raw and the rendered text gated (`SafeMarkdown.renderGated`).
+            guard let rendered = SafeMarkdown.renderGated(text, gate: gate) else { return GatedDocument(result: nil, withheld: true) }
+            return GatedDocument(result: .success(rendered), withheld: false)
         }
+    }
+
+    /// Ruling FW-B6-6: a file preview's Markdown, rendered only when neither its text nor its rendered text holds a stored
+    /// value; nil then, or when the values can't be read.
+    public func renderGatedMarkdown(_ text: String) async -> AttributedString? {
+        guard let gate = await cardGate() else { return nil }
+        return SafeMarkdown.renderGated(text, gate: gate)
     }
 
     /// Ruling FW-B6-5: what a read-only card says in place of its actions: the exact Terminal commands that print ask `ref` in

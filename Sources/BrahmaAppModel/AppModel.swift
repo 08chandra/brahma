@@ -173,7 +173,7 @@ public final class AppModel {
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
         self.settings = SettingsModel(store: store)
-        self.digest = DigestModel(store: store)
+        self.digest = DigestModel(store: store, secretVault: secretVault)
         self.showBar = ShowBarModel(backend: .empty)
         wireSubmodels()
     }
@@ -259,7 +259,7 @@ public final class AppModel {
             backups = BackupsModel(store: reopened, paths: paths)
             access = AccessModel(store: reopened, owner: owner)
             settings = SettingsModel(store: reopened)
-            digest = DigestModel(store: reopened)
+            digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
             replay = nil

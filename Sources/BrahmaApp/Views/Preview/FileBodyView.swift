@@ -23,9 +23,14 @@ struct FileBodyView: View {
     /// Whether a web body's page may run scripts (`AppModel.artifactScriptsEnabled`, final review C1). Off unless the host
     /// says so; the web view also needs WebRTC verified off before it runs any.
     var scripts = false
+    /// Ruling FW-B6-6: renders a Markdown file only when neither its text nor its rendered text holds a stored value
+    /// (`AppModel.renderGatedMarkdown`); nil withholds it. The default withholds every Markdown file (fail closed).
+    var renderMarkdown: @MainActor (String) async -> AttributedString? = { _ in nil }
 
     init(body: FileBody, provenance: Provenance, builtBy: String = "", publishedBy: String = "",
-         phoneFrameOverride: Bool? = nil, onPhoneFrame: ((Bool) -> Void)? = nil, scripts: Bool = false) {
+         phoneFrameOverride: Bool? = nil, onPhoneFrame: ((Bool) -> Void)? = nil, scripts: Bool = false,
+         renderMarkdown: @escaping @MainActor (String) async -> AttributedString? = { _ in nil }) {
+        self.renderMarkdown = renderMarkdown
         self.file = body
         self.provenance = provenance
         self.builtBy = builtBy
@@ -67,7 +72,7 @@ struct FileBodyView: View {
                     web.overlay(Rectangle().strokeBorder(BrahmaTheme.line, lineWidth: 1))
                 }
             case .markdown:
-                MarkdownFileView(url: file.url)
+                MarkdownFileView(url: file.url, render: renderMarkdown)
             case .quickLook:
                 // Images reach Quick Look only for agent or outside provenance (`effectiveMode`): the thumbnail path.
                 QuickLookView(url: file.url, thumbnail: file.kind == .image)
@@ -281,6 +286,7 @@ private struct ArtifactFileWebView: NSViewRepresentable {
 /// A Markdown artifact through `SafeMarkdown` (links inert, images never fetched, HTML literal), at most `SafeMarkdown.maxBytes`.
 private struct MarkdownFileView: View {
     let url: URL
+    let render: @MainActor (String) async -> AttributedString?
     @State private var load: FileLoad<AttributedString>?
 
     var body: some View {
@@ -305,11 +311,21 @@ private struct MarkdownFileView: View {
         .background(BrahmaTheme.bg2)
         .task(id: url) {
             load = nil
-            let result = await FileLoad<AttributedString>.load(url, maxBytes: SafeMarkdown.maxBytes) { data in
+            let result = await FileLoad<String>.load(url, maxBytes: SafeMarkdown.maxBytes) { data in
                 guard !data.contains(0), let text = String(data: data, encoding: .utf8) else { throw SafeMarkdownError.notText }
-                return SafeMarkdown.render(text)
+                return text
             }
-            if let result { load = result }
+            switch result {
+            case nil: break
+            case .failed(let title, let detail)?: load = .failed(title: title, detail: detail)
+            case .ready(let text)?:
+                // Ruling FW-B6-6: the raw and the rendered text gated against the stored values.
+                if let rendered = await render(text) {
+                    load = .ready(rendered)
+                } else {
+                    load = .failed(title: "WITHHELD", detail: "This file holds one of your stored values, or they can't be read, so it isn't shown.")
+                }
+            }
         }
     }
 }

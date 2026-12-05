@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaCore
 
 public enum SafeMarkdownError: Error, Equatable, Sendable {
     case outsideWorkspace
@@ -24,7 +25,25 @@ public enum SafeMarkdown {
     public static let maxBytes = 200_000
     public static let imageNote = "[image not shown]"
 
-    public static func render(_ markdown: String) -> AttributedString {
+    /// Ruling FW-B6-6: whether `markdown` holds a stored value as written OR as it renders. Markup (bold, a link, an escape, an
+    /// entity) can split a value the raw check misses and the rendered text shows whole, so both are gated.
+    public static func holdsSecret(_ markdown: String, gate: GlobalSearch.TextGate) -> Bool {
+        gate.holdsSecret(markdown) || gate.holdsSecret(String(render(markdown).characters))
+    }
+
+    /// Ruling FW-B6-6: the one way the app renders Markdown: nil when the raw or the rendered text holds a stored value.
+    public static func renderGated(_ markdown: String, gate: GlobalSearch.TextGate) -> AttributedString? {
+        let rendered = render(markdown)
+        return gate.holdsSecret(markdown) || gate.holdsSecret(String(rendered.characters)) ? nil : rendered
+    }
+
+    /// Ruling FW-B6-6: renders text the model has ALREADY gated raw and rendered (`SafeMarkdown.holdsSecret`): a KB page's
+    /// `RefBodies.kbMarkdown` and a Handbook section of `HandbookPresentation.blocks(_:gate:)`, withheld whole when either
+    /// form held a value. Any other text goes through `renderGated`.
+    public static func renderPrechecked(_ markdown: String) -> AttributedString { render(markdown) }
+
+    /// Ungated rendering: internal, so no app view can skip the gate (`renderGated`, `holdsSecret`).
+    static func render(_ markdown: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
         guard let parsed = try? AttributedString(markdown: markdown, options: options) else { return AttributedString(markdown) }
