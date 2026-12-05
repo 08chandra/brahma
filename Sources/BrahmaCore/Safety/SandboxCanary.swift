@@ -511,7 +511,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
         // The canary's own `canary-<id>` directory in the gateway prefix area (X1-42), when the area resolves on this machine.
         if let area = try? GatewayShellPrefix.area(userHome: userHome) { roots.append((area, "canary-")) }
         for (root, prefix) in roots {
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where name.hasPrefix(prefix) {
+            // A probe scratch a live probe of this engine holds is never swept, whatever its wall-clock age (Plan X1 Task 14).
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+            where name.hasPrefix(prefix) && !LiveProbeScratches.holds(entry: name) {
                 let url = root.appending(path: name)
                 var st = stat()
                 guard lstat(url.path, &st) == 0 else { continue }

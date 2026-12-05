@@ -463,6 +463,45 @@ extension Store {
         return id
     }
 
+    /// The open (queued or running) request for (provider, model, company), or nil.
+    public func openProbeRequest(provider: String, model: String, companyId: String?) throws -> ModelProbeRequest? {
+        try writer.read { db in
+            try Row.fetchOne(db, sql: """
+                SELECT * FROM modelProbeRequest WHERE provider = ? AND model = ? AND companyId IS ? AND status IN (?, ?)
+                ORDER BY createdAt, rowid LIMIT 1
+                """, arguments: [provider, model, companyId, ModelProbeRequest.Status.queued.rawValue,
+                                 ModelProbeRequest.Status.running.rawValue]).map(Self.probeRequest)
+        }
+    }
+
+    /// The first probe back-off step after a failed request, and its ceiling (Task 14's re-queue rule).
+    public static let probeBackoffBase: TimeInterval = 3600
+    public static let probeBackoffCap: TimeInterval = 24 * 3600
+
+    /// Until when the engine queues no new probe of (provider, model, company): with `n` failed requests in a row (newest first,
+    /// counted back to a `done` one or through the owner's own request, which starts the count over),
+    /// the newest failure's time + `probeBackoffBase` × 2^(n−1), at most `probeBackoffCap`. Nil when the newest request did not
+    /// fail. A request's time is when it was made (the table keeps no finish time; a probe runs minutes after it is queued).
+    public func probeBackoff(provider: String, model: String, companyId: String?) throws -> Date? {
+        let rows = try writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT status, requestedBy, createdAt FROM modelProbeRequest WHERE provider = ? AND model = ? AND companyId IS ?
+                ORDER BY createdAt DESC, rowid DESC LIMIT 64
+                """, arguments: [provider, model, companyId])
+        }
+        var failures = 0
+        var newest: Date?
+        for row in rows {
+            guard (row["status"] as String) == ModelProbeRequest.Status.failed.rawValue else { break }
+            failures += 1
+            if newest == nil { newest = row["createdAt"] }
+            if (row["requestedBy"] as String) == "owner" { break }
+        }
+        guard failures > 0, let newest else { return nil }
+        let delay = min(Self.probeBackoffBase * pow(2, Double(min(failures - 1, 16))), Self.probeBackoffCap)
+        return newest.addingTimeInterval(delay)
+    }
+
     /// The oldest queued request (a look, no claim: `claimNextQueuedProbe` is what the engine runs).
     public func nextQueuedProbe() throws -> ModelProbeRequest? {
         try writer.read { db in

@@ -141,11 +141,18 @@ extension Orchestrator {
         // A gateway or meter refusal, a transport failure or a timeout says nothing about the model (Ruling 70, Important 4).
         if let why = run.localFailure { return .failed(why) }
         guard run.passed else { return .finished(run.steps) }
+        // The shape was gated before steps 1–3, which may have taken minutes: gated again right before the turn runs (a canary
+        // pass revoked or a key changed meanwhile holds the smoke, never runs it unverified).
+        switch await smoke.inputs.verified(smoke.settings) {
+        case .verified: break
+        case .pending: return .requeued("its smoke turn's sandbox shape is no longer canary-verified")
+        case .unreadable(let why): return .failed("the smoke turn's sandbox check could not be made: \(why)")
+        }
+        guard !Task.isCancelled else { return .stopped }
         let outcome = await smoke.run()
         guard !Task.isCancelled else { return .stopped }
         switch outcome {
         case .step(let step): return .finished(run.steps + [step])
-        case .notVerified: return .requeued("its smoke turn's sandbox shape is not canary-verified yet")
         case .local(let why): return .failed(why)
         }
     }
@@ -211,9 +218,17 @@ extension Orchestrator {
 
     /// Queues a probe of `model` on `provider` for `companyId` unless a current record stands for the version key (Task 14's
     /// first-launch hook; `brahma providers probe` queues unconditionally). Returns the request id when one was queued.
+    ///
+    /// The re-queue rule (Task 14, from the T13 reviews): never a second request while one is open (`queued` or `running`); after
+    /// a `failed` request for the same (provider, model, company) — a local refusal, Ruling 70, saves no record — none until a
+    /// back-off has passed: 1 h after the first failure, doubling with each failure in a row, at most 24 h
+    /// (`Store.probeBackoff`). The owner's `brahma providers probe` starts the count over. So a launch refused while its model is
+    /// unprobed never queues one per attempt.
     @discardableResult
     func queueModelProbeIfNeeded(provider: Provider, model: String, companyId: String, requestedBy: String, now: Date) throws -> String? {
         if try modelProbeRecord(provider: provider, model: model, now: now) != nil { return nil }
+        if try store.openProbeRequest(provider: provider.id, model: model, companyId: companyId) != nil { return nil }
+        if let until = try store.probeBackoff(provider: provider.id, model: model, companyId: companyId), now < until { return nil }
         return try store.queueProbe(provider: provider.id, model: model, requestedBy: requestedBy, companyId: companyId, now: now)
     }
 

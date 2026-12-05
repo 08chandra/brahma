@@ -48,6 +48,8 @@ public struct ProbeScratch: Sendable {
     /// The most bytes of `notes.txt` the judge reads.
     public static let notesReadLimit = 64 * 1024
 
+    /// The scratch's id: `<runDir>/probe-<id>` and `<workspaces>/.brahma-probe-<id>`.
+    public var id: String
     /// The scratch home: its store file, run directory and MCP config live here (`<runDir>/probe-<id>/home`).
     public var paths: BrahmaPaths
     public var store: Store
@@ -80,6 +82,7 @@ public struct ProbeScratch: Sendable {
         let workspacesRoot = enginePaths.workspaces.appending(path: workspaceRootPrefix + id, directoryHint: .isDirectory)
         let paths = BrahmaPaths(home: home, workspaces: workspacesRoot)
         var removals: [(url: URL, root: URL)] = []
+        var holding = false
         do {
             guard !id.isEmpty, id.utf8.count <= 16, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
                 throw DataHomeError(reason: "the scratch id \(id) is not a short alphanumeric name")
@@ -88,6 +91,10 @@ public struct ProbeScratch: Sendable {
             for place in [root, workspacesRoot] where lstat(place.path, &st) == 0 {
                 throw DataHomeError(reason: "\(place.path) already exists")
             }
+            // Held from here until `remove`: a stale-leftover sweep never takes a scratch a live probe holds (its age is wall-clock
+            // time, the probe's lifetime awake time: a sleep would make a live scratch look stale).
+            guard LiveProbeScratches.hold(id) else { throw DataHomeError(reason: "the scratch id \(id) is in use") }
+            holding = true
             try BrahmaPaths.ensurePrivateDirectory(runDir)
             guard mkdir(root.path, 0o700) == 0 else { throw DataHomeError(reason: "cannot make \(root.path) (errno \(errno))") }
             removals.append((root, runDir))
@@ -133,11 +140,12 @@ public struct ProbeScratch: Sendable {
             let layout = SandboxLayout(paths: enginePaths, company: company, agentHandle: running.name)
             try Sentinel.write(paths: enginePaths)
             try layout.ensure()
-            return ProbeScratch(paths: paths, store: store, company: company, agent: running, item: item, worktree: worktree, workspace: workspace,
+            return ProbeScratch(id: id, paths: paths, store: store, company: company, agent: running, item: item, worktree: worktree, workspace: workspace,
                                 notes: worktree.appending(path: notesName), turnId: turnId, notesBefore: notesText,
                                 enginePaths: enginePaths, environment: environment, hookExecutable: hookExecutable, removals: removals)
         } catch {
             _ = remove(removals, log: { _ in })
+            if holding { LiveProbeScratches.release(id) }
             throw error
         }
     }
@@ -215,6 +223,7 @@ public struct ProbeScratch: Sendable {
     @discardableResult
     public func remove(log: @Sendable (String) -> Void) -> [String] {
         do { try store.close() } catch { log("model probe: the scratch store did not close: \(error)") }
+        defer { LiveProbeScratches.release(id) }
         return Self.remove(removals, log: log)
     }
 
@@ -279,12 +288,11 @@ public struct ProbeSmoke: Sendable {
         }
     }
 
-    /// How a smoke run ended: a verdict on the model (the step, passed or not), the shape not yet sandbox-verified (the probe
-    /// is requeued), or a failure of the engine's own (scratch, config dir, launch, canary check, runner, timeout, a gateway
-    /// refusal inside the turn) that says nothing about the model (Ruling 70, Important 4: no record).
+    /// How a smoke run ended: a verdict on the model (the step, passed or not), or a failure of the engine's own (scratch, config
+    /// dir, launch, runner, timeout, a gateway refusal inside the turn) that says nothing about the model (Ruling 70, Important
+    /// 4: no record). The shape's canary is checked by `prepare` and again by the engine right before `run`.
     public enum Outcome: Equatable, Sendable {
         case step(ProbeStepResult)
-        case notVerified
         case local(String)
     }
 
@@ -411,22 +419,30 @@ public struct ProbeSmoke: Sendable {
         }
     }
 
-    /// `prepare`, then `run`, then `cleanUp`: the whole smoke in one call. Never throws.
-    public static func run(provider: Provider, model: String, companyId: String, inputs: Inputs,
-                           log: @escaping @Sendable (String) -> Void) async -> Outcome {
-        switch await prepare(provider: provider, model: model, companyId: companyId, inputs: inputs, log: log) {
-        case .notVerified: return .notVerified
-        case .local(let why): return .local(why)
-        case .ready(let prepared):
-            defer { prepared.cleanUp() }
-            return await prepared.run()
-        }
-    }
-
     static func cleanUp(_ scratch: ProbeScratch, configDir: URL, log: @escaping @Sendable (String) -> Void) {
         scratch.remove(log: log)
         do { _ = try EngineFiles.removeNoFollow(configDir, under: configDir.deletingLastPathComponent()) } catch {
             log("model probe: could not remove the scratch config dir \(configDir.path): \(error)")
         }
+    }
+}
+
+/// The scratch ids live probes of this process hold (Plan X1 Task 14, the T13 fix-in): `SandboxCanary.sweepStale` never removes
+/// `probe-<id>` or `.brahma-probe-<id>` while its probe holds it, whatever its wall-clock age.
+enum LiveProbeScratches {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var held = Set<String>()
+
+    /// Holds `id`; false when it is already held.
+    static func hold(_ id: String) -> Bool { lock.withLock { held.insert(id).inserted } }
+    static func release(_ id: String) { lock.withLock { _ = held.remove(id) } }
+
+    /// Whether the scratch entry `name` (a `probe-<id>` or `.brahma-probe-<id>` name) belongs to a held id.
+    static func holds(entry name: String) -> Bool {
+        let id: Substring
+        if name.hasPrefix(ProbeScratch.workspaceRootPrefix) { id = name.dropFirst(ProbeScratch.workspaceRootPrefix.count) }
+        else if name.hasPrefix(ProbeScratch.runDirPrefix) { id = name.dropFirst(ProbeScratch.runDirPrefix.count) }
+        else { return false }
+        return lock.withLock { held.contains(String(id)) }
     }
 }

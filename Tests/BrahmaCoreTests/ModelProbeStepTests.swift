@@ -280,9 +280,11 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         // No record: queued (and once queued, not queued twice).
         #expect(try await needed())
         #expect(try rig.store.openProbeRequests().count == 1)
-        #expect(try await needed() == true)  // the store returns the queued request's id again, never a second row
+        // Task 14's re-queue rule: an open request is not queued again (nil), and never a second row.
+        #expect(try await needed() == false)
         #expect(try rig.store.openProbeRequests().count == 1)
-        try rig.store.finishProbeRequest(id: try #require(try rig.store.openProbeRequests().first).id, status: .failed)
+        // Answered (a failure would back the next one off: `probeQueuedOnceAndBackedOffAfterFailure`).
+        try rig.store.finishProbeRequest(id: try #require(try rig.store.openProbeRequests().first).id, status: .done)
         // A current record for this build: nothing queued.
         let steps = [ProbeStepResult(step: "streaming", passed: true, score: "", detail: "")]
         try rig.store.saveProbe(ModelProbeRecord(provider: "anthropic", model: Self.model, adapterVersion: "1", cliVersion: rig.version.key,
@@ -293,7 +295,7 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         rig.version.set(2)
         #expect(try await needed())
         #expect(try rig.store.openProbeRequests().count == 1)
-        try rig.store.finishProbeRequest(id: try #require(try rig.store.openProbeRequests().first).id, status: .failed)
+        try rig.store.finishProbeRequest(id: try #require(try rig.store.openProbeRequests().first).id, status: .done)
         // Back on the first build, a record 31 days old is stale.
         rig.version.set(1)
         try rig.store.saveProbe(ModelProbeRecord(provider: "anthropic", model: Self.model, adapterVersion: "1", cliVersion: rig.version.key,
@@ -587,6 +589,104 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(Set(removed) == Set(stale.map(\.path)), "\(removed)")
         #expect(fm.fileExists(atPath: lab.workspacePath) && fm.fileExists(atPath: fresh.path))
         for d in stale { #expect(!fm.fileExists(atPath: d.path)) }
+    }
+
+    /// Task 14 fix-in (T13 review): the smoke shape is gated again right before the turn runs — steps 1–3 can take minutes, and
+    /// a canary pass revoked meanwhile holds the smoke (requeued, no turn, no record), never runs it unverified.
+    @Test func smokeShapeCheckedAgainRightBeforeTheTurn() async throws {
+        let canary = ProbeStepCanary()
+        let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
+        let rig = try Rig(canaryGate: SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path))
+        canary.environment = rig.environment
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
+        let id = try rig.queue()
+        try await rig.cycle()   // not verified yet: the canary runs and passes
+        #expect(try rig.request(id).status == .queued && canary.runs == 1)
+        // While steps 1–3 run, the pass goes (a new CLI build, a revoked record): the re-check before the turn sees it.
+        let store = rig.store
+        rig.probe.model.set { $0.onRequest = { _ in _ = try? store.writer.write { db in try db.execute(sql: "DELETE FROM sandboxCanary") } } }
+        canary.passes = false
+        try await rig.cycle()
+        #expect(rig.probe.model.requests.count > 0, "steps 1–3 ran")
+        #expect(rig.fake.requests.isEmpty, "the smoke turn never ran unverified")
+        #expect(try rig.request(id).status == .queued)
+        #expect(try rig.store.probeRecords().isEmpty)
+        #expect(try rig.scratchLeftovers() == [])
+    }
+
+    /// Task 14 (from the T13 reviews): the engine's probe of a model is queued once — never while one is queued or running —
+    /// and after a failed one only past a back-off of 1 h, doubling, at most 24 h; the owner's own probe starts the count over.
+    @Test func probeQueuedOnceAndBackedOffAfterFailure() async throws {
+        let rig = try Rig()
+        let orchestrator = rig.world.orchestrator
+        let provider = try #require(try rig.store.provider(id: "anthropic"))
+        let companyId = rig.company.id
+        func queue(_ at: Date) async throws -> String? {
+            try await orchestrator.queueModelProbeIfNeeded(provider: provider, model: Self.model, companyId: companyId, requestedBy: "engine", now: at)
+        }
+        func fail(_ id: String) throws {
+            #expect(try rig.store.claimNextQueuedProbe()?.id == id)
+            try rig.store.finishProbeRequest(id: id, status: .failed)
+        }
+        let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+        let first = try #require(try await queue(t0))
+        #expect(try await queue(t0.addingTimeInterval(1)) == nil, "queued: no second request")
+        #expect(try rig.store.claimNextQueuedProbe()?.id == first)
+        #expect(try await queue(t0.addingTimeInterval(2)) == nil, "running: no second request")
+        try rig.store.finishProbeRequest(id: first, status: .failed)
+        #expect(try await queue(t0.addingTimeInterval(3599)) == nil, "1 h back-off after the first failure")
+        let second = try #require(try await queue(t0.addingTimeInterval(3600)))
+        try fail(second)
+        let t1 = t0.addingTimeInterval(3600)
+        #expect(try await queue(t1.addingTimeInterval(7199)) == nil, "2 h after the second failure in a row")
+        let third = try #require(try await queue(t1.addingTimeInterval(7200)))
+        try fail(third)
+        #expect(try rig.store.probeBackoff(provider: "anthropic", model: Self.model, companyId: companyId)
+                == t1.addingTimeInterval(7200 + 4 * 3600))
+        // Failing on: 8 h, 16 h, then never more than 24 h.
+        var lastAt = t1.addingTimeInterval(7200)
+        for _ in 0..<4 {
+            lastAt = try #require(try rig.store.probeBackoff(provider: "anthropic", model: Self.model, companyId: companyId))
+            try fail(try #require(try await queue(lastAt)))
+        }
+        let capped = try #require(try rig.store.probeBackoff(provider: "anthropic", model: Self.model, companyId: companyId))
+        #expect(capped == lastAt.addingTimeInterval(24 * 3600))
+        // The owner's probe starts the count over: failed, it backs off 1 h from it.
+        let t2 = capped.addingTimeInterval(-60)
+        let owner = try rig.store.queueProbe(provider: "anthropic", model: Self.model, requestedBy: "owner", companyId: companyId, now: t2)
+        try fail(owner)
+        #expect(try rig.store.probeBackoff(provider: "anthropic", model: Self.model, companyId: companyId) == t2.addingTimeInterval(3600))
+        // Done: no back-off at all.
+        let fourth = try #require(try await queue(t2.addingTimeInterval(3600)))
+        #expect(try rig.store.claimNextQueuedProbe()?.id == fourth)
+        try rig.store.finishProbeRequest(id: fourth, status: .done)
+        #expect(try rig.store.probeBackoff(provider: "anthropic", model: Self.model, companyId: companyId) == nil)
+    }
+
+    /// Task 14 fix-in (T13 review): the stale-leftover sweep never removes a scratch a live probe holds, however old its
+    /// wall-clock mtime (a sleep past an hour mid-probe); released, the same aged scratch is swept.
+    @Test func liveScratchIsNeverSwept() throws {
+        let rig = try Rig()
+        let fm = FileManager.default
+        let environment = SandboxEnvironment(userHome: rig.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh", canSeeSandboxes: { true })
+        let scratch = try ProbeScratch.make(under: rig.world.paths.runDir, fixture: nil, enginePaths: rig.world.paths, environment: environment,
+                                            hookExecutable: "/usr/bin/true", id: "live1")
+        let places = [rig.world.paths.runDir.appending(path: "probe-live1"), rig.world.paths.workspaces.appending(path: ".brahma-probe-live1")]
+        let old = Date().addingTimeInterval(-7200)
+        for d in places { try fm.setAttributes([.modificationDate: old], ofItemAtPath: d.path) }
+        #expect(SandboxCanary.sweepStale(paths: rig.world.paths, userHome: rig.world.userHome).isEmpty)
+        for d in places { #expect(fm.fileExists(atPath: d.path)) }
+        // A second scratch can never take the held id.
+        #expect(throws: (any Error).self) {
+            try ProbeScratch.make(under: rig.world.paths.runDir, fixture: nil, enginePaths: rig.world.paths, environment: environment,
+                                  hookExecutable: "/usr/bin/true", id: "live1")
+        }
+        for d in places { #expect(fm.fileExists(atPath: d.path), "a refused make removed nothing of the live scratch") }
+        // Released without removal (a crash between): the same aged leftover is swept.
+        LiveProbeScratches.release(scratch.id)
+        for d in places { try fm.setAttributes([.modificationDate: old], ofItemAtPath: d.path) }
+        let removed = SandboxCanary.sweepStale(paths: rig.world.paths, userHome: rig.world.userHome)
+        #expect(Set(removed) == Set(places.map(\.path)), "\(removed)")
     }
 
     /// Ruling 70, Important 3: a scratch never lands on a place that exists — a link or a directory at the dot-named workspace
