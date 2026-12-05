@@ -53,7 +53,7 @@ import GRDB
         w.issue(9, "Not labelled", labels: [], updatedAt: Self.t0.addingTimeInterval(-10))
         await w.tick()
         let requests = Self.issueRequests(w)
-        #expect(requests.count == 1 && requests[0].contains("labels=brahma") && requests[0].contains("state=open") && !requests[0].contains("since="), "\(requests)")
+        #expect(requests.count == 1 && requests[0].contains("labels=brahma") && requests[0].contains("state=all") && !requests[0].contains("since="), "\(requests)")
         #expect(try w.imported().map(\.originId) == ["1", "2"])
         var link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
         #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-500)) + "#2" && link.lastPolled == Self.t0)

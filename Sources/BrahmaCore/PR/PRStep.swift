@@ -56,6 +56,8 @@ public actor PRStep {
     /// When each landing is next due, and its current back-off.
     private var due: [String: Date] = [:]
     private var backoff: [String: TimeInterval] = [:]
+    /// When each company's status comments are next synced (Task 9).
+    private var commentsDue: [String: Date] = [:]
     private var ticking = false
 
     public init(store: Store, machine: PRLandingMachine) {
@@ -86,6 +88,13 @@ public actor PRStep {
                 guard !paused(companyId: company.id) else { break }
                 let outcome = await pass(landing, now: now)
                 record(landing, outcome, now: now)
+            }
+            // Task 9: the status comments the company owes its origin issues (`picked-up` for an item that went In progress,
+            // `pr-opened`), each a `comment` action through the one gate — fired here, never inside the store's transition.
+            // At most once per `interval` per company (a PR's own comment also follows its pass in `advance`).
+            if (commentsDue[company.id] ?? .distantPast) <= now, !paused(companyId: company.id) {
+                commentsDue[company.id] = now.addingTimeInterval(Self.interval)
+                await machine.syncComments(companyId: company.id)
             }
         }
         due = due.filter { open.contains($0.key) }

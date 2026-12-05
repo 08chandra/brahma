@@ -62,6 +62,8 @@ public struct LinearPage: Equatable, Sendable {
 ///   `pageInfo`, on a node missing a selected non-null field, and on a complexity or rate-limit cut; it never returns part of
 ///   a page. The step walks `endCursor` into `after` while `hasNextPage`, and treats anything short of the last page as an
 ///   incomplete read (the cursor held, one owner alert);
+/// - `endCursor` MUST be Linear's keyset (Relay) cursor, stable under concurrent updates and removals: an offset cursor
+///   could skip an issue at a page boundary when an earlier one moves or goes away between two page reads;
 /// - it returns the response's `Date` header as `LinearPage.serverDate` whenever the response carries one (fix round 1 M7);
 /// - it returns at most `first` nodes (a page with more is an incomplete read).
 ///

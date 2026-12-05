@@ -71,6 +71,23 @@ public struct PRActionCard: Equatable, Sendable {
         return card(.mergePR, item: item, target: "#\(merge.number)", sha: merge.head, reason: reason, facts: facts, quoted: quoted)
     }
 
+    /// The `comment` card (Plan X8 Task 9): the issue, and the exact body in full — the engine's own sentence and marker, nothing
+    /// else (never the item's title: Ruling 44).
+    public static func comment(item: WorkItem, repo: GitHubRepoRef, comment: IssueComment, reason: String) -> PRActionCard {
+        let action = GitHubActionType.comment
+        let facts = ["Action: \(action.name) (\(action.riskClass.rawValue); reversible)", "Item: \(item.key)",
+                     "Repository: https://github.com/\(repo.owner)/\(repo.name)", "Issue: #\(comment.issueNumber)",
+                     "Why it asks: \(Store.flat(reason, max: 500))", "", "Comment (the engine's text, exactly as it would be posted):"]
+            + comment.body.components(separatedBy: "\n").map { quotePrefix + $0 }
+        let what = comment.kind == .pickedUp ? "picked-up" : "PR #\(comment.prNumber ?? 0) opened"
+        return PRActionCard(title: "\(action.name) \(item.key) on issue #\(comment.issueNumber) (\(what))",
+                            summary: "GitHub \(action.name) for \(item.key) asks you first: \(Store.flat(reason, max: 500))",
+                            payload: AskPayload(details: facts.joined(separator: "\n"), reversible: .twoWay,
+                                                proposal: "Approve to let exactly this comment be posted once on issue #\(comment.issueNumber). "
+                                                    + "The approval is used up once it reaches GitHub; if anything shown here changes first, "
+                                                    + "you are asked again on a new card. Declining posts nothing."))
+    }
+
     static func facts(_ action: GitHubActionType, item: WorkItem, repoURL: String, sha: String, reason: String) -> [String] {
         ["Action: \(action.name) (\(action.riskClass.rawValue); \(action.reversible ? "reversible" : "irreversible"))",
          "Item: \(item.key)", "Repository: \(repoURL)", "Commit: \(sha)", "Why it asks: \(Store.flat(reason, max: 500))"]

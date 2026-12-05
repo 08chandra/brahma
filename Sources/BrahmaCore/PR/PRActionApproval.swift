@@ -76,6 +76,15 @@ public enum PRActionDigest {
         }
     }
 
+    /// What a `comment` card binds beyond the request (Plan X8 Task 9, X8-21 extended): the issue it goes on and the exact body
+    /// (digested); the repository is the request's `repoURL`, the card's slot (`IssueComment.slot`) its `sha`.
+    public struct Comment: Equatable, Sendable {
+        public var issue: Int
+        public var body: String
+
+        public init(issue: Int, body: String) { self.issue = issue; self.body = body }
+    }
+
     struct Canonical: Encodable {
         var action: String
         var itemId: String
@@ -102,12 +111,16 @@ public enum PRActionDigest {
         var commitMessage: String?
         /// A push that replaces the commit Brahma last pushed (`--force-with-lease`, Ruling X8-31′); absent otherwise.
         var lease: String?
+        /// `comment` only (Task 9): the issue number and the SHA-256 of the exact body (absent otherwise).
+        var issue: Int?
+        var bodyDigest: String?
     }
 
     /// For `push-branch` the repository, commit, ref and change come from the request's payload; for `open-pr`, from `repoURL`,
-    /// `sha` and `open`; for `merge-pr`, from `repoURL`, `sha` and `merge`.
+    /// `sha` and `open`; for `merge-pr`, from `repoURL`, `sha` and `merge`; for `comment`, from `repoURL`, `sha` (the comment's
+    /// slot) and `comment`.
     public static func of(_ r: PRActionRequest, reason: String, sha: String, repoURL: String, open: OpenPullRequest?,
-                          merge: Merge? = nil) -> String {
+                          merge: Merge? = nil, comment: Comment? = nil) -> String {
         let ref = open.map { PRBranch.ref($0.head) } ?? r.payload.map(\.ref) ?? "-"
         let change = r.payload.map { p in
             PRBody.hex(SHA256.hash(Data((Store.flat(p.diffstat, max: 500) + "\u{0}" + p.paths.joined(separator: "\u{0}")).utf8)))
@@ -121,7 +134,8 @@ public enum PRActionDigest {
                                   touchesWorkflows: r.payload.map { $0.touchesWorkflows ? "yes" : "no" } ?? "-", reason: reason,
                                   number: merge?.number, head: merge?.head, method: merge?.method.rawValue,
                                   commitTitle: merge?.commitTitle, commitMessage: merge?.commitMessage,
-                                  lease: r.payload?.lease)
+                                  lease: r.payload?.lease, issue: comment?.issue,
+                                  bodyDigest: comment.map { PRBody.hex(SHA256.hash(Data($0.body.utf8))) })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         do { return PRBody.hex(SHA256.hash(try encoder.encode(canonical))) } catch {

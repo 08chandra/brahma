@@ -125,4 +125,14 @@ public protocol GitHubAPI: Sendable {
     /// Ruling 47 (for X4): read the history no earlier than the issue itself (after the `issues` call that returned it) —
     /// GitHub's edit index can lag the body, and a history read before the body could miss the edit that produced it.
     func issueEdits(_ repo: GitHubRepoRef, number: Int) async throws -> GitHubIssueEdits
+    /// The `comment` action (Plan X8 Task 9, spec §8.5.2 "Sync back"): `POST /repos/{o}/{r}/issues/{issue}/comments` with exactly
+    /// `{ "body": body }` — the engine's fixed text ending with its marker (`IssueComment`). Throws `GitHubAPIError.rejected`
+    /// when GitHub refused it (4xx); any other error leaves the outcome unknown: the engine reads the issue's comments back
+    /// (`comments`) for the marker, never posts blind. There is no call that edits, closes or locks an issue: an issue is closed
+    /// by GitHub through a merged PR's `Fixes #n`, never by the engine.
+    func comment(_ repo: GitHubRepoRef, issue: Int, body: String) async throws -> GitHubIssueComment
+    /// `GET /repos/{o}/{r}/issues/{issue}/comments`, every page (following `Link: rel="next"`), oldest first: how an unknown
+    /// `comment` is reconciled (its marker). A conformer that cannot read a page throws — it never returns part of the list
+    /// (a missing marker would post the comment twice).
+    func comments(_ repo: GitHubRepoRef, issue: Int) async throws -> [GitHubIssueComment]
 }

@@ -80,7 +80,11 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         var allowMergeCommit = true
         var allowSquashMerge = true
         var allowRebaseMerge = true
+        /// Plan X8 Task 9: the comments on each issue (or PR) number, oldest first.
+        var issueComments: [Int: [IssueCommentRecord]] = [:]
     }
+    /// One comment on an issue (Task 9), as GitHub keeps it.
+    struct IssueCommentRecord: Equatable { var id: Int; var user: String; var body: String }
 
     enum Failure: Error, Equatable { case notFound(String), unavailable, lostResponse }
 
@@ -99,6 +103,11 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     private var opens: [OpenPullRequest] = []
     private var nextMergeFailure: MergeFailure?
     private var merges: [String] = []
+    /// Task 9: how the next `POST /issues/{n}/comments` fails, if it does (as `OpenFailure`: `lostResponse` posts, then loses
+    /// the answer), and every comment body sent.
+    private var nextCommentFailure: OpenFailure?
+    private var commentPosts: [String] = []
+    private var commentIds = 1000
     /// Called after each request is logged, outside the lock (tests read the landing's state at that moment).
     private var hook: (@Sendable (String) -> Void)?
     /// Ruling 47: a one-page issues conformer (at most this many, `complete` false when more matched), listing one second's
@@ -123,17 +132,41 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
 
     func failNextOpen(_ failure: OpenFailure?) { lock.withLock { nextOpenFailure = failure } }
     func failNextMerge(_ failure: MergeFailure?) { lock.withLock { nextMergeFailure = failure } }
+    func failNextComment(_ failure: OpenFailure?) { lock.withLock { nextCommentFailure = failure } }
+    /// Every `POST /issues/{n}/comments` body, as sent (Task 9).
+    var commentBodies: [String] { lock.withLock { commentPosts } }
+    /// The comments GitHub holds on issue `number`, oldest first.
+    func comments(on repo: GitHubRepoRef, _ number: Int) -> [IssueCommentRecord] { lock.withLock { repos[repo]?.issueComments[number] ?? [] } }
+    /// Someone else comments on the issue (a forged marker, a human).
+    func addComment(_ repo: GitHubRepoRef, issue: Int, user: String, body: String) {
+        lock.withLock {
+            commentIds += 1
+            let id = commentIds
+            if var r = repos[repo] { r.issueComments[issue, default: []].append(IssueCommentRecord(id: id, user: user, body: body)); repos[repo] = r }
+        }
+    }
 
-    /// The owner presses merge on GitHub: the PR is closed and merged, its base branch moves to the merge commit.
-    func humanMerge(_ repo: GitHubRepoRef, number: Int) {
+    /// The owner presses merge on GitHub: the PR is closed and merged, its base branch moves to the merge commit. As GitHub does
+    /// for a PR into the default branch, every issue its description names with a `Fixes #n` line is closed (Task 9) — GitHub
+    /// closes it, never the engine.
+    func humanMerge(_ repo: GitHubRepoRef, number: Int, at: Date = Date()) {
         update(repo) { r in
             guard let i = r.pulls.firstIndex(where: { $0.number == number }) else { return }
             let sha = Self.mergeCommit(r.pulls[i])
             r.pulls[i].state = "closed"
             r.pulls[i].merged = true
             r.pulls[i].mergeCommitSHA = sha
-            r.pulls[i].mergedAt = Date()
+            r.pulls[i].mergedAt = at
             r.branches[r.pulls[i].base] = sha
+            guard r.pulls[i].base == r.defaultBranch else { return }
+            let fixed = r.pulls[i].body.split(separator: "\n").compactMap { line -> Int? in
+                line.hasPrefix("Fixes #") ? Int(line.dropFirst("Fixes #".count)) : nil
+            }
+            for n in fixed {
+                guard let j = r.issues.firstIndex(where: { $0.number == n && !$0.isPullRequest }) else { continue }
+                r.issues[j].state = "closed"
+                r.issues[j].updatedAt = at
+            }
         }
     }
 
@@ -353,6 +386,37 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
             if issue.editsUnreadable || issue.renamesUnreadable { throw Failure.unavailable }
             let renames = issue.renames.map { GitHubIssueEdit(editor: $0.editor, editedAt: $0.editedAt, kind: .title) }
             return GitHubIssueEdits(edits: (issue.edits + renames).sorted { $0.editedAt < $1.editedAt }, complete: !issue.editsPaged && !issue.renamesPaged)
+        }
+    }
+
+    /// `POST /issues/{n}/comments` (Task 9): 404 for no such issue or PR, else the comment is added (`failNextComment`).
+    func comment(_ repo: GitHubRepoRef, issue: Int, body: String) async throws -> GitHubIssueComment {
+        try logged("POST /repos/\(repo.owner)/\(repo.name)/issues/\(issue)/comments") {
+            commentPosts.append(body)
+            if down { throw Failure.unavailable }
+            let failure = nextCommentFailure
+            nextCommentFailure = nil
+            if failure == .lostRequest { throw Failure.unavailable }
+            if case .rejected(let status, let message) = failure { throw GitHubAPIError.rejected(status: status, message: message) }
+            guard var r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
+            guard r.issues.contains(where: { $0.number == issue }) || r.pulls.contains(where: { $0.number == issue }) else {
+                throw GitHubAPIError.rejected(status: 404, message: "Not Found")
+            }
+            commentIds += 1
+            let record = IssueCommentRecord(id: commentIds, user: "brahma-bot", body: body)
+            r.issueComments[issue, default: []].append(record)
+            repos[repo] = r
+            if failure == .lostResponse { throw Failure.lostResponse }
+            return GitHubIssueComment(id: record.id, body: record.body, userLogin: record.user)
+        }
+    }
+
+    /// `GET /issues/{n}/comments`, every page, oldest first (Task 9).
+    func comments(_ repo: GitHubRepoRef, issue: Int) async throws -> [GitHubIssueComment] {
+        try logged("GET /repos/\(repo.owner)/\(repo.name)/issues/\(issue)/comments") {
+            if down { throw Failure.unavailable }
+            guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
+            return (r.issueComments[issue] ?? []).map { GitHubIssueComment(id: $0.id, body: $0.body, userLogin: $0.user) }
         }
     }
 

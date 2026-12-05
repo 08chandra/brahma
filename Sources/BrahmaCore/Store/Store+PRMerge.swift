@@ -30,7 +30,8 @@ extension Store {
     /// on GitHub) can decide nothing any more and is superseded. Decided cards stay as they are (their history).
     func supersedePendingPRActionCards(itemId: String, now: Date) throws {
         try writer.write { db in
-            for row in try PRActionApproval.filter(Column("itemId") == itemId).fetchAll(db) {
+            // A `comment` card (Task 9) is the comment's, not the merged PR's: left alone.
+            for row in try PRActionApproval.filter(Column("itemId") == itemId && Column("action") != GitHubActionType.comment.name).fetchAll(db) {
                 guard var ask = try Ask.fetchOne(db, key: row.askId), ask.status.isPending else { continue }
                 try settle(db, ask: &ask, status: .superseded, decidedBy: "system", tellRequesterToo: false, now: now)
                 _ = try row.delete(db)

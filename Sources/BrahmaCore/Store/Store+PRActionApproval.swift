@@ -108,9 +108,11 @@ extension Store {
     }
 
     /// The item's cards for any other commit (`keepingSHA`; nil: every one) can no longer be acted on: a pending one is
-    /// superseded (the owner no longer sees it as open) and every one is forgotten, approved or not.
+    /// superseded (the owner no longer sees it as open) and every one is forgotten, approved or not. A `comment` card (Task 9) is
+    /// for its comment, not a commit, and is left alone: what it shows stays true whatever happens to the landing.
     func voidPRActionCards(_ db: Database, itemId: String, keepingSHA: String?, now: Date) throws {
-        let rows = try PRActionApproval.filter(Column("itemId") == itemId).fetchAll(db).filter { $0.sha != keepingSHA }
+        let rows = try PRActionApproval.filter(Column("itemId") == itemId && Column("action") != GitHubActionType.comment.name).fetchAll(db)
+            .filter { $0.sha != keepingSHA }
         for row in rows {
             if var ask = try Ask.fetchOne(db, key: row.askId), ask.status.isPending {
                 try settle(db, ask: &ask, status: .superseded, decidedBy: "system", tellRequesterToo: false, now: now)

@@ -29,6 +29,11 @@ import Foundation
 /// Reconciling, never pushing or opening blind: a `pushing` landing first reads the branch on GitHub (it may already hold the
 /// commit), and an `opening` one (or one with a PR) first reads the pull requests on its head — adopting only the engine's own
 /// (Ruling 28: base, head commit and content digest as sent); any other open PR there holds the landing for the owner.
+///
+/// Sync back (Task 9, spec §8.5.2): an item imported from an issue of the company's linked repository gets two status comments
+/// on that issue — `Brahma picked this up as <KEY>` once it went In progress, `Brahma opened PR #<n> for this issue` once its PR
+/// opened — each a `comment` action through the same gate and owner card (`syncComments`), engine text only, ending with its
+/// marker. The machine never closes an issue: GitHub does, through the PR body's `Fixes #n`, when the PR merges.
 public actor PRLandingMachine: PRLandingBeginning {
     let store: Store
     let github: any GitHubAPI
@@ -42,6 +47,8 @@ public actor PRLandingMachine: PRLandingBeginning {
     let remoteMain: (any RemoteMainFetching)?
     /// Items with a pass in flight: a second `advance` for one of them returns at once (the actor is reentrant across awaits).
     private var busy: Set<String> = []
+    /// Comments (request ids) with a step in flight (Task 9), for the same reason.
+    private var commenting: Set<String> = []
 
     public init(store: Store, github: any GitHubAPI, gate: any PRActionGate, push: PushBranchStage,
                 repo: @escaping @Sendable (String) -> GitHubRepoRef?, clock: @escaping @Sendable () -> Date = Store.now,
@@ -84,7 +91,13 @@ public actor PRLandingMachine: PRLandingBeginning {
     /// The pass stops as soon as the landing is not the one it started on (another commit) or did not move as its step wrote.
     public func advance(itemId: String) async {
         guard busy.insert(itemId).inserted else { return }
-        defer { busy.remove(itemId) }
+        await advancePass(itemId: itemId)
+        busy.remove(itemId)
+        // Task 9: what the pass changed may owe the origin issue a comment (the PR opened) — said after the pass, never inside it.
+        await syncComments(itemId: itemId)
+    }
+
+    private func advancePass(itemId: String) async {
         var startSHA: String?
         var pushedThisPass = false
         while true {
@@ -639,6 +652,159 @@ public actor PRLandingMachine: PRLandingBeginning {
         transition(landing, from: [.merged]) { $0.lastError = why }
     }
 
+    // MARK: comment (Task 9)
+
+    /// Every status comment the company owes its origin issues (`Store.dueIssueComments`: `picked-up` once an item went In
+    /// progress, `pr-opened` once its PR opened), each through the one gate. The PR step's tick calls it for every company; `advance`
+    /// for its item after each pass. Nothing while the company is paused (the PR step's own rule), without a GitHub issue link
+    /// (only an issue of the company's linked repository is commented on; a Linear issue never is), or for a request whose
+    /// repository is no longer the linked one.
+    public func syncComments(companyId: String) async {
+        await syncComments(companyId: companyId, itemId: nil)
+    }
+
+    private func syncComments(itemId: String) async {
+        let companyId: String
+        do {
+            guard let item = try store.workItem(id: itemId) else { return }
+            companyId = item.companyId
+        } catch {
+            return note("\(itemId): the item could not be read for its comments: \(error)")
+        }
+        await syncComments(companyId: companyId, itemId: itemId)
+    }
+
+    private func syncComments(companyId: String, itemId: String?) async {
+        guard !PRStep.paused(store, companyId: companyId) else { return }
+        let owed: [IssueComment], issueRepo: GitHubRepoRef
+        do {
+            guard let link = try store.issueLink(companyId: companyId, provider: .github), let linked = link.githubRepo else { return }
+            issueRepo = linked
+            owed = try store.dueIssueComments(companyId: companyId, issueRepo: linked, prRepo: repo(companyId), itemId: itemId, now: clock())
+        } catch {
+            return note("company \(companyId): the comments owed could not be read: \(error)")
+        }
+        for comment in owed where Store.issueRepoSlug(issueRepo) == comment.repo {
+            guard !PRStep.paused(store, companyId: companyId), commenting.insert(comment.requestId).inserted else { continue }
+            await commentStep(comment, issueRepo)
+            commenting.remove(comment.requestId)
+        }
+    }
+
+    /// One comment: the owner's card first (waiting or declined: nothing more); a `sending` one — its outcome unknown — is only
+    /// read back. Else the gate decides (`refuse`: the rule recorded; `ask`: one owner card bound to exactly this comment) and,
+    /// to run, the issue's comments are read first: the marker found → it is on GitHub already (a lost answer, a restart, a record
+    /// a restore dropped); not found → recorded `sending`, then the POST. Never posted blind.
+    private func commentStep(_ comment: IssueComment, _ repo: GitHubRepoRef) async {
+        let item: WorkItem, card: PRActionCardState
+        do {
+            guard let i = try store.workItem(id: comment.itemId) else { return }
+            item = i
+            card = try store.prActionCardState(companyId: comment.companyId, itemId: comment.itemId, action: .comment, sha: comment.slot)
+        } catch {
+            return commentHold(comment, "the item or its cards could not be read: \(Store.flat("\(error)", max: 200))")
+        }
+        if let held = Self.heldByCard(card) { return commentHold(comment, held) }
+        if comment.state == .sending { return await reconcileComment(comment, repo, consuming: card) }
+        let request: PRActionRequest
+        do {
+            let info = try await github.repo(repo)
+            request = PRActionRequest(type: .comment, companyId: comment.companyId, itemId: item.id, payload: nil,
+                                      taintedSession: try PushBranchStage.sessionTainted(item, store: store), itemTainted: item.carriesTaint,
+                                      externalInput: false, firstUse: !(try store.hasPostedIssueComment(companyId: comment.companyId)),
+                                      repoVisibility: info.visibility)
+        } catch {
+            return commentHold(comment, "could not prepare the comment: \(Store.flat("\(error)", max: 200))")
+        }
+        let facts = PRActionDigest.Comment(issue: comment.issueNumber, body: comment.body)
+        let cardGate = CardGate(inner: gate, action: .comment, itemId: item.id, sha: comment.slot, repoURL: repo.pushURL, open: nil,
+                                comment: facts, approved: card.approval)
+        switch await cardGate.decide(request) {
+        case .refuse(let rule):
+            return commentHold(comment, rule)
+        case .ask(let reason):
+            let digest = PRActionDigest.of(request, reason: reason, sha: comment.slot, repoURL: repo.pushURL, open: nil, comment: facts)
+            do {
+                if case .approved(let askId, _) = card { try store.voidPRActionCard(askId: askId, now: clock()) }
+                try store.filePRActionCard(companyId: comment.companyId, itemId: item.id, action: .comment, sha: comment.slot, reason: reason,
+                                           digest: digest, card: PRActionCard.comment(item: item, repo: repo, comment: comment, reason: reason),
+                                           now: clock())
+            } catch {
+                return commentHold(comment, "\(Self.waitingText(reason)) (the card could not be filed: \(Store.flat("\(error)", max: 160)))")
+            }
+            return commentHold(comment, Self.waitingText(reason))
+        case .auto:
+            break
+        }
+        // Read back first: the comment may be on GitHub already.
+        do {
+            if let found = try await github.comments(repo, issue: comment.issueNumber).first(where: { Self.carries($0, comment) }) {
+                return commentPosted(comment, from: [.pending], found, consuming: card)
+            }
+        } catch {
+            return commentHold(comment, "could not read the comments of issue #\(comment.issueNumber): \(Store.flat("\(error)", max: 200))")
+        }
+        guard writeComment(comment, from: [.pending], { $0.state = .sending; $0.lastError = nil }) else { return }
+        var sent = comment
+        sent.state = .sending
+        do {
+            let posted = try await github.comment(repo, issue: comment.issueNumber, body: comment.body)
+            commentPosted(sent, from: [.sending], posted, consuming: card)
+        } catch GitHubAPIError.rejected(let status, let message) {
+            // GitHub's refusal for good (a locked or missing issue, no right): never sent again.
+            writeComment(sent, from: [.sending]) {
+                $0.state = .failed
+                $0.lastError = "GitHub refused the comment (\(status)): \(Store.flat(message, max: 200))"
+            }
+        } catch {
+            writeComment(sent, from: [.sending]) {
+                $0.lastError = "the comment may not have been posted (\(Store.flat("\(error)", max: 160))); the issue's comments are read "
+                    + "back for its marker, it is never posted again blind"
+            }
+        }
+    }
+
+    /// A `sending` comment (its outcome unknown): the marker on the issue → posted; not there → back to `pending`, so the next
+    /// pass (not this one: GitHub's list may lag the POST) asks the gate and reads back again before it sends. Unreadable: as it is.
+    private func reconcileComment(_ comment: IssueComment, _ repo: GitHubRepoRef, consuming card: PRActionCardState) async {
+        do {
+            if let found = try await github.comments(repo, issue: comment.issueNumber).first(where: { Self.carries($0, comment) }) {
+                return commentPosted(comment, from: [.sending], found, consuming: card)
+            }
+        } catch {
+            return commentHold(comment, "the comment may have been posted; the comments of issue #\(comment.issueNumber) could not be "
+                               + "read (\(Store.flat("\(error)", max: 160))); it is read again, never posted again blind")
+        }
+        writeComment(comment, from: [.sending]) {
+            $0.state = .pending
+            $0.lastError = "the comment was not found on GitHub after an unknown outcome; it is sent on a later pass"
+        }
+    }
+
+    /// The engine's own comment: one whose body carries the request's marker.
+    static func carries(_ posted: GitHubIssueComment, _ comment: IssueComment) -> Bool {
+        posted.body.contains(IssueComment.marker(comment.requestId))
+    }
+
+    private func commentPosted(_ comment: IssueComment, from states: Set<IssueComment.State>, _ posted: GitHubIssueComment,
+                               consuming card: PRActionCardState) {
+        if writeComment(comment, from: states, { $0.state = .posted; $0.commentId = posted.id; $0.lastError = nil }) { consume(card) }
+    }
+
+    /// The record stays where it is; `lastError` says why (only while it is still where this pass read it).
+    private func commentHold(_ comment: IssueComment, _ why: String) {
+        writeComment(comment, from: [comment.state]) { $0.lastError = why }
+    }
+
+    /// Compare-and-set on the record's state; true when written.
+    @discardableResult
+    private func writeComment(_ comment: IssueComment, from states: Set<IssueComment.State>, _ change: (inout IssueComment) -> Void) -> Bool {
+        do { return try store.casIssueComment(requestId: comment.requestId, from: states, now: clock(), change) } catch {
+            note("\(comment.itemId): the comment \(comment.requestId) could not be recorded: \(error)")
+            return false
+        }
+    }
+
     // MARK: Owner cards
 
     /// Why an action waits on its card, or nil when it may go to the gate.
@@ -720,15 +886,17 @@ final class CardGate: PRActionGate, @unchecked Sendable {
     let open: OpenPullRequest?
     /// For `merge-pr`: the PR, head, method and base the merge would use (Task 5).
     let merge: PRActionDigest.Merge?
+    /// For `comment`: the issue and the exact body (Task 9).
+    let comment: PRActionDigest.Comment?
     let approved: (askId: String, digest: String)?
     private let lock = NSLock()
     private var lastAsk: String?
     private var answered = false
 
     init(inner: any PRActionGate, action: GitHubActionType, itemId: String, sha: String, repoURL: String, open: OpenPullRequest?,
-         merge: PRActionDigest.Merge? = nil, approved: (askId: String, digest: String)?) {
+         merge: PRActionDigest.Merge? = nil, comment: PRActionDigest.Comment? = nil, approved: (askId: String, digest: String)?) {
         self.inner = inner; self.action = action; self.itemId = itemId; self.sha = sha; self.repoURL = repoURL; self.open = open
-        self.merge = merge; self.approved = approved
+        self.merge = merge; self.comment = comment; self.approved = approved
     }
 
     /// The digest of the last ask about this action of this item.
@@ -739,7 +907,7 @@ final class CardGate: PRActionGate, @unchecked Sendable {
     func decide(_ r: PRActionRequest) async -> PRActionDecision {
         let decision = await inner.decide(r)
         guard case .ask(let reason) = decision, r.type == action, r.itemId == itemId else { return decision }
-        let digest = PRActionDigest.of(r, reason: reason, sha: sha, repoURL: repoURL, open: open, merge: merge)
+        let digest = PRActionDigest.of(r, reason: reason, sha: sha, repoURL: repoURL, open: open, merge: merge, comment: comment)
         lock.withLock { lastAsk = digest }
         if let approved, approved.digest == digest {
             lock.withLock { answered = true }

@@ -1,8 +1,9 @@
 import Foundation
 
 /// The issue import's periodic step (Plan X8 Task 7; spec §8.5.2). Every `interval`, for each company with a `github` issue
-/// link whose target GitHub can have, one poll: `GitHubAPI.issues` with the link's label, `state=open` and the cursor as
-/// `since`; of what comes back, the `IssueImport.limits.perPoll` oldest-updated (the rest next poll); pull requests and
+/// link whose target GitHub can have, one poll: `GitHubAPI.issues` with the link's label, `state=all` (Task 9: a closed issue
+/// is never imported; an imported one closed on GitHub is a work notice to its owner agent, never an engine close or an item
+/// state change) and the cursor as `since`; of what comes back, the `IssueImport.limits.perPoll` oldest-updated (the rest next poll); pull requests and
 /// issues with no title are skipped; an issue with no item yet becomes one (`Store.importIssue`: EXTERNAL title and body,
 /// bounded, the origin and the author's trust, tainted unless trusted); one already imported is re-checked
 /// (`Store.recheckImportedIssue`: a changed title or body only ever narrows trust). The cursor moves to the last issue
@@ -112,7 +113,9 @@ public actor IssueImportStep {
         }
         let after = Self.position(link.cursor)
         let list: GitHubIssueList
-        do { list = try await github.issues(repo, label: label, state: "open", since: after?.since) } catch {
+        // Task 9: open and closed alike, so a close on GitHub is seen (a closed issue is never imported; one already imported
+        // is a notice to its owner agent — `Store.recordOriginIssueState`).
+        do { list = try await github.issues(repo, label: label, state: "all", since: after?.since) } catch {
             note("\(company.name): the issues of \(repo.owner)/\(repo.name) could not be read: \(Store.flat("\(error)", max: 200))")
             return .retry
         }
@@ -162,6 +165,11 @@ public actor IssueImportStep {
                 outcome = .retry
                 break
             }
+            // Task 9: a closed issue never becomes an item.
+            guard existing != nil || issue.state == "open" else {
+                advance()
+                continue
+            }
             // Ruling X8-43: the edit history decides trust, so it is read only where trust is at stake — a new issue of a listed
             // author, or an imported item still trusted (whoever its author is now: fix round 1). Unreadable: a new issue imports
             // untrusted at once (fail closed); a trusted item is judged by Ruling 45 below.
@@ -181,6 +189,11 @@ public actor IssueImportStep {
                 }
             }
             do {
+                // Task 9: closed on GitHub (by `Fixes #n` or by hand) — a notice to the item's owner agent, once; never an engine
+                // close, never an item state change. Open again: a later close is told again.
+                if let existing {
+                    try store.recordOriginIssueState(itemId: existing.id, number: issue.number, closed: issue.state == "closed", now: now)
+                }
                 if let existing, existing.originTrusted, unreadable {
                     // Ruling 45: the content-hash rule first — a changed title or body drops trust whatever the history.
                     let hash = IssueImport.contentHash(title: issue.title, body: issue.body)

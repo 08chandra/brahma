@@ -215,6 +215,8 @@ struct RestoreCarry {
             if try db.tableExists("prLanding") { try db.execute(sql: "DELETE FROM prLanding") }
             // Plan X8 Ruling 26: no owner approval of a GitHub action can be checked against the live database: none is kept.
             if try db.tableExists("prActionApproval") { try db.execute(sql: "DELETE FROM prActionApproval") }
+            // Plan X8 Task 9: no live comment record to keep; a comment owed again reads the issue for its marker before posting.
+            if try db.tableExists("issueComment") { try db.execute(sql: "DELETE FROM issueComment") }
             try markEveryOpenItemsCommits(db, now: now)
             try recordRestoreEpochs(db, now: now, gitTempRoot: gitTempRoot)
             notes.append("the current database could not be read (\(Store.flat(why, max: 160))): every grant was revoked and every "
@@ -371,6 +373,7 @@ struct RestoreCarry {
     static func keepNarrowerTrust(_ live: Settings, into db: Database) throws {
         try keepLivePRLandings(live, into: db)
         try keepNarrowerPRActionApprovals(live, into: db)
+        try keepLiveIssueComments(live, into: db)
         if try db.tableExists("trustedLogin") {
             // Ruling 25: logins compare case-insensitively (keys are in `TrustList.normalize` form; rows and authors are
             // matched in that form, whatever case they were stored in).
@@ -417,6 +420,25 @@ struct RestoreCarry {
         for (itemId, current) in live.prLandings.sorted(by: { $0.key < $1.key }) where try PRLanding.fetchOne(db, key: itemId) == nil {
             let itemHere = try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM workItem WHERE id = ? AND companyId = ?)",
                                              arguments: [itemId, current.companyId]) == true
+            if itemHere { try current.insert(db) }
+        }
+    }
+
+    /// Plan X8 Task 9 (Ruling 36, `issueComment`): live wins, snapshot-only records are dropped; a record made after the snapshot
+    /// is kept when the snapshot has its item. A comment owed again (its record gone) is made with the same request id and reads
+    /// the issue for its marker before any POST, so a restore never posts a comment twice.
+    static func keepLiveIssueComments(_ live: Settings, into db: Database) throws {
+        guard try db.tableExists("issueComment") else { return }
+        for restored in try IssueComment.fetchAll(db) {
+            if let current = live.issueComments[restored.requestId] {
+                if current != restored { try current.update(db) }
+            } else {
+                _ = try restored.delete(db)
+            }
+        }
+        for (requestId, current) in live.issueComments.sorted(by: { $0.key < $1.key }) where try IssueComment.fetchOne(db, key: requestId) == nil {
+            let itemHere = try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM workItem WHERE id = ? AND companyId = ?)",
+                                             arguments: [current.itemId, current.companyId]) == true
             if itemHere { try current.insert(db) }
         }
     }
@@ -664,6 +686,8 @@ extension RestoreCarry {
         var prLandings: [String: PRLanding] = [:]
         /// Plan X8 Ruling 26: ask id → the owner card's one-shot approval (`keepNarrowerPRActionApprovals`).
         var prActionApprovals: [String: PRActionApproval] = [:]
+        /// Plan X8 Task 9: request id → the status comment's record (`keepLiveIssueComments`: live wins).
+        var issueComments: [String: IssueComment] = [:]
 
         /// What a restore compares of an issue link (`IssueLink` without its poll state).
         struct IssueLinkSetting: Equatable {
@@ -744,6 +768,9 @@ extension RestoreCarry {
             }
             if try db.tableExists("prActionApproval") {
                 s.prActionApprovals = Dictionary(try PRActionApproval.fetchAll(db).map { ($0.askId, $0) }, uniquingKeysWith: { a, _ in a })
+            }
+            if try db.tableExists("issueComment") {
+                s.issueComments = Dictionary(try IssueComment.fetchAll(db).map { ($0.requestId, $0) }, uniquingKeysWith: { a, _ in a })
             }
             if try db.tableExists("ownerSettings"), try db.columns(in: "ownerSettings").contains(where: { $0.name == "autoMerge" }) {
                 s.ownerAutoMerge = try Bool.fetchOne(db, sql: "SELECT autoMerge FROM ownerSettings WHERE id = 1")

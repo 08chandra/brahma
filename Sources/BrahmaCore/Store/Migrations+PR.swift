@@ -122,6 +122,31 @@ extension Migrations {
             try db.alter(table: "workItem") { t in t.add(column: "originNodeId", .text) }
             try db.execute(sql: "CREATE UNIQUE INDEX workItem_originNodeId ON workItem(companyId, originNodeId) WHERE originNodeId IS NOT NULL")
         }
+        // Task 9 (Ruling 36): the status comments on an item's origin issue, one per (item, kind) — the request id persisted, so
+        // an unknown outcome or a restart is reconciled by its marker (`IssueComment`). And whether the origin issue was last seen
+        // closed on GitHub (raw SQL only, no `WorkItem` property), so its close is told to the item's owner agent once.
+        m.registerMigration("vX5-pr-11") { db in
+            try db.execute(sql: """
+                CREATE TABLE issueComment (
+                    requestId TEXT PRIMARY KEY NOT NULL,
+                    companyId TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+                    itemId TEXT NOT NULL REFERENCES workItem(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL,
+                    prNumber INTEGER,
+                    repo TEXT NOT NULL,
+                    issueNumber INTEGER NOT NULL,
+                    body TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    commentId INTEGER,
+                    lastError TEXT,
+                    createdAt DATETIME NOT NULL,
+                    updatedAt DATETIME NOT NULL
+                )
+                """)
+            try db.execute(sql: "CREATE INDEX issueComment_company ON issueComment(companyId, state)")
+            try db.execute(sql: "CREATE INDEX issueComment_item ON issueComment(itemId)")
+            try db.alter(table: "workItem") { t in t.add(column: "originClosed", .boolean).notNull().defaults(to: false) }
+        }
     }
 
     /// Ruling X8-44 (`"vX5-pr-9"`, raw SQL only: it must run against this schema whatever the models become). Every
