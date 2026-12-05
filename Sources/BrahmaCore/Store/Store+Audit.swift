@@ -534,7 +534,8 @@ extension Store {
             ? .bug : WorkItemType(pack?.itemTypes.first { !$0.container }?.id ?? WorkItemType.bug.rawValue)
         let at = sample.mergedCommit.map { " at \($0.prefix(7))" } ?? ""
         var draft = WorkItemDraft(type: type, title: "Audit: revert or fix \(item.key)")
-        draft.description = "The audit of \(item.key) (\(Self.flat(item.title, max: 200))), auto-merged into main\(at) without a review "
+        // Ruling 44 (Plan X8 Task 7 fix round 1): the follow-up quotes no title an untainted reader should not see.
+        draft.description = "The audit of \(item.key) (\(Self.flat(item.listedTitle, max: 200))), auto-merged into main\(at) without a review "
             + "turn, failed. Revert the change or fix it through a normal reviewed change; the engine does not revert main.\n\n"
             + "Audit notes from @\(auditor):\n\(notes)"
         draft.acceptanceCriteria = "What the audit of \(item.key) found is reverted or fixed on main through a reviewed change."

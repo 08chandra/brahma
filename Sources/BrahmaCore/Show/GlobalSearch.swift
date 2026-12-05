@@ -844,7 +844,8 @@ public struct GlobalSearch: Sendable {
             // Item events: their text (a hit opens the item); the event's own mark and its writer's session decide its taint.
             if kinds.contains(.event), !listing || filters.actor != nil || filters.window != nil {
                 var sql = """
-                    SELECT e.id AS rowKey, e.actorId, e.kind, e.text, e.createdAt, e.taintedOrigin, w.key FROM workItemEvent e
+                    SELECT e.id AS rowKey, e.actorId, e.kind, e.text, e.createdAt, e.taintedOrigin, w.key,
+                      (w.taintedOrigin OR (w.originURL IS NOT NULL AND w.originTrusted = 0)) AS itemTainted FROM workItemEvent e
                     JOIN workItem w ON w.id = e.itemId AND w.companyId = e.companyId WHERE e.companyId = ?
                     """
                 var args: [DatabaseValueConvertible] = [companyId]
@@ -866,7 +867,9 @@ public struct GlobalSearch: Sendable {
                     c.taintedTitle = c.title
                     c.at = at
                     let authorTainted = try Self.authorTainted(db, actor, at: at)
-                    c.tainted = (row["taintedOrigin"] as Bool) || authorTainted
+                    // Ruling 44 (Plan X8 Task 7 fix round 1): an event of an item that carries taint (`WorkItem.carriesTaint`, the
+                    // same predicate in SQL) is tainted too — its engine-written `created` line quotes the title.
+                    c.tainted = (row["taintedOrigin"] as Bool) || authorTainted || (row["itemTainted"] as Bool)
                     c.snippet = c.tainted ? nil : gate.snippet(text, around: q, max: Self.snippetMax)
                     return c
                 }

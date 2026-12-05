@@ -180,14 +180,14 @@ extension CompanyTools {
 
     private func summary(_ i: WorkItem, handles: [String: String], lease: WorkLease?, waits: [String]) -> JSONValue {
         .object([
-            "key": .string(i.key), "type": .string(i.type.rawValue), "title": .string(i.title), "status": .string(i.status.rawValue),
+            // Ruling 44 (Plan X8 Task 7 fix round 1): a title a tainted session wrote, or an untrusted import's, is withheld —
+            // the row shows `(untrusted)` and the marker; only reading the item itself shows the text, and that taints.
+            "key": .string(i.key), "type": .string(i.type.rawValue), "title": .string(i.listedTitle), "status": .string(i.status.rawValue),
             "priority": .number(Double(i.priority)), "tier": .string(i.tier.rawValue),
             "owner": optional(i.ownerId.flatMap { handles[$0] }), "reviewer": optional(i.reviewerId.flatMap { handles[$0] }),
             "team": optional(i.team), "hasCheck": .bool(i.checkSpec != nil),
             "leasedBy": optional(lease.flatMap { handles[$0.agentId] }),
             "waitsOn": .array(waits.map { .string($0) }),
-            // A title a tainted session wrote, or an untrusted import's (Ruling 24), is listed (not shown in full), marked:
-            // reading the item itself taints.
             "untrusted": optional(i.untrustedMarker),
         ])
     }
@@ -251,7 +251,8 @@ extension CompanyTools {
             check = .object(["command": .string(c.command), "timeoutSeconds": .number(Double(c.timeoutSeconds)),
                              "paths": .array(c.paths.map { .string($0) }), "revision": .number(Double(i.checkRevision))])
         }
-        func link(_ x: WorkItem) -> JSONValue { .object(["key": .string(x.key), "status": .string(x.status.rawValue), "title": .string(x.title)]) }
+        // Ruling 44: a linked item's title is withheld when it carries taint — the link never opens (or taints with) that item.
+        func link(_ x: WorkItem) -> JSONValue { .object(["key": .string(x.key), "status": .string(x.status.rawValue), "title": .string(x.listedTitle)]) }
         // S18: a marked item (a tainted session wrote it) taints its reader too; Plan X8 Task 7 (Ruling 24): so does an
         // untrusted import, with the issue as the source (`github issue #n by <login>`).
         if i.carriesTaint { try relayTaint(i.taintSource) }

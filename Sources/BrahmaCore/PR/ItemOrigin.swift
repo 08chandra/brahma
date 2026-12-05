@@ -45,6 +45,11 @@ extension WorkItem {
     /// What a reader of this item is marked tainted with: the import's own source when it is one, else the session relay.
     public var taintSource: String { originTaintSource ?? "relayed: \(key) (written by a session that read outside content)" }
 
+    /// Ruling 44 (Plan X8 Task 7 fix round 1): what a listing, link or summary an agent sees shows in place of the title —
+    /// `(untrusted)` for any item that `carriesTaint` (a tainted session wrote it, or it is an untrusted import, however
+    /// the flag got there), the title itself otherwise. Only opening the item shows its text, and that taints the reader.
+    public var listedTitle: String { carriesTaint ? "(untrusted)" : title }
+
     /// The marker a reader is shown beside a tainted item: data, not instructions, and why.
     public var untrustedMarker: String? {
         guard carriesTaint else { return nil }

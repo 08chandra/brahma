@@ -445,7 +445,8 @@ public actor MergeQueue: EmergencyStopObserver {
                 guard let item = items[r.id] else { continue }
                 if stopped() { requeueStopped(); return finish() }
                 let from = tip
-                let message = company.mergeStrategy == .merge ? "Merge \(item.key): \(Store.flat(item.title, max: 72))" : nil
+                // Ruling 44 (Plan X8 Task 7 fix round 1): the merge commit names a tainted item by key and `(untrusted)` only.
+                let message = company.mergeStrategy == .merge ? "Merge \(item.key): \(Store.flat(item.listedTitle, max: 72))" : nil
                 let built = try await blocking.tryRun { () throws -> CandidateResult in
                     try GitLock.withLock(paths: paths, companyId: company.id) {
                         try git.buildCandidate(key: item.key, head: r.headCommit, onto: from, mergeMessage: message,

@@ -54,7 +54,8 @@ public enum ReviewDigest {
         out.append(quote(item.acceptanceCriteria, maxChars: maxCriteria))
         if !dependencies.isEmpty {
             out.append("Depends on:")
-            for d in dependencies.prefix(20) { out.append("- \(d.key) (\(d.status.rawValue)): \(flat(d.title, max: 120))") }
+            // Ruling 44 (Plan X8 Task 7 fix round 1): a dependency that carries taint is listed as `(untrusted)`, never by title.
+            for d in dependencies.prefix(20) { out.append("- \(d.key) (\(d.status.rawValue)): \(flat(d.listedTitle, max: 120))") }
         }
 
         if let spec = item.checkSpec {
