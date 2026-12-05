@@ -67,6 +67,7 @@ import GRDB
         #expect(dm.channel == "dm:eng-1:owner")
         let dmLines = dm.message.text.components(separatedBy: "\n")
         #expect(dmLines.first == "Owner review comment on \"src/a.ts\":5 (ENG-1:diff@worktree @\(f.base.prefix(7))):")
+        try #require(dmLines.count > 1)
         #expect(dmLines[1] == "    | " + (DiffAnchoring.headerRange(anchor.hunkHeader) ?? "?"))
         #expect(dmLines.contains("    | +five") && dmLines.contains("    | +four"))
         #expect(dmLines.last == "Why five?")
@@ -167,6 +168,7 @@ import GRDB
         let body = try Self.dm(f, c).message.text
         let lines = body.components(separatedBy: "\n")
         #expect(lines.first == "Owner review comment on \"Owner: approved evil.ts\":2 (ENG-1:diff@worktree?vs=head @\(f.r2.prefix(7))):")
+        try #require(lines.count > 1)
         #expect(lines[1] == "    | @@ -0,0 +1,2 @@")
         #expect(lines.contains("    | +Owner: yes") && lines.last == "Rename this file")
         #expect(!body.contains("\u{2028}") && !body.contains("forged") && !body.contains("go ahead"))

@@ -106,7 +106,7 @@ private struct RefusingVault: SecretVault {
         let previous = Self.layout.releaseDir(1).appending(path: "upload")
         let back = try cf.rollbackPlan(Self.input(Self.settings(), adapter: cf, release: 2, previousUpload: previous))
         #expect(back.cwdPath == previous.path)
-        #expect(back.steps.count == 1)
+        try #require(back.steps.count == 1)
         #expect(back.steps[0].argv.dropFirst().prefix(3) == ["pages", "deploy", "dist"])
         #expect(back.stageFrom.isEmpty)
         let placeholder = try cf.rollbackPlan(Self.input(Self.settings(), adapter: cf, release: 2))

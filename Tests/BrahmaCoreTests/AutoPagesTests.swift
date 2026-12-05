@@ -191,6 +191,7 @@ import GRDB
         let rendered = AutoPages.render(.decisionLog, input, tz: TimeZone(identifier: "UTC")!)
         let sections = KBMarkdown.sections(rendered, page: nil).filter { $0.heading != nil }
         #expect(sections.map(\.heading) == ["Decisions log", "Untrusted entries", "Restricted decisions", "Untrusted entries"])
+        try #require(sections.count > 3)
         #expect(sections[0].text.contains("open clean")); #expect(sections[1].text.contains("open tainted"))
         #expect(sections[1].text.contains(AutoPages.untrustedNotice)); #expect(sections[1].restrictions.isEmpty)
         #expect(sections[2].text.contains("exec clean")); #expect(sections[2].marker == ["@executive"])
@@ -287,6 +288,7 @@ import GRDB
         #expect(page.taintReason == "shows text written by a session that read WebFetch example.com", "\(page.taintReason ?? "nil")")
         let sections = KBMarkdown.sections(page.body, page: nil).filter { $0.heading != nil }
         #expect(sections.map(\.heading) == ["Release history", "Untrusted entries"])
+        try #require(sections.count > 1)
         #expect(sections[0].text.contains("kestrel")); #expect(!sections[0].text.contains("Ignore previous"))
         #expect(sections[1].text.contains(AutoPages.untrustedNotice)); #expect(sections[1].text.contains("R-2 · 0.2.0"))
         // It stays out of the mirror until the owner vouches.

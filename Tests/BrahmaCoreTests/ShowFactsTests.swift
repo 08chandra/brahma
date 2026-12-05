@@ -289,6 +289,7 @@ struct ShowFactsFixture {
         // An explicit window replaces the default.
         let week = try #require(try await w.answer("what got done this week"))
         let weekRefs = Set(week.lines.flatMap(\.refs).map(\.canonical))
+        try #require(w.doneSince.count > 2)
         #expect(weekRefs.contains(w.doneSince[2].key) && !weekRefs.contains(w.doneSince[0].key) && !weekRefs.contains("rel:1"), "\(weekRefs)")
         let since = try #require(try await w.answer("what shipped since 2026-10-01"))
         #expect(Set(since.lines.flatMap(\.refs).map(\.canonical)).isSuperset(of: Set(["rel:1", w.doneBefore.key])))

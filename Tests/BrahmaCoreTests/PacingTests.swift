@@ -164,7 +164,7 @@ private func reset(_ i: RateLimitInfo) -> Date { i.sevenDayResetsAt! }
         #expect(cal.fiveHour.samples.count == 10); #expect(cal.fiveHour.baselineUtil == 0.05)
     }
 
-    @Test func calibrationIgnoresSubPointDeltas() {
+    @Test func calibrationIgnoresSubPointDeltas() throws {
         var t = UsageCalibration.Track()
         let reset = now.addingTimeInterval(week)
         t.observe(util: 0.10, resetsAt: reset)
@@ -173,7 +173,7 @@ private func reset(_ i: RateLimitInfo) -> Date { i.sevenDayResetsAt! }
         t.addCost(1.0); t.observe(util: 0.115, resetsAt: reset)
         #expect(t.samples.isEmpty); #expect(t.cost == 2.0, "the window keeps accumulating")
         t.addCost(0.5); t.observe(util: 0.12, resetsAt: reset)      // cumulative 2 points: one window of $2.5
-        #expect(t.samples.count == 1)
+        try #require(t.samples.count == 1)
         #expect(abs(t.samples[0] - 0.02 / 2.5) < 1e-12)
         // No spend behind a 2-point move: still not a sample.
         t.observe(util: 0.15, resetsAt: reset)

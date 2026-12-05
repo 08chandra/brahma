@@ -102,7 +102,7 @@ import GRDB
         let out = try t.call(t.eng, "list_work", ["scope": .string("all")])
         #expect(!out.contains("\n"))
         let items = try #require(try t.json(out)["items"] as? [[String: Any]])
-        #expect(items.count == 1); #expect(items[0]["title"] as? String == title)
+        try #require(items.count == 1); #expect(items[0]["title"] as? String == title)
         let shown = try t.call(t.eng, "show_work_item", ["key": .string("ACME-1")])
         #expect(!shown.contains("\n")); #expect(try t.json(shown)["title"] as? String == title)
         #expect(try t.json(shown)["description"] as? String == forged)

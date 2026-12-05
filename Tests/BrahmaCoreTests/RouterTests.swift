@@ -104,6 +104,7 @@ private struct RouterWorld {
     _ = try w.router.sendDM(companyId: w.company.id, from: .agent(w.ceo.id), to: "cto", text: "b")
     let dms = try w.store.channels(companyId: w.company.id).filter { $0.kind == .dm }
     #expect(dms.map(\.name) == ["dm:ceo:cto"])
+    try #require(dms.count > 0)
     #expect(try w.store.messages(channelId: dms[0].id, limit: 10).map(\.text) == ["a", "b"])
     #expect(try w.pending(w.ceo) == 1); #expect(try w.pending(w.cto) == 1); #expect(try w.pending(w.eng) == 0)
 }
@@ -139,6 +140,7 @@ private struct RouterWorld {
     _ = try w.router.post(companyId: w.company.id, channel: "general", from: .agent(w.ceo.id), text: "@cto two")
     let items = try w.store.pendingInbox(agentId: w.cto.id)
     #expect(items.map { $0.1.text } == ["@cto one", "@cto two"])
+    try #require(items.count > 0)
     try w.store.markDelivered(itemIds: [items[0].0.id!], turnId: "t1")
     #expect(try w.store.pendingInbox(agentId: w.cto.id).map { $0.1.text } == ["@cto two"])
     #expect(try w.pending(w.eng) == 0)

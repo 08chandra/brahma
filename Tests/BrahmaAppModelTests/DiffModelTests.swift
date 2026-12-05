@@ -24,19 +24,21 @@ import BrahmaCore
         return out
     }
 
-    @Test func diffStatParse() {
+    @Test func diffStatParse() throws {
         let text = Self.patch(adds: [20, 20, 20, 20, 20, 20], dels: [9, 5, 5, 5, 5, 5], rename: true)
         let m = DiffModel.parse(patch: text)
         #expect(m.files.count == 6 && m.added == 120 && m.removed == 34)
         #expect(m.statLine == "+120 −34 · 6 files")
         #expect(!m.truncated && !m.hasHidden)
+        try #require(m.files.count > 1)
         let first = m.files[0]
         #expect(first.path == "src/file0.swift" && first.oldPath == "src/old0.swift" && first.added == 20 && first.removed == 9)
         #expect(m.files[1].oldPath == nil)
-        #expect(first.hunks.count == 1)
+        try #require(first.hunks.count == 1)
         let hunk = first.hunks[0]
         #expect(hunk.header == "@@ -10,11 +10,22 @@ func hunk0()")
         #expect(hunk.lines.first == DiffLine(kind: .ctx, text: "context one", oldNo: 10, newNo: 10))
+        try #require(hunk.lines.count > 1)
         #expect(hunk.lines[1] == DiffLine(kind: .del, text: "removed 0", oldNo: 11, newNo: nil))
         let firstAdd = hunk.lines.first { $0.kind == .add }
         #expect(firstAdd == DiffLine(kind: .add, text: "added 0", oldNo: nil, newNo: 11))
@@ -65,13 +67,14 @@ import BrahmaCore
 
     /// Item 16: a deleted file whose path holds ` b/` takes its path from `--- a/` in the engine; the app reads the same (one header
     /// reading, `ChangesPatch.applyHeaderLine`), so the diff verifies instead of being refused whole.
-    @Test func deletedFileWithBSlashInPathAgrees() {
+    @Test func deletedFileWithBSlashInPathAgrees() throws {
         let path = "docs/a b/notes.md"
         let patch = "diff --git a/\(path) b/\(path)\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/\(path)\t\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n"
         let m = DiffModel.parse(patch: patch)
         let engine = ChangesPatch.identity(patch)
         #expect(engine.paths == [path] && m.files.map(\.path) == [path], "\(m.files.map(\.path))")
         #expect(ChangesTabModel.verify(m, paths: engine.paths, hunks: engine.hunks) == nil)
+        try #require(m.files.count > 0)
         #expect(m.files[0].removed == 2 && m.files[0].hunks[0].lines.map(\.oldNo) == [1, 2])
         // A rename still carries its old path (the app's own field; not part of the identity).
         let renamed = DiffModel.parse(patch: Self.patch(adds: [1], dels: [1], rename: true))
@@ -86,13 +89,14 @@ import BrahmaCore
     /// Item 16: a CRLF patch — `@@ … @@\r` headers and `\r`-ended lines. The app splits with the engine's splitter and shows the
     /// engine's line text (one trailing CR read as the line ending), so both read the same header and the same lines; the header is
     /// read (not (0, 0)), and the shown rows mark the CR ending (M-4).
-    @Test func crlfPatchAgreesWithTheEngine() {
+    @Test func crlfPatchAgreesWithTheEngine() throws {
         let patch = "diff --git a/w.txt b/w.txt\r\n--- a/w.txt\r\n+++ b/w.txt\r\n@@ -1,2 +1,2 @@\r\n one\r\n-two\r\n+TWO\r\n"
         let m = DiffModel.parse(patch: patch)
         let engine = ChangesPatch.identity(patch)
         #expect(m.files.map(\.path) == engine.paths && m.files.count == 1, "\(m.files.map(\.path)) vs \(engine.paths)")
         #expect(ChangesTabModel.verify(m, paths: engine.paths, hunks: engine.hunks) == nil)
         #expect(engine.hunks == [[HunkSpan(oldStart: 1, newStart: 1, old: 2, new: 2, shown: 3)]], "the header is read despite its CR: \(engine.hunks)")
+        try #require(m.files.count > 0)
         let lines = m.files[0].hunks[0].lines
         #expect(lines.map(\.text) == ["one", "two", "TWO"] && lines.allSatisfy(\.endsWithCR), "\(lines)")
         #expect(lines.map(\.oldNo) == [1, 2, nil] && lines.map(\.newNo) == [1, nil, 2])

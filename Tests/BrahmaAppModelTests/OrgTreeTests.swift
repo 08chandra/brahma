@@ -55,6 +55,7 @@ import Foundation
         #expect(t.nodes["a-cpo"]?.tier == .csuite)
         #expect(t.nodes["a-cto"]?.tier == .csuite)
         #expect(t.order.first == "owner")
+        try #require(t.order.count > 1)
         #expect(t.order[1] == "a-ceo")
         #expect(Set(t.order) == Set(t.nodes.keys))
         #expect(t.order.count == t.nodes.count)
@@ -389,7 +390,7 @@ import Foundation
         let layout = OrgLayout.make(tree: t, collapsed: [])
         let mgr = try #require(layout.cards["a-mgr-1"])
         let kids = t.nodes["a-mgr-1"]!.childIds.map { layout.cards[$0]! }
-        #expect(kids.count == 5)
+        try #require(kids.count == 5)
         #expect(kids.allSatisfy { $0.x == mgr.x + OrgLayout.indent })
         #expect(kids.first?.y == mgr.y + OrgLayout.card.h + OrgLayout.vGap / 2)
         for (a, b) in zip(kids, kids.dropFirst()) { #expect(b.y - a.y == 52) }

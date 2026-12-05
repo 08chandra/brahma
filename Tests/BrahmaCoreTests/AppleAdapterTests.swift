@@ -329,6 +329,7 @@ final class FakeSimulator: SimulatorControlling, @unchecked Sendable {
         // The build ran under the Apple build policy (DerivedData inside the run), the app under the GUI policy, single-quoted.
         let calls = s.sandbox.calls
         #expect(calls.map(\.kind) == [.run, .spawn])
+        try #require(calls.count > 1)
         #expect(calls[0].command.contains("-derivedDataPath") && calls[0].policy == s.context.policy)
         #expect(calls[0].policy.writable == [s.run.resolvedForSandbox])
         #expect(calls[1].command == "exec '\(app.appending(path: "Contents/MacOS/App").path)'", "\(calls[1].command)")
@@ -379,6 +380,7 @@ final class FakeSimulator: SimulatorControlling, @unchecked Sendable {
         #expect(SimctlController.pick(types, named: "iPhone 15 Pro")?.identifier == "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro")
         #expect(SimctlController.pick(types, named: "iPhone 99")?.identifier == "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro")
         #expect(SimctlController.pick(types, named: nil)?.identifier == "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro")
+        try #require(types.count > 0)
         #expect(SimctlController.pick([types[0]], named: nil) == nil)
         #expect(throws: (any Error).self) { try SimctlController.parseDevices(Data("nope".utf8)) }
 

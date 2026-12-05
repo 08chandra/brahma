@@ -77,6 +77,7 @@ import GRDB
             return
         }
         #expect(lines.count == 3 && first == 1 && !hidden)
+        try #require(lines.count > 0)
         #expect(lines[0].first?.text == "let" && lines[0].first?.kind == .keyword)
         #expect(code.header.chips.isEmpty)
         #expect(code.header.actions.contains(.copyRef) && code.header.actions.contains(.saveAs) && !code.header.actions.contains(.openInChat))

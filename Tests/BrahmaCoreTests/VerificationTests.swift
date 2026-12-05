@@ -283,6 +283,7 @@ import GRDB
         // The first failure is only re-run.
         let first = try v.runs(i)
         #expect(first.map(\.status) == [.failed, .queued]); #expect(first.map(\.attempt) == [1, 2])
+        try #require(first.count > 1)
         #expect(first[1].commit == first[0].commit); #expect(first[1].notBeforeActive == nil)
         #expect(try v.fresh(i).status == .inReview)
         #expect(try v.dms(to: v.eng).isEmpty)
@@ -290,7 +291,7 @@ import GRDB
 
         try await v.cycle()
         let runs = try v.runs(i)
-        #expect(runs.map(\.status) == [.failed, .failed]); #expect(runs.count == 2)
+        #expect(runs.map(\.status) == [.failed, .failed]); try #require(runs.count == 2)
         #expect(runs[1].outputTail == tail); #expect(runs[1].exitCode == 1); #expect(runs[1].flaky == false)
         let item = try v.fresh(i)
         #expect(item.status == .inProgress); #expect(item.verifiedRevision == nil)
@@ -350,6 +351,7 @@ import GRDB
         #expect(runs.map(\.status) == [.failed, .passed]); #expect(runs[0].flaky == false); #expect(runs[1].flaky == true)
         let item = try v.fresh(i)
         #expect(item.reviewFlags == ["flaky check: failed, then passed on re-run"])
+        try #require(runs.count > 1)
         #expect(item.verifiedRevision == 0); #expect(item.verifiedCommit == runs[1].commit); #expect(item.status == .inReview)
         #expect(try v.kinds(i).contains(.verificationPassed))
         #expect(try v.dms(to: v.eng).isEmpty)
@@ -367,6 +369,7 @@ import GRDB
         try await v.cycle()
         var runs = try v.runs(i)
         #expect(runs.map(\.status) == [.inconclusive, .queued])
+        try #require(runs.count > 0)
         #expect(runs[0].outputTail?.contains("commondir") == true, "\(runs[0].outputTail ?? "")")
         #expect(v.checks.calls.isEmpty, "nothing ran: there was no checkout")
         var item = try v.fresh(i)
@@ -388,6 +391,7 @@ import GRDB
         #expect(runs.map(\.status) == [.inconclusive, .inconclusive, .passed])
         #expect(v.checks.calls.count == 1)
         item = try v.fresh(i)
+        try #require(runs.count > 2)
         #expect(item.verifiedCommit == runs[2].commit); #expect(item.reviewFlags.isEmpty)
         #expect(try worktreeSetupAlerts(v.store, v.company).filter { $0.status == .pendingOwner }.isEmpty, "the success cleared the alert")
     }
@@ -414,6 +418,7 @@ import GRDB
         try await v.cycle()
         var runs = try v.runs(i)
         #expect(runs.map(\.status) == [.inconclusive, .queued]); #expect(runs.map(\.attempt) == [1, 2])
+        try #require(runs.count > 1)
         #expect(runs[1].notBeforeActive == start + 300); #expect(Store.maxInconclusive == 3)
         #expect(try v.fresh(i).status == .inReview); #expect(try v.dms(to: v.eng).isEmpty)
         #expect(!(try v.kinds(i).contains(.verificationFailed)))
@@ -466,6 +471,7 @@ import GRDB
         try await v.cycle()
         runs = try v.runs(i)
         #expect(runs.map(\.status) == [.inconclusive, .passed])
+        try #require(runs.count > 1)
         #expect(runs[1].flaky == false, "an inconclusive run is not a failure, so the pass is not a flake")
         let item = try v.fresh(i)
         #expect(item.reviewFlags.isEmpty); #expect(item.verifiedRevision == 0)
@@ -793,7 +799,7 @@ import GRDB
         #expect(item.status == .inProgress); #expect(item.verifiedRevision == nil)
         #expect(try v.store.lease(itemId: i.id)?.agentId == v.eng.id)
         let dms = try v.dms(to: v.eng)
-        #expect(dms.count == 1); #expect(dms[0].contains(i.key)); #expect(dms[0].contains("scripts/check.sh"))
+        try #require(dms.count == 1); #expect(dms[0].contains(i.key)); #expect(dms[0].contains("scripts/check.sh"))
         #expect(try v.runs(i).count == 1, "no re-run of a refused check")
 
         // A deleted baseline file is tampering too.

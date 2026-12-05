@@ -218,7 +218,7 @@ private final class HTTPSFixture {
     @Test func importKeepsHistoryAndRemovesPushTarget() throws {
         let src = try SourceRepo(branch: "trunk", commits: 3)
         let shas = try src.git(["rev-list", "trunk"]).split(separator: "\n").map(String.init)
-        #expect(shas.count == 3)
+        try #require(shas.count == 3)
         let before = try src.fingerprint()
         let (store, paths) = try home()
         let (company, staged, onboarding) = try importCompany(try RepoSource.parse(src.root.path), store: store, paths: paths)

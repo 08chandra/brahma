@@ -140,6 +140,7 @@ struct StubArchiveReader: ArchiveReader {
                       archives: StubArchiveReader(members: [], error: .refused("this archive expands too much to preview safely")))
         }
         #expect(throws: WorkError.invalid("this archive can't be scanned for secrets")) {
+            try #require(clean.count > 0)
             try check(cf, try Self.packed(clean, tag: "skipped"), ext: "docx", canonical: "report.docx", archives: StubArchiveReader(members: [clean[0]]))
         }
         // A name that says archive but bytes that aren't one: refused, not passed.

@@ -30,6 +30,7 @@ enum ReleaseFixtures {
                          try ReleaseFixtures.release(1, .deployed)]
         var rows = ReleaseRows.make(snap, handles: ["a1": "devops-1"])
         #expect(rows.map(\.ref) == ["R-3", "R-2", "R-1"])
+        try #require(rows.count > 0)
         #expect(rows[0].version == "release 0.3.0")
         #expect(rows[0].statusTitle == "DEPLOYED")
         #expect(rows[0].commit == "3333333")
@@ -71,6 +72,7 @@ enum ReleaseFixtures {
                          try ReleaseFixtures.release(1, .proposed)]
         let rows = ReleaseRows.make(snap, handles: [:])
         #expect(rows.map(\.urlHost) == ["acme.pages.dev", "acme.example", "—", "—"])
+        try #require(rows.count > 3)
         #expect(rows[0].openURL?.absoluteString == "https://Acme.pages.dev/x?y=1")
         #expect(rows[1].openURL == nil && rows[2].openURL == nil && rows[3].openURL == nil)
     }

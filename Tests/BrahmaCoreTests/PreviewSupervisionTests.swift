@@ -57,6 +57,7 @@ import Glibc
         // FakeSandbox recorded the spawn as it was asked.
         let calls = sandbox.calls
         #expect(calls.count == 1 && calls[0].kind == .spawn && calls[0].command == "sleep 300 & sleep 300 & wait")
+        try #require(calls.count > 0)
         #expect(calls[0].cwd == dir && calls[0].output == log && calls[0].policy == Self.policy)
     }
 
@@ -87,6 +88,7 @@ import Glibc
                                         policy: Self.policy)
         #expect(outcome.exitCode == 3 && !outcome.timedOut)
         #expect(try String(contentsOf: out, encoding: .utf8) == "built\n")
+        try #require(sandbox.calls.count > 1)
         #expect(sandbox.calls.map(\.kind) == [.spawn, .run] && sandbox.calls[1].output == out)
     }
 

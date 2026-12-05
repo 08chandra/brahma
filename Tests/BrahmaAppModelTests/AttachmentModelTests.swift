@@ -32,6 +32,7 @@ import Foundation
             return
         }
         #expect(lines.count == 6 && AttachmentCards.previewLines == 6)
+        try #require(lines.count > 0)
         #expect(lines[0].first?.text == "const" && lines[0].first?.kind == .keyword)
         // A range starts the preview at its first line.
         let ranged = try AttachmentCards.make(try w.resolve("src/checkout.tsx:40-45"), store: w.store, context: ctx)

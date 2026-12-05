@@ -76,7 +76,7 @@ import GRDB
             if case let .stateChanged(_, from, to, _) = fact { return (from, to) }
             return nil
         }
-        #expect(changes.count == 2)
+        try #require(changes.count == 2)
         #expect(changes[0] == (.running, .ready))
         #expect(changes[1] == (.sleeping, .running))
         #expect(!tl.truncated)

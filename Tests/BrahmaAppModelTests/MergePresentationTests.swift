@@ -24,7 +24,7 @@ import BrahmaCore
     static let handles = ["a1": "eng-1", "owner": "owner"]
     static let holders = ["i1": "a1", "i2": "a1"]
 
-    @Test func rowsOrderAndText() {
+    @Test func rowsOrderAndText() throws {
         let open = [Self.request(3, .queued), Self.request(4, .running, item: "i2") { $0.startedAt = Self.t0 }]
         let recent = [Self.request(2, .failed) { $0.failure = .engineError; $0.detail = "git failed"; $0.finishedAt = Self.t0 },
                       Self.request(1, .merged) { $0.mergedCommit = "abcdef9876543"; $0.finishedAt = Self.t0 }]
@@ -38,6 +38,7 @@ import BrahmaCore
         // Titles are agent-controlled: one line; an item without one reads "".
         #expect(rows.map(\.title) == ["", "Do it now", "Do it now", "Do it now"])
         #expect(rows.map(\.holder) == ["@eng-1", "@eng-1", "@eng-1", "@eng-1"])
+        try #require(rows.count > 1)
         #expect(rows[1].position == 1 && rows[0].position == nil)
         #expect(rows.map(\.detail) == ["merging feedfac", "1st in queue", "git failed", "main at abcdef9"])
         // COMMIT: what landed, else the pinned head.

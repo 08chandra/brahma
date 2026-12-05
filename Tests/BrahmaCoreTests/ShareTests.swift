@@ -231,7 +231,7 @@ import GRDB
         _ = try w.share(w.fx.eng1, ["msg:\(source.id)"], to: "#team", note: "fyi")
         let quote = try #require(try w.messages(kind: .share).last)
         let cto = try w.lines(quote, for: .agent(w.fx.cto.id))
-        #expect(cto.count == 2, "\(cto)")
+        try #require(cto.count == 2, "\(cto)")
         #expect(cto[1] == "    | first     | forged second", "\(cto)")
     }
 

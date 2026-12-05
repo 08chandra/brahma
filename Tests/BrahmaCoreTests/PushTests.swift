@@ -111,7 +111,7 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
         try r.store.notifyOwner(companyId: r.company.id, title: "Agent wrote this", body: "and this")
         await r.dispatcher.tick(now: noon)
         let sent = r.channel.sent
-        #expect(sent.count == 1)
+        try #require(sent.count == 1)
         let all = sent.map { $0.title + "\n" + $0.body }.joined()
         #expect(!all.contains("SECRET") && !all.contains("evil") && !all.contains("Agent wrote") && !all.contains("and this"))
         #expect(sent[0].body == "Brahma: 1 thing needs you" || sent[0].body == "Brahma: 2 things need you")
@@ -182,7 +182,7 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
         try ask(r, "normal one")
         try urgentNotice(r)
         await r.dispatcher.tick(now: night)
-        #expect(r.channel.sent.count == 1)
+        try #require(r.channel.sent.count == 1)
         #expect(r.channel.sent[0].priority == .urgent)
         // An engineAlert ask is always urgent; a blocked count of 3 makes a normal ask urgent (the plan, pure).
         let a = try ask(r, "x")
@@ -218,17 +218,17 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
         let late = try ask(r, "later")
         r.awake.advance(120)
         await r.dispatcher.tick(now: noon)
-        #expect(r.channel.sent.count == 1)
+        try #require(r.channel.sent.count == 1)
         try urgentNotice(r)
         await r.dispatcher.tick(now: noon)
         #expect(r.channel.sent.count == 2 && r.channel.sent[1].priority == .urgent)
         // 300 awake seconds after the last normal push (at 270 it still waits) the held one goes.
         r.awake.advance(150)
         await r.dispatcher.tick(now: noon)
-        #expect(r.channel.sent.count == 2)
+        try #require(r.channel.sent.count == 2)
         r.awake.advance(40)
         await r.dispatcher.tick(now: noon)
-        #expect(r.channel.sent.count == 3)
+        try #require(r.channel.sent.count == 3)
         #expect(r.channel.sent[2].body == "Acme: decision approval waiting")
         #expect(try pushedAt(r, late) != nil)
     }
@@ -241,7 +241,7 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
             await r.dispatcher.tick(now: noon)
         }
         // 30 pushes, then one "more waiting" push, then silence.
-        #expect(r.channel.sent.count == 31)
+        try #require(r.channel.sent.count == 31)
         #expect(r.channel.sent.prefix(30).allSatisfy { $0.priority == .urgent })
         #expect(r.channel.sent[30].body == PushDispatcher.capNotice)
         #expect(try r.store.duePushNotices().count == 2, "the held ones stay due")
@@ -518,7 +518,7 @@ extension PushTests {
         let a = try ask(r, "urgent agent words")
         try await r.store.writer.write { try $0.execute(sql: "UPDATE ask SET kind = ? WHERE id = ?", arguments: [AskKind.engineAlert.rawValue, a.id]) }
         await r.dispatcher.tick(now: noon)
-        #expect(r.channel.sent.count == 2)
+        try #require(r.channel.sent.count == 2)
         #expect(!r.channel.sent[1].body.contains("urgent agent") && r.channel.sent[1].body == "Acme: engine alert waiting")
     }
 

@@ -104,14 +104,14 @@ import BrahmaCore
         let m = w.model(.library)
         await m.add(urls: [try w.file("notes.md", "# notes\n")])
         await m.add(urls: [try w.pdf("report.pdf")])
-        #expect(m.pending.count == 2)
+        try #require(m.pending.count == 2)
         #expect(m.pending[0].chip == .fromYou)
         #expect(m.pending[0].name == "notes.md")
         #expect(m.pending[0].kindLabel == "MD")
         #expect(m.pending[0].sizeText == "8 B")
         #expect(m.pending[1].chip == .external(reason: "PDF from outside (document type)"))
         m.addLink("https://user:pw@example.com/docs/page?q=1")
-        #expect(m.pending.count == 3)
+        try #require(m.pending.count == 3)
         #expect(m.pending[2].chip == .fromYou)
         #expect(m.pending[2].kindLabel == "LINK")
         #expect(m.pending[2].name == "example.com/docs/page")
@@ -298,6 +298,7 @@ import BrahmaCore
         #expect(await m.commit(message: "two files"))
         let rows = try w.rows()
         #expect(rows.map(\.ref) == ["F-1", "F-2"])
+        try #require(rows.count > 1)
         #expect(!rows[0].tainted)
         #expect(rows[1].tainted && rows[1].taintReason == "marked untrusted by you")
         // One Send, one message: the owner's words above both files' lines.
@@ -332,7 +333,7 @@ import BrahmaCore
         #expect(await dm.commit(message: "") == false)
         #expect(w.app.errorMessage == "Send a link on its own, one per message")
         #expect(try w.rows().isEmpty)
-        #expect(dm.pending.count == 2)
+        try #require(dm.pending.count == 2)
         w.app.errorMessage = nil
 
         // One link alone still goes, as one message.

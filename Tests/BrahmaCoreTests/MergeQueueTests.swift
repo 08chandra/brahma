@@ -414,7 +414,7 @@ import GRDB
         let asks = try await m.store.writer.read { db in
             try Ask.filter(Column("companyId") == m.company.id && Column("category") == "engine-code").fetchAll(db)
         }
-        #expect(asks.count == 1)
+        try #require(asks.count == 1)
         #expect(!asks[0].summary.contains("AKIAABCDEFGHIJKLMNOP"))      // names only, never a value
         #expect(try m.store.hasMergeWork(companyId: m.company.id))
     }

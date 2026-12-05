@@ -493,7 +493,7 @@ import Foundation
             try f.ws.commitAll(in: wt, message: "commit \(i)")
         }
         let lines = try f.ws.log(base: "main", head: "item/K-1")
-        #expect(lines.count == 5)
+        try #require(lines.count == 5)
         #expect(lines[0].hasSuffix(" commit 7")); #expect(lines[4].hasSuffix(" commit 3"))
         #expect(try f.ws.log(base: "main", head: "item/K-1", limit: 50).count == 7)
         #expect(try f.ws.mergeBase("main", "item/K-1") == f.ws.head(of: "main"))
@@ -1791,7 +1791,7 @@ import Foundation
         try FileManager.default.removeItem(at: f.root.appending(path: ".git/worktrees/K-1/config.worktree"))
         try f.write(".git/config.worktree", "[diff \"evil\"]\n\ttextconv = touch /tmp/never\n")
         #expect(throws: GitError.self) { try ws.isDirty(in: f.root) }
-        #expect(log.all.count == 2)
+        try #require(log.all.count == 2)
         #expect(log.all[0].contains("config.worktree") && log.all[0].contains("filter.evil.clean"))
         #expect(log.all[1].contains("diff.evil.textconv"))
         // A config that git cannot parse is refused, not skipped.

@@ -102,6 +102,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         let opened = OpenedRef(ref: WorkRef(kind: .item, id: "ENG-1"), title: "ENG-1", kindChip: "ITEM", origin: .owner)
         let tabs = PreviewTabs.make(p, opened: opened)
         #expect(tabs.map(\.id) == ["surface:s1", PreviewTabID.changes, PreviewTabID.ref], "after the surfaces, before OPENED")
+        try #require(tabs.count > 1)
         let changes = tabs[1]
         #expect(changes.title == "CHANGES" && changes.statusTitle == "2 LIVE" && changes.tone == .busy && changes.surfaceId == nil && !changes.closable)
         // Fixed: ARTIFACTS and LIVE come after it, and it is never the default selection.
@@ -130,7 +131,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(LaunchOptions.parse(["/x", "--select", "changes:ENG-1"]).select == .changes(key: "ENG-1"))
     }
 
-    @Test func boardRowsPresentation() {
+    @Test func boardRowsPresentation() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let rows = [
             BoardRow(key: "ENG-1", title: "Checkout totals", agent: "eng-1", agentState: "running", files: 6, added: 120, removed: 34,
@@ -146,6 +147,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         ]
         let views = BoardRows.make(rows, now: now)
         #expect(views.map(\.key) == ["ENG-1", "ENG-2", "ENG-3", "ENG-4", "ENG-5"], "the engine's order is kept")
+        try #require(views.count > 4)
         let first = views[0]
         #expect(first.title == "Checkout totals" && first.agent == "@eng-1" && first.stats == "+120 −34 · 6 files")
         #expect(first.edited == "edited 12 s ago" && first.check == "CHECK FAILED" && first.checkTone == .bad && first.agentTone == .good && first.tainted)
@@ -202,6 +204,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         m.select(cw.key)
         await m.refresh()
         #expect(m.revisions.map(\.label) == ["base", "r1", "r2", "head", "worktree"])
+        try #require(m.revisions.count > 4)
         #expect(m.revisions[1].sha == cw.r1 && m.revisions[1].checkStatus == "passed" && m.revisions[2].sha == cw.r2 && m.revisions[2].checkStatus == "failed")
         #expect(m.revisions[4].sha == nil)
         try await eventually { m.snapshot?.compare == .main }
@@ -589,6 +592,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(lines.map(\.text) == ["a\r", "b\rc"], "\(lines)")
         let rows = diff.highlighted(file: win)
         #expect(rows.count == 2 && rows[0].last?.text == "⟦U+000D⟧" && rows[0].last?.hidden == true, "\(rows)")
+        try #require(rows.count > 1)
         #expect(rows[1].contains { $0.text == "⟦U+000D⟧" && $0.hidden } && rows[1].first?.text == "b" && rows[1].last?.text == "c")
         // The pure builder (over a verified, empty diff — R2-4: nil is the refusal state): a reason with no stored value in it
         // shows, gated as one string; the known value withholds it.
@@ -675,6 +679,8 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
             + DiffPresentationTests.file("B.txt", ["+b"]) + DiffPresentationTests.file("C.txt", ["+c"])
         let engineSections = ChangesPatch.parse(glued3), appSections = DiffModel.parse(patch: glued3)
         #expect(engineSections.map(\.path) == ["A.txt", "B.txt", "C.txt"] && appSections.files.map(\.path) == ["A.txt", "B.txt", "C.txt"])
+        try #require(engineSections.count > 1)
+        try #require(appSections.files.count > 0)
         #expect(engineSections[0].hunks == ["@@ -0,0 +1 @@", "+x\r"] && engineSections[1].hunks.count == 2 && appSections.files[0].hunks[0].lines.count == 1)
         // A real snapshot names its sections, in the patch's order; the parse agrees and every file finds its section.
         let cw = try ChangesWorld()
@@ -703,6 +709,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(ChangesTabModel.verify(diff, against: forged) == ChangesTabModel.unverifiedText)
         forged.sectionPaths = snapshot.sectionPaths.map { $0 + "x" }
         #expect(ChangesTabModel.verify(diff, against: forged) == ChangesTabModel.unverifiedText)
+        try #require(snapshot.sectionPaths.count > 1)
         forged.sectionPaths = [snapshot.sectionPaths[1], snapshot.sectionPaths[0]] + snapshot.sectionPaths.dropFirst(2)
         #expect(ChangesTabModel.verify(diff, against: forged) == ChangesTabModel.unverifiedText)
         // A withheld patch has no sections on either side.
@@ -724,6 +731,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
                                  computedAt: cw.w.now, sectionPaths: [combining, zwsp], sectionHunks: DiffAnchoring.spans(in: patch))
         #expect(ChangesTabModel.verify(parsed, against: ok) == nil)
         let rows = ChangesFiles.rows(ok, diff: parsed)
+        try #require(parsed.files.count > 1)
         #expect(rows.map(\.fileIndex) == [0, 1] && parsed.files[1].hunks[0].lines.first?.text == "two")
         var bad = ok
         bad.sectionPaths = [zwsp, combining]
@@ -783,6 +791,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         var diverged = app
         diverged.files[0].hunks[0].lines[1] = DiffLine(kind: .ctx, text: "\u{301}x", oldNo: 11, newNo: 11)   // the old Character reading
         #expect(ChangesTabModel.verify(diverged, against: snapshot) == ChangesTabModel.unverifiedText)
+        try #require(spans.count > 0)
         for forged in [[[HunkSpan(oldStart: 10, newStart: 10, old: 7, new: 8, shown: 12)]], [[HunkSpan(oldStart: 10, newStart: 10, old: 8, new: 9, shown: 11)]], [spans[0] + spans[0]], []] {
             var s = snapshot
             s.sectionHunks = forged

@@ -218,6 +218,7 @@ struct CollabFixture {
         let out = try cf.open(.eng1, "docs/big.txt")
         let lines = out.text.components(separatedBy: "\n")
         #expect(lines.first == "[file docs/big.txt @\(head.prefix(7)) · 1000 lines · Text]")
+        try #require(lines.count > 401)
         #expect(lines[1] == "    | line 1")
         #expect(lines[400] == "    | line 400")
         #expect(lines[401] == "… 600 more lines; use lines: \"401-800\"")

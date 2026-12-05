@@ -2532,6 +2532,7 @@ extension ReviewTests {
         }
         let samples = try r.store.reviewAudits(companyId: r.company.id)
         #expect(Set(samples.map(\.itemId)) == Set(merged.map(\.id)), "every one, no sampling")
+        try #require(merged.count > 3)
         let s = try #require(try audit(r, merged[3].id))
         #expect(s.authorId == r.eng.id); #expect(s.mergedCommit == merged[3].mergedCommit); #expect(s.baseCommit != nil)
         #expect(s.auditedAt == nil)

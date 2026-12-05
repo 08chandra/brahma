@@ -230,11 +230,12 @@ private let subagentGates = ["L-2", "V-2", "V-3", "V-5"]
         #expect(try await ws.inputs().planFirstGate == ModeGates.planFirst)
     }
 
-    @Test func fanOutShapesHaveTheirOwnCanaryKeys() {
+    @Test func fanOutShapesHaveTheirOwnCanaryKeys() throws {
         var s = ClaudeSettings(); s.disableBundledSkills = true
         let keys = [CanaryShape.key(s, launch: nil), CanaryShape.key(s, launch: "task"), CanaryShape.key(s, launch: "ultra-small"),
                     CanaryShape.key(s, launch: "ultra")]
         #expect(Set(keys).count == 4)
+        try #require(keys.count > 0)
         #expect(keys[0] == s.shape(), "a plain turn keeps the key it always had")
         #expect(CanaryShape.launch(ultraDecision(.small)) == "ultra-small"); #expect(CanaryShape.launch(ultraDecision(.full)) == "ultra")
         var task = ModePolicy.select({ var i = ModeInputs(); i.hasItem = true; i.tier = .s; i.subagentGate = true; return i }())

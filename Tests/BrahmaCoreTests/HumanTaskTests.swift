@@ -106,6 +106,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         #expect(cf.fields.map(\.name) == ["CLOUDFLARE_API_TOKEN", "account_id"])
         #expect(cf.fields.map(\.kind) == [.secretEngine, .text])
         #expect(cf.fields.allSatisfy { $0.required })
+        try #require(cf.fields.count > 1)
         #expect(cf.fields[1].pattern == "^[0-9a-f]{32}$")
         #expect(cf.fields[0].name == HostingAdapters.adapter(.cloudflarePages).tokenSecret)
 
@@ -158,6 +159,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         #expect(t.title == "Approve and post the launch announcement")
         #expect(t.links.map(\.title) == ["Post on X", "Share on LinkedIn", "Submit to Hacker News"])
         #expect(t.links.map(\.host) == ["x.com", "www.linkedin.com", "news.ycombinator.com"])
+        try #require(t.links.count > 2)
         let x = t.links[0].url
         #expect(x.hasPrefix("https://x.com/intent/post?text="))
         for enc in ["%26", "%23", "%0A", "%3F", "%3D", "%2F", "%3A", "%20"] { #expect(x.contains(enc), "\(enc)") }
@@ -195,7 +197,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
                                                     args: ["text": text, "url": "https://lumen.pages.dev/"], reason: "launch")
         let task = try #require(HumanTask.from(ask))
         #expect(task.postText == text)
-        #expect(task.links.count == 3); #expect(task.links[0].url.count > 2048)
+        try #require(task.links.count == 3); #expect(task.links[0].url.count > 2048)
         let emoji = String(repeating: "🚀", count: 3000)
         let (rocket, deduped) = try h.store.requestHumanTask(companyId: h.globex.id, by: h.globexEng.id, template: .launchPost,
                                                              args: ["text": emoji, "url": "https://globex.pages.dev/"], reason: "launch")

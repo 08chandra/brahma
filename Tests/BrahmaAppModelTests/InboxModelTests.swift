@@ -28,6 +28,7 @@ import GRDB
         #expect(rows.map(\.ref) == [pending.ref, fyi.ref, recent.ref])
         #expect(rows.map(\.canRescind) == [false, true, true])
         #expect(rows.map(\.isFYI) == [false, true, false])
+        try #require(rows.count > 2)
         #expect(rows[0].canDecide && !rows[1].canDecide)
         #expect(rows[0].requester == "@eng-1")
         #expect(rows[2].decidedLine == "Approved by owner")

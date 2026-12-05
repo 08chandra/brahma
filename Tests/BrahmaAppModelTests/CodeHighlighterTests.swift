@@ -67,9 +67,9 @@ enum CodeFixtures {
         #expect(CodeLanguage.detect(path: "WEIRD.SWIFT") == .swift)
     }
 
-    @Test func multiLineStates() {
+    @Test func multiLineStates() throws {
         let swift = CodeHighlighter.highlight("/* a\nb */ let x\n\"\"\"\nraw\n\"\"\"", language: .swift)
-        #expect(swift.count == 5)
+        try #require(swift.count == 5)
         #expect(swift[0] == [CodeSpan(text: "/* a", kind: .comment, hidden: false)])
         #expect(swift[1].map(\.kind) == [.comment, .plain, .keyword, .plain])
         #expect(swift[3] == [CodeSpan(text: "raw", kind: .string, hidden: false)])

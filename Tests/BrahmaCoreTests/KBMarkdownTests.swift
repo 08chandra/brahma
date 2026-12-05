@@ -7,7 +7,7 @@ import Foundation
 @Suite(.scratch) struct KBMarkdownTests {
     private func slugs(_ body: String) -> [String] { KBMarkdown.sections(body, page: nil).map(\.slug) }
 
-    @Test func sectionsSplitOutsideCodeFences() {
+    @Test func sectionsSplitOutsideCodeFences() throws {
         let body = """
             Lead text
             # One
@@ -23,6 +23,7 @@ import Foundation
         let sections = KBMarkdown.sections(body, page: nil)
         #expect(sections.map(\.slug) == ["top", "one", "two", "three"])
         #expect(sections.map(\.level) == [0, 1, 2, 3])
+        try #require(sections.count > 2)
         #expect(sections[0].heading == nil); #expect(sections[0].text == "Lead text")
         #expect(sections[1].heading == "One")
         #expect(sections[1].text == "```swift\n# not a heading\n```")

@@ -189,11 +189,11 @@ import Foundation
     /// with nothing left in staging; extraction itself runs `/usr/bin/unzip` under the sandboxed runner with a byte quota.
     @Test func zipLimitsEnforcedBeforeExtraction() async throws {
         let p = try paths()
-        func refused(_ build: (inout ZipBuilder) -> Void, _ fragment: String) async throws {
+        func refused(_ build: (inout ZipBuilder) throws -> Void, _ fragment: String) async throws {
             var z = ZipBuilder()
             z.add("demo/.claude-plugin/plugin.json", PluginFixture.manifestJSON(id: "demo"))
             z.add("demo/skills/demo/SKILL.md", PluginFixture.skillMD(name: "demo"))
-            build(&z)
+            try build(&z)
             let zip = try tempDir().appending(path: "x.zip")
             try z.write(to: zip)
             let runner = RecordingRunner()
@@ -228,7 +228,7 @@ import Foundation
         let call = try #require(runner.programCalls.first)
         #expect(call.arguments.first == "/usr/bin/unzip" && call.arguments.dropFirst().first == "-p", "\(call.arguments)")
         #expect(call.policy.network == .none); #expect(!call.policy.toolchain)
-        #expect(call.policy.writable.count == 1); #expect(call.policy.writable[0].lastPathComponent == "out")
+        try #require(call.policy.writable.count == 1); #expect(call.policy.writable[0].lastPathComponent == "out")
         #expect(call.policy.writable[0].path.contains("/extensions/staging/"), "\(call.policy.writable[0].path)")
         #expect(call.stdoutCap == ExtensionLimits.maxBytes)
         #expect(!FileManager.default.fileExists(atPath: staged.dir.appending(path: ".unzip").path))

@@ -76,7 +76,7 @@ import GRDB
         try await b.turn(Self.script(Self.result(tokens: usage, cost: 0.10)))
         try await b.turn(Self.script(Self.result(tokens: usage, cost: 0.25)))   // cumulative over --resume
         let turns = try b.turns(b.eng)
-        #expect(turns.count == 2)
+        try #require(turns.count == 2)
         #expect(turns[0].inputTokens == 10); #expect(turns[0].outputTokens == 20)
         #expect(turns[0].cacheReadTokens == 1000); #expect(turns[0].cacheCreationTokens == 300)
         #expect(turns[0].itemId == item.id); #expect(turns[0].kind == .work)
@@ -390,7 +390,7 @@ import GRDB
         let b = try B()
         try await b.turn(Self.script(Self.result(models: ["claude-sonnet-5-5", "claude-fable-5-0"])))
         let alerts = try alertTexts(b)
-        #expect(alerts.count == 1); #expect(alerts[0].contains("unexpected model (claude-fable-5-0)"))
+        try #require(alerts.count == 1); #expect(alerts[0].contains("unexpected model (claude-fable-5-0)"))
         let agent = try b.w.agent(b.eng)
         #expect(agent.state == .blocked)
         guard case .owner(let reason, _)? = agent.blocker else { Issue.record("expected an owner blocker"); return }
@@ -421,7 +421,7 @@ import GRDB
         let b = try B()
         try await b.turn(Self.script(Self.result(models: ["claude-sonnet-5-5"], fast: "on")))
         let alerts = try alertTexts(b)
-        #expect(alerts.count == 1); #expect(alerts[0].contains("Fast mode is not off"))
+        try #require(alerts.count == 1); #expect(alerts[0].contains("Fast mode is not off"))
     }
 
     @Test func effortCapWarningRecorded() async throws {
@@ -454,7 +454,7 @@ import GRDB
         #expect(agent.state == .blocked)
         let channel = try #require(try w.store.channel(companyId: c.id, name: "dm:owner:system"))
         let alerts = try w.store.messages(channelId: channel.id, limit: 10).map(\.text)
-        #expect(alerts.count == 1); #expect(alerts[0].contains("unexpected agents general-purpose"))
+        try #require(alerts.count == 1); #expect(alerts[0].contains("unexpected agents general-purpose"))
         // A matching session is not disturbed.
         #expect(TurnAudit.initViolation(InitInfo(sessionId: "s", model: "m", tools: ["Bash"], agents: ["claude", "Explore"]),
                                         expectations: TurnExpectations(agents: ["claude", "Explore"], forbiddenTools: ["Task"])) == nil)
@@ -495,7 +495,7 @@ import GRDB
         // A model nobody expected, new in a later turn of the same session, still alerts.
         try await b.turn(Self.script(Self.result(models: ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-fable-5-0"])))
         let alerts = try alertTexts(b)
-        #expect(alerts.count == 1); #expect(alerts[0].contains("claude-fable-5-0")); #expect(!alerts[0].contains("haiku"))
+        try #require(alerts.count == 1); #expect(alerts[0].contains("claude-fable-5-0")); #expect(!alerts[0].contains("haiku"))
         #expect(try b.w.agent(b.eng).state == .blocked)
     }
 

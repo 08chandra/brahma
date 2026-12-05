@@ -628,6 +628,7 @@ import Glibc
         let c = try #require(try store.companies().first)
         let rows = try store.resources(companyId: c.id, reader: .owner, includePurged: true)
         #expect(rows.map(\.ref) == ["F-1", "F-2", "F-3"])
+        try #require(rows.count > 2)
         #expect(rows[0].purgedAt != nil); #expect(rows[0].vouchedAt != nil)
         #expect(rows[1].secretScan == .redacted); #expect(rows[2].scope == .team("payments"))
     }

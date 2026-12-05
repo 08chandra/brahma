@@ -45,7 +45,7 @@ private func fold(_ fixture: String) throws -> TurnStreamState {
     @Test func toolResultDigest() throws {
         let lines = try fixtureLines("stream-tools")
         let events = try #require(StreamParser.parseAll(line: lines[3]))
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         guard case .toolResult(let digest) = events[0] else { Issue.record("expected .toolResult, got \(events)"); return }
         #expect(digest.count == 16)
         let same = #"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"other","type":"tool_result","content":"hello-probe","is_error":false}]}}"#
@@ -68,11 +68,11 @@ private func fold(_ fixture: String) throws -> TurnStreamState {
         let line = #"{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","name":"Read","input":{"p":1}},{"type":"tool_use","name":"Grep","input":{"p":2}}]}}"#
         let parsed = try #require(StreamParser.parseAll(line: line))
         // Each block is a `.toolUse` followed by its `.toolCall` (Task 10).
-        #expect(parsed.count == 4)
+        try #require(parsed.count == 4)
         guard case .toolCall("Read", let input) = parsed[1] else { Issue.record("expected the Read call's input"); return }
         #expect(input == ["p": .number(1)])
         let all = parsed.filter { if case .toolUse = $0 { true } else { false } }
-        #expect(all.count == 2)
+        try #require(all.count == 2)
         guard case .toolUse(let n1, _) = all[0], case .toolUse(let n2, _) = all[1] else { Issue.record("expected two tool uses"); return }
         #expect([n1, n2] == ["Read", "Grep"])
         #expect(StreamParser.parse(line: line) == parsed.first, "parse is the first event")
@@ -84,7 +84,7 @@ private func fold(_ fixture: String) throws -> TurnStreamState {
     @Test func initLineYieldsToolsAndAgents() throws {
         let first = try #require(try fixtureLines("stream-tools").first)
         let events = try #require(StreamParser.parseAll(line: first))
-        #expect(events.count == 2)
+        try #require(events.count == 2)
         guard case .initInfo(let info) = events[1] else { Issue.record("expected .initInfo"); return }
         #expect(info.model == "claude-haiku-5-5")
         #expect(info.tools.contains("Bash")); #expect(info.agents.contains("Explore"))

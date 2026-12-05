@@ -77,7 +77,7 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         let list = try brahma(["items", "Acme"], home: home)
         #expect(list.status == 0, "\(list.stderr)")
         let lines = list.stdout.split(separator: "\n").map(String.init)
-        #expect(lines.count == 2)
+        try #require(lines.count == 2)
         #expect(lines[0] == "ACME-1  Backlog  story  p2  M  unassigned  Auth epic")
         #expect(lines[1].hasPrefix("ACME-2  Ready  task  p1  L  @eng-1  Parser"))
         #expect(!list.stdout.contains("\u{1B}"), "agent-controlled text is sanitized")

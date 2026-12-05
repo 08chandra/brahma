@@ -260,7 +260,7 @@ import GRDB
         let model = world.model()
         await model.update(query: "what's blocked")
         #expect(model.result?.intent == .fact)
-        #expect(model.rows.count >= 3)
+        try #require(model.rows.count >= 3)
         #expect(model.rows[0] == .header("ANSWER"))
         guard case .answer(let a) = model.rows[1] else {
             Issue.record("rows[1] is \(model.rows[1])")

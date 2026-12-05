@@ -97,6 +97,7 @@ import GRDB
         try w.ingest(w.doc("new", body: "quarterly invoice reconciliation"), at: w.now)
         let hits = try w.search(.owner, "invoice reconciliation")
         #expect(hits.map(\.ref) == ["msg:new", "msg:old"])
+        try #require(hits.count > 1)
         #expect(hits[0].score > hits[1].score)
         #expect(MemoryPolicy.recency(0) == 1)
         #expect(abs(MemoryPolicy.recency(14 * 86400) - 0.65) < 1e-9)

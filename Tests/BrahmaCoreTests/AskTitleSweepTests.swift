@@ -74,6 +74,7 @@ import GRDB
         try w.storeSecret(reload: false)     // the redactor's copy is stale: the values can't be checked
         let due = try w.store.dueAskNotices()
         #expect(due.map(\.ask.title) == [Store.titleHeldText])
+        try #require(due.count > 0)
         #expect(try w.store.ownerShownTitles(companyId: w.company.id, asks: [due[0].ask]).values.first == Store.titleHeldText)
         _ = try w.store.reloadRedactorIfNeeded(vault: w.vault)
         #expect(try w.store.dueAskNotices().map(\.ask.title) == [FileRequestCard.withheld])

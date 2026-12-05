@@ -13,11 +13,11 @@ import Foundation
         return out
     }
 
-    @Test func splitViewPairsLines() {
+    @Test func splitViewPairsLines() throws {
         let patch = Self.file("src/a.ts", [" ctx one", "-a", "-b", "+c", "+d", "+e", " ctx two"]) + Self.file("src/b.ts", ["+only add", " tail"])
         let m = DiffModel.parse(patch: patch)
         let rows = m.splitRows(file: 0)
-        #expect(rows.count == 5)
+        try #require(rows.count == 5)
         #expect(rows[0].left?.text == "ctx one" && rows[0].right?.text == "ctx one", "context lines sit on both sides")
         #expect(rows[0].left?.kind == .ctx && rows[0].right?.kind == .ctx)
         #expect(rows[1].left?.text == "a" && rows[1].right?.text == "c")
@@ -37,12 +37,12 @@ import Foundation
         #expect(DiffViewMode(rawValue: "split") == .split && DiffViewMode.unified.rawValue == "unified")
     }
 
-    @Test func collapseUnchanged() {
+    @Test func collapseUnchanged() throws {
         let twenty = (1...20).map { " same \($0)" }
         let m = DiffModel.parse(patch: Self.file("a.ts", ["+first"] + twenty + ["+last"]))
         let items = m.collapsed(context: 3)
         // +first, 3 context, one fold of 14, 3 context, +last.
-        #expect(items.count == 9, "\(items)")
+        try #require(items.count == 9, "\(items)")
         #expect(items.first == .line(file: 0, hunk: 0, index: 0))
         #expect(items[1] == .line(file: 0, hunk: 0, index: 1) && items[3] == .line(file: 0, hunk: 0, index: 3))
         #expect(items[4] == .fold(file: 0, hunk: 0, range: 4..<18, count: 14))
@@ -67,7 +67,7 @@ import Foundation
         #expect(DiffModel.parse(patch: "").collapsed(context: Int.min).isEmpty)
     }
 
-    @Test func nextPrevChange() {
+    @Test func nextPrevChange() throws {
         let patch = Self.file("a.ts", [" ctx", "-a", "+b", " ctx", "+c", " ctx"]) + Self.file("b.ts", ["+z"])
         let m = DiffModel.parse(patch: patch)
         let stops = m.changeStops
@@ -81,6 +81,7 @@ import Foundation
         #expect(DiffStops.next(nil, count: 0) == nil && DiffStops.previous(1, count: 0) == nil)
         // A stop relocates to the same file after a re-parse that shifts the file index.
         let shifted = DiffModel.parse(patch: Self.file("0.ts", ["+new"]) + patch)
+        try #require(stops.count > 2)
         #expect(DiffStops.relocate(stops[1], from: m, in: shifted) == DiffStop(file: 1, hunk: 0, line: 4))
         #expect(DiffStops.relocate(stops[2], from: m, in: DiffModel.parse(patch: Self.file("a.ts", ["+q"]))) == nil, "a file that is gone has no stop")
         #expect(DiffModel.parse(patch: Self.file("a.ts", [" only", " context"])).changeStops.isEmpty)
@@ -109,20 +110,21 @@ import Foundation
         #expect(DiffModel.parse(patch: renamed).files[0].oldPath == "src/old0.swift")
     }
 
-    @Test func highlightPerFile() {
+    @Test func highlightPerFile() throws {
         let patch = Self.file("Sources/App.swift", ["+let x = 1", " func f() {}", "-// gone"])
             + "diff --git a/img/logo.png b/img/logo.png\nindex 1111111..2222222 100644\nBinary files a/img/logo.png and b/img/logo.png differ\n"
             + Self.file("notes.txt", ["+plain \u{202E}text"])
         let m = DiffModel.parse(patch: patch)
-        #expect(m.files.count == 3)
+        try #require(m.files.count == 3)
         let swift = m.highlighted(file: 0)
-        #expect(swift.count == 3, "one span row per hunk line")
+        try #require(swift.count == 3, "one span row per hunk line")
         #expect(swift[0].contains { $0.text == "let" && $0.kind == .keyword })
         #expect(swift[1].contains { $0.text == "func" && $0.kind == .keyword })
         #expect(swift[2].contains { $0.kind == .comment })
         #expect(m.files[1].hunks.isEmpty && m.highlighted(file: 1).isEmpty, "a binary file has no hunks to highlight")
         let plain = m.highlighted(file: 2)
         #expect(plain.count == 1 && plain[0].contains { $0.hidden && $0.text == "⟦U+202E⟧" }, "invisible characters show as markers")
+        try #require(plain.count > 0)
         #expect(plain[0].allSatisfy { $0.kind == .plain })
         #expect(m.highlighted(file: 7).isEmpty)
         // Highlighting never exceeds the diff cap.
@@ -130,7 +132,7 @@ import Foundation
         #expect(big.highlighted(file: 0).count <= DiffModel.defaultMaxLines)
     }
 
-    @Test func summariesShownForBinaryAndLarge() {
+    @Test func summariesShownForBinaryAndLarge() throws {
         // The patch holds the two sections the engine emitted (a.ts, new.ts); binary and large files have none. The rows map by the
         // engine's `patchIndex`, never by path text (I-1): the shown path of new.ts differs from its raw one.
         let patch = Self.file("src/a.ts", ["+one", "-two"]) + Self.file("src/n\u{200B}ew.ts", ["+a", "+b", "+c"])
@@ -144,6 +146,7 @@ import Foundation
                                        truncated: false, tainted: false, taintReason: nil, lastEdit: nil, patchHash: "h", computedAt: .now)
         let rows = ChangesFiles.rows(snapshot, diff: diff)
         #expect(rows.map(\.path) == ["src/a.ts", "img/logo.png", "data/big.bin", "src/new.ts"])
+        try #require(rows.count > 3)
         #expect(rows[0].summary == nil && rows[0].fileIndex == 0 && rows[0].stats == "+1 −1")
         #expect(rows[1].summary == "binary · 1.2 KB → 1.3 KB" && rows[1].fileIndex == nil, "a summarized file has no hunks to open")
         #expect(rows[2].summary == "large file · 4.1 MB, diff not shown" && rows[2].fileIndex == nil && rows[2].status == "A")

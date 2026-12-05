@@ -97,7 +97,7 @@ import GRDB
             return
         }
         #expect(refs.allSatisfy { $0.params["note"] == nil })
-        #expect(notes.count == 2)
+        try #require(notes.count == 2)
         #expect(notes[0]?.hasPrefix(OwnerImpersonation.digestPrefix) == true && notes[0]?.contains("ship it") == true)
         #expect(notes[1] == ShowLimits.withheldNote)
         // M7: the message note holding a value is withheld whole, never shown redacted.

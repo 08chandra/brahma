@@ -10,7 +10,7 @@ import GRDB
         #expect(try w.agent(ceo).state == .ready)
         try await w.cycle()
         let turns = try w.turns(ceo)
-        #expect(turns.count == 1)
+        try #require(turns.count == 1)
         #expect(turns.first?.outcome == .succeeded)
         #expect(turns.first?.summary == "done")
         #expect(turns.first?.costUSD == 0.01)
@@ -91,7 +91,7 @@ import GRDB
         try w.dm(c, ceo); try await w.cycle()
         try w.dm(c, ceo); try await w.cycle()
         let reqs = w.fake.requests
-        #expect(reqs.count == 2)
+        try #require(reqs.count == 2)
         #expect(reqs[0].appendSystemPrompt?.contains("You are @ceo") == true)
         #expect(ClaudeCommand.arguments(for: reqs[0]).contains("--session-id"))
         #expect(reqs[1].appendSystemPrompt == reqs[0].appendSystemPrompt)
@@ -818,7 +818,7 @@ import GRDB
         #expect(!first.contains("nothing new"))
         w.clock.advance(30)
         try await w.cycle()
-        #expect(w.fake.requests.count == 2); #expect(w.fake.requests[1].prompt == first, "the retry carries the same notices")
+        try #require(w.fake.requests.count == 2); #expect(w.fake.requests[1].prompt == first, "the retry carries the same notices")
         #expect(try w.store.pendingNotices(agentId: eng.id).isEmpty)
         #expect(try w.agent(eng).state == .sleeping)
         let delivered = try await w.store.writer.read { db in
@@ -856,7 +856,7 @@ import GRDB
         #expect(try w.store.pendingNotices(agentId: eng.id).map(\.event.kind) == [.verificationFailed])
         try await w.cycle()
         #expect(try w.agent(eng).state == .sleeping)
-        #expect(w.fake.requests.count == 2); #expect(w.fake.requests[1].prompt.contains("verificationFailed by @system: check failed"))
+        try #require(w.fake.requests.count == 2); #expect(w.fake.requests[1].prompt.contains("verificationFailed by @system: check failed"))
         // An FYI notice arriving mid-turn does not.
         w.fake.script("eng", .init(sideEffect: { _ in
             try store.writer.write { db in

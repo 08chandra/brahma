@@ -157,7 +157,7 @@ import GRDB
         #expect(text.contains("[redacted STRIPE_KEY]"))
         // Every line still parses, and a line with nothing to redact is kept byte for byte.
         let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-        #expect(lines.count == 2)
+        try #require(lines.count == 2)
         for l in lines { _ = try JSONSerialization.jsonObject(with: Data(l.utf8)) }
         #expect(String(lines[1]) + "\n" == clean)
         // The stored file holds no plain value either (compressed or not).

@@ -568,7 +568,8 @@ import GRDB
             } else {
                 // After three tries in a row the lease is given back, with one error event.
                 #expect(try l.store.lease(itemId: i.id) == nil); #expect(try l.fresh(i).status == .ready)
-                #expect(errors.count == 1); #expect(errors[0].text.contains(i.key)); #expect(errors[0].text.contains("lease released"))
+                try #require(errors.count > 0)
+                try #require(errors.count == 1); #expect(errors[0].text.contains(i.key)); #expect(errors[0].text.contains("lease released"))
             }
         }
     }

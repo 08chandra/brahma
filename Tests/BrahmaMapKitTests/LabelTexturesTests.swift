@@ -8,18 +8,18 @@ import SpriteKit
 /// CoreText label textures and the LRU behind them. No GPU: `SKTexture(cgImage:)` and CoreGraphics run anywhere.
 @MainActor
 @Suite(.scratch) struct LabelTexturesTests {
-    @Test func lruEvictsLeastRecentlyUsed() {
+    @Test func lruEvictsLeastRecentlyUsed() throws {
         let cache = LRUCache<Int, String>(capacity: 3)
         cache[1] = "a"; cache[2] = "b"; cache[3] = "c"
         #expect(cache.keysByRecency == [3, 2, 1])
         _ = cache[1]                                   // 1 becomes the most recent
         #expect(cache.keysByRecency == [1, 3, 2])
         cache[4] = "d"                                 // 2 is the least recent and goes
-        #expect(cache.count == 3)
+        try #require(cache.count == 3)
         #expect(cache[2] == nil)
         #expect(cache.keysByRecency == [4, 1, 3])
         cache[3] = "C"                                 // overwrite refreshes recency without growing
-        #expect(cache.count == 3)
+        try #require(cache.count == 3)
         #expect(cache[3] == "C")
         #expect(cache.keysByRecency == [3, 4, 1])
         cache[4] = nil

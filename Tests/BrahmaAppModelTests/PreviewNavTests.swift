@@ -68,7 +68,7 @@ import BrahmaCore
         #expect(r.stepChips == nil)
     }
 
-    @Test func openedTabUsesRefId() {
+    @Test func openedTabUsesRefId() throws {
         var p = PreviewSnapshot.empty
         p.surfaces = [PreviewSurface(id: "s1", companyId: "c", name: "web", position: 0, build: nil, run: "npm start",
                                      url: "http://127.0.0.1:{port}/", smoke: [], setById: "a1", createdAt: .now, updatedAt: .now)]
@@ -78,6 +78,7 @@ import BrahmaCore
         #expect(tabs.map(\.id) == ["surface:s1", PreviewTabID.ref])
         let opened = tabs.last!
         #expect(opened.title == "OPENED" && opened.statusTitle == "ITEM" && opened.tone == .accent && opened.surfaceId == nil)
+        try #require(tabs.count > 0)
         #expect(opened.closable && !tabs[0].closable)
         #expect(PreviewTabs.resolve(PreviewTabID.ref, tabs) == PreviewTabID.ref)
         #expect(PreviewTabs.defaultSelection(tabs) == "surface:s1")

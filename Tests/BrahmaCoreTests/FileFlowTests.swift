@@ -157,7 +157,7 @@ import Glibc
         let before = try w.messages().count
         let refs = try w.store.answerFileRequest(companyId: w.c.id, askId: ask.id, plan: try w.plan([try w.file("logo.svg", "<svg/>")]),
                                                  contentVault: w.contentVault, secretVault: w.secrets, knownValues: [], paths: w.cf.paths, owner: .test)
-        #expect(refs.count == 1)
+        try #require(refs.count == 1)
         let r = try w.resource(try #require(refs.first))
         #expect(r.readerSet == [w.fx.eng1.id] && r.scopeKind == "agent" && r.addedVia == "inbox" && r.askId == ask.id)
         #expect(try w.level(w.fx.eng1, refs[0]) == .full)

@@ -7,9 +7,9 @@ import Testing
 @MainActor @Suite(.scratch) struct AnsiTextTests {
     static func plain(_ lines: [[AnsiSpan]]) -> [String] { lines.map { $0.map(\.text).joined() } }
 
-    @Test func sgrColorsApplied() {
+    @Test func sgrColorsApplied() throws {
         let lines = AnsiText.parse("\u{1B}[32mPASS\u{1B}[0m streaks \u{1B}[1;31mbold red\u{1B}[22m dim \u{1B}[39mdefault\n\u{1B}[94mbright blue")
-        #expect(lines.count == 2)
+        try #require(lines.count == 2)
         #expect(lines[0] == [
             AnsiSpan(text: "PASS", color: .green, bold: false),
             AnsiSpan(text: " streaks ", color: nil, bold: false),
@@ -27,7 +27,7 @@ import Testing
         #expect(AnsiColor.allCases.count == 16)
     }
 
-    @Test func dropsNonSGRSequences() {
+    @Test func dropsNonSGRSequences() throws {
         let text = "\u{1B}[2J\u{1B}[H\u{1B}[?25lcursor\u{1B}[3;4Hmoves"       // CSI other than m
             + "\u{1B}]0;title\u{07}"                                            // OSC with BEL
             + "\u{1B}]8;;http://evil\u{1B}\\link"                              // OSC with ST
@@ -37,6 +37,7 @@ import Testing
             + "\u{07}\u{08}\u{0C}\u{7F}bell"                                   // other C0 controls and DEL
         let lines = AnsiText.parse(text)
         #expect(Self.plain(lines) == ["cursormoveslinksixellonebell"])
+        try #require(lines.count > 0)
         #expect(lines[0].allSatisfy { $0.color == nil && !$0.bold })
         // A tab survives (log alignment); a form feed, vertical tab and C1 controls do not.
         #expect(Self.plain(AnsiText.parse("a\tb\u{0B}c\u{85}d")) == ["a\tbcd"])

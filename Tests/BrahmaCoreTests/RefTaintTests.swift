@@ -297,7 +297,7 @@ import GRDB
             try store.requestFreshSession(agentId: engId)
         }
         let turns = try h.turns()
-        #expect(turns.count == 2)
+        try #require(turns.count == 2)
         #expect(turns[0].taintedAt != nil && turns[1].taintedAt == nil)
         let rows = try h.rows()
         #expect(Set(rows.map(\.sha)) == Set(shas.all))
@@ -314,6 +314,7 @@ import GRDB
         }
         #expect(try h.turns().last?.taintedAt == nil)
         #expect(try h.rows().count == 2)
+        try #require(shas.all.count > 2)
         #expect(!(try h.rows().contains { $0.sha == shas.all[2] }))
         let clean = try #require(try h.lastMessage())
         #expect(clean.text == "pushed three" && !clean.fromTaintedSession && clean.taintSource == nil)

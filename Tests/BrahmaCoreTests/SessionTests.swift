@@ -398,7 +398,7 @@ import GRDB
         _ = try s.store.updateWorkItem(id: i.id, by: .owner, patch: WorkItemPatch(tier: .l), now: s.now)
         try s.dm(d); try await s.cycle()
         let rs = s.requests("design-1")
-        #expect(rs.count == 2)
+        try #require(rs.count == 2)
         #expect(rs[0].agent.model == "sonnet"); #expect(rs[0].mode?.effort == .medium)
         #expect(rs[1].agent.model == rs[0].agent.model, "the model is fixed for the session")
         #expect(rs[1].mode?.effort == .high, "the effort varies")

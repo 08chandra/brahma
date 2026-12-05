@@ -47,6 +47,7 @@ import BrahmaCore
 
         let rows = try ResourcesSnapshot.load(store: w.store, companyId: w.company.id)
         #expect(rows.map(\.ref) == ["F-1", "F-2", "F-3", "F-4", "F-5", "F-6"])
+        try #require(rows.count > 5)
         #expect(rows[0].name == "notes.md")
         #expect(rows[0].kindLabel == "MD")
         #expect(rows[0].sizeText == "8 B")

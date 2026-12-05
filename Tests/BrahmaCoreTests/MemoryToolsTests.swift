@@ -312,6 +312,7 @@ import BrahmaKeychain
         #expect(r.ok)
         let lines = r.text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         #expect(lines.first == "1 result(s) (only what you can read):")
+        try #require(lines.count > 2)
         #expect(lines[1].hasPrefix("1. mem:1 · memory · @eng-1 · "), "\(r.text)")
         #expect(lines[1].hasSuffix(" — Memory mem:1 · fact · @eng-1"), "\(r.text)")
         #expect(lines[2].hasPrefix("    | "))

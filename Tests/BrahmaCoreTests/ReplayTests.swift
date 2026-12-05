@@ -114,6 +114,7 @@ import GRDB
         #expect(entries.map(\.kind) == [.turn, .message, .resource, .toolUse, .message, .message, .itemEvent, .ask, .handbook, .memory,
                                         .turn, .transcript], "\(entries.map { "\($0.kind) \($0.text)" })")
         #expect(entries.map(\.at) == entries.map(\.at).sorted())
+        try #require(entries.count > 10)
         #expect(entries[0].text == "turn work started")
         #expect(entries[0].turnId == t1.id)
         #expect(entries[10].text == "turn work · standard · succeeded · 15k tok · $0.42 — Wrote the streak counter", "\(entries[10].text)")

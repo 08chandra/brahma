@@ -89,6 +89,7 @@ import GRDB
         let w = try W()
         let r = try w.report()
         #expect(r.milestones.map(\.name) == ["goal", "prd", "architecture", "firstMerge", "firstPreview", "live", "firstPost"])
+        try #require(r.milestones.count > 6)
         #expect(r.milestones[0].at == Self.t0)
         #expect(r.milestones[1].at == Self.at(52))
         #expect(r.milestones[2].at == Self.at(52), "under the combined gate the architecture milestone is the prd approval")
