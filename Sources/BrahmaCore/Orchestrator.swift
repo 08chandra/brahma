@@ -724,7 +724,8 @@ public actor Orchestrator {
             case .gatewayOpen:
                 // api-key, or fallback on its key while the subscription is closed: open, no blocker, no pace (Ruling 20). A
                 // subscription limit (or an earlier cap) holding its agents no longer does: they run on the key.
-                releaseUsageHolds(companyId: c.id, now: now)
+                // Only a fallback company's holds are the subscription's (an api-key company's are its caps', which keep to their reset).
+                if c.billingMode == .fallback { releaseUsageHolds(companyId: c.id, now: now) }
                 loggedPaceClosed.remove(c.id)
                 continue
             case .capReached(let until, let text):
@@ -1024,6 +1025,7 @@ public actor Orchestrator {
         var gatewayTurn: GatewayTurn?
         var authRefused: LaunchAuthRefused?
         var sessionLastTurnId: String?
+        var gatewayTaintSeen = false
         do {
             guard let company = try store.company(id: agent.companyId) else { throw StoreError.notFound }
             labWorkspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
@@ -1279,6 +1281,9 @@ public actor Orchestrator {
                 throw ModeNotLaunched(reason: mode.reason, overBudgetItem: scope.itemId)
             }
             var model = mode.model
+            // The model the mode policy picked (its class is the auth decision's); an explicit Anthropic route may replace the
+            // turn's model with its own (Plan X1 Task 14, fix round 1).
+            var selectedModel = mode.model
             sent.model = model
             usedModel = model
             modeDecision = mode
@@ -1297,10 +1302,22 @@ public actor Orchestrator {
                 mode = ModePolicy.select(inputs)
                 if !mode.launch, review == nil { throw ModeNotLaunched(reason: mode.reason, overBudgetItem: scope.itemId) }
                 model = mode.model
+                selectedModel = mode.model
                 sent.model = model
                 usedModel = model
                 modeDecision = mode
                 keepModel = scope.itemId != nil && agent.model == "auto" && !mode.cacheBreak
+                applyRoutedModel()
+            }
+            /// Plan X1 Task 14 (fix round 1): the subscription turn of an explicit `anthropic/<model>` route runs that model
+            /// (`LaunchAuth` checked it against the allowlist): `--model <model>`.
+            func applyRoutedModel() {
+                guard let routed = decided?.auth.subscriptionModel, mode.model != routed else { return }
+                mode.model = routed
+                model = routed
+                sent.model = routed
+                usedModel = routed
+                modeDecision = mode
             }
             func dropUltra(_ why: String) throws {
                 ultraPlan = nil
@@ -1347,7 +1364,7 @@ public actor Orchestrator {
             // Plan X1 Task 14: the turn's auth (`LaunchAuth.decide`), before anything of it is consumed or created. A refusal
             // throws (the canary's wait, a probe queued, or `LaunchAuthRefused`).
             func decide() async throws {
-                decided = try await decideAuth(agent: agent, company: company, model: mode.model,
+                decided = try await decideAuth(agent: agent, company: company, model: selectedModel,
                                                request: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder),
                                                gate: profile == .sandboxed ? sandboxCanary : nil)
             }
@@ -1357,6 +1374,7 @@ public actor Orchestrator {
                 try dropUltra("Ultra runs on the subscription only")
                 try await decide()
             }
+            applyRoutedModel()
             let authRoute = decided?.auth.route ?? .subscription
             // The per-launch sandbox gate (Task 3, I2), before anything of the turn is consumed or created: no one-use grant
             // spent, no session reset, no credential, no MCP file. The shape is the one this turn would run with (a gateway
@@ -1436,10 +1454,10 @@ public actor Orchestrator {
             }
             // Plan X1 Task 14: a re-selection since the decision (Ultra dropped, fan-out left out) that changed the model's class
             // is decided again; an auth other than the one gated does not launch (retried shortly).
-            if let d = decided, ModelClass.of(family: ModelAllowlist.family(mode.model)) != d.decisionClass {
+            if let d = decided, ModelClass.of(family: ModelAllowlist.family(selectedModel)) != d.decisionClass {
                 let retry = LaunchAuthRefused(reason: "the turn's model changed after its auth was decided; it is retried",
                                               until: clock().addingTimeInterval(EngineHealth.infraCooldown))
-                guard let c = ModelClass.of(family: ModelAllowlist.family(mode.model)) else { throw retry }
+                guard let c = ModelClass.of(family: ModelAllowlist.family(selectedModel)) else { throw retry }
                 var again = d.inputs
                 again.decisionClass = c
                 guard case .allow(let auth) = LaunchAuth.decide(again), auth == d.auth else { throw retry }
@@ -1523,6 +1541,10 @@ public actor Orchestrator {
                 try beginGatewayTurn(d, request: &request, turnId: turn.id, itemId: review?.item.id ?? scope.itemId, configDir: dir,
                                      made: &gatewayTurn)
             }
+            // Ruling 74: a gateway decision never launches without its gateway launch (never on the owner's login).
+            guard authRoute != .gateway || request.gateway != nil else {
+                throw LaunchAuthRefused(reason: "the gateway turn could not be prepared", until: clock().addingTimeInterval(EngineHealth.infraCooldown))
+            }
             var compiled = TurnProfileCompiler.profile(for: request)
             if let g = request.gateway {
                 // The settings the runtime compiles for the gateway (aliases, the config dir's and prefix area's deny rules, no
@@ -1592,6 +1614,13 @@ public actor Orchestrator {
                 events: for try await event in runner.run(request) {
                     launched = true
                     state.apply(event)
+                    // Ruling 45 (fix round 1): the sync PostToolUse hook's taint flag (the real taint event) takes every provider-side
+                    // tool from the turn's grant for good, as soon as the stream moves after it.
+                    if let g = gatewayTurn, !gatewayTaintSeen,
+                       TaintFlag.url(home: paths.home, agentId: agent.id).map(TaintFlag.exists) ?? true {
+                        engineGateway?.registry.markTainted(g.token)
+                        gatewayTaintSeen = true
+                    }
                     switch event {
                     case .initialized(_, let reported):
                         sawInit = true
@@ -1794,7 +1823,7 @@ public actor Orchestrator {
             // The engine's own wall clock killed it (even after an early result, with background work still pending): never a
             // success. Under an active usage limit it is held until the reset (not the agent's fault); otherwise it failed like
             // any other timeout (normal backoff) and its usage is still booked and budgeted.
-            if limited || result?.apiErrorStatus == 429 {
+            if limited || (result?.apiErrorStatus == 429 && gatewayTurn == nil) {
                 end = .usageLimited(until: noteUsageLimit(), summary: result?.text)
             } else {
                 end = .failed(failure ?? "timed out", nil, partial: result)
@@ -1806,6 +1835,10 @@ public actor Orchestrator {
             // A controlled stop (`--max-turns`, `--max-budget-usd`) is the engine's own cap, decided before the infrastructure
             // classifier ever sees the text: not infra, no backoff, counted in the item's usage and judged normally.
             end = .capped(r, usageHold: limited ? Self.usageUntil(lastInfo?.resetsAt, now: now) : nil)
+        } else if gatewayTurn != nil, result?.apiErrorStatus == 429 {
+            // Plan X1 Task 14 (fix round 1): a gateway turn's 429 (the gateway busy, a provider's own limit) is never a usage limit:
+            // the turn failed and the agent backs off as after any failure.
+            end = .failed("the model gateway answered 429 (busy or the provider's rate limit): \(result?.text ?? "")", nil, partial: result)
         } else if result?.apiErrorStatus == 429 || limited {
             end = .usageLimited(until: noteUsageLimit(), summary: result?.text)
         } else if let failure {

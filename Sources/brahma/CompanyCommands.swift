@@ -19,11 +19,21 @@ struct CompanyGroup: ParsableCommand {
         @Option(name: .customLong("from-repo"),
                 help: "Start from an existing repo: a local folder or an https:// URL. Brahma clones it into the company workspace; the original is never changed or pushed to.")
         var fromRepo: String?
+        @Option(name: .customLong("api-key-provider"),
+                help: ArgumentHelp("Bill this company on a provider key: the provider whose caps --monthly-cap sets (see brahma providers).",
+                                   valueName: "provider"))
+        var apiKeyProvider: String?
+        @Option(name: .customLong("monthly-cap"), help: ArgumentHelp("With --api-key-provider: the monthly cap in USD (daily: a twentieth).",
+                                                                  valueName: "usd"))
+        var monthlyCap: Double?
 
         enum Demo: String, ExpressibleByArgument { case live }
 
         func run() throws {
             try requireOwnerShell()
+            guard (apiKeyProvider == nil) == (monthlyCap == nil) else { throw fail("--api-key-provider and --monthly-cap go together") }
+            if let monthlyCap, !(monthlyCap.isFinite && monthlyCap >= 0) { throw fail("caps must be zero or more dollars") }
+            if apiKeyProvider != nil, demo != nil || dryRun { throw fail("--api-key-provider can't be combined with --demo or --dry-run") }
             if let demo {
                 guard fromRepo == nil else { throw fail("--demo \(demo.rawValue) can't be combined with --from-repo") }
                 // The demo builds its own org; a dry run of it would still create a company and post the kickoff.
@@ -71,6 +81,15 @@ struct CompanyGroup: ParsableCommand {
                 return
             }
             let (store, paths2) = try openStore()
+            // Plan X1 Task 14: the provider is checked before the company exists; its key name comes from its record.
+            var keyProvider: Provider?
+            if let apiKeyProvider {
+                guard let p = try store.provider(id: apiKeyProvider) else {
+                    throw fail("no such provider: \(apiKeyProvider) (see brahma providers)")
+                }
+                guard let keyName = p.keySecret, Provider.isKeyName(keyName) else { throw fail("provider \(p.id) has no key secret") }
+                keyProvider = p
+            }
             // The engine's own fetch (never an agent turn), refused before the company exists: size, file count, Git LFS.
             let staged: RepoImport.Staged?
             do { staged = try source.map { try RepoImport.stage($0, paths: paths2) } } catch { throw fail(safe(error.localizedDescription)) }
@@ -86,6 +105,19 @@ struct CompanyGroup: ParsableCommand {
                 FileHandle.standardError.write(Data("brahma: could not write the built-in extensions: \(safe("\(error)"))\n".utf8))
             }
             print("\(c.id)  \(c.workspacePath)")
+            if let p = keyProvider, let cap = monthlyCap, let keyName = p.keySecret {
+                try store.setProviderCaps(ProviderCaps(monthlyUSD: cap), companyId: c.id, provider: p.id)
+                // Secrets are per company, so a new company has no key yet: it starts in personal mode (Ruling 72) unless its key is
+                // already there (and, for api-key billing, the caps are the anthropic ones it needs).
+                let keySet = try store.secrets(companyId: c.id).contains { $0.name == keyName && !$0.isTest }
+                if keySet, p.id == LaunchAuth.anthropic {
+                    try store.setBillingMode(.apiKey, companyId: c.id)
+                    print(safe("billing api-key on the \(p.id) provider key; caps \(BillingCommand.money(cap))/month"))
+                } else {
+                    print(safe("caps for \(p.id): \(BillingCommand.money(cap))/month. Next: set the key with brahma secret set \(c.slug) "
+                               + "\(keyName), then brahma billing \(c.slug) api-key"))
+                }
+            }
             if let staffed {
                 let hired = try store.applyOrg(companyId: c.id, plan: staffed.seated, pack: industry, vacancies: staffed.vacancies)
                 print("hired \(hired.count) of \(agents); \(staffed.vacancies.count) seats vacant")

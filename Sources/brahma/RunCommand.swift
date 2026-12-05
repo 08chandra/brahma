@@ -69,7 +69,10 @@ struct Run: AsyncParsableCommand {
             transcripts: TranscriptCapture(paths: paths, source: .fromEnvironment()),
             sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()),
             modelProbe: gateway?.probeGate(runner: runner, claudePath: "claude"), gateway: gateway, ownerPresence: .system)
-        try await orchestrator.start()
+        do { try await orchestrator.start() } catch {
+            await gateway?.stop()
+            throw error
+        }
         // Read before the engine starts, so the first tick's events are printed too.
         let printer = EventPrinter(store: store, startAfter: try store.maxEventId())
 

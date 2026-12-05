@@ -14,12 +14,13 @@ struct BillingCommand: ParsableCommand {
         commandName: "billing",
         abstract: "Show or set how a company's turns are paid for, and its spend caps per provider.",
         discussion: """
-            subscription runs turns on your own Claude login (personal mode: conservative pacing, capped concurrency). \
-            api-key runs every turn through Brahma's gateway on the company's key (set it with `brahma secret set <company> \
-            ANTHROPIC_API_KEY`), metered against the company's caps. fallback uses the subscription and switches to the key \
-            while the subscription is limited. api-key and fallback need an anthropic monthly cap first; the daily cap \
-            defaults to a twentieth of the monthly one. A model routed to another provider always runs on that provider's \
-            key and caps (`brahma billing <company> caps <provider>`).
+            subscription runs agent turns on your own login (personal mode: conservative pacing, capped concurrency). \
+            api-key runs agent turns through Brahma's gateway on the company's provider key (set it with `brahma secret set \
+            <company> ANTHROPIC_API_KEY`), metered against the company's caps. fallback uses the subscription and switches to \
+            the provider key while the subscription is limited. api-key and fallback need an anthropic monthly cap first; the \
+            daily cap defaults to a twentieth of the monthly one. A model routed to another provider always runs on that \
+            provider's key and caps (`brahma billing <company> caps <provider>`). On api-key and fallback, \
+            agent turns run through the gateway; your own chats with the company use your login.
 
             \(onboarding)
 
@@ -111,8 +112,12 @@ struct BillingCommand: ParsableCommand {
             print("providers:")
             rows.forEach { print(safe($0)) }
         }
+        if c.billingMode != .subscription { print(ownChats) }
         print(onboarding)
     }
+
+    /// Ruling 73: the owner lane stays on the login whatever the mode.
+    static let ownChats = "agent turns run through the gateway; your own chats with the company use your login"
 
     static func money(_ usd: Double) -> String { String(format: "$%.2f", usd) }
 }

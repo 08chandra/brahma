@@ -141,16 +141,68 @@ import GRDB
         #expect(try brahma(["company", "set", "acme", "auto-merge-small", "maybe"], home: home).status != 0)
     }
 
-    /// Ruling 7′: a company made once a provider key is in the vault starts on api-key; before that, on the subscription.
-    @Test func newCompanyDefaultsToAPIKeyOnceAKeyIsStored() throws {
+    /// Ruling 72: a new company starts in personal mode (no provider key of its own can exist yet); storing a provider key for a
+    /// company still in personal mode that has run no turn prints how to switch — never for a test key, an api-key company or a
+    /// company that has run turns.
+    @Test func personalModeNudgeWhenAProviderKeyIsStored() throws {
         let (home, store, id) = try acme()
         #expect(try store.billingMode(companyId: id) == .subscription)
         let key = ["sk", "ant", "api03", String(repeating: "x", count: 24)].joined(separator: "-")
         let set = try brahma(["secret", "set", "acme", "ANTHROPIC_API_KEY"], home: home, stdin: key + "\n")
         #expect(set.status == 0, "\(set.stderr)")
+        #expect(set.stdout.contains("this company is in personal mode; switch with brahma billing acme api-key --monthly-cap <usd>"), "\(set.stdout)")
+        #expect(try store.billingMode(companyId: id) == .subscription, "the nudge changes nothing")
+        // Another company created now still starts in personal mode (Ruling 72 replaces 7′'s default).
         #expect(try brahma(["company", "create", "Beta", "--goal", "g", "--agents", "0"], home: home).status == 0)
-        let beta = try #require(try store.companies().first { $0.name == "Beta" })
-        #expect(beta.billingMode == .apiKey)
-        #expect(try store.billingMode(companyId: id) == .subscription, "existing companies are unchanged")
+        #expect(try store.companies().first { $0.name == "Beta" }?.billingMode == .subscription)
+        // A non-provider secret, or a company on api-key: no nudge.
+        let other = try brahma(["secret", "set", "acme", "SOME_API_TOKEN"], home: home, stdin: "value-0123456789abcdef\n")
+        #expect(other.status == 0 && !other.stdout.contains("personal mode"), "\(other.stdout)")
+        #expect(try brahma(["billing", "acme", "api-key", "--monthly-cap", "5"], home: home).status == 0)
+        #expect(!(try brahma(["secret", "set", "acme", "ANTHROPIC_API_KEY"], home: home, stdin: key + "\n").stdout.contains("personal mode")))
+    }
+
+    /// Ruling 73: the help says agent turns go through the gateway while the owner's own chats use the owner's login; a key-billed
+    /// company's billing view says it too. No vendor name in product terms.
+    @Test func helpSaysOwnChatsUseTheLogin() throws {
+        let (home, _, _) = try acme()
+        let help = try brahma(["billing", "--help"], home: home)
+        let flat = help.stdout.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        #expect(flat.contains("agent turns run through the gateway; your own chats with the company use your login"), "\(help.stdout)")
+        #expect(!flat.contains("Claude login"))
+        #expect(try brahma(["billing", "acme", "fallback", "--monthly-cap", "5"], home: home).stdout
+            .contains("agent turns run through the gateway; your own chats with the company use your login"))
+    }
+
+    /// Ruling 72 (b): `company create … --api-key-provider <p> --monthly-cap <usd>` sets the provider's caps; with no key of its
+    /// own yet the company starts in personal mode and the next step is printed; an unknown provider is refused before anything.
+    @Test func createWithAPIKeyProvider() throws {
+        let owner = try OwnerTestHome()
+        let made = try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0", "--api-key-provider", "openai", "--monthly-cap", "40"],
+                              home: owner.url)
+        #expect(made.status == 0, "\(made.stderr)")
+        #expect(made.stdout.contains("Next: set the key with brahma secret set acme BRAHMA_KEY_OPENAI, then brahma billing acme api-key"),
+                "\(made.stdout)")
+        let store = try Store(path: ownerPaths(owner.url).database.path)
+        let c = try #require(try store.companies().first)
+        #expect(c.billingMode == .subscription)
+        #expect(try store.providerCaps(companyId: c.id, provider: "openai") == ProviderCaps(monthlyUSD: 40, dailyUSD: 2))
+        let unknown = try brahma(["company", "create", "Beta", "--goal", "g", "--agents", "0", "--api-key-provider", "nope", "--monthly-cap", "1"],
+                                 home: owner.url)
+        #expect(unknown.status != 0 && unknown.stderr.contains("no such provider: nope"), "\(unknown.stderr)")
+        #expect(try store.companies().count == 1, "nothing was created")
+        #expect(try brahma(["company", "create", "Gamma", "--goal", "g", "--agents", "0", "--api-key-provider", "openai"], home: owner.url)
+            .stderr.contains("go together"))
+        let refused = try brahma(["company", "create", "Delta", "--goal", "g", "--agents", "0", "--api-key-provider", "openai", "--monthly-cap", "1"],
+                                 home: owner.url, extra: ["BRAHMA_AGENT_ID": "a1"])
+        #expect(refused.status != 0 && refused.stdout.isEmpty)
+        #expect(try store.companies().count == 1)
+    }
+
+    @Test func authOptInRefusedInsideAgentTurn() throws {
+        let (home, store, id) = try acme()
+        let r = try brahma(["company", "set", "acme", "auth", "subscription", "--unattended"], home: home, extra: ["BRAHMA_AGENT_ID": "a1"])
+        #expect(r.status != 0 && r.stdout.isEmpty)
+        #expect(try store.company(id: id)?.unattendedSubscription == false)
     }
 }

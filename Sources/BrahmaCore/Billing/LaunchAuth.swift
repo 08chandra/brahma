@@ -1,9 +1,10 @@
 import Foundation
 
-/// How one turn is authorized (Plan X1 Task 14, spec §8.2.1): the owner's subscription (the CLI's own login), or the model gateway
-/// on a provider key, for `provider`, with the routed classes and whether Claude model ids are served as sent (Anthropic billing).
+/// How one turn is authorized (Plan X1 Task 14, spec §8.2.1): the owner's subscription (the CLI's own login), with the model an
+/// explicit Anthropic route names (allowlist-checked; nil: the mode's own), or the model gateway on a provider key, for `provider`,
+/// with the routed classes and whether Claude model ids are served as sent (Anthropic billing).
 public enum TurnAuth: Equatable, Sendable {
-    case subscription
+    case subscription(model: String?)
     case gateway(provider: String, aliases: [ModelClass: ResolvedRoute], passThrough: Bool)
 
     public var route: AuthRoute {
@@ -11,6 +12,12 @@ public enum TurnAuth: Equatable, Sendable {
         case .subscription: .subscription
         case .gateway: .gateway
         }
+    }
+
+    /// The model an explicit Anthropic route gives a subscription turn (nil: the mode's own, or a gateway turn).
+    public var subscriptionModel: String? {
+        if case .subscription(let model) = self { return model }
+        return nil
     }
 }
 
@@ -120,7 +127,7 @@ public enum LaunchAuth {
                          + "(\(ModelAllowlist.refusal(explicit.model)))")
         }
         guard i.subscriptionOpen else { return .deny(usageGateClosed) }
-        return .allow(.subscription)
+        return .allow(.subscription(model: explicit?.model))
     }
 
     /// Anthropic through the gateway on the company's key: the explicit route's model as the decision class's alias, else the
@@ -182,6 +189,34 @@ public enum LaunchAuth {
         shape.auth = .gateway
         guard i.canaryPassed(shape) else { return .deny(canaryPending(shape)) }
         return .allow(auth)
+    }
+
+    // MARK: What holds a refused turn (typed, whatever the deny's wording: a fallback prefixes its subscription reason)
+
+    /// The `+gateway` shape whose canary alone holds this turn: refused as it is, a gateway turn once every shape passed. Nil
+    /// otherwise.
+    public static func heldByCanary(_ i: LaunchAuthInputs) -> TurnShape? {
+        guard decide(i).denial != nil else { return nil }
+        var passed = i
+        passed.canaryPassed = { _ in true }
+        guard case .allow(.gateway)? = Optional(decide(passed)) else { return nil }
+        var shape = i.shape
+        shape.auth = .gateway
+        return shape
+    }
+
+    /// The unprobed (provider, model) of the decision class whose probe this turn waits for: refused as it is, and allowed (or
+    /// held by its canary only) once that model is probed `agent`. Nil otherwise (nothing to queue: another reason holds it).
+    public static func heldByProbe(_ i: LaunchAuthInputs) -> (provider: String, model: String)? {
+        guard decide(i).denial != nil,
+              let route = RouteResolver.resolve(agent: i.agent, class: i.decisionClass, routes: i.routes), route.provider != anthropic,
+              i.probeLevel(route.provider, route.model) == nil else { return nil }
+        var probed = i
+        let levels = i.probeLevel
+        probed.probeLevel = { p, m in p == route.provider && m == route.model ? .agent : levels(p, m) }
+        probed.canaryPassed = { _ in true }
+        guard decide(probed).allowed != nil else { return nil }
+        return (route.provider, route.model)
     }
 
     static func unpriced(_ provider: String, _ model: String) -> String {

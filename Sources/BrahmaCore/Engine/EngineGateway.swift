@@ -66,7 +66,7 @@ public struct EngineGateway: Sendable {
     }
 
     /// Stops serving (open connections cut, every token revoked) and every claude proxy.
-    func stop() async {
+    public func stop() async {
         gateway.stop()
         await proxies.stopAll()
     }
@@ -80,7 +80,8 @@ public final class GatewayPrefixArea: @unchecked Sendable {
     private enum State {
         case unset
         case established(GatewayShellPrefix.Established)
-        case failed(String)
+        /// Refused for good; the area as it was established, when it was (so a turn's prefix can still be removed safely).
+        case failed(String, GatewayShellPrefix.Established?)
     }
 
     private let lock = NSLock()
@@ -99,7 +100,7 @@ public final class GatewayPrefixArea: @unchecked Sendable {
             } catch {
                 let why: String = GatewayShellPrefix.doctorProblem(userHome: userHome)
                     ?? "Workspace and Full gateway turns have no shell prefix area: \(error)"
-                state = .failed(why)
+                state = .failed(why, nil)
             }
             return problemLocked
         }
@@ -112,7 +113,7 @@ public final class GatewayPrefixArea: @unchecked Sendable {
         switch state {
         case .unset: "the gateway shell prefix area was not established at engine start"
         case .established: nil
-        case .failed(let why): why
+        case .failed(let why, _): why
         }
     }
 
@@ -136,9 +137,18 @@ public final class GatewayPrefixArea: @unchecked Sendable {
         }
     }
 
-    /// Removes the turn's prefix (whatever the outcome); a failed check marks the area failed for good.
+    /// Removes the turn's prefix (whatever the outcome); a failed check marks the area failed for good. Once the area is failed,
+    /// the file is still removed when the area passes its check again now (`GatewayShellPrefix.remove` verifies it first);
+    /// otherwise the refusal is thrown for the caller to log, and nothing is followed or touched.
     func remove(agentId: String, turnId: String, alert: @escaping (String) -> Void) throws {
-        guard let e = established else { return }
+        let area: GatewayShellPrefix.Established? = lock.withLock {
+            switch state {
+            case .established(let e): return e
+            case .failed(_, let e): return e
+            case .unset: return nil
+            }
+        }
+        guard let e = area else { return }
         do {
             try GatewayShellPrefix.remove(e, agentId: agentId, turnId: turnId, alert: alert)
         } catch {
@@ -153,7 +163,7 @@ public final class GatewayPrefixArea: @unchecked Sendable {
             try GatewayShellPrefix.verify(e)
         } catch {
             lock.withLock { state = .failed("the gateway shell prefix area failed its check (\(error.reason)); Workspace and Full "
-                                            + "gateway turns are refused until the engine restarts") }
+                                            + "gateway turns are refused until the engine restarts", e) }
         }
     }
 }

@@ -132,8 +132,9 @@ extension Orchestrator {
         }
     }
 
-    /// Whether the company's subscription gate was open at the last tick (unknown: open, as the scheduler reads it).
-    func subscriptionOpen(companyId: String) -> Bool { subscriptionOpenByCompany[companyId] ?? true }
+    /// Whether the company's subscription gate was open at the last tick (unknown: closed; every launched agent's company was
+    /// evaluated in the tick that launched it).
+    func subscriptionOpen(companyId: String) -> Bool { subscriptionOpenByCompany[companyId] ?? false }
 
     /// The probe level of each routed (provider, model) of `routes` for the running `claude` and adapter, keyed `provider/model`
     /// (no record, or one older than 30 days: absent).
@@ -194,15 +195,21 @@ extension Orchestrator {
         } else {
             gatewayAvailable = .allowed
         }
-        let shape = try TurnShape.of(request, auth: .subscription)
+        // The shape as compiled, without validation (a subscription turn keeps its old failure path: the runner's own check).
+        let settings = TurnProfileCompiler.profile(for: request).settings
+        let shape = TurnShape(profile: request.profile, kind: request.kind, mode: request.mode?.mode, launch: CanaryShape.launch(request.mode),
+                              settingsShape: settings.shape(), auth: .subscription)
         var gatewayShape = shape
         gatewayShape.auth = .gateway
+        // The `+gateway` canary key is read only when a gateway result is possible (fix round 1): a plain subscription turn of a
+        // subscription company with no route reads no key.
+        let gatewayPossible = company.billingMode != .subscription || needed.contains { $0 != LaunchAuth.anthropic }
         let canaryOK: Bool
-        if let gate {
+        if gatewayPossible, let gate {
             let key = try await canaryKey(gate: gate, shape: gatewayShape.key)
             canaryOK = try store.sandboxVerified(key)
         } else {
-            canaryOK = true
+            canaryOK = gate == nil
         }
         let expectedKey = gatewayShape.key
         let providers = open
@@ -219,15 +226,15 @@ extension Orchestrator {
         case .allow(let auth):
             return DecidedAuth(auth: auth, decisionClass: decisionClass, inputs: inputs, probeLevels: levels)
         case .deny(let why):
-            if why == LaunchAuth.canaryPending(gatewayShape), let gate {
+            // What holds it is told apart by type (a fallback prefixes its subscription reason).
+            if let held = LaunchAuth.heldByCanary(inputs), let gate {
                 // The canary step runs it, as for a subscription shape; the agent waits for the key.
-                try await requireSandboxVerified(gate: gate, settings: TurnProfileCompiler.profile(for: request).settings, agent: agent,
-                                                 company: company, launch: CanaryShape.launch(request.mode), auth: .gateway)
+                try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company,
+                                                 launch: held.launch, auth: .gateway)
                 throw LaunchAuthRefused(reason: why, until: now.addingTimeInterval(EngineHealth.infraCooldown))
             }
-            if let route = RouteResolver.resolve(agent: agent, class: decisionClass, routes: routes),
-               why == LaunchAuth.unprobed(route.provider, route.model) {
-                await queueProbeForLaunch(provider: route.provider, model: route.model, companyId: company.id, now: now)
+            if let probe = LaunchAuth.heldByProbe(inputs) {
+                await queueProbeForLaunch(provider: probe.provider, model: probe.model, companyId: company.id, now: now)
             }
             throw LaunchAuthRefused(reason: why, until: resets.first { why.contains($0.key) }?.value ?? now.addingTimeInterval(Self.usageRetry))
         }
@@ -274,7 +281,9 @@ extension Orchestrator {
         guard let gateway = engineGateway else { throw LaunchAuthRefused(reason: "the model gateway is not running", until: clock()) }
         let agent = request.agent
         guard let grant = LaunchAuth.grant(decided.auth, turnId: turnId, companyId: agent.companyId, agentId: agent.id, itemId: itemId,
-                                           probeLevel: { p, m in decided.probeLevels[PriceBook.key(provider: p, model: m)] }) else { return }
+                                           probeLevel: { p, m in decided.probeLevels[PriceBook.key(provider: p, model: m)] }) else {
+            throw LaunchAuthRefused(reason: "the gateway turn has no grant", until: clock().addingTimeInterval(EngineHealth.infraCooldown))
+        }
         let token = gateway.registry.mint(grant)
         made = GatewayTurn(token: token, prefixWritten: false, turnId: turnId, agentId: agent.id)
         if request.profile != .sandboxed {

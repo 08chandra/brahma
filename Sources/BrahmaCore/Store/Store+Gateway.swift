@@ -21,11 +21,9 @@ extension Store {
         }
     }
 
-    /// Whether the vault holds an engine-held provider key (`ANTHROPIC_API_KEY` or `BRAHMA_KEY_*`, never a test key) for any
-    /// company: a new company then starts on `apiKey` (Ruling 7′).
-    static func providerKeyStored(_ db: Database) throws -> Bool {
-        let names = try String.fetchAll(db, sql: "SELECT DISTINCT name FROM secret WHERE isTest = 0")
-        return names.contains(where: Provider.isKeyName)
+    /// How many turns the company has run (any outcome): `brahma secret set`'s personal-mode nudge is for a company with none.
+    public func turnCount(companyId: String) throws -> Int {
+        try writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM turn WHERE companyId = ?", arguments: [companyId]) ?? 0 }
     }
 
     /// Whether the owner opted the company in to unattended runs on the subscription (Ruling 7′).

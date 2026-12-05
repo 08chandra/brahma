@@ -159,6 +159,7 @@ public final class EngineHost {
         do {
             try await orchestrator.start()
         } catch {
+            await gateway?.stop()   // Plan X1 Task 14 (fix round 1): a gateway with no engine never serves on
             lock = nil
             status = .failed("Crash recovery failed: \(error)")
             return

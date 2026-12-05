@@ -5,6 +5,9 @@ extension Store {
     /// Why this company has little or nothing running, read in one transaction. `memory` is the orchestrator's own reading
     /// (a CLI process has none).
     public func stallReport(companyId: String, now: Date = Store.now(), memory: MemoryPressure = .normal) throws -> StallReport {
+        // Plan X1 Task 14 (fix round 1): a fallback company whose subscription is closed runs on its key while its anthropic caps
+        // are open — the subscription's gate and pace are not what holds it then (as the usage step decides).
+        let onKey = try fallbackOnKey(companyId: companyId, now: now)
         let input = try writer.read { db -> StallInput in
             guard let company = try Company.fetchOne(db, key: companyId) else { throw StoreError.notFound }
             var input = StallInput()
@@ -29,7 +32,7 @@ extension Store {
             input.overageAllowed = info.map { $0.overageStatus == "allowed" || $0.isUsingOverage } ?? false
             input.pace = UsageGate.pace(info, reserve: company.ownerReserve ?? (1 - share), now: now)
             // Plan X1 Task 14: an api-key company never waits on the subscription (its caps are said below).
-            if company.billingMode == .apiKey { input.usage = .open; input.pace = nil; input.overageAllowed = false }
+            if company.billingMode == .apiKey || onKey { input.usage = .open; input.pace = nil; input.overageAllowed = false }
 
             var groups: [String: Int] = [:]
             for a in live where a.state == .blocked {
@@ -78,6 +81,16 @@ extension Store {
             if !why.isEmpty { report.reasons.append("Ultra for \(waiting.joined(separator: ", ")) waits: \(why.joined(separator: "; "))") }
         }
         return report
+    }
+
+    /// Whether a fallback company runs on its key now: its subscription closed (the five-hour gate, or the provider policy off)
+    /// and its anthropic caps open (`Orchestrator.billingStep`'s `gatewayOpen`).
+    func fallbackOnKey(companyId: String, now: Date) throws -> Bool {
+        guard let company = try company(id: companyId), company.billingMode == .fallback else { return false }
+        let allowed = try subscriptionAllowed()
+        let fiveHour = UsageGate.evaluateFiveHour(try latestRateLimit(), mode: company.usageMode, now: now)
+        guard !allowed || fiveHour != .open else { return false }
+        return try providerSpendState(companyId: companyId, provider: LaunchAuth.anthropic, now: now) == .open
     }
 
     /// The billing lines of `brahma why`: the provider policy when it holds the company's subscription turns, and each provider

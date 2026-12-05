@@ -77,7 +77,9 @@ import Foundation
     @Test func explicitAnthropicRouteOnTheSubscription() throws {
         let f = try Fixture()
         let routes = [f.route(.standard, "anthropic", Self.opus)]
-        #expect(LaunchAuth.decide(f.inputs(.subscription, routes: routes)) == .allow(.subscription))
+        // The route's model is carried to the turn (`--model <model>`, fix round 1).
+        #expect(LaunchAuth.decide(f.inputs(.subscription, routes: routes)) == .allow(.subscription(model: Self.opus)))
+        #expect(LaunchAuth.decide(f.inputs(.subscription, routes: routes)).allowed?.subscriptionModel == Self.opus)
         #expect(LaunchAuth.decide(f.inputs(.subscription, routes: routes, subscriptionOpen: false)) == .deny(LaunchAuth.usageGateClosed))
         // Never ignored: a route to a model the subscription does not allow is a deny, not the decision's own model.
         let odd = [f.route(.standard, "anthropic", "claude-mystery-9")]
@@ -90,7 +92,7 @@ import Foundation
         let routed = TurnAuth.gateway(provider: "anthropic", aliases: [.standard: ResolvedRoute(provider: "anthropic", model: Self.opus, scope: .company)],
                                       passThrough: true)
         #expect(LaunchAuth.decide(f.inputs(.apiKey, routes: routes)) == .allow(routed))
-        #expect(LaunchAuth.decide(f.inputs(.fallback, routes: routes)) == .allow(.subscription))
+        #expect(LaunchAuth.decide(f.inputs(.fallback, routes: routes)) == .allow(.subscription(model: Self.opus)))
         #expect(LaunchAuth.decide(f.inputs(.fallback, routes: routes, subscriptionOpen: false)) == .allow(routed))
         #expect(LaunchAuth.decide(f.inputs(.apiKey, routes: routes, unpriced: ["anthropic/\(Self.opus)"])).denial?.contains("no price") == true)
     }
@@ -99,7 +101,7 @@ import Foundation
 
     @Test func noRouteOnTheSubscription() throws {
         let f = try Fixture()
-        #expect(LaunchAuth.decide(f.inputs(.subscription)) == .allow(.subscription))
+        #expect(LaunchAuth.decide(f.inputs(.subscription)) == .allow(.subscription(model: nil)))
         #expect(LaunchAuth.decide(f.inputs(.subscription, subscriptionOpen: false)) == .deny("usage gate closed"))
     }
 
@@ -116,7 +118,7 @@ import Foundation
 
     @Test func noRouteOnFallback() throws {
         let f = try Fixture()
-        #expect(LaunchAuth.decide(f.inputs(.fallback)) == .allow(.subscription))
+        #expect(LaunchAuth.decide(f.inputs(.fallback)) == .allow(.subscription(model: nil)))
         #expect(LaunchAuth.decide(f.inputs(.fallback, subscriptionOpen: false))
                 == .allow(.gateway(provider: "anthropic", aliases: [:], passThrough: true)))
         let both = LaunchAuth.decide(f.inputs(.fallback, subscriptionOpen: false, closed: ["anthropic": "anthropic daily cap reached"]))
@@ -182,10 +184,10 @@ import Foundation
     @Test func unattendedSubscriptionNeedsTheOptIn() throws {
         var f = try Fixture()
         #expect(LaunchAuth.decide(f.inputs(.subscription, unattended: true)).denial?.contains("unattended runs need an API key") == true)
-        #expect(LaunchAuth.decide(f.inputs(.subscription, unattended: false)) == .allow(.subscription))
+        #expect(LaunchAuth.decide(f.inputs(.subscription, unattended: false)) == .allow(.subscription(model: nil)))
         try f.store.setUnattendedSubscription(true, companyId: f.company.id)
         f.company = try #require(try f.store.company(id: f.company.id))
-        #expect(LaunchAuth.decide(f.inputs(.subscription, unattended: true)) == .allow(.subscription))
+        #expect(LaunchAuth.decide(f.inputs(.subscription, unattended: true)) == .allow(.subscription(model: nil)))
         // A key-billed turn never needs the opt-in.
         #expect(LaunchAuth.decide(f.inputs(.apiKey, unattended: true)).allowed != nil)
     }
@@ -201,7 +203,7 @@ import Foundation
         #expect(asked.shapes == [gatewayShape])
         #expect(LaunchAuth.decide(f.inputs(.apiKey, canary: { $0 == gatewayShape })).allowed != nil)
         let sub = Asked()
-        #expect(LaunchAuth.decide(f.inputs(.subscription, canary: { sub.add($0); return false })) == .allow(.subscription))
+        #expect(LaunchAuth.decide(f.inputs(.subscription, canary: { sub.add($0); return false })) == .allow(.subscription(model: nil)))
         #expect(sub.shapes.isEmpty)
     }
 
@@ -247,5 +249,25 @@ import Foundation
         private var list: [TurnShape] = []
         func add(_ s: TurnShape) { lock.withLock { list.append(s) } }
         var shapes: [TurnShape] { lock.withLock { list } }
+    }
+
+    /// Fix round 1: what holds a refused turn is told apart by type, not by its wording — a fallback prefixes its subscription
+    /// reason, and the canary or the probe must still be recognised.
+    @Test func heldByCanaryAndProbeAreTyped() throws {
+        let f = try Fixture()
+        let fallbackHeld = f.inputs(.fallback, subscriptionOpen: false, canary: { _ in false })
+        #expect(LaunchAuth.decide(fallbackHeld).denial?.hasPrefix("usage gate closed; fallback: canary for ") == true)
+        let shape = try #require(LaunchAuth.heldByCanary(fallbackHeld))
+        #expect(shape.auth == .gateway && shape.key == Fixture.shape.key + "+gateway")
+        #expect(LaunchAuth.heldByCanary(f.inputs(.apiKey, canary: { _ in false })) != nil)
+        // Held by something else too (a cap): not the canary's to answer; and an allowed turn is held by nothing.
+        #expect(LaunchAuth.heldByCanary(f.inputs(.apiKey, closed: ["anthropic": "cap"], canary: { _ in false })) == nil)
+        #expect(LaunchAuth.heldByCanary(f.inputs(.apiKey)) == nil)
+        // The probe: an unprobed route, alone or behind the fallback's prefix; never while a cap holds the provider.
+        let routes = [f.route(.standard, "openai", "gpt-x")]
+        #expect(LaunchAuth.heldByProbe(f.inputs(.fallback, routes: routes, subscriptionOpen: false))! == ("openai", "gpt-x"))
+        #expect(LaunchAuth.heldByProbe(f.inputs(.apiKey, routes: routes, canary: { _ in false }))! == ("openai", "gpt-x"))
+        #expect(LaunchAuth.heldByProbe(f.inputs(.apiKey, routes: routes, closed: ["openai": "cap"])) == nil)
+        #expect(LaunchAuth.heldByProbe(f.inputs(.apiKey, routes: routes, probes: ["openai/gpt-x": .textOnly])) == nil)
     }
 }

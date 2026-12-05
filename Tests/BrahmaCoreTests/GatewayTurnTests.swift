@@ -187,6 +187,8 @@ import Glibc
         let second = try await rig.launch(eng, count: 2)
         try await rig.settle()
         #expect(second.gateway != nil, "the subscription is closed: the key")
+        // `brahma why` does not blame the subscription's gate while the company runs on its key (fix round 1).
+        #expect(!(try rig.store.stallReport(companyId: c.id, now: rig.world.clock.now)).reasons.contains { $0.contains("usage limit (5-hour)") })
         #expect(second.agent.sessionStarted == false, "a fresh session, never --resume across auth routes")
 
         rig.world.clock.advance(121)
@@ -220,6 +222,17 @@ import Glibc
         try await rig.settle()
         #expect(request.gateway != nil)
         #expect(try rig.store.latestRateLimit() == nil, "nothing reached the subscription's usage state")
+        // Fix round 1: the 429 is a failure with the normal back-off, never a usage hold the key-billed company would release at
+        // once: the next ticks start no turn.
+        let held = try rig.world.agent(eng)
+        guard case .retry? = held.blocker else { Issue.record("not backing off: \(held.state) \(String(describing: held.blocker))"); return }
+        #expect(try rig.turns(eng).last?.outcome == .failed)
+        try rig.world.dm(c, eng, "again")
+        await rig.world.orchestrator.tick()
+        try await rig.settle()
+        await rig.world.orchestrator.tick()
+        try await rig.settle()
+        #expect(rig.world.fake.requests.filter { $0.agent.id == eng.id }.count == 1, "no relaunch storm")
         // A subscription company still runs.
         let other = try rig.world.company("Other")
         let sub = try rig.world.hire(other, "dev")
@@ -279,4 +292,69 @@ import Glibc
         let events = try await rig.store.writer.read { db in try String.fetchAll(db, sql: "SELECT text FROM activityEvent WHERE agentId = ?", arguments: [eng.id]) }
         #expect(events.contains { $0.contains("did not start: model openai/gpt-x is not probed yet") }, "\(events)")
     }
+
+    /// Fix round 1: an explicit `anthropic/<model>` route on a subscription company runs that model (`--model <model>`), on the
+    /// subscription; the turn's request and argv carry it.
+    @Test func explicitAnthropicRouteRunsItsModel() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.subscription)
+        try rig.store.setRoute(ModelRoute(companyId: c.id, scope: .company, subject: "", modelClass: "standard", provider: "anthropic",
+                                          model: "claude-opus-5-5"))
+        try rig.world.dm(c, eng)
+        let request = try await rig.launch(eng, count: 1)
+        try await rig.settle()
+        #expect(request.gateway == nil)
+        #expect(request.mode?.model == "claude-opus-5-5")
+        let argv = TurnProfileCompiler.arguments(TurnProfileCompiler.profile(for: request))
+        let i = try #require(argv.firstIndex(of: "--model"))
+        #expect(argv[i + 1] == "claude-opus-5-5")
+        #expect(try rig.turns(eng).last?.authRoute == "subscription")
+    }
+
+    /// Fix round 1: a sandboxed fallback turn whose subscription is closed waits for its `+gateway` canary — the refusal's wording
+    /// carries the fallback prefix, and the canary is still asked for that key.
+    @Test func fallbackSandboxedTurnAsksTheGatewayCanary() async throws {
+        let store = try Store.inMemory()
+        let upstream = FakeUpstream([Self.ok])
+        let vault = MemoryVault()
+        let meter = GatewayMeter(store: store, prices: { PriceBook(owner: []) }, clock: { Date() })
+        let model = ModelGateway(registry: TurnTokenRegistry(), providers: { try store.provider(id: $0) },
+                                 isTestSecret: { try store.isTestSecret(companyId: $0, name: $1) },
+                                 alert: ModelGateway.engineAlerts(store: store, log: { _ in }), upstream: upstream, vault: vault, meter: meter)
+        let gateway = try EngineGateway.start(model)
+        defer { Task { await gateway.stop() } }
+        let canary = KeyRecordingCanary()
+        let claude = try FakeTools.script("claude", "# GatewayTurnTests fingerprint fixture\nexit 0")
+        let world = try World(store: store, vault: vault, sandboxCanary: SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path),
+                              gateway: gateway)
+        try await world.orchestrator.start()
+        let c = try world.company("Acme", profile: .sandboxed)
+        try store.setProviderCaps(ProviderCaps(monthlyUSD: 100), companyId: c.id, provider: "anthropic")
+        try vault.set(companyId: c.id, name: Provider.anthropicKeyName, value: AnthropicFixture.key)
+        try store.setBillingMode(.fallback, companyId: c.id)
+        try store.saveRateLimit(RateLimitInfo(status: "rejected", resetsAt: world.clock.now.addingTimeInterval(3600), rateLimitType: "five_hour",
+                                              isUsingOverage: false, fiveHourUtilization: 1, sevenDayUtilization: 0.2, observedAt: world.clock.now))
+        let eng = try world.hire(c, "eng")
+        try world.dm(c, eng)
+        await world.orchestrator.tick()
+        try await world.orchestrator.waitUntilIdle(timeout: .seconds(testPatience))
+        #expect(world.fake.requests.isEmpty, "nothing runs before the canary passed")
+        #expect(canary.keys.contains { $0.shape.hasSuffix("+gateway") }, "\(canary.keys.map(\.shape))")
+        #expect(gateway.registry.liveTokens == 0)
+    }
+}
+
+/// A canary that records the keys it is asked for and never passes.
+final class KeyRecordingCanary: SandboxCanaryRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [SandboxCanaryKey] = []
+    var keys: [SandboxCanaryKey] { lock.withLock { asked } }
+
+    func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey, settings: ClaudeSettings?) async -> CanaryRun {
+        lock.withLock { asked.append(key) }
+        return CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .fail, detail: "recording only")], verified: nil)
+    }
+
+    func verifies(launch: String?) -> Bool { launch == nil }
 }

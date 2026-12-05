@@ -42,6 +42,11 @@ struct SecretGroup: ParsableCommand {
             if value.count < Redactor.minLength {
                 print("note: values shorter than \(Redactor.minLength) characters are not redacted from messages and logs")
             }
+            // Plan X1 Ruling 72: a provider key for a company still in personal mode that has run no turn: say how to switch.
+            if !test, Provider.isKeyName(name), let c = try store.company(id: selected.id), c.billingMode == .subscription,
+               try store.turnCount(companyId: c.id) == 0 {
+                print(safe("this company is in personal mode; switch with brahma billing \(c.slug) api-key --monthly-cap <usd>"))
+            }
         }
     }
 
