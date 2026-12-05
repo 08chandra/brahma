@@ -207,12 +207,14 @@ public final class AppModel {
     public var usageLine: String {
         var line = UsageText.line(snapshot.usage, now: clock(), timeZone: ownerTimeZone)
         if let pace = UsageText.pace(snapshot.work.pace) { line += " · " + pace }
+        line += " · pacing \(snapshot.work.pacing.name.rawValue)"
         return line
     }
 
     public var usageGateLine: String? {
         guard let mode = selectedCompany?.company.usageMode else { return nil }
-        return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone)
+        return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone, preset: snapshot.work.pacing,
+                                  reserve: snapshot.work.pacedReserve, dailyShare: snapshot.work.dailyShare)
     }
 
     // MARK: Restore

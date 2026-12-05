@@ -23,6 +23,14 @@ import Testing
                                                 sevenDayResetsAt: now.addingTimeInterval(1.5 * 86_400)))
     }
 
+    /// Moves the test clock (which starts at the real time) an hour past the owner's midnight when midnight (UTC) is less than
+    /// two hours away, so a test that advances the clock stays on one owner day.
+    private func awayFromMidnight(_ w: World) {
+        let zone = TimeZone(identifier: "UTC") ?? .gmt
+        let left = DailyShare.nextMidnight(w.clock.now, timeZone: zone).timeIntervalSince(w.clock.now)
+        if left < 7200 { w.clock.advance(left + 3600) }
+    }
+
     private func usageTexts(_ w: World) throws -> [String] {
         try w.store.events(afterId: 0).filter { $0.kind == .usage }.map(\.text)
     }
@@ -239,5 +247,164 @@ import Testing
             try db.execute(sql: "UPDATE ownerSettings SET pacingPreset = 'bogus' WHERE id = 1")
         }
         #expect(try store.pacingPreset() == .conservative)
+    }
+
+    // MARK: Fix round 1
+
+    /// Important 1 (controller ruling 2): the ceiling caps model turns only. With two turns holding conservative's ceiling, an
+    /// approved item still merges (the merge step keeps the engine's own caps).
+    @Test func ceilingLeavesMergesTheirSlots() async throws {
+        let m = try MergeFixture()
+        let i = try await m.verified()
+        try m.store.setPacingPreset(.conservative)
+        let hold = Gate()
+        m.world.fake.defaultScript = .init(gate: hold)
+        for a in [m.eng2, m.eng3] { try m.world.dm(m.company, a) }
+        let before = m.world.fake.requests.count
+        await m.world.orchestrator.tick()
+        #expect(await eventually { m.world.fake.requests.count >= before + 2 })
+        #expect(await m.world.orchestrator.runningCount() == 2, "the ceiling is full")
+        try m.approve(i)
+        var landed = false
+        for _ in 0..<20 where !landed {
+            await m.world.orchestrator.tick()
+            landed = await eventually(within: 5) { (try? m.fresh(i).status) == .done }
+        }
+        #expect(landed, "the merge ran beside two turns at the ceiling")
+        #expect(await m.world.orchestrator.runningCount() == 2)
+        hold.open()
+        try await m.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+    }
+
+    /// Important 1: a running check does not take a model turn's slot under the ceiling.
+    @Test func runningCheckKeepsTurnSlots() async throws {
+        let m = try MergeFixture()
+        try m.store.setPacingPreset(.conservative)
+        m.world.checks.gate(true)
+        let i = try m.item()
+        try m.claimAndSubmit(i)
+        await m.world.orchestrator.tick()
+        #expect(await eventually { m.world.checks.inFlight == 1 }, "the check runs")
+        let hold = Gate()
+        m.world.fake.defaultScript = .init(gate: hold)
+        for a in [m.eng2, m.eng3] { try m.world.dm(m.company, a) }
+        await m.world.orchestrator.tick()
+        #expect(await eventually { m.world.fake.requests.count >= 2 })
+        #expect(await m.world.orchestrator.runningCount() == 2, "two turns beside the check")
+        #expect(m.world.checks.inFlight == 1)
+        m.world.checks.gate(false)
+        hold.open()
+        try await m.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+    }
+
+    /// Important 2: once closed, the daily share stays closed until the owner's midnight: a later snapshot without the weekly
+    /// window (as the engine writes on a 429) never reopens it.
+    @Test func dailyShareStaysClosedWithoutAWeeklyReading() async throws {
+        let w = try world(.conservative)
+        awayFromMidnight(w)
+        let c = try w.company("Acme", mode: .max)
+        let a = try w.hire(c, "eng", role: "engineer")
+        try weekly(w, 0.20)
+        try weekly(w, 0.40)
+        await w.orchestrator.tick()
+        #expect(await w.orchestrator.dailyShareClosed(companyId: c.id, now: w.clock.now))
+        try w.store.saveRateLimit(RateLimitInfo(status: "rejected", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
+                                                fiveHourUtilization: nil, sevenDayUtilization: nil, observedAt: w.clock.now))
+        w.clock.advance(20 * 60)                 // past the 15-minute fallback of that reading
+        try w.dm(c, a)
+        try await w.cycle()
+        try await w.cycle()
+        #expect(w.fake.requests.isEmpty, "a reading without the weekly window keeps the share closed")
+        #expect(try usageTexts(w).filter { $0.hasPrefix("daily share used") }.count == 1)
+    }
+
+    /// Important 2: a weekly reset during the day (the baseline drops) clears the closure.
+    @Test func dailyShareReopensOnAWeeklyReset() async throws {
+        let w = try world(.conservative)
+        let c = try w.company("Acme", mode: .max)
+        let a = try w.hire(c, "eng", role: "engineer")
+        try weekly(w, 0.20)
+        try weekly(w, 0.40)
+        try w.dm(c, a)
+        try await w.cycle()
+        #expect(w.fake.requests.isEmpty)
+        try weekly(w, 0.01)                      // the week rolled over: the day's baseline drops
+        try await w.cycle()
+        #expect(w.fake.requests.map(\.agent.name) == ["eng"])
+    }
+
+    /// Important 3: the mode policy sees what the tick applies — the daily share closed is a closed pace, and conservative's
+    /// threshold lowers the five-hour effort step; standard reads today's values.
+    @Test func modePolicySeesTheDailyShare() async throws {
+        let w = try world(.conservative)
+        let c = try w.company("Acme", mode: .max)
+        let a = try w.hire(c, "eng", role: "engineer")
+        func inputs() throws -> ModeInputs {
+            let company = try #require(try w.store.company(id: c.id))
+            return w.orchestrator.modeInputs(kind: .work, agent: a, company: company,
+                                             template: w.store.catalog.template(role: a.role, pack: company.packId),
+                                             deciding: ModelContext(), facts: nil, hasItem: false, itemBudget: false,
+                                             sessionModel: nil, sessionTokens: 0)
+        }
+        try weekly(w, 0.20)
+        #expect(try inputs().pace != .closed)
+        #expect(try inputs().fiveHourHigh == 0.50)
+        try weekly(w, 0.40)
+        await w.orchestrator.tick()
+        #expect(try inputs().pace == .closed, "the tick closed the company: the policy sees it closed")
+        try w.store.setPacingPreset(.standard)
+        await w.orchestrator.tick()
+        #expect(try inputs().pace != .closed)
+        #expect(try inputs().fiveHourHigh == ModePolicy.fiveHourHigh)
+    }
+
+    /// Important 4: `brahma why` names a closed daily share in plain words.
+    @Test func whyNamesTheDailyShare() async throws {
+        let w = try world(.conservative)
+        let c = try w.company("Acme", mode: .max)
+        try weekly(w, 0.20)
+        try weekly(w, 0.40)
+        let zone = try #require(TimeZone(identifier: "UTC"))
+        let resumes = w.store.formatTime(DailyShare.nextMidnight(w.clock.now, timeZone: zone))
+        let why = try w.store.stallReport(companyId: c.id, now: w.clock.now)
+        #expect(why.reasons.first == "paused: today's share of the weekly limit is used; resumes \(resumes)", "\(why.reasons)")
+        try w.store.setPacingPreset(.standard)
+        #expect(!(try w.store.stallReport(companyId: c.id, now: w.clock.now)).reasons.contains { $0.contains("today's share") })
+    }
+
+    /// Important 3: Ultra's gates read the preset — its five-hour threshold lowers gate 6, its reserve and burst gate 5's weekly
+    /// allowance, its daily share gate 5's room today. A fan-out standard approves, conservative refuses.
+    @Test func conservativeRefusesAnUltraRunStandardApproves() throws {
+        let store = try Store.inMemory()
+        try store.setOwnerTimeZone("UTC")
+        let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
+                                              fiveHourUtilization: 0.5, sevenDayUtilization: 0.20, observedAt: now,
+                                              sevenDayResetsAt: now.addingTimeInterval(3.5 * 86_400)))
+        func inputs(_ preset: PacingPresetName) throws -> UltraGateInputs {
+            try store.setPacingPreset(preset)
+            return store.ultraGateInputs(company: company, profile: .sandboxed, fingerprint: nil, running: 0, now: now)
+        }
+        let standard = try inputs(.standard), conservative = try inputs(.conservative)
+        #expect(standard.pacedFiveHour == nil && standard.dailyShareLeft == nil)
+        #expect(standard.allowedWeek == UsageGate.pace(try store.latestRateLimit(), reserve: 0.3, now: now)?.allowed, "today's allowance")
+        #expect(conservative.pacedFiveHour == 0.60)
+        #expect(conservative.allowedWeek == UsageGate.pace(try store.latestRateLimit(), reserve: 0.5, now: now)?.allowed)
+        #expect(conservative.dailyShareLeft == DailyShare.share(reserve: 0.5, burst: 0.05), "nothing used since the day's baseline")
+
+        // A full run at 50% of five hours projects to 65%: under the gate's own 85%, over conservative's 60%.
+        var g = passingUltraGates()
+        g.freshFiveHourUtil = 0.50
+        #expect(UltraGate.failures(.full, g).isEmpty, "standard approves")
+        g.pacedFiveHour = conservative.pacedFiveHour
+        g.dailyShareLeft = conservative.dailyShareLeft
+        #expect(UltraGate.failures(.full, g).map(\.gate) == [6], "\(UltraGate.failures(.full, g))")
+        g.freshFiveHourUtil = 0.30
+        #expect(UltraGate.failures(.full, g).isEmpty)
+        g.dailyShareLeft = 0
+        #expect(UltraGate.failures(.full, g).map(\.reason) == ["today's share of the weekly limit is used"])
+        g.dailyShareLeft = 0.01          // $15 is 1.5% of the week: more than today's room
+        #expect(UltraGate.failures(.full, g).first?.reason.hasPrefix("the run would pass today's share") == true)
     }
 }

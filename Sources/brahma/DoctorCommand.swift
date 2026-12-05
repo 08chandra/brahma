@@ -13,11 +13,13 @@ struct Doctor: AsyncParsableCommand {
         let (store, paths) = try openStore()
         let hook = Bundle.main.executablePath ?? CommandLine.arguments[0]
         let sandbox = Orchestrator.ownerSandboxRunner(store: store, paths: paths)
-        let report = await BrahmaCore.Doctor.run(claudePath: ExtLint.claudePath() ?? "claude", runner: ClaudeProcessRunner(),
+        var report = await BrahmaCore.Doctor.run(claudePath: ExtLint.claudePath() ?? "claude", runner: ClaudeProcessRunner(),
                                                  hookExecutable: hook, sandbox: sandbox,
                                                  canary: SandboxCanary(environment: .owner, sandbox: sandbox, hookExecutable: hook,
                                                                        baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)),
                                                  canaryPaths: paths)
+        // Plan X1 Task 15: the pacing preset joins the report, so the saved probe carries it (a warning on full; never a failure).
+        report.items.append(BrahmaCore.Doctor.pacingItem(store.activePacing(), ownerReserve: 1 - store.weeklyShare()))
         try? store.saveProbe(report)
         for item in report.items {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
@@ -25,10 +27,6 @@ struct Doctor: AsyncParsableCommand {
         if let item = BrahmaCore.Doctor.planTierItem(configured: store.planTier(), reported: report.reportedSubscription) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }
-        // Plan X1 Task 15: the pacing preset (a warning on full; never fails the doctor). Unreadable: conservative, as the engine.
-        let pacing = PacingPreset.named((try? store.pacingPreset()) ?? .conservative)
-        let pacingItem = BrahmaCore.Doctor.pacingItem(pacing, ownerReserve: 1 - store.weeklyShare())
-        print("\(pacingItem.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(pacingItem.name)  \(safe(pacingItem.detail))")
         // F9 (Task 14u): why Ultra cannot run, per running company (informational; never fails the doctor).
         let fingerprint = try? CLIFingerprint.of(claudePath: ExtLint.claudePath() ?? "claude").key
         for company in (try? store.companies()) ?? [] where company.status == .running {

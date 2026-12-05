@@ -8,6 +8,9 @@ extension Store {
         // Plan X1 Task 14 (fix round 1): a fallback company whose subscription is closed runs on its key while its anthropic caps
         // are open — the subscription's gate and pace are not what holds it then (as the usage step decides).
         let onKey = try fallbackOnKey(companyId: companyId, now: now)
+        // Plan X1 Task 15: the usage step's view under the pacing preset (its threshold, reserve and burst).
+        let preset = activePacing()
+        let weeklyShare = weeklyShare()
         let input = try writer.read { db -> StallInput in
             guard let company = try Company.fetchOne(db, key: companyId) else { throw StoreError.notFound }
             var input = StallInput()
@@ -27,10 +30,10 @@ extension Store {
                 input.doctorDetail = report.items.first { $0.status == .fail }.map { "\($0.name): \($0.detail)" } ?? "failed"
             }
             let info = try Store.latestRateLimit(db: db)
-            let share = try Double.fetchOne(db, sql: "SELECT weeklyShare FROM ownerSettings WHERE id = 1") ?? 0.7
-            input.usage = UsageGate.evaluateFiveHour(info, mode: company.usageMode, now: now)
+            input.usage = UsageGate.evaluateFiveHour(info, mode: company.usageMode, now: now, threshold: preset.fiveHourThreshold(company.usageMode))
             input.overageAllowed = info.map { $0.overageStatus == "allowed" || $0.isUsingOverage } ?? false
-            input.pace = UsageGate.pace(info, reserve: company.ownerReserve ?? (1 - share), now: now)
+            input.pace = UsageGate.pace(info, reserve: preset.reserve(today: company.ownerReserve ?? (1 - weeklyShare)), now: now,
+                                        burst: preset.weeklyBurst)
             // Plan X1 Task 14: an api-key company never waits on the subscription (its caps are said below).
             if company.billingMode == .apiKey || onKey { input.usage = .open; input.pace = nil; input.overageAllowed = false }
 
@@ -71,6 +74,12 @@ extension Store {
             return input
         }
         var report = StallExplainer.explain(input, timeZone: ownerTimeZone(), now: now)
+        // Plan X1 Task 15: a closed daily share (conservative pacing), in plain words, first among the usage reasons.
+        if let company = try company(id: companyId), company.billingMode != .apiKey, !onKey,
+           let reading = dailyShareReading(company, preset: preset, info: try latestRateLimit(), now: now),
+           case .closed(let until) = reading.decision {
+            report.reasons.insert(DailyShare.pausedText(resumes: formatTime(until)), at: 0)
+        }
         // Plan X1 Task 14: billing — the provider policy, and every reached cap (`<provider> daily cap reached ($x of $y); resets
         // <time>`), a usage closure of the company's gateway turns.
         report.reasons.append(contentsOf: try billingReasons(companyId: companyId, now: now))
@@ -88,7 +97,8 @@ extension Store {
     func fallbackOnKey(companyId: String, now: Date) throws -> Bool {
         guard let company = try company(id: companyId), company.billingMode == .fallback else { return false }
         let allowed = try subscriptionAllowed()
-        let fiveHour = UsageGate.evaluateFiveHour(try latestRateLimit(), mode: company.usageMode, now: now)
+        let fiveHour = UsageGate.evaluateFiveHour(try latestRateLimit(), mode: company.usageMode, now: now,
+                                                  threshold: activePacing().fiveHourThreshold(company.usageMode))
         guard !allowed || fiveHour != .open else { return false }
         return try providerSpendState(companyId: companyId, provider: LaunchAuth.anthropic, now: now) == .open
     }

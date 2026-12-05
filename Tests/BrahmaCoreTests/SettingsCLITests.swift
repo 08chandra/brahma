@@ -147,6 +147,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         let store = try Store(path: ownerPaths(home).database.path)
+        try store.setPacingPreset(.standard)   // today's reserve and burst (X1 Task 15's conservative default has PacingCommandTests)
         let now = Date()
         try store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
                                               fiveHourUtilization: 0.1, sevenDayUtilization: 0.9, observedAt: now,
@@ -163,6 +164,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         let store = try Store(path: ownerPaths(home).database.path)
+        try store.setPacingPreset(.standard)   // today's reserve and burst (X1 Task 15's conservative default has PacingCommandTests)
         let now = Date()
         // Halfway through the week at 30% used: on pace at the default reserve, ahead at a 0.8 reserve.
         try store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,

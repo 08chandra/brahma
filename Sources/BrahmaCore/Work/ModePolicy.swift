@@ -289,6 +289,9 @@ public struct ModeInputs: Equatable, Sendable {
     public var planTier: PlanTier = .max5x
     public var pace: PaceState = .onPace
     public var fiveHourUtil: Double? = nil
+    /// The five-hour use at which `Task` is off and effort drops a step: `ModePolicy.fiveHourHigh`, lowered by the pacing preset
+    /// to ten points under its threshold (Plan X1 Task 15, `ModePolicy.fiveHourHigh(_:)`).
+    public var fiveHourHigh: Double = ModePolicy.fiveHourHigh
     /// `overageStatus == "allowed"` or `isUsingOverage`.
     public var overageAllowed = false
     public var subagentGate = false
@@ -384,6 +387,12 @@ public enum ModePolicy {
     public static let reviewSpendShare = 0.25
     /// Five-hour utilization at which `Task` is off and effort drops a step.
     public static let fiveHourHigh = 0.85
+
+    /// Plan X1 Task 15: `fiveHourHigh` under a pacing preset — ten points under the preset's five-hour threshold when that is
+    /// lower (conservative: 50%); without one (standard), today's 85%.
+    public static func fiveHourHigh(_ preset: PacingPreset) -> Double {
+        min(fiveHourHigh, (preset.fiveHourThreshold ?? 1) - 0.10)
+    }
     public static let replanRejections = 2
     public static let escalationFailures = 2
 
@@ -545,7 +554,7 @@ public enum ModePolicy {
         default:
             break
         }
-        if let u = i.fiveHourUtil, u >= fiveHourHigh {
+        if let u = i.fiveHourUtil, u >= i.fiveHourHigh {
             subagentsAllowed = false
             effortSteps += 1
             reasons.append("5-hour use \(Int((u * 100).rounded()))%: effort −1")

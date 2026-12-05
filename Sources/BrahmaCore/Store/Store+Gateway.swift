@@ -71,8 +71,12 @@ extension Store {
 
     /// The owner-wide pacing preset; `conservative` when unset (or unreadable: the strictest preset).
     public func pacingPreset() throws -> PacingPresetName {
-        let raw = try writer.read { db in try String.fetchOne(db, sql: "SELECT pacingPreset FROM ownerSettings WHERE id = 1") }
-        return raw.flatMap(PacingPresetName.init(rawValue:)) ?? .conservative
+        try writer.read { db in try Store.pacingPresetName(db) }
+    }
+
+    /// In-transaction `pacingPreset()`.
+    static func pacingPresetName(_ db: Database) throws -> PacingPresetName {
+        try String.fetchOne(db, sql: "SELECT pacingPreset FROM ownerSettings WHERE id = 1").flatMap(PacingPresetName.init(rawValue:)) ?? .conservative
     }
 
     public func setPacingPreset(_ preset: PacingPresetName) throws {
@@ -104,9 +108,9 @@ extension Store {
     /// sets it; a later one only lowers it (the weekly window reset during the day). Unused share never carries over.
     static func recordDayStart(_ db: Database, util: Double, at: Date) throws {
         try ensureOwnerSettings(db)
-        guard let id = try String.fetchOne(db, sql: "SELECT timeZone FROM ownerSettings WHERE id = 1"), let zone = TimeZone(identifier: id) else {
-            throw SettingsError.invalid("the owner's time zone")
-        }
+        // The zone as `ownerTimeZone()` resolves it (an unknown id falls back the same way): never fails the snapshot.
+        let id = try String.fetchOne(db, sql: "SELECT timeZone FROM ownerSettings WHERE id = 1")
+        let zone = id.flatMap { TimeZone(identifier: $0) } ?? .current
         let day = DailyShare.day(at, timeZone: zone)
         if let current = try dayStart(db), current.date == day, util >= current.util { return }
         try db.execute(sql: "UPDATE ownerSettings SET dayStartUtil = ?, dayStartDate = ? WHERE id = 1", arguments: [util, day])

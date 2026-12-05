@@ -363,6 +363,9 @@ extension AppModel {
         guard let companyId = selectedCompanyId, let owner else { return }
         let store = self.store, vault = self.secretVault, now = clock(), tz = ownerTimeZone
         let usage = snapshot.usage, mode = selectedCompany?.company.usageMode ?? .balanced
+        // Plan X1 Task 15: the gate as the usage step applies it under the pacing preset.
+        let preset = snapshot.work.pacing, reserve = snapshot.work.pacedReserve
+        let dailyClosed = snapshot.work.dailyShare?.decision
         do {
             let (chips, usageLine) = try await Task.detached { () -> ([WaitingChip], OwnerRequestUsage) in
                 let known = try store.knownSecretValues(companyId: companyId, vault: vault)
@@ -379,7 +382,11 @@ extension AppModel {
                         let turn = try store.lastTurn(agentId: id)
                         let running = turn.flatMap { $0.outcome == .inProgress && $0.endedAt == nil ? $0 : nil }
                         let eta = ShowETA.text(agent: agent, running: running, recentDurations: try store.recentTurnDurations(agentId: id),
-                                               gate: UsageGate.evaluate(usage, mode: mode, now: now), now: now, tz: tz)
+                                               gate: dailyClosed.flatMap { $0 == .open ? nil : $0 }
+                                                   ?? UsageGate.evaluateParts(usage, mode: mode, now: now, reserve: reserve,
+                                                                              threshold: preset.fiveHourThreshold(mode),
+                                                                              burst: preset.weeklyBurst).combined,
+                                               now: now, tz: tz)
                         chips.append(chip("@\(agent.name) · \(eta): \(r.query)"))
                     }
                 }

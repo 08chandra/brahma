@@ -46,10 +46,17 @@ import Testing
             let today = override ?? (1 - share)
             let five = Double.random(in: 0...1, using: &rng)
             let week = Double.random(in: 0...1, using: &rng)
-            let info = RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
-                                     fiveHourUtilization: five, sevenDayUtilization: week, observedAt: now,
-                                     fiveHourResetsAt: now.addingTimeInterval(Double.random(in: 60...18_000, using: &rng)),
-                                     sevenDayResetsAt: now.addingTimeInterval(Double.random(in: 3600...(7 * 86_400), using: &rng)))
+            // Fix round 1: every status, overage in use or allowed, hard limits with and without a reset, stale observations.
+            let status = ["allowed", "allowed_warning", "rejected"].randomElement(using: &rng)!
+            let resetsAt: Date? = Bool.random(using: &rng) ? now.addingTimeInterval(Double.random(in: -3600...18_000, using: &rng)) : nil
+            let observed = now.addingTimeInterval(-Double.random(in: 0...3600, using: &rng))
+            let info = RateLimitInfo(status: status, resetsAt: resetsAt,
+                                     rateLimitType: ["five_hour", "seven_day", nil].randomElement(using: &rng)!,
+                                     isUsingOverage: Int.random(in: 0..<5, using: &rng) == 0,
+                                     fiveHourUtilization: Bool.random(using: &rng) ? five : nil, sevenDayUtilization: week, observedAt: observed,
+                                     fiveHourResetsAt: Bool.random(using: &rng) ? now.addingTimeInterval(Double.random(in: -600...18_000, using: &rng)) : nil,
+                                     sevenDayResetsAt: now.addingTimeInterval(Double.random(in: 3600...(7 * 86_400), using: &rng)),
+                                     overageStatus: ["allowed", "rejected", nil].randomElement(using: &rng)!)
             func gate(_ p: PacingPreset) -> UsageGate.Evaluation {
                 UsageGate.evaluateParts(info, mode: mode, now: now, reserve: p.reserve(today: today),
                                         threshold: p.fiveHourThreshold(mode), burst: p.weeklyBurst)
@@ -77,6 +84,54 @@ import Testing
         #expect(PacingPreset.conservative.fiveHourThreshold(.max) == 0.60)
         #expect(PacingPreset.conservative.reserve(today: 0.3) == 0.5)
         #expect(PacingPreset.conservative.reserve(today: 0.8) == 0.8, "a larger company or owner reserve wins")
+    }
+
+    /// Fix round 1: the gate cases of `SchedulerTests` (the usage-gate tests), each evaluated with `standard`'s parameters,
+    /// give today's answers.
+    @Test func existingGateCasesUnderStandard() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func std(_ i: RateLimitInfo?, _ mode: UsageMode, at: Date = now) -> UsageDecision {
+            let s = PacingPreset.standard
+            return UsageGate.evaluateParts(i, mode: mode, now: at, reserve: s.reserve(today: UsageGate.defaultReserve),
+                                           threshold: s.fiveHourThreshold(mode), burst: s.weeklyBurst).combined
+        }
+        func info(status: String = "allowed", resetsAt: Date? = now.addingTimeInterval(3600), overage: Bool = false,
+                  util: Double? = 0.1) -> RateLimitInfo {
+            RateLimitInfo(status: status, resetsAt: resetsAt, rateLimitType: "five_hour", isUsingOverage: overage,
+                          fiveHourUtilization: util, sevenDayUtilization: 0.2, observedAt: now)
+        }
+        let reset = now.addingTimeInterval(3600), fallback = now.addingTimeInterval(900)
+        #expect(std(info(status: "rejected"), .max) == .closed(until: reset))
+        #expect(std(info(overage: true), .max) == .closed(until: reset))
+        #expect(std(info(util: 0.85), .low) == .closed(until: reset))
+        #expect(std(info(util: 0.85), .max) == .open)
+        #expect(std(info(util: 0.80), .low) == .closed(until: reset))
+        #expect(std(info(status: "rejected", resetsAt: now.addingTimeInterval(-1)), .max) == .closed(until: fallback))
+        #expect(std(info(resetsAt: now.addingTimeInterval(-1), overage: true), .max) == .closed(until: fallback))
+        #expect(std(info(resetsAt: now.addingTimeInterval(-1), util: 0.99), .low) == .closed(until: fallback))
+        #expect(std(nil, .low) == .open)
+        #expect(std(info(status: "rejected", resetsAt: nil), .max) == .closed(until: fallback))
+        #expect(std(info(resetsAt: nil, util: nil), .low) == .open)
+        #expect(std(info(status: "rejected", resetsAt: now.addingTimeInterval(300)), .max, at: now.addingTimeInterval(300)) == .open)
+        let warning = RateLimitInfo(status: "allowed_warning", resetsAt: now.addingTimeInterval(3 * 86400), rateLimitType: "seven_day",
+                                    isUsingOverage: false, fiveHourUtilization: 0.3, sevenDayUtilization: 0.40, observedAt: now,
+                                    fiveHourResetsAt: now.addingTimeInterval(7200), sevenDayResetsAt: now.addingTimeInterval(3 * 86400))
+        for mode in UsageMode.allCases { #expect(std(warning, mode) == .open) }
+        var hot = warning; hot.fiveHourUtilization = 0.85
+        #expect(std(hot, .low) == .closed(until: now.addingTimeInterval(7200)))
+        #expect(std(hot, .max) == .open)
+        hot.fiveHourResetsAt = nil
+        #expect(std(hot, .low) == .closed(until: now.addingTimeInterval(900)))
+        let rejected = RateLimitInfo(status: "rejected", resetsAt: now.addingTimeInterval(5 * 3600), rateLimitType: "seven_day",
+                                     isUsingOverage: false, fiveHourUtilization: 0.2, sevenDayUtilization: 1.0, observedAt: now,
+                                     fiveHourResetsAt: now.addingTimeInterval(600), sevenDayResetsAt: now.addingTimeInterval(5 * 3600))
+        for mode in UsageMode.allCases { #expect(std(rejected, mode) == .closed(until: now.addingTimeInterval(5 * 3600))) }
+        let stale = RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
+                                  fiveHourUtilization: 0.99, sevenDayUtilization: nil, observedAt: now)
+        #expect(std(stale, .low, at: now.addingTimeInterval(60)) == .closed(until: now.addingTimeInterval(900)))
+        #expect(std(stale, .low, at: now.addingTimeInterval(900)) == .open)
+        var withReset = stale; withReset.fiveHourResetsAt = now.addingTimeInterval(4 * 3600)
+        #expect(std(withReset, .low, at: now.addingTimeInterval(3600)) == .closed(until: now.addingTimeInterval(4 * 3600)))
     }
 
     @Test func fullReserveFloor() {

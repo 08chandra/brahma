@@ -12,6 +12,9 @@ public struct SchedulerConfig: Sendable {
     public var ownerReserve: Double = UsageGate.defaultReserve
     /// Engine-run checks in flight at once. They count against the same safety cap as turns (`otherChildren`).
     public var maxConcurrentChecks: Int = 2
+    /// Plan X1 Task 15: the pacing preset's ceiling on model turns, across all companies and both auth routes (nil: none, as
+    /// before). It bounds turns only: checks, merges, smoke runs and releases never count against it, nor it against them.
+    public var turnCeiling: Int? = nil
 
     public init() {}
 
@@ -50,6 +53,12 @@ public enum Scheduler {
         return max(min(hard - running - otherChildren, safety - running - otherChildren - safetyOnly), 0)
     }
 
+    /// Model turns that may still start under the pacing preset's ceiling (`SchedulerConfig.turnCeiling`), with `runningTurns`
+    /// in flight; unbounded without one.
+    public static func turnRoom(config: SchedulerConfig, runningTurns: Int) -> Int {
+        config.turnCeiling.map { max(0, $0 - runningTurns) } ?? .max
+    }
+
     /// Pure: picks which ready agents to start now. Weighted round-robin across companies, bounded by the
     /// global cap (min of hard and safety caps) and each company's usage-mode cap.
     ///
@@ -71,8 +80,10 @@ public enum Scheduler {
                               pressure: MemoryPressure = .normal, held: Bool = false,
                               paceClosed: Set<String> = [], paceStrict: Set<String> = [],
                               ownerRequestAgentIds: Set<String> = [], gatewayAgents: Set<String> = []) -> [Agent] {
-        var globalFree = freeSlots(config: config, running: runningByCompany.values.reduce(0, +), otherChildren: otherChildren,
-                                   safetyOnly: safetyOnly, pressure: pressure, held: held)
+        let runningTurns = runningByCompany.values.reduce(0, +)
+        var globalFree = min(freeSlots(config: config, running: runningTurns, otherChildren: otherChildren,
+                                       safetyOnly: safetyOnly, pressure: pressure, held: held),
+                             turnRoom(config: config, runningTurns: runningTurns))
         if globalFree <= 0 { return [] }
 
         var companies: [String: Company] = [:]

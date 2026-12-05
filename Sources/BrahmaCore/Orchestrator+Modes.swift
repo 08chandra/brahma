@@ -24,12 +24,16 @@ extension Orchestrator {
         // The configured plan tier always (owner answer Q-M1); the CLI's report only earns a doctor warning.
         i.planTier = store.planTier()
         let now = clock()
+        // Plan X1 Task 15: the pacing preset's reserve, burst and threshold, and its daily share (closed: the pace is closed for
+        // the policy, as the tick holds the company), as the usage step applies them; standard is today's reading.
+        let preset = pacingPreset()
+        i.fiveHourHigh = ModePolicy.fiveHourHigh(preset)
         if let info = try? store.latestRateLimit() {
             i.fiveHourUtil = info.fiveHourUtilization
             i.overageAllowed = info.overageStatus == "allowed" || info.isUsingOverage
-            let reserve = company.ownerReserve ?? (1 - store.weeklyShare())
-            i.pace = UsageGate.pace(info, reserve: reserve, now: now)?.state ?? .onPace
+            i.pace = store.pacedPace(company, preset: preset, info: info, now: now)?.state ?? .onPace
         }
+        if dailyShareClosed(companyId: company.id, now: now) { i.pace = .closed }
         i.opusScarce = (try? store.opusScarce(now: now)) ?? false
         i.calibration = (try? store.modeCalibration()) ?? ModeCalibration()
         // The sub-agent gate (Task 14u): the sandboxed profile, and L-2, V-2 or V-8, V-3 and V-5 passed for this CLI build and the

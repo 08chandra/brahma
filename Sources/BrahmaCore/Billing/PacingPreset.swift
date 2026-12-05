@@ -138,6 +138,30 @@ public enum DailyShare {
         util - dayStartUtil >= share(reserve: reserve, burst: burst) ? .closed(until: dayEnd) : .open
     }
 
+    /// Where today's share stands, from the weekly reading and the day's baseline (`dayStartUtil` recorded on `dayStartDate`).
+    public struct Reading: Equatable, Sendable {
+        /// Of the week, since the day's baseline.
+        public var used: Double
+        /// The day's share of the week (`(1 − reserve) / 7 + burst`).
+        public var share: Double
+        /// When the share reopens: the owner's next midnight.
+        public var dayEnd: Date
+        public var left: Double { share - used }
+        public var decision: UsageDecision { used >= share ? .closed(until: dayEnd) : .open }
+    }
+
+    /// Today's reading under `preset`: nil when the preset has no daily share, there is no weekly reading, or the baseline is
+    /// not of the owner's current day (no snapshot yet today).
+    public static func reading(_ preset: PacingPreset, util: Double?, dayStartUtil: Double?, dayStartDate: String?, reserve: Double,
+                               timeZone: TimeZone, now: Date) -> Reading? {
+        guard let share = preset.dailyShare(reserve: reserve), let util, let start = dayStartUtil,
+              dayStartDate == day(now, timeZone: timeZone) else { return nil }
+        return Reading(used: util - start, share: share, dayEnd: nextMidnight(now, timeZone: timeZone))
+    }
+
+    /// `brahma why`'s line for a closed share: "paused: today's share of the weekly limit is used; resumes <time>".
+    public static func pausedText(resumes: String) -> String { "paused: today's share of the weekly limit is used; resumes \(resumes)" }
+
     /// The owner-calendar day of `date` in `timeZone`, as `yyyy-MM-dd` (the stored `dayStartDate`).
     public static func day(_ date: Date, timeZone: TimeZone) -> String {
         let parts = calendar(timeZone).dateComponents([.year, .month, .day], from: date)

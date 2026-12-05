@@ -152,11 +152,12 @@ extension Orchestrator {
     func ultraFreeSlots(company: Company, includingAsking: Bool) -> Int {
         var cfg = config
         cfg.planTier = store.planTier()
-        cfg.hardCap = pacingPreset().hardCap(cfg.hardCap)  // Plan X1 Task 15: the pacing preset's ceiling, as the tick applies it
+        cfg.turnCeiling = pacingPreset().concurrency  // Plan X1 Task 15: the pacing preset's turn ceiling, as the tick applies it
         let own = includingAsking ? 1 : 0
         let companyFree = cfg.modeCap(company.usageMode) - max(0, companyRunning(company.id) - own)
-        let globalFree = Scheduler.freeSlots(config: cfg, running: max(0, runningCount() - own), otherChildren: otherChildren,
-                                             pressure: memory.current)
+        let globalFree = min(Scheduler.freeSlots(config: cfg, running: max(0, runningCount() - own), otherChildren: otherChildren,
+                                                 pressure: memory.current),
+                             Scheduler.turnRoom(config: cfg, runningTurns: max(0, runningCount() - own)))
         return min(companyFree, globalFree)
     }
 

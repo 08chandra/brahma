@@ -4,7 +4,7 @@ import BrahmaCore
 
 struct SettingsGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "settings", abstract: "Owner-wide settings: time zone, plan tier, weekly share and model prices.",
+        commandName: "settings", abstract: "Owner-wide settings: time zone, plan tier, weekly share, pacing and model prices.",
         subcommands: [TimeZoneSetting.self, Plan.self, Share.self, HotPaths.self, AutoMerge.self, AutoMergePaths.self, UltraShare.self,
                       ModelPrice.self, ProviderPolicy.self, Pacing.self])
 

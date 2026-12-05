@@ -87,6 +87,7 @@ struct LiveSmokeTests {
             companyId: company.id, channel: "general", from: .owner,
             text: "@alice send @bob a DM saying \"ping\". @bob, when you get a DM from alice, reply to her by DM with \"pong\". Then both stop.")
 
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(
             store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
             mcpExecutable: try brahmaExecutable())
@@ -155,6 +156,7 @@ struct LiveSmokeTests {
         _ = try RepoImport.onboard(store: store, company: try #require(try store.company(id: company.id)), staged: staged)
         _ = try MessageRouter(store: store).sendDM(companyId: company.id, from: .owner, to: "eng", text: "Post 'hello' to #general.")
 
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
                                         mcpExecutable: try brahmaExecutable())
         try await orchestrator.start()
@@ -276,6 +278,7 @@ struct LiveSmokeTests {
             companyId: company.id, from: .owner, to: "eng",
             text: "Claim \(item.key) with claim_lease, work in the worktree it gives you, make its check pass, then call submit_for_review.")
 
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp)
         try await orchestrator.start()
         let loop = Task { await orchestrator.runForever(interval: .milliseconds(500)) }
@@ -415,6 +418,7 @@ struct LiveSmokeTests {
             text: "Claim \(item.key) with claim_lease, work in the worktree it gives you, make its check pass, then call submit_for_review.")
 
         // 6. The real engine until the item is done.
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp, vault: vault, releaseDeps: releaseDeps,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
         try await orchestrator.start()
@@ -583,6 +587,7 @@ struct LiveSmokeTests {
 
         // The turns' `brahma mcp` children read the temp home's file vault (never a Keychain): the choice rides in each turn's
         // MCP config through `mcpEnvironment`, not in this process's environment, so a parallel test cannot change it.
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
                                         mcpExecutable: mcp, vault: secretVault,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
@@ -840,6 +845,7 @@ struct LiveSmokeTests {
         let platform = SandboxRunners.platformDefault(baseline: { Orchestrator.checkBaseline(store: store, paths: paths) }, proxies: proxies)
         let releaseDeps = ReleaseDependencies(sandbox: DevHostSandbox(base: platform, hostDir: hostDir), http: URLSessionHTTPProbe(),
                                               adapters: { _ in adapter })
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp, vault: vault, releaseDeps: releaseDeps,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
         monitor.set(phase: "engine start")

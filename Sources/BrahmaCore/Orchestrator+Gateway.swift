@@ -327,6 +327,10 @@ extension Orchestrator {
         return out
     }
 
+    /// The model a re-decided subscription turn runs: the new decision's explicit Anthropic route, else the mode policy's own
+    /// (never the old class's route).
+    nonisolated static func turnModel(policy: String, auth: TurnAuth) -> String { auth.subscriptionModel ?? policy }
+
     /// The model the gateway serves the decision class with: the route's, or on Anthropic pass-through the class's Claude id.
     nonisolated static func routedModel(_ decided: DecidedAuth) -> (provider: String, model: String?)? {
         guard case .gateway(let provider, let aliases, let passThrough) = decided.auth else { return nil }

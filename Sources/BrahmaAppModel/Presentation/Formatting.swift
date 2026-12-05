@@ -63,8 +63,16 @@ public enum UsageText {
         pace.map { "7D \($0.text)" }
     }
 
-    public static func gateLine(_ info: RateLimitInfo?, mode: UsageMode, now: Date, timeZone: TimeZone = .current) -> String? {
-        guard case .closed(let until) = UsageGate.evaluate(info, mode: mode, now: now) else { return nil }
+    /// `preset`, `reserve` and `dailyShare`: the pacing preset's view (Plan X1 Task 15); the defaults are today's gate.
+    public static func gateLine(_ info: RateLimitInfo?, mode: UsageMode, now: Date, timeZone: TimeZone = .current,
+                                preset: PacingPreset = .standard, reserve: Double = UsageGate.defaultReserve,
+                                dailyShare: DailyShare.Reading? = nil) -> String? {
+        if case .closed(let until)? = dailyShare?.decision {
+            return "Today's share of the weekly limit is used — new turns resume at \(TimeText.hm(until, timeZone: timeZone))"
+        }
+        let gate = UsageGate.evaluateParts(info, mode: mode, now: now, reserve: reserve, threshold: preset.fiveHourThreshold(mode),
+                                           burst: preset.weeklyBurst).combined
+        guard case .closed(let until) = gate else { return nil }
         return "Usage limit — new turns resume at \(TimeText.hm(until, timeZone: timeZone))"
     }
 }

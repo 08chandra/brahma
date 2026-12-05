@@ -137,6 +137,7 @@ public enum DigestBuilder {
         let frozen = store.isFrozen(companyId: companyId)
         let week = weekStart(now: now, tz: tz)
         let share = store.weeklyShare()
+        let preset = store.activePacing()   // Plan X1 Task 15: the pace under the pacing preset, which the digest names
         var digest = Digest(companyName: company.name, date: now, timeZone: tz, periodStart: since, periodEnd: now)
 
         try store.writer.read { db in
@@ -220,7 +221,10 @@ public enum DigestBuilder {
 
             if let info = try Store.latestRateLimit(db: db) {
                 digest.sevenDayUtilization = info.sevenDayUtilization
-                digest.paceText = UsageGate.pace(info, reserve: company.ownerReserve ?? (1 - share), now: now)?.text
+                let reserve = preset.reserve(today: company.ownerReserve ?? (1 - share))
+                if let pace = UsageGate.pace(info, reserve: reserve, now: now, burst: preset.weeklyBurst) {
+                    digest.paceText = pace.text + ", " + preset.name.rawValue + " pacing"
+                }
             }
         }
         return digest

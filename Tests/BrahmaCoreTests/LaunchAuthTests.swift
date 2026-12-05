@@ -288,5 +288,8 @@ import Foundation
         #expect(back.auth == .subscription(model: nil), "and dropped again for a class with no route")
         #expect(Orchestrator.redecided(decided, class: .fast) == nil, "subscription to gateway: retried")
         #expect(Orchestrator.redecided(decided, class: .standard)?.auth == first, "the same auth")
+        // The launch then runs the new decision's route, or the policy's own model when the new class has none.
+        #expect(Orchestrator.turnModel(policy: "opus", auth: deep.auth) == Self.opus)
+        #expect(Orchestrator.turnModel(policy: "sonnet", auth: back.auth) == "sonnet", "never the old class's route")
     }
 }

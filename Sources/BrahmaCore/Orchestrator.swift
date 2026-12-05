@@ -67,6 +67,8 @@ public actor Orchestrator {
     var loggedPolicyClosed = Set<String>()
     /// Plan X1 Task 15: companies whose daily-share closure was logged (cleared when it reopens).
     var loggedDailyClosed = Set<String>()
+    /// Plan X1 Task 15 (fix round 1): the daily-share closures in force, sticky until the owner's midnight.
+    nonisolated let dailyClosures = DailyClosures()
     /// Whether this engine has put `running` probe requests of an earlier engine back in the queue (its first probe pass).
     var modelProbeRecovered = false
     /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
@@ -593,10 +595,11 @@ public actor Orchestrator {
         var cfg = config
         cfg.planTier = store.planTier()
         cfg.ownerReserve = 1 - store.weeklyShare()
-        // Plan X1 Task 15: the owner-wide pacing preset narrows the hard cap (every company and both auth routes together) and,
-        // below, the subscription's usage gate; read every tick like the tier and the share.
+        // Plan X1 Task 15: the owner-wide pacing preset caps model turns (every company and both auth routes together; checks,
+        // merges, smoke runs and releases keep the engine's own caps: fix round 1) and, below, narrows the subscription's usage
+        // gate; read every tick like the tier and the share.
         let preset = pacingPreset()
-        cfg.hardCap = preset.hardCap(cfg.hardCap)
+        cfg.turnCeiling = preset.concurrency
         let ownerZone = store.ownerTimeZone()
         let companies = try store.companies()
         // Turns, checks and merges in flight keep the Mac awake (and for a minute after the last one), if the owner allows it.
@@ -713,7 +716,7 @@ public actor Orchestrator {
         //    `select`, so raising the share, a company reserve or the plan tier reopens work at once and an agent that
         //    becomes critical-path is admitted without waiting for a stored blocker to expire.
         let info = try store.latestRateLimit()
-        let dayStart = try store.dayStart()
+        let dayStart = dayStartForTick()
         var decisions: [String: UsageDecision] = [:]
         var paceClosed = Set<String>()
         var paceStrict = Set<String>()
@@ -772,12 +775,9 @@ public actor Orchestrator {
             }
             // Task 15: the daily share (conservative), the short-window guard: it closes every subscription turn of the company,
             // the critical path included, until the owner's midnight. Re-evaluated every tick (nothing is persisted).
-            if case .closed(let dayEnd) = dailyShareDecision(preset, info: info, reserve: reserve, dayStart: dayStart, timeZone: ownerZone, now: now) {
+            if case .closed(let dayEnd) = dailyShareStep(company: c, preset: preset, info: info, reserve: reserve, dayStart: dayStart,
+                                                         timeZone: ownerZone, now: now) {
                 if case .closed(let earlier)? = decisions[c.id] { decisions[c.id] = .closed(until: max(earlier, dayEnd)) } else { decisions[c.id] = .closed(until: dayEnd) }
-                closeForDailyShare(company: c, until: dayEnd, used: (info?.sevenDayUtilization ?? 0) - (dayStart?.util ?? 0),
-                                   share: preset.dailyShare(reserve: reserve) ?? 0, now: now)
-            } else {
-                loggedDailyClosed.remove(c.id)
             }
             if case .closed(let paceUntil) = parts.pace {
                 paceClosed.insert(c.id)
@@ -849,9 +849,11 @@ public actor Orchestrator {
         // 6. Engine dispatch, after admission: only into the slots admission left over, and only for companies whose gate,
         //    pace and concurrency cap would let a new agent run. Leases are never reserved for agents admission would refuse.
         if !held {
-            let free = Scheduler.freeSlots(config: cfg, running: runningCount(), otherChildren: otherChildren,
-                                           safetyOnly: previewChildren + conciergeTasks.count,
-                                           pressure: pressure, held: held)
+            // Task 15: and only into the room the pacing preset's turn ceiling leaves.
+            let free = min(Scheduler.freeSlots(config: cfg, running: runningCount(), otherChildren: otherChildren,
+                                               safetyOnly: previewChildren + conciergeTasks.count,
+                                               pressure: pressure, held: held),
+                           Scheduler.turnRoom(config: cfg, runningTurns: runningCount()))
             var companyFree: [String: Int] = [:]
             for c in companies where c.status == .running && (decisions[c.id] ?? .open) == .open && !paceClosed.contains(c.id) {
                 companyFree[c.id] = max(cfg.modeCap(c.usageMode) - (runningByCompany[c.id] ?? 0), 0)
@@ -1335,12 +1337,12 @@ public actor Orchestrator {
                 keepModel = scope.itemId != nil && agent.model == "auto" && !mode.cacheBreak
                 applyRoutedModel()
             }
-            /// The mode policy's own model, before any route's (a re-decided auth applies its own route again).
-            func usePolicyModel() {
-                mode.model = selectedModel
-                model = selectedModel
-                sent.model = selectedModel
-                usedModel = selectedModel
+            /// The turn runs `m` (a re-decided auth's model, `Orchestrator.turnModel`).
+            func useModel(_ m: String) {
+                mode.model = m
+                model = m
+                sent.model = m
+                usedModel = m
                 modeDecision = mode
             }
             /// Plan X1 Task 14 (fix round 1): the subscription turn of an explicit `anthropic/<model>` route runs that model
@@ -1496,10 +1498,7 @@ public actor Orchestrator {
                     throw retry
                 }
                 decided = again
-                if again.auth != d.auth {
-                    usePolicyModel()
-                    applyRoutedModel()
-                }
+                if again.auth != d.auth { useModel(Self.turnModel(policy: selectedModel, auth: again.auth)) }
             }
             // A gateway turn's isolated config dir, checked before every gateway turn (Ruling 63): a link or a planted file refuses
             // the turn or quarantines the dir (a new one has no session).
