@@ -17,18 +17,23 @@ final class AutoCanary: SandboxCanaryRunning, @unchecked Sendable {
     private var _passes: Bool
     private var _keys: [SandboxCanaryKey] = []
     private var _specs: [SandboxCanary.TurnSpec?] = []
+    private var _verifiedShape: String?
     init(passes: Bool) { _passes = passes }
     var passes: Bool { get { lock.withLock { _passes } } set { lock.withLock { _passes = newValue } } }
+    /// A shape the run reports verifying instead of the asked key's (a canary turn that compiled differently: S7c fix round 1, M5).
+    var verifiedShape: String? { get { lock.withLock { _verifiedShape } } set { lock.withLock { _verifiedShape = newValue } } }
     var keys: [SandboxCanaryKey] { lock.withLock { _keys } }
     var shapes: [String] { keys.map(\.shape) }
     var specs: [SandboxCanary.TurnSpec?] { lock.withLock { _specs } }
 
     private func verdict(_ key: SandboxCanaryKey, spec: SandboxCanary.TurnSpec?) -> CanaryRun {
-        let ok = lock.withLock { _keys.append(key); _specs.append(spec); return _passes }
+        let (ok, shape) = lock.withLock { _keys.append(key); _specs.append(spec); return (_passes, _verifiedShape) }
+        var verified = key
+        if let shape { verified.shape = shape }
         return CanaryRun(items: [DoctorItem(name: "sandbox-backend", status: .pass, detail: "fake"),
                                  DoctorItem(name: "sandbox-canary", status: ok ? .pass : .fail, detail: ok ? "fake pass" : "fake leak"),
                                  DoctorItem(name: "sandbox-helpers", status: .pass, detail: "fake")],
-                         verified: key)
+                         verified: verified)
     }
 
     func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
@@ -262,7 +267,7 @@ struct AutoWorld {
         #expect(try store.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sandboxCanary") } == 0)
         let primary = try store.writer.read { db in try db.primaryKey("sandboxCanary").columns }
         #expect(primary == ["cliFingerprint", "settingsShape", "osVersion", "macOSBuild"])
-        #expect(store.holdClaudeUpdates() == false)
+        #expect(try store.holdClaudeUpdates() == false)
         #expect(store.testedClaude() == nil)
         // A pass now records the build and the CLI key; the newest row is the tested build.
         let key = SandboxCanaryKey(fingerprint: "fp2", shape: "s", osVersion: "o", macOSBuild: "25C56", cliVersion: "2.1.325")
@@ -279,5 +284,45 @@ struct AutoWorld {
         let exported = try DatabaseQueue(path: copy.path)
         #expect(try exported.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sandboxCanary") } == 0)
         try exported.close()
+    }
+
+    // MARK: S7c fix round 1
+
+    /// M5: a spec run that verified another shape than its key's (the cached compiled shape went stale) forgets that spec's
+    /// cached shape and drops the key from the engine's wants, so the next watch compiles the shape again.
+    @Test func staleSpecShapeIsForgotten() async throws {
+        let w = try AutoWorld(passes: true)
+        _ = try w.world.company("Open", profile: .workspace)
+        w.canary.verifiedShape = "another-shape"
+        try await w.start()
+        #expect(w.canary.keys.count == 1)
+        let key = try #require(w.canary.keys.first)
+        #expect(try w.rows() == 0, "a run that verified another shape records nothing")
+        #expect(await w.world.orchestrator.canarySpecShapes["standard"] == nil, "the stale compiled shape is forgotten")
+        #expect(await w.world.orchestrator.canaryWanted[key.text] == nil, "and its key is no longer wanted")
+        // The next refresh compiles the shape again and asks again.
+        w.canary.verifiedShape = nil
+        await w.world.orchestrator.canaryPrewarm()
+        try await w.idle()
+        #expect(await w.world.orchestrator.canarySpecShapes["standard"] != nil)
+        #expect(w.canary.keys.count == 2)
+        #expect(try w.rows() == 1)
+    }
+
+    /// M6: the watch does nothing until the engine's start ran the prewarm: a test (or engine) that ticks past
+    /// `canaryWatchSeconds` without `start()` never sees a canary it did not ask for.
+    @Test func watchWaitsForThePrewarm() async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0)
+        _ = try w.world.company("Vault", profile: .sandboxed)
+        await w.world.orchestrator.canaryWatch()
+        try await w.idle()
+        try await w.world.cycle(); try await w.idle()
+        #expect(w.canary.keys.isEmpty, "no watch before the prewarm")
+        try await w.start()
+        #expect(w.canary.keys.count == 1)
+        w.size.value += 1
+        await w.world.orchestrator.canaryWatch()
+        try await w.idle()
+        #expect(w.canary.keys.count == 2, "after the prewarm the watch runs")
     }
 }

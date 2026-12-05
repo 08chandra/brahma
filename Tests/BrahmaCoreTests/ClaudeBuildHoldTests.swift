@@ -83,9 +83,12 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     }
 
     /// Source scan, comments blanked: every `purpose: .claude` call to `ChildEnvironment.make` passes `holdClaudeUpdates:`, and
-    /// so do the two `.general` callers that start `claude` (the extension validator and the doctor's plugin-details fixture).
+    /// so do the two `.general` callers that start `claude` (the extension validator and the doctor's plugin-details fixture)
+    /// and (S7c fix round 1, M7) every environment the canary's probe variables are merged into: they carry
+    /// `CANARY_CLAUDE`, which the model-free layer's nested-claude probe starts.
     @Test func everyClaudeSpawnPassesTheHold() throws {
         var files = Set<String>()
+        var canaryClaude = Set<String>()
         var missing: [String] = []
         let claudeGeneral: Set<String> = ["Sources/BrahmaCore/Extensions/ExtensionValidator.swift", "Sources/BrahmaCore/Engine/Doctor+Extensions.swift"]
         for (path, text) in try EngineGitGuardTests.sources(under: "Sources") {
@@ -95,7 +98,12 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             for m in regex.matches(in: code, range: NSRange(location: 0, length: (code as NSString).length)) {
                 let arguments = SafetyLint.argumentList(from: m.range.location + m.range.length - 1, chars: chars)
                 let isClaude = arguments.range(of: #"purpose\s*:\s*\.claude"#, options: .regularExpression) != nil
-                guard isClaude || claudeGeneral.contains(path) else { continue }
+                // The code right after the call (its statement and the next few): an environment the probe set's variables
+                // (`CANARY_CLAUDE` among them) are merged into starts claude through the nested-claude probe.
+                let after = String(decoding: chars[(m.range.location + m.range.length)...].prefix(arguments.utf16.count + 400), as: UTF16.self)
+                let carriesCanaryClaude = after.range(of: #"\.merge\(\s*variables\b"#, options: .regularExpression) != nil
+                if carriesCanaryClaude { canaryClaude.insert(path) }
+                guard isClaude || claudeGeneral.contains(path) || carriesCanaryClaude else { continue }
                 files.insert(path)
                 if arguments.range(of: #"holdClaudeUpdates\s*:"#, options: .regularExpression) == nil {
                     missing.append("\(path): \(arguments.prefix(120))")
@@ -106,6 +114,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         // doctor's exec, the extension checks and the plugin-details fixture.
         #expect(files.isSuperset(of: Set(["Sources/BrahmaCore/Turns/TurnRunner.swift", "Sources/BrahmaCore/Engine/Doctor.swift"]).union(claudeGeneral)),
                 "\(files.sorted())")
+        #expect(canaryClaude == ["Sources/BrahmaCore/Safety/SandboxCanary.swift"], "the model-free layer: \(canaryClaude.sorted())")
         #expect(missing.isEmpty, "\(missing)")
     }
 
@@ -125,10 +134,10 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let store = try Store.inMemory()
         let before = SandboxCanary.keyDigest(paths: w.paths, baseline: nil)
         try store.setHoldClaudeUpdates(true)
-        #expect(store.holdClaudeUpdates())
+        #expect(try store.holdClaudeUpdates())
         #expect(SandboxCanary.keyDigest(paths: w.paths, baseline: nil) == before)
         try store.setHoldClaudeUpdates(false)
-        #expect(!store.holdClaudeUpdates())
+        #expect(try !store.holdClaudeUpdates())
     }
 
     /// `claude-build` (B16): tested vs installed, and whether updates are held.
@@ -164,20 +173,28 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let w = try AutoWorld(passes: false)
         let company = try w.world.company("Open", profile: .workspace)
         let dev = try w.world.hire(company, "dev-1", role: "engineer")
+        // S7c fix round 1 (M8): a Full company is held the same way.
+        let full = try w.world.company("Wide", profile: .full)
+        let ops = try w.world.hire(full, "ops-1", role: "engineer")
         try w.world.store.setHoldClaudeUpdates(true)
         let standard = try SandboxCanary.compiledShape(paths: w.world.paths, environment: SandboxEnvironment(userHome: w.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
                                                        hookExecutable: "/usr/local/bin/brahma", spec: .standard)
         try w.world.dm(company, dev, "go")
+        try w.world.dm(full, ops, "go")
         try await w.world.cycle(); try await w.idle()
         #expect(w.requests(dev).isEmpty, "a Workspace turn never runs on an untested build under the hold")
+        #expect(w.requests(ops).isEmpty, "a Full turn never runs on an untested build under the hold")
         #expect(w.canary.keys.first?.shape == standard, "the standard-shape canary is scheduled for the build")
         #expect(try w.world.store.agent(id: dev.id)?.state == .ready)
+        #expect(try w.world.store.agent(id: ops.id)?.state == .ready)
         w.canary.passes = true
         try await w.world.cycle(); try await w.idle()
         try await w.world.cycle(); try await w.idle()
         #expect(w.world.store.claudeBuildTested(cliKey: w.cliKey))
         #expect(w.requests(dev).count == 1, "after the pass the turn launches")
         #expect(w.requests(dev).last?.holdClaudeUpdates == true)
+        #expect(w.requests(ops).count == 1, "after the pass the Full turn launches")
+        #expect(w.requests(ops).last?.holdClaudeUpdates == true)
         // The attack: the CLI updates itself (a new build). The next turn waits until the new build passed.
         let runs = w.canary.keys.count
         w.size.value += 1
@@ -199,6 +216,136 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(free.requests(dev2).count == 1)
         #expect(free.canary.keys.isEmpty)
         #expect(free.requests(dev2).last?.holdClaudeUpdates == false)
+    }
+
+    // MARK: S7c fix round 1
+
+    private static func showRequest(_ w: World, _ c: Company, _ query: String = "where is checkout") throws -> ShowRequest {
+        try w.store.createShowRequest(companyId: c.id, kind: .show, query: query, attachedRef: nil, routed: ConciergeTests.routed,
+                                      candidates: [], now: w.clock.now)
+    }
+
+    private static func ran(_ w: World, _ r: ShowRequest) -> Bool { w.fake.requests.contains { $0.concierge?.requestId == r.id } }
+
+    /// I1: under the hold the concierge waits for a tested build as an agent's turn does. With no canary pass for the running
+    /// `cliKey` the request stays open and nothing runs; after the pass it runs. With the hold off it runs at once; a CLI that
+    /// cannot be fingerprinted under the hold refuses the request.
+    @Test func conciergeWaitsForATestedBuildUnderTheHold() async throws {
+        let w = try AutoWorld(passes: false)
+        let company = try w.world.company("Open", profile: .workspace)
+        try w.world.store.setHoldClaudeUpdates(true)
+        try await w.start()
+        #expect(!w.world.store.claudeBuildTested(cliKey: w.cliKey))
+        let r = try Self.showRequest(w.world, company)
+        try await w.world.cycle(); try await w.idle()
+        try await w.world.cycle(); try await w.idle()
+        #expect(!Self.ran(w.world, r), "the concierge never runs on an untested build under the hold")
+        #expect(try w.world.store.showRequest(companyId: company.id, id: r.id)?.status == .open, "the request waits")
+        w.canary.passes = true
+        for _ in 0..<4 where !Self.ran(w.world, r) { try await w.world.cycle(); try await w.idle() }
+        #expect(w.world.store.claudeBuildTested(cliKey: w.cliKey))
+        #expect(Self.ran(w.world, r), "after the pass the concierge runs")
+        #expect(w.world.fake.requests.last { $0.concierge?.requestId == r.id }?.holdClaudeUpdates == true)
+
+        // The hold off: no wait, as today.
+        let free = try AutoWorld(passes: false)
+        let open = try free.world.company("Open", profile: .workspace)
+        try await free.start()
+        let r2 = try Self.showRequest(free.world, open)
+        try await free.world.cycle(); try await free.idle()
+        #expect(Self.ran(free.world, r2))
+
+        // The hold on and a CLI that cannot be fingerprinted: refused (expired), never run.
+        let claude = try FakeTools.script("claude", "# ClaudeBuildHoldTests unfingerprintable\nexit 0")
+        let gate = SandboxCanaryGate(canary: AutoCanary(passes: true), runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0,
+                                     fingerprint: { _ in throw StoreError.notFound })
+        let blind = try World(sandboxCanary: gate)
+        let c3 = try blind.company("Open", profile: .workspace)
+        try blind.store.setHoldClaudeUpdates(true)
+        let r3 = try Self.showRequest(blind, c3)
+        try await blind.cycle()
+        #expect(!Self.ran(blind, r3))
+        #expect(try blind.store.showRequest(companyId: c3.id, id: r3.id)?.status == .expired)
+    }
+
+    /// M2: a hold that cannot be read is never "off". The launch path refuses the turn (nothing runs), the concierge refuses
+    /// the request, and the read itself throws.
+    @Test func holdReadFailureRefusesTheTurn() async throws {
+        let w = try AutoWorld(passes: true)
+        let company = try w.world.company("Open", profile: .workspace)
+        let dev = try w.world.hire(company, "dev-1", role: "engineer")
+        try await w.world.store.writer.write { db in try db.execute(sql: "ALTER TABLE ownerPrefs DROP COLUMN holdClaudeUpdates") }
+        #expect(throws: (any Error).self) { try w.world.store.holdClaudeUpdates() }
+        try w.world.dm(company, dev, "go")
+        try await w.world.cycle(); try await w.idle()
+        #expect(w.requests(dev).isEmpty, "a turn whose hold cannot be read does not run")
+        #expect(try w.world.turns(dev).last?.outcome == .failed)
+        let r = try Self.showRequest(w.world, company)
+        try await w.world.cycle(); try await w.idle()
+        #expect(!Self.ran(w.world, r), "nor does the concierge")
+        #expect(try w.world.store.showRequest(companyId: company.id, id: r.id)?.status == .expired)
+    }
+
+    /// M2: the prefs API (`updateOwnerPrefs`, which does not encode the column) keeps the hold set.
+    @Test func ownerPrefsUpdateKeepsTheHold() throws {
+        let store = try Store.inMemory()
+        try store.setHoldClaudeUpdates(true)
+        var prefs = try store.ownerPrefs()
+        prefs.preventSleep.toggle()
+        try store.updateOwnerPrefs(prefs)
+        #expect(try store.holdClaudeUpdates())
+        try store.updateOwnerPrefs(try store.ownerPrefs())
+        #expect(try store.holdClaudeUpdates())
+    }
+
+    /// M1: the engine's own periodic `claude --version` carries the hold (the orchestrator's default exec reads it per run).
+    @Test func periodicCliCheckCarriesTheHold() async throws {
+        let store = try Store.inMemory()
+        let root = try tempDir()
+        let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
+        let clock = TestClock()
+        let claude = try FakeTools.script("claude", """
+            # ClaudeBuildHoldTests periodic check: the version tells whether the hold reached the process
+            if [ "$\(ClaudeBuildHold.variable)" = 1 ]; then echo "2.1.901 (Claude Code)"; else echo "2.1.900 (Claude Code)"; fi
+            """)
+        let o = Orchestrator(store: store, runner: FakeTurnRunner(), paths: paths, mcpExecutable: "/usr/local/bin/brahma",
+                             clock: clock.function, connectivity: AlwaysOnline(), disk: PlentyOfDisk(), claudePath: claude.path)
+        try store.setHoldClaudeUpdates(true)
+        await o.tick()
+        clock.advance(EngineHealth.cliCheckInterval)
+        await o.tick()
+        try await o.waitUntilIdle(timeout: .seconds(300))
+        #expect(await o.health.version == "2.1.901", "the periodic check runs with \(ClaudeBuildHold.variable)=1 under the hold")
+        try store.setHoldClaudeUpdates(false)
+        clock.advance(EngineHealth.cliCheckInterval)
+        await o.tick()
+        try await o.waitUntilIdle(timeout: .seconds(300))
+        #expect(await o.health.version == "2.1.900", "and without it when updates are allowed")
+    }
+
+    /// M7: the model-free layer's probes (the nested-claude probe runs `$CANARY_CLAUDE`) carry the run's hold.
+    @Test func localLayerCarriesTheHold() async throws {
+        let w = try CanaryWorld()
+        for hold in [true, false] {
+            let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma", holdClaudeUpdates: hold)
+            defer { p.cleanup() }
+            let seen = CanaryBox<[[String: String]]>([])
+            let sandbox = CanaryFakeSandbox(behave: { probe, env, cwd in
+                seen.value.append(env)
+                return CanaryFakeSandbox.denyAll(probe, env, cwd)
+            })
+            let file = CanaryProbeFile(path: "probes.txt", probes: CanaryProbes.parse(CanaryProbeText.nestedClaude + "\n"), sha256: "x")
+            let set = try CanaryProbeSet.build(builtIns: [], generated: [], owner: file)
+            // The run's variables, as `SandboxCanary.run` builds them: the context's (`CANARY_CLAUDE` among them), then the run's.
+            var variables = try SandboxCanary.context(p, claudePath: w.claude.path, paths: w.paths, environment: w.env).variables
+            variables.merge(p.variables) { _, run in run }
+            _ = await SandboxCanary.localLayer(p, set: set, variables: variables, runner: sandbox, timeout: .seconds(20))
+            #expect(seen.value.count >= 2, "the control and the nested-claude probe ran")
+            for env in seen.value {
+                #expect(env[CanaryProbes.claudeVariable] != nil)
+                #expect(env[ClaudeBuildHold.variable] == (hold ? "1" : nil), "hold \(hold)")
+            }
+        }
     }
 
     @Test func settingsCommandRoundTrips() throws {

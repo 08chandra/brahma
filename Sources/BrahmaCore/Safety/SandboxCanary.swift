@@ -1363,7 +1363,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
         } catch {
             policy = .refused("a place of the canary's scope is not safe to use (\(error))")
         }
-        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
+        // S7c fix round 1 (M7): the probes' environment carries the run's hold on claude updates (`p.request`'s, set by
+        // `prepare`): the nested-claude probe starts `$CANARY_CLAUDE`.
+        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general,
+                                        holdClaudeUpdates: p.request.holdClaudeUpdates)
         env.merge(variables) { _, new in new }
         let command = "exec '\(prefix)' \"$\(probeVariable)\""
         let leak = p.leak

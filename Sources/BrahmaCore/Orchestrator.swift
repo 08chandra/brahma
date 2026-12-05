@@ -78,8 +78,9 @@ public actor Orchestrator {
     /// Agent id → the CLI build a Workspace or Full turn waits on under the hold on claude updates (S7c, addendum §7); the agent
     /// is in `canaryWaiting` too, with the standard-shape key scheduled for that build.
     var buildWaiting: [String: String] = [:]
-    /// When the canary keys were last watched (awake seconds; the engine's start counts as one).
-    var canaryWatchedAt: Double = AwakeTime.uptime()
+    /// When the canary keys were last watched (awake seconds). Nil until the engine's start ran the prewarm (S7c fix round 1,
+    /// M6): `canaryWatch()` does nothing before it.
+    var canaryWatchedAt: Double?
 
     /// In-memory: turns this orchestrator has in flight, per company. The DB `running` state is the durable record.
     var runningByCompany: [String: Int] = [:]
@@ -192,7 +193,7 @@ public actor Orchestrator {
                 clock: @escaping @Sendable () -> Date = { .now },
                 memory: any MemoryPressureSource = DispatchMemoryPressureSource(),
                 connectivity: any ConnectivityProbe = HTTPSProbe(), disk: any DiskSpace = SystemDiskSpace(),
-                exec: @escaping Doctor.Exec = Doctor.defaultExec, claudePath: String = "claude",
+                exec: Doctor.Exec? = nil, claudePath: String = "claude",
                 checkRunner: (any CheckRunning)? = nil,
                 checkBaseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
                 planSelector: (@Sendable (Agent, WorkItem, Company) -> Bool)? = nil,
@@ -271,7 +272,12 @@ public actor Orchestrator {
         self.mcpExecutable = mcpExecutable; self.profileCeiling = profile; self.clock = clock
         self.mcpEnvironment = mcpEnvironment
         self.sandboxEnvironment = sandboxEnvironment
-        self.memory = memory; self.connectivity = connectivity; self.disk = disk; self.exec = exec
+        self.memory = memory; self.connectivity = connectivity; self.disk = disk
+        // S7c fix round 1 (M1): the engine's own `claude --version` / `--help` (the periodic check, the doctor) carry the owner's
+        // hold, read at each run (a failed read holds).
+        self.exec = exec ?? { [store] executable, arguments in
+            try await Doctor.exec(holdClaudeUpdates: store.holdClaudeUpdatesForSpawn())(executable, arguments)
+        }
         self.claudePath = claudePath
         // The real CLI is always gated; a fake runner only when the host asks for it.
         self.sandboxCanary = sandboxCanary ?? (runner is ClaudeProcessRunner
@@ -279,7 +285,7 @@ public actor Orchestrator {
                                                       sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
                                                       hookExecutable: mcpExecutable,
                                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                                      cleanup: .live, holdClaudeUpdates: { store.holdClaudeUpdates() }),
+                                                      cleanup: .live, holdClaudeUpdates: { store.holdClaudeUpdatesForSpawn() }),
                                 runner: runner, claudePath: claudePath)
             : nil)
         self.checkRunner = checkRunner
@@ -1027,8 +1033,12 @@ public actor Orchestrator {
             var sent = agent
             // The company's profile for this role, under the engine's ceiling.
             let profile = turnProfile(agent: agent, company: company)
-            // Plan S Task S7c (B17): the owner's hold on claude updates, read once for this turn's `claude`.
-            let holdClaudeUpdates = store.holdClaudeUpdates()
+            // Plan S Task S7c (B17): the owner's hold on claude updates, read once for this turn's `claude` (its build gate and
+            // its Ultra probe use this value too, M4). A hold that cannot be read refuses the turn (S7c fix round 1, M2).
+            let holdClaudeUpdates: Bool
+            do { holdClaudeUpdates = try store.holdClaudeUpdates() } catch {
+                throw SandboxRefusal(reason: "the owner's hold on claude updates could not be read (\(error)); the turn did not start")
+            }
             var sandboxed: SandboxedTurn?
             // The system prompt is byte-stable per agent and role: the roster, items and times ride in the orientation.
             var systemPrompt = RolePrompt.render(agent: agent, company: company, template: template, sandboxed: profile == .sandboxed)
@@ -1246,7 +1256,7 @@ public actor Orchestrator {
             // Task 14u: the item's approved Ultra run is admitted (eligible, every hard gate, a fresh get_usage) or refused.
             let ultra = await ultraPreflight(kind: review != nil ? .review : audit != nil ? .audit : kind, itemBudget: review == nil && itemBudget,
                                              facts: facts, inputs: inputs, agent: agent, company: company, profile: profile,
-                                             relayedTaint: ctx?.relayedTaint != nil)
+                                             relayedTaint: ctx?.relayedTaint != nil, holdClaudeUpdates: holdClaudeUpdates)
             if showTurn { inputs.showDirectRefsOnly = showRequests.allSatisfy { store.showCandidatesAreDirect($0, company: company) } }
             inputs.ultraTrigger = ultra.trigger
             inputs.ultra = ultra.plan?.admission
@@ -1331,7 +1341,7 @@ public actor Orchestrator {
             // updates a Workspace or Full turn never runs on a CLI build without a canary pass (a sandboxed turn's key carries
             // the build already).
             if profile != .sandboxed, let buildGate = sandboxCanary {
-                try await requireBuildTested(gate: buildGate, agent: agent, company: company)
+                try await requireBuildTested(gate: buildGate, agent: agent, company: company, held: holdClaudeUpdates)
             }
             // The per-launch sandbox gate (Task 3, I2), before anything of the turn is consumed or created: no one-use grant
             // spent, no session reset, no credential, no MCP file. The shape is the one this turn would run with.

@@ -379,8 +379,8 @@ see nothing unless it fails: then agents in sandboxed companies wait and you get
 **Hold claude updates.** `brahma settings claude-updates hold` (or "Hold claude updates for agents" in the menu bar
 menu) makes every `claude` Brahma starts carry `DISABLE_AUTOUPDATER=1`, so Brahma's agents never update the CLI under
 you (a manual `claude update` still works; your own interactive `claude` can still update the shared install). While
-held, no turn of any profile runs on a claude build the canary has not passed: Workspace and Full turns wait too, and the
-canary runs for the new build by itself. The menu shows the tested and the installed build.
+held, no turn of any profile runs on a claude build the canary has not passed: Workspace and Full turns wait too, so does
+the concierge (a show request stays open), and the canary runs for the new build by itself. The menu shows the tested and the installed build.
 
 The canary is a self-test. Its probes are built in (credential folders, the Keychain, the data home, another agent's
 lab, worktree and home, writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or

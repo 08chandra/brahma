@@ -64,7 +64,7 @@ struct CanaryGroup: ParsableCommand {
             let (store, paths) = try openStore()
             let hook = Bundle.main.executablePath ?? CommandLine.arguments[0]
             let claude = try ExtLint.claudePath() ?? "claude"
-            let held = store.holdClaudeUpdates()
+            let held = store.holdClaudeUpdatesForSpawn()
             let canary = SandboxCanary(environment: .owner, sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
                                        hookExecutable: hook, baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
                                        cleanup: .live, holdClaudeUpdates: { held })

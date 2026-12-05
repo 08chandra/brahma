@@ -17,7 +17,7 @@ struct Doctor: AsyncParsableCommand {
         // a name resolved in the current directory).
         let claude = try ExtLint.claudePath()
         // Plan S Task S7c (B17): every `claude` the doctor starts carries the owner's hold on claude updates.
-        let held = store.holdClaudeUpdates()
+        let held = store.holdClaudeUpdatesForSpawn()
         let report: DoctorReport
         if let claude {
             report = await BrahmaCore.Doctor.run(claudePath: claude, runner: ClaudeProcessRunner(),

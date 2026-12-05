@@ -54,9 +54,11 @@ extension Orchestrator {
     /// (the turn runs the computed rung and records it). Nothing is written here: the reservation is made only once the turn
     /// passed the sandbox gate (`reserveUltraRun`).
     /// `relayedTaint`: the turn reads what a tainted session wrote, so it is tainted at launch (fix round 1, I2: gate 10 counts it).
+    /// `holdClaudeUpdates`: the owner's hold as the launch read it once for this turn (S7c fix round 1, M4), for the probe's
+    /// `claude`.
     nonisolated func ultraPreflight(kind: TurnKind, itemBudget: Bool, facts: ItemModeFacts?, inputs: ModeInputs, agent: Agent,
                                     company: Company, profile: PermissionProfile,
-                                    relayedTaint: Bool = false) async -> (plan: UltraPlan?, refusal: String?, trigger: Bool) {
+                                    relayedTaint: Bool = false, holdClaudeUpdates: Bool) async -> (plan: UltraPlan?, refusal: String?, trigger: Bool) {
         guard kind == .work, itemBudget, let f = facts, let run = try? store.pendingUltraRun(itemId: f.item.id) else { return (nil, nil, false) }
         var i = inputs
         i.ultraTrigger = run.origin == .failurePath
@@ -67,7 +69,7 @@ extension Orchestrator {
         if let first = UltraGate.failures(run.variant, g, skipFresh: true).first { return (nil, first.reason, i.ultraTrigger) }
         // Gate 6, from a reading taken now (zero inference): only once everything cheaper passed.
         let fresh = await ControlProbe.getUsage(runner: runner, paths: paths, hookExecutable: mcpExecutable,
-                                                holdClaudeUpdates: store.holdClaudeUpdates())
+                                                holdClaudeUpdates: holdClaudeUpdates)
         g.freshFiveHourUtil = fresh?.fiveHourUtil
         g.extraUsageEnabled = fresh?.extraUsageEnabled
         switch UltraGate.admit(run.variant, g) {

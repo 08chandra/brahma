@@ -8,12 +8,14 @@ extension AppModel {
         let store = self.store
         let cached = claudeVersionCache
         let read = await Task.detached(operation: { () -> (held: Bool, line: String, cache: (cliKey: String, version: String?)?) in
-            let held = store.holdClaudeUpdates()
+            // The toggle shows a hold that cannot be read as off (a display, S7c fix round 1, M2); the `--version` run holds on it.
+            let held: Bool
+            do { held = try store.holdClaudeUpdates() } catch { held = false }
             // The CLI the engine runs (`ToolPaths`, installed when the engine's tools were located); unknown before that.
             let fingerprint = try? CLIFingerprint.of(claudePath: "claude")
             var cache = cached
             if let fingerprint, cache?.cliKey != fingerprint.key {
-                let version = await Doctor.cliVersion(claudePath: fingerprint.realPath, exec: Doctor.exec(holdClaudeUpdates: held))
+                let version = await Doctor.cliVersion(claudePath: fingerprint.realPath, exec: Doctor.exec(holdClaudeUpdates: store.holdClaudeUpdatesForSpawn()))
                 cache = (fingerprint.key, version)
             }
             let installed = fingerprint.map { (cliKey: $0.key, cliVersion: cache?.version) }

@@ -80,7 +80,10 @@ extension Store {
     /// Records a passing canary (replacing an earlier pass of the same key) and, with `resolveAlert`, answers the open
     /// sandbox-check alert (the gate passes false while another key is still failing). `cliKey`: the CLI build alone
     /// (`CLIFingerprint.key`), what "tested" means for the hold on claude updates (S7c).
+    /// On a Mac a key without a readable macOS build (`MacOSBuild.unknown`, or empty) is refused, never stored (S7c fix round 1,
+    /// M3): such a pass would verify every Mac whose build read failed.
     public func recordCanary(_ key: SandboxCanaryKey, cliKey: String, detail: String, now: Date = Store.now(), resolveAlert: Bool = true) throws {
+        try MacOSBuild.requireKnown(key.macOSBuild)
         try writer.write { db in
             try db.execute(sql: """
                 INSERT OR REPLACE INTO sandboxCanary (cliFingerprint, settingsShape, osVersion, macOSBuild, cliKey, cliVersion, passedAt, detail)
@@ -116,15 +119,21 @@ extension Store {
         }
     }
 
-    /// The owner's hold on claude updates (`ownerPrefs.holdClaudeUpdates`, default off). A failed read is off: today's
-    /// behaviour (the CLI may update itself; Workspace and Full turns are not gated on the build).
-    public func holdClaudeUpdates() -> Bool {
-        do {
-            let value = try writer.read { db in try Bool.fetchOne(db, sql: "SELECT holdClaudeUpdates FROM ownerPrefs WHERE id = 1") }
-            return value == true
-        } catch {
-            return false
-        }
+    /// The owner's hold on claude updates (`ownerPrefs.holdClaudeUpdates`, default off: no row is off). A failed read throws
+    /// (S7c fix round 1, M2): it is never "off". The launch path and the concierge refuse the turn on it; a `claude` started
+    /// outside a turn takes `holdClaudeUpdatesForSpawn()`; only a display may show it as off.
+    public func holdClaudeUpdates() throws -> Bool {
+        let value = try writer.read { db in try Bool.fetchOne(db, sql: "SELECT holdClaudeUpdates FROM ownerPrefs WHERE id = 1") }
+        return value == true
+    }
+
+    /// The hold for a `claude` the engine, the CLI or the app starts outside a turn's launch (the doctor and its exec, the
+    /// periodic `--version`, the canary, probes, extension checks): a failed read holds (`DISABLE_AUTOUPDATER=1`, the CLI does
+    /// not update itself), never lets the CLI update (S7c fix round 1, M2).
+    public func holdClaudeUpdatesForSpawn() -> Bool {
+        let held: Bool
+        do { held = try holdClaudeUpdates() } catch { held = true }
+        return held
     }
 
     /// Sets the hold (the owner shell and the app; the engine reads it on its next turn).

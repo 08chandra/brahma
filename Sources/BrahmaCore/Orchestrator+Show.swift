@@ -5,11 +5,13 @@ extension Orchestrator {
     /// company's mode concurrency; a run starts only when nothing holds admission (`held`: the owner's stop, an engine hold,
     /// secrets not loaded), the request's company has its five-hour gate open and is not past its weekly reserve, and the Mac has
     /// room (`OwnerLane.tryAdmit`: the safety cap and memory pressure). The stored values are read from the engine's vault before
-    /// the run; a vault that can't give them expires the request (fail closed).
+    /// the run; a vault that can't give them expires the request (fail closed). Under the owner's hold on claude updates it
+    /// waits for a tested claude build first (`conciergeBuildGate`, S7c fix round 1, I1).
     func conciergeTick(cfg: SchedulerConfig, decisions: [String: UsageDecision], paceStrict: Set<String>, held: Bool,
                        pressure: MemoryPressure) {
         guard !held, conciergeTasks.count < ownerLane.capacity else { return }
         guard let request = try? store.nextConciergeRequest(), conciergeTasks[request.id] == nil else { return }
+        guard let holdClaudeUpdates = conciergeBuildGate(request) else { return }
         let usage: UsageDecision = paceStrict.contains(request.companyId)
             ? .closed(until: clock().addingTimeInterval(Self.usageRetry)) : decisions[request.companyId] ?? .open
         let children = runningCount() + otherChildren + previewChildren + conciergeTasks.count
@@ -26,7 +28,7 @@ extension Orchestrator {
             if let known {
                 let outcome = await ConciergeRun.perform(store: store, runner: runner, paths: paths, request: request, mcpExecutable: mcp,
                                                          mcpEnvironment: env, knownValues: known, turnRecordDirectory: records,
-                                                         blocking: blocking, clock: clock)
+                                                         blocking: blocking, clock: clock, holdClaudeUpdates: holdClaudeUpdates)
                 if case .expired(let why) = outcome { log("concierge request \(request.number) of \(request.companyId) expired: \(why)") }
             } else {
                 attempt {
@@ -41,4 +43,39 @@ extension Orchestrator {
     }
 
     func conciergeDone(_ requestId: String) { conciergeTasks[requestId] = nil }
+
+    /// Plan S Task S7c fix round 1 (I1): under the owner's hold on claude updates the concierge, like an agent's turn
+    /// (`requireBuildTested`), never runs on a claude build without a canary pass (any shape). The request stays open until the
+    /// build passed: the engine's own canary runs (start and the watch, `canaryWanted`) verify the running build. A hold that
+    /// cannot be read, or a CLI that cannot be fingerprinted under the hold, refuses the request (expired, fail closed).
+    /// Returns the hold for the run's `claude`; nil when the request does not run now. Without a canary gate (no CLI to
+    /// fingerprint) nothing is gated, as for agents' turns.
+    func conciergeBuildGate(_ request: ShowRequest) -> Bool? {
+        let held: Bool
+        do { held = try store.holdClaudeUpdates() } catch {
+            refuseConcierge(request, "the owner's hold on claude updates could not be read")
+            log("the owner's hold on claude updates could not be read: \(error)")
+            return nil
+        }
+        guard held, let gate = sandboxCanary else { return held }
+        let fp: CLIFingerprint
+        do { fp = try cliFingerprint(gate: gate) } catch {
+            refuseConcierge(request, "claude updates are held and the claude build could not be identified")
+            log("concierge: the claude build could not be fingerprinted: \(error)")
+            return nil
+        }
+        guard store.claudeBuildTested(cliKey: fp.key) else {
+            if canaryLogged.insert("concierge|" + fp.key).inserted {
+                log("claude updates are held and this claude build has no canary pass; the concierge waits for the canary")
+            }
+            return nil
+        }
+        return true
+    }
+
+    private func refuseConcierge(_ request: ShowRequest, _ reason: String) {
+        let now = clock()
+        attempt { try store.writer.write { db in try Store.expireShowRequest(db: db, request, reason: reason, now: now) } }
+        log("concierge request \(request.number) of \(request.companyId) refused: \(reason)")
+    }
 }

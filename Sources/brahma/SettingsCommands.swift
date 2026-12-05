@@ -140,7 +140,9 @@ extension SettingsGroup {
                 try store.setHoldClaudeUpdates(value == .hold)
             }
             let (store, _) = try openStore()
-            print("claude updates: \(store.holdClaudeUpdates() ? "held" : "allowed")")
+            let held: Bool
+            do { held = try store.holdClaudeUpdates() } catch { throw fail("could not read the hold on claude updates: \(error)") }
+            print("claude updates: \(held ? "held" : "allowed")")
         }
     }
 }

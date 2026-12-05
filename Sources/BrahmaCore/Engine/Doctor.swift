@@ -146,7 +146,7 @@ public enum Doctor {
     /// Reuses the stored report when it passed, is fresh, and was made by the same CLI version.
     public static func ensure(store: Store, claudePath: String, runner: any TurnRunning,
                               exec: Exec? = nil, now: Date = .now) async -> DoctorReport {
-        let held = store.holdClaudeUpdates()
+        let held = store.holdClaudeUpdatesForSpawn()
         let exec = exec ?? Doctor.exec(holdClaudeUpdates: held)
         let version = await cliVersion(claudePath: claudePath, exec: exec)
         if let saved = try? store.latestProbe(), saved.ok, saved.cliVersion == version, version != nil,
@@ -497,7 +497,10 @@ extension Doctor {
         if let claudePath {
             do { installed = (cliKey: try CLIFingerprint.of(claudePath: claudePath).key, cliVersion: installedVersion) } catch { installed = nil }
         }
-        return ClaudeBuildHold.doctorItem(tested: store.testedClaude(), installed: installed, held: store.holdClaudeUpdates())
+        // A display: a hold that cannot be read shows as allowed (S7c fix round 1, M2); every spawn holds on it.
+        let held: Bool
+        do { held = try store.holdClaudeUpdates() } catch { held = false }
+        return ClaudeBuildHold.doctorItem(tested: store.testedClaude(), installed: installed, held: held)
     }
 
     public static func npmItem(store: Store, exec: @escaping Exec = defaultExec) async -> DoctorItem? {

@@ -262,7 +262,10 @@ extension Orchestrator {
                                   environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,
                                                 "BRAHMA_WORKSPACES": paths.workspaces.path])
         request.kind = .work
-        request.holdClaudeUpdates = store.holdClaudeUpdates()
+        // S7c fix round 1 (M2): a hold that cannot be read is never "off"; the trial does not run.
+        do { request.holdClaudeUpdates = try store.holdClaudeUpdates() } catch {
+            throw ExtensionError.message("the owner's hold on claude updates could not be read (\(error)); the trial did not run")
+        }
         request.mounts = mounts.map(\.url) + [devPlugin]
         request.mode = mode
         request.hookExecutable = mcpExecutable

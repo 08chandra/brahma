@@ -201,7 +201,8 @@ public enum ConciergeRun {
 
     static func perform(store: Store, runner: any TurnRunning, paths: BrahmaPaths, request: ShowRequest, mcpExecutable: String,
                         mcpEnvironment: [String: String], knownValues: [(name: String, value: String)], turnRecordDirectory: URL?,
-                        blocking: Blocking?, clock: @escaping @Sendable () -> Date) async -> ConciergeOutcome {
+                        blocking: Blocking?, clock: @escaping @Sendable () -> Date,
+                        holdClaudeUpdates: Bool? = nil) async -> ConciergeOutcome {
         let now = clock()
         guard let company = try? store.company(id: request.companyId) else { return .skipped }
         // The input (the fact answer may read git): off the cooperative pool when the engine gives its `Blocking`.
@@ -238,7 +239,15 @@ public enum ConciergeRun {
                                addDirs: [workdir.path],
                                environment: ["BRAHMA_AGENT_ID": ConciergeCaps.agentId, "BRAHMA_HOME": paths.home.path])
         turn.kind = .show
-        turn.holdClaudeUpdates = store.holdClaudeUpdates()
+        // The owner's hold on claude updates (S7c, B17): the engine's, as its build gate read it (I1); else read now, and a hold
+        // that cannot be read refuses the run (fix round 1, M2).
+        if let holdClaudeUpdates {
+            turn.holdClaudeUpdates = holdClaudeUpdates
+        } else {
+            do { turn.holdClaudeUpdates = try store.holdClaudeUpdates() } catch {
+                return expire(store, request, "the owner's hold on claude updates could not be read", clock())
+            }
+        }
         turn.concierge = ConciergeTurn(companyId: request.companyId, requestId: request.id, workdir: workdir)
         turn.wallClock = ConciergeCaps.wallClock
         turn.turnRecordDirectory = turnRecordDirectory
