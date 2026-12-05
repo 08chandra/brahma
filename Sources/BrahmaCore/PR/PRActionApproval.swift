@@ -66,9 +66,13 @@ public enum PRActionDigest {
         public var head: String
         public var method: MergeMethod
         public var base: String
+        /// Ruling 47: the `commit_title`/`commit_message` sent (an item that carries taint), part of what the owner approves.
+        public var commitTitle: String?
+        public var commitMessage: String?
 
-        public init(number: Int, head: String, method: MergeMethod, base: String) {
+        public init(number: Int, head: String, method: MergeMethod, base: String, commitTitle: String? = nil, commitMessage: String? = nil) {
             self.number = number; self.head = head; self.method = method; self.base = base
+            self.commitTitle = commitTitle; self.commitMessage = commitMessage
         }
     }
 
@@ -93,6 +97,9 @@ public enum PRActionDigest {
         var number: Int?
         var head: String?
         var method: String?
+        /// Ruling 47: `merge-pr`'s commit title and message when sent (absent otherwise, so other digests are unchanged).
+        var commitTitle: String?
+        var commitMessage: String?
         /// A push that replaces the commit Brahma last pushed (`--force-with-lease`, Ruling X8-31′); absent otherwise.
         var lease: String?
     }
@@ -113,6 +120,7 @@ public enum PRActionDigest {
                                   externalInput: r.externalInput, firstUse: r.firstUse,
                                   touchesWorkflows: r.payload.map { $0.touchesWorkflows ? "yes" : "no" } ?? "-", reason: reason,
                                   number: merge?.number, head: merge?.head, method: merge?.method.rawValue,
+                                  commitTitle: merge?.commitTitle, commitMessage: merge?.commitMessage,
                                   lease: r.payload?.lease)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

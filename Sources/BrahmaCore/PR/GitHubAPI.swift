@@ -107,14 +107,22 @@ public protocol GitHubAPI: Sendable {
     func mergePR(_ repo: GitHubRepoRef, number: Int, _ request: MergePullRequest) async throws -> GitHubMergeResult
     /// `GET /repos/{o}/{r}/issues?labels=<label>&state=<state>&since=<since>&sort=updated&direction=asc` (Plan X8 Task 7): the
     /// issues (pull requests included, `isPullRequest`) carrying `label` (nil: any) in `state`, updated at or after `since`
-    /// (an ISO 8601 time, nil: all), oldest update first. A conformer reads one page of `IssueImport.limits.perPoll`: the step
-    /// moves its cursor to the last `updated_at` it processed and asks again. It needs only the channel's `issues: read`.
-    func issues(_ repo: GitHubRepoRef, label: String?, state: String, since: String?) async throws -> [GitHubIssue]
+    /// (an ISO 8601 time, nil: all), oldest update first. It needs only the channel's `issues: read`.
+    ///
+    /// Contract (Ruling 47): a conformer reads EVERY page with `updated_at ≥ since` (following `Link: rel="next"`) and returns
+    /// them with `complete = true`. GitHub orders issues of one second arbitrarily, so a conformer that stops early (one page, a
+    /// page cap, a failed later page it chooses not to throw for) MUST say so with `complete = false`: the step then never
+    /// passes the last second it was given with a number (that second is re-read whole) and, when it cannot move at all, holds
+    /// and alerts the owner — no issue is skipped for good. `serverDate` is GitHub's response `Date` header when read (the
+    /// step's settle horizon is measured on it; nil: the engine's clock).
+    func issues(_ repo: GitHubRepoRef, label: String?, state: String, since: String?) async throws -> GitHubIssueList
     /// Rulings X8-43/43b: the issue's edit history — GraphQL `repository(owner:name:) { issue(number:) { userContentEdits(first: 100)
     /// { nodes { editor { login } editedAt } pageInfo { hasNextPage } } timelineItems(first: 100, itemTypes: [RENAMED_TITLE_EVENT])
     /// { nodes { ... on RenamedTitleEvent { actor { login } createdAt } } pageInfo { hasNextPage } } } }` — body edits and title
     /// renames together, oldest first, `complete` = neither has `hasNextPage`; throws when either cannot be read. The import
     /// trusts an issue only when every editor and renamer is a listed login; a history it cannot read, finish, or attribute is
-    /// untrusted. Read only for a listed author (an unlisted author's issue is untrusted already). Needs `issues: read`.
+    /// untrusted. Read for a new issue of a listed author and for every imported item still trusted. Needs `issues: read`.
+    /// Ruling 47 (for X4): read the history no earlier than the issue itself (after the `issues` call that returned it) —
+    /// GitHub's edit index can lag the body, and a history read before the body could miss the edit that produced it.
     func issueEdits(_ repo: GitHubRepoRef, number: Int) async throws -> GitHubIssueEdits
 }

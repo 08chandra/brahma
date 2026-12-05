@@ -13,9 +13,15 @@ import Foundation
 /// downgraded); unchanged, it alone is held — the issues after it are still processed, but the cursor never passes it — and
 /// after `IssueImport.maxHistoryMisses` consecutive unreadable syncs it is downgraded (fail closed) with one owner alert.
 ///
+/// Ruling 47: the cursor takes a number only for a second settled `settleSeconds` before GitHub's clock; the open seconds are
+/// read again every poll (an edit landing in the cursor's own second is never missed), and so is the last second of a page
+/// a conformer did not finish (`GitHubIssueList.complete`); when such a conformer leaves the cursor nowhere to go, the
+/// company is held with one owner alert — no issue is ever skipped.
+///
 /// "Paused" (this tree has no channel pause): the owner's stop, a company not running, or no link — no GitHub call, no write;
-/// it is checked before the call, after it, and again before each issue's writes (a link the owner changed or removed
-/// meanwhile stops the poll with nothing more written). A GitHub error, or an import that could not be written, holds the
+/// it is checked before the call, after it, after every history read and before each issue's writes; a stop or a link the
+/// owner changed or removed meanwhile ends the poll with nothing more written — not the cursor, not `lastPolled` (Ruling 47;
+/// what was written is re-checked, idempotently, next poll). A GitHub error, or an import that could not be written, holds the
 /// cursor where it was and backs the company off (`firstBackoff`, doubling to `maxBackoff`, in memory).
 ///
 /// Not wired into `Orchestrator.schedule`: the tick needs a production `GitHubAPI`, and there is none on this tree (the
@@ -105,8 +111,8 @@ public actor IssueImportStep {
             return .ok
         }
         let after = Self.position(link.cursor)
-        let issues: [GitHubIssue]
-        do { issues = try await github.issues(repo, label: label, state: "open", since: after?.since) } catch {
+        let list: GitHubIssueList
+        do { list = try await github.issues(repo, label: label, state: "open", since: after?.since) } catch {
             note("\(company.name): the issues of \(repo.owner)/\(repo.name) could not be read: \(Store.flat("\(error)", max: 200))")
             return .retry
         }
@@ -117,6 +123,14 @@ public actor IssueImportStep {
         }
         // A stop, a pause or a relink that came while GitHub was read: nothing is written.
         guard case .yes = Self.stillPolling(store, link: link) else { return .ok }
+        let issues = list.issues
+        // Ruling 47, the settle horizon: an issue edited after this read can still carry an `updated_at` in the last moments
+        // before it (same second, GitHub's index lag), so the cursor takes a number only for a second older than
+        // `settleSeconds` before GitHub's own clock (the response `Date`; the engine's when none was read); from `openFrom` on,
+        // every poll reads the issues again. A conformer that stopped early (`complete == false`) may have left out issues of
+        // the last second it returned (GitHub orders one second's issues arbitrarily), so that second stays open too.
+        var openFrom = Self.cursorText((list.serverDate ?? now).addingTimeInterval(-Self.settleSeconds))
+        if !list.complete, let last = issues.map({ Self.cursorText($0.updatedAt) }).max(), last < openFrom { openFrom = last }
         // Ruling 46: the cursor is the last issue processed, (updated_at, number), and only issues strictly after it count — so
         // any number of issues updated in one second are taken `perPoll` at a time, and none already judged is read again.
         let batch = (after.map { a in issues.filter { Self.isAfter($0, a) } } ?? issues)
@@ -130,7 +144,7 @@ public actor IssueImportStep {
             // were written) — nothing more is written, not even the cursor when the link is not the one polled.
             switch Self.stillPolling(store, link: link) {
             case .yes: break
-            case .paused: return cursor == link.cursor ? .ok : record(company, link: link, cursor: cursor, now: now, outcome)
+            case .paused: return .ok   // Ruling 47: nothing written, not even the cursor (re-processing is idempotent)
             case .relinked: return .ok
             }
             let seen = Self.cursorText(issue.updatedAt, number: issue.number)
@@ -161,7 +175,7 @@ public actor IssueImportStep {
                 // The history read awaited: re-check before writing.
                 switch Self.stillPolling(store, link: link) {
                 case .yes: break
-                case .paused: return cursor == link.cursor ? .ok : record(company, link: link, cursor: cursor, now: now, outcome)
+                case .paused: return .ok
                 case .relinked: return .ok
                 }
             }
@@ -194,7 +208,31 @@ public actor IssueImportStep {
             }
             advance()
         }
-        return record(company, link: link, cursor: cursor, now: now, outcome)
+        let settled = Self.settle(cursor, openFrom: openFrom, previous: link.cursor)
+        // Ruling 47: a conformer that stopped early and a cursor that cannot move — every issue it returns is at or after the
+        // second the cursor already holds open. Nothing is skipped (the cursor stays), but nothing new can be reached either:
+        // the owner is told once, and the company backs off.
+        if !list.complete, !held, outcome == .ok, settled == link.cursor {
+            do { try store.raiseIssueImportStalled(companyId: company.id, repo: repo, at: Self.position(settled)?.since ?? openFrom, now: now) } catch {
+                note("\(company.name): the stalled-import alert could not be raised: \(Store.flat("\(error)", max: 200))")
+            }
+            note("\(company.name): the issues of \(repo.owner)/\(repo.name) could not be read past \(openFrom) (one page only); held")
+            return record(company, link: link, cursor: settled, now: now, .retry)
+        }
+        return record(company, link: link, cursor: settled, now: now, outcome)
+    }
+
+    /// Ruling 47: seconds before GitHub's clock after which an issue's second counts as settled (no later edit can still land
+    /// in it as seen through the list).
+    public static let settleSeconds: TimeInterval = 120
+
+    /// The cursor to record: `cursor` itself when its second is settled (before `openFrom`), else `<openFrom>#0` — that second
+    /// and every later one read again next poll — never before `previous` (the cursor never moves back).
+    static func settle(_ cursor: String?, openFrom: String, previous: String?) -> String? {
+        guard let cursor, let at = position(cursor), at.since >= openFrom else { return cursor }
+        let open = "\(openFrom)#0"
+        guard let previous, let before = position(previous), (before.since, before.number) > (openFrom, 0) else { return open }
+        return previous
     }
 
     /// Records the poll on the link that was polled (fix round 1: never on a link the owner changed meanwhile).

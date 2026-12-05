@@ -23,13 +23,14 @@ import GRDB
     /// imports the other 10 from where the cursor stopped. Nothing is stretched to fit.
     @Test func capFiftyPerPoll() async throws {
         let w = try World()
-        for n in 1...60 { w.issue(n, "Issue \(n)", body: "b\(n)", updatedAt: Self.t0.addingTimeInterval(Double(n))) }
+        // Settled seconds (Ruling 47: more than `settleSeconds` before the poll), so the cursor carries the number.
+        for n in 1...60 { w.issue(n, "Issue \(n)", body: "b\(n)", updatedAt: Self.t0.addingTimeInterval(Double(n) - 1000)) }
         await w.tick()
         let first = try w.imported()
         #expect(first.count == IssueImport.limits.perPoll, "\(first.count)")
         #expect(first.map(\.originId) == (1...50).map(String.init))
         var link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(50)) + "#50", "\(link.cursor ?? "nil")")
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-950)) + "#50", "\(link.cursor ?? "nil")")
         #expect(link.lastPolled == Self.t0)
         // Not due yet: no call.
         let calls = Self.issueRequests(w).count
@@ -38,34 +39,34 @@ import GRDB
         await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
         #expect(try w.imported().count == 60)
         link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(60)) + "#60")
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-940)) + "#60")
         #expect(Self.issueRequests(w).count == calls + 1)
-        #expect(Self.issueRequests(w).last?.contains("since=\(Self.iso(Self.t0.addingTimeInterval(50)))") == true, "\(Self.issueRequests(w))")
+        #expect(Self.issueRequests(w).last?.contains("since=\(Self.iso(Self.t0.addingTimeInterval(-950)))") == true, "\(Self.issueRequests(w))")
     }
 
     /// The first poll carries no `since`; afterwards the cursor is the last `updated_at` processed and every later request
     /// carries it; a poll that imports nothing still records `lastPolled`; the owner's `target` and `label` never move.
     @Test func cursorAdvances() async throws {
         let w = try World()
-        w.issue(1, "One", updatedAt: Self.t0.addingTimeInterval(-100))
-        w.issue(2, "Two", updatedAt: Self.t0.addingTimeInterval(-50))
+        w.issue(1, "One", updatedAt: Self.t0.addingTimeInterval(-1000))
+        w.issue(2, "Two", updatedAt: Self.t0.addingTimeInterval(-500))
         w.issue(9, "Not labelled", labels: [], updatedAt: Self.t0.addingTimeInterval(-10))
         await w.tick()
         let requests = Self.issueRequests(w)
         #expect(requests.count == 1 && requests[0].contains("labels=brahma") && requests[0].contains("state=open") && !requests[0].contains("since="), "\(requests)")
         #expect(try w.imported().map(\.originId) == ["1", "2"])
         var link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-50)) + "#2" && link.lastPolled == Self.t0)
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-500)) + "#2" && link.lastPolled == Self.t0)
         #expect(link.target == "acme/app" && link.label == "brahma")
         // Nothing new: the cursor stays, the poll time moves.
         let t1 = Self.t0.addingTimeInterval(IssueImportStep.interval)
         await w.tick(t1)
-        #expect(Self.issueRequests(w).last?.contains("since=\(Self.iso(Self.t0.addingTimeInterval(-50)))") == true, "\(Self.issueRequests(w))")
+        #expect(Self.issueRequests(w).last?.contains("since=\(Self.iso(Self.t0.addingTimeInterval(-500)))") == true, "\(Self.issueRequests(w))")
         link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-50)) + "#2" && link.lastPolled == t1)
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-500)) + "#2" && link.lastPolled == t1)
         // A new issue: imported, the cursor follows it.
         w.issue(3, "Three", updatedAt: Self.t0.addingTimeInterval(10))
-        let t2 = t1.addingTimeInterval(IssueImportStep.interval)
+        let t2 = t1.addingTimeInterval(IssueImportStep.interval + IssueImportStep.settleSeconds)
         await w.tick(t2)
         #expect(try w.imported().map(\.originId) == ["1", "2", "3"])
         link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))

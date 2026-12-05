@@ -692,4 +692,43 @@ import GRDB
         #expect(cards.count == 2 && cards[1].status == .pendingOwner && cards[1].payload?.details?.contains("Merge method: squash") == true)
         #expect(Self.puts(w).count == 1)
     }
+
+    /// A synchronous write (the async overload is picked inside async tests).
+    static func markTainted(_ store: Store, itemId: String) throws {
+        try store.writer.write { db in try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE id = ?", arguments: [itemId]) }
+    }
+
+    /// Ruling 47: an item that carries taint merges with `commit_title`/`commit_message` `<KEY>: (untrusted)`, so GitHub's
+    /// default message (the PR title, the branch) never carries its title onto main; the card shows it, the approval digest
+    /// binds it (a clean item's digest differs), and the body still has no bypass field. A clean item sends neither field.
+    @Test func taintedItemMergesUnderItsKeyOnly() async throws {
+        let w = try Self.world(engineMerge: true)
+        let step = PRStep(store: w.store, machine: w.machine)
+        let ticks = Ticks()
+        let (item, sha) = try await Self.mergeable(w, step, ticks, "Secret plan to push main")
+        // The item's trust drops after the PR opened (an X8-43 downgrade, an S18 mark — either way `carriesTaint`).
+        try Self.markTainted(w.store, itemId: item.id)
+        await step.tick(now: ticks.next())
+        let card = try #require(try Self.mergeCards(w).first)
+        #expect(card.payload?.details?.contains("commit title and message: \(item.key): (untrusted)") == true, "\(card.payload?.details ?? "")")
+        _ = try w.store.ownerDecide(askId: card.id, approve: true)
+        await step.tick(now: ticks.next())
+        let expected = "{\"commit_message\":\"\(item.key): (untrusted)\",\"commit_title\":\"\(item.key): (untrusted)\",\"merge_method\":\"merge\",\"sha\":\"\(sha)\"}"
+        #expect(w.github.mergeBodies == [expected], "\(w.github.mergeBodies)")
+        #expect(!w.github.mergeBodies.contains { $0.contains("Secret") })
+        #expect(try w.landing(item).state == .merged)
+        Self.expectNoBypassOrProtection(w)
+        // The digest binds the fields: the same request with and without them differs.
+        let request = PRActionRequest(type: .mergePR, companyId: "c", itemId: "i", taintedSession: false, itemTainted: true,
+                                      externalInput: false, firstUse: false, repoVisibility: "private")
+        let plain = PRActionDigest.Merge(number: 1, head: sha, method: .merge, base: "main")
+        let keyed = PRActionDigest.Merge(number: 1, head: sha, method: .merge, base: "main", commitTitle: "K-1: (untrusted)", commitMessage: "K-1: (untrusted)")
+        #expect(PRActionDigest.of(request, reason: "r", sha: sha, repoURL: "u", open: nil, merge: plain)
+                != PRActionDigest.of(request, reason: "r", sha: sha, repoURL: "u", open: nil, merge: keyed))
+        // The request type: only these four fields, the two text ones absent when nil.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let body = try JSONSerialization.jsonObject(with: try encoder.encode(MergePullRequest(sha: sha, mergeMethod: .squash, commitTitle: "t", commitMessage: "m")))
+        #expect((body as? [String: String]).map { Set($0.keys) } == ["sha", "merge_method", "commit_title", "commit_message"])
+    }
 }

@@ -175,6 +175,46 @@ import GRDB
         #expect(still.carriesTaint && still.taintSource == "github issue #7 by alice", "\(still)")
     }
 
+    /// Ruling 47: a restore that narrows an item's trust marks its memory doc tainted at once — before any re-ingest, a
+    /// `search_memory` hit on it shows `(untrusted)` and none of its text, and only `recall` (opening it) taints the reader.
+    @Test func narrowingRestoreTaintsTheItemsMemoryDoc() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        try env.store.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        var draft = WorkItemDraft(type: .task, title: "Quokka budget")
+        draft.description = "The quokka budget plan for the spring launch."
+        let item = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: draft)
+        try Self.setOrigin(env.store, item, url: "https://github.com/acme/app/issues/7", author: "alice", trusted: true)
+        try MemoryIngest.run(store: env.store, companyId: acme.id, paths: env.paths, now: Self.now)
+        func docTainted(_ store: Store) throws -> Bool? {
+            try store.writer.read { db in
+                try Bool.fetchOne(db, sql: "SELECT tainted FROM memoryDoc WHERE source = 'item' AND sourceId = ?", arguments: [item.id])
+            }
+        }
+        #expect(try docTainted(env.store) == false)
+        let service = env.service()
+        let snapshot = try service.snapshot(reason: .manual)
+        // Live: the item's trust drops (Ruling 24's predicate only: `originTrusted = 0`, `taintedOrigin` untouched).
+        try env.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET originTrusted = 0, originEditor = 'mallory' WHERE id = ?", arguments: [item.id])
+        }
+        try env.store.close()
+        _ = try service.restore(try service.planRestore(snapshot: snapshot))
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        #expect(try #require(try restored.workItem(id: item.id)).carriesTaint)
+        #expect(try docTainted(restored) == true, "the snapshot's untainted doc of a narrowed item survived the restore")
+        // No re-ingest has run: search shows the hit as untrusted, no text, and does not taint; recall does.
+        let vault = MemoryVault()
+        _ = try restored.reloadRedactorIfNeeded(vault: vault, logFailures: false, force: true)
+        let reader = try restored.hire(companyId: acme.id, name: "eng-1", role: "engineer", model: "sonnet")
+        let tools = CompanyTools(store: restored, companyId: acme.id, agentId: reader.id, paths: env.paths, vault: vault, diagnostics: { _ in })
+        let found = try tools.call(name: "search_memory", arguments: ["query": .string("quokka budget")])
+        #expect(found.contains("(untrusted)") && !found.lowercased().contains("spring launch"), "\(found)")
+        #expect(try #require(try restored.agent(id: reader.id)).sessionTainted == false)
+        _ = try tools.call(name: "recall", arguments: ["ref": .string(MemoryRefs.canonicalItemRef(item.key))])
+        #expect(try #require(try restored.agent(id: reader.id)).sessionTainted, "opening the doc taints")
+    }
+
     /// When the live database cannot be read, nothing it held can be trusted: the trust list is emptied and every imported item
     /// reads untrusted.
     @Test func unreadableLiveDatabaseEmptiesTheTrustList() throws {

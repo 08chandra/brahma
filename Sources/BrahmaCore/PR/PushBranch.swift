@@ -75,7 +75,7 @@ public struct PushBranchStage: Sendable {
             named = .allowed(existing)
             lease = requested
         } else {
-            named = PRBranch.name(key: item.key, title: item.title)
+            named = PRBranch.name(for: item)
         }
         guard case .allowed(let branch) = named else { return .refused(named.refusal ?? "no branch name") }
         let target = PushTarget(itemKey: item.key, ref: PRBranch.ref(branch), url: repo.pushURL)

@@ -27,6 +27,18 @@ public struct GitHubIssue: Equatable, Sendable {
     }
 }
 
+/// What `GitHubAPI.issues` returns (Ruling 47): the issues, whether that is every page with `updated_at ≥ since` (`complete`;
+/// a conformer that stopped early says false), and GitHub's response `Date` when it was read (`serverDate`).
+public struct GitHubIssueList: Equatable, Sendable {
+    public var issues: [GitHubIssue]
+    public var complete: Bool
+    public var serverDate: Date?
+
+    public init(issues: [GitHubIssue], complete: Bool, serverDate: Date? = nil) {
+        self.issues = issues; self.complete = complete; self.serverDate = serverDate
+    }
+}
+
 /// One edit of an issue as GitHub reports it: a body edit (`userContentEdits.nodes`: `editor.login`, `editedAt`) or — Ruling
 /// X8-43b — a title rename (the timeline's `RenamedTitleEvent`: `actor.login`, `createdAt`), since GitHub keeps the two apart.
 /// `editor` is nil when the account is gone or hidden (a ghost) — never trusted; `editedAt` is GitHub's clock.
@@ -87,9 +99,10 @@ public enum IssueImport {
     public static let maxHistoryMisses = 3
 
     /// An imported issue's origin: `https://github.com/<owner>/<name>/issues/<number>`, from the linked repository and the
-    /// number alone (fix round 1).
+    /// number alone (fix round 1), owner and name lowercased (Ruling 47: GitHub's names are case-insensitive, so relinking
+    /// `Acme/App` as `acme/app` finds the same items instead of importing them twice).
     public static func originURL(repo: GitHubRepoRef, number: Int) -> String {
-        "https://github.com/\(repo.owner)/\(repo.name)/issues/\(number)"
+        "https://github.com/\(repo.owner.lowercased())/\(repo.name.lowercased())/issues/\(number)"
     }
 
     /// What the import of one issue holds once typed: both texts EXTERNAL and naming their source, the author's trust, and the

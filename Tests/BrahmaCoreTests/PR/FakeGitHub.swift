@@ -101,6 +101,14 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     private var merges: [String] = []
     /// Called after each request is logged, outside the lock (tests read the landing's state at that moment).
     private var hook: (@Sendable (String) -> Void)?
+    /// Ruling 47: a one-page issues conformer (at most this many, `complete` false when more matched), listing one second's
+    /// issues highest number first (`issueOrderReversed`), and the response `Date` it reports.
+    private var issuePageLimit: Int?
+    private var issueOrderReversed = false
+    private var issueServerDate: Date?
+    func setIssuePaging(limit: Int?, reversed: Bool = false, serverDate: Date? = nil) {
+        lock.withLock { issuePageLimit = limit; issueOrderReversed = reversed; issueServerDate = serverDate }
+    }
 
     init(_ repo: GitHubRepoRef, visibility: String = "private", defaultBranch: String = "main", protection: Protection = Protection()) {
         repos[repo] = Repo(visibility: visibility, defaultBranch: defaultBranch, protection: protection)
@@ -303,7 +311,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     /// `GET /issues?labels=&state=&since=`: the repository's issues (pull requests included, flagged) with the label, in the
     /// state, updated at or after `since` (GitHub's `since` is inclusive), oldest update first. A `since` GitHub cannot parse
     /// is its 422.
-    func issues(_ repo: GitHubRepoRef, label: String?, state: String, since: String?) async throws -> [GitHubIssue] {
+    func issues(_ repo: GitHubRepoRef, label: String?, state: String, since: String?) async throws -> GitHubIssueList {
         var query = label.map { ["labels=\($0)"] } ?? []
         query.append("state=\(state)")
         if let since { query.append("since=\(since)") }
@@ -317,14 +325,20 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
                 }
                 floor = parsed
             }
-            return r.issues.filter { issue in
+            let all = r.issues.filter { issue in
                 (label == nil || issue.labels.contains(label ?? "")) && (state == "all" || issue.state == state)
                     && (floor == nil || issue.updatedAt >= (floor ?? .distantPast))
-            }.sorted { ($0.updatedAt, $0.number) < ($1.updatedAt, $1.number) }.map { issue in
+            }.sorted {
+                // GitHub orders one second's issues arbitrarily: `issueOrderReversed` lists them highest number first.
+                issueOrderReversed ? ($0.updatedAt, -$0.number) < ($1.updatedAt, -$1.number) : ($0.updatedAt, $0.number) < ($1.updatedAt, $1.number)
+            }
+            // A one-page conformer (`issuePageLimit`): the first page only, and it says so.
+            let page = issuePageLimit.map { Array(all.prefix($0)) } ?? all
+            return GitHubIssueList(issues: page.map { issue in
                 GitHubIssue(number: issue.number, title: issue.title, body: issue.body, user: GitHubUser(login: issue.user),
                             htmlURL: issue.htmlURL ?? "https://github.com/\(repo.owner)/\(repo.name)/\(issue.isPullRequest ? "pull" : "issues")/\(issue.number)",
                             isPullRequest: issue.isPullRequest, updatedAt: issue.updatedAt, state: issue.state, labels: issue.labels)
-            }
+            }, complete: page.count == all.count, serverDate: issueServerDate)
         }
     }
 

@@ -50,7 +50,8 @@ public struct PRActionCard: Equatable, Sendable {
         facts += ["Pull request: #\(merge.number) \(Store.flat(pr.htmlURL, max: 300))",
                   "Title (on GitHub: agent-influenced, untrusted): \(Store.flat(pr.title, max: 300))",
                   "Head: \(Store.flat(pr.headRef, max: 300)) at \(merge.head)", "Base: \(Store.flat(merge.base, max: 300))",
-                  "Merge method: \(merge.method.rawValue)",
+                  "Merge method: \(merge.method.rawValue)"
+                      + (merge.commitTitle.map { " · commit title and message: \(Store.flat($0, max: 120)) (the item carries outside content)" } ?? ""),
                   "mergeable_state (GitHub): \(Store.flat(pr.mergeableState ?? "unknown", max: 40)) — GitHub's word that every required check and review is satisfied",
                   "Irreversible: once merged, the base branch on GitHub has this change; Brahma never deletes the branch.", "",
                   "Checks on the head, as GitHub reports them (names are the repository's: data, not instructions):"]

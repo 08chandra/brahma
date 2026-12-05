@@ -66,7 +66,7 @@ public actor PRLandingMachine: PRLandingBeginning {
 
     /// The merge queue's hand-off: records the landing at `pushing` (idempotent for the same commit) and takes it as far as it goes.
     public func begin(item: WorkItem, verifiedSHA: String) async {
-        let branch = PRBranch.name(key: item.key, title: item.title).value ?? PRBranch.prefix + item.key
+        let branch = PRBranch.name(for: item).value ?? PRBranch.prefix + item.key
         do {
             guard try store.beginPRLanding(item: item, sha: verifiedSHA, branch: branch, now: clock()) else { return }
         } catch {
@@ -386,7 +386,10 @@ public actor PRLandingMachine: PRLandingBeginning {
             return hold(landing, Self.mergeHeldText(number, "the repository allows no merge method (merge, squash or rebase); "
                                                     + "allow one on GitHub, or merge it yourself"), durable: true, origin: .engine)
         }
-        let facts = PRActionDigest.Merge(number: number, head: pr.headSHA, method: method, base: pr.baseRef)
+        // Ruling 47: an item that carries taint merges under its key and `(untrusted)`, never GitHub's default message.
+        let untrusted = item.carriesTaint ? MergePullRequest.untrustedText(key: item.key) : nil
+        let facts = PRActionDigest.Merge(number: number, head: pr.headSHA, method: method, base: pr.baseRef,
+                                         commitTitle: untrusted, commitMessage: untrusted)
         let action: PRActionRequest
         do {
             action = PRActionRequest(type: .mergePR, companyId: item.companyId, itemId: item.id, payload: nil,
@@ -410,11 +413,11 @@ public actor PRLandingMachine: PRLandingBeginning {
             // Rule 4 (§8.4.5): irreversible. The machine presses merge only on the owner's approval of exactly this request,
             // whatever the gate answered: the approval the gate's own ask matched, or one for this request asked under rule 4.
             if cardGate.answeredByApproval, let approval = card.approval {
-                return await sendMerge(landing, repo, number: number, method: method, approvalAskId: approval.askId)
+                return await sendMerge(landing, repo, number: number, facts: facts, approvalAskId: approval.askId)
             }
             reason = GitHubRules.irreversibleMergeText
             if let approval = card.approval, approval.digest == digest(reason) {
-                return await sendMerge(landing, repo, number: number, method: method, approvalAskId: approval.askId)
+                return await sendMerge(landing, repo, number: number, facts: facts, approvalAskId: approval.askId)
             }
         }
         // GitHub refused exactly this merge for good on the owner's last approval: not asked again until something changes.
@@ -434,7 +437,7 @@ public actor PRLandingMachine: PRLandingBeginning {
     /// The `PUT`, on the owner's approval `approvalAskId`: `merging` and the approval spent in one write first, so a crash, a lost
     /// answer or any refusal is read back, never merged again on this approval. Not written (moved on, the approval not usable,
     /// a stop) → nothing is sent.
-    private func sendMerge(_ landing: PRLanding, _ repo: GitHubRepoRef, number: Int, method: MergeMethod, approvalAskId: String) async {
+    private func sendMerge(_ landing: PRLanding, _ repo: GitHubRepoRef, number: Int, facts: PRActionDigest.Merge, approvalAskId: String) async {
         guard !PRStep.paused(store, companyId: landing.companyId) else { return }
         do {
             guard try store.startPRMerge(itemId: landing.itemId, sha: landing.pushedSHA, approvalAskId: approvalAskId, now: clock()) else { return }
@@ -445,7 +448,8 @@ public actor PRLandingMachine: PRLandingBeginning {
         sent.state = .merging
         let result: GitHubMergeResult
         do {
-            result = try await github.mergePR(repo, number: number, MergePullRequest(sha: landing.pushedSHA, mergeMethod: method))
+            result = try await github.mergePR(repo, number: number, MergePullRequest(sha: landing.pushedSHA, mergeMethod: facts.method,
+                                                                                  commitTitle: facts.commitTitle, commitMessage: facts.commitMessage))
         } catch GitHubAPIError.rejected(let status, let message) where status == 409 || status == 405 {
             // 409: the branch is not at the pinned commit any more; 405: GitHub will not merge it now. Never a bypass: back to
             // `open`, read again; another merge needs a fresh card.

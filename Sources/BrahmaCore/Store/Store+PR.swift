@@ -239,6 +239,22 @@ extension Store {
     /// The engine-alert reason of an imported item whose trust dropped mid-flight (one per item).
     static func issueTrustDroppedReason(_ item: WorkItem) -> String { "issue-trust-dropped:\(item.key)" }
 
+    /// Ruling 47: the issue import cannot move past `at` — the conformer returned one page, all at or after the second the
+    /// cursor holds open. One engine alert per company while pending; nothing is skipped (the cursor stays).
+    public func raiseIssueImportStalled(companyId: String, repo: GitHubRepoRef, at: String, now: Date = Store.now()) throws {
+        try writer.write { db in
+            let reason = "issue-import-stalled"
+            let pending = try Ask.filter(Column("companyId") == companyId && Column("kind") == AskKind.engineAlert
+                                         && Column("status") == AskStatus.pendingOwner.rawValue
+                                         && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
+            guard pending == 0 else { return }
+            let text = "Issue import: \(repo.owner)/\(repo.name) is held at \(Store.flat(at, max: 40)): GitHub was read one page at a time and "
+                + "more issues than fit in a page were updated at or after that second, so the import cannot move on without "
+                + "skipping some. Nothing was skipped; the github channel must read every page."
+            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: companyId)
+        }
+    }
+
     /// The engine-alert reason of an imported item downgraded because its edit history stayed unreadable (Ruling 45).
     static func issueHistoryUnreadableReason(_ item: WorkItem) -> String { "issue-history-unreadable:\(item.key)" }
 

@@ -26,6 +26,12 @@ public enum PRBranch {
         return .allowed(name)
     }
 
+    /// The branch for `item`: `name(key:title:)`, except that an item that carries taint (`carriesTaint`) gets the key alone
+    /// (`brahma/<KEY>`, Ruling 47) — its title is never put into a ref (nor, through GitHub's default merge message, onto main).
+    public static func name(for item: WorkItem) -> PRDecision<String> {
+        name(key: item.key, title: item.carriesTaint ? "" : item.title)
+    }
+
     /// `refs/heads/<branch>`.
     public static func ref(_ branch: String) -> String { "refs/heads/" + branch }
 

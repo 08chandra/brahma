@@ -222,6 +222,11 @@ struct RestoreCarry {
                 + "(off main as the snapshot recorded it) reads as outside content until you vouch for it")
         }
 
+        // Ruling 47: every item that carries taint after the carry (S18's mark, an untrusted import however it got there —
+        // a live downgrade re-applied, a trust list narrowed, an unreadable live database) has its memory doc marked tainted
+        // now, before the engine resumes: `search_memory` and `recall` show no text of it untainted until the re-ingest.
+        try markTaintedItemDocs(db)
+
         // The machine-wide lab mark, kept with an earlier source if one stands; the owner's last clear time is kept too.
         let source = Store.flat("restored from \(snapshot): lab commits made after the snapshot are not trusted", max: 200)
         try db.execute(sql: """
@@ -230,6 +235,20 @@ struct RestoreCarry {
               markedAt = COALESCE(machineTaint.markedAt, excluded.markedAt)
             """, arguments: [source, now])
         return notes
+    }
+
+    /// Ruling 47: the item memory docs (`memoryDoc`, source `item`) of every item that `carriesTaint` in the restored database
+    /// (the same predicate in SQL: `taintedOrigin`, or `originURL IS NOT NULL AND originTrusted = 0`) are marked tainted, with
+    /// the reason the ingest gives such an item. Only ever marks; the next ingest writes the same.
+    static func markTaintedItemDocs(_ db: Database) throws {
+        guard try db.tableExists("memoryDoc") else { return }
+        let columns = Set(try db.columns(in: "workItem").map(\.name))
+        guard columns.contains("taintedOrigin") else { return }
+        let imported = columns.isSuperset(of: ["originURL", "originTrusted"]) ? " OR (originURL IS NOT NULL AND originTrusted = 0)" : ""
+        try db.execute(sql: """
+            UPDATE memoryDoc SET tainted = 1, taintReason = COALESCE(taintReason, ?)
+            WHERE source = ? AND tainted = 0 AND sourceId IN (SELECT id FROM workItem WHERE taintedOrigin = 1\(imported))
+            """, arguments: [MemoryIngest.Batch.reason("outside content"), MemorySource.item.rawValue])
     }
 
     /// Final-review m7: what a release approved in the snapshot but never started records after the restore.
