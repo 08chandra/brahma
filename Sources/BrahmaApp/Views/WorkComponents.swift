@@ -51,9 +51,9 @@ struct MonoBlock: View {
 
     var body: some View {
         ScrollView {
-            Text(verbatim: text)
+            // Re-review 2, I-D: hidden and bidi characters as visible markers (deploy commands, alert details, plans).
+            RefStyle.marked(text, color: BrahmaTheme.text1)
                 .font(BrahmaTheme.monoSmall)
-                .foregroundStyle(BrahmaTheme.text1)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(BrahmaTheme.spaceS)

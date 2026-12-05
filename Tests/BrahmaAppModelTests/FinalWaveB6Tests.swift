@@ -506,6 +506,28 @@ import GRDB
         #expect(card.withholds)
     }
 
+    // MARK: Re-review 2, I-D: multi-line agent text on ask cards shows hidden characters as markers
+
+    /// The gated block is the final string (a value withholds it whole; otherwise it is kept as written) and the views draw
+    /// it through `RefStyle.marked` (`InvisibleMarkers`), so a bidi override or zero-width character shows as a marker.
+    @Test func askCardBlocksDrawHiddenCharactersAsMarkers() throws {
+        let ask = LiveCardsTests.ask(.other, title: "Pick", summary: "approve\u{202E}gnihton", payload: AskPayload(details: "a\u{200B}b"))
+        let gated = AppModel.gatedInboxRow(try Self.inboxRow(ask), gate: Self.gate)
+        #expect(InvisibleMarkers.mark(gated.summary).hasHidden && InvisibleMarkers.mark(gated.details ?? "").hasHidden)
+        let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/BrahmaApp/Views")
+        func source(_ name: String) throws -> String { try String(contentsOf: views.appendingPathComponent(name), encoding: .utf8) }
+        let helper = try Regex(#"func (verbatim|prose)\([^)]*\) -> some View \{\s*RefStyle\.marked\("#)
+        for file in ["InboxView.swift", "HumanTaskCardView.swift"] {
+            let text = try source(file)
+            #expect(text.matches(of: helper).count == (file == "InboxView.swift" ? 2 : 1), Comment(rawValue: file))
+        }
+        #expect(try source("WorkComponents.swift").contains("RefStyle.marked(text"), "MonoBlock (deploy commands, alert details)")
+        let access = try source("AccessCardView.swift")
+        #expect(!access.contains("Text(verbatim: row.summary)") && !access.contains("Text(verbatim: details)"), "secret request blocks")
+        #expect(!access.contains("value: card.reason"), "the access reason is a marked block, not a grid string")
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {

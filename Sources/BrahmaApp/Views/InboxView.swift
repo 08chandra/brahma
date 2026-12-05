@@ -468,12 +468,13 @@ private struct InboxCard: View {
 
     private func label(_ s: String) -> some View { CapsLabel(s).padding(.top, 2) }
 
+    /// Re-review 2, I-D: agent text verbatim with every hidden or bidi character a visible marker (`RefStyle.marked`).
     private func verbatim(_ s: String, color: Color) -> some View {
-        Text(verbatim: s).font(BrahmaTheme.body).foregroundStyle(color).textSelection(.enabled)
+        RefStyle.marked(s, color: color).font(BrahmaTheme.body).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func prose(_ s: String, _ color: Color) -> some View {
-        Text(verbatim: s).font(BrahmaTheme.body).foregroundStyle(color)
+        RefStyle.marked(s, color: color).font(BrahmaTheme.body)
     }
 }

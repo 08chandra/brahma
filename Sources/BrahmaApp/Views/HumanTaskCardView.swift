@@ -104,6 +104,12 @@ struct HumanTaskCardView: View {
     private var post: some View {
         VStack(alignment: .leading, spacing: 3) {
             CapsLabel("Post text")
+            // Re-review 2, I-D: an editor can't show markers, so a post holding hidden or bidi characters is also shown marked.
+            if let postText = card.postText, postText.split(separator: "\n").contains(where: { InvisibleMarkers.mark(String($0)).hasHidden }) {
+                Text(verbatim: "This post holds hidden characters, shown here as markers:").font(BrahmaTheme.monoSmall)
+                    .foregroundStyle(BrahmaTheme.warning)
+                verbatim(postText, color: BrahmaTheme.text1)
+            }
             TextEditor(text: $editedPost)
                 .font(BrahmaTheme.body)
                 .foregroundStyle(BrahmaTheme.text0)
@@ -197,8 +203,9 @@ struct HumanTaskCardView: View {
         Task { await work(); busy = false }
     }
 
+    /// Re-review 2, I-D: agent text verbatim with every hidden or bidi character a visible marker (`RefStyle.marked`).
     private func verbatim(_ s: String, color: Color) -> some View {
-        Text(verbatim: s).font(BrahmaTheme.body).foregroundStyle(color).textSelection(.enabled)
+        RefStyle.marked(s, color: color).font(BrahmaTheme.body).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
