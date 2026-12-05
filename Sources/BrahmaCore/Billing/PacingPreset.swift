@@ -162,6 +162,9 @@ public enum DailyShare {
     /// `brahma why`'s line for a closed share: "paused: today's share of the weekly limit is used; resumes <time>".
     public static func pausedText(resumes: String) -> String { "paused: today's share of the weekly limit is used; resumes \(resumes)" }
 
+    /// The line when the closure cannot be read: never shown as open.
+    public static let unknownText = "today's share of the weekly limit: unknown (its state could not be read; turns wait)"
+
     /// The owner-calendar day of `date` in `timeZone`, as `yyyy-MM-dd` (the stored `dayStartDate`).
     public static func day(_ date: Date, timeZone: TimeZone) -> String {
         let parts = calendar(timeZone).dateComponents([.year, .month, .day], from: date)

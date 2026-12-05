@@ -33,9 +33,9 @@ extension Orchestrator {
             i.overageAllowed = info.overageStatus == "allowed" || info.isUsingOverage
             i.pace = store.pacedPace(company, preset: preset, info: info, now: now)?.state ?? .onPace
         }
-        // The daily share is the subscription's (Ruling 75): an api-key company's turns never see it (a fallback company on its
-        // key has none: the tick clears it).
-        if company.billingMode != .apiKey, dailyShareClosed(companyId: company.id, now: now) { i.pace = .closed }
+        // The daily share is the subscription's (Ruling 75): an api-key company, or a fallback company on its key, never sees it
+        // (`dailyShareClosureInForce`).
+        if dailyShareClosed(company: company, now: now) { i.pace = .closed }
         i.opusScarce = (try? store.opusScarce(now: now)) ?? false
         i.calibration = (try? store.modeCalibration()) ?? ModeCalibration()
         // The sub-agent gate (Task 14u): the sandboxed profile, and L-2, V-2 or V-8, V-3 and V-5 passed for this CLI build and the

@@ -137,7 +137,7 @@ private let failing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(nam
         let w = try await WorkWorld.make()
         let tools = Result<EngineTools, EngineSetupError>.success(EngineTools(claudePath: "claude", mcpExecutable: "/tmp/brahma"))
         let ok = EngineHost(paths: w.paths, store: w.store, makeRunner: { _ in StubRunner(mode: .hangUntilCancelled) },
-                            tickInterval: .milliseconds(50), probe: { _ in passing }, ownerKeyStore: InMemoryOwnerKeyStore())
+                            tickInterval: .milliseconds(50), probe: { _ in passing }, ownerKeyStore: InMemoryOwnerKeyStore(), ownerPresence: .present)
         await ok.start(tools: tools)
         w.model.engine = ok
         try w.store.setHold(reason: .account, detail: "logged out", now: Date())
@@ -154,7 +154,7 @@ private let failing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(nam
         let w = try await WorkWorld.make()
         let tools = Result<EngineTools, EngineSetupError>.success(EngineTools(claudePath: "claude", mcpExecutable: "/tmp/brahma"))
         let host = EngineHost(paths: w.paths, store: w.store, makeRunner: { _ in StubRunner(mode: .hangUntilCancelled) },
-                              tickInterval: .milliseconds(50), probe: { _ in failing }, ownerKeyStore: InMemoryOwnerKeyStore())
+                              tickInterval: .milliseconds(50), probe: { _ in failing }, ownerKeyStore: InMemoryOwnerKeyStore(), ownerPresence: .present)
         await host.start(tools: tools)   // the failed probe leaves it .failed but remembers where Claude is
         w.model.engine = host
         try w.store.setHold(reason: .cli, detail: "2.1.306 → 2.1.307", now: Date())

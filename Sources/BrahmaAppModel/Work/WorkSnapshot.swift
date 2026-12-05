@@ -48,6 +48,8 @@ public struct WorkSnapshot: Equatable, Sendable {
     public var pacing: PacingPreset = .standard
     public var pacedReserve: Double = UsageGate.defaultReserve
     public var dailyShareClosure: DailyShareClosure?
+    /// The closure could not be read: shown as unknown, never open (fix round 3).
+    public var dailyShareUnknown = false
     /// $LE by work mode over the last 7 days.
     public var costByMode: [String: Double] = [:]
     /// The Budget view's Advanced row (Task 14u): `Ultra allowance <share>% of share · used <u>%`.
@@ -109,7 +111,9 @@ public struct WorkSnapshot: Equatable, Sendable {
         w.pacing = store.activePacing()
         w.pacedReserve = store.pacedReserve(company, preset: w.pacing)
         w.pace = store.pacedPace(company, preset: w.pacing, info: info, now: now)
-        w.dailyShareClosure = store.dailyShareClosureInForce(company, preset: w.pacing, now: now)
+        let dailyShare = store.dailyShareDisplay(company, preset: w.pacing, now: now)
+        w.dailyShareClosure = dailyShare.closure
+        w.dailyShareUnknown = dailyShare == .unknown
         w.costByMode = try store.costByMode(companyId: companyId, since: now.addingTimeInterval(-7 * 86_400))
         w.ultraAllowance = UltraAllowanceText.line(share: company.ultraShare, allowance: try store.ultraAllowance(companyId: companyId, now: now))
         if let reported = try store.latestProbe()?.reportedSubscription, let tier = PlanTier(reportedSubscription: reported),

@@ -307,7 +307,7 @@ import Testing
         try weekly(w, 0.20)
         try weekly(w, 0.40)
         await w.orchestrator.tick()
-        #expect(await w.orchestrator.dailyShareClosed(companyId: c.id, now: w.clock.now))
+        #expect(w.orchestrator.dailyShareClosed(company: c, now: w.clock.now))
         try w.store.saveRateLimit(RateLimitInfo(status: "rejected", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
                                                 fiveHourUtilization: nil, sevenDayUtilization: nil, observedAt: w.clock.now))
         w.clock.advance(20 * 60)                 // past the 15-minute fallback of that reading
@@ -409,7 +409,7 @@ import Testing
         try await restarted.cycle()
         try await restarted.cycle()
         #expect(restarted.fake.requests.isEmpty, "still closed after the restart")
-        #expect(restarted.orchestrator.dailyShareClosed(companyId: c.id, now: restarted.clock.now))
+        #expect(restarted.orchestrator.dailyShareClosed(company: c, now: restarted.clock.now))
         // The owner's midnight reopens it.
         let zone = try #require(TimeZone(identifier: "UTC"))
         restarted.clock.advance(DailyShare.nextMidnight(restarted.clock.now, timeZone: zone).timeIntervalSince(restarted.clock.now) + 60)
@@ -513,7 +513,72 @@ import Testing
         try w.store.setProviderCaps(ProviderCaps(monthlyUSD: 100), companyId: c.id, provider: "anthropic")
         try w.store.setBillingMode(.apiKey, companyId: c.id)
         await w.orchestrator.tick()
-        #expect(try w.store.dailyShareClosure(companyId: c.id) == nil, "a company on its key holds no closure")
+        // Fix round 3: the row stays (until midnight or a weekly reset); nothing of an api-key company reads it.
+        #expect(try w.store.dailyShareClosure(companyId: c.id) != nil)
+        let company = try #require(try w.store.company(id: c.id))
+        #expect(!w.orchestrator.dailyShareClosed(company: company, now: w.clock.now), "the mode policy never sees it")
         #expect(try w.store.stallReport(companyId: c.id, now: w.clock.now).reasons.allSatisfy { !$0.contains("today's share") })
+    }
+
+    /// Fix round 3 (Minor C): a fallback company keeps its closure while it runs on its key; when the subscription reopens the
+    /// same day — on a reading without the weekly figure — the company is still closed.
+    @Test func fallbackKeepsItsClosureOnKey() async throws {
+        let w = try world(.conservative)
+        awayFromMidnight(w)
+        let c = try w.company("Acme", mode: .max)
+        let a = try w.hire(c, "eng", role: "engineer")
+        try w.store.setProviderCaps(ProviderCaps(monthlyUSD: 100), companyId: c.id, provider: "anthropic")
+        try w.store.setBillingMode(.fallback, companyId: c.id)
+        try weekly(w, 0.20)
+        try weekly(w, 0.40)
+        await w.orchestrator.tick()
+        #expect(try w.store.dailyShareClosure(companyId: c.id) != nil, "closed on the subscription")
+        // The five-hour window closes: the company runs on its key; the daily share is not its gate there, its row stays.
+        let now = w.clock.now
+        try w.store.saveRateLimit(RateLimitInfo(status: "rejected", resetsAt: now.addingTimeInterval(600), rateLimitType: "five_hour",
+                                                isUsingOverage: false, fiveHourUtilization: 1, sevenDayUtilization: nil, observedAt: now))
+        await w.orchestrator.tick()
+        let company = try #require(try w.store.company(id: c.id))
+        #expect(try w.store.dailyShareClosure(companyId: c.id) != nil, "kept while on key")
+        #expect(!w.orchestrator.dailyShareClosed(company: company, now: w.clock.now), "key turns never see it")
+        #expect(try w.store.stallReport(companyId: c.id, now: w.clock.now).reasons.allSatisfy { !$0.contains("today's share") })
+        // The subscription reopens the same day, the latest reading without the weekly figure: still closed.
+        w.clock.advance(700)
+        try w.store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
+                                                fiveHourUtilization: 0.1, sevenDayUtilization: nil, observedAt: w.clock.now))
+        try w.dm(c, a)
+        try await w.cycle()
+        #expect(w.fake.requests.isEmpty, "the subscription's closure holds again")
+        #expect(w.orchestrator.dailyShareClosed(company: company, now: w.clock.now))
+        #expect(try w.store.stallReport(companyId: c.id, now: w.clock.now).reasons.first?.hasPrefix("paused: today's share") == true)
+    }
+
+    /// Fix round 3 (Minor B): a closure that cannot be read counts as closed for admission (Ultra's gate 5, the mode policy, the
+    /// tick) and shows as unknown, never open, in `why` and the digest.
+    @Test func unreadableClosureCountsAsClosed() async throws {
+        let w = try world(.conservative)
+        let c = try w.company("Acme", mode: .max)
+        let a = try w.hire(c, "eng", role: "engineer")
+        try weekly(w, 0.20)
+        try await w.store.writer.write { db in try db.execute(sql: "DROP TABLE dailyShareClosure") }
+        let company = try #require(try w.store.company(id: c.id))
+        #expect(w.orchestrator.dailyShareClosed(company: company, now: w.clock.now))
+        let ultra = w.store.ultraGateInputs(company: company, profile: .sandboxed, fingerprint: nil, running: 0, now: w.clock.now)
+        #expect(ultra.dailyShareLeft == 0)
+        let inputs = w.orchestrator.modeInputs(kind: .work, agent: a, company: company,
+                                               template: w.store.catalog.template(role: a.role, pack: company.packId),
+                                               deciding: ModelContext(), facts: nil, hasItem: false, itemBudget: false,
+                                               sessionModel: nil, sessionTokens: 0)
+        #expect(inputs.pace == .closed)
+        #expect(try w.store.stallReport(companyId: c.id, now: w.clock.now).reasons.first == DailyShare.unknownText)
+        let zone = try #require(TimeZone(identifier: "UTC"))
+        #expect(try DigestBuilder.build(store: w.store, companyId: c.id, since: w.clock.now, now: w.clock.now, tz: zone).dailyShareText
+                == DailyShare.unknownText)
+        try w.dm(c, a)
+        try await w.cycle()
+        #expect(w.fake.requests.isEmpty, "the tick holds the company too")
+        // Under standard there is no daily share to read: nothing is unknown.
+        try w.store.setPacingPreset(.standard)
+        #expect(!w.orchestrator.dailyShareClosed(company: company, now: w.clock.now))
     }
 }

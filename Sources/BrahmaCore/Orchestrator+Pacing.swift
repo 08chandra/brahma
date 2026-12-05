@@ -36,8 +36,14 @@ extension Orchestrator {
             return preset.dailyShare ? retry : .open
         }
         if let held {
-            if preset.dailyShare, held.holds(now: now, dayStart: dayStart) { return .closed(until: held.reopensAt) }
-            attempt { try store.clearDailyShareClosure(companyId: c.id) }
+            // Deleted only at its midnight or on a weekly reset (fix round 3); a preset without the daily share skips it.
+            if !held.holds(now: now, dayStart: dayStart) {
+                attempt { try store.clearDailyShareClosure(companyId: c.id) }
+            } else if preset.dailyShare {
+                return .closed(until: held.reopensAt)
+            } else {
+                return .open
+            }
         }
         guard preset.dailyShare, let start = dayStart,
               let reading = DailyShare.reading(preset, util: info?.sevenDayUtilization, dayStartUtil: start.util, dayStartDate: start.date,
@@ -60,17 +66,13 @@ extension Orchestrator {
         return .closed(until: until)
     }
 
-    /// Removes a stored closure (a company on its key: the daily share is the subscription's).
-    func clearDailyShareClosure(companyId: String) {
-        attempt {
-            guard try store.dailyShareClosure(companyId: companyId) != nil else { return }
-            try store.clearDailyShareClosure(companyId: companyId)
+    /// Whether the company's daily share holds its subscription turns now (the persisted state, as every reader sees it; the
+    /// mode inputs read it off the actor). Unreadable: closed (fail closed, fix round 3).
+    nonisolated func dailyShareClosed(company: Company, now: Date) -> Bool {
+        do { return try store.dailyShareClosureInForce(company, preset: pacingPreset(), now: now) != nil } catch {
+            log("the daily-share closure of \(company.id) could not be read (\(error)); the mode policy treats it as closed")
+            return true
         }
-    }
-
-    /// Whether the company's daily share is closed now (the persisted state; the mode inputs read it off the actor).
-    nonisolated func dailyShareClosed(companyId: String, now: Date) -> Bool {
-        store.activeDailyShareClosure(companyId: companyId, preset: pacingPreset(), now: now) != nil
     }
 
     /// The companies whose audits and standups wait this tick: under a preset that skips idle rituals, those with no landing

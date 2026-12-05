@@ -63,6 +63,9 @@ public final class EngineHost {
     /// Retry's probe: always a real run, never the saved report.
     @ObservationIgnored private let freshProbe: @Sendable (String) async -> DoctorReport
     @ObservationIgnored private let tickInterval: Duration
+    /// Ruling 7′'s presence signal (the Mac's input idle time by default); tests inject `.present` so no run depends on whether
+    /// someone touched the machine in the last 30 minutes.
+    @ObservationIgnored private let ownerPresence: OwnerPresence
     @ObservationIgnored private var lock: OrchestratorLock?
     @ObservationIgnored private var engineTask: Task<Void, Never>?
     /// The running orchestrator (its litestream and caffeinate end inside its own bounded shutdown; `stop` only cancels and waits).
@@ -87,8 +90,10 @@ public final class EngineHost {
                 probe: (@Sendable (String) async -> DoctorReport)? = nil,
                 freshProbe: (@Sendable (String) async -> DoctorReport)? = nil,
                 ownerKeyStore: any OwnerKeyStore, secretVault: any SecretVault = UnavailableVault(),
-                makeGateway: (@Sendable (Store, any SecretVault) throws -> ModelGateway)? = { try EngineGateway.makeGateway(store: $0, vault: $1) }) {
+                makeGateway: (@Sendable (Store, any SecretVault) throws -> ModelGateway)? = { try EngineGateway.makeGateway(store: $0, vault: $1) },
+                ownerPresence: OwnerPresence = .system) {
         self.makeGateway = makeGateway
+        self.ownerPresence = ownerPresence
         self.ownerKeyStore = ownerKeyStore
         self.secretVault = secretVault
         self.probe = probe ?? { [store] path in
@@ -155,7 +160,7 @@ public final class EngineHost {
                                         transcripts: TranscriptCapture(paths: paths, source: .fromEnvironment()),
                                         sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()),
                                         modelProbe: gateway?.probeGate(runner: runner, claudePath: resolved.claudePath), gateway: gateway,
-                                        ownerPresence: .system)
+                                        ownerPresence: ownerPresence)
         do {
             try await orchestrator.start()
         } catch {

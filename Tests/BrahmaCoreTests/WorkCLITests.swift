@@ -669,13 +669,14 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         // Nothing is ready: it says so, and `why` is read-only (no owner key needed).
         let why = try brahma(["why", "Acme"], home: home)
         #expect(why.status == 0, "\(why.stderr)")
-        #expect(why.stdout == "0 running.\nno Ready items in the backlog\n", Comment(rawValue: why.stdout))
+        // X1 Task 15: `why` names the pacing preset in force (the default, conservative) on every run.
+        #expect(why.stdout == "0 running.\npacing conservative\nno Ready items in the backlog\n", Comment(rawValue: why.stdout))
         #expect(try brahma(["status"], home: home).stdout.contains("  0 running: no Ready items in the backlog"))
         let add = try brahma(["items", "add", "Acme", "--title", "Parser", "--check", "true", "--ready"], home: home)
         #expect(add.status == 0, "\(add.stderr)")
         // A Ready item and idle agents: the next dispatch pass hands it out, which is not a stall.
         let ready = try brahma(["why", "Acme"], home: home).stdout
-        #expect(ready == "0 running.\n", Comment(rawValue: ready))
+        #expect(ready == "0 running.\npacing conservative\n", Comment(rawValue: ready))
         #expect(try brahma(["why", "Nope"], home: home).status != 0)
         // `org acting` is an owner write.
         let acting = try brahma(["org", "acting", "Acme", "cto"], home: home)

@@ -740,8 +740,8 @@ public actor Orchestrator {
                 // Only a fallback company's holds are the subscription's (an api-key company's are its caps', which keep to their reset).
                 if c.billingMode == .fallback { releaseUsageHolds(companyId: c.id, now: now) }
                 loggedPaceClosed.remove(c.id)
-                // Task 15: the daily share never applies to a company on its key (round-1 re-review); a stored closure goes.
-                clearDailyShareClosure(companyId: c.id)
+                // Task 15: the daily share never applies to a company on its key; its stored closure stays (fix round 3) and holds
+                // again if the subscription reopens the same day.
                 continue
             case .capReached(let until, let text):
                 // A reached cap is the company's usage closure (`brahma why` and the activity line say which).
@@ -771,7 +771,8 @@ public actor Orchestrator {
                 }
             }
             // Task 15: the daily share (conservative), the short-window guard: it closes every subscription turn of the company,
-            // the critical path included, until the owner's midnight. Re-evaluated every tick (nothing is persisted).
+            // the critical path included, until the owner's midnight. Persisted (`dailyShareClosure`, Ruling 77): the one state
+            // every reader shows, kept across restarts.
             if case .closed(let dayEnd) = dailyShareStep(company: c, preset: preset, info: info, reserve: reserve, dayStart: dayStart,
                                                          timeZone: ownerZone, now: now) {
                 if case .closed(let earlier)? = decisions[c.id] { decisions[c.id] = .closed(until: max(earlier, dayEnd)) } else { decisions[c.id] = .closed(until: dayEnd) }

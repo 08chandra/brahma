@@ -19,8 +19,9 @@ extension Store {
         UsageGate.pace(info, reserve: pacedReserve(company, preset: preset), now: now, pctPerDollar: pctPerDollar, burst: preset.weeklyBurst)
     }
 
-    /// Today's daily share of `company` under `preset`, from the stored baseline and `info` (nil: none applies or no reading).
-    /// The engine also keeps a closure until midnight when a later reading lacks the weekly window; this is the stored view.
+    /// Today's daily share of `company` under `preset`, from the stored baseline and `info` (nil: none applies or no reading):
+    /// the room left today (Ultra's gate 5). Whether the share is closed is the persisted closure's (`activeDailyShareClosure`),
+    /// never this reading's.
     public func dailyShareReading(_ company: Company, preset: PacingPreset, info: RateLimitInfo?, now: Date) -> DailyShare.Reading? {
         guard preset.dailyShare else { return nil }
         let start: DayStart?
@@ -28,6 +29,24 @@ extension Store {
         return DailyShare.reading(preset, util: info?.sevenDayUtilization, dayStartUtil: start?.util, dayStartDate: start?.date,
                                   reserve: pacedReserve(company, preset: preset), timeZone: ownerTimeZone(), now: now)
     }
+}
+
+/// What a display shows of a company's daily share (fix round 3): open, the closure in force, or unknown (unreadable).
+public enum DailyShareDisplay: Equatable, Sendable {
+    case open
+    case closed(DailyShareClosure)
+    case unknown
+
+    /// The `brahma why` / status / digest line; nil when open.
+    public func text(formatTime: (Date) -> String) -> String? {
+        switch self {
+        case .open: nil
+        case .closed(let c): DailyShare.pausedText(resumes: formatTime(c.reopensAt))
+        case .unknown: DailyShare.unknownText
+        }
+    }
+
+    public var closure: DailyShareClosure? { if case .closed(let c) = self { c } else { nil } }
 }
 
 /// A company's daily-share closure (Plan X1 Task 15, Ruling 77): persisted, so a restarted engine and every reader see the
@@ -76,28 +95,33 @@ extension Store {
         try writer.write { db in _ = try DailyShareClosure.deleteOne(db, key: companyId) }
     }
 
-    /// The closure in force for `company` under `preset` at `now` — the one state the engine's step, `brahma why`, `brahma
+    /// The closure in force for `companyId` under `preset` at `now` — the one state the engine's step, `brahma why`, `brahma
     /// status`, the digest, the app, Ultra's gates and the mode policy read. Nil: none, expired, cleared by a weekly reset, or a
-    /// preset without the daily share. A baseline that cannot be read keeps it in force.
-    public func activeDailyShareClosure(companyId: String, preset: PacingPreset, now: Date) -> DailyShareClosure? {
-        guard preset.dailyShare else { return nil }
-        let held: DailyShareClosure?
-        do { held = try dailyShareClosure(companyId: companyId) } catch { return nil }
-        guard let held else { return nil }
+    /// preset without the daily share. A closure that cannot be read throws: admission (Ultra, the mode policy) counts it as
+    /// closed, displays as unknown (fix round 3). A baseline that cannot be read keeps it in force.
+    public func activeDailyShareClosure(companyId: String, preset: PacingPreset, now: Date) throws -> DailyShareClosure? {
+        guard preset.dailyShare, let held = try dailyShareClosure(companyId: companyId) else { return nil }
         let start: DayStart?
         do { start = try dayStart() } catch { start = nil }
         return held.holds(now: now, dayStart: start) ? held : nil
     }
 
-    /// The closure in force that holds `company`'s subscription turns (what `brahma why`, `brahma status`, the digest and the
-    /// app show): none for an api-key company, or a fallback company running on its key, which the daily share never holds.
-    public func dailyShareClosureInForce(_ company: Company, preset: PacingPreset, now: Date) -> DailyShareClosure? {
+    /// The closure in force that holds `company`'s subscription turns: none for an api-key company, or a fallback company running
+    /// on its key, which the daily share never holds (its row stays until midnight or a weekly reset: back on the subscription
+    /// the same day, it holds again). Throws as `activeDailyShareClosure`.
+    public func dailyShareClosureInForce(_ company: Company, preset: PacingPreset, now: Date) throws -> DailyShareClosure? {
         guard company.billingMode != .apiKey else { return nil }
         if company.billingMode == .fallback {
             let onKey: Bool
-            do { onKey = try fallbackOnKey(companyId: company.id, now: now) } catch { onKey = false }
+            do { onKey = try fallbackOnKey(companyId: company.id, now: now) } catch { onKey = false }   // unknown: held (fail closed)
             if onKey { return nil }
         }
-        return activeDailyShareClosure(companyId: company.id, preset: preset, now: now)
+        return try activeDailyShareClosure(companyId: company.id, preset: preset, now: now)
+    }
+
+    /// What displays show (`brahma why`, `brahma status`, the digest, the app): the closure, or `unknown` when it cannot be read
+    /// (never "open").
+    public func dailyShareDisplay(_ company: Company, preset: PacingPreset, now: Date) -> DailyShareDisplay {
+        do { return try dailyShareClosureInForce(company, preset: preset, now: now).map { .closed($0) } ?? .open } catch { return .unknown }
     }
 }

@@ -67,7 +67,8 @@ public enum UsageText {
     /// 15); the defaults are today's gate.
     public static func gateLine(_ info: RateLimitInfo?, mode: UsageMode, now: Date, timeZone: TimeZone = .current,
                                 preset: PacingPreset = .standard, reserve: Double = UsageGate.defaultReserve,
-                                dailyShareReopens: Date? = nil) -> String? {
+                                dailyShareReopens: Date? = nil, dailyShareUnknown: Bool = false) -> String? {
+        if dailyShareUnknown { return "Today's share of the weekly limit: unknown — new turns may wait" }
         if let until = dailyShareReopens, until > now {
             return "Today's share of the weekly limit is used — new turns resume at \(TimeText.hm(until, timeZone: timeZone))"
         }

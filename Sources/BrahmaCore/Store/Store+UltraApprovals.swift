@@ -115,8 +115,10 @@ extension Store {
         }
         g.pacedFiveHour = preset.fiveHourThreshold
         // A stored closure leaves no room today, whatever the latest reading says (Ruling 77).
-        g.dailyShareLeft = activeDailyShareClosure(companyId: company.id, preset: preset, now: now) != nil ? 0
-            : dailyShareReading(company, preset: preset, info: info, now: now)?.left
+        // An unreadable closure counts as closed (fix round 3).
+        let closed: Bool
+        do { closed = try dailyShareClosureInForce(company, preset: preset, now: now) != nil } catch { closed = true }
+        g.dailyShareLeft = closed ? 0 : dailyShareReading(company, preset: preset, info: info, now: now)?.left
         g.openReservationLE = openReservationLE()
         g.allowanceLeftLE = (try? ultraAllowance(companyId: company.id, now: now))?.leftLE
         let today = (try? ultraRunsToday(companyId: company.id, now: now)) ?? (all: 0, full: 0)

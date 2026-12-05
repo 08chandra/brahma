@@ -55,6 +55,13 @@ import Foundation
         try store.setProviderCaps(ProviderCaps(monthlyUSD: 10), companyId: company.id, provider: "anthropic")
         try store.setBillingMode(.apiKey, companyId: company.id)
         #expect(try WorkSnapshot.load(store: store, companyId: company.id).dailyShareClosure == nil, "an api-key company is never held")
+        // Fix round 3: a closure that cannot be read is unknown, never open.
+        try store.setBillingMode(.subscription, companyId: company.id)
+        try store.writer.write { db in try db.execute(sql: "DROP TABLE dailyShareClosure") }
+        let unknown = try WorkSnapshot.load(store: store, companyId: company.id)
+        #expect(unknown.dailyShareUnknown && unknown.dailyShareClosure == nil)
+        #expect(UsageText.gateLine(nil, mode: .max, now: now, timeZone: .gmt, dailyShareUnknown: true)
+            == "Today's share of the weekly limit: unknown — new turns may wait")
     }
 
     @Test func usageGateLine() {

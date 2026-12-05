@@ -76,8 +76,9 @@ extension Store {
         var report = StallExplainer.explain(input, timeZone: ownerTimeZone(), now: now)
         // Plan X1 Task 15: a closed daily share (conservative pacing), in plain words, first among the usage reasons.
         // The persisted closure the engine made (Ruling 77): named even while the latest reading has no weekly figure.
-        if let company = try company(id: companyId), let closure = dailyShareClosureInForce(company, preset: preset, now: now) {
-            report.reasons.insert(DailyShare.pausedText(resumes: formatTime(closure.reopensAt)), at: 0)
+        if let company = try company(id: companyId),
+           let text = dailyShareDisplay(company, preset: preset, now: now).text(formatTime: { formatTime($0) }) {
+            report.reasons.insert(text, at: 0)
         }
         // Round-1 re-review: the preset's turn ceiling, when it is full and this company runs nothing.
         if let ceiling = preset.concurrency, input.running == 0 {

@@ -141,9 +141,9 @@ public enum DigestBuilder {
         let week = weekStart(now: now, tz: tz)
         let share = store.weeklyShare()
         let preset = store.activePacing()   // Plan X1 Task 15: the pace under the pacing preset, which the digest names
-        let closure = store.dailyShareClosureInForce(company, preset: preset, now: now)
+        let dailyShare = store.dailyShareDisplay(company, preset: preset, now: now)
         var digest = Digest(companyName: company.name, date: now, timeZone: tz, periodStart: since, periodEnd: now)
-        digest.dailyShareText = closure.map { DailyShare.pausedText(resumes: store.formatTime($0.reopensAt)) }
+        digest.dailyShareText = dailyShare.text(formatTime: { store.formatTime($0) })
 
         try store.writer.read { db in
             // Needs you: asks waiting on the owner, grouped by kind.
