@@ -211,7 +211,7 @@ extension AppModel {
         r.version = one(row.version); r.url = one(row.url); r.urlHost = one(row.urlHost); r.proposer = one(row.proposer)
         r.smoke = one(row.smoke); r.statusTitle = one(row.statusTitle); r.rollbackTitle = row.rollbackTitle.map(one)
         r.rollbackDisplay = gate.holdsSecret(row.rollbackDisplay) ? RefBodies.withheldText : row.rollbackDisplay
-        r.openURL = nil
+        r.openURL = nil; r.openText = nil
         return r
     }
 

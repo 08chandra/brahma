@@ -166,9 +166,6 @@ private struct HostingSummaryPanel: View {
                     KeyValueRow(label: "Output", value: h?.outputDir ?? "—", mono: true),
                     KeyValueRow(label: "Smoke", value: Self.smokeLine(h), mono: true),
                 ])
-                if let text = h?.productionURL, let url = URL(string: text), url.scheme == "https" {
-                    Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.brahma)
-                }
             }
         })
         .fixedSize(horizontal: false, vertical: true)
@@ -207,8 +204,11 @@ struct ReleaseInspector: View {
                     ] + (row.rollbackTitle.map { [KeyValueRow(label: "Rollback", value: $0, mono: true, valueColor: BrahmaTheme.warning)] } ?? []))
                     // The actions sit above the (long) rollback plan, so they stay in view in a short pane.
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        if let url = row.openURL {
-                            Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.brahma).help(Text(verbatim: row.urlHost))
+                        // Ruling FW-B6-4: Open only for the deploy URL the engine parsed (https), its full text beside it.
+                        if let url = row.openURL, let full = row.openText {
+                            Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.brahma).help(Text(verbatim: full))
+                            Text(verbatim: full).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         }
                         if row.canRollBack {
                             Button("Roll Back…") { rollbackTarget = row }.buttonStyle(.brahma)

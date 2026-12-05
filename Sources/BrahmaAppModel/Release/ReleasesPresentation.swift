@@ -41,10 +41,14 @@ public struct ReleaseRow: Equatable, Identifiable, Sendable {
     public var canRollBack: Bool
     /// The recorded rollback commands, exactly as the owner approved them.
     public var rollbackDisplay: String
-    /// The URL's host, lowercased, or "—": what the table and inspector show (links render as host + Open).
+    /// The URL's host, lowercased, or "—": what the table and inspector show.
     public var urlHost: String = "—"
-    /// The URL when it is https with a host; nil otherwise (Open is https only).
+    /// Ruling FW-B6-4: the URL Open opens: the release record's `deployURL` (the engine parsed it from the hosting CLI's output;
+    /// never agent text, and never the production URL, which the owner may have typed), only when it is https with a host;
+    /// nil otherwise, and the URL is then text only.
     public var openURL: URL?
+    /// The full text of `openURL`, shown beside Open (nil with it).
+    public var openText: String?
 }
 
 public enum ReleaseRows {
@@ -66,7 +70,8 @@ public enum ReleaseRows {
                               smoke: rel.smokeStatus?.uppercased() ?? "—", proposer: "@" + (handles[rel.proposedById] ?? rel.proposedById),
                               when: f.string(from: rel.createdAt), rollbackTitle: rel.rollbackStatus.map(rollbackTitle),
                               status: rel.status, canRollBack: can, rollbackDisplay: rel.rollbackPlan.display,
-                              urlHost: host(rel.productionURL ?? rel.deployURL) ?? "—", openURL: https(rel.productionURL ?? rel.deployURL))
+                              urlHost: host(rel.productionURL ?? rel.deployURL) ?? "—", openURL: https(rel.deployURL),
+                              openText: https(rel.deployURL).map { _ in rel.deployURL ?? "" })
         }
     }
 

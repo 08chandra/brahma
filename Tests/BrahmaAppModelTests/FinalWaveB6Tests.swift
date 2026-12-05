@@ -154,11 +154,11 @@ import GRDB
         #expect(AppModel.gatedInboxRow(row, gate: Self.gate).summary == "the old one leaks \(value)")
 
         var snap = ReleasesSnapshot.empty
-        snap.releases = [try ReleaseFixtures.release(3, .deployed) { $0.productionURL = "https://acme.pages.dev" }]
+        snap.releases = [try ReleaseFixtures.release(3, .deployed) { $0.productionURL = "https://acme.pages.dev"; $0.deployURL = "https://0a1b2c3d.acme.pages.dev" }]
         let release = try #require(ReleaseRows.make(snap, handles: ["a1": "devops-1"]).first)
         #expect(release.openURL != nil)
         let shown = AppModel.gatedReleaseRow(release, gate: GlobalSearch.TextGate(knownValues: [(name: "H", value: "acme.pages.dev")]))
-        #expect(shown.openURL == nil && shown.urlHost == RefBodies.withheldLine && shown.proposer == "@devops-1")
+        #expect(shown.openURL == nil && shown.openText == nil && shown.urlHost == RefBodies.withheldLine && shown.proposer == "@devops-1")
     }
 
     // MARK: Fix round 1 (I-1): the live cards of an ask ref are gated, and no agent link is clickable

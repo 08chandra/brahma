@@ -73,8 +73,36 @@ enum ReleaseFixtures {
         let rows = ReleaseRows.make(snap, handles: [:])
         #expect(rows.map(\.urlHost) == ["acme.pages.dev", "acme.example", "—", "—"])
         try #require(rows.count > 3)
-        #expect(rows[0].openURL?.absoluteString == "https://Acme.pages.dev/x?y=1")
-        #expect(rows[1].openURL == nil && rows[2].openURL == nil && rows[3].openURL == nil)
+        // Ruling FW-B6-4: a production URL (the owner's setting, or derived) is text only; Open is the parsed deploy URL's.
+        #expect(rows.allSatisfy { $0.openURL == nil && $0.openText == nil })
+    }
+
+    /// Ruling FW-B6-4: Open only for the deploy URL the engine parsed from the hosting CLI's output (the release record's
+    /// `deployURL`), only https, and the full URL is shown beside it (`openText`); anything else is text only.
+    @Test func releaseOpenIsTheParsedHTTPSDeployURLShownInFull() throws {
+        var snap = ReleasesSnapshot.empty
+        snap.releases = [try ReleaseFixtures.release(3, .deployed) {
+                             $0.deployURL = "https://0a1b2c3d.acme.pages.dev"; $0.productionURL = "https://acme.example.com" },
+                         try ReleaseFixtures.release(2, .deployed) { $0.productionURL = "https://acme.example.com" },
+                         try ReleaseFixtures.release(1, .deployed) { $0.deployURL = "http://0a1b2c3d.acme.pages.dev" }]
+        let rows = ReleaseRows.make(snap, handles: [:])
+        try #require(rows.count == 3)
+        #expect(rows[0].openURL?.absoluteString == "https://0a1b2c3d.acme.pages.dev" && rows[0].openText == "https://0a1b2c3d.acme.pages.dev")
+        #expect(rows[0].url == "https://acme.example.com", "the production URL is still shown, as text")
+        #expect(rows[1].openURL == nil && rows[1].openText == nil, "an owner-set production URL is not opened")
+        #expect(rows[2].openURL == nil && rows[2].openText == nil, "https only")
+    }
+
+    /// Ruling FW-B6-4: the Releases screen opens one URL, the row's `openURL`, with its full text beside the button; the
+    /// hosting panel's production URL is text only.
+    @Test func releasesViewOpensOnlyTheRowsParsedURL() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/BrahmaApp/Views/ReleasesView.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.components(separatedBy: "NSWorkspace.shared.open(").count == 2, "one opener")
+        #expect(text.contains("if let url = row.openURL, let full = row.openText"))
+        #expect(text.contains("Text(verbatim: full)"))
+        #expect(!text.contains("productionURL, let url"))
     }
 
     @Test func mainHealthTitles() throws {

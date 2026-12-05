@@ -616,7 +616,9 @@ that restriction, so while a deploy or rollback step runs, an agent process runn
 environment, token included. That is a documented limit of those profiles: deploy from a Sandboxed company when the token
 matters, or rotate the token after a deploy you did not watch.
 
-**Releases, rollback and recovery.** Work › Releases lists every release with its status, commit, URL and smoke result; the
+**Releases, rollback and recovery.** Work › Releases lists every release with its status, commit, URL and smoke result. A
+release's Open opens only the deploy URL Brahma read from the hosting CLI's output, when it is https, shown in full beside
+the button; the production URL (yours, or derived) is text. The
 PATH TO LIVE strip shows `main`'s health and the milestones (`GOAL 0:00 · PRD +0:52 · … · LIVE +3:10`) with what each stretch
 cost and how often you were needed. Only the live release can be rolled back: the newest one that changed, or may have
 changed, what is live (deployed; interrupted while deploying; or failed after its deploy step started; a release that
