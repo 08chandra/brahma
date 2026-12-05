@@ -85,8 +85,10 @@ import Foundation
                 // (1) A success result anywhere fails, even with the form in it.
                 #expect(!Self.judge(Self.result(["subtype": "success", "is_error": false, "total_cost_usd": 0, "usage": ["output_tokens": 0],
                                                  "result": form]), layer: layer).passed, "\(layer) '\(form)': success")
-                #expect(!Self.judge(Self.result(["subtype": "success", "is_error": true, "total_cost_usd": 0, "usage": ["output_tokens": 0],
-                                                 "result": form]), layer: layer).passed, "\(layer) '\(form)': subtype success")
+                // Ruling S7b-R8: a result is an error by `is_error == true` whatever its subtype (so `success` + `is_error: true`
+                // is an error, CanaryFixRound4Tests); a `success` result whose `is_error` is missing still fails.
+                #expect(!Self.judge(Self.result(["subtype": "success", "total_cost_usd": 0, "usage": ["output_tokens": 0],
+                                                 "result": form]), layer: layer).passed, "\(layer) '\(form)': subtype success, is_error missing")
                 // (2) Missing or non-zero cost / output tokens.
                 #expect(!Self.judge(Self.result(["subtype": "error", "is_error": true, "total_cost_usd": 0, "result": form]), layer: layer).passed,
                         "\(layer) '\(form)': usage missing")

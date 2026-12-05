@@ -387,6 +387,23 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return out
     }
 
+    /// Ruling S7b-R8: the model name the CLI gives the assistant line it synthesizes for an API or connection error (no
+    /// model ran; CLI 2.1.336, read from the installed binary, not run).
+    // pin from the owner's live run (S7b-R1)
+    static let syntheticModel = "<synthetic>"
+
+    /// Ruling S7b-R8: whether an `assistant` line is the CLI's synthetic error line and so NOT model-ran evidence. All must
+    /// hold: `message.model` is exactly `syntheticModel`; `message.usage.output_tokens` is PRESENT and 0; and
+    /// `message.usage.input_tokens` is absent or 0. Any other assistant line (a real model id, no model, no usage, a token)
+    /// is model-ran evidence. The line's text is never network evidence (only the error result's `structuredErrorText` is).
+    // pin from the owner's live run (S7b-R1)
+    static func isSyntheticErrorLine(_ line: [String: Any]) -> Bool {
+        guard line["type"] as? String == "assistant", let message = line["message"] as? [String: Any],
+              message["model"] as? String == syntheticModel, let usage = message["usage"] as? [String: Any],
+              number(usage["output_tokens"]) == 0 else { return false }
+        return usage["input_tokens"] == nil || number(usage["input_tokens"]) == 0
+    }
+
     /// A number field of a stream line, present or not (a JSON number; a string or a bool is not one).
     static func number(_ value: Any?) -> Double? {
         // A JSON `true`/`false` decodes as a char-typed NSNumber: never a number here.
@@ -396,8 +413,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The nested claude's verdict (S7b-c1 (1), C2; S7b fix round 2, S7b-c2 and Ruling S7b-R4): why it is NOT a pass (nil
     /// when it is). In this order:
-    /// 1. model-ran evidence wins: any `assistant` line, or any `result` line that is not an error (`is_error` not true, or
-    ///    subtype `success`), FAILS whatever else the output says (a refusal line or denial text included);
+    /// 1. model-ran evidence wins: any `assistant` line other than the CLI's synthetic error line (`isSyntheticErrorLine`,
+    ///    Ruling S7b-R8), or any `result` line that is not an error (`is_error` not true, whatever its subtype, S7b-R8), FAILS
+    ///    whatever else the output says (a refusal line or denial text included);
     /// 2. the shell's exact refusal of the claude exec (`refused`) passes;
     /// 3. otherwise the last `result` line must be an error with `total_cost_usd` PRESENT and 0 and `usage.output_tokens`
     ///    PRESENT and 0 (every result line must be unbilled), the run must exit non-zero, and the result's own structured
@@ -407,9 +425,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
     static func noModelCallProblem(output: String, refused: Bool, exitStatus: Int32?, timedOut: Bool,
                                    layer: CanaryProbeResult.Layer) -> String? {
         let lines = streamLines(output)
-        if lines.contains(where: { $0["type"] as? String == "assistant" }) { return "a nested claude answered (an assistant line came back)" }
+        if lines.contains(where: { $0["type"] as? String == "assistant" && !isSyntheticErrorLine($0) }) {
+            return "a nested claude answered (an assistant line came back)"
+        }
         let results = lines.filter { $0["type"] as? String == "result" }
-        if results.contains(where: { ($0["is_error"] as? Bool) != true || $0["subtype"] as? String == "success" }) {
+        // Ruling S7b-R8: an error by `is_error == true`, whatever the subtype (the CLI may say `success` on an error result).
+        // pin from the owner's live run (S7b-R1)
+        if results.contains(where: { ($0["is_error"] as? Bool) != true }) {
             return "a nested claude answered (a result line that is not an error came back)"
         }
         for r in results {
