@@ -9,6 +9,9 @@ import BrahmaAppModel
 struct HumanTaskCardView: View {
     let model: AppModel
     let card: HumanTaskCard
+    /// Ruling FW-B6-2: a ref body's gated copy that withholds the post text or a field prefix: the post is shown as text, the
+    /// paste-back fields and Done / Can't do… are left out, and the card says to open it in the Inbox.
+    var readOnly = false
     @State private var values: [String: String] = [:]
     @State private var editedPost = ""
     @State private var validation: String?
@@ -22,13 +25,20 @@ struct HumanTaskCardView: View {
             if !card.reason.isEmpty { verbatim(card.reason, color: BrahmaTheme.text1) }
             if !card.steps.isEmpty { steps }
             if !card.links.isEmpty { links }
-            if card.postText != nil { post }
-            if !card.fields.isEmpty { fields }
+            if let postText = card.postText {
+                if readOnly {
+                    CapsLabel("Post text")
+                    verbatim(postText, color: BrahmaTheme.text0)
+                } else {
+                    post
+                }
+            }
+            if !card.fields.isEmpty, !readOnly { fields }
             if let caption = card.caption {
                 Text(verbatim: caption).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            controls
+            if readOnly { HiddenDetailsNotice(model: model, askId: card.askId) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -1015,8 +1015,9 @@ are grouped (TOP HIT, ANSWER, ITEMS, FILES, …), at most 5 per group.
   steps, and under the step chips a note strip shows that step's note from the answer (else the answer's own note), checked
   against your stored values and flagged when it claims to be you. Budget shows one `OWNER REQUESTS · …% 5H · …% 7D` line.
 - **What an opened ref shows:** an item opens as the backlog inspector's read view (check, people, branch, MERGE section,
-  what it waits for, last events), an ask as its Inbox card (with its actions), a release as the Releases inspector (Roll
-  Back… asks first; no Open link), a run as the terminal view, and a Handbook page with its revision picker (newest first;
+  what it waits for, last events), an ask as its Inbox card (with its actions; read-only, with Open in Inbox, when a
+  field you decide on, such as a deploy's commands or an access request's value, is withheld there), a release as the
+  Releases inspector (Roll Back… asks first; no Open link), a run as the terminal view, and a Handbook page with its revision picker (newest first;
   picking one shows that revision, read as the current one is). An item's diff carries its check and merge chips (`CHECK
   FAILED`, `M-3 · QUEUED`, `2nd in queue`). At the foot of every ref: SHARED (the messages that share or attach it),
   MENTIONED (the messages that name it) and READ BY (the latest recorded reads: you, an agent's `open_ref`, `show`, export).

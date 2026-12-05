@@ -8,6 +8,8 @@ import BrahmaAppModel
 struct AccessCardView: View {
     let model: AppModel
     let card: AccessCard
+    /// Ruling FW-B6-2: a ref body's gated copy that withholds the value or role: no Approve or Deny, only "open in Inbox".
+    let readOnly: Bool
     @State private var scope: GrantScope
     @State private var duration: GrantDuration
     @State private var note = ""
@@ -15,9 +17,10 @@ struct AccessCardView: View {
     @State private var showDeny = false
     @State private var busy = false
 
-    init(model: AppModel, card: AccessCard) {
+    init(model: AppModel, card: AccessCard, readOnly: Bool = false) {
         self.model = model
         self.card = card
+        self.readOnly = readOnly
         _scope = State(initialValue: card.scope)
         _duration = State(initialValue: card.duration)
     }
@@ -57,13 +60,17 @@ struct AccessCardView: View {
             if let error = model.access.cardErrors[card.id] {
                 Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).textSelection(.enabled)
             }
-            TextField("Note", text: $note, prompt: Text(verbatim: "Add a note (optional)")).brahmaField()
-            HStack(spacing: BrahmaTheme.spaceS) {
-                Button("Approve") { run { await model.access.approve(askId: card.id, scope: scope, duration: duration, note: note) } }
-                    .buttonStyle(.brahmaPrimary).disabled(busy)
-                Button("Deny…") { showDeny = true }.buttonStyle(.brahma).disabled(busy)
-                    .popover(isPresented: $showDeny, arrowEdge: .bottom) { denyPopover }
-                Spacer()
+            if readOnly {
+                HiddenDetailsNotice(model: model, askId: card.id)
+            } else {
+                TextField("Note", text: $note, prompt: Text(verbatim: "Add a note (optional)")).brahmaField()
+                HStack(spacing: BrahmaTheme.spaceS) {
+                    Button("Approve") { run { await model.access.approve(askId: card.id, scope: scope, duration: duration, note: note) } }
+                        .buttonStyle(.brahmaPrimary).disabled(busy)
+                    Button("Deny…") { showDeny = true }.buttonStyle(.brahma).disabled(busy)
+                        .popover(isPresented: $showDeny, arrowEdge: .bottom) { denyPopover }
+                    Spacer()
+                }
             }
         }
         .padding(BrahmaTheme.spaceM)

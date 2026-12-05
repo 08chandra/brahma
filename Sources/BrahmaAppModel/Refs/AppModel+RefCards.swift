@@ -13,6 +13,10 @@ public struct RefAskCard: Equatable, Sendable {
     public var deploy: DeployCard?
     public var task: HumanTaskCard?
     public var access: AccessCard?
+    /// Controller Ruling FW-B6-2: false when a field the owner decides on was withheld in the gated copy (a deploy's commands,
+    /// an access ask's value or role, a human task's post text or a field prefix): the ref body then draws the card READ-ONLY
+    /// (no Approve, Done, Reject or Decline) with "open in Inbox to decide", so nothing is approved unseen.
+    public var actionable: Bool
 }
 
 public struct RefItemCard: Equatable, Sendable {
@@ -75,10 +79,30 @@ extension AppModel {
     /// (`gatedDeployCard`, `gatedHumanTaskCard`, `gatedAccessCard`), never the Inbox's own card.
     public func refAskRow(askId: String) async -> RefAskCard? {
         guard let row = inboxRows.first(where: { $0.id == askId }), let gate = await cardGate() else { return nil }
+        let deploy = deployCard(for: askId), task = humanTaskCard(for: askId), access = accessCard(askId: askId)
         return RefAskCard(row: Self.gatedInboxRow(row, gate: gate),
-                          deploy: deployCard(for: askId).map { Self.gatedDeployCard($0, gate: gate) },
-                          task: humanTaskCard(for: askId).map { Self.gatedHumanTaskCard($0, gate: gate) },
-                          access: accessCard(askId: askId).map { Self.gatedAccessCard($0, gate: gate) })
+                          deploy: deploy.map { Self.gatedDeployCard($0, gate: gate) },
+                          task: task.map { Self.gatedHumanTaskCard($0, gate: gate) },
+                          access: access.map { Self.gatedAccessCard($0, gate: gate) },
+                          actionable: !Self.hidesDecisionDetails(deploy: deploy, task: task, access: access, gate: gate))
+    }
+
+    /// Ruling FW-B6-2: whether the gated copies of these (ungated) cards withhold a field the owner decides on: a deploy's
+    /// commands, an access ask's value (withheld, or cut to fit) or role, a human task's post text or any field prefix. The
+    /// same tests `gatedDeployCard` / `gatedAccessCard` / `gatedHumanTaskCard` apply, so a withheld field is never actionable.
+    nonisolated static func hidesDecisionDetails(deploy: DeployCard?, task: HumanTaskCard?, access: AccessCard?,
+                                                 gate: GlobalSearch.TextGate) -> Bool {
+        if let deploy, gate.holdsSecret(deploy.commands) { return true }
+        if let access {
+            let shown = gate.final(access.value, max: 400)
+            if shown == nil || shown != gate.final(access.value, max: .max) { return true }
+            if let role = access.role, gate.final(role, max: 400) == nil { return true }
+        }
+        if let task {
+            if let post = task.postText, gate.holdsSecret(post) { return true }
+            if task.fields.contains(where: { f in f.prefix.map { !$0.isEmpty && gate.final($0, max: 400) == nil } ?? false }) { return true }
+        }
+        return false
     }
 
     /// A deploy card's agent-supplied fields gated: the version, provider, proposer and smoke line as final strings, the

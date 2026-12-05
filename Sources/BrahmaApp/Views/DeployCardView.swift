@@ -7,6 +7,8 @@ import BrahmaAppModel
 struct DeployCardView: View {
     let model: AppModel
     let card: DeployCard
+    /// Ruling FW-B6-2: a ref body's gated copy that withholds the commands: no Approve or Reject, only "open in Inbox".
+    var readOnly = false
     @State private var note = ""
     @State private var showReject = false
     @State private var busy = false
@@ -35,19 +37,23 @@ struct DeployCardView: View {
             CapsLabel("Commands")
             MonoBlock(text: card.commands, maxHeight: 180)
             Text(verbatim: "Smoke: " + card.smokeLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-            HStack(spacing: BrahmaTheme.spaceS) {
-                Button("Approve & Deploy") { run { await model.approveDeploy(askId: card.askId) } }
-                    .buttonStyle(.brahmaPrimary)
-                    .disabled(busy || mainRed)
-                    .help(mainRed ? "main is red" : "The engine runs exactly these commands once")
-                Button("Reject…") { showReject = true }
-                    .buttonStyle(.brahma)
-                    .disabled(busy)
-                    .popover(isPresented: $showReject, arrowEdge: .bottom) { rejectPopover }
-                Spacer()
+            if readOnly {
+                HiddenDetailsNotice(model: model, askId: card.askId)
+            } else {
+                HStack(spacing: BrahmaTheme.spaceS) {
+                    Button("Approve & Deploy") { run { await model.approveDeploy(askId: card.askId) } }
+                        .buttonStyle(.brahmaPrimary)
+                        .disabled(busy || mainRed)
+                        .help(mainRed ? "main is red" : "The engine runs exactly these commands once")
+                    Button("Reject…") { showReject = true }
+                        .buttonStyle(.brahma)
+                        .disabled(busy)
+                        .popover(isPresented: $showReject, arrowEdge: .bottom) { rejectPopover }
+                    Spacer()
+                }
+                Text(verbatim: "The engine runs exactly these commands once. Your token stays in the Keychain.")
+                    .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
             }
-            Text(verbatim: "The engine runs exactly these commands once. Your token stays in the Keychain.")
-                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)

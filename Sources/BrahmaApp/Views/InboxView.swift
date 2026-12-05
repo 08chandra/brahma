@@ -60,12 +60,14 @@ struct InboxRowCard: View {
         let deploy = pending && row.kind == .deploy ? (gated.map { $0.deploy } ?? model.deployCard(for: row.id)) : nil
         let task = pending && row.kind == .humanTask ? (gated.map { $0.task } ?? model.humanTaskCard(for: row.id)) : nil
         let access = gated.map { $0.access } ?? model.accessCard(askId: row.id)
+        // Ruling FW-B6-2: a gated copy that withholds a field the owner decides on is read-only here.
+        let readOnly = gated.map { !$0.actionable } ?? false
         if pending, row.kind == .grant, let card = access {
-            AccessCardView(model: model, card: card).id(card.id)
+            AccessCardView(model: model, card: card, readOnly: readOnly).id(card.id)
         } else if let deploy {
-            DeployCardView(model: model, card: deploy).id(deploy.askId)
+            DeployCardView(model: model, card: deploy, readOnly: readOnly).id(deploy.askId)
         } else if let task {
-            HumanTaskCardView(model: model, card: task).id(task.askId)
+            HumanTaskCardView(model: model, card: task, readOnly: readOnly).id(task.askId)
         } else if let fallback = LiveCardFallback.for(row: row, deployCard: deploy, humanTaskCard: task) {
             LiveCardFallbackView(model: model, row: row, fallback: fallback).id(row.id)
         } else if pending, row.kind == .request, let ask = model.work.inbox.first(where: { $0.id == row.id }), FileRequests.isFileRequest(ask) {
@@ -75,6 +77,22 @@ struct InboxRowCard: View {
             SecretRequestCard(model: model, row: row)
         } else {
             InboxCard(model: model, row: row)
+        }
+    }
+}
+
+/// Ruling FW-B6-2: what a read-only ref-body card shows in place of its actions (a field the owner decides on is withheld
+/// there, so the decision is made in the Inbox, where the card is whole).
+struct HiddenDetailsNotice: View {
+    let model: AppModel
+    let askId: String
+
+    var body: some View {
+        HStack(spacing: BrahmaTheme.spaceS) {
+            Text(verbatim: "Some details are hidden here — open in Inbox to decide")
+                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
         }
     }
 }

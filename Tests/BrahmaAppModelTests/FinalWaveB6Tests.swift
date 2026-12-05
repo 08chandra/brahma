@@ -199,6 +199,50 @@ import GRDB
         #expect(gatedAccess.value == RefBodies.withheldLine && gatedAccess.reason == RefBodies.withheldText && gatedAccess.requester == "@eng-1")
     }
 
+    // MARK: Ruling FW-B6-2: a card that withholds a field the owner decides on is read-only in a ref body
+
+    static let hiddenValue = "zq8-" + "plain-55"
+    static let hiddenGate = GlobalSearch.TextGate(knownValues: [(name: "V", value: hiddenValue)])
+
+    @Test func deployCardWithWithheldCommandsIsReadOnly() throws {
+        func card(_ proposal: String) throws -> DeployCard {
+            try #require(DeployCard.make(ask: LiveCardsTests.ask(.deploy, title: "Deploy 0.1.0", payload: AskPayload(proposal: proposal)),
+                                         shownTitle: "Deploy 0.1.0", release: try ReleaseFixtures.release(1, .proposed),
+                                         health: MainHealth(title: "SMOKE PASSED", tone: .good), handles: [:]))
+        }
+        let hidden = try card("wrangler pages deploy dist --branch \(Self.hiddenValue)")
+        #expect(AppModel.hidesDecisionDetails(deploy: hidden, task: nil, access: nil, gate: Self.hiddenGate))
+        #expect(!AppModel.hidesDecisionDetails(deploy: hidden, task: nil, access: nil, gate: Self.gate), "nothing withheld: actionable")
+        #expect(!AppModel.hidesDecisionDetails(deploy: try card("wrangler pages deploy dist"), task: nil, access: nil, gate: Self.hiddenGate))
+    }
+
+    @Test func humanTaskWithWithheldPostOrPrefixIsReadOnly() throws {
+        func card(post: String? = nil, prefix: String? = nil, step: String = "Open the dashboard") throws -> HumanTaskCard {
+            let task = HumanTask(template: nil, title: "Post it", steps: [step], links: [],
+                                 fields: [HumanTaskField(name: "url", label: "Posted URL", kind: .url, required: false, prefix: prefix)],
+                                 postText: post)
+            let ask = try LiveCardsTests.taskAsk(task)
+            return try #require(HumanTaskCard.make(ask: ask, shownTitle: ask.title, handles: [:], itemKeys: [:]))
+        }
+        #expect(AppModel.hidesDecisionDetails(deploy: nil, task: try card(post: "We launched \(Self.hiddenValue)"), access: nil, gate: Self.hiddenGate))
+        #expect(AppModel.hidesDecisionDetails(deploy: nil, task: try card(prefix: "https://\(Self.hiddenValue)"), access: nil, gate: Self.hiddenGate))
+        #expect(!AppModel.hidesDecisionDetails(deploy: nil, task: try card(post: "We launched", prefix: "https://"), access: nil, gate: Self.hiddenGate))
+        #expect(!AppModel.hidesDecisionDetails(deploy: nil, task: try card(post: "We launched \(Self.hiddenValue)"), access: nil, gate: Self.gate))
+    }
+
+    @Test func accessCardWithWithheldValueOrRoleIsReadOnly() {
+        func card(value: String = "api.example.com", role: String? = "engineer") -> AccessCard {
+            AccessCard(id: "ask1", ref: "A-9", kind: .networkDomain, value: value, requester: "@eng-1", itemKey: nil, reason: "fetch",
+                       risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: role)
+        }
+        #expect(AppModel.hidesDecisionDetails(deploy: nil, task: nil, access: card(value: "\(Self.hiddenValue).example.com"), gate: Self.hiddenGate))
+        #expect(AppModel.hidesDecisionDetails(deploy: nil, task: nil, access: card(role: "role \(Self.hiddenValue)"), gate: Self.hiddenGate))
+        #expect(AppModel.hidesDecisionDetails(deploy: nil, task: nil, access: card(value: "/srv/" + String(repeating: "d", count: 500)),
+                                              gate: Self.gate), "a value cut to fit is not seen whole")
+        #expect(!AppModel.hidesDecisionDetails(deploy: nil, task: nil, access: card(), gate: Self.hiddenGate))
+        #expect(!AppModel.hidesDecisionDetails(deploy: nil, task: nil, access: card(role: nil), gate: Self.hiddenGate))
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {
