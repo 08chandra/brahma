@@ -222,6 +222,9 @@ private final class GroupEvents: @unchecked Sendable {
         // short git is not the one under test (killing it, or missing it once it exited, made this pass or fail by timing).
         git.skipsRepositoryCheck = true
         let release = DispatchSemaphore(value: 0)
+        // B6 fix round 1: a failure path (a throw before the signal below) still frees the feeder, so a flake can't park a
+        // cooperative thread in `release.wait()` for the rest of the process. A second signal after the first is harmless.
+        defer { release.signal() }
         let command = git
         let run = Task.detached { () -> String in   // scope-escape: runs one git, no scratch dirs
             let feed: GitCommand.Stdin = .stream({ pipe in
