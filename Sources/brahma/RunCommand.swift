@@ -52,11 +52,23 @@ struct Run: AsyncParsableCommand {
         var config = SchedulerConfig()
         config.hardCap = hardCap
         let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        let vault = try cliSecretVault(interactive: false)
+        let runner = ClaudeProcessRunner()
+        // Plan X1 Task 14: the model gateway, after the doctor and with the lock held (as the app's engine does). One that does
+        // not start leaves the engine without it: every gateway turn is refused with the reason; subscription turns run.
+        let gateway: EngineGateway?
+        do {
+            gateway = try EngineGateway.start(try EngineGateway.makeGateway(store: store, vault: vault))
+        } catch {
+            FileHandle.standardError.write(Data(safe("brahma: the model gateway did not start (\(error)); gateway turns are refused\n").utf8))
+            gateway = nil
+        }
         let orchestrator = Orchestrator(
-            store: store, runner: ClaudeProcessRunner(), paths: paths, config: config,
-            mcpExecutable: executable, profile: profile, vault: try cliSecretVault(interactive: false),
+            store: store, runner: runner, paths: paths, config: config,
+            mcpExecutable: executable, profile: profile, vault: vault,
             transcripts: TranscriptCapture(paths: paths, source: .fromEnvironment()),
-            sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()))
+            sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()),
+            modelProbe: gateway?.probeGate(runner: runner, claudePath: "claude"), gateway: gateway, ownerPresence: .system)
         try await orchestrator.start()
         // Read before the engine starts, so the first tick's events are printed too.
         let printer = EventPrinter(store: store, startAfter: try store.maxEventId())

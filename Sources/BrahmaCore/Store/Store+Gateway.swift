@@ -173,6 +173,23 @@ extension Store {
         }
     }
 
+    /// Where a company stands with one provider's caps now (Plan X1 Task 14): what `LaunchAuth`'s `providerOpen` and the usage
+    /// step read (the key is the vault's to answer). The day and month are the owner's calendar, as the meter's.
+    public func providerSpendState(companyId: String, provider: String, now: Date) throws -> ProviderSpendState {
+        guard try self.provider(id: provider) != nil else { return .unknownProvider }
+        guard let caps = try providerCaps(companyId: companyId, provider: provider) else { return .noCaps }
+        let zone = ownerTimeZone()
+        for (period, cap) in [(SpendPeriod.month, caps.monthlyUSD), (.day, caps.dailyUSD)] {
+            let spent = try spend(companyId: companyId, provider: provider, period: period, now: now)
+            // Not a dollar amount, or reached: closed (the meter refuses the same).
+            guard cap.isFinite, cap >= 0, spent < cap else {
+                let (_, end) = try Self.spendWindow(period, now: now, zone: zone)
+                return .reached(period: period, spentUSD: spent, capUSD: cap, resetsAt: end)
+            }
+        }
+        return .open
+    }
+
     // MARK: Charges
 
     /// Records a gateway charge; returns its id. Refused: a negative or non-finite amount, negative token counts.

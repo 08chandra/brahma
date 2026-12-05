@@ -18,11 +18,11 @@ import Foundation
 /// (`countTokensLocally`: `openai-compatible`) is answered before the key is read and before the meter: nothing is sent, so
 /// nothing is reserved or charged (Task 10). At most `GatewayLimits.maxUpstreamRequests`
 /// requests are upstream at once; past it a request gets a 429 (Ruling 52(f): transient, so `claude` backs off and retries).
-public final class ModelGateway: GatewayHandler, @unchecked Sendable {
+public final class ModelGateway: GatewayHandler, EmergencyStopObserver, @unchecked Sendable {
     public let registry: TurnTokenRegistry
     private let providers: @Sendable (String) throws -> Provider?
     private let isTestSecret: @Sendable (_ companyId: String, _ name: String) throws -> Bool
-    private let alert: @Sendable (_ companyId: String, _ text: String) throws -> Void
+    private let alert: @Sendable (_ companyId: String, _ provider: String, _ text: String) throws -> Void
     /// `companyId|provider|reason` of every provider-record alert raised: each is raised once per gateway, not per request.
     /// A key joins only once its alert was written, so one that failed is raised again by the next refused request.
     private var alerted: Set<String> = []
@@ -38,6 +38,8 @@ public final class ModelGateway: GatewayHandler, @unchecked Sendable {
     private var server: GatewayServer?
     private var stopped = false
     private var upstreamInFlight = 0
+    /// Ruling 23: (session, body hash) → when its refusal was last logged (awake time).
+    private var refusalsLogged: [String: Duration] = [:]
 
     /// `providers` looks a provider up by id (the store's `provider(id:)`); `isTestSecret` says whether a company's secret is
     /// flagged test (the store's `isTestSecret(companyId:name:)`; a provider key so flagged is refused, Task 11); `alert` puts a
@@ -45,7 +47,7 @@ public final class ModelGateway: GatewayHandler, @unchecked Sendable {
     /// line per refused, failed or served request (never a key); `meter` reserves and settles every request sent upstream.
     public convenience init(registry: TurnTokenRegistry, providers: @escaping @Sendable (String) throws -> Provider?,
                             isTestSecret: @escaping @Sendable (String, String) throws -> Bool,
-                            alert: @escaping @Sendable (_ companyId: String, _ text: String) throws -> Void,
+                            alert: @escaping @Sendable (_ companyId: String, _ provider: String, _ text: String) throws -> Void,
                             adapters: [any ProviderAdapter] = [AnthropicAdapter(), OpenAICompatibleAdapter()], upstream: any UpstreamTransport,
                             vault: any SecretVault,
                             meter: GatewayMeter, log: @escaping @Sendable (String) -> Void = { _ in }) {
@@ -55,7 +57,7 @@ public final class ModelGateway: GatewayHandler, @unchecked Sendable {
 
     init(registry: TurnTokenRegistry, providers: @escaping @Sendable (String) throws -> Provider?,
          isTestSecret: @escaping @Sendable (String, String) throws -> Bool,
-         alert: @escaping @Sendable (_ companyId: String, _ text: String) throws -> Void, adapters: [any ProviderAdapter],
+         alert: @escaping @Sendable (_ companyId: String, _ provider: String, _ text: String) throws -> Void, adapters: [any ProviderAdapter],
          upstream: any UpstreamTransport, vault: any SecretVault, meter: GatewayMeter, maxUpstream: Int,
          log: @escaping @Sendable (String) -> Void) {
         self.registry = registry; self.providers = providers; self.isTestSecret = isTestSecret; self.alert = alert
@@ -109,9 +111,33 @@ public final class ModelGateway: GatewayHandler, @unchecked Sendable {
         do {
             try await serve(r, grant: grant, reply: reply)
         } catch {
-            log("gateway: turn \(grant.turnId) refused \(error.status) \(error.type): \(error.message)")
+            // Ruling 23: `claude` retries a refusal (six times on a 400); the owner's log gets it once per session and body.
+            if firstRefusal(r) { log("gateway: turn \(grant.turnId) refused \(error.status) \(error.type): \(error.message)") }
             await reply.refuse(status: error.status, type: error.type, message: error.message)
         }
+    }
+
+    /// How long one refusal is logged once (awake time): the same session's same body within it is the client's retry.
+    static let refusalDedupeWindow: Duration = .seconds(60)
+
+    /// Whether this refusal is the first of its (`X-Claude-Code-Session-Id`, body hash) in `refusalDedupeWindow` of awake time
+    /// (Ruling 23; never keyed by `X-Stainless-Retry-Count`). A request with no session id is always logged.
+    func firstRefusal(_ r: GatewayRequest) -> Bool {
+        guard let session = r.header("x-claude-code-session-id"), !session.isEmpty else { return true }
+        let key = session + "|" + StableHash.fnv1a64(r.body)
+        let now = registry.clock.now
+        return lock.withLock {
+            refusalsLogged = refusalsLogged.filter { now - $0.value < Self.refusalDedupeWindow }
+            if refusalsLogged[key] != nil { return false }
+            refusalsLogged[key] = now
+            return true
+        }
+    }
+
+    /// `EmergencyStopObserver`: the owner's stop ends every token and cuts every in-flight response at once (the server keeps
+    /// listening; after the resume new turns get new tokens).
+    public func stopAll(reason: String) async {
+        registry.revokeAll(reason: reason)
     }
 
     private func serve(_ r: GatewayRequest, grant: TurnGrant, reply: GatewayReply) async throws(GatewayError) {
@@ -282,7 +308,7 @@ public final class ModelGateway: GatewayHandler, @unchecked Sendable {
         guard start else { return }
         let written: Bool
         do {
-            try alert(companyId, "The gateway refused provider \(provider): \(reason). Its record breaks the provider rules "
+            try alert(companyId, provider, "The gateway refused provider \(provider): \(reason). Its record breaks the provider rules "
                       + "`brahma providers add` enforces, so it was changed outside Brahma (a restore, a direct write or an older version). "
                       + "No request was sent and its key was not read. Check `brahma providers` and fix or remove it.")
             written = true
@@ -296,13 +322,14 @@ public final class ModelGateway: GatewayHandler, @unchecked Sendable {
         }
     }
 
-    /// The production `alert`: `EngineAlerts.raise` for the company (an owner DM, an activity error and one `engineAlert` ask,
-    /// reason `EngineAlerts.providerRecordReason`). An alert that cannot be written is logged and thrown, so the gateway tries
-    /// it again; the refusal stands either way.
-    public static func engineAlerts(store: Store, log: @escaping @Sendable (String) -> Void) -> @Sendable (String, String) throws -> Void {
-        { companyId, text in
+    /// The production `alert`: `EngineAlerts.raise` for the company (an owner DM, an activity error and one `engineAlert` ask
+    /// per provider, reason `EngineAlerts.providerRecordReason(provider)`, so two refused providers are two asks). An alert that
+    /// cannot be written is logged and thrown, so the gateway tries it again; the refusal stands either way.
+    public static func engineAlerts(store: Store, log: @escaping @Sendable (String) -> Void)
+        -> @Sendable (String, String, String) throws -> Void {
+        { companyId, provider, text in
             do {
-                try EngineAlerts.raise(store: store, text: text, now: Store.now(), reason: EngineAlerts.providerRecordReason,
+                try EngineAlerts.raise(store: store, text: text, now: Store.now(), reason: EngineAlerts.providerRecordReason(provider),
                                        companyId: companyId)
                 log("gateway: engine alert raised for \(companyId): \(text)")
             } catch {

@@ -30,6 +30,10 @@ public enum EngineAlerts {
     /// (`ProviderHost.validate`, Ruling X1-38): a key bound to another host, a base URL off the pinned-host rules.
     public static let providerRecordReason = "provider-record"
 
+    /// The reason of one provider's record alert (Plan X1 Task 14, from Task 11): `provider-record:<provider>`, so each refused
+    /// provider has its own ask subject.
+    public static func providerRecordReason(_ provider: String) -> String { "\(providerRecordReason):\(provider)" }
+
     /// The reason that keys the alert of a quarantined gateway config dir (`GatewayConfigDir.prepare`, Plan X1 Ruling 63).
     public static let gatewayConfigReason = "gateway-config"
 

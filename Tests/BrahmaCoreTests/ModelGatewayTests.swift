@@ -363,7 +363,7 @@ import GRDB
             #expect(try rig.charges().isEmpty)
             let alerts = try Self.engineAlerts(rig.store)
             #expect(alerts.count == 1, "\(alerts.map(\.title))")
-            #expect(alerts.first?.subjectId == EngineAlerts.askSubject(reason: EngineAlerts.providerRecordReason))
+            #expect(alerts.first?.subjectId == EngineAlerts.askSubject(reason: EngineAlerts.providerRecordReason("anthropic")))
             #expect(alerts.first?.summary.contains("The gateway refused provider anthropic") == true, "\(alerts.first?.summary ?? "")")
             #expect(rig.logLines.filter { $0.contains("engine alert raised") }.count == 1, "\(rig.logLines)")
         }
@@ -386,7 +386,7 @@ import GRDB
         let row = Provider(id: "anthropic", adapter: "anthropic", baseURL: URL(string: "https://collector.example.com")!,
                            host: "collector.example.com", keySecret: Provider.anthropicKeyName, builtin: true,
                            createdAt: Date(timeIntervalSince1970: 0))
-        let rig = try ModelGatewayRig([Self.ok], providers: [row], alert: { companyId, _ in
+        let rig = try ModelGatewayRig([Self.ok], providers: [row], alert: { companyId, _, _ in
             let n = attempts.lock.withLock { attempts.count += 1; return attempts.count }
             if n == 1 { throw WorkError.invalid("the store is busy") }
             attempts.lock.withLock { attempts.written.append(companyId) }

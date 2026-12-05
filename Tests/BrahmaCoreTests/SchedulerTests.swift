@@ -183,3 +183,43 @@ private let open: @Sendable (Company) -> UsageDecision = { _ in .open }
     let r = Scheduler.select(candidates: many(b, 3) + many(a, 3), runningByCompany: [:], config: config(hard: 1), usage: open)
     #expect(r.map(\.companyId) == ["a"])
 }
+
+// Plan X1 Task 14: agents whose turns run through the model gateway (`gatewayAgents`) are not held by the subscription's usage
+// gate or pace; the hold, memory pressure and the caps still apply.
+
+@Test(.scratch) func gatewayAgentsBypassSubscriptionClosure() {
+    let a = company("a", mode: .max)
+    let cands = many(a, 4)
+    let gateway: Set<String> = [cands[1].agent.id, cands[3].agent.id]
+    let closed: (Company) -> UsageDecision = { _ in .closed(until: now.addingTimeInterval(3600)) }
+    let r = Scheduler.select(candidates: cands, runningByCompany: [:], config: config(), usage: closed, gatewayAgents: gateway)
+    #expect(Set(r.map(\.id)) == gateway)
+    // Pace closures (strict or not) are the subscription's too.
+    let paced = Scheduler.select(candidates: cands, runningByCompany: [:], config: config(), usage: open, paceClosed: ["a"],
+                                 paceStrict: ["a"], gatewayAgents: gateway)
+    #expect(Set(paced.map(\.id)) == gateway)
+    // Still held by a hold, critical memory, the global cap and the company's mode cap.
+    #expect(Scheduler.select(candidates: cands, runningByCompany: [:], config: config(), usage: closed, held: true, gatewayAgents: gateway).isEmpty)
+    #expect(Scheduler.select(candidates: cands, runningByCompany: [:], config: config(), usage: closed, pressure: .critical,
+                             gatewayAgents: gateway).isEmpty)
+    #expect(Scheduler.select(candidates: cands, runningByCompany: [:], config: config(hard: 1), usage: closed, gatewayAgents: gateway).count == 1)
+    let low = company("l", mode: .low)
+    let lows = many(low, 4)
+    #expect(Scheduler.select(candidates: lows, runningByCompany: ["l": 2], config: config(), usage: closed,
+                             gatewayAgents: Set(lows.map(\.agent.id))).isEmpty)
+}
+
+@Test(.scratch) func defaultIsUnchanged() {
+    let a = company("a"), b = company("b", weight: 2)
+    let cands = many(a, 5) + many(b, 5) + [cand(a, "crit", blocking: 3)]
+    let closedA: (Company) -> UsageDecision = { $0.id == "a" ? .closed(until: now) : .open }
+    for usage in [open, closedA] {
+        for (paceClosed, paceStrict) in [(Set<String>(), Set<String>()), (["b"], []), (["a", "b"], ["b"])] {
+            let before = Scheduler.select(candidates: cands, runningByCompany: ["b": 1], config: config(hard: 7), usage: usage,
+                                          paceClosed: paceClosed, paceStrict: paceStrict)
+            let after = Scheduler.select(candidates: cands, runningByCompany: ["b": 1], config: config(hard: 7), usage: usage,
+                                         paceClosed: paceClosed, paceStrict: paceStrict, gatewayAgents: [])
+            #expect(before.map(\.id) == after.map(\.id))
+        }
+    }
+}

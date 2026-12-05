@@ -50,6 +50,9 @@ public final class EngineHost {
     @ObservationIgnored private let paths: BrahmaPaths
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let makeRunner: @Sendable (String) -> any TurnRunning
+    /// Plan X1 Task 14 (the plan's `EngineServiceDeps.makeGateway`): the model gateway the engine starts after the doctor; nil
+    /// runs without one (every gateway turn refused).
+    @ObservationIgnored private let makeGateway: (@Sendable (Store, any SecretVault) throws -> ModelGateway)?
     @ObservationIgnored private let config: SchedulerConfig
     @ObservationIgnored private let ownerKeyStore: any OwnerKeyStore
     /// Where secret values live, for the engine's redactor: the app passes the vault `PlatformSecretVault` chose (the
@@ -83,7 +86,9 @@ public final class EngineHost {
                 config: SchedulerConfig = .init(), tickInterval: Duration = .seconds(1),
                 probe: (@Sendable (String) async -> DoctorReport)? = nil,
                 freshProbe: (@Sendable (String) async -> DoctorReport)? = nil,
-                ownerKeyStore: any OwnerKeyStore, secretVault: any SecretVault = UnavailableVault()) {
+                ownerKeyStore: any OwnerKeyStore, secretVault: any SecretVault = UnavailableVault(),
+                makeGateway: (@Sendable (Store, any SecretVault) throws -> ModelGateway)? = { try EngineGateway.makeGateway(store: $0, vault: $1) }) {
+        self.makeGateway = makeGateway
         self.ownerKeyStore = ownerKeyStore
         self.secretVault = secretVault
         self.probe = probe ?? { [store] path in
@@ -135,11 +140,22 @@ public final class EngineHost {
             return
         }
         lock = acquired
-        let orchestrator = Orchestrator(store: store, runner: makeRunner(resolved.claudePath), paths: paths, config: config,
+        let runner = makeRunner(resolved.claudePath)
+        // Plan X1 Task 14: the model gateway, after the doctor passed and with the lock held; one that does not start leaves the
+        // engine without it (gateway turns refused with the reason; subscription turns run).
+        var gateway: EngineGateway?
+        if let makeGateway {
+            do { gateway = try EngineGateway.start(try makeGateway(store, secretVault)) } catch {
+                FileHandle.standardError.write(Data("brahma: the model gateway did not start (\(error)); gateway turns are refused\n".utf8))
+            }
+        }
+        let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, config: config,
                                         mcpExecutable: resolved.mcpExecutable, profile: nil,
                                         claudePath: resolved.claudePath, vault: secretVault,
                                         transcripts: TranscriptCapture(paths: paths, source: .fromEnvironment()),
-                                        sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()))
+                                        sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()),
+                                        modelProbe: gateway?.probeGate(runner: runner, claudePath: resolved.claudePath), gateway: gateway,
+                                        ownerPresence: .system)
         do {
             try await orchestrator.start()
         } catch {

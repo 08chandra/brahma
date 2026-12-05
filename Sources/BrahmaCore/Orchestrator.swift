@@ -54,6 +54,17 @@ public actor Orchestrator {
     nonisolated let sandboxCanary: SandboxCanaryGate?
     /// Plan X1 Task 13: the capability probe's seam (gateway, runner, clock, CLI fingerprint). Nil: no probing (no gateway).
     nonisolated let modelProbe: ModelProbeGate?
+    /// Plan X1 Task 14: the engine's model gateway (started by the host after the doctor), nil without one: every gateway turn
+    /// is then refused (`the model gateway is not running`); subscription turns are unchanged.
+    nonisolated let engineGateway: EngineGateway?
+    /// The Workspace/Full gateway turns' shell-prefix area, established once in `start` (X1-42).
+    public nonisolated let gatewayPrefix = GatewayPrefixArea()
+    /// Whether the owner is away (Ruling 7′: an unattended subscription turn needs the company's opt-in).
+    nonisolated let ownerPresence: OwnerPresence
+    /// Company id → whether its subscription gate was open at the last tick (the launch's `subscriptionOpen`).
+    var subscriptionOpenByCompany: [String: Bool] = [:]
+    /// Companies whose provider-policy closure was logged (cleared when the subscription is allowed again).
+    var loggedPolicyClosed = Set<String>()
     /// Whether this engine has put `running` probe requests of an earlier engine back in the queue (its first probe pass).
     var modelProbeRecovered = false
     /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
@@ -196,9 +207,11 @@ public actor Orchestrator {
                 smokeChecks: SmokeChecks? = nil,
                 releaseDeps: ReleaseDependencies? = nil,
                 mcpEnvironment: [String: String] = ProcessInfo.processInfo.environment,
-                modelProbe: ModelProbeGate? = nil) {
+                modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, ownerPresence: OwnerPresence = .present) {
         self.stopPollSleep = stopPollSleep
         self.modelProbe = modelProbe
+        self.engineGateway = gateway
+        self.ownerPresence = ownerPresence
         let engineBlocking = Blocking()
         self.blocking = engineBlocking
         let engineId = UUID().uuidString
@@ -233,7 +246,8 @@ public actor Orchestrator {
                                clock: clock, blocking: engineBlocking, baseEnvironment: checkBaseEnvironment)
         self.mergeQueue = queue
         // The owner's stop reaches the release executor (its steps and smokes), every preview (L-5lite-A) and the merge queue too.
-        self.stopObservers = stopObservers + [executor, previews, queue]
+        // Plan X1 Task 14: and the model gateway and its token registry (every token revoked, every stream cut at once).
+        self.stopObservers = stopObservers + [executor, previews, queue] + (gateway.map { [$0.gateway, $0.registry] } ?? [])
         self.backupTools = backupTools; self.walSleeper = walSleeper; self.sleepGuard = sleepGuard
         // The engine reads the vault only in the background: never a prompt, whichever vault the host passed.
         let vault = vault.nonInteractive()
@@ -306,6 +320,11 @@ public actor Orchestrator {
             if let sentinel = await blocking.run({ () -> String? in
                 do { try Sentinel.write(paths: paths); return nil } catch { return "\(error)" }
             }) { log("could not write the sandbox sentinel: \(sentinel)") }
+            // Plan X1 X1-42: the gateway shell-prefix area, once, before any turn; never re-established by this engine.
+            if engineGateway != nil {
+                let (area, home) = (gatewayPrefix, sandboxEnvironment.userHome)
+                if let problem = await blocking.run({ area.establish(userHome: home) }) { log("gateway: \(problem)") }
+            }
             // What an earlier engine's turns left behind (it crashed or was killed mid-turn): every recorded leader's session
             // and group, and every sandboxed process carrying a recorded turn's marker (B-I1).
             let records = self.turnRecordDirectory
@@ -532,6 +551,7 @@ public actor Orchestrator {
         add("preview pass", previewTask)
         steps.append(EngineShutdown.Step(name: "previews") { [previewRunner] in await previewRunner.stopAll() })
         steps.append(EngineShutdown.Step(name: "turn children") { [runner] in await runner.waitForChildren() })
+        if let gateway = engineGateway { steps.append(EngineShutdown.Step(name: "model gateway") { await gateway.stop() }) }
         let left = await EngineShutdown.run(steps, bound: bound)
         if !left.isEmpty {
             let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
@@ -685,27 +705,53 @@ public actor Orchestrator {
         var decisions: [String: UsageDecision] = [:]
         var paceClosed = Set<String>()
         var paceStrict = Set<String>()
+        // Plan X1 Task 14 (the plan's `UsageStep`): billing modes. `subscriptionDecisions` is the subscription's own gate (the
+        // concierge's lane runs on it); `gatewayAgents` run on a provider key and are never held by the subscription's gate.
+        var subscriptionDecisions: [String: UsageDecision] = [:]
+        var gatewayAgents = Set<String>()
+        let subscriptionAllowed = providerPolicyAllowsSubscription()
         for c in companies {
             let reserve = cfg.reserve(for: c)
             let parts = UsageGate.evaluateParts(info, mode: c.usageMode, now: now, reserve: reserve,
                                                 openReservationLE: reservedLE, pctPerDollar5h: calibration.pctPerDollar5h)
+            let readyHere = try store.agents(companyId: c.id, states: [.ready])
+            let gatewayHere = gatewayAgentIds(company: c, agents: readyHere)
+            gatewayAgents.formUnion(gatewayHere)
+            subscriptionOpenByCompany[c.id] = subscriptionAllowed && parts.fiveHour == .open
+            let policyClosure: UsageDecision = .closed(until: now.addingTimeInterval(Self.usageRetry))
+            subscriptionDecisions[c.id] = subscriptionAllowed ? parts.fiveHour : policyClosure
+            switch billingStep(company: c, fiveHour: parts.fiveHour, subscriptionAllowed: subscriptionAllowed, now: now) {
+            case .gatewayOpen:
+                // api-key, or fallback on its key while the subscription is closed: open, no blocker, no pace (Ruling 20). A
+                // subscription limit (or an earlier cap) holding its agents no longer does: they run on the key.
+                releaseUsageHolds(companyId: c.id, now: now)
+                loggedPaceClosed.remove(c.id)
+                continue
+            case .capReached(let until, let text):
+                // A reached cap is the company's usage closure (`brahma why` and the activity line say which).
+                decisions[c.id] = .closed(until: until)
+                blockForUsage(company: c, agents: readyHere, skipping: gatewayHere, until: until, now: now, text: { _ in text })
+                loggedPaceClosed.remove(c.id)
+                continue
+            case .policyOff:
+                // Ruling 7b: no subscription turn anywhere. Not a usage limit (nothing is persisted): re-read every tick.
+                decisions[c.id] = policyClosure
+                if loggedPolicyClosed.insert(c.id).inserted {
+                    attempt {
+                        try store.appendEvent(ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
+                                                            text: "subscription turns are off by provider policy (brahma settings provider-policy)",
+                                                            createdAt: now))
+                    }
+                }
+                continue
+            case .subscription:
+                loggedPolicyClosed.remove(c.id)
+            }
             if case .closed(let gateUntil) = parts.fiveHour {
                 decisions[c.id] = parts.fiveHour
                 let until = Self.usageUntil(gateUntil, now: now)
-                var stopped = 0
-                for a in try store.agents(companyId: c.id, states: [.ready]) {
-                    attempt {
-                        if try store.transition(agentId: a.id, to: .blocked, blocker: .usageLimit(until: until), now: now,
-                                                if: { $0.state == .ready }) != nil { stopped += 1 }
-                    }
-                }
-                if stopped > 0 {
-                    attempt {
-                        try store.appendEvent(ActivityEvent(
-                            companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
-                            text: "usage gate closed (\(c.usageMode.rawValue) mode) until \(until.ISO8601Format()); \(stopped) agent(s) waiting",
-                            createdAt: now))
-                    }
+                blockForUsage(company: c, agents: readyHere, skipping: gatewayHere, until: until, now: now) { stopped in
+                    "usage gate closed (\(c.usageMode.rawValue) mode) until \(until.ISO8601Format()); \(stopped) agent(s) waiting"
                 }
             }
             if case .closed(let paceUntil) = parts.pace {
@@ -766,12 +812,12 @@ public actor Orchestrator {
                                         usage: { decisions[$0.id] ?? .open }, otherChildren: otherChildren,
                                         safetyOnly: previewChildren + conciergeTasks.count, pressure: pressure,
                                         held: held, paceClosed: paceClosed, paceStrict: paceStrict,
-                                        ownerRequestAgentIds: (try? store.ownerRequestAgentIds()) ?? [])
+                                        ownerRequestAgentIds: (try? store.ownerRequestAgentIds()) ?? [], gatewayAgents: gatewayAgents)
         for agent in selected { launch(agent, now: now) }
 
         // 5e. Plan C Task C4c: the owner lane (the concierge), outside mode concurrency, under the gate, the hold, the stop and
         //     the safety cap.
-        conciergeTick(cfg: cfg, decisions: decisions, paceStrict: paceStrict, held: held, pressure: pressure)
+        conciergeTick(cfg: cfg, decisions: subscriptionDecisions, paceStrict: paceStrict, held: held, pressure: pressure)
 
         // 6. Engine dispatch, after admission: only into the slots admission left over, and only for companies whose gate,
         //    pace and concurrency cap would let a new agent run. Leases are never reserved for agents admission would refuse.
@@ -972,6 +1018,12 @@ public actor Orchestrator {
         var showCapped = false
         var agentCapped = false
         var leaderPid: Int32?
+        // Plan X1 Task 14: the turn's auth, its gateway token and prefix (ended after the run whatever happened), a refusal of
+        // its auth at launch, and the last turn of the session it would resume (whose auth route it must share).
+        var decided: DecidedAuth?
+        var gatewayTurn: GatewayTurn?
+        var authRefused: LaunchAuthRefused?
+        var sessionLastTurnId: String?
         do {
             guard let company = try store.company(id: agent.companyId) else { throw StoreError.notFound }
             labWorkspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
@@ -1013,6 +1065,7 @@ public actor Orchestrator {
             // A session change this turn needs, decided here and written only once the turn passed the sandbox gate (I2): a
             // turn that does not launch keeps the agent's session.
             var sessionChange: SessionChange?
+            var freshReason = "mounts changed"
 
             if let review {
                 sent.sessionId = UUID().uuidString
@@ -1172,6 +1225,7 @@ public actor Orchestrator {
                 // Warm-only resume: a cold or large session starts over with the role card, the orientation and Continuity.
                 slotModel = slot.model
                 slotTools = slot.tools
+                sessionLastTurnId = slot.lastTurnId
                 let transcript = store.sessionTranscriptTokens(turnId: slot.lastTurnId)
                 let decision = SessionPolicy.decide(
                     started: slot.started, storedCwd: slot.cwd, cwd: workingDirectory, endedAt: slot.endedAt,
@@ -1290,8 +1344,23 @@ public actor Orchestrator {
                 }
                 return request
             }
+            // Plan X1 Task 14: the turn's auth (`LaunchAuth.decide`), before anything of it is consumed or created. A refusal
+            // throws (the canary's wait, a probe queued, or `LaunchAuthRefused`).
+            func decide() async throws {
+                decided = try await decideAuth(agent: agent, company: company, model: mode.model,
+                                               request: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder),
+                                               gate: profile == .sandboxed ? sandboxCanary : nil)
+            }
+            try await decide()
+            // Ultra is the subscription's (its reservation counts in the five-hour window): a gateway turn runs the computed rung.
+            if decided?.auth.route == .gateway, ultraPlan != nil {
+                try dropUltra("Ultra runs on the subscription only")
+                try await decide()
+            }
+            let authRoute = decided?.auth.route ?? .subscription
             // The per-launch sandbox gate (Task 3, I2), before anything of the turn is consumed or created: no one-use grant
-            // spent, no session reset, no credential, no MCP file. The shape is the one this turn would run with.
+            // spent, no session reset, no credential, no MCP file. The shape is the one this turn would run with (a gateway
+            // turn's is its own, `+gateway`).
             let gate = profile == .sandboxed ? sandboxCanary : nil
             // Task 14u: a fan-out shape (Task, Ultra) runs only once its own canary key passed. Until then this turn falls back
             // to the computed rung without it (the shape's canary is asked for in the background); the agent never waits on it.
@@ -1310,8 +1379,9 @@ public actor Orchestrator {
             var gatedShape: String?
             if let gate {
                 let settings = TurnProfileCompiler.profile(for: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder)).settings
-                try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company, launch: CanaryShape.launch(mode))
-                gatedShape = CanaryShape.key(settings, launch: CanaryShape.launch(mode))
+                try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company, launch: CanaryShape.launch(mode),
+                                                 auth: authRoute)
+                gatedShape = Self.canaryShapeKey(settings, launch: CanaryShape.launch(mode), auth: authRoute)
             }
             // The turn launches: its one-use grants are spent now, never by a turn that does not run. A turn that does not
             // launch after all gives them back (`spentGrants`, below).
@@ -1325,8 +1395,8 @@ public actor Orchestrator {
                 if prepared.grants.count != asked, let gate {
                     let settings = TurnProfileCompiler.profile(for: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder)).settings
                     try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company,
-                                                     launch: CanaryShape.launch(mode))
-                    gatedShape = CanaryShape.key(settings, launch: CanaryShape.launch(mode))
+                                                     launch: CanaryShape.launch(mode), auth: authRoute)
+                    gatedShape = Self.canaryShapeKey(settings, launch: CanaryShape.launch(mode), auth: authRoute)
                 }
             }
             // Task 14u: the admitted Ultra run is reserved now (its approval consumed, the item's budget raised by its cap once,
@@ -1364,10 +1434,47 @@ public actor Orchestrator {
                     try await settleFanOut()
                 }
             }
+            // Plan X1 Task 14: a re-selection since the decision (Ultra dropped, fan-out left out) that changed the model's class
+            // is decided again; an auth other than the one gated does not launch (retried shortly).
+            if let d = decided, ModelClass.of(family: ModelAllowlist.family(mode.model)) != d.decisionClass {
+                let retry = LaunchAuthRefused(reason: "the turn's model changed after its auth was decided; it is retried",
+                                              until: clock().addingTimeInterval(EngineHealth.infraCooldown))
+                guard let c = ModelClass.of(family: ModelAllowlist.family(mode.model)) else { throw retry }
+                var again = d.inputs
+                again.decisionClass = c
+                guard case .allow(let auth) = LaunchAuth.decide(again), auth == d.auth else { throw retry }
+                decided?.decisionClass = c
+                decided?.inputs = again
+            }
+            // A gateway turn's isolated config dir, checked before every gateway turn (Ruling 63): a link or a planted file refuses
+            // the turn or quarantines the dir (a new one has no session).
+            var gatewayConfig: GatewayConfigDir.Prepared?
+            if authRoute == .gateway { gatewayConfig = try GatewayConfigDir.prepare(paths: paths, agent: agent, store: store, now: clock()) }
+            // Rulings 62, 63: a session never crosses auth routes, and a new or quarantined gateway config dir holds none: such a
+            // turn starts a fresh session with the hand-off note (Continuity), never --resume.
+            if wasResume, review == nil, audit == nil {
+                let last = try sessionLastTurnId.flatMap { try store.turn(id: $0) }
+                let lastRoute = last?.authRoute.flatMap(AuthRoute.init(rawValue:)) ?? .subscription
+                let why: String? = gatewayConfig?.needsFreshSession == true ? "new gateway config dir"
+                    : lastRoute != authRoute ? "auth route changed (\(lastRoute.rawValue) to \(authRoute.rawValue))" : nil
+                if let why {
+                    sessionChange = .forceFresh
+                    freshReason = why
+                    wasResume = false
+                    sent.sessionStarted = false
+                    cacheBreak = nil
+                    if var c = ctx, !showTurn {
+                        c.fresh = true
+                        ctx = c
+                        turnPrompt = TurnDigest.render(c, agent: agent, company: company)
+                        if ultraReserved, let w = mode.workflow { turnPrompt += "\n\n" + UltraDigest.line(w) }
+                    }
+                }
+            }
             // The session change decided above, now that the turn launches.
             switch sessionChange {
             case .forceFresh?:
-                try store.forceFreshSession(agentId: agent.id, itemId: scope.itemId, reason: "mounts changed", now: clock())
+                try store.forceFreshSession(agentId: agent.id, itemId: scope.itemId, reason: freshReason, now: clock())
                 try store.applyPendingSessionReset(agentId: agent.id, turnId: turn.id, scope: scope)
                 sent.sessionId = try store.sessionSlot(agent: try store.agent(id: agent.id) ?? agent, scope: scope).sessionId
             case .reset?:
@@ -1410,11 +1517,23 @@ public actor Orchestrator {
             if kind == .work, mode.workflow == nil, let leased = leaseHead?.item {
                 request.secrets = try store.injectableSecrets(agentId: agent.id, itemId: leased.id)
             }
-            let compiled = TurnProfileCompiler.profile(for: request)
+            // Plan X1 Task 14: a gateway turn's token (its grant), shell prefix (Workspace/Full), claude proxy and launch. The token
+            // is the turn's second credential; it ends with the turn (`endGatewayTurn`, below, whatever happened).
+            if let d = decided, d.auth.route == .gateway, let dir = gatewayConfig?.url {
+                try beginGatewayTurn(d, request: &request, turnId: turn.id, itemId: review?.item.id ?? scope.itemId, configDir: dir,
+                                     made: &gatewayTurn)
+            }
+            var compiled = TurnProfileCompiler.profile(for: request)
+            if let g = request.gateway {
+                // The settings the runtime compiles for the gateway (aliases, the config dir's and prefix area's deny rules, no
+                // WebFetch preflight): strings only, so the shape is the one gated.
+                ClaudeGatewayCompile.settings(&compiled.settings, g,
+                                              prefixArea: request.profile != .sandboxed ? gatewayPrefix.established?.area.path : nil)
+            }
             // Backstop: the shape that runs is the shape that was gated (they differ only if a string-free field changed).
-            if let gate, CanaryShape.key(compiled.settings, launch: CanaryShape.launch(mode)) != gatedShape {
+            if let gate, Self.canaryShapeKey(compiled.settings, launch: CanaryShape.launch(mode), auth: authRoute) != gatedShape {
                 try await requireSandboxVerified(gate: gate, settings: compiled.settings, agent: agent, company: company,
-                                                 launch: CanaryShape.launch(mode))
+                                                 launch: CanaryShape.launch(mode), auth: authRoute)
             }
             // Plan L Task 14 (fix round 1, S1): every turn of an imported company the owner has not trusted (work, plan, review,
             // audit) reads the imported tree, so it is tainted at launch with the import's source, wherever it was scheduled from.
@@ -1447,6 +1566,8 @@ public actor Orchestrator {
                 try markTaintedOrFlag(agent: agent, source: TaintPolicy.auditRelaySource)
                 taintMarked = true
             }
+            // Ruling 45: a tainted turn's grant loses every provider-side tool for good.
+            if let g = gatewayTurn, taintMarked || agent.sessionTainted { engineGateway?.registry.markTainted(g.token) }
             let settingsText = try TurnProfileCompiler.settingsJSON(compiled)
             try await blocking.tryRun { try SettingsFile.write(settingsText, to: settingsFile) }
             // A review session is never recorded as the agent's own.
@@ -1486,8 +1607,9 @@ public actor Orchestrator {
                             break events
                         }
                     case .rateLimit(let info):
-                        // A garbled event parses as "unknown"; saving it would close the gate for everyone.
-                        guard info.status != "unknown" else { continue }
+                        // A garbled event parses as "unknown"; saving it would close the gate for everyone. A gateway turn's is
+                        // never the subscription's (Plan X1 Task 14): ignored.
+                        guard info.status != "unknown", gatewayTurn == nil else { continue }
                         lastInfo = info
                         try store.saveRateLimit(info)
                     case .spawned(let pid):
@@ -1520,6 +1642,7 @@ public actor Orchestrator {
                         }), recordedSources.insert(source).inserted {
                             try markTaintedOrFlag(agent: agent, source: source)
                             taintMarked = true
+                            if let g = gatewayTurn { engineGateway?.registry.markTainted(g.token) }
                         }
                     case .toolUse(let name, _):
                         // Company tools log their own event from the MCP server.
@@ -1537,9 +1660,13 @@ public actor Orchestrator {
             notLaunched = e
         } catch is SandboxNotVerified {
             sandboxUnverified = true
+        } catch let e as LaunchAuthRefused {
+            authRefused = e
         } catch {
             failure = String(describing: error)
         }
+        // Plan X1 Task 14: the gateway turn is over: its token ends and its shell prefix goes.
+        if let g = gatewayTurn { endGatewayTurn(g) }
         // The runner stopped the child it had just spawned because no exact record could name it (its start time unreadable,
         // or its leader record unwritable). Its `.spawned` event made it look launched, but the turn never ran (Task 9c fix
         // round 4): for every account it was not launched. Its one-use grants are given back, an Ultra turn gets no charge
@@ -1570,7 +1697,8 @@ public actor Orchestrator {
         // every company.
         func noteUsageLimit() -> Date {
             let until = Self.usageUntil(limited ? lastInfo?.resetsAt : nil, now: now)
-            if !limited {
+            // A gateway turn's 429 (the gateway busy, a provider's own limit) is never the subscription's (Plan X1 Task 14).
+            if !limited, gatewayTurn == nil {
                 attempt {
                     try store.saveRateLimit(RateLimitInfo(status: "rejected", resetsAt: until, rateLimitType: nil,
                                                           isUsingOverage: false, fiveHourUtilization: nil,
@@ -1581,6 +1709,10 @@ public actor Orchestrator {
         }
         if sandboxUnverified {
             // Nothing was started: the agent is ready again with no penalty and waits for the canary (`canaryHeld`).
+            end = .interrupted()
+        } else if authRefused != nil {
+            // Plan X1 Task 14: the turn's auth was refused at launch (nothing started, no penalty): the agent waits for the reason
+            // to pass (below, after the turn is recorded).
             end = .interrupted()
         } else if let notLaunched {
             // Nothing was started. The no-launch rule blocks the item over budget (its lease goes back, the manager is told) and
@@ -1745,7 +1877,7 @@ public actor Orchestrator {
         let use = !isReview && (wasResume || sawInit)
             ? SessionUse(scope: scope, model: keepModel ? nil : usedModel, tools: toolsKey, cwd: workingDirectory) : nil
         var infra = InfraClass.none
-        let telemetry = TurnTelemetry(
+        var telemetry = TurnTelemetry(
             toolSignature: state.toolSignature, workflowAgents: state.workflowAgentIds.count,
             subagentsSpawned: state.subagentsSpawned,
             modeNote: state.effortCapRequested.map { "effort '\($0)' exceeded the org cap and was lowered" },
@@ -1755,11 +1887,30 @@ public actor Orchestrator {
             chargeAtLeastLE: ultraReserved && ran
                 ? Self.ultraChargeFloor(ultraPlan, end: end, runnerError: runnerError, agentCapped: agentCapped) : nil,
             releasesUltra: ultraReserved && ran)
+        // Plan X1 Task 14: the turn's auth route, and on a gateway turn the provider and model that served its decision class.
+        if let sentRequest {
+            telemetry.auth = sentRequest.gateway == nil ? .subscription : .gateway
+            if sentRequest.gateway != nil, let d = decided, let served = Self.routedModel(d) {
+                telemetry.gatewayProvider = served.provider
+                telemetry.routedModel = served.model
+            }
+        }
         attempt {
             infra = try store.endTurn(agentId: agent.id, turn: turn, end: end,
                                       deliveredItemIds: (ctx?.inboxItemIds ?? []) + (ctx?.quietItemIds ?? []),
                                       deliveredNoticeIds: ctx?.noticeIds ?? [], sessionReset: sessionLost, sessionUse: use,
                                       telemetry: telemetry, taintHome: paths.home, now: now)
+        }
+        // Plan X1 Task 14: a refused launch holds the agent until its reason may have passed (a cap's reset, a probe, a retry),
+        // with the reason on the activity line; never released by the company's usage step (a retry, not a usage limit).
+        if let authRefused {
+            attempt {
+                try store.transition(agentId: agent.id, to: .blocked,
+                                     blocker: .retry(until: authRefused.until, failures: agent.consecutiveFailures), now: now,
+                                     if: { $0.state == .ready })
+                try store.appendEvent(ActivityEvent(companyId: agent.companyId, agentId: agent.id, turnId: turn.id, kind: .usage,
+                                                    text: "@\(agent.name)'s turn did not start: \(authRefused.reason)", createdAt: now))
+            }
         }
         // Plan C Task C4c: the show turn's cost lands on its requests; one it left open is answered by its DM to the owner, or
         // expires (a soft-cap stop says so).

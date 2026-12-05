@@ -28,6 +28,8 @@ extension Store {
             input.usage = UsageGate.evaluateFiveHour(info, mode: company.usageMode, now: now)
             input.overageAllowed = info.map { $0.overageStatus == "allowed" || $0.isUsingOverage } ?? false
             input.pace = UsageGate.pace(info, reserve: company.ownerReserve ?? (1 - share), now: now)
+            // Plan X1 Task 14: an api-key company never waits on the subscription (its caps are said below).
+            if company.billingMode == .apiKey { input.usage = .open; input.pace = nil; input.overageAllowed = false }
 
             var groups: [String: Int] = [:]
             for a in live where a.state == .blocked {
@@ -66,6 +68,9 @@ extension Store {
             return input
         }
         var report = StallExplainer.explain(input, timeZone: ownerTimeZone(), now: now)
+        // Plan X1 Task 14: billing — the provider policy, and every reached cap (`<provider> daily cap reached ($x of $y); resets
+        // <time>`), a usage closure of the company's gateway turns.
+        report.reasons.append(contentsOf: try billingReasons(companyId: companyId, now: now))
         // Task 14u (F9): an approved Ultra run that has not started says why.
         let waiting = (try? writer.read { db in try itemsWaitingForUltra(db: db, companyId: companyId) }) ?? []
         if !waiting.isEmpty {
@@ -73,5 +78,21 @@ extension Store {
             if !why.isEmpty { report.reasons.append("Ultra for \(waiting.joined(separator: ", ")) waits: \(why.joined(separator: "; "))") }
         }
         return report
+    }
+
+    /// The billing lines of `brahma why`: the provider policy when it holds the company's subscription turns, and each provider
+    /// whose cap the company reached.
+    func billingReasons(companyId: String, now: Date) throws -> [String] {
+        guard let company = try company(id: companyId) else { return [] }
+        var reasons: [String] = []
+        if company.billingMode != .apiKey, try !subscriptionAllowed() {
+            reasons.append(LaunchAuth.policyOff + " (brahma settings provider-policy subscription on)")
+        }
+        for p in try providers() where try providerCaps(companyId: companyId, provider: p.id) != nil {
+            let state = try providerSpendState(companyId: companyId, provider: p.id, now: now)
+            guard state.resetsAt != nil, let text = state.reason(provider: p.id, companySlug: company.slug, timeZone: ownerTimeZone()) else { continue }
+            reasons.append(text)
+        }
+        return reasons
     }
 }

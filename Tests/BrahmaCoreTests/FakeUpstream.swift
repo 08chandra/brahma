@@ -164,7 +164,7 @@ final class ModelGatewayRig: @unchecked Sendable {
          caps: ProviderCaps? = ProviderCaps(monthlyUSD: 1000), capped: [String] = ["anthropic"],
          maxUpstream: Int = GatewayLimits.maxUpstreamRequests, adapters: [any ProviderAdapter] = [AnthropicAdapter()],
          prices: [PriceRow] = [], isTestSecret: (@Sendable (String, String) throws -> Bool)? = nil,
-         alert: (@Sendable (String, String) throws -> Void)? = nil) throws {
+         alert: (@Sendable (String, String, String) throws -> Void)? = nil) throws {
         upstream = FakeUpstream(script)
         vaultReads = ScriptedVault(inner: vault)
         store = try Store.inMemory()

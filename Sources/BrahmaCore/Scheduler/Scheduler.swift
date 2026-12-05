@@ -63,11 +63,14 @@ public enum Scheduler {
     /// - `ownerRequestAgentIds` (Plan C Task C4c): agents an owner show request waits on. They go first among their company's
     ///   ready candidates (above the critical path) and count as critical under a closed pace; nothing here ever stops a
     ///   running turn (only ready agents are candidates).
+    /// - `gatewayAgents` (Plan X1 Task 14): agents whose turns run through the model gateway on a provider key (their model is
+    ///   routed to another provider). The subscription's usage gate and weekly pace are not theirs, so neither holds them back;
+    ///   the hold, memory pressure, the global caps and their company's mode cap still do. Empty: exactly the behaviour before.
     public static func select(candidates: [Candidate], runningByCompany: [String: Int], config: SchedulerConfig,
                               usage: (Company) -> UsageDecision, otherChildren: Int = 0, safetyOnly: Int = 0,
                               pressure: MemoryPressure = .normal, held: Bool = false,
                               paceClosed: Set<String> = [], paceStrict: Set<String> = [],
-                              ownerRequestAgentIds: Set<String> = []) -> [Agent] {
+                              ownerRequestAgentIds: Set<String> = [], gatewayAgents: Set<String> = []) -> [Agent] {
         var globalFree = freeSlots(config: config, running: runningByCompany.values.reduce(0, +), otherChildren: otherChildren,
                                    safetyOnly: safetyOnly, pressure: pressure, held: held)
         if globalFree <= 0 { return [] }
@@ -77,10 +80,12 @@ public enum Scheduler {
         var gateOpen: [String: Bool] = [:]
         for cand in candidates where cand.company.status == .running {
             let id = cand.company.id
-            if gateOpen[id] == nil { gateOpen[id] = usage(cand.company) == .open }
-            guard gateOpen[id] == true else { continue }
-            if paceStrict.contains(id) { continue }
-            if paceClosed.contains(id), cand.blockingCount <= 0, !ownerRequestAgentIds.contains(cand.agent.id) { continue }
+            if !gatewayAgents.contains(cand.agent.id) {
+                if gateOpen[id] == nil { gateOpen[id] = usage(cand.company) == .open }
+                guard gateOpen[id] == true else { continue }
+                if paceStrict.contains(id) { continue }
+                if paceClosed.contains(id), cand.blockingCount <= 0, !ownerRequestAgentIds.contains(cand.agent.id) { continue }
+            }
             companies[id] = cand.company
             queues[id, default: []].append(cand)
         }

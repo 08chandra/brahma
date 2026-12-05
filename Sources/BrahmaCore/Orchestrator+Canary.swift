@@ -39,6 +39,11 @@ extension Orchestrator {
 
     static func canaryTaskName(_ key: SandboxCanaryKey) -> String { canaryTaskPrefix + key.text }
 
+    /// The canary shape string of a turn (`TurnShape.key`): `CanaryShape.key`, with `+gateway` on a gateway turn.
+    nonisolated static func canaryShapeKey(_ settings: ClaudeSettings, launch: String?, auth: AuthRoute) -> String {
+        CanaryShape.key(settings, launch: launch) + (auth == .gateway ? "+gateway" : "")
+    }
+
     /// The running CLI's fingerprint (a `stat`, cached for 5 s of awake time).
     func cliFingerprint(gate: SandboxCanaryGate) throws -> CLIFingerprint {
         let now = AwakeTime.uptime()
@@ -69,11 +74,12 @@ extension Orchestrator {
     /// Otherwise the agent waits (`canaryWaiting`, filtered out before `Scheduler.select`), a canary run is scheduled for the
     /// key with `settings`, the wait is logged once per key, and `SandboxNotVerified` is thrown. A CLI that cannot be
     /// fingerprinted fails the turn (`SandboxRefusal`), never launches it. `launch`: the turn's fan-out shape (Task 14u,
-    /// `CanaryShape.launch`), which has a key of its own.
+    /// `CanaryShape.launch`), which has a key of its own. `auth`: a gateway turn's shape is its own key too (`+gateway`, Plan X1
+    /// Task 14, spec §8.1.2).
     nonisolated func requireSandboxVerified(gate: SandboxCanaryGate, settings: ClaudeSettings, agent: Agent, company: Company,
-                                            launch: String? = nil) async throws {
+                                            launch: String? = nil, auth: AuthRoute = .subscription) async throws {
         let key: SandboxCanaryKey
-        do { key = try await canaryKey(gate: gate, shape: CanaryShape.key(settings, launch: launch)) } catch {
+        do { key = try await canaryKey(gate: gate, shape: Self.canaryShapeKey(settings, launch: launch, auth: auth)) } catch {
             throw SandboxRefusal(reason: "\(error)")
         }
         if try store.sandboxVerified(key) { return }
