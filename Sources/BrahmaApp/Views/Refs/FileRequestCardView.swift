@@ -40,7 +40,7 @@ struct FileRequestCardView: View {
                 }
                 if card.status == .pendingOwner {
                     if readOnly || card.withholds {
-                        HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind)
+                        HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind, isFileRequest: true)
                     } else {
                         dropArea; controls
                     }

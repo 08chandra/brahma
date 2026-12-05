@@ -634,6 +634,23 @@ import GRDB
         }
     }
 
+    // MARK: Ruling FW-B6-7 (2): the decide hint names the right command for every ask kind
+
+    @Test func decideHintNamesTheRightCommandPerKind() {
+        func hint(_ kind: AskKind, file: Bool = false) -> String {
+            AskInspection.decideCommand(kind: kind, isFileRequest: file, companySlug: "acme", ref: "A-3")
+        }
+        #expect(hint(.deploy).hasPrefix("brahma approve acme A-3"))
+        #expect(hint(.grant).hasPrefix("brahma access approve acme A-3 --scope"))
+        #expect(hint(.humanTask).hasPrefix("brahma task done acme A-3"))
+        #expect(hint(.request).hasPrefix("brahma secret provide acme A-3"))
+        let file = hint(.request, file: true)
+        #expect(file.hasPrefix("brahma answer acme A-3") && !file.contains("secret provide"), Comment(rawValue: file))
+        #expect(hint(.info).hasPrefix("brahma answer acme A-3"))
+        #expect(hint(.engineAlert).hasPrefix("brahma approve acme A-3") && hint(.engineAlert).contains("acknowledge"))
+        for kind in [AskKind.prd, .other] { #expect(hint(kind).hasPrefix("brahma approve acme A-3"), Comment(rawValue: "\(kind)")) }
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {

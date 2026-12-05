@@ -65,7 +65,7 @@ struct InboxShow: ParsableCommand {
         let lines = AskInspection.lines(a, release: release, requester: requester, role: role,
                                         documentChanged: (try? store.documentChanged(a)) ?? false, knownValues: known)
         for line in lines { print(safe(line)) }
-        if a.status.isPending { print(safe("Decide: " + AskInspection.decideCommand(kind: a.kind, companySlug: c.slug, ref: a.ref))) }
+        if a.status.isPending { print(safe("Decide: " + AskInspection.decideCommand(kind: a.kind, isFileRequest: FileRequests.isFileRequest(a), companySlug: c.slug, ref: a.ref))) }
     }
 }
 

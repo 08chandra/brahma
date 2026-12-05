@@ -151,12 +151,13 @@ struct HiddenDetailsNotice: View {
     let askId: String
     let ref: String
     let kind: AskKind
+    var isFileRequest = false
     @Environment(\.askCardInRefBody) private var inRefBody
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             // Ruling FW-B6-5: the exact commands that show the ask in full and decide it.
-            Text(verbatim: model.hiddenDetailsNotice(ref: ref, kind: kind)).textSelection(.enabled)
+            Text(verbatim: model.hiddenDetailsNotice(ref: ref, kind: kind, isFileRequest: isFileRequest)).textSelection(.enabled)
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if inRefBody {

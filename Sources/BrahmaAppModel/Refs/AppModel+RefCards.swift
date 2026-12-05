@@ -115,11 +115,11 @@ extension AppModel {
 
     /// Ruling FW-B6-5: what a read-only card says in place of its actions: the exact Terminal commands that print ask `ref` in
     /// full (stored secrets redacted, hidden characters marked) and decide it.
-    public func hiddenDetailsNotice(ref: String, kind: AskKind) -> String {
+    public func hiddenDetailsNotice(ref: String, kind: AskKind, isFileRequest: Bool = false) -> String {
         let slug = selectedCompany?.company.slug ?? "<company>"
         return "Some details are hidden here (they hold one of your stored values), so this can't be decided in the app. Read it "
             + "in full with `\(AskInspection.showCommand(companySlug: slug, ref: ref))`, then decide with `"
-            + AskInspection.decideCommand(kind: kind, companySlug: slug, ref: ref) + "`."
+            + AskInspection.decideCommand(kind: kind, isFileRequest: isFileRequest, companySlug: slug, ref: ref) + "`."
     }
 
     /// Ruling FW-B6-3: the stored-value gate the Inbox's own cards are drawn through (read once per Inbox load); nil when the
