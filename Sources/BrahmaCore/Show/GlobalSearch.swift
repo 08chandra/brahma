@@ -175,6 +175,13 @@ public struct GlobalSearch: Sendable {
             return String(out)
         }
 
+        /// Ruling FW-B6-5: `s` with every secret pattern and every form of every stored value replaced by `[redacted …]`
+        /// (`ContentScan.redact` over the gate's value forms). Callers check `holdsSecret` on the result: a value split by
+        /// characters the redactor can't see through is not removed by this.
+        public func redacted(_ s: String) -> String {
+            mayHold(s) ? ContentScan.redact(text: s, findings: [], knownValues: expanded) : s
+        }
+
         /// The text holds a pattern or a value: as written, without the characters a display drops, or in the inert
         /// spelling (`"` ↔ `'`, brackets ↔ parentheses), so a value differing only by those is withheld everywhere.
         public func holdsSecret(_ s: String) -> Bool {

@@ -61,7 +61,7 @@ struct AccessCardView: View {
                 Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).textSelection(.enabled)
             }
             if readOnly {
-                HiddenDetailsNotice(model: model, askId: card.id)
+                HiddenDetailsNotice(model: model, askId: card.id, ref: card.ref, kind: .grant)
             } else {
                 TextField("Note", text: $note, prompt: Text(verbatim: "Add a note (optional)")).brahmaField()
                 HStack(spacing: BrahmaTheme.spaceS) {

@@ -38,7 +38,7 @@ struct DeployCardView: View {
             MonoBlock(text: card.commands, maxHeight: 180)
             Text(verbatim: "Smoke: " + card.smokeLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             if readOnly {
-                HiddenDetailsNotice(model: model, askId: card.askId)
+                HiddenDetailsNotice(model: model, askId: card.askId, ref: card.ref, kind: .deploy)
             } else {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Button("Approve & Deploy") { run { await model.approveDeploy(askId: card.askId) } }

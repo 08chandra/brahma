@@ -38,7 +38,7 @@ struct HumanTaskCardView: View {
                 Text(verbatim: caption).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if readOnly { HiddenDetailsNotice(model: model, askId: card.askId) } else { controls }
+            if readOnly { HiddenDetailsNotice(model: model, askId: card.askId, ref: card.ref, kind: .humanTask) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)

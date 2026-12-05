@@ -331,6 +331,28 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         #expect(try brahma(["inbox", "Acme", "--all"], home: home).stdout.contains("FYI"))
     }
 
+    /// Ruling FW-B6-5: `brahma inbox show <co> A-<n>` prints one ask in full for the owner: every field, hidden characters as
+    /// `⟦U+XXXX⟧` markers, and the command that decides it; refused in an agent's shell. `brahma inbox <co>` still lists.
+    @Test func inboxShowPrintsOneAskInFullForTheOwner() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        let home = owner.url
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g"], home: home).status == 0)
+        let long = String(repeating: "word ", count: 300)
+        let p = try brahma(["dev", "propose", "Acme", "--by", "eng-1", "--kind", "architecture", "--title", "Layers",
+                            "--summary", "how \u{202E}we split it " + long], home: home, env: devEnv)
+        #expect(p.status == 0, "\(p.stderr)")
+        #expect(try brahma(["dev", "decide", "Acme", "A-1", "--by", "cto", "--approve", "--note", "ok"], home: home, env: devEnv).status == 0)
+        let shown = try brahma(["inbox", "show", "Acme", "A-1"], home: home)
+        #expect(shown.status == 0, "\(shown.stderr)")
+        #expect(shown.stdout.contains("summary: how ⟦U+202E⟧we split it " + long.trimmingCharacters(in: .whitespaces)), "in full, marked")
+        #expect(!shown.stdout.contains("\u{202E}"))
+        #expect(shown.stdout.contains("title: Layers") && shown.stdout.contains("Decide: brahma approve acme A-1"))
+        let inAgent = try brahma(["inbox", "show", "Acme", "A-1"], home: home, env: ["BRAHMA_AGENT_ID": "a1"])
+        #expect(inAgent.status != 0 && !inAgent.stdout.contains("we split it"), "owner shell only")
+        #expect(try brahma(["inbox", "Acme"], home: home).stdout.contains("A-1  architecture"))
+        #expect(try brahma(["inbox", "show", "Acme", "A-9"], home: home).stderr.contains("no ask A-9"))
+    }
+
     @Test func sprintShowsProgress() throws {
         let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
         let home = owner.url

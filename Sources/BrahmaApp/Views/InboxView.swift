@@ -106,7 +106,7 @@ private struct UnavailableAccessCard: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             Text(verbatim: "ACCESS REQUEST · " + row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
             Text(verbatim: "The details of this request are unavailable, so it can't be decided here. Open it again later, or check "
-                 + "and decide it with the brahma CLI (brahma access).")
+                 + "and decide it in Terminal (brahma inbox show <company> \(row.ref)).")
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(BrahmaTheme.spaceM)
@@ -126,7 +126,7 @@ private struct UncheckedLiveCard: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             Text(verbatim: row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
             Text(verbatim: checking ? "Checking this card against your stored values…"
-                 : "Your stored values can't be read, so this card is hidden. Check and decide it with the brahma CLI (brahma inbox).")
+                 : "Your stored values can't be read, so this card is hidden. Read it with `brahma inbox show <company> \(row.ref)` in Terminal.")
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(BrahmaTheme.spaceM)
@@ -151,12 +151,14 @@ extension EnvironmentValues {
 struct HiddenDetailsNotice: View {
     let model: AppModel
     let askId: String
+    let ref: String
+    let kind: AskKind
     @Environment(\.askCardInRefBody) private var inRefBody
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: "Some details are hidden here (they hold one of your stored values), so this can't be decided in the "
-                 + "app. Check and decide it with the brahma CLI: brahma approve, brahma access approve or brahma task done.")
+            // Ruling FW-B6-5: the exact commands that show the ask in full and decide it.
+            Text(verbatim: model.hiddenDetailsNotice(ref: ref, kind: kind)).textSelection(.enabled)
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if inRefBody {
@@ -197,7 +199,7 @@ private struct InboxCard: View {
             brief
             documentView
             fileVouchSides
-            if readOnly { HiddenDetailsNotice(model: model, askId: row.id) } else { controls }
+            if readOnly { HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)

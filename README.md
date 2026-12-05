@@ -141,7 +141,8 @@ rejected, answered, rescinded or expired, with reminders to you at 1 and 3 activ
 cancels the sprint). If a proposed document changes after it was proposed, approval requires acknowledging the change.
 In the app, a deploy, human-task or access-request card shows every agent-written field checked against your stored
 values. When a field holds one of them (a deploy's commands, an access request's value or role, a task's post text or a
-field prefix, or the ask's own summary, details or proposal), the card is read-only and tells you to decide it with the CLI.
+field prefix, or the ask's own summary, details or proposal), the card is read-only and names the commands: read it in full
+with `brahma inbox show <co> A-<n>` (your stored secrets redacted by name, hidden characters marked), then decide it.
 A card whose details can't be shown or checked is read-only too; none of them falls back to a card with Approve.
 Autonomy presets (`brahma company autonomy <name> everything|important|auto`): Everything asks you for every ask,
 Important (the default) asks you for the ones that matter and shows internally approved PRDs as waiting for you,
@@ -190,6 +191,8 @@ brahma company create <name> --goal <text> [--agents <n>]   n agents (default 6;
 brahma org [show|vacancies|fill]; brahma org move <company> <handle> ...; brahma org acting <company> <handle>
 brahma items list|show|add|edit|depend|confirm ...          the backlog
 brahma inbox <company> [--all]                              asks: pending, FYI, recently decided
+brahma inbox show <company> <ask>                           one ask in full (owner only): every field, stored secrets
+                                                            redacted by name, hidden characters shown as ⟦U+XXXX⟧
 brahma approve <company> <ask> [--reject] [--note <text>] [--ack-changed]
 brahma answer <company> <ask> <text>
 brahma rescind <company> <ask> --note <text>

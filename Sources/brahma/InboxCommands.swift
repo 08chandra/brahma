@@ -31,8 +31,46 @@ private func decidedLine(_ a: Ask, names: [String: String]) -> String {
     return a.fyi ? "\(a.status.rawValue) (FYI, \(by))" : "\(a.status.rawValue) (\(by))"
 }
 
+/// `brahma inbox <co> [--all]` lists asks; `brahma inbox show <co> A-<n>` prints one in full (Ruling FW-B6-5).
 struct Inbox: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Show what is waiting for your decision.")
+    static let configuration = CommandConfiguration(
+        abstract: "Show what is waiting for your decision, or one ask in full (inbox show).",
+        subcommands: [InboxList.self, InboxShow.self], defaultSubcommand: InboxList.self)
+}
+
+/// Controller Ruling FW-B6-5: every decision field of one ask, in full, for the owner (owner shell only). Stored secrets are
+/// redacted by name and hidden characters print as `⟦U+XXXX⟧` markers (`AskInspection`); nothing else is withheld. This is
+/// where the owner reads a card the app shows read-only.
+struct InboxShow: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "show",
+        abstract: "Print one ask in full (owner only): every decision field, stored secrets redacted, hidden characters marked.")
+
+    @Argument(help: "Company name or slug.") var company: String
+    @Argument(help: "Ask reference, e.g. A-3.") var ask: String
+
+    func run() throws {
+        try requireOwnerShell()
+        let (store, _) = try openStore()
+        let c = try resolveCompany(store, company)
+        let a = try resolveAsk(store, c, ask)
+        let known: [(name: String, value: String)]
+        do { known = try store.knownSecretValues(companyId: c.id, vault: cliSecretVault(interactive: false)) } catch {
+            throw fail("your stored secrets can't be read, so \(a.ref) can't be printed with them redacted; run `brahma secret load` in Terminal, then try again")
+        }
+        let agents = try store.agents(companyId: c.id)
+        let requester = a.requesterId == "system" ? "@system" : "@" + (agents.first { $0.id == a.requesterId }?.name ?? "?")
+        let role = agents.first { $0.id == a.requesterId }?.role
+        let release = a.kind == .deploy ? try store.releases(companyId: c.id).first { $0.askId == a.id } : nil
+        let lines = AskInspection.lines(a, release: release, requester: requester, role: role,
+                                        documentChanged: (try? store.documentChanged(a)) ?? false, knownValues: known)
+        for line in lines { print(safe(line)) }
+        if a.status.isPending { print(safe("Decide: " + AskInspection.decideCommand(kind: a.kind, companySlug: c.slug, ref: a.ref))) }
+    }
+}
+
+struct InboxList: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "list", abstract: "Show what is waiting for your decision.")
 
     @Argument(help: "Company name or slug.") var company: String
     @Flag(help: "Also show FYIs and recent decisions.") var all = false

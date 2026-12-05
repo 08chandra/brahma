@@ -379,6 +379,85 @@ import GRDB
         #expect(!AppModel.gatedInboxRow(row, gate: Self.gate).documentChanged)
     }
 
+    // MARK: Ruling FW-B6-5: what the app withholds, `brahma inbox show` lets the owner read (secrets redacted, hidden characters marked)
+
+    static func inspect(_ ask: Ask, release: Release? = nil, role: String? = nil) -> String {
+        AskInspection.lines(ask, release: release, requester: "@eng-1", role: role, documentChanged: false,
+                            knownValues: [(name: "V", value: hiddenValue)]).joined(separator: "\n")
+    }
+
+    @Test func withheldDeployCardIsReadableThroughInboxShow() throws {
+        let v = Self.hiddenValue
+        let ask = LiveCardsTests.ask(.deploy, title: "Deploy 0.1.0", summary: "ship it",
+                                     payload: AskPayload(proposal: "Deploy (engine), in order:\n  wrangler pages deploy dist --branch \(v)"))
+        let release = try ReleaseFixtures.release(1, .proposed)
+        let deploy = try #require(DeployCard.make(ask: ask, shownTitle: "Deploy 0.1.0", release: release,
+                                                  health: MainHealth(title: "SMOKE PASSED", tone: .good), handles: [:]))
+        let app = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: deploy, task: nil, access: nil, gate: Self.hiddenGate)
+        #expect(app.deploy?.commands == RefBodies.withheldText && !app.actionable)
+        let shown = Self.inspect(ask, release: release)
+        #expect(shown.contains("wrangler pages deploy dist --branch [redacted stored secret V]"), Comment(rawValue: shown))
+        #expect(shown.contains("Deploy (engine), in order:") && shown.contains("release 0.1.0") && !shown.contains(v))
+    }
+
+    @Test func withheldHumanTaskIsReadableThroughInboxShow() throws {
+        let v = Self.hiddenValue
+        let task = HumanTask(template: nil, title: "Post it", steps: ["Open X"],
+                             links: [HumanTaskLink(title: "Compose", url: "https://x.example.com/compose")],
+                             fields: [HumanTaskField(name: "url", label: "Posted URL", kind: .url, required: true, prefix: "https://\(v)/")],
+                             postText: "We launched \(v) today")
+        let ask = try LiveCardsTests.taskAsk(task, summary: "post the launch")
+        let human = try #require(HumanTaskCard.make(ask: ask, shownTitle: ask.title, handles: [:], itemKeys: [:]))
+        let app = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: human, access: nil, gate: Self.hiddenGate)
+        #expect(app.task?.postText == RefBodies.withheldText && !app.actionable)
+        let shown = Self.inspect(ask)
+        #expect(shown.contains("We launched [redacted stored secret V] today"), Comment(rawValue: shown))
+        #expect(shown.contains("https://[redacted stored secret V]/") && shown.contains("Posted URL") && shown.contains("Open X"))
+        #expect(shown.contains("https://x.example.com/compose") && !shown.contains(v))
+    }
+
+    @Test func withheldAccessRequestIsReadableThroughInboxShow() throws {
+        let v = Self.hiddenValue
+        let details = Grants.details(RequestedGrant(kind: .networkDomain, value: "\(v).example.com", duration: .turn))
+        let ask = LiveCardsTests.ask(.grant, title: "Reach the API", summary: "fetch the feed", payload: AskPayload(details: details))
+        let access = try #require(AccessCard.make(ask: ask, handles: ["a1": "eng-1"], itemKeys: [:], roles: ["a1": "engineer"]))
+        let app = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: nil, access: access, gate: Self.hiddenGate)
+        #expect(app.access?.value == RefBodies.withheldLine && !app.actionable)
+        let shown = Self.inspect(ask, role: "engineer")
+        #expect(shown.contains("value: [redacted stored secret V].example.com"), Comment(rawValue: shown))
+        #expect(shown.contains("network_domain") && shown.contains("turn") && shown.contains("role: engineer") && !shown.contains(v))
+    }
+
+    @Test func withheldGrantIsReadableThroughInboxShowWithHiddenCharactersMarked() throws {
+        let v = Self.hiddenValue
+        let details = Grants.details(RequestedGrant(kind: .readPath, value: "/srv/\(v)/data", duration: .sprint))
+        let ask = LiveCardsTests.ask(.grant, title: "Read the data", summary: "needs the data\u{202E}txt.exe", payload: AskPayload(details: details))
+        let access = try #require(AccessCard.make(ask: ask, handles: ["a1": "eng-1"], itemKeys: [:], roles: ["a1": "role \(v)"]))
+        let app = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: nil, access: access, gate: Self.hiddenGate)
+        #expect(app.access?.value == RefBodies.withheldLine && app.access?.role == nil && !app.actionable)
+        let shown = Self.inspect(ask, role: "role \(v)")
+        #expect(shown.contains("value: /srv/[redacted stored secret V]/data") && shown.contains("role: role [redacted stored secret V]"),
+                Comment(rawValue: shown))
+        #expect(shown.contains("needs the data⟦U+202E⟧txt.exe"), "a hidden character is a visible marker")
+        #expect(!shown.contains("\u{202E}") && !shown.contains(v))
+        // A literal marker in agent text can't pass for a real one; a value split by an invisible character is not revealed.
+        #expect(AskInspection.reveal("a⟦U+202E⟧b", gate: Self.hiddenGate) == "a⟦U+27E6⟧U+202E⟦U+27E7⟧b")
+        let split = "zq8-" + "\u{200B}" + "plain-55"
+        #expect(AskInspection.reveal("key \(split)", gate: Self.hiddenGate) == AskInspection.unredactable)
+        #expect(AskInspection.reveal("tab\there", gate: Self.gate) == "tab⟦U+0009⟧here")
+    }
+
+    /// Ruling FW-B6-5: the read-only notice names the exact command that prints the ask in full and the one that decides it.
+    @Test func readOnlyNoticeNamesInboxShowAndTheDecideCommand() async throws {
+        let w = try await WorkWorld.make()
+        await w.model.selectCompany(w.company.id)
+        let slug = w.company.slug
+        let deploy = w.model.hiddenDetailsNotice(ref: "A-3", kind: .deploy)
+        #expect(deploy.contains("`brahma inbox show \(slug) A-3`") && deploy.contains("decide with `brahma approve \(slug) A-3"), Comment(rawValue: deploy))
+        #expect(w.model.hiddenDetailsNotice(ref: "A-4", kind: .grant).contains("brahma access approve \(slug) A-4"))
+        #expect(w.model.hiddenDetailsNotice(ref: "A-5", kind: .humanTask).contains("brahma task done \(slug) A-5"))
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {
