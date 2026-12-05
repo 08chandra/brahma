@@ -287,14 +287,14 @@ private struct ItemRefBody: View {
             if let card {
                 ScrollView {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                        HStack {
-                            Spacer()
-                            Button("Open in backlog") { model.apply(.item(key: card.row.key)) }.buttonStyle(.brahma)
-                        }
                         ItemReadView(row: card.row, status: card.status, checkCommand: card.checkCommand, detail: card.detail, merge: card.merge)
                         if let events = card.detail?.events, !events.isEmpty {
                             Hairline()
                             ItemEventsView(events: events, timeZone: model.ownerTimeZone)
+                        }
+                        HStack {
+                            Spacer()
+                            Button("Open in backlog") { model.apply(.item(key: card.row.key)) }.buttonStyle(.brahma)
                         }
                     }
                     .padding(BrahmaTheme.spaceM)
@@ -479,9 +479,11 @@ private struct ReleaseRefBody: View {
             Hairline()
             HStack {
                 Spacer()
-                Button("Open in Releases") { model.apply(.release(ref: ref)) }.buttonStyle(.brahma)
+                Button("Open in Releases") { model.apply(.release(ref: ref)) }.buttonStyle(.brahma).controlSize(.small)
             }
-            .padding(BrahmaTheme.spaceS)
+            .padding(.horizontal, BrahmaTheme.spaceS)
+            .frame(height: BrahmaTheme.denseRowHeight + 6)
+            .background(BrahmaTheme.bg2)
         }
         .task(id: "\(ref)|\(model.releaseRows.first { $0.ref == ref }.map { $0.statusTitle + ($0.rollbackTitle ?? "") } ?? "-")") {
             row = await model.refReleaseRow(ref: ref)
@@ -493,46 +495,68 @@ private struct ReleaseRefBody: View {
 // MARK: - Footer and merge chips (item 18)
 
 /// The owner's audit footer of a ref: SHARED (the messages that share or attach it), MENTIONED (that name it in their text) and
-/// READ BY (recorded reads). Lines are the model's gated strings; a message line's MESSAGE chip opens it in chat (an engine id).
+/// READ BY (recorded reads). One row of counts (it never takes the body's room); a click lists the lines, full width. Lines are
+/// the model's gated strings; a message line's MESSAGE chip opens it in chat (an engine id, never a link).
 struct RefFooterView: View {
     let footer: RefFooter
     let open: (String) -> Void
+    @State private var expanded = false
 
     var body: some View {
-        ScrollView {
-            HStack(alignment: .top, spacing: BrahmaTheme.spaceM) {
-                column("Shared", footer.shared)
-                column("Mentioned", footer.mentioned)
-                column("Read by", footer.readBy)
+        VStack(alignment: .leading, spacing: 0) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: BrahmaTheme.spaceS) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .bold)).foregroundStyle(BrahmaTheme.text2).frame(width: 10)
+                    count("Shared", footer.shared.count)
+                    count("Mentioned", footer.mentioned.count)
+                    count("Read by", footer.readBy.count)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, BrahmaTheme.spaceS)
+                .frame(height: BrahmaTheme.denseRowHeight + 2)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, BrahmaTheme.spaceS)
-            .padding(.vertical, BrahmaTheme.spaceXS)
+            .buttonStyle(.plain)
+            .help(expanded ? "Hide who shared, mentioned and read this" : "Show who shared, mentioned and read this")
+            if expanded {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
+                        section("Shared", footer.shared)
+                        section("Mentioned", footer.mentioned)
+                        section("Read by", footer.readBy)
+                    }
+                    .padding(.horizontal, BrahmaTheme.spaceS)
+                    .padding(.bottom, BrahmaTheme.spaceXS)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 150)
+            }
         }
-        .frame(maxHeight: 116)
-        .fixedSize(horizontal: false, vertical: true)
         .background(BrahmaTheme.bg2)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Shared, mentioned and read by"))
     }
 
-    private func column(_ title: String, _ lines: [RefFooterLine]) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: BrahmaTheme.spaceXS) {
-                CapsLabel(title)
-                MonoChip(text: "\(lines.count)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
-            }
-            if lines.isEmpty {
-                Text(verbatim: "—").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
-            }
+    private func count(_ title: String, _ n: Int) -> some View {
+        HStack(spacing: BrahmaTheme.spaceXS) {
+            CapsLabel(title)
+            MonoChip(text: "\(n)", color: n > 0 ? BrahmaTheme.text1 : BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ lines: [RefFooterLine]) -> some View {
+        if !lines.isEmpty {
+            CapsLabel(title).padding(.top, 2)
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(spacing: BrahmaTheme.spaceXS) {
                     Text(verbatim: line.text).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.middle)
                         .help(Text(verbatim: line.text))
+                    Spacer(minLength: BrahmaTheme.spaceXS)
                     if let id = line.messageId { RefLinkChip(label: "MESSAGE") { open(id) } }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
