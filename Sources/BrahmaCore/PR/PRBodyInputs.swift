@@ -67,9 +67,10 @@ public struct PRBodyInputs: Equatable, Sendable {
 
     /// The issue number when the item was imported from an issue of `repo` (`https://github.com/<owner>/<name>/issues/<n>`).
     static func fixes(item: WorkItem, repo: GitHubRepoRef) -> [Int] {
-        guard let url = item.originURL else { return [] }
-        let prefix = "https://github.com/\(repo.owner)/\(repo.name)/issues/".lowercased()
-        guard url.lowercased().hasPrefix(prefix), let n = Int(url.dropFirst(prefix.count)), n > 0 else { return [] }
+        guard let raw = item.originURL else { return [] }
+        // Ruling X8-44: both sides in the one canonical form.
+        let url = IssueImport.canonicalOriginURL(raw), prefix = IssueImport.originPrefix(repo: repo)
+        guard url.hasPrefix(prefix), let n = Int(url.dropFirst(prefix.count)), n > 0 else { return [] }
         return [n]
     }
 }

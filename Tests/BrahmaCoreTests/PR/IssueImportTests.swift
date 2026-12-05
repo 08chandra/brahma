@@ -128,6 +128,16 @@ import GRDB
             try store.writer.write { db in try db.execute(sql: sql, arguments: arguments) }
         }
 
+        /// A synchronous read of one text column.
+        func strings(_ sql: String, _ arguments: StatementArguments) throws -> [String] {
+            try store.writer.read { db in try String.fetchAll(db, sql: sql, arguments: arguments) }
+        }
+
+        /// Ruling X8-44: what migration `"vX5-pr-9"` does, run again on the current rows.
+        func canonicalizeOrigins(at now: Date = IssueImportTests.t0) throws {
+            try store.writer.write { db in try Migrations.canonicalizeOrigins(db, now: now) }
+        }
+
         func events(_ item: WorkItem, kind: WorkEventKind) throws -> [WorkItemEvent] {
             try store.itemEvents(itemId: item.id, limit: 100).filter { $0.kind == kind }
         }
@@ -891,5 +901,65 @@ import GRDB
         #expect(try w.imported().map(\.originId) == (1...60).map(String.init))
         #expect(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == IssueImportStepTests.iso(second) + "#50"
                 || w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == IssueImportStepTests.iso(second) + "#60")
+    }
+
+    /// Ruling X8-44: a row imported before origins were canonical (`https://GitHub.com/Acme/App/issues/7`) is rewritten by the
+    /// migration, found again on the next sync and re-judged — mallory's later edit-and-revert downgrades it, and no second
+    /// item is imported. The migration is registered.
+    @Test func legacyMixedCaseRowIsFoundAndReJudged() async throws {
+        let w = try World()
+        try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        w.issue(7, "Legacy", body: "a", by: "alice", updatedAt: Self.t0.addingTimeInterval(-1000))
+        await w.tick()
+        let item = try w.item(7)
+        #expect(item.originTrusted)
+        try w.execute("UPDATE workItem SET originURL = ? WHERE id = ?", ["https://GitHub.com/Acme/App/issues/7", item.id])
+        #expect(try w.store.itemByOrigin(companyId: w.company.id, originURL: "https://github.com/acme/app/issues/7") == nil)
+        try w.canonicalizeOrigins()
+        #expect(try w.store.workItem(id: item.id)?.originURL == "https://github.com/acme/app/issues/7")
+        w.recordEdit(7, by: "mallory", at: Self.t0.addingTimeInterval(-900))
+        w.touch(7, at: Self.t0.addingTimeInterval(-800))
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(try w.imported().count == 1, "a duplicate was imported")
+        let dropped = try #require(try w.store.workItem(id: item.id))
+        #expect(!dropped.originTrusted && dropped.originEditor == "mallory" && dropped.taintSource == "github issue #7 by alice (edited by mallory)", "\(dropped)")
+        let migrations = try w.strings("SELECT identifier FROM grdb_migrations", [])
+        #expect(migrations.contains("vX5-pr-9"))
+        // The one canonicalizer: `PRBodyInputs.fixes` matches the same issue whatever the case on either side.
+        #expect(PRBodyInputs.fixes(item: dropped, repo: GitHubRepoRef(owner: "ACME", name: "app")) == [7])
+        #expect(IssueImport.canonicalOriginURL("HTTPS://GitHub.COM/Acme/App/issues/7") == "https://github.com/acme/app/issues/7")
+    }
+
+    /// Ruling X8-44: two rows that are the same issue under different case (the older one mixed-case, the newer canonical): the
+    /// migration keeps the OLDER on the origin (trusted as it was) and fails the newer closed — untrusted, tainted, its origin
+    /// moved aside so the import never refreshes it, a notice on it and an activity line for the owner naming both.
+    @Test func mixedCaseDuplicateResolvesFailClosed() async throws {
+        let w = try World()
+        try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        w.issue(7, "Original", body: "a", by: "alice", updatedAt: Self.t0.addingTimeInterval(-1000))
+        await w.tick()
+        let older = try w.item(7)
+        try w.execute("UPDATE workItem SET originURL = ? WHERE id = ?", ["https://github.com/Acme/App/issues/7", older.id])
+        // A second import of the same issue, written before origins were canonical (a relink under another case).
+        let newer = try w.store.createWorkItem(companyId: w.company.id, by: .system, draft: WorkItemDraft(type: .task, title: "Original"),
+                                               now: Self.t0.addingTimeInterval(10))
+        try w.execute("""
+            UPDATE workItem SET originURL = 'https://github.com/acme/app/issues/7', originAuthor = 'alice', originTrusted = 1, originId = '7'
+            WHERE id = ?
+            """, [newer.id])
+        try w.canonicalizeOrigins()
+        let kept = try #require(try w.store.workItem(id: older.id)), dup = try #require(try w.store.workItem(id: newer.id))
+        #expect(kept.originURL == "https://github.com/acme/app/issues/7" && kept.originTrusted && !kept.carriesTaint, "\(kept)")
+        #expect(dup.originURL == "https://github.com/acme/app/issues/7#duplicate-\(newer.id)" && !dup.originTrusted && dup.taintedOrigin && dup.carriesTaint, "\(dup)")
+        #expect(try w.store.itemByOrigin(companyId: w.company.id, originURL: "https://github.com/ACME/APP/issues/7")?.id == older.id)
+        #expect(try w.events(dup, kind: .edited).contains { $0.text.contains("duplicate import") && $0.text.contains(older.key) })
+        let activity = try w.strings("SELECT text FROM activityEvent WHERE companyId = ? AND text LIKE 'Issue import:%'", [w.company.id])
+        #expect(activity.contains { $0.contains(newer.key) && $0.contains(older.key) }, "\(activity)")
+        // The duplicate taints its reader; the import keeps re-judging the kept row only.
+        let (_, reader) = try w.opened(dup, by: "eng-1")
+        #expect(reader.sessionTainted)
+        w.touch(7, at: Self.t0.addingTimeInterval(-500))
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(try w.imported().count == 2 && w.store.workItem(id: older.id)?.originTrusted == true)
     }
 }

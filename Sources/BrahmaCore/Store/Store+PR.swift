@@ -155,10 +155,11 @@ extension Store {
 
     // MARK: Item origin
 
-    /// The item the company imported from `originURL`, if any.
+    /// The item the company imported from `originURL`, if any — compared in `IssueImport.canonicalOriginURL` form (Ruling
+    /// X8-44: every stored origin is canonical, `"vX5-pr-9"`).
     public func itemByOrigin(companyId: String, originURL: String) throws -> WorkItem? {
         try writer.read { db in
-            try WorkItem.filter(Column("companyId") == companyId && Column("originURL") == originURL).fetchOne(db)
+            try WorkItem.filter(Column("companyId") == companyId && Column("originURL") == IssueImport.canonicalOriginURL(originURL)).fetchOne(db)
         }
     }
 
@@ -171,10 +172,11 @@ extension Store {
     @discardableResult
     public func importIssue(companyId: String, snapshot: IssueImport.Snapshot, now: Date = Store.now()) throws -> WorkItem? {
         try writer.write { db in
-            guard try WorkItem.filter(Column("companyId") == companyId && Column("originURL") == snapshot.url).fetchOne(db) == nil else { return nil }
+            let url = IssueImport.canonicalOriginURL(snapshot.url)
+            guard try WorkItem.filter(Column("companyId") == companyId && Column("originURL") == url).fetchOne(db) == nil else { return nil }
             let draft = WorkItemDraft(type: .task, title: snapshot.title.text, description: snapshot.body.text)
             var item = try createWorkItem(db: db, companyId: companyId, by: .system, draft: draft, now: now)
-            item.originURL = snapshot.url
+            item.originURL = url
             item.originAuthor = snapshot.author
             item.originTrusted = snapshot.trusted
             item.originId = String(snapshot.number)
@@ -198,7 +200,8 @@ extension Store {
     @discardableResult
     public func recheckImportedIssue(item: WorkItem, snapshot: IssueImport.Snapshot, historyRead: Bool = false, now: Date = Store.now()) throws -> Bool {
         try writer.write { db in
-            guard var current = try WorkItem.fetchOne(db, key: item.id), current.originURL == snapshot.url else { return false }
+            guard var current = try WorkItem.fetchOne(db, key: item.id),
+                  current.originURL.map(IssueImport.canonicalOriginURL) == IssueImport.canonicalOriginURL(snapshot.url) else { return false }
             if historyRead {
                 try db.execute(sql: "UPDATE workItem SET originHistoryMisses = 0 WHERE id = ? AND originHistoryMisses <> 0", arguments: [current.id])
             }
@@ -276,7 +279,8 @@ extension Store {
     @discardableResult
     public func recordUnreadableIssueHistory(item: WorkItem, now: Date = Store.now()) throws -> IssueHistoryMiss {
         try writer.write { db in
-            guard var current = try WorkItem.fetchOne(db, key: item.id), current.originURL != nil, current.originURL == item.originURL,
+            guard var current = try WorkItem.fetchOne(db, key: item.id), current.originURL != nil,
+                  current.originURL.map(IssueImport.canonicalOriginURL) == item.originURL.map(IssueImport.canonicalOriginURL),
                   current.originTrusted else { return .notTrusted }
             try db.execute(sql: "UPDATE workItem SET originHistoryMisses = originHistoryMisses + 1 WHERE id = ?", arguments: [current.id])
             let misses = try Int.fetchOne(db, sql: "SELECT originHistoryMisses FROM workItem WHERE id = ?", arguments: [current.id]) ?? IssueImport.maxHistoryMisses

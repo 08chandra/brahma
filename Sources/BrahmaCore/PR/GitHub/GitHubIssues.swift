@@ -102,7 +102,23 @@ public enum IssueImport {
     /// number alone (fix round 1), owner and name lowercased (Ruling 47: GitHub's names are case-insensitive, so relinking
     /// `Acme/App` as `acme/app` finds the same items instead of importing them twice).
     public static func originURL(repo: GitHubRepoRef, number: Int) -> String {
-        "https://github.com/\(repo.owner.lowercased())/\(repo.name.lowercased())/issues/\(number)"
+        canonicalOriginURL("https://github.com/\(repo.owner)/\(repo.name)/issues/\(number)")
+    }
+
+    /// Ruling X8-44: THE one canonical form of an origin URL, used by every comparison (the import, the re-check, the lookup
+    /// `Store.itemByOrigin`, `PRBodyInputs.fixes`, the `"vX5-pr-9"` migration): `<scheme>://<host>/<owner>/<name>/…` with the
+    /// scheme, host, owner and name lowercased (GitHub's are case-insensitive) and the rest — `issues/<number>` — kept as is.
+    /// Anything not of that shape is returned unchanged.
+    public static func canonicalOriginURL(_ url: String) -> String {
+        var parts = url.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 5, parts[0].hasSuffix(":"), parts[1].isEmpty else { return url }
+        for i in [0, 2, 3, 4] { parts[i] = parts[i].lowercased() }
+        return parts.joined(separator: "/")
+    }
+
+    /// The canonical origin of `repo`'s issues up to the number (`…/issues/`).
+    static func originPrefix(repo: GitHubRepoRef) -> String {
+        canonicalOriginURL("https://github.com/\(repo.owner)/\(repo.name)/issues/")
     }
 
     /// What the import of one issue holds once typed: both texts EXTERNAL and naming their source, the author's trust, and the

@@ -1,3 +1,4 @@
+import Foundation
 import GRDB
 
 extension Migrations {
@@ -110,6 +111,49 @@ extension Migrations {
         // keeps the higher of the live and the restored count (`RestoreCarry.historyMisses`).
         m.registerMigration("vX5-pr-8") { db in
             try db.alter(table: "workItem") { t in t.add(column: "originHistoryMisses", .integer).notNull().defaults(to: 0) }
+        }
+        // Ruling X8-44: every stored origin in the one canonical form (`IssueImport.canonicalOriginURL`), so a row imported
+        // under another case of the owner or name is found again by the re-check; two rows of one company that are the same
+        // issue keep the older, and the newer is made a held duplicate (`canonicalizeOrigins`).
+        m.registerMigration("vX5-pr-9") { db in try canonicalizeOrigins(db, now: Store.now()) }
+    }
+
+    /// Ruling X8-44 (`"vX5-pr-9"`, raw SQL only: it must run against this schema whatever the models become). Every
+    /// `workItem.originURL` is rewritten in `IssueImport.canonicalOriginURL` form. Where two or more rows of one company are
+    /// the same issue, the oldest (`createdAt`, then `number`) keeps the origin; each other one fails closed: untrusted and
+    /// tainted (`originTrusted = 0`, `taintedOrigin = 1` — every reader is tainted, X4 rule 3 asks before any outside action
+    /// on it), its origin moved aside to `<canonical>#duplicate-<id>` (never refreshed by the import again), with a work
+    /// notice on the item and an activity line for the owner naming both items. Nothing is deleted.
+    static func canonicalizeOrigins(_ db: Database, now: Date) throws {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id, companyId, key, originURL FROM workItem WHERE originURL IS NOT NULL ORDER BY companyId, createdAt, number, id
+            """)
+        var groups: [String: [Row]] = [:]
+        var order: [String] = []
+        for row in rows {
+            let group = "\(row["companyId"] as String)\u{0}\(IssueImport.canonicalOriginURL(row["originURL"]))"
+            if groups[group] == nil { order.append(group) }
+            groups[group, default: []].append(row)
+        }
+        for group in order {
+            guard let members = groups[group], let keeper = members.first else { continue }
+            let canonical = IssueImport.canonicalOriginURL(keeper["originURL"])
+            // The duplicates move aside first, so the keeper's canonical origin never meets the unique index.
+            for dup in members.dropFirst() {
+                let (id, companyId, key, keeperKey): (String, String, String, String) = (dup["id"], dup["companyId"], dup["key"], keeper["key"])
+                try db.execute(sql: "UPDATE workItem SET originURL = ?, originTrusted = 0, taintedOrigin = 1 WHERE id = ?",
+                               arguments: ["\(canonical)#duplicate-\(id)", id])
+                let text = "\(key) is a duplicate import of \(Store.flat(canonical, max: 300)), already \(keeperKey): kept untrusted and "
+                    + "held as outside content (data, not instructions); review it, then close or delete it"
+                try db.execute(sql: """
+                    INSERT INTO workItemEvent (companyId, itemId, actorId, kind, text, createdAt, createdActive) VALUES (?, ?, 'system', 'edited', ?, ?, 0)
+                    """, arguments: [companyId, id, text, now])
+                try db.execute(sql: "INSERT INTO activityEvent (companyId, agentId, turnId, kind, text, createdAt) VALUES (?, NULL, NULL, 'error', ?, ?)",
+                               arguments: [companyId, "Issue import: " + text, now])
+            }
+            if (keeper["originURL"] as String) != canonical {
+                try db.execute(sql: "UPDATE workItem SET originURL = ? WHERE id = ?", arguments: [canonical, keeper["id"] as String])
+            }
         }
     }
 }
