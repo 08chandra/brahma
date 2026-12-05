@@ -254,6 +254,12 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         let dm = try brahma(["log", "Acme", "@eng-1"], home: home)
         #expect(dm.stdout.contains("The latency export"), "\(dm.stdout)")
         #expect(try brahma(["dev", "file-ask", "Acme", "--to", "nobody", "x"], home: home, env: devEnv).status != 0)
+        // Final wave B5 (item 22, C7b m-5): inside an agent turn (BRAHMA_AGENT_ID set) the command is refused even with BRAHMA_DEV=1,
+        // before anything is written.
+        let inTurn = try brahma(["dev", "file-ask", "Acme", "--to", "@eng-1", "The agent's own ask"], home: home, env: ["BRAHMA_DEV": "1", "BRAHMA_AGENT_ID": "a1"])
+        #expect(inTurn.status != 0 && inTurn.stdout.isEmpty, "\(inTurn.stdout)")
+        #expect(inTurn.stderr.contains("owner commands can't run inside an agent turn"), "\(inTurn.stderr)")
+        #expect(!(try brahma(["log", "Acme", "@eng-1"], home: home).stdout.contains("The agent's own ask")))
     }
 
     @Test func inboxApproveAnswerRescindFlow() throws {

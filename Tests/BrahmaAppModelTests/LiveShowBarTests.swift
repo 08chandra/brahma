@@ -140,9 +140,13 @@ struct LiveShowBarTests {
             let loop = Task.detached { await engine.runForever(interval: .milliseconds(500)) }  // scope-escape: the engine loop; makes no scratch dirs
             var failure: String?
             do { failure = try await body() } catch { failure = "\(error)" }
-            if failure != nil { _ = try? store.emergencyStop(note: "LiveShowBarTests: \(failure!)", by: "owner", now: Store.now()) }
+            if let failure { _ = try? store.emergencyStop(note: "LiveShowBarTests: \(failure)", by: "owner", now: Store.now()) }
             loop.cancel()
-            await loop.value
+            // Final wave B5 (item 22, C7b m-4): the wait for the loop is bounded, and whatever the run left (a claude or concierge
+            // child on the owner's plan) is signalled — as LiveCollabTests does — so a failed or time-limited run never leaks one.
+            if !(await LiveRunGuard.bounded(30, { await loop.value })) { Issue.record("the engine loop did not stop within 30 s") }
+            let leftovers = LiveRunGuard.killLeftovers(store: store, root: root)
+            if !leftovers.isEmpty { print("SHOWBAR leftovers signalled: \(leftovers.joined(separator: ", "))") }
             print(String(format: "SHOWBAR spent $%.4f", (try? spentUSD()) ?? -1))
             if let failure {
                 let events = (try? store.events(afterId: 0).map(\.text).joined(separator: "\n")) ?? ""
@@ -179,7 +183,21 @@ struct LiveShowBarTests {
             #expect(try w.count("conciergeRun") <= 1)
             #expect(try w.count("turn") == 0, "an agent turn ran for a concierge question")
             let answer = try #require(w.model.previewNav.opened)
-            if let steps = answer.steps { #expect(steps.first == answer.ref) }
+            // Final wave B5 (item 22, C7b m-8): the refs `show` checked on the answer (never inline chips) are the steps the OPENED
+            // slot carries when there is more than one; a one-ref answer has none. Never vacuous.
+            let cited = try await w.store.writer.read { db in
+                try Int.fetchOne(db, sql: """
+                    SELECT COUNT(*) FROM messageRef mr JOIN showRequest r ON r.answerMessageId = mr.messageId AND r.companyId = mr.companyId
+                    WHERE r.companyId = ? AND r.status = 'answered' AND mr.inline = 0
+                    """, arguments: [w.company.id]) ?? 0
+            }
+            #expect(cited >= 1, "a cited answer carries at least one checked ref")
+            if cited > 1 {
+                let steps = try #require(answer.steps, "an answer with \(cited) refs opens with its steps")
+                #expect(steps.count == cited && steps.first == answer.ref && answer.stepIndex == 0, "\(steps)")
+            } else {
+                #expect(answer.steps == nil && answer.stepIndex == nil, "a one-ref answer has no steps")
+            }
             return nil
         }
     }
@@ -311,5 +329,58 @@ struct LiveShowBarTests {
         }
         #expect(try w.count("turn") == 0)
         #expect(try w.count("showRequest") == 0)
+    }
+}
+
+/// Final wave B5 (item 22, C7b m-4): this target's copy of `LiveRunMonitor.bounded`/`killLeftovers` (BrahmaCoreTests' LiveSmokeTests;
+/// test targets share no code). `bounded` waits for `work` at most `limit` wall seconds on racers that are not children of the
+/// waiter (its own cancellation never makes the wait unbounded); `killLeftovers` SIGTERMs then SIGKILLs every process group the
+/// engine recorded and any process of ours whose command line names the run's temp root.
+enum LiveRunGuard {
+    static func bounded(_ limit: TimeInterval, _ work: @escaping @Sendable () async -> Void) async -> Bool {
+        let once = OnceFlag()
+        let deadline = Date().addingTimeInterval(limit)
+        return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            Task.detached { await work(); if once.claim() { c.resume(returning: true) } }   // scope-escape: the bounded work; no scratch dirs
+            Task.detached {   // scope-escape: the deadline racer (polls wall time); no scratch dirs
+                while Date() < deadline, !once.claimed { try? await Task.sleep(for: .milliseconds(500)) }
+                if once.claim() { c.resume(returning: false) }
+            }
+        }
+    }
+
+    final class OnceFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        var claimed: Bool { lock.withLock { done } }
+        func claim() -> Bool { lock.withLock { if done { return false }; done = true; return true } }
+    }
+
+    static func killLeftovers(store: Store, root: URL) -> [String] {
+        var out: [String] = []
+        let groups = EmergencyStop.recordedGroups(store: store)
+        let s = EmergencyStop.signalGroups(groups)
+        out += s.terminated.map { "group \($0) SIGTERM" } + s.killed.map { "group \($0) SIGKILL" }
+        let me = getpid()
+        func matching() -> [Int32] {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            p.arguments = ["-f", root.path]
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return [] }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { Int32($0) }.filter { $0 != me }
+        }
+        let first = matching()
+        for pid in first { kill(pid, SIGTERM) }
+        if !first.isEmpty {
+            out += first.map { "pid \($0) SIGTERM" }
+            usleep(3_000_000)
+            for pid in matching() where kill(pid, SIGKILL) == 0 { out.append("pid \(pid) SIGKILL") }
+        }
+        return out
     }
 }

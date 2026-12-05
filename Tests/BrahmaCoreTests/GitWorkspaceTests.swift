@@ -2570,6 +2570,30 @@ import Foundation
         b.ws.removeRunWorktree(runId: "run-1")
     }
 
+    /// Final wave B5 (item 22, C7b m-3): `RepoConfigGuard.scan` caches a verdict per file and stamp; the verdict depends on the
+    /// caller's `engineHooksPath` too (`core.hooksPath` is admitted only when it names exactly that directory), so a scan for one
+    /// caller is never served to another — in either order.
+    @Test func configScanCacheIsPerHooksPath() throws {
+        let dir = try tempDir()
+        let hooks = dir.appending(path: "ws/.brahma/hooks").path
+        let file = dir.appending(path: "config")
+        try "[core]\n\thooksPath = \(hooks)\n".write(to: file, atomically: true, encoding: .utf8)
+        var admitting = GitCommand(gitDir: dir, workTree: dir, commonDir: nil)
+        admitting.engineHooksPath = hooks
+        let plain = GitCommand(gitDir: dir, workTree: dir, commonDir: nil)
+        var other = GitCommand(gitDir: dir, workTree: dir, commonDir: nil)
+        other.engineHooksPath = dir.appending(path: "elsewhere/.brahma/hooks").path
+        #expect(RepoConfigGuard.scan(file, with: admitting).refused == nil)
+        #expect(RepoConfigGuard.scan(file, with: plain).refused?.contains("core.hookspath") == true, "the admitted verdict must not be served to a caller with no hooks path")
+        #expect(RepoConfigGuard.scan(file, with: other).refused?.contains("core.hookspath") == true, "nor to one with another")
+        #expect(RepoConfigGuard.scan(file, with: admitting).refused == nil, "and the refusals are not served back to the admitting caller")
+        // The other order: refused first, admitted second (the same file, the same stamp).
+        let second = dir.appending(path: "config2")
+        try "[core]\n\thooksPath = \(hooks)\n".write(to: second, atomically: true, encoding: .utf8)
+        #expect(RepoConfigGuard.scan(second, with: plain).refused != nil)
+        #expect(RepoConfigGuard.scan(second, with: admitting).refused == nil)
+    }
+
     @Test func exportIgnoreCannotHideFilesFromTheMergeCheck() throws {
         let b = try Behind()
         try b.f.write(".gitattributes", "hidden.txt export-ignore\n*.md export-ignore\nsubst.txt export-subst\n")

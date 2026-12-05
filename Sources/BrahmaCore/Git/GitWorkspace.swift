@@ -359,8 +359,13 @@ struct GitCommand: Sendable {
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_CEILING_DIRECTORIES"] = "/"
-        return try runOnce(["git", "-C", "/", "config", "--file", file.path, "--no-includes", "--null", "--list"],
-                           environment: env, label: "config --list", maxOutput: 1 << 20)
+        // The scan reads one config file for the engine; the caller's `sizeWatch` (a fetch's growth cap) is not its own — a
+        // repository already past that cap would otherwise get every scan killed and read as "cannot be read by git" (B5: once
+        // the cache stopped serving another caller's verdict, `sizeWatchStopsGit` showed it).
+        var scanner = self
+        scanner.sizeWatch = nil
+        return try scanner.runOnce(["git", "-C", "/", "config", "--file", file.path, "--no-includes", "--null", "--list"],
+                                   environment: env, label: "config --list", maxOutput: 1 << 20)
     }
 
     /// What git reads on its stdin: nothing (`/dev/null`, the default), the bytes given, or a stream `body` writes into a pipe
@@ -584,7 +589,7 @@ struct GitCommand: Sendable {
     }
 }
 
-/// Reads a repository's config files for what the engine refuses to run git with. A scan is kept per file while the file's
+/// Reads a repository's config files for what the engine refuses to run git with. A scan is kept per file (and caller hooks path) while the file's
 /// `lstat` (device, inode, size, modification and change times) stays the same; the stamp is taken before the file is read,
 /// so a write during the read changes it and the file is read again next time.
 enum RepoConfigGuard {
@@ -599,18 +604,22 @@ enum RepoConfigGuard {
         var device: Int32, inode: UInt64, size: Int64, mtime: Int, mtimeNS: Int, ctime: Int, ctimeNS: Int
     }
 
+    /// A verdict depends on the file and on the caller's `engineHooksPath` (`core.hooksPath` is admitted only when it names
+    /// exactly that directory), so both key it: a scan for one caller is never served to another (final wave B5, C7b m-3).
+    private struct CacheKey: Hashable, Sendable { var path: String, hooksPath: String? }
+
     private final class Cache: @unchecked Sendable {
         private let lock = NSLock()
-        private var entries: [String: (Stamp, Scan)] = [:]
-        func get(_ path: String, _ stamp: Stamp) -> Scan? {
+        private var entries: [CacheKey: (Stamp, Scan)] = [:]
+        func get(_ key: CacheKey, _ stamp: Stamp) -> Scan? {
             lock.lock(); defer { lock.unlock() }
-            guard let (s, scan) = entries[path], s == stamp else { return nil }
+            guard let (s, scan) = entries[key], s == stamp else { return nil }
             return scan
         }
-        func set(_ path: String, _ stamp: Stamp, _ scan: Scan) {
+        func set(_ key: CacheKey, _ stamp: Stamp, _ scan: Scan) {
             lock.lock(); defer { lock.unlock() }
             if entries.count > 4096 { entries.removeAll() }
-            entries[path] = (stamp, scan)
+            entries[key] = (stamp, scan)
         }
     }
     private static let cache = Cache()
@@ -652,7 +661,8 @@ enum RepoConfigGuard {
         let stamp = Stamp(device: st.st_dev, inode: UInt64(st.st_ino), size: Int64(st.st_size),
                           mtime: st.st_mtimespec.tv_sec, mtimeNS: st.st_mtimespec.tv_nsec,
                           ctime: st.st_ctimespec.tv_sec, ctimeNS: st.st_ctimespec.tv_nsec)
-        if let known = cache.get(file.path, stamp) { return known }
+        let key = CacheKey(path: file.path, hooksPath: git.engineHooksPath)
+        if let known = cache.get(key, stamp) { return known }
         let result: Scan
         // A git that could not start or was cut off says nothing about the file: refused this time, asked again next time.
         guard let out = try? git.listConfig(file), !out.cut, !out.timedOut else { return Scan(refused: "cannot be read by git") }
@@ -672,7 +682,7 @@ enum RepoConfigGuard {
         } else {
             result = Scan(refused: "cannot be read by git")
         }
-        cache.set(file.path, stamp, result)
+        cache.set(key, stamp, result)
         return result
     }
 
