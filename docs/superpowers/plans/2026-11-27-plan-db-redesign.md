@@ -225,3 +225,9 @@ cd <worktree> && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer perl -
   - X6a's `Store.now()` and X8's `LandingMode.local.rawValue` need the one-line freeze fix or a grandfather ruling (spec §5.2).
   - X6a's and S's rebuilds should switch to `Migrations.rebuildTable`.
 - **Owner-facing note for the release notes:** a database touched by a newer Brahma is refused by an older one, and the message says how to fix it.
+
+## Owner decisions (2026-12-04: "yes to all")
+1. **When DB-1 lands:** as a small side lane **right after Collab-MVP merges** (it builds on C's tables), and in any case before the release.
+2. **Retention (DB-2):** tool-use activity rows **90 days**; delivered inbox items and notices **180 days**; ended quota rows **30 days** — archived to the warm tier, never deleted outright. **Never archive** safety, taint, trust, owner-principal, purge or audit records.
+3. **Service socket (Plan R / runner):** carries **control messages and owner commands only** (e.g. approvals), never company data; each runner keeps its own engine + DB (DB-3).
+4. Restore gaps (taintHold, fullReview, purge tombstones) — already fixed in Collab-MVP's final wave (item 29 / FW-29b).
