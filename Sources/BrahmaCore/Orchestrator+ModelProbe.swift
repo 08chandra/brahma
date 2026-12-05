@@ -94,14 +94,10 @@ extension Orchestrator {
         let engineStore = self.store, paths = self.paths, environment = sandboxEnvironment, mcp = mcpExecutable
         log("model probe \(plan.provider.id)/\(plan.request.model) started for company \(plan.companyId)")
         healthTasks[name] = Task.detached { [self] in  // scope-escape: the probe sends provider requests and runs claude off the tick, like the canary
-            let run = await probe.run(provider: plan.provider, model: plan.request.model, companyId: plan.companyId)
-            guard !Task.isCancelled else { return await modelProbeStopped(plan) }
-            // A gateway or meter refusal, a transport failure or a timeout says nothing about the model (Ruling 70, Important 4).
-            if let why = run.localFailure { return await modelProbeFailed(plan, why: why) }
-            guard run.passed else { return await modelProbeFinished(plan, steps: run.steps) }
-            // Step 4, as every sandboxed turn: every engine-store company's workspace and the owner's backup folders are
-            // protected (Important 2; a database error is a local failure, never an unprotected turn), and the shape must have
-            // passed the canary (Important 1).
+            // Step 4 is prepared and gated FIRST (Ruling 71): a shape the canary has not verified requeues the probe before
+            // anything is sent, so steps 1–3 are never paid twice. As every sandboxed turn, every engine-store company's
+            // workspace and the owner's backup folders are protected (Ruling 70, Important 2; a database error is a local
+            // failure, never an unprotected turn), and the shape must have passed the canary (Important 1).
             let others: [URL], backups: [URL]
             do {
                 others = try engineStore.companies().map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false) }
@@ -113,35 +109,66 @@ extension Orchestrator {
                                            enginePaths: paths, environment: environment, hookExecutable: mcp, otherWorkspaces: others,
                                            backupTargets: backups, verified: { [self] in await self.smokeShapeVerified($0) },
                                            fixture: gate.smokeFixture, clock: gate.clock, timeout: gate.thresholds.smokeTimeout)
-            let smoke = await ProbeSmoke.run(provider: plan.provider, model: plan.request.model, companyId: plan.companyId, inputs: inputs,
-                                             log: { [self] in self.log($0) })
-            guard !Task.isCancelled else { return await modelProbeStopped(plan) }
-            switch smoke {
-            case .step(let step): await modelProbeFinished(plan, steps: run.steps + [step])
-            case .notVerified: await modelProbeRequeued(plan, why: "its sandbox shape is not canary-verified yet")
-            case .local(let why): await modelProbeFailed(plan, why: why)
+            let smoke: ProbeSmoke.Prepared
+            switch await ProbeSmoke.prepare(provider: plan.provider, model: plan.request.model, companyId: plan.companyId, inputs: inputs,
+                                            log: { [self] in self.log($0) }) {
+            case .ready(let prepared): smoke = prepared
+            case .notVerified: return await modelProbeRequeued(plan, why: "its smoke turn's sandbox shape is not canary-verified yet")
+            case .local(let why): return await modelProbeFailed(plan, why: why)
             }
+            let end = await Self.probeAndSmoke(probe: probe, smoke: smoke, plan: plan)
+            // The scratch is gone before the request is answered (and before the next probe can start).
+            smoke.cleanUp()
+            switch end {
+            case .stopped: await modelProbeStopped(plan)
+            case .finished(let steps): await modelProbeFinished(plan, steps: steps)
+            case .failed(let why): await modelProbeFailed(plan, why: why)
+            case .requeued(let why): await modelProbeRequeued(plan, why: why)
+            }
+        }
+    }
+
+    /// How a probe run ended, before its scratch is removed and its request answered.
+    enum ModelProbeEnd: Sendable {
+        case stopped, finished([ProbeStepResult]), failed(String), requeued(String)
+    }
+
+    /// Steps 1–3, then (only when all three passed) the prepared smoke turn.
+    nonisolated static func probeAndSmoke(probe: ModelProbe, smoke: ProbeSmoke.Prepared, plan: ModelProbePlan) async -> ModelProbeEnd {
+        guard !Task.isCancelled else { return .stopped }  // stopped while the smoke was prepared: nothing is sent
+        let run = await probe.run(provider: plan.provider, model: plan.request.model, companyId: plan.companyId)
+        guard !Task.isCancelled else { return .stopped }
+        // A gateway or meter refusal, a transport failure or a timeout says nothing about the model (Ruling 70, Important 4).
+        if let why = run.localFailure { return .failed(why) }
+        guard run.passed else { return .finished(run.steps) }
+        let outcome = await smoke.run()
+        guard !Task.isCancelled else { return .stopped }
+        switch outcome {
+        case .step(let step): return .finished(run.steps + [step])
+        case .notVerified: return .requeued("its smoke turn's sandbox shape is not canary-verified yet")
+        case .local(let why): return .failed(why)
         }
     }
 
     /// The sandbox gate for the smoke turn (Task 3, as `requireSandboxVerified`): whether `settings`' shape passed the canary for
     /// this CLI build, probe file and macOS. When not, the canary is scheduled for that key (with these settings), the key is
-    /// held (`modelProbeCanaryWait`: no probe is claimed until it passed) and false is returned, so the probe is requeued and
-    /// runs once the canary passed. No canary gate (a fake runner): nothing to verify.
-    func smokeShapeVerified(_ settings: ClaudeSettings) -> Bool {
-        guard let gate = sandboxCanary else { return true }
+    /// held (`modelProbeCanaryWait`: no probe is claimed until it passed) and `.pending` is returned, so the probe is requeued
+    /// and runs once the canary passed. A key or database read that fails is `.unreadable` (Ruling 71 N3: the request fails
+    /// with the reason). No canary gate (a fake runner, as `performTurn`): nothing to verify.
+    func smokeShapeVerified(_ settings: ClaudeSettings) -> ProbeSmoke.Verification {
+        guard let gate = sandboxCanary else { return .verified }
         let key: SandboxCanaryKey
         do {
             key = try canaryKey(gate: gate, shape: CanaryShape.key(settings, launch: nil))
-            if try store.sandboxVerified(key) { return true }
+            if try store.sandboxVerified(key) { return .verified }
         } catch {
             log("model probe: the smoke turn's canary key could not be read: \(error)")
-            return false
+            return .unreadable("\(error)")
         }
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
         modelProbeCanaryWait = key
         scheduleCanary(key)
-        return false
+        return .pending
     }
 
     static func modelProbeTaskName(_ requestId: String) -> String { modelProbeTaskPrefix + requestId }

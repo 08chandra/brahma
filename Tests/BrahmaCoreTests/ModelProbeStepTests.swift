@@ -19,13 +19,35 @@ private func same(_ a: String, _ b: String) -> Bool {
     URL(fileURLWithPath: a).resolvingSymlinksInPath().standardizedFileURL.path == URL(fileURLWithPath: b).resolvingSymlinksInPath().standardizedFileURL.path
 }
 
-/// A sandbox canary that passes for the key it is asked (the engine records the pass and the shape is verified from then on),
-/// or fails while `passes` is false.
-final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
+/// The settings the real sandbox canary prepares for an asking turn whose compiled settings are `settings` (its
+/// `canaryShape(for:)` turn, as `SandboxCanary.run` builds it; no claude runs). Ruling 71: the smoke's shape must be one of these.
+func canaryPreparedSettings(asked settings: ClaudeSettings, paths: BrahmaPaths, environment: SandboxEnvironment,
+                            hookExecutable: String = "/usr/local/bin/brahma") throws -> ClaudeSettings {
+    let spec = SandboxCanary.TurnSpec(settings: settings)
+    let shape = SandboxCanary.canaryTurnShape(spec: spec, askedShape: CanaryShape.key(settings, launch: nil))
+    let prepared = try ClaudeRuntime().canaryShape(for: shape)
+        .request(CanaryInputs(paths: paths, environment: environment, hookExecutable: hookExecutable, spec: spec))
+    defer { prepared.cleanup() }
+    return prepared.settings
+}
+
+/// A sandbox canary that does the real canary's preparation and shape check (`SandboxCanary.shapeProblem` against the settings
+/// its own turn would have, Ruling 71) and then passes for the asked key — or fails, while `passes` is false or the shapes
+/// differ. Only the model-free and turn layers are skipped (no claude runs).
+final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
     private let lock = NSLock()
     private var _runs = 0
     private var _passes: Bool
+    private var _problems: [String] = []
+    private var _environment: SandboxEnvironment?
     var runs: Int { lock.withLock { _runs } }
+    /// The engine's sandbox environment (set once the world exists).
+    var environment: SandboxEnvironment? {
+        get { lock.withLock { _environment } }
+        set { lock.withLock { _environment = newValue } }
+    }
+    /// Every shape problem the check found (empty: the asked shape is the canary's own).
+    var problems: [String] { lock.withLock { _problems } }
     var passes: Bool {
         get { lock.withLock { _passes } }
         set { lock.withLock { _passes = newValue } }
@@ -35,7 +57,18 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
 
     func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey, settings: ClaudeSettings?) async -> CanaryRun {
         let pass: Bool = lock.withLock { _runs += 1; return _passes }
-        guard pass else { return CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .fail, detail: "fake failure")], verified: nil) }
+        let problem: String?
+        do {
+            let asked = try #require(settings, "the engine asked the canary without the turn's settings")
+            let environment = try #require(self.environment, "no environment set")
+            problem = SandboxCanary.shapeProblem(asked: key.shape, settings: try canaryPreparedSettings(asked: asked, paths: paths, environment: environment))
+        } catch {
+            problem = "the canary turn could not be prepared: \(error)"
+        }
+        if let problem { lock.withLock { _problems.append(problem) } }
+        guard pass, problem == nil else {
+            return CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .fail, detail: problem ?? "fake failure")], verified: nil)
+        }
         return CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .pass, detail: "fake pass")], verified: key)
     }
 }
@@ -78,6 +111,8 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
         }
 
         func request(_ id: String) throws -> ModelProbeRequest { try #require(try store.probeRequest(id: id)) }
+        /// The engine's sandbox environment, as `World` builds it.
+        var environment: SandboxEnvironment { SandboxEnvironment(userHome: world.userHome, darwinUserTemp: nil, shell: "/bin/zsh", canSeeSandboxes: { true }) }
         /// The owner's stop row set or cleared (as `brahma stop`/`resume` do).
         func setStopped(_ on: Bool) throws {
             try store.writer.write { db in
@@ -332,7 +367,7 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
         let paths = rig.world.paths
         let fixture = try #require(Bundle.module.url(forResource: "notes", withExtension: "txt", subdirectory: "Fixtures/probe/smoke")).deletingLastPathComponent()
         // Claude Code's temp root must be short (`SandboxScope.claudeTmpMaxLength`): one of this test's own, removed after it.
-        let tmpRoot = URL(fileURLWithPath: "/private/tmp/bp-\(String(UUID().uuidString.prefix(6)))", isDirectory: true)
+        let tmpRoot = URL(fileURLWithPath: "/private/tmp/bp-\(String(UUID().uuidString.prefix(6)))", isDirectory: true)  // raw-temp-api: Claude Code takes CLAUDE_CODE_TMPDIR only up to 33 bytes (SandboxScope.claudeTmpMaxLength); tempDir() is longer, so a short root of this test's own, removed by the defer below
         defer { _ = try? FileManager.default.removeItem(at: tmpRoot) }
         let environment = SandboxEnvironment(userHome: rig.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh", canSeeSandboxes: { true },
                                              claudeTmpRoot: tmpRoot)
@@ -361,6 +396,15 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(same(scope.cwd.path, scratch.worktree.path) && !scope.cwd.path.hasSuffix("/.brahma/labs/probe"))
         #expect(scope.protected.contains { same($0.path, other.path) } && scope.protected.contains { same($0.path, backup.path) })
         #expect(scope.protected.contains { same($0.path, paths.home.path) })
+        // Ruling 71: a real work mode (the canary's "standard": an item, tier S), so the PreToolUse mode/taint hook and the effort
+        // cap compile as in every work turn, no fan-out launch, and the smoke's settings shape is the one the real canary's own
+        // turn has (`shapeProblem` nil): the canary can verify it.
+        #expect(request.mode == ProbeScratch.mode && request.mode == ModeCanary.shapes().first { $0.0 == "standard" }?.1)
+        #expect(CanaryShape.launch(request.mode) == nil)
+        let settings = TurnProfileCompiler.profile(for: request).settings
+        #expect(settings.hooks?["PreToolUse"]?.isEmpty == false && settings.maxEffortLevel != nil)
+        let canarySettings = try canaryPreparedSettings(asked: settings, paths: paths, environment: environment)
+        #expect(SandboxCanary.shapeProblem(asked: CanaryShape.key(settings, launch: nil), settings: canarySettings) == nil)
         // The scratch agent's claude temp dir is made for the turn (Minor 6: and removed with the scratch, below).
         let claudeTmp = try #require(scope.claudeTmp)
         #expect(FileManager.default.fileExists(atPath: claudeTmp.path))
@@ -409,18 +453,20 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
     /// Ruling 70, Important 1: step 4 runs only once the smoke turn's settings shape is sandbox-verified. Until then the probe
     /// is requeued (no record, no smoke turn) and the canary scheduled; after the canary passed, the next pass runs the smoke.
     @Test func smokeWaitsForTheCanary() async throws {
-        let canary = ProbeStepPassingCanary()
+        let canary = ProbeStepCanary()
         let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
         let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path)
         let rig = try Rig(canaryGate: gate)
+        canary.environment = rig.environment
         rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke), .init(sideEffect: Rig.passingSmoke))
         let id = try rig.queue()
         try await rig.cycle()
-        // Not verified: requeued, nothing recorded, no smoke turn, the canary asked for the smoke's shape (and run, as it is a fake).
+        // Not verified: requeued before anything was sent (Ruling 71: steps 1–3 are not paid twice), nothing recorded, no smoke
+        // turn; the canary asked for the smoke's shape, and that shape is the one the canary's own turn has (no shape problem).
         #expect(try rig.request(id).status == .queued)
         #expect(try rig.store.probeRecords().isEmpty)
-        #expect(rig.fake.requests.isEmpty)
-        #expect(canary.runs == 1)
+        #expect(rig.fake.requests.isEmpty && rig.probe.model.requests.isEmpty)
+        #expect(canary.runs == 1 && canary.problems == [], "\(canary.problems)")
         #expect(try rig.scratchLeftovers() == [])
         // The canary passed (recorded by canaryFinished): the next pass runs the smoke and records the verdict.
         try await rig.cycle()
@@ -433,15 +479,17 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
     /// Ruling 70, Important 1: while the smoke's canary has not passed (failed, backing off), no probe is claimed again — steps
     /// 1–3 are not re-spent on every tick — and the canary is retried at its pace; once it passes, the probe runs.
     @Test func probesHeldWhileTheSmokeCanaryFails() async throws {
-        let canary = ProbeStepPassingCanary(passes: false)
+        let canary = ProbeStepCanary(passes: false)
         let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
         let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
         let rig = try Rig(canaryGate: gate)
+        canary.environment = rig.environment
         rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
         let id = try rig.queue()
         try await rig.cycle()
+        // Gated before steps 1–3: nothing reached the provider.
         let sent = rig.probe.model.requests.count
-        #expect(try rig.request(id).status == .queued && canary.runs == 1 && sent > 0)
+        #expect(try rig.request(id).status == .queued && canary.runs == 1 && sent == 0)
         // Next ticks: the canary is retried (retryAfter 0 here), nothing is claimed, nothing more reaches the provider.
         try await rig.cycle()
         try await rig.cycle()
@@ -453,6 +501,7 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
         try await rig.cycle()
         #expect(try rig.request(id).status == .done && rig.fake.requests.count == 1)
         #expect(try rig.store.probeRecords().first?.level == .agent)
+        #expect(canary.problems == [], "\(canary.problems)")
     }
 
     /// Ruling 70, Important 4: a gateway or meter refusal is the engine's failure, not the model's — the request fails with an
@@ -471,6 +520,41 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
         _ = try rig.queue()
         try await rig.cycle()
         #expect(try rig.store.probeRecords().first?.level == .agent)
+    }
+
+    /// Ruling 71 N3: a sandbox check that cannot be made (here the canary table is unreadable) is a local failure — the request
+    /// fails with an owner notice, nothing reaches the provider, no record — never a requeue without a hold.
+    @Test func unreadableSandboxCheckFailsTheRequest() async throws {
+        let canary = ProbeStepCanary()
+        let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
+        let rig = try Rig(canaryGate: SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path))
+        canary.environment = rig.environment
+        try await rig.store.writer.write { db in try db.execute(sql: "DROP TABLE sandboxCanary") }
+        let id = try rig.queue()
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .failed)
+        #expect(try rig.store.probeRecords().isEmpty && rig.probe.model.requests.isEmpty && rig.fake.requests.isEmpty && canary.runs == 0)
+        let notice = try #require(try rig.store.allNotices().first { $0.title.hasPrefix("model anthropic/") })
+        #expect(notice.title.hasSuffix(": not probed") && notice.body.contains("sandbox check could not be made"), Comment(rawValue: notice.body))
+        #expect(try rig.scratchLeftovers() == [])
+    }
+
+    /// Ruling 71 (Important 4, residual): a smoke turn that ends on an API error (the gateway's or the provider's refusal inside
+    /// the turn, e.g. the cap reached or a busy 429) says nothing about the model: the request fails with an owner notice and
+    /// no record is saved.
+    @Test func smokeAPIErrorSavesNoRecord() async throws {
+        let rig = try Rig()
+        let refused = TurnResult(isError: true, subtype: "error_during_execution", text: "API Error: 429 Brahma: gateway busy", costUSD: nil,
+                                 apiErrorStatus: 429, sessionId: "s")
+        rig.fake.script(ProbeScratch.agentHandle, .init(events: [.result(refused)]))
+        let id = try rig.queue()
+        try await rig.cycle()
+        #expect(rig.fake.requests.count == 1)
+        #expect(try rig.request(id).status == .failed)
+        #expect(try rig.store.probeRecords().isEmpty)
+        let notice = try #require(try rig.store.allNotices().first { $0.title.hasPrefix("model anthropic/") })
+        #expect(notice.title.hasSuffix(": not probed") && notice.body.contains("API error 429"), Comment(rawValue: notice.body))
+        #expect(try rig.scratchLeftovers() == [])
     }
 
     /// Ruling 70, Minor 2: a request left `running` by an earlier engine goes back to the queue at this engine's first pass.
@@ -497,7 +581,8 @@ final class ProbeStepPassingCanary: SandboxCanaryRunning, @unchecked Sendable {
         for d in stale + [fresh] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
         try Data("x".utf8).write(to: stale[0].appending(path: "token"))
         let old = Date().addingTimeInterval(-7200)
-        for d in stale { try fm.setAttributes([.modificationDate: old], ofItemAtPath: d.path) }
+        // The real company's workspace is aged too (Ruling 71 N4): only its name keeps it, never its age.
+        for d in stale + [URL(fileURLWithPath: lab.workspacePath)] { try fm.setAttributes([.modificationDate: old], ofItemAtPath: d.path) }
         let removed = SandboxCanary.sweepStale(paths: rig.world.paths, userHome: rig.world.userHome)
         #expect(Set(removed) == Set(stale.map(\.path)), "\(removed)")
         #expect(fm.fileExists(atPath: lab.workspacePath) && fm.fileExists(atPath: fresh.path))

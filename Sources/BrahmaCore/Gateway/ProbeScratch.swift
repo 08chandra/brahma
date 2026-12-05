@@ -29,6 +29,15 @@ public struct ProbeScratch: Sendable {
     public static let workspaceRootPrefix = ".brahma-probe-"
     /// The scratch home's name in the engine's run dir.
     public static let runDirPrefix = "probe-"
+    /// The smoke turn's work mode (Ruling 71): a real decision for an item of tier S — the canary's "standard" shape — so the
+    /// turn compiles the PreToolUse mode/taint hook and the effort cap like every work turn, and its settings shape is one the
+    /// sandbox canary can verify.
+    public static var mode: ModeDecision {
+        var inputs = ModeInputs()
+        inputs.hasItem = true
+        inputs.tier = .s
+        return ModePolicy.select(inputs)
+    }
     /// What the smoke turn is asked to do.
     public static let prompt = """
         This is a capability check. Do exactly two things, then stop:
@@ -161,6 +170,7 @@ public struct ProbeScratch: Sendable {
                                   environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": enginePaths.home.path,
                                                 "BRAHMA_WORKSPACES": enginePaths.workspaces.path])
         request.kind = .work
+        request.mode = Self.mode
         request.sandbox = scope
         request.addDirs = scope.readOnlyDirs.map(\.path)
         request.shellPrefix = prefix.path
@@ -221,8 +231,19 @@ public struct ProbeScratch: Sendable {
 }
 
 /// Step 4 of the capability probe: the scratch home, the gateway launch of its turn, the canary gate, the run, the judge and
-/// the cleanup.
+/// the cleanup. The engine prepares the smoke (and checks its shape against the canary) BEFORE steps 1–3, so a probe held by
+/// the canary never pays for steps 1–3 it would have to repeat (Ruling 71); it runs the prepared turn only after they passed.
 public struct ProbeSmoke: Sendable {
+    /// The sandbox gate's answer for the smoke turn's settings shape (`Orchestrator.requireSandboxVerified`'s check).
+    public enum Verification: Equatable, Sendable {
+        /// The shape passed the canary for this CLI build, probe file and macOS.
+        case verified
+        /// Not yet: the canary was asked for it; the probe is requeued, nothing recorded.
+        case pending
+        /// The check itself could not be made (a key or database read): a local failure, the request fails with the reason.
+        case unreadable(String)
+    }
+
     /// What a smoke run needs from the engine: where the gateway serves, a claude proxy for the turn's web domains (the egress
     /// pool, Ruling 64(2)), the engine's paths and sandbox environment, the `brahma` executable, the places every sandboxed turn
     /// protects, the sandbox-canary check, and the fixture (nil: the built-in `notes.txt`).
@@ -240,16 +261,16 @@ public struct ProbeSmoke: Sendable {
         /// protected in the smoke turn's scope as in every sandboxed turn (Ruling 70, Important 2).
         public var otherWorkspaces: [URL]
         public var backupTargets: [URL]
-        /// Whether the smoke turn's settings shape passed the sandbox canary (`Orchestrator.requireSandboxVerified`'s check):
-        /// false schedules the canary on the engine side and the probe is requeued, nothing recorded (Ruling 70, Important 1).
-        public var verified: @Sendable (ClaudeSettings) async -> Bool
+        /// The sandbox gate for the smoke turn's settings (Ruling 70, Important 1). Required, no default (Ruling 71 N2: a
+        /// security gate never defaults open).
+        public var verified: @Sendable (ClaudeSettings) async -> Verification
         public var fixture: URL?
         public var clock: any AwakeClock
         public var timeout: Duration
 
         public init(gateway: ModelGateway, runner: any TurnRunning, baseURL: String, claudeProxy: @escaping @Sendable ([String]) throws -> String,
-                    enginePaths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String, otherWorkspaces: [URL] = [],
-                    backupTargets: [URL] = [], verified: @escaping @Sendable (ClaudeSettings) async -> Bool = { _ in true }, fixture: URL? = nil,
+                    enginePaths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String, otherWorkspaces: [URL],
+                    backupTargets: [URL], verified: @escaping @Sendable (ClaudeSettings) async -> Verification, fixture: URL? = nil,
                     clock: any AwakeClock, timeout: Duration = ModelProbe.thresholds.smokeTimeout) {
             self.gateway = gateway; self.runner = runner; self.baseURL = baseURL; self.claudeProxy = claudeProxy
             self.enginePaths = enginePaths; self.environment = environment; self.hookExecutable = hookExecutable
@@ -259,10 +280,75 @@ public struct ProbeSmoke: Sendable {
     }
 
     /// How a smoke run ended: a verdict on the model (the step, passed or not), the shape not yet sandbox-verified (the probe
-    /// is requeued), or a failure of the engine's own (scratch, config dir, launch, runner, timeout) that says nothing about
-    /// the model (Ruling 70, Important 4: no record).
+    /// is requeued), or a failure of the engine's own (scratch, config dir, launch, canary check, runner, timeout, a gateway
+    /// refusal inside the turn) that says nothing about the model (Ruling 70, Important 4: no record).
     public enum Outcome: Equatable, Sendable {
         case step(ProbeStepResult)
+        case notVerified
+        case local(String)
+    }
+
+    /// A smoke turn built and gated, not yet run: its scratch home, config dir and probe token live until `cleanUp()`.
+    public struct Prepared: Sendable {
+        public let request: TurnRequest
+        public let scratch: ProbeScratch
+        let token: GatewayToken
+        let configDir: URL
+        let inputs: Inputs
+        let log: @Sendable (String) -> Void
+
+        /// The settings the turn compiles to (what the canary gate checked).
+        public var settings: ClaudeSettings { TurnProfileCompiler.profile(for: request).settings }
+
+        /// Runs the turn under the awake `timeout` and judges it. Never throws; does not clean up.
+        public func run() async -> Outcome {
+            let deadline = inputs.clock.now + inputs.timeout
+            let runner = inputs.runner, clock = inputs.clock, request = self.request
+            // Nil: the deadline passed, or the wait was cancelled — neither is a finished turn (Ruling 70, Minor 1).
+            let outcome: Result<TurnResult?, any Error>? = await withTaskGroup(of: Result<TurnResult?, any Error>?.self) { group in
+                group.addTask {
+                    var result: TurnResult?
+                    do {
+                        for try await event in runner.run(request) {
+                            if case .result(let r) = event { result = r }
+                        }
+                        return .success(result)
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                group.addTask {
+                    do { try await clock.sleep(until: deadline) } catch { return nil }
+                    return nil
+                }
+                guard let first = await group.next() else { group.cancelAll(); return nil }
+                group.cancelAll()
+                return first
+            }
+            guard let outcome else { return .local("the smoke turn did not finish within \(inputs.timeout)") }
+            if case .failure(let error) = outcome { return .local("the smoke turn failed: \(ModelProbe.shown("\(error)", max: 300))") }
+            // The turn ended on an API error (the gateway's or the provider's refusal: a cap, a key, busy, unavailable): the
+            // engine's failure, not the model's (Ruling 71).
+            if case .success(let r?) = outcome, r.isError, let status = r.apiErrorStatus {
+                return .local("the smoke turn ended on an API error \(status): \(ModelProbe.shown(r.text ?? "", max: 300))")
+            }
+            if let why = scratch.judge() { return .step(ProbeStepResult(step: ProbeStepName.smoke, passed: false, score: "", detail: why)) }
+            var detail = "appended the line and posted"
+            if case .success(let r?) = outcome, let cost = r.costUSD { detail += " (reported cost $\(String(format: "%.4f", cost)))" }
+            return .step(ProbeStepResult(step: ProbeStepName.smoke, passed: true, score: "", detail: detail))
+        }
+
+        /// Removes the scratch home and the config dir, and ends the probe token.
+        public func cleanUp() {
+            ProbeSmoke.cleanUp(scratch, configDir: configDir, log: log)
+            inputs.gateway.registry.endTurn(token)
+        }
+    }
+
+    /// What `prepare` came to: a gated smoke ready to run, a shape not yet verified, or a local failure (everything it made is
+    /// already removed in the last two).
+    public enum Preparation: Sendable {
+        case ready(Prepared)
         case notVerified
         case local(String)
     }
@@ -276,11 +362,11 @@ public struct ProbeSmoke: Sendable {
                          agentId: ModelProbe.agentId, provider: provider.id, aliases: aliases, probe: true)
     }
 
-    /// Runs the smoke of `model` on `provider` for `companyId`: the scratch home is made, the probe token minted, the turn built
-    /// and its shape checked against the canary, the turn run under the awake `timeout`, judged, and everything removed, the
-    /// token ended. Never throws.
-    public static func run(provider: Provider, model: String, companyId: String, inputs: Inputs,
-                           log: @escaping @Sendable (String) -> Void) async -> Outcome {
+    /// Builds the smoke of `model` on `provider` for `companyId` and checks its shape against the canary: the scratch home is
+    /// made, the probe token minted, the config dir prepared, the turn built with its gateway launch, and its compiled settings
+    /// gated (`inputs.verified`). Nothing is sent to the provider. Never throws.
+    public static func prepare(provider: Provider, model: String, companyId: String, inputs: Inputs,
+                               log: @escaping @Sendable (String) -> Void) async -> Preparation {
         var scratch: ProbeScratch
         do {
             scratch = try ProbeScratch.make(under: inputs.enginePaths.runDir, fixture: inputs.fixture, enginePaths: inputs.enginePaths,
@@ -288,8 +374,6 @@ public struct ProbeSmoke: Sendable {
         } catch {
             return .local("the scratch home could not be made: \(error)")
         }
-        let token = inputs.gateway.registry.mint(grant(provider: provider, model: model, companyId: companyId))
-        defer { inputs.gateway.registry.endTurn(token) }
         let configDir: URL
         do {
             configDir = try GatewayConfigDir.prepare(paths: inputs.enginePaths, agentId: scratch.agent.id, agentName: scratch.agent.name,
@@ -298,6 +382,7 @@ public struct ProbeSmoke: Sendable {
             scratch.remove(log: log)
             return .local("the scratch gateway config dir could not be prepared: \(error)")
         }
+        let token = inputs.gateway.registry.mint(grant(provider: provider, model: model, companyId: companyId))
         let request: TurnRequest
         do {
             var launch = GatewayLaunch(baseURL: inputs.baseURL, token: token, aliases: GatewayLaunch.aliases(for: ModelClass.allCases),
@@ -309,40 +394,33 @@ public struct ProbeSmoke: Sendable {
             request = r
         } catch {
             cleanUp(scratch, configDir: configDir, log: log)
+            inputs.gateway.registry.endTurn(token)
             return .local("the smoke turn could not be built: \(error)")
         }
-        defer { cleanUp(scratch, configDir: configDir, log: log) }
+        let prepared = Prepared(request: request, scratch: scratch, token: token, configDir: configDir, inputs: inputs, log: log)
         // The sandbox gate (Task 3): the shape this turn would run with must have passed the canary, as for every sandboxed turn.
-        guard await inputs.verified(TurnProfileCompiler.profile(for: request).settings) else { return .notVerified }
-        let deadline = inputs.clock.now + inputs.timeout
-        let runner = inputs.runner, clock = inputs.clock
-        // Nil: the deadline passed, or the wait was cancelled — neither is a finished turn (Ruling 70, Minor 1).
-        let outcome: Result<TurnResult?, any Error>? = await withTaskGroup(of: Result<TurnResult?, any Error>?.self) { group in
-            group.addTask {
-                var result: TurnResult?
-                do {
-                    for try await event in runner.run(request) {
-                        if case .result(let r) = event { result = r }
-                    }
-                    return .success(result)
-                } catch {
-                    return .failure(error)
-                }
-            }
-            group.addTask {
-                do { try await clock.sleep(until: deadline) } catch { return nil }
-                return nil
-            }
-            guard let first = await group.next() else { group.cancelAll(); return nil }
-            group.cancelAll()
-            return first
+        switch await inputs.verified(prepared.settings) {
+        case .verified:
+            return .ready(prepared)
+        case .pending:
+            prepared.cleanUp()
+            return .notVerified
+        case .unreadable(let why):
+            prepared.cleanUp()
+            return .local("the smoke turn's sandbox check could not be made: \(why)")
         }
-        guard let outcome else { return .local("the smoke turn did not finish within \(inputs.timeout)") }
-        if case .failure(let error) = outcome { return .local("the smoke turn failed: \(ModelProbe.shown("\(error)", max: 300))") }
-        if let why = scratch.judge() { return .step(ProbeStepResult(step: ProbeStepName.smoke, passed: false, score: "", detail: why)) }
-        var detail = "appended the line and posted"
-        if case .success(let r?) = outcome, let cost = r.costUSD { detail += " (reported cost $\(String(format: "%.4f", cost)))" }
-        return .step(ProbeStepResult(step: ProbeStepName.smoke, passed: true, score: "", detail: detail))
+    }
+
+    /// `prepare`, then `run`, then `cleanUp`: the whole smoke in one call. Never throws.
+    public static func run(provider: Provider, model: String, companyId: String, inputs: Inputs,
+                           log: @escaping @Sendable (String) -> Void) async -> Outcome {
+        switch await prepare(provider: provider, model: model, companyId: companyId, inputs: inputs, log: log) {
+        case .notVerified: return .notVerified
+        case .local(let why): return .local(why)
+        case .ready(let prepared):
+            defer { prepared.cleanUp() }
+            return await prepared.run()
+        }
     }
 
     static func cleanUp(_ scratch: ProbeScratch, configDir: URL, log: @escaping @Sendable (String) -> Void) {
