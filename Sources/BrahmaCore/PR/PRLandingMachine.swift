@@ -738,7 +738,7 @@ public actor PRLandingMachine: PRLandingBeginning {
         }
         // Read back first: the comment may be on GitHub already.
         do {
-            if let found = try await github.comments(repo, issue: comment.issueNumber).first(where: { Self.carries($0, comment) }) {
+            if let found = try await ownComment(comment, repo) {
                 return commentPosted(comment, from: [.pending], found, consuming: card)
             }
         } catch {
@@ -749,6 +749,12 @@ public actor PRLandingMachine: PRLandingBeginning {
         sent.state = .sending
         do {
             let posted = try await github.comment(repo, issue: comment.issueNumber, body: comment.body)
+            // Ruling X8-46: the author GitHub names for the engine's own POST is the engine's login on this repository.
+            if let login = posted.userLogin {
+                do { try store.recordGitHubLogin(repo: comment.repo, login: login, now: clock()) } catch {
+                    note("\(comment.itemId): the engine's GitHub login could not be recorded: \(error)")
+                }
+            }
             commentPosted(sent, from: [.sending], posted, consuming: card)
         } catch GitHubAPIError.rejected(let status, let message) {
             // GitHub's refusal for good (a locked or missing issue, no right): never sent again.
@@ -768,7 +774,7 @@ public actor PRLandingMachine: PRLandingBeginning {
     /// pass (not this one: GitHub's list may lag the POST) asks the gate and reads back again before it sends. Unreadable: as it is.
     private func reconcileComment(_ comment: IssueComment, _ repo: GitHubRepoRef, consuming card: PRActionCardState) async {
         do {
-            if let found = try await github.comments(repo, issue: comment.issueNumber).first(where: { Self.carries($0, comment) }) {
+            if let found = try await ownComment(comment, repo) {
                 return commentPosted(comment, from: [.sending], found, consuming: card)
             }
         } catch {
@@ -781,9 +787,43 @@ public actor PRLandingMachine: PRLandingBeginning {
         }
     }
 
-    /// The engine's own comment: one whose body carries the request's marker.
-    static func carries(_ posted: GitHubIssueComment, _ comment: IssueComment) -> Bool {
-        posted.body.contains(IssueComment.marker(comment.requestId))
+    /// The engine's own comment for `comment` on the issue, if GitHub has it (Ruling X8-46). The comment id recorded from the
+    /// engine's own POST, when there is one, is matched exactly. Otherwise a comment counts only when it carries the request's
+    /// marker AND GitHub names the engine's own login as its author (`Store.githubLogin`, else one `GET /user`, recorded): anyone
+    /// who can comment can copy a marker, and a forged one must never suppress the engine's comment or move its record on. An
+    /// author GitHub does not name, another login, or an engine login that cannot be learned: not the engine's (fail closed —
+    /// the engine posts its own; at worst twice, never suppressed).
+    private func ownComment(_ comment: IssueComment, _ repo: GitHubRepoRef) async throws -> GitHubIssueComment? {
+        let all = try await github.comments(repo, issue: comment.issueNumber)
+        if let id = comment.commentId, let recorded = all.first(where: { $0.id == id }) { return recorded }
+        let marked = all.filter { $0.body.contains(IssueComment.marker(comment.requestId)) }
+        guard !marked.isEmpty, let login = await engineLogin(comment.repo) else { return nil }
+        return marked.first { Self.carries($0, comment, engineLogin: login) }
+    }
+
+    /// Ruling X8-46: a comment is the engine's for `comment` only with the request's marker and the engine's login as author
+    /// (case-insensitive, as GitHub's logins are).
+    static func carries(_ posted: GitHubIssueComment, _ comment: IssueComment, engineLogin: String) -> Bool {
+        guard let author = posted.userLogin, !engineLogin.isEmpty, author.lowercased() == engineLogin.lowercased() else { return false }
+        return posted.body.contains(IssueComment.marker(comment.requestId))
+    }
+
+    /// The login the engine's token posts as on `repo`: recorded (its own POST, an earlier `GET /user`), else `GET /user` once
+    /// and recorded. Nil when it cannot be learned.
+    private func engineLogin(_ repo: String) async -> String? {
+        do { if let known = try store.githubLogin(repo: repo) { return known } } catch {
+            note("the engine's GitHub login for \(repo) could not be read: \(error)")
+            return nil
+        }
+        let login: String
+        do { login = try await github.viewerLogin() } catch {
+            note("the engine's GitHub login could not be read (GET /user): \(Store.flat("\(error)", max: 160)); no marker counts as its own")
+            return nil
+        }
+        do { try store.recordGitHubLogin(repo: repo, login: login, now: clock()) } catch {
+            note("the engine's GitHub login for \(repo) could not be recorded: \(error)")
+        }
+        return login.isEmpty ? nil : login
     }
 
     private func commentPosted(_ comment: IssueComment, from states: Set<IssueComment.State>, _ posted: GitHubIssueComment,

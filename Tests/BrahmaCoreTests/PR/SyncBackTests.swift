@@ -219,6 +219,77 @@ import GRDB
         #expect(s.comments(9).count == 2 && thirdRow.state == .posted)
     }
 
+    /// Ruling X8-46: a marker is the engine's only in the engine's own comment — the id recorded from its POST, or the marker under
+    /// the engine's own login (case-insensitive). A stranger's copy, or a comment whose author GitHub does not name, never is.
+    @Test func forgedMarkerIsNotTheEngines() async throws {
+        let s = try World()
+        // A stranger copies the marker before the engine posts: the engine still posts its own.
+        let item = try s.start(try s.imported(7, "Forged"))
+        s.github.addComment(Self.repo, issue: 7, user: "mallory",
+                            body: "Brahma picked this up as \(item.key)\n\n" + IssueComment.marker("\(item.id)-picked-up"))
+        await s.sync()
+        var row = try s.row(item, .pickedUp)
+        var comments = s.comments(7)
+        #expect(comments.count == 2 && s.posts().count == 1, "\(comments)")
+        #expect(row.state == .posted && row.commentId == comments.last?.id && comments.last?.user == "brahma-bot", "\(row)")
+        #expect(try s.store.githubLogin(repo: "acme/app") == "brahma-bot", "learned from the engine's own POST")
+
+        // An unknown outcome with forged markers beside it (another login; no author named): neither is carried.
+        let lost = try s.start(try s.imported(8, "Lost"))
+        s.github.failNextComment(.lostRequest)
+        await s.sync()
+        row = try s.row(lost, .pickedUp)
+        #expect(row.state == .sending)
+        let marker = IssueComment.marker("\(lost.id)-picked-up")
+        s.github.addComment(Self.repo, issue: 8, user: "Mallory", body: marker)
+        s.github.addComment(Self.repo, issue: 8, user: "", body: marker)
+        await s.sync()
+        row = try s.row(lost, .pickedUp)
+        #expect(row.state == .pending && row.commentId == nil, "\(row)")
+        await s.sync()
+        row = try s.row(lost, .pickedUp)
+        comments = s.comments(8)
+        #expect(row.state == .posted && comments.count == 3 && row.commentId == comments.last?.id && comments.last?.user == "brahma-bot")
+
+        // The marker in the engine's own comment (the login's case aside) is carried: no second POST.
+        try s.store.recordGitHubLogin(repo: "acme/app", login: "Brahma-Bot", now: Self.t0)
+        let mine = try s.start(try s.imported(9, "Mine"))
+        s.github.failNextComment(.lostResponse)
+        await s.sync()
+        let posts = s.posts().count, userReads = s.github.requests.filter { $0 == "GET /user" }.count
+        await s.sync()
+        row = try s.row(mine, .pickedUp)
+        #expect(row.state == .posted && row.commentId == s.comments(9).first?.id && s.posts().count == posts && s.comments(9).count == 1)
+        #expect(s.github.requests.filter { $0 == "GET /user" }.count == userReads, "the recorded login was used")
+    }
+
+    /// Ruling X8-46, failing closed: no engine login known (none learned, `GET /user` fails) → no marker is carried, so the engine
+    /// posts again rather than be suppressed; a comment id recorded from its own POST is matched even then.
+    @Test func unknownLoginCarriesOnlyARecordedId() async throws {
+        let s = try World()
+        s.github.setViewer("brahma-bot", shownOnPost: false)   // POST answers name no author: nothing is learned from them
+        let item = try s.start(try s.imported(7, "Unknown login"))
+        s.github.failNextComment(.lostResponse)
+        await s.sync()
+        let first = try s.row(item, .pickedUp)
+        #expect(first.state == .sending && s.comments(7).count == 1)
+        s.github.setViewer(nil, shownOnPost: false)             // GET /user fails
+        await s.sync()
+        var row = try s.row(item, .pickedUp)
+        #expect(row.state == .pending, "\(row)")
+        let learned = try s.store.githubLogin(repo: "acme/app")
+        #expect(s.github.requests.contains("GET /user") && learned == nil)
+        await s.sync()
+        row = try s.row(item, .pickedUp)
+        #expect(row.state == .posted && s.comments(7).count == 2 && row.commentId == s.comments(7).last?.id, "posted again, never suppressed")
+        // A recorded id is matched exactly, the login still unknown: a record back at `sending` finds its own comment.
+        try s.sql("UPDATE issueComment SET state = 'sending' WHERE requestId = ?", [row.requestId])
+        let posts = s.posts().count
+        await s.sync()
+        let again = try s.row(item, .pickedUp)
+        #expect(again.state == .posted && again.commentId == row.commentId && s.posts().count == posts && s.comments(7).count == 2)
+    }
+
     /// With batch size 1 the item's PR body carries its own issue's `Fixes #n` (engine-written from the recorded origin), an
     /// untrusted item's too (it lands squashed under `<KEY>: (untrusted)`; GitHub closes the issue from the PR body's link), and
     /// agent text never adds one.
@@ -451,17 +522,24 @@ import GRDB
             return row
         }
         let posted = try record("posted later", .sending), gone = try record("gone", .pending)
+        try env.store.recordGitHubLogin(repo: "acme/app", login: "old-bot", now: Self.t0)
+        try env.store.recordGitHubLogin(repo: "acme/gone", login: "gone-bot", now: Self.t0)
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
         try env.store.writer.write { db in
             try db.execute(sql: "UPDATE issueComment SET state = 'posted', commentId = 5 WHERE requestId = ?", arguments: [posted.requestId])
             try db.execute(sql: "DELETE FROM issueComment WHERE requestId = ?", arguments: [gone.requestId])
+            try db.execute(sql: "DELETE FROM githubLogin WHERE repo = 'acme/gone'")
         }
+        try env.store.recordGitHubLogin(repo: "acme/app", login: "new-bot", now: Self.t0)
         try env.store.close()
         _ = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
         let rows = try restored.writer.read { db in try IssueComment.fetchAll(db) }
         #expect(rows.map(\.requestId) == [posted.requestId], "\(rows)")
         #expect(rows.first?.state == .posted && rows.first?.commentId == 5)
+        // Ruling X8-46: the engine's login per repository is the live one; one only the snapshot knew is not restored.
+        #expect(try restored.githubLogin(repo: "acme/app") == "new-bot")
+        #expect(try restored.githubLogin(repo: "acme/gone") == nil)
     }
 }

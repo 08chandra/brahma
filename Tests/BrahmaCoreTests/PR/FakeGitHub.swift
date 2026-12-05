@@ -108,6 +108,11 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     private var nextCommentFailure: OpenFailure?
     private var commentPosts: [String] = []
     private var commentIds = 1000
+    /// Ruling X8-46: the login the engine's token authenticates as (`GET /user`, and the author of every comment it posts); nil:
+    /// `GET /user` fails.
+    private var viewer: String? = "brahma-bot"
+    /// The author GitHub names in the answer to a comment POST (nil: none named).
+    private var postAuthorShown = true
     /// Called after each request is logged, outside the lock (tests read the landing's state at that moment).
     private var hook: (@Sendable (String) -> Void)?
     /// Ruling 47: a one-page issues conformer (at most this many, `complete` false when more matched), listing one second's
@@ -133,6 +138,8 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     func failNextOpen(_ failure: OpenFailure?) { lock.withLock { nextOpenFailure = failure } }
     func failNextMerge(_ failure: MergeFailure?) { lock.withLock { nextMergeFailure = failure } }
     func failNextComment(_ failure: OpenFailure?) { lock.withLock { nextCommentFailure = failure } }
+    /// Ruling X8-46: `GET /user` answers `login` (nil: it fails); `shownOnPost` false: a POST's answer names no author.
+    func setViewer(_ login: String?, shownOnPost: Bool = true) { lock.withLock { viewer = login; postAuthorShown = shownOnPost } }
     /// Every `POST /issues/{n}/comments` body, as sent (Task 9).
     var commentBodies: [String] { lock.withLock { commentPosts } }
     /// The comments GitHub holds on issue `number`, oldest first.
@@ -403,11 +410,11 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
                 throw GitHubAPIError.rejected(status: 404, message: "Not Found")
             }
             commentIds += 1
-            let record = IssueCommentRecord(id: commentIds, user: "brahma-bot", body: body)
+            let record = IssueCommentRecord(id: commentIds, user: viewer ?? "brahma-bot", body: body)
             r.issueComments[issue, default: []].append(record)
             repos[repo] = r
             if failure == .lostResponse { throw Failure.lostResponse }
-            return GitHubIssueComment(id: record.id, body: record.body, userLogin: record.user)
+            return GitHubIssueComment(id: record.id, body: record.body, userLogin: postAuthorShown ? record.user : nil)
         }
     }
 
@@ -416,7 +423,17 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         try logged("GET /repos/\(repo.owner)/\(repo.name)/issues/\(issue)/comments") {
             if down { throw Failure.unavailable }
             guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
-            return (r.issueComments[issue] ?? []).map { GitHubIssueComment(id: $0.id, body: $0.body, userLogin: $0.user) }
+            // A comment whose author GitHub does not name (a deleted account, "ghost" removed) has an empty `user` here.
+            return (r.issueComments[issue] ?? []).map { GitHubIssueComment(id: $0.id, body: $0.body, userLogin: $0.user.isEmpty ? nil : $0.user) }
+        }
+    }
+
+    /// `GET /user` (Ruling X8-46).
+    func viewerLogin() async throws -> String {
+        try logged("GET /user") {
+            if down { throw Failure.unavailable }
+            guard let viewer else { throw Failure.notFound("/user") }
+            return viewer
         }
     }
 

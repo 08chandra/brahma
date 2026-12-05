@@ -62,6 +62,24 @@ extension Store {
         }
     }
 
+    /// Ruling X8-46: the login the engine's token posts as on `repo` (`owner/name` lowercased), as learned; nil when unknown.
+    func githubLogin(repo: String) throws -> String? {
+        try writer.read { db in try String.fetchOne(db, sql: "SELECT login FROM githubLogin WHERE repo = ?", arguments: [repo]) }
+    }
+
+    /// Ruling X8-46: records the login GitHub named for the engine's own POST, or that `GET /user` answered — never a login read
+    /// off anyone else's comment. The latest wins (a reconnect under another account).
+    func recordGitHubLogin(repo: String, login: String, now: Date) throws {
+        let login = login.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !login.isEmpty else { return }
+        try writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO githubLogin (repo, login, learnedAt) VALUES (?, ?, ?)
+                ON CONFLICT(repo) DO UPDATE SET login = excluded.login, learnedAt = excluded.learnedAt
+                """, arguments: [repo, login, now])
+        }
+    }
+
     /// Whether a comment of the company has reached GitHub (X4 rule 2: the first use of `comment` asks).
     func hasPostedIssueComment(companyId: String) throws -> Bool {
         try writer.read { db in

@@ -217,6 +217,8 @@ struct RestoreCarry {
             if try db.tableExists("prActionApproval") { try db.execute(sql: "DELETE FROM prActionApproval") }
             // Plan X8 Task 9: no live comment record to keep; a comment owed again reads the issue for its marker before posting.
             if try db.tableExists("issueComment") { try db.execute(sql: "DELETE FROM issueComment") }
+            // Ruling X8-46: no engine login is known any more; the next read-back learns it again (`GET /user`).
+            if try db.tableExists("githubLogin") { try db.execute(sql: "DELETE FROM githubLogin") }
             try markEveryOpenItemsCommits(db, now: now)
             try recordRestoreEpochs(db, now: now, gitTempRoot: gitTempRoot)
             notes.append("the current database could not be read (\(Store.flat(why, max: 160))): every grant was revoked and every "
@@ -374,6 +376,13 @@ struct RestoreCarry {
         try keepLivePRLandings(live, into: db)
         try keepNarrowerPRActionApprovals(live, into: db)
         try keepLiveIssueComments(live, into: db)
+        // Ruling X8-46: the engine's GitHub login per repository is the live database's (never one only the snapshot knew).
+        if try db.tableExists("githubLogin") {
+            try db.execute(sql: "DELETE FROM githubLogin")
+            for (repo, row) in live.githubLogins.sorted(by: { $0.key < $1.key }) {
+                try db.execute(sql: "INSERT INTO githubLogin (repo, login, learnedAt) VALUES (?, ?, ?)", arguments: [repo, row.login, row.learnedAt])
+            }
+        }
         if try db.tableExists("trustedLogin") {
             // Ruling 25: logins compare case-insensitively (keys are in `TrustList.normalize` form; rows and authors are
             // matched in that form, whatever case they were stored in).
@@ -688,6 +697,8 @@ extension RestoreCarry {
         var prActionApprovals: [String: PRActionApproval] = [:]
         /// Plan X8 Task 9: request id → the status comment's record (`keepLiveIssueComments`: live wins).
         var issueComments: [String: IssueComment] = [:]
+        /// Ruling X8-46: repository → the engine's GitHub login there, as learned (live wins).
+        var githubLogins: [String: (login: String, learnedAt: Date)] = [:]
 
         /// What a restore compares of an issue link (`IssueLink` without its poll state).
         struct IssueLinkSetting: Equatable {
@@ -771,6 +782,11 @@ extension RestoreCarry {
             }
             if try db.tableExists("issueComment") {
                 s.issueComments = Dictionary(try IssueComment.fetchAll(db).map { ($0.requestId, $0) }, uniquingKeysWith: { a, _ in a })
+            }
+            if try db.tableExists("githubLogin") {
+                for row in try Row.fetchAll(db, sql: "SELECT repo, login, learnedAt FROM githubLogin") {
+                    s.githubLogins[row["repo"] as String] = (row["login"] as String, row["learnedAt"] as Date)
+                }
             }
             if try db.tableExists("ownerSettings"), try db.columns(in: "ownerSettings").contains(where: { $0.name == "autoMerge" }) {
                 s.ownerAutoMerge = try Bool.fetchOne(db, sql: "SELECT autoMerge FROM ownerSettings WHERE id = 1")

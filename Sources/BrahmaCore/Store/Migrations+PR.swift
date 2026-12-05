@@ -147,6 +147,11 @@ extension Migrations {
             try db.execute(sql: "CREATE INDEX issueComment_item ON issueComment(itemId)")
             try db.alter(table: "workItem") { t in t.add(column: "originClosed", .boolean).notNull().defaults(to: false) }
         }
+        // Ruling X8-46: the login the engine's own token posts as, per repository (`Store.githubLogin`), learned only from the
+        // engine's own successful POST or `GET /user` — a marker in a comment counts as the engine's only under this author.
+        m.registerMigration("vX5-pr-12") { db in
+            try db.execute(sql: "CREATE TABLE githubLogin (repo TEXT PRIMARY KEY NOT NULL, login TEXT NOT NULL, learnedAt DATETIME NOT NULL)")
+        }
     }
 
     /// Ruling X8-44 (`"vX5-pr-9"`, raw SQL only: it must run against this schema whatever the models become). Every

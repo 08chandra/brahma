@@ -135,4 +135,8 @@ public protocol GitHubAPI: Sendable {
     /// `comment` is reconciled (its marker). A conformer that cannot read a page throws — it never returns part of the list
     /// (a missing marker would post the comment twice).
     func comments(_ repo: GitHubRepoRef, issue: Int) async throws -> [GitHubIssueComment]
+    /// `GET /user`: the login of the account the engine's own token authenticates as (Ruling X8-46). A marker in a comment is
+    /// the engine's only when GitHub names this login as its author (anyone who can comment can copy a marker). Throws when it
+    /// cannot be read; the engine then counts no marker as its own.
+    func viewerLogin() async throws -> String
 }
