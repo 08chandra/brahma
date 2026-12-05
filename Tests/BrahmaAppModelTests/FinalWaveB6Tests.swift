@@ -300,6 +300,17 @@ import GRDB
         let card = w.model.gatedAskCard(row: row, gate: gate)
         #expect(card.task?.postText == RefBodies.withheldText && !card.actionable)
         #expect(card.task?.links.allSatisfy { !$0.url.contains(value) } == true)
+        // Ruling FW-B6-3 item 3: the card the Inbox draws for this row (the dispatch `InboxRowCard` switches on) offers no
+        // Approve/Done; a clean task (another template) filed alongside it does. (No SwiftUI view-inspection exists in this repo: the BrahmaApp
+        // views have no test target and no ViewInspector, so the view's own dispatch is checked here.)
+        let choice = InboxCardChoice.choose(row: row, gated: card, isFileRequest: false)
+        #expect(choice == .humanTask(try #require(card.task), readOnly: true) && !choice.offersApprove)
+        let clean = try w.store.fileTemplateTask(companyId: w.company.id, requesterId: "system", template: .stripeTestKeys)
+        await w.refresh()
+        let cleanRow = try #require(w.model.inboxRows.first { $0.id == clean.id })
+        let cleanCard = w.model.gatedAskCard(row: cleanRow, gate: try #require(await w.model.inboxCardGate()))
+        #expect(clean.id != hot.id)
+        #expect(cleanCard.actionable && InboxCardChoice.choose(row: cleanRow, gated: cleanCard, isFileRequest: false).offersApprove)
     }
 
     /// The Inbox draws its live cards only from the gated copy: no ungated card loader is called from the Inbox view.
