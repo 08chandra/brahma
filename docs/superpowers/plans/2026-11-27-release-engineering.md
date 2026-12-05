@@ -275,3 +275,10 @@ docs/release/CHECKLIST.md; docs/release/OWNER-SETUP.md
 - **Controller's calls made here:** Sparkle 2 with automatics off and an app-side EdDSA pre-check; crash reports to a prefilled GitHub issue opened by the owner (no endpoint); `SMAppService` only for Developer-ID builds in `/Applications` on the default home, with a one-time LaunchAgent migration; `arm64` only; `CFBundleVersion` derived from semver; `0.3.0`; the `BrahmaReleaseTests` process-tier target; the `secrets-trust` doctor line (requirement comparison) instead of a migration of Keychain ACLs (re-entering is the honest path and happens once).
 - **Type consistency:** `BuildInfo.semver` (T1) is `UpdaterDriving.runningVersion` (T5); `BuildInfo.version` is display text and the issue title (T6); `BuildSignature` (T2, `BrahmaModel`) is read by the doctor through `EngineServiceDeps` and by the installer selector (T7); `ServiceInstalling` (T7) is conformed to by R's `ServiceInstaller` and `SMAppServiceInstaller`; `release-guard.sh` (T2) is called by every later script (T3, T4, T5, T8); `checksums.sh` (T3) feeds `cask.sh` (T4) and `appcast.sh` (T5); `InstallerStatus` (R, + `unavailable(reason:)`) is produced by both installers (T7); `AppcastSignature` (T5) is used by `UpdateController.allows` (T5).
 - **Effort:** 9 tasks (T0–T8). L: T5. M: T2, T3, T6, T7, T8. S: T0, T1, T4. Three Opus reviews. About 6–8 implementer-days subagent-driven, plus the owner's one-time setup and the notarized live leg.
+
+## Owner decisions (2026-12-04: "yes to all")
+1. Auto-update: **Sparkle 2** (MIT), automatic install off by default; app-side EdDSA pre-check + hold-and-drain before install (as planned).
+2. Release hosting: a **separate public repo `08chandra/brahma-releases`** (DMG, checksums, Sparkle appcast via GitHub Releases/Pages); the source repo `08chandra/brahma` stays private.
+3. Architecture: **Apple silicon (arm64) only** for v1.
+4. `macos-vm` backend: **accept the macOS 26 floor** in v1 (single brahma-vmhost package); a macOS-14 helper may come later.
+5. Defaults confirmed: first release **0.3.0**; Homebrew tap **`08chandra/homebrew-brahma`**.
