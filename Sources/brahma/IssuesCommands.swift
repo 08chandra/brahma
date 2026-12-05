@@ -97,7 +97,7 @@ struct IssuesGroup: ParsableCommand {
         guard let repo = GitHubRepoRef.parse(slug: target) else {
             throw fail("\(safe(String(target.prefix(80)))) is not a GitHub repository: name it exactly owner/repo (letters, digits, '-', '.', '_')")
         }
-        guard IssueLinkSwitch.validLabel(label) != nil else { throw fail("--label is 1 to 50 characters on one line") }
+        guard IssueLinkSwitch.validLabel(label) != nil else { throw fail("--label is 1 to 50 characters on one line, without a comma") }
         let link: IssueLink
         do {
             link = try IssueLinkSwitch.link(companyId: c.id, repo: repo, label: label, store: store, checker: NoChannelIssueReadChecker(store: store))

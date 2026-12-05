@@ -14,9 +14,11 @@ public struct IssueLink: Codable, Equatable, Sendable, FetchableRecord, Persista
     public var provider: IssueProvider
     /// `owner/repo` for GitHub, the team key for Linear.
     public var target: String
-    /// Only issues carrying this label are imported; nil: every open issue.
+    /// Only issues carrying this label are imported; nil (a link stored without one): the step polls `IssueImport.defaultLabel`,
+    /// never every open issue (fix round 1).
     public var label: String? = nil
-    /// Where the last poll stopped (an `updated_at` timestamp), nil before the first.
+    /// Where the last poll stopped (`IssueImportStep.cursorText`: the last issue processed as `<updated_at>#<number>`; Ruling
+    /// 46), nil before the first.
     public var cursor: String? = nil
     public var lastPolled: Date? = nil
 
@@ -54,10 +56,12 @@ public struct NoChannelIssueReadChecker: IssueReadGrantChecking {
 /// and writes through the owner-only `Store.setIssueLink` (Ruling 21) with a fresh cursor; `unlink` stops the polling and
 /// keeps every imported item.
 public enum IssueLinkSwitch {
-    /// GitHub's label rule as the link stores it: 1 to 50 characters, no newline or control character, trimmed.
+    /// GitHub's label rule as the link stores it: 1 to 50 characters, no newline or control character, trimmed — and no `,`
+    /// (fix round 1: GitHub's `labels=` takes a comma-separated list, so one would widen or change the filter).
     public static func validLabel(_ raw: String) -> String? {
         let label = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty, label.count <= 50, !label.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) })
+        guard !label.isEmpty, label.count <= 50, !label.contains(","),
+              !label.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) })
         else { return nil }
         return label
     }
@@ -65,7 +69,7 @@ public enum IssueLinkSwitch {
     @discardableResult
     public static func link(companyId: String, repo: GitHubRepoRef, label: String, store: Store,
                             checker: any IssueReadGrantChecking) throws -> IssueLink {
-        guard let label = validLabel(label) else { throw WorkError.invalid("a label is 1 to 50 characters on one line") }
+        guard let label = validLabel(label) else { throw WorkError.invalid("a label is 1 to 50 characters on one line, without a comma") }
         guard try checker.issuesReadable(companyId: companyId, repo: repo) else {
             throw WorkError.forbidden(IssueImport.needsChannelText(repo: repo))
         }

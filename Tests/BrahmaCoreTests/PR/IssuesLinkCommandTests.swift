@@ -54,11 +54,13 @@ private struct StubIssueReadChecker: IssueReadGrantChecking {
         #expect(linked == IssueLink(companyId: company.id, provider: .github, target: "acme/app", label: "brahma"))
         #expect(try store.issueLink(companyId: company.id, provider: .github) == linked)
         // Re-linking another repository replaces the link and clears the cursor; the label is validated.
-        try store.recordIssuePoll(companyId: company.id, provider: .github, cursor: "2026-01-01T00:00:00Z", lastPolled: Date(), by: .system)
+        try store.recordIssuePoll(companyId: company.id, provider: .github, target: "acme/app", label: "brahma", cursor: "2026-01-01T00:00:00Z#1",
+                                  lastPolled: Date(), by: .system)
         let relinked = try IssueLinkSwitch.link(companyId: company.id, repo: GitHubRepoRef(owner: "acme", name: "web"), label: "needs-brahma", store: store,
                                                 checker: StubIssueReadChecker(readable: ["acme/web"]))
         #expect(relinked.target == "acme/web" && relinked.label == "needs-brahma" && relinked.cursor == nil)
-        for bad in ["", " ", "a\nb", String(repeating: "l", count: 51)] {
+        // Fix round 1: a `,` would make GitHub's `labels=` filter a list of labels.
+        for bad in ["", " ", "a\nb", String(repeating: "l", count: 51), "brahma,bug", ","] {
             #expect(throws: WorkError.self, "label \(bad.debugDescription)") {
                 try IssueLinkSwitch.link(companyId: company.id, repo: Self.repo, label: bad, store: store, checker: StubIssueReadChecker(readable: ["acme/app"]))
             }

@@ -115,6 +115,66 @@ import GRDB
         #expect(RestoreCarry.Settings.stricterIssueLink(live: L(target: "b", label: nil), restored: L(target: "a", label: nil)) == L(target: "b", label: nil))
     }
 
+    /// Ruling 46 (Task 7 fix round 1): a restore re-applies every live downgrade. An item trusted in the snapshot that the import
+    /// downgraded live (Ruling X8-43: an unlisted editor, `originTrusted = 0`, `originEditor`) stays untrusted after restoring the
+    /// older snapshot, names the same editor, and still taints its reader (`carriesTaint`); the trust list is untouched (the
+    /// login is still listed), so this is the item-level carry alone. An item trusted in both stays trusted.
+    @Test func restoreKeepsALiveDowngrade() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        try env.store.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        let downgraded = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "edited later"))
+        try Self.setOrigin(env.store, downgraded, url: "https://github.com/acme/app/issues/7", author: "alice", trusted: true)
+        let kept = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "still fine"))
+        try Self.setOrigin(env.store, kept, url: "https://github.com/acme/app/issues/8", author: "alice", trusted: true)
+        let service = env.service()
+        let snapshot = try service.snapshot(reason: .manual)
+        // After the snapshot: mallory's edit surfaced and the import downgraded the item (what `recheckImportedIssue` writes).
+        try env.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET originTrusted = 0, taintedOrigin = 1, originEditor = 'mallory' WHERE id = ?", arguments: [downgraded.id])
+        }
+        try env.store.close()
+        _ = try service.restore(try service.planRestore(snapshot: snapshot))
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        #expect(try restored.trustedLogins(companyId: acme.id).map(\.login) == ["alice"], "the login was never removed")
+        let after = try #require(try restored.workItem(id: downgraded.id))
+        #expect(!after.originTrusted, "the restore re-widened a live-downgraded item")
+        #expect(after.originEditor == "mallory" && after.carriesTaint && after.taintSource == "github issue #7 by alice (edited by mallory)", "\(after)")
+        #expect(try #require(try restored.workItem(id: kept.id)).originTrusted == true)
+    }
+
+    /// Ruling 24's case: a restore narrowed an item (its login removed live), the owner then re-trusts the login, and the same
+    /// older snapshot (item trusted, login listed) is restored again. The item stays untrusted — the live `originTrusted = 0` is
+    /// carried whatever the trust list says — so its reader is still tainted (the predicate `originURL != nil AND
+    /// originTrusted = 0`), and `taintedOrigin` is not needed for that.
+    @Test func restoreNarrowedItemStaysUntrustedAfterTheLoginIsReTrusted() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        try env.store.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        let item = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "from alice"))
+        try Self.setOrigin(env.store, item, url: "https://github.com/acme/app/issues/7", author: "alice", trusted: true)
+        let service = env.service()
+        let snapshot = try service.snapshot(reason: .manual)
+        // 1. alice removed live; the snapshot restored: the item is narrowed (Ruling X8-20).
+        try env.store.removeTrustedLogin("alice", companyId: acme.id, by: .owner)
+        try env.store.close()
+        _ = try service.restore(try service.planRestore(snapshot: snapshot))
+        let once = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let narrowed = try #require(try once.workItem(id: item.id))
+        #expect(!narrowed.originTrusted && !narrowed.taintedOrigin && narrowed.carriesTaint)
+        #expect(try once.trustedLogins(companyId: acme.id).isEmpty)
+        // 2. The owner re-trusts alice; the same snapshot is restored again: the trust list agrees on both sides now, and the
+        //    snapshot has the item trusted — the live downgrade must still win.
+        try once.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        try once.close()
+        _ = try env.service(start: Date(timeIntervalSince1970: 1_781_200_000)).restore(try service.planRestore(snapshot: snapshot))
+        let twice = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        #expect(try twice.trustedLogins(companyId: acme.id).map(\.login) == ["alice"])
+        let still = try #require(try twice.workItem(id: item.id))
+        #expect(!still.originTrusted, "the second restore re-widened the narrowed item")
+        #expect(still.carriesTaint && still.taintSource == "github issue #7 by alice", "\(still)")
+    }
+
     /// When the live database cannot be read, nothing it held can be trusted: the trust list is emptied and every imported item
     /// reads untrusted.
     @Test func unreadableLiveDatabaseEmptiesTheTrustList() throws {

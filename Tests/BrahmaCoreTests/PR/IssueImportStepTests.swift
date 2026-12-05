@@ -29,7 +29,7 @@ import GRDB
         #expect(first.count == IssueImport.limits.perPoll, "\(first.count)")
         #expect(first.map(\.originId) == (1...50).map(String.init))
         var link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(50)), "\(link.cursor ?? "nil")")
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(50)) + "#50", "\(link.cursor ?? "nil")")
         #expect(link.lastPolled == Self.t0)
         // Not due yet: no call.
         let calls = Self.issueRequests(w).count
@@ -38,7 +38,7 @@ import GRDB
         await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
         #expect(try w.imported().count == 60)
         link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(60)))
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(60)) + "#60")
         #expect(Self.issueRequests(w).count == calls + 1)
         #expect(Self.issueRequests(w).last?.contains("since=\(Self.iso(Self.t0.addingTimeInterval(50)))") == true, "\(Self.issueRequests(w))")
     }
@@ -55,21 +55,21 @@ import GRDB
         #expect(requests.count == 1 && requests[0].contains("labels=brahma") && requests[0].contains("state=open") && !requests[0].contains("since="), "\(requests)")
         #expect(try w.imported().map(\.originId) == ["1", "2"])
         var link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-50)) && link.lastPolled == Self.t0)
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-50)) + "#2" && link.lastPolled == Self.t0)
         #expect(link.target == "acme/app" && link.label == "brahma")
         // Nothing new: the cursor stays, the poll time moves.
         let t1 = Self.t0.addingTimeInterval(IssueImportStep.interval)
         await w.tick(t1)
         #expect(Self.issueRequests(w).last?.contains("since=\(Self.iso(Self.t0.addingTimeInterval(-50)))") == true, "\(Self.issueRequests(w))")
         link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-50)) && link.lastPolled == t1)
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(-50)) + "#2" && link.lastPolled == t1)
         // A new issue: imported, the cursor follows it.
         w.issue(3, "Three", updatedAt: Self.t0.addingTimeInterval(10))
         let t2 = t1.addingTimeInterval(IssueImportStep.interval)
         await w.tick(t2)
         #expect(try w.imported().map(\.originId) == ["1", "2", "3"])
         link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(10)) && link.lastPolled == t2)
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(10)) + "#3" && link.lastPolled == t2)
         #expect(link.target == "acme/app" && link.label == "brahma")
         // GitHub down: nothing imported, the cursor stays, the step backs off and retries.
         w.github.setDown(true)
@@ -78,7 +78,7 @@ import GRDB
         await w.tick(t3)
         #expect(try w.imported().count == 3)
         link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(10)) && link.lastPolled == t2)
+        #expect(link.cursor == Self.iso(Self.t0.addingTimeInterval(10)) + "#3" && link.lastPolled == t2)
         w.github.setDown(false)
         let calls = Self.issueRequests(w).count
         await w.tick(t3.addingTimeInterval(IssueImportStep.interval))
@@ -125,7 +125,7 @@ import GRDB
     @Test func cursorSetterCannotChangeTargetOrLabel() throws {
         let w = try World()
         let company = w.company.id
-        try w.store.recordIssuePoll(companyId: company, provider: .github, cursor: "2026-01-01T00:00:00Z", lastPolled: Self.t0, by: .system)
+        try w.store.recordIssuePoll(companyId: company, provider: .github, target: "acme/app", label: "brahma", cursor: "2026-01-01T00:00:00Z", lastPolled: Self.t0, by: .system)
         var link = try #require(try w.store.issueLink(companyId: company, provider: .github))
         #expect(link.cursor == "2026-01-01T00:00:00Z" && link.lastPolled == Self.t0)
         #expect(link.target == "acme/app" && link.label == "brahma")
@@ -133,19 +133,29 @@ import GRDB
         let row = try w.store.writer.read { db in try Row.fetchOne(db, sql: "SELECT * FROM issueLink WHERE companyId = ?", arguments: [company]) }
         #expect(Set(try #require(row).columnNames) == ["companyId", "provider", "target", "label", "cursor", "lastPolled"])
         // The owner may call it too; an agent may not.
-        try w.store.recordIssuePoll(companyId: company, provider: .github, cursor: nil, lastPolled: Self.t0.addingTimeInterval(1), by: .owner)
+        try w.store.recordIssuePoll(companyId: company, provider: .github, target: "acme/app", label: "brahma", cursor: nil, lastPolled: Self.t0.addingTimeInterval(1), by: .owner)
         link = try #require(try w.store.issueLink(companyId: company, provider: .github))
         #expect(link.cursor == nil && link.lastPolled == Self.t0.addingTimeInterval(1))
         #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) {
-            try w.store.recordIssuePoll(companyId: company, provider: .github, cursor: "x", lastPolled: Self.t0, by: .agent("eng-1"))
+            try w.store.recordIssuePoll(companyId: company, provider: .github, target: "acme/app", label: "brahma", cursor: "x", lastPolled: Self.t0, by: .agent("eng-1"))
         }
         link = try #require(try w.store.issueLink(companyId: company, provider: .github))
         #expect(link.cursor == nil)
         // No row: refused, and none is created (the owner links; the engine only moves the cursor).
         #expect(throws: WorkError.self) {
-            try w.store.recordIssuePoll(companyId: company, provider: .linear, cursor: "x", lastPolled: Self.t0, by: .system)
+            try w.store.recordIssuePoll(companyId: company, provider: .linear, target: "acme/app", label: "brahma", cursor: "x", lastPolled: Self.t0, by: .system)
         }
         #expect(try w.store.issueLink(companyId: company, provider: .linear) == nil)
+        // Fix round 1: only the link that was polled is written — another target or label (the owner relinked meanwhile) is
+        // refused and leaves the row as it is.
+        for (target, label) in [("acme/web", "brahma"), ("acme/app", "other"), ("acme/app", nil)] as [(String, String?)] {
+            #expect(throws: WorkError.self, "\(target) \(label ?? "nil")") {
+                try w.store.recordIssuePoll(companyId: company, provider: .github, target: target, label: label, cursor: "y", lastPolled: Self.t0,
+                                            by: .system)
+            }
+        }
+        link = try #require(try w.store.issueLink(companyId: company, provider: .github))
+        #expect(link.cursor == nil && link.lastPolled == Self.t0.addingTimeInterval(1))
         // The engine never reaches `setIssueLink`.
         #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) {
             try w.store.setIssueLink(IssueLink(companyId: company, provider: .github, target: "evil/repo", label: nil), by: .system)

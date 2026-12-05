@@ -38,6 +38,8 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         var renames: [GitHubIssueEdit] = []
         var renamesPaged = false
         var renamesUnreadable = false
+        /// `html_url` as a (hostile) response gives it; nil: GitHub's own form for the repository and number.
+        var htmlURL: String? = nil
     }
     struct Commit: Equatable { var sha: String; var authorLogin: String?; var verified: Bool; var committerLogin: String? = nil }
     struct PullRequest: Equatable {
@@ -320,7 +322,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
                     && (floor == nil || issue.updatedAt >= (floor ?? .distantPast))
             }.sorted { ($0.updatedAt, $0.number) < ($1.updatedAt, $1.number) }.map { issue in
                 GitHubIssue(number: issue.number, title: issue.title, body: issue.body, user: GitHubUser(login: issue.user),
-                            htmlURL: "https://github.com/\(repo.owner)/\(repo.name)/\(issue.isPullRequest ? "pull" : "issues")/\(issue.number)",
+                            htmlURL: issue.htmlURL ?? "https://github.com/\(repo.owner)/\(repo.name)/\(issue.isPullRequest ? "pull" : "issues")/\(issue.number)",
                             isPullRequest: issue.isPullRequest, updatedAt: issue.updatedAt, state: issue.state, labels: issue.labels)
             }
         }

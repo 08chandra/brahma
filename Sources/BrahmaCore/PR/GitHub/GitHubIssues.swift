@@ -78,8 +78,19 @@ public enum IssueImport {
 
     public static let limits = Limits(perPoll: 50, titleChars: 200, bodyBytes: 65_536)
 
-    /// The label `brahma issues <co> link github <owner/repo>` polls without `--label`.
+    /// The label `brahma issues <co> link github <owner/repo>` polls without `--label` (and the step polls for a link stored
+    /// with none: never every open issue).
     public static let defaultLabel = "brahma"
+
+    /// Ruling 45: consecutive syncs an imported, still-trusted item's edit history may be unreadable (the item held, the cursor
+    /// never passing it) before it is downgraded, fail closed.
+    public static let maxHistoryMisses = 3
+
+    /// An imported issue's origin: `https://github.com/<owner>/<name>/issues/<number>`, from the linked repository and the
+    /// number alone (fix round 1).
+    public static func originURL(repo: GitHubRepoRef, number: Int) -> String {
+        "https://github.com/\(repo.owner)/\(repo.name)/issues/\(number)"
+    }
 
     /// What the import of one issue holds once typed: both texts EXTERNAL and naming their source, the author's trust, and the
     /// hash of (title, body) as GitHub reported them (`Store.recheckImportedIssue` compares it on every later `updated_at`).
@@ -106,15 +117,17 @@ public enum IssueImport {
     /// Whether `issue` is one the import takes at all: not a pull request, and a title left once flattened (refused, never padded).
     public static func importable(_ issue: GitHubIssue) -> Bool { !issue.isPullRequest && boundedTitle(issue.title) != nil }
 
-    /// The snapshot of an issue, or nil when it is not `importable`. `edits` is the issue's whole edit history as read (nil: it
-    /// could not be read — untrusted), judged in full every time (Ruling X8-43c). Trust needs the author listed and no untrusted
-    /// edit; the history is judged only for a listed author (an unlisted author's issue is untrusted whatever its history, and
-    /// its source names the author alone).
-    public static func snapshot(_ issue: GitHubIssue, trust: TrustList, edits: GitHubIssueEdits?) -> Snapshot? {
+    /// The snapshot of an issue of `repo`, or nil when it is not `importable`. `edits` is the issue's whole edit history as read
+    /// (nil: it could not be read — untrusted), judged in full every time (Ruling X8-43c). Trust needs the author listed and no
+    /// untrusted edit. The history is judged for a listed author, and for any author whose history was read (fix round 1: an
+    /// imported item still trusted is re-judged even when its author was unlisted since); an unlisted author's issue whose
+    /// history was not read is untrusted whatever it holds, and its source names the author alone. The origin URL is built
+    /// from `repo` and the number (fix round 1), never taken from GitHub's `html_url`.
+    public static func snapshot(_ issue: GitHubIssue, repo: GitHubRepoRef, trust: TrustList, edits: GitHubIssueEdits?) -> Snapshot? {
         guard importable(issue), let title = boundedTitle(issue.title) else { return nil }
-        let editor = trust.isTrusted(login: issue.user.login) ? untrustedEditor(in: edits, trust: trust) : nil
+        let editor = trust.isTrusted(login: issue.user.login) || edits != nil ? untrustedEditor(in: edits, trust: trust) : nil
         let source = taintSource(number: String(issue.number), login: issue.user.login, editor: editor)
-        return Snapshot(number: issue.number, url: issue.htmlURL, author: issue.user.login,
+        return Snapshot(number: issue.number, url: originURL(repo: repo, number: issue.number), author: issue.user.login,
                         title: ExternalText(text: title, source: source),
                         body: ExternalText(text: boundedBody(issue.body, bytes: issue.body.utf8.count), source: source),
                         trusted: trust.isTrusted(login: issue.user.login) && editor == nil, editor: editor,

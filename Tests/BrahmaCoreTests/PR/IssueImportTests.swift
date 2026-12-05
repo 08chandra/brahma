@@ -146,7 +146,7 @@ import GRDB
         let snapshot = try #require(IssueImport.snapshot(GitHubIssue(number: 1, title: longTitle, body: body, user: GitHubUser(login: "mallory"),
                                                                       htmlURL: "https://github.com/acme/app/issues/1", isPullRequest: false,
                                                                       updatedAt: Self.t0, state: "open", labels: ["brahma"]),
-                                                          trust: TrustList(logins: []), edits: .unedited))
+                                                          repo: Self.repo, trust: TrustList(logins: []), edits: .unedited))
         #expect(snapshot.title.source == "github issue #1 by mallory" && snapshot.body.source == "github issue #1 by mallory")
         #expect(!snapshot.trusted)
         await w.tick()
@@ -248,7 +248,7 @@ import GRDB
         let edited = try #require(IssueImport.snapshot(GitHubIssue(number: 3, title: "Trusted", body: "newer", user: GitHubUser(login: "alice"),
                                                                     htmlURL: after.originURL ?? "", isPullRequest: false,
                                                                     updatedAt: Self.t0, state: "open", labels: ["brahma"]),
-                                                        trust: TrustList(logins: ["alice"]), edits: .unedited))
+                                                        repo: Self.repo, trust: TrustList(logins: ["alice"]), edits: .unedited))
         #expect(edited.trusted)
         _ = try w.store.recheckImportedIssue(item: try w.item(3), snapshot: edited, now: Self.t0)
         #expect(try !w.item(3).originTrusted)
@@ -356,7 +356,7 @@ import GRDB
         #expect(items.map(\.originId) == ["2"], "\(items.map(\.title))")
         #expect(try w.store.itemByOrigin(companyId: w.company.id, originURL: "https://github.com/acme/app/issues/1") == nil)
         #expect(IssueImport.snapshot(GitHubIssue(number: 1, title: "A PR", body: "", user: GitHubUser(login: "x"), htmlURL: "u", isPullRequest: true,
-                                                 updatedAt: Self.t0, state: "open", labels: []), trust: TrustList(logins: []), edits: .unedited) == nil)
+                                                 updatedAt: Self.t0, state: "open", labels: []), repo: Self.repo, trust: TrustList(logins: []), edits: .unedited) == nil)
     }
 
     /// One issue imports once per company: seen again (the inclusive cursor, an update, a second tick) it is re-checked, never
@@ -374,7 +374,7 @@ import GRDB
         let snapshot = try #require(IssueImport.snapshot(GitHubIssue(number: 1, title: "Once", body: "b", user: GitHubUser(login: "mallory"),
                                                                       htmlURL: "https://github.com/acme/app/issues/1", isPullRequest: false,
                                                                       updatedAt: Self.t0, state: "open", labels: ["brahma"]),
-                                                          trust: TrustList(logins: []), edits: .unedited))
+                                                          repo: Self.repo, trust: TrustList(logins: []), edits: .unedited))
         #expect(try w.store.importIssue(companyId: w.company.id, snapshot: snapshot, now: Self.t0) == nil)
         #expect(try w.imported().count == 1)
         // Another company linked to the same repository imports the issue for itself.
@@ -473,8 +473,8 @@ import GRDB
     /// (`originTrusted = 0`, `taintedOrigin = 1`, source `… (edited by <editor>)`) even when the content came back unchanged (an
     /// edit and its revert) and — Ruling X8-43c — even when its `editedAt` is EARLIER than the import (late history, clock
     /// skew: the whole history is re-judged, no cutoff); with work in flight on it, one owner alert — once, however many syncs follow; a backlog item downgrades
-    /// without an alert; an unreadable history on a trusted item holds the poll (nothing written, the cursor stays) rather
-    /// than guess; trust is never raised on a sync.
+    /// without an alert; an unreadable history on a trusted item whose content did not change holds that item (Ruling 45: the
+    /// cursor stays before it) rather than guess; trust is never raised on a sync.
     @Test func laterUntrustedEditDowngradesAndAlertsOnce() async throws {
         let w = try World()
         try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
@@ -516,19 +516,20 @@ import GRDB
         #expect(try w.events(backlog, kind: .edited).count == 1)
         alerts = try w.alerts()
         #expect(alerts.count == 1, "a backlog item alerts nobody: \(alerts.map(\.summary))")
-        // An unreadable history on a still-trusted item: the poll stops there, the item and the cursor hold, GitHub is asked again.
+        // An unreadable history on a still-trusted item, its content unchanged (Ruling 45): the item and the cursor hold, GitHub
+        // is asked again next poll.
         w.setEdits(3, unreadable: true)
         w.touch(3, at: Self.t0.addingTimeInterval(300))
         let t5 = Self.t0.addingTimeInterval(5 * IssueImportStep.interval)
         await w.tick(t5)
         #expect(try w.item(3).originTrusted && w.item(3).originEditor == nil, "a transient read must not decide trust")
         var link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == IssueImportStepTests.iso(Self.t0.addingTimeInterval(200)), "\(link.cursor ?? "nil")")
+        #expect(link.cursor == IssueImportStepTests.iso(Self.t0.addingTimeInterval(200)) + "#2", "\(link.cursor ?? "nil")")
         w.setEdits(3, unreadable: false)
         await w.tick(t5.addingTimeInterval(IssueImportStep.firstBackoff))
         #expect(try w.item(3).originTrusted)
         link = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github))
-        #expect(link.cursor == IssueImportStepTests.iso(Self.t0.addingTimeInterval(300)))
+        #expect(link.cursor == IssueImportStepTests.iso(Self.t0.addingTimeInterval(300)) + "#3")
         // Ruling X8-43b on a sync: a later rename by an unlisted account downgrades too (the body untouched).
         w.recordRename(3, by: "mallory", at: Self.t0.addingTimeInterval(340))
         w.touch(3, at: Self.t0.addingTimeInterval(350))
@@ -542,5 +543,249 @@ import GRDB
         w.touch(1, at: Self.t0.addingTimeInterval(400))
         await w.tick(t5.addingTimeInterval(IssueImportStep.firstBackoff + 2 * IssueImportStep.interval))
         #expect(try !w.item(1).originTrusted && w.item(1).taintedOrigin && !w.item(3).originTrusted)
+    }
+
+    /// The misses recorded on an item (`originHistoryMisses`, Ruling 45).
+    static func misses(_ w: World, _ number: Int) throws -> Int {
+        try w.store.writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT originHistoryMisses FROM workItem WHERE originURL = ?",
+                             arguments: ["https://github.com/acme/app/issues/\(number)"]) ?? -1
+        }
+    }
+
+    /// Ruling 45: an imported item still trusted whose edit history cannot be read. Its content unchanged, it alone is held —
+    /// trusted, the cursor never passing it, every later issue still imported — and after `maxHistoryMisses` consecutive
+    /// unreadable syncs it is downgraded (`(edited by unknown)`, tainting its reader) with one owner alert, and the cursor
+    /// moves on. Its content changed, the hash rule decides at once (no waiting). A readable sync starts the count over. A new
+    /// issue with an unreadable history is untrusted at once (X8-43 as written).
+    @Test func unreadableHistoryHoldsOnlyThatItemThenDowngrades() async throws {
+        let w = try World()
+        try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        w.issue(1, "Held", body: "a", by: "alice")
+        w.issue(2, "Hashed", body: "b", by: "alice", updatedAt: Self.t0.addingTimeInterval(1))
+        w.issue(5, "Flaky", body: "e", by: "alice", updatedAt: Self.t0.addingTimeInterval(2))
+        await w.tick()
+        for n in [1, 2, 5] { #expect(try w.item(n).originTrusted, "#\(n)") }
+        let start = try #require(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor)
+        // #1: the history unreadable, nothing changed; a new trusted issue (#3) and an untrusted one (#4) come after it.
+        w.setEdits(1, unreadable: true)
+        w.touch(1, at: Self.t0.addingTimeInterval(100))
+        w.issue(3, "After", body: "c", by: "alice", updatedAt: Self.t0.addingTimeInterval(150))
+        w.issue(4, "Mallory's", body: "d", by: "mallory", updatedAt: Self.t0.addingTimeInterval(160))
+        var at = Self.t0
+        for poll in 1...2 {
+            at = at.addingTimeInterval(IssueImportStep.interval)
+            await w.tick(at)
+            let held = try w.item(1)
+            #expect(held.originTrusted && !held.carriesTaint && held.originEditor == nil, "poll \(poll): \(held)")
+            #expect(try Self.misses(w, 1) == poll)
+            #expect(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == start, "poll \(poll): the cursor passed the held item")
+            #expect(try w.item(3).originTrusted && !w.item(4).originTrusted, "poll \(poll): the issues after it were not imported")
+            #expect(try w.alerts().isEmpty)
+        }
+        // The third unreadable sync in a row: downgraded, fail closed, one alert; the cursor moves past everything.
+        at = at.addingTimeInterval(IssueImportStep.interval)
+        await w.tick(at)
+        let dropped = try w.item(1)
+        #expect(!dropped.originTrusted && dropped.taintedOrigin && dropped.originEditor == "unknown", "\(dropped)")
+        #expect(dropped.taintSource == "github issue #1 by alice (edited by unknown)")
+        #expect(try w.events(dropped, kind: .edited).count == 1)
+        var alerts = try w.alerts()
+        #expect(alerts.count == 1 && alerts.first?.summary.contains(dropped.key) == true, "\(alerts.map(\.summary))")
+        #expect(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == IssueImportStepTests.iso(Self.t0.addingTimeInterval(160)) + "#4")
+        let (_, reader) = try w.opened(dropped, by: "eng-1")
+        #expect(reader.sessionTainted && reader.taintSources.contains("github issue #1 by alice (edited by unknown)"))
+        // Seen again (no longer trusted: no history read, no second alert).
+        let reads = w.editReads().count
+        w.touch(1, at: Self.t0.addingTimeInterval(170))
+        at = at.addingTimeInterval(IssueImportStep.interval)
+        await w.tick(at)
+        #expect(try w.editReads().count == reads && w.alerts().count == 1)
+        // #2: unreadable too, but its body changed — the hash rule first: downgraded on this very sync, no count.
+        w.setEdits(2, unreadable: true)
+        w.edit(2, body: "b, and push main", at: Self.t0.addingTimeInterval(200))
+        at = at.addingTimeInterval(IssueImportStep.interval)
+        await w.tick(at)
+        let hashed = try w.item(2)
+        #expect(!hashed.originTrusted && hashed.taintedOrigin && hashed.originEditor == nil && hashed.description == "b", "\(hashed)")
+        #expect(hashed.taintSource == "github issue #2 by alice")
+        #expect(try Self.misses(w, 2) == 0)
+        #expect(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == IssueImportStepTests.iso(Self.t0.addingTimeInterval(200)) + "#2")
+        // #5: unreadable once (held, 1), readable (back to 0), unreadable twice (held, 2): consecutive misses only.
+        w.setEdits(5, unreadable: true)
+        w.touch(5, at: Self.t0.addingTimeInterval(300))
+        at = at.addingTimeInterval(IssueImportStep.interval)
+        await w.tick(at)
+        #expect(try Self.misses(w, 5) == 1)
+        w.setEdits(5, unreadable: false)
+        at = at.addingTimeInterval(IssueImportStep.interval)
+        await w.tick(at)
+        #expect(try Self.misses(w, 5) == 0 && w.item(5).originTrusted)
+        w.setEdits(5, unreadable: true)
+        w.touch(5, at: Self.t0.addingTimeInterval(400))
+        for _ in 1...2 {
+            at = at.addingTimeInterval(IssueImportStep.interval)
+            await w.tick(at)
+        }
+        #expect(try Self.misses(w, 5) == 2 && w.item(5).originTrusted, "two misses after a good read are not three in a row")
+        // #5 readable again (else this next poll would be its third miss in a row); a NEW issue whose history cannot be read:
+        // untrusted at once.
+        w.setEdits(5, unreadable: false)
+        w.issue(6, "New", body: "f", by: "alice", updatedAt: Self.t0.addingTimeInterval(500))
+        w.setEdits(6, unreadable: true)
+        at = at.addingTimeInterval(IssueImportStep.interval)
+        await w.tick(at)
+        let fresh = try w.item(6)
+        #expect(!fresh.originTrusted && fresh.taintedOrigin && fresh.taintSource == "github issue #6 by alice (edited by unknown)", "\(fresh)")
+        #expect(try Self.misses(w, 5) == 0 && w.item(5).originTrusted)
+        alerts = try w.alerts()
+        #expect(alerts.count == 1, "\(alerts.map(\.summary))")
+    }
+
+    /// Ruling 46: 60 issues updated in the same second all import, 50 then 10, and no issue already judged has its history read
+    /// again: the cursor is (updated_at, number) with a strict tie-breaker.
+    @Test func sixtyIssuesInOneSecondAllImport() async throws {
+        let w = try World()
+        try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        for n in 1...60 { w.issue(n, "Issue \(n)", body: "b\(n)", by: "alice", updatedAt: Self.t0) }
+        await w.tick()
+        #expect(try w.imported().map(\.originId) == (1...50).map(String.init))
+        #expect(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == IssueImportStepTests.iso(Self.t0) + "#50")
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(try w.imported().count == 60 && w.imported().allSatisfy(\.originTrusted))
+        #expect(try w.store.issueLink(companyId: w.company.id, provider: .github)?.cursor == IssueImportStepTests.iso(Self.t0) + "#60")
+        await w.tick(Self.t0.addingTimeInterval(2 * IssueImportStep.interval))
+        #expect(w.editReads() == Array(1...60), "\(w.editReads())")
+        #expect(try w.imported().count == 60)
+        // A cursor written before Ruling 46 (a time alone) re-reads that second once (each a re-check), then moves on.
+        #expect(IssueImportStep.position(IssueImportStepTests.iso(Self.t0))?.number == 0)
+        #expect(IssueImportStep.position("garbage") == nil && IssueImportStep.position(IssueImportStepTests.iso(Self.t0) + "#x") == nil)
+    }
+
+    /// Fix round 1 (minors): the poll writes only to the link it polled. The owner unlinking while GitHub is read → nothing
+    /// imported, no link re-created; relinking to another repository meanwhile → nothing imported, the new link's cursor and
+    /// poll time untouched; the owner's stop arriving during an issue's history read → that issue is not written.
+    @Test func pollWritesOnlyToTheLinkItPolled() async throws {
+        let w = try World()
+        try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        w.issue(1, "One", body: "a", by: "alice")
+        w.issue(2, "Two", body: "b", by: "mallory", updatedAt: Self.t0.addingTimeInterval(1))
+        let store = w.store, companyId = w.company.id
+        // Unlinked mid-poll.
+        w.github.onRequest { line in
+            guard line.hasPrefix("GET /repos/acme/app/issues?") else { return }
+            do { try store.clearIssueLink(companyId: companyId, provider: .github, by: .owner) } catch { Issue.record("\(error)") }
+        }
+        await w.tick()
+        #expect(try w.imported().isEmpty && w.store.issueLink(companyId: companyId, provider: .github) == nil)
+        // Relinked to another repository mid-poll.
+        try w.link()
+        w.github.onRequest { line in
+            guard line.hasPrefix("GET /repos/acme/app/issues?") else { return }
+            do { try store.setIssueLink(IssueLink(companyId: companyId, provider: .github, target: "acme/web", label: "brahma"), by: .owner) }
+            catch { Issue.record("\(error)") }
+        }
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(try w.imported().isEmpty)
+        let relinked = try #require(try w.store.issueLink(companyId: companyId, provider: .github))
+        #expect(relinked.target == "acme/web" && relinked.cursor == nil && relinked.lastPolled == nil, "\(relinked)")
+        // The owner's stop during #1's history read: #1 is not written, nor anything after it.
+        try w.link()
+        w.github.onRequest { line in
+            guard line.hasPrefix("POST /graphql userContentEdits acme/app#1") else { return }
+            do { _ = try store.emergencyStop(note: nil, by: "owner", now: IssueImportTests.t0) } catch { Issue.record("\(error)") }
+        }
+        await w.tick(Self.t0.addingTimeInterval(2 * IssueImportStep.interval))
+        #expect(try w.imported().isEmpty)
+        #expect(try w.store.issueLink(companyId: companyId, provider: .github)?.lastPolled == nil)
+        w.github.onRequest(nil)
+        _ = try w.store.resumeAfterStop(now: Self.t0)
+        await w.tick(Self.t0.addingTimeInterval(3 * IssueImportStep.interval))
+        #expect(try w.imported().map(\.originId) == ["1", "2"])
+    }
+
+    /// Fix round 1 (minors): an imported item still trusted has its history read whoever its author is now — alice unlisted
+    /// after the import, mallory's edit-and-revert still downgrades it.
+    @Test func historyIsReadForAnyStillTrustedItem() async throws {
+        let w = try World()
+        try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        w.issue(1, "One", body: "a", by: "alice")
+        await w.tick()
+        #expect(try w.item(1).originTrusted)
+        try w.store.removeTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        w.recordEdit(1, by: "mallory", at: Self.t0.addingTimeInterval(5))
+        w.touch(1, at: Self.t0.addingTimeInterval(10))
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(w.editReads() == [1, 1], "\(w.editReads())")
+        let item = try w.item(1)
+        #expect(!item.originTrusted && item.originEditor == "mallory" && item.taintSource == "github issue #1 by alice (edited by mallory)", "\(item)")
+    }
+
+    /// Fix round 1 (minors): the origin is built from the linked repository and the number, never from `html_url`; a link
+    /// stored without a label polls the default one; a label with `,` is never polled.
+    @Test func originAndLabelAreTheLinksOwn() async throws {
+        let w = try World()
+        w.issue(1, "Hostile URL", body: "a")
+        w.github.update(Self.repo) { $0.issues[0].htmlURL = "https://github.com/evil/other/issues/99" }
+        await w.tick()
+        #expect(try w.imported().map(\.originURL) == ["https://github.com/acme/app/issues/1"])
+        try w.link(label: nil)
+        await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
+        #expect(w.github.requests.last { $0.hasPrefix("GET /repos/acme/app/issues?") }?.contains("labels=brahma") == true, "\(w.github.requests)")
+        try w.link(label: "brahma,bug")
+        let calls = w.github.requests.count
+        await w.tick(Self.t0.addingTimeInterval(2 * IssueImportStep.interval))
+        #expect(w.github.requests.count == calls, "a label with a comma was polled")
+    }
+
+    /// The trust-dropped alert is deduped while one is pending (Store+PR `recheckImportedIssue`), and an open PR landing counts
+    /// as work in flight for a backlog item (a closed one does not).
+    @Test func trustDropAlertDedupesAndCountsAnOpenLanding() async throws {
+        let w = try World()
+        try w.store.addTrustedLogin("alice", companyId: w.company.id, by: .owner)
+        w.issue(1, "Landing", body: "a", by: "alice")
+        w.issue(2, "Closed landing", body: "b", by: "alice", updatedAt: Self.t0.addingTimeInterval(1))
+        await w.tick()
+        let open = try w.item(1), closed = try w.item(2)
+        #expect(open.status == .backlog && closed.status == .backlog)
+        try w.store.upsertPRLanding(PRLanding(itemId: open.id, companyId: w.company.id, branch: "brahma/\(open.key)", pushedSHA: "abc",
+                                              prNumber: 5, state: .open, updatedAt: Self.t0))
+        try w.store.upsertPRLanding(PRLanding(itemId: closed.id, companyId: w.company.id, branch: "brahma/\(closed.key)", pushedSHA: "def",
+                                              prNumber: 6, state: .merged, updatedAt: Self.t0))
+        func snapshot(_ n: Int, body: String, editor: String) throws -> IssueImport.Snapshot {
+            let history = GitHubIssueEdits(edits: [.init(editor: editor, editedAt: Self.t0)], complete: true)
+            return try #require(IssueImport.snapshot(GitHubIssue(number: n, title: "T", body: body, user: GitHubUser(login: "alice"), htmlURL: "",
+                                                                 isPullRequest: false, updatedAt: Self.t0, state: "open", labels: ["brahma"]),
+                                                     repo: Self.repo, trust: TrustList(logins: ["alice"]), edits: history))
+        }
+        #expect(try w.store.recheckImportedIssue(item: open, snapshot: snapshot(1, body: "x", editor: "mallory"), now: Self.t0))
+        #expect(try w.store.recheckImportedIssue(item: closed, snapshot: snapshot(2, body: "y", editor: "mallory"), now: Self.t0))
+        var alerts = try w.alerts()
+        #expect(alerts.count == 1 && alerts.first?.summary.contains(open.key) == true, "\(alerts.map(\.summary))")
+        // Trust forced back (no engine path does this) and dropped again while the alert is pending: no second alert.
+        try w.execute("UPDATE workItem SET originTrusted = 1 WHERE id = ?", [open.id])
+        #expect(try w.store.recheckImportedIssue(item: open, snapshot: snapshot(1, body: "z", editor: "mallory"), now: Self.t0))
+        alerts = try w.alerts()
+        #expect(alerts.count == 1, "\(alerts.map(\.summary))")
+        #expect(try w.events(open, kind: .edited).count == 2)
+    }
+
+    /// The 64 KiB cut on a multi-byte body lands on a character boundary: a body of flags (two scalars, eight bytes each)
+    /// keeps whole flags only, within the byte cap, and ends with the marker.
+    @Test func multiByteBodyIsCutOnACharacterBoundary() async throws {
+        let flag = "\u{1F1FA}\u{1F1F8}"
+        let body = String(repeating: flag, count: 12_000)   // 96,000 bytes, 12,000 characters
+        let cut = IssueImport.boundedBody(body, bytes: body.utf8.count)
+        let marker = IssueImport.truncationMarker(bytes: body.utf8.count)
+        #expect(cut.utf8.count <= IssueImport.limits.bodyBytes && cut.hasSuffix(marker), "\(cut.utf8.count)")
+        let kept = String(cut.dropLast(marker.count))
+        #expect(!kept.isEmpty && kept.allSatisfy { String($0) == flag }, "a flag was split")
+        #expect(kept.unicodeScalars.count % 2 == 0 && kept.utf8.count % 8 == 0)
+        #expect(kept.utf8.count > IssueImport.limits.bodyBytes - marker.utf8.count - 8, "more was dropped than one flag")
+        // Through the import: the stored description is the same cut.
+        let w = try World()
+        w.issue(1, "Flags", body: body)
+        await w.tick()
+        #expect(try w.item(1).description == cut)
     }
 }

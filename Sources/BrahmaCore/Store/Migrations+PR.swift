@@ -105,5 +105,11 @@ extension Migrations {
         m.registerMigration("vX5-pr-7") { db in
             try db.alter(table: "workItem") { t in t.add(column: "originEditor", .text) }
         }
+        // Task 7 fix round 1 (Ruling 45): consecutive syncs an imported, still-trusted item's edit history could not be read;
+        // at `IssueImport.maxHistoryMisses` the item is downgraded. Engine-only (`Store.recordUnreadableIssueHistory`); a restore
+        // keeps the higher of the live and the restored count (`RestoreCarry.historyMisses`).
+        m.registerMigration("vX5-pr-8") { db in
+            try db.alter(table: "workItem") { t in t.add(column: "originHistoryMisses", .integer).notNull().defaults(to: 0) }
+        }
     }
 }

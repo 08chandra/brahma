@@ -15,7 +15,8 @@ import GRDB
 /// The security-relevant company settings (`CompanySecurity`, S35: autonomy, profiles, read paths, domains, local listening,
 /// auto-merge, the pause) and the owner-wide auto-merge keep the stricter of the live and the restored value. The owner's trust
 /// list (`trustedLogin`, Ruling X8-20) is kept at its intersection with the live database and the issue links at the stricter
-/// link: a restore can only ever narrow trust, never widen it.
+/// link: a restore can only ever narrow trust, never widen it. Every imported item the live database holds untrusted stays
+/// untrusted (Ruling 46, `untrustedImports`), and each item's unreadable-history count keeps the higher value (Ruling 45).
 ///
 /// Grants the live database no longer counts for any reason (expired on company-active time, sprint ended, used up) are
 /// revoked in the restored one (fix-wave F1): both clocks roll back with the database, so carrying `revokedAt` alone is not
@@ -55,6 +56,15 @@ struct RestoreCarry {
     var taintedCommits: [TaintedCommit] = []
     var taintedAgents: [AgentTaint] = []
     var taintedItems: [String] = []
+    /// Plan X8 Task 7 fix round 1 (Ruling 46): every imported item the live database holds untrusted (`originURL IS NOT NULL AND
+    /// originTrusted = 0`) and the editor its taint source names. An imported item's trust only ever narrows (an edit, Ruling
+    /// X8-43's downgrade, a restore that narrowed it — Ruling 24), so a restore re-applies each: an older snapshot that still
+    /// has the item trusted never re-widens it, whatever the trust list says now.
+    var untrustedImports: [(id: String, editor: String?)] = []
+    /// Ruling 45: each imported item's count of consecutive syncs whose edit history could not be read (`originHistoryMisses`,
+    /// `"vX5-pr-8"`) where the live database has one. Kept at the higher of the two: a restore never moves it away from the
+    /// fail-closed downgrade at `IssueImport.maxHistoryMisses`.
+    var historyMisses: [(id: String, misses: Int)] = []
     /// Plan C's tainted commits (P2 R4-4): git is not rolled back, so a commit recorded tainted after the snapshot is still on
     /// its branch; without its row, refs to it (a commit ref, a key-less file at it, its item's diff) would read clean.
     var itemCommitTaints: [ItemCommitTaint] = []
@@ -123,6 +133,17 @@ struct RestoreCarry {
         }
         if try db.columns(in: "workItem").contains(where: { $0.name == "taintedOrigin" }) {
             c.taintedItems = try String.fetchAll(db, sql: "SELECT id FROM workItem WHERE taintedOrigin = 1")
+        }
+        let itemColumns = Set(try db.columns(in: "workItem").map(\.name))
+        if itemColumns.isSuperset(of: ["originURL", "originTrusted"]) {
+            let editor = itemColumns.contains("originEditor") ? "originEditor" : "NULL"
+            c.untrustedImports = try Row.fetchAll(db, sql: """
+                SELECT id, \(editor) AS originEditor FROM workItem WHERE originURL IS NOT NULL AND originTrusted = 0
+                """).map { (id: $0["id"], editor: $0["originEditor"]) }
+        }
+        if itemColumns.contains("originHistoryMisses") {
+            c.historyMisses = try Row.fetchAll(db, sql: "SELECT id, originHistoryMisses FROM workItem WHERE originHistoryMisses > 0")
+                .map { (id: $0["id"], misses: $0["originHistoryMisses"]) }
         }
         if try has("taintedCommit") {
             let epoch = try db.columns(in: "taintedCommit").contains { $0.name == "restoreEpoch" } ? "restoreEpoch" : "NULL"
@@ -464,6 +485,15 @@ struct RestoreCarry {
         }
         for id in c.taintedItems {
             try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE id = ?", arguments: [id])
+        }
+        // Ruling 46: every live downgrade is re-applied (the live editor kept when it names one); never the reverse.
+        for u in c.untrustedImports {
+            try db.execute(sql: "UPDATE workItem SET originTrusted = 0, originEditor = COALESCE(?, originEditor) WHERE id = ?",
+                           arguments: [u.editor, u.id])
+        }
+        // Ruling 45: the unreadable-history count keeps the higher value.
+        for m in c.historyMisses {
+            try db.execute(sql: "UPDATE workItem SET originHistoryMisses = MAX(originHistoryMisses, ?) WHERE id = ?", arguments: [m.misses, m.id])
         }
         try carryRestoreEpochs(c.restoreEpochs, into: db)
         try carryItemCommitTaints(c.itemCommitTaints, into: db)
