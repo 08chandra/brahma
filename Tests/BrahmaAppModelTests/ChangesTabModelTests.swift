@@ -104,7 +104,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// waiting for an `advance` that may not come.
     @Test func manualClockEndsASleepCancelledBeforeItRegisters() async throws {
         let clock = ManualClock()
-        let task = Task.detached {
+        let task = Task.detached {  // scope-escape: a sleep on a manual clock, no scratch dirs
             while !Task.isCancelled { await Task.yield() }
             try await clock.sleep(for: .seconds(2))
         }
