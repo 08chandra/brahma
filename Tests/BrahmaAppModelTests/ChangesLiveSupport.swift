@@ -146,7 +146,7 @@ extension ChangesWorld {
     @discardableResult
     func publish(compare: CompareMode = .main) async throws -> RawChanges {
         let (store, companyId, key) = (w.store, w.company.id, key)
-        let raw = try await Task.detached { try store.changesRaw(companyId: companyId, key: key, compare: compare) }.value
+        let raw = try await Task.detached { try store.changesRaw(companyId: companyId, key: key, compare: compare) }.value  // scope-escape: git off the main actor; makes no scratch dirs (captures under the store's data home)
         live.source.set(raw)
         return raw
     }
