@@ -21,6 +21,14 @@ struct TurnTelemetry: Sendable, Equatable {
     var stopReason: String? = nil
     var chargeAtLeastLE: Double? = nil
     var releasesUltra = false
+    /// Plan X1 Task 14: how the turn was authorized (nil: it never launched), and on a gateway turn the provider and model that
+    /// served its decision class (`turn.authRoute`, `provider`, `routedModel`).
+    var auth: AuthRoute? = nil
+    var gatewayProvider: String? = nil
+    var routedModel: String? = nil
+
+    /// A gateway turn: metered by the gateway (`meteredUSD`), never by the CLI's list-equivalent cost.
+    var isGateway: Bool { auth == .gateway }
 }
 
 /// One turn's accounting, worked out inside the turn-end transaction.
@@ -64,7 +72,17 @@ extension Store {
     static func writeAccounting(db: Database, turnId: String, accounting a: TurnAccounting, telemetry t: TurnTelemetry,
                                 end: TurnEnd, resetSession: Bool) throws {
         guard var turn = try Turn.fetchOne(db, key: turnId) else { return }
-        turn.costLE = a.cost
+        // Plan X1 Task 14: the runtime and auth columns. A gateway turn's cost is what the gateway charged for it (every charge
+        // carrying the turn, an open reservation at its estimate); it has no $LE (the CLI's total is not what was billed).
+        turn.runtime = t.auth == nil ? nil : RuntimeCatalog.claude.rawValue
+        turn.authRoute = t.auth?.rawValue
+        turn.provider = t.gatewayProvider
+        turn.routedModel = t.routedModel
+        if t.isGateway {
+            turn.meteredUSD = try Double.fetchOne(db, sql: "SELECT COALESCE(SUM(usd), 0) FROM gatewayCharge WHERE turnId = ?",
+                                                  arguments: [turnId]) ?? 0
+        }
+        turn.costLE = t.isGateway ? nil : a.cost
         turn.sessionId = a.sessionId
         turn.sessionTotalUSD = a.sessionTotal
         turn.modelsUsed = a.modelsUsed.isEmpty ? nil : a.modelsUsed.joined(separator: ",")
@@ -90,7 +108,8 @@ extension Store {
         if let stop = t.stopReason { turn.stopReason = stop }
         if resetSession { turn.stopReason = TurnStop.sessionReset }
         // A killed Ultra turn is charged at least its cap (design §3.8.3): it may have left workflow agents' spend unreported.
-        if let floor = t.chargeAtLeastLE { turn.costLE = max(a.cost ?? 0, floor) }
+        // (Never a gateway turn: Ultra runs on the subscription only.)
+        if let floor = t.chargeAtLeastLE, !t.isGateway { turn.costLE = max(a.cost ?? 0, floor) }
         try turn.update(db)
         if t.releasesUltra { try Store.releaseUltra(db: db, turnId: turnId, actualLE: turn.costLE ?? 0, now: turn.endedAt ?? Date()) }
         // A completed work turn teaches the rung-cost EMA what its (model, effort) costs.
@@ -99,8 +118,9 @@ extension Store {
         case .succeeded, .capped: completed = true
         default: break
         }
-        // An Ultra turn's cost says nothing about a rung's (it is not on the ladder).
-        if completed, !resetSession, !turn.infra, turn.kind == .work, turn.mode != WorkMode.ultra.rawValue,
+        // An Ultra turn's cost says nothing about a rung's (it is not on the ladder). A gateway turn's dollars are not the
+        // subscription's: they never teach the EMA (Plan X1 Task 14).
+        if completed, !resetSession, !turn.infra, turn.kind == .work, turn.mode != WorkMode.ultra.rawValue, !t.isGateway,
            let model = t.modeModel, let effort = t.modeEffort, let cost = a.cost {
             try recordModeCost(db: db, model: model, effort: effort, costLE: cost)
         }

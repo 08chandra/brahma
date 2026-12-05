@@ -2077,9 +2077,10 @@ extension Store {
             case .usageLimited(_, let text): summary = try redact(text)
             case .interrupted: summary = "interrupted"
             }
-            // The result's total is cumulative over `--resume`: the turn's own cost is the difference (Task 14a, L-4).
+            // The result's total is cumulative over `--resume`: the turn's own cost is the difference (Task 14a, L-4). A gateway
+            // turn's is the gateway's (`meteredUSD`, `writeAccounting`): no `costUSD`, nothing for the subscription's calibration.
             let accounting = try Store.accounting(db: db, turnId: turn.id, end: end)
-            cost = accounting.cost
+            cost = telemetry.isGateway ? nil : accounting.cost
             var completed = false
             switch end {
             case .succeeded, .capped: completed = true

@@ -70,7 +70,8 @@ extension Store {
     /// Turns, counted tokens and cost recorded against the item. Review turns, infrastructure failures and session
     /// resets are not part of it; an interrupted or usage-limited turn adds its tokens and cost but is not a turn. An Ultra
     /// turn's tokens are left out of the tier token cap (its $LE cap governs it, Task 14u); it still counts as one turn.
-    /// `meteredUSD` is every gateway charge carrying the item, whatever turn made it: those dollars were spent (fail closed).
+    /// `meteredUSD` is the gateway's charges carrying the item from the same turns `costLE` counts (counted work turns), plus any
+    /// whose turn is not a turn row of the company (fail closed).
     public func itemUsage(itemId: String) throws -> ItemUsage {
         try writer.read { db in try Store.itemUsage(db: db, itemId: itemId) }
     }
@@ -84,9 +85,13 @@ extension Store {
             WHERE itemId = ? AND kind = 'work' AND infra = 0 AND sessionResetReason IS NULL
               AND (stopReason IS NULL OR stopReason <> 'sessionReset')
             """, arguments: [itemId])
+        // Plan X1 Task 14 (the Task 9 minor): the charges the same turns as `costLE` count — counted work turns — plus every
+        // charge whose turn is not (yet, or any more) a turn row of the company (fail closed: those dollars were spent).
         let metered = try Double.fetchOne(db, sql: """
-            SELECT COALESCE(SUM(usd), 0) FROM gatewayCharge
-            WHERE companyId = (SELECT companyId FROM workItem WHERE id = ?) AND itemId = ?
+            SELECT COALESCE(SUM(g.usd), 0) FROM gatewayCharge g LEFT JOIN turn t ON t.id = g.turnId AND t.companyId = g.companyId
+            WHERE g.companyId = (SELECT companyId FROM workItem WHERE id = ?) AND g.itemId = ?
+              AND (t.id IS NULL OR (t.kind = 'work' AND t.infra = 0 AND t.sessionResetReason IS NULL
+                                    AND (t.stopReason IS NULL OR t.stopReason <> 'sessionReset')))
             """, arguments: [itemId, itemId]) ?? 0
         return ItemUsage(turns: row?["turns"] ?? 0, tokens: row?["tokens"] ?? 0, costLE: row?["cost"] ?? 0, meteredUSD: metered)
     }

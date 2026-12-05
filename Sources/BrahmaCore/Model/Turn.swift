@@ -69,6 +69,15 @@ public struct Turn: Codable, Equatable, Sendable, FetchableRecord, PersistableRe
     public var costLE: Double? = nil
     /// The turn's process (the CLI it spawned), recorded right after the spawn (`StreamEvent.spawned`, `v5-owner-guard`).
     public var pid: Int32? = nil
+    /// Plan X1 Task 14 (`"vX1-gateway"` columns): the runtime the turn ran on and how it was authorized (`AuthRoute`); nil for a
+    /// turn that never launched or ran before X1.
+    public var runtime: String? = nil
+    public var authRoute: String? = nil
+    /// A gateway turn's provider and the model that served its decision class.
+    public var provider: String? = nil
+    public var routedModel: String? = nil
+    /// What the gateway charged for a gateway turn (every charge carrying it); nil on the subscription.
+    public var meteredUSD: Double? = nil
 
     /// Tokens that count against a tier: input, output and cache creation. Cache reads are the same context re-read on
     /// every call and would charge a long conversation many times over, so they stay out.
