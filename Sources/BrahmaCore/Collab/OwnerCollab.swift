@@ -264,6 +264,46 @@ extension Store {
         return ShowCost.share5h(usd, calibration: try usageCalibration())
     }
 
+    /// Final wave B6 (item 18, C7a completeness): the owner's audit footer of a ref — the messages that carry it (`inline` false:
+    /// shared or attached; true: named in the text), newest first, deduplicated per message and kind, and the newest recorded reads
+    /// of it (its canonical as opened, or the same kind and id with no range, revision or parameters). Owner only; bound to the
+    /// company. The rows are the engine's; the caller builds each line and gates it as the final string.
+    public func refFooterRows(companyId: String, ref: WorkRef, limit: Int = 50, owner: OwnerPrincipal) throws -> (mentions: [RefMention], reads: [RefRead]) {
+        _ = owner
+        let bare = WorkRef(kind: ref.kind, id: ref.id).canonical
+        let canonicals = Array(Set([ref.canonical, bare]))
+        let cap = max(0, min(limit, 200))
+        return try writer.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT mr.messageId AS messageId, mr.inline AS inline, mr.createdAt AS createdAt, m.senderId AS senderId,
+                       c.kind AS channelKind, c.name AS channelName, a.name AS handle
+                FROM messageRef mr
+                JOIN message m ON m.id = mr.messageId AND m.companyId = mr.companyId
+                JOIN channel c ON c.id = m.channelId AND c.companyId = m.companyId
+                LEFT JOIN agent a ON a.id = m.senderId AND a.companyId = mr.companyId
+                WHERE mr.companyId = ? AND mr.kind = ? AND mr.refId = ?
+                ORDER BY mr.createdAt DESC, mr.rowid DESC LIMIT 400
+                """, arguments: [companyId, ref.kind.rawValue, ref.id])
+            var seen = Set<String>()
+            var mentions: [RefMention] = []
+            for row in rows {
+                let messageId: String = row["messageId"], inline: Bool = row["inline"]
+                guard seen.insert("\(inline)|\(messageId)").inserted else { continue }
+                let senderId: String = row["senderId"]
+                let sender = senderId == "owner" || senderId == "system" ? senderId : (row["handle"] as String?).map { "@" + $0 } ?? "an agent"
+                let kind: String = row["channelKind"]
+                let place = kind == ChannelKind.dm.rawValue ? "DM" : "#" + (row["channelName"] as String)
+                mentions.append(RefMention(messageId: messageId, place: place, sender: sender, inline: inline, at: row["createdAt"]))
+                if mentions.count >= cap * 2 { break }
+            }
+            let reads = try RefRead.fetchAll(db, sql: """
+                SELECT * FROM refRead WHERE companyId = ? AND canonical IN (\(canonicals.map { _ in "?" }.joined(separator: ",")))
+                ORDER BY createdAt DESC, rowid DESC LIMIT ?
+                """, arguments: StatementArguments([companyId] + canonicals + [cap]))
+            return (mentions, reads)
+        }
+    }
+
     /// Records the owner's read of a ref the app rendered without bytes of its own (an item, an ask, a page, a thread, a fact):
     /// one `refRead` row with `via`.
     public func recordOwnerRead(companyId: String, ref: WorkRef, via: String, tainted: Bool, now: Date = Store.now(), owner: OwnerPrincipal) throws {
@@ -289,5 +329,19 @@ extension Store {
                 SELECT * FROM activityEvent WHERE companyId = ? AND agentId = ? ORDER BY id DESC LIMIT ?
                 """, arguments: [companyId, agentId, limit]).reversed()
         }
+    }
+}
+
+/// Final wave B6 (item 18): one message carrying a ref, for the owner's footer (`Store.refFooterRows`): where (`#channel` or `DM`),
+/// who sent it (`@handle`, `owner`, `system`), whether it names the ref in its text (`inline`) or shares it, and when.
+public struct RefMention: Equatable, Sendable {
+    public var messageId: String
+    public var place: String
+    public var sender: String
+    public var inline: Bool
+    public var at: Date
+
+    public init(messageId: String, place: String, sender: String, inline: Bool, at: Date) {
+        self.messageId = messageId; self.place = place; self.sender = sender; self.inline = inline; self.at = at
     }
 }

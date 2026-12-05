@@ -221,6 +221,40 @@ public struct ItemMergeDetail: Equatable, Sendable {
     }
 }
 
+/// Final wave B6 (item 18): what the MERGE section draws — `ItemMergeDetail`'s lines, so the same section shows the backlog
+/// inspector's own lines or the gated copy a ref body carries (`gated(_:)`).
+public struct ItemMergeLines: Equatable, Sendable {
+    public var branchLine = "—"
+    public var aheadBehind = "—"
+    public var diffLine = "—"
+    public var verifiedLine = "—"
+    public var statusTitle: String?
+    public var tone: MergeTone?
+    public var requestRef: String?
+    public var mergeLine: String?
+    public var failureTail: String?
+    public init() {}
+
+    /// Every line gated as its final string (a tail as a block: withheld whole when it holds a value).
+    public func gated(_ gate: GlobalSearch.TextGate) -> ItemMergeLines {
+        func one(_ s: String) -> String { gate.final(s, max: 400) ?? RefBodies.withheldLine }
+        var g = self
+        g.branchLine = one(branchLine); g.aheadBehind = one(aheadBehind); g.diffLine = one(diffLine); g.verifiedLine = one(verifiedLine)
+        g.statusTitle = statusTitle.map(one); g.requestRef = requestRef.map(one); g.mergeLine = mergeLine.map(one)
+        g.failureTail = failureTail.map { gate.holdsSecret($0) ? RefBodies.withheldText : $0 }
+        return g
+    }
+}
+
+extension ItemMergeDetail {
+    public var lines: ItemMergeLines {
+        var l = ItemMergeLines()
+        l.branchLine = branchLine; l.aheadBehind = aheadBehind; l.diffLine = diffLine; l.verifiedLine = verifiedLine
+        l.statusTitle = statusTitle; l.tone = tone; l.requestRef = request?.ref; l.mergeLine = mergeLine; l.failureTail = failureTail
+        return l
+    }
+}
+
 /// The owner's merge settings sheet. Text fields hold what was typed; `validate` names the first rule broken and `settings` is
 /// what `Store.setMergeSettings` is given (a blank command clears the main check).
 public struct MergeSettingsForm: Equatable, Sendable {

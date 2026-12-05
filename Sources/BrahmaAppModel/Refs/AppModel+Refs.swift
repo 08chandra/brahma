@@ -292,6 +292,13 @@ extension AppModel {
                     body.header.chips.append(RefChip(text: gate.final("TAINTED · \(answer.taintSource ?? "outside content")", max: SafeTitle.max) ?? "TAINTED",
                                                      tone: .warn))
                 }
+                // Final wave B6 (item 18): the steps' note strip — this step's own note, else the answer's (gated final strings).
+                if opened.steps != nil, let answer {
+                    let refs = (try? await Task.detached {
+                        try store.messageRefs(companyId: companyId, messageId: answer.id).filter { !$0.inline }.compactMap(\.workRef)
+                    }.value) ?? []
+                    body.stepNote = RefBodies.stepNote(answer: answer, refs: refs, index: opened.stepIndex, gate: gate)
+                }
                 return body
             }
             let resolved = try await Task.detached { try store.resolveRef(opened.ref, for: .owner, companyId: companyId) }.value

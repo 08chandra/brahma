@@ -55,7 +55,15 @@ public enum RefContent: Equatable, Sendable {
 public struct RefBody: Equatable, Sendable {
     public var header: RefHeader
     public var content: RefContent
-    public init(header: RefHeader, content: RefContent) { self.header = header; self.content = content }
+    /// Final wave B6 (item 18): the owner's SHARED / MENTIONED / READ BY footer (nil when it could not be read, or nothing shows).
+    public var footer: RefFooter?
+    /// Item 18: a Handbook page's revisions, newest first, for the picker (empty for any other kind).
+    public var revisions: [RefRevisionChoice] = []
+    /// Item 18: the MergeRow chips of an item's diff (its check, its merge request and where it stands).
+    public var mergeChips: [RefMergeChip] = []
+    /// Item 18: the note strip of the step shown, when a show answer opened it (gated; nil otherwise).
+    public var stepNote: String?
+    public init(header: RefHeader, content: RefContent, footer: RefFooter? = nil) { self.header = header; self.content = content; self.footer = footer }
 }
 
 /// What a render needs beyond the store: the owner's stored secret values (from the injected `AppModel.secretVault`, never the
@@ -106,8 +114,23 @@ public enum RefBodies {
         }.value
     }
 
-    /// `body(for:)`, synchronously (the caller is already off the main actor).
+    /// `body(for:)`, synchronously (the caller is already off the main actor). Final wave B6 (item 18): a body that drew something
+    /// carries the owner's footer, a Handbook page its revisions and an item's diff its MergeRow chips; reading any of them
+    /// failing leaves it out (never the body).
     public static func bodyNow(for resolved: ResolvedRef, store: Store, companyId: String, context ctx: RefRenderContext, via: String?) throws -> RefBody {
+        var body = try contentBody(for: resolved, store: store, companyId: companyId, context: ctx, via: via)
+        if case .unavailable = body.content { return body }
+        let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
+        let ref = resolved.ref
+        if let footer = try? footer(for: ref, store: store, companyId: companyId, ctx: ctx, gate: gate), !footer.isEmpty { body.footer = footer }
+        if case .kb = body.content { body.revisions = (try? kbRevisions(path: ref.id, store: store, companyId: companyId, ctx: ctx, gate: gate)) ?? [] }
+        if ref.kind == .diff, let key = ref.itemKey ?? (ref.id.isEmpty ? nil : ref.id) {
+            body.mergeChips = (try? mergeChips(itemKey: key, store: store, companyId: companyId, gate: gate)) ?? []
+        }
+        return body
+    }
+
+    static func contentBody(for resolved: ResolvedRef, store: Store, companyId: String, context ctx: RefRenderContext, via: String?) throws -> RefBody {
         let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
         guard resolved.visibility == .full, resolved.state != .purged else {
             return RefBody(header: RefHeader(title: "", subtitle: "", chips: [], actions: []), content: .unavailable(unavailableText))
@@ -189,9 +212,8 @@ public enum RefBodies {
                 }
                 let backlinks = try store.backlinks(companyId: companyId, ref: ref, reader: .owner)
                 try read()
-                var markdown = cut(view.text)
                 // I4: the renderer's plain-text projection is what the owner reads; a value it joins withholds the page whole.
-                if gate.holdsSecret(markdown) || gate.holdsSecret(String(SafeMarkdown.render(markdown).characters)) { markdown = withheldText }
+                let markdown = kbMarkdown(view.text, gate: gate)
                 return RefBody(header: header(hasHidden: InvisibleMarkers.holdsHidden(markdown)),
                                content: .kb(markdown: markdown, revision: String(view.revision), backlinks: backlinks))
             case .preview:
@@ -348,13 +370,7 @@ public enum RefBodies {
         // M7: a note holding a value (as written, or in any spelling the gate checks) is withheld whole, as the engine does.
         let note = gate.holdsSecret(message.text) ? ShowLimits.withheldNote : message.text
         // I2: the per-ref notes (agent-written) gated as final strings, impersonation flagged; the refs lose the note parameter.
-        let sender = Sender.agent(message.senderId)
-        let refNotes: [String?] = refs.map { ref in
-            guard let raw = ref.params["note"], !raw.isEmpty else { return nil }
-            guard let shown = gate.final(raw, max: ShowLimits.refNoteMax, inert: true) else { return ShowLimits.withheldNote }
-            let flagged = OwnerImpersonation.flags(text: shown, sender: sender) ? OwnerImpersonation.digestPrefix + shown : shown
-            return gate.holdsSecret(flagged) ? ShowLimits.withheldNote : flagged
-        }
+        let refNotes = Self.refNotes(refs, senderId: message.senderId, gate: gate)
         let refs = refs.map(OpenedRef.stripped)
         // Item 27 (C7a M5): the chips' labels, gated final strings (never the kind alone unless the canonical holds a value).
         let refLabels = refs.map { RefChipLabel.text(for: $0, gate: gate) }
