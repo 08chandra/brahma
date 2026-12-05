@@ -2154,6 +2154,19 @@ enum Migrations {
             // Plan X1 Task 9 (Ruling 56 m4): an item's gateway dollars are read on every budget step (`Store.itemUsage`).
             try db.create(index: "gatewayCharge_company_item", on: "gatewayCharge", columns: ["companyId", "itemId"])
         }
+        m.registerMigration("vX1-pacing") { db in
+            // Plan X1 Task 15 (Ruling 77): a company's daily-share closure, the one state the engine and every reader use. It
+            // holds until `reopensAt` (the owner's next midnight when it closed), or until the day's baseline drops below
+            // `baseline` (the weekly window reset).
+            try db.create(table: "dailyShareClosure") { t in
+                t.primaryKey("companyId", .text).references("company", onDelete: .cascade)
+                t.column("closedAt", .datetime).notNull()
+                t.column("reopensAt", .datetime).notNull()
+                t.column("baseline", .double).notNull()
+                t.column("baselineDate", .text).notNull()
+                t.column("reason", .text).notNull()
+            }
+        }
     }
 }
 

@@ -62,6 +62,8 @@ struct RestoreCarry {
     /// was recorded after the snapshot is still there; without its row it would read unverified, and a later turn reaching it
     /// could become its first recorder.
     var commitAuthors: [CommitAuthor] = []
+    /// Plan X1 Task 15 (Ruling 77): the live daily-share closures. A restore never reopens a closure that is closed live.
+    var dailyShareClosures: [DailyShareClosure] = []
 
     /// A row of C4b's `turnCommit`.
     struct CommitAuthor { var companyId: String, sha: String, itemId: String?, agentId: String, turnId: String?, createdAt: Date }
@@ -141,6 +143,9 @@ struct RestoreCarry {
                 CommitAuthor(companyId: $0["companyId"], sha: $0["sha"], itemId: $0["itemId"], agentId: $0["agentId"], turnId: $0["turnId"],
                              createdAt: $0["createdAt"])
             }
+        }
+        if try has("dailyShareClosure") {
+            c.dailyShareClosures = try DailyShareClosure.fetchAll(db)
         }
         return c
     }
@@ -433,6 +438,18 @@ struct RestoreCarry {
         try carryRestoreEpochs(c.restoreEpochs, into: db)
         try carryItemCommitTaints(c.itemCommitTaints, into: db)
         try carryCommitAuthors(c.commitAuthors, into: db)
+        try carryDailyShareClosures(c.dailyShareClosures, into: db)
+    }
+
+    /// Plan X1 Task 15 (Ruling 77): the stricter closure wins — a live closure comes back unless the snapshot holds one for the
+    /// same company that reopens later (when its company is in the snapshot).
+    static func carryDailyShareClosures(_ rows: [DailyShareClosure], into db: Database) throws {
+        guard !rows.isEmpty, try db.tableExists("dailyShareClosure") else { return }
+        for r in rows {
+            guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM company WHERE id = ?", arguments: [r.companyId]) ?? 0 > 0 else { continue }
+            if let held = try DailyShareClosure.fetchOne(db, key: r.companyId), held.reopensAt >= r.reopensAt { continue }
+            try r.save(db)
+        }
     }
 
     /// C4b fix round 1 (I-1): the live database's commit-author rows come back (when their company is in the snapshot). The

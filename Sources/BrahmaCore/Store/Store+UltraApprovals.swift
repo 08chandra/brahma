@@ -114,7 +114,9 @@ extension Store {
             g.allowedWeek = pace.allowed
         }
         g.pacedFiveHour = preset.fiveHourThreshold
-        g.dailyShareLeft = dailyShareReading(company, preset: preset, info: info, now: now)?.left
+        // A stored closure leaves no room today, whatever the latest reading says (Ruling 77).
+        g.dailyShareLeft = activeDailyShareClosure(companyId: company.id, preset: preset, now: now) != nil ? 0
+            : dailyShareReading(company, preset: preset, info: info, now: now)?.left
         g.openReservationLE = openReservationLE()
         g.allowanceLeftLE = (try? ultraAllowance(companyId: company.id, now: now))?.leftLE
         let today = (try? ultraRunsToday(companyId: company.id, now: now)) ?? (all: 0, full: 0)

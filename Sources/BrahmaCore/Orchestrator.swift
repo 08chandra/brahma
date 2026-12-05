@@ -65,10 +65,6 @@ public actor Orchestrator {
     var subscriptionOpenByCompany: [String: Bool] = [:]
     /// Companies whose provider-policy closure was logged (cleared when the subscription is allowed again).
     var loggedPolicyClosed = Set<String>()
-    /// Plan X1 Task 15: companies whose daily-share closure was logged (cleared when it reopens).
-    var loggedDailyClosed = Set<String>()
-    /// Plan X1 Task 15 (fix round 1): the daily-share closures in force, sticky until the owner's midnight.
-    nonisolated let dailyClosures = DailyClosures()
     /// Whether this engine has put `running` probe requests of an earlier engine back in the queue (its first probe pass).
     var modelProbeRecovered = false
     /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
@@ -744,7 +740,8 @@ public actor Orchestrator {
                 // Only a fallback company's holds are the subscription's (an api-key company's are its caps', which keep to their reset).
                 if c.billingMode == .fallback { releaseUsageHolds(companyId: c.id, now: now) }
                 loggedPaceClosed.remove(c.id)
-                loggedDailyClosed.remove(c.id)
+                // Task 15: the daily share never applies to a company on its key (round-1 re-review); a stored closure goes.
+                clearDailyShareClosure(companyId: c.id)
                 continue
             case .capReached(let until, let text):
                 // A reached cap is the company's usage closure (`brahma why` and the activity line say which).

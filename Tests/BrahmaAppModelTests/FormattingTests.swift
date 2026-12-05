@@ -33,6 +33,30 @@ import Foundation
         #expect(UsageText.line(info(f: 0.38, s: 0.12, resets: at(8)), now: now, timeZone: .gmt) == "5h 38% · 7d 12%")
     }
 
+    /// Plan X1 Task 15 (fix round 2): the app names the preset and shows the engine's persisted daily-share closure — never for
+    /// a company on an API key, which the daily share does not hold.
+    @Test func appShowsThePresetAndTheClosure() throws {
+        let store = try Store.inMemory()
+        let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+        let now = Date()
+        let reopens = Date(timeIntervalSince1970: (now.timeIntervalSince1970 + 3 * 3600).rounded(.down))   // whole seconds: stored exactly
+        try store.closeDailyShare(DailyShareClosure(companyId: company.id, closedAt: now, reopensAt: reopens, baseline: 0.2,
+                                                    baselineDate: DailyShare.day(now, timeZone: store.ownerTimeZone()), reason: "daily share used"))
+        let w = try WorkSnapshot.load(store: store, companyId: company.id)
+        #expect(w.pacing.name == .conservative)
+        #expect(w.dailyShareClosure?.reopensAt == reopens)
+        #expect(UsageText.gateLine(nil, mode: .max, now: now, timeZone: .gmt, preset: w.pacing, reserve: w.pacedReserve,
+                                   dailyShareReopens: w.dailyShareClosure?.reopensAt)
+            == "Today's share of the weekly limit is used — new turns resume at \(TimeText.hm(reopens, timeZone: .gmt))")
+        try store.setPacingPreset(.full)
+        let full = try WorkSnapshot.load(store: store, companyId: company.id)
+        #expect(full.pacing.name == .full && full.dailyShareClosure == nil, "full has no daily share")
+        try store.setPacingPreset(.conservative)
+        try store.setProviderCaps(ProviderCaps(monthlyUSD: 10), companyId: company.id, provider: "anthropic")
+        try store.setBillingMode(.apiKey, companyId: company.id)
+        #expect(try WorkSnapshot.load(store: store, companyId: company.id).dailyShareClosure == nil, "an api-key company is never held")
+    }
+
     @Test func usageGateLine() {
         let now = at(10)
         let rejected = info(status: "rejected", f: 0.5, s: 0.5, resets: at(14))

@@ -365,7 +365,7 @@ extension AppModel {
         let usage = snapshot.usage, mode = selectedCompany?.company.usageMode ?? .balanced
         // Plan X1 Task 15: the gate as the usage step applies it under the pacing preset.
         let preset = snapshot.work.pacing, reserve = snapshot.work.pacedReserve
-        let dailyClosed = snapshot.work.dailyShare?.decision
+        let dailyClosed = snapshot.work.dailyShareClosure.map { UsageDecision.closed(until: $0.reopensAt) }
         do {
             let (chips, usageLine) = try await Task.detached { () -> ([WaitingChip], OwnerRequestUsage) in
                 let known = try store.knownSecretValues(companyId: companyId, vault: vault)

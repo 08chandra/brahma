@@ -21,6 +21,10 @@ struct Status: ParsableCommand {
             if c.ownerReserve != nil, let pace = store.pacedPace(c, preset: preset, info: try store.latestRateLimit(), now: Date()) {
                 header += "  7D \(pace.text) (reserve \(Int((store.pacedReserve(c, preset: preset) * 100).rounded()))%)"
             }
+            // Ruling 77: the persisted daily-share closure, as the engine holds it and `brahma why` names it.
+            if let closure = store.dailyShareClosureInForce(c, preset: preset, now: Date()) {
+                header += "  " + DailyShare.pausedText(resumes: store.formatTime(closure.reopensAt))
+            }
             print(safe(header))
             print("  inbox: \(try store.ownerWaitingCount(companyId: c.id)) waiting")
             print("  merge queue: \(try store.mergeRequests(companyId: c.id, statuses: [.queued, .running, .landing], limit: 1000).count) open")

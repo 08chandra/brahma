@@ -59,6 +59,8 @@ public struct Digest: Equatable, Sendable {
     public var weekCostUSD = 0.0
     public var sevenDayUtilization: Double?
     public var paceText: String?
+    /// Plan X1 Task 15 (Ruling 77): the company's daily-share closure in force, as `brahma why` says it.
+    public var dailyShareText: String?
     /// Share of the week's list-equivalent cost per mode, in `WorkMode.allCases` order. Nil when nothing was costed.
     public var modeSplit: [(mode: WorkMode, percent: Int)]?
     public var ultraLines: [String] = []
@@ -109,6 +111,7 @@ public struct Digest: Equatable, Sendable {
         if let u = sevenDayUtilization {
             out.append("- 7-day usage \(Int((u * 100).rounded()))%" + (paceText.map { " (\($0))" } ?? ""))
         }
+        if let dailyShareText { out.append("- " + MarkdownEscape.inline(dailyShareText, limit: 120)) }
         if let split = modeSplit {
             out.append("- By mode: " + split.map { "\($0.mode.title) \($0.percent)%" }.joined(separator: " · "))
         }
@@ -138,7 +141,9 @@ public enum DigestBuilder {
         let week = weekStart(now: now, tz: tz)
         let share = store.weeklyShare()
         let preset = store.activePacing()   // Plan X1 Task 15: the pace under the pacing preset, which the digest names
+        let closure = store.dailyShareClosureInForce(company, preset: preset, now: now)
         var digest = Digest(companyName: company.name, date: now, timeZone: tz, periodStart: since, periodEnd: now)
+        digest.dailyShareText = closure.map { DailyShare.pausedText(resumes: store.formatTime($0.reopensAt)) }
 
         try store.writer.read { db in
             // Needs you: asks waiting on the owner, grouped by kind.

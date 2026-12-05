@@ -358,18 +358,90 @@ import Testing
         #expect(try inputs().fiveHourHigh == ModePolicy.fiveHourHigh)
     }
 
-    /// Important 4: `brahma why` names a closed daily share in plain words.
-    @Test func whyNamesTheDailyShare() async throws {
+    /// Fix round 2 (Ruling 77): `brahma why` and the digest read the ONE persisted closure: named, with its midnight, while the
+    /// latest reading has no weekly figure; gone under standard.
+    @Test func whyNamesTheClosureWithoutAWeeklyFigure() async throws {
         let w = try world(.conservative)
+        awayFromMidnight(w)
         let c = try w.company("Acme", mode: .max)
         try weekly(w, 0.20)
         try weekly(w, 0.40)
+        await w.orchestrator.tick()
+        let closure = try #require(try w.store.dailyShareClosure(companyId: c.id))
         let zone = try #require(TimeZone(identifier: "UTC"))
-        let resumes = w.store.formatTime(DailyShare.nextMidnight(w.clock.now, timeZone: zone))
+        #expect(closure.reopensAt == DailyShare.nextMidnight(w.clock.now, timeZone: zone))
+        #expect(closure.baseline == 0.20 && closure.reason.hasPrefix("daily share used ("))
+        // The digest names the preset with the weekly pace.
+        let paced = try DigestBuilder.build(store: w.store, companyId: c.id, since: w.clock.now.addingTimeInterval(-86_400), now: w.clock.now, tz: zone)
+        #expect(paced.markdown.contains("conservative pacing"), "\(paced.markdown)")
+        try w.store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
+                                                fiveHourUtilization: 0.1, sevenDayUtilization: nil, observedAt: w.clock.now))
+        let text = "paused: today's share of the weekly limit is used; resumes \(w.store.formatTime(closure.reopensAt))"
         let why = try w.store.stallReport(companyId: c.id, now: w.clock.now)
-        #expect(why.reasons.first == "paused: today's share of the weekly limit is used; resumes \(resumes)", "\(why.reasons)")
+        #expect(why.reasons.first == text, "\(why.reasons)")
+        let digest = try DigestBuilder.build(store: w.store, companyId: c.id, since: w.clock.now.addingTimeInterval(-86_400), now: w.clock.now, tz: zone)
+        #expect(digest.dailyShareText == text)
+        #expect(digest.markdown.contains("- " + text), "\(digest.markdown)")
         try w.store.setPacingPreset(.standard)
         #expect(!(try w.store.stallReport(companyId: c.id, now: w.clock.now)).reasons.contains { $0.contains("today's share") })
+        #expect(try DigestBuilder.build(store: w.store, companyId: c.id, since: w.clock.now, now: w.clock.now, tz: zone).dailyShareText == nil)
+    }
+
+    /// Fix round 2 (Ruling 77): a closure survives an engine restart (a new orchestrator on the same store), even when the next
+    /// reading has no weekly figure; it holds until the owner's midnight.
+    @Test func closureSurvivesAnEngineRestart() async throws {
+        let w = try world(.conservative)
+        awayFromMidnight(w)
+        let c = try w.company("Acme", mode: .max)
+        let a = try w.hire(c, "eng", role: "engineer")
+        try weekly(w, 0.20)
+        try weekly(w, 0.40)
+        await w.orchestrator.tick()
+        #expect(try w.store.dailyShareClosure(companyId: c.id) != nil)
+        _ = await w.orchestrator.shutdown()
+        // The engine restarts on the same store, and the latest reading has no weekly figure.
+        let restarted = try World(store: w.store)
+        try w.store.setPacingPreset(.conservative)
+        restarted.clock.advance(w.clock.now.timeIntervalSince(restarted.clock.now))
+        try w.store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
+                                                fiveHourUtilization: 0.1, sevenDayUtilization: nil, observedAt: restarted.clock.now))
+        try restarted.dm(c, a)
+        try await restarted.cycle()
+        try await restarted.cycle()
+        #expect(restarted.fake.requests.isEmpty, "still closed after the restart")
+        #expect(restarted.orchestrator.dailyShareClosed(companyId: c.id, now: restarted.clock.now))
+        // The owner's midnight reopens it.
+        let zone = try #require(TimeZone(identifier: "UTC"))
+        restarted.clock.advance(DailyShare.nextMidnight(restarted.clock.now, timeZone: zone).timeIntervalSince(restarted.clock.now) + 60)
+        try await restarted.cycle()
+        #expect(restarted.fake.requests.map(\.agent.name) == ["eng"])
+        #expect(try w.store.dailyShareClosure(companyId: c.id) == nil, "cleared at midnight")
+    }
+
+    /// Fix round 2 (Ruling 77): a restore never reopens a closure closed live — the stricter (later-reopening) one wins, and a
+    /// closure of a company the snapshot lacks is not carried.
+    @Test func restoreKeepsTheStricterClosure() throws {
+        let store = try Store.inMemory()
+        let root = try tempDir()
+        let acme = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: root)
+        let beta = try store.createCompany(name: "Beta", goal: "g", workspacesRoot: root)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func closure(_ id: String, _ hours: Double) -> DailyShareClosure {
+            DailyShareClosure(companyId: id, closedAt: now, reopensAt: now.addingTimeInterval(hours * 3600), baseline: 0.2,
+                              baselineDate: "2027-01-15", reason: "daily share used")
+        }
+        try store.closeDailyShare(closure(acme.id, 1))          // the snapshot's, older
+        try store.closeDailyShare(closure(beta.id, 9))          // the snapshot's, stricter than live
+        try store.writer.write { db in
+            try RestoreCarry.carryDailyShareClosures([closure(acme.id, 6), closure(beta.id, 2), closure("gone", 9)], into: db)
+        }
+        #expect(try store.dailyShareClosure(companyId: acme.id)?.reopensAt == now.addingTimeInterval(6 * 3600), "live is stricter")
+        #expect(try store.dailyShareClosure(companyId: beta.id)?.reopensAt == now.addingTimeInterval(9 * 3600), "the snapshot is")
+        #expect(try store.dailyShareClosure(companyId: "gone") == nil)
+        // A snapshot's baseline of another day never reads as a weekly reset.
+        #expect(closure(acme.id, 6).holds(now: now, dayStart: Store.DayStart(util: 0.01, date: "2027-01-14")))
+        #expect(!closure(acme.id, 6).holds(now: now, dayStart: Store.DayStart(util: 0.01, date: "2027-01-15")))
+        #expect(!closure(acme.id, 6).holds(now: now.addingTimeInterval(6 * 3600), dayStart: nil))
     }
 
     /// Important 3: Ultra's gates read the preset — its five-hour threshold lowers gate 6, its reserve and burst gate 5's weekly
@@ -406,5 +478,42 @@ import Testing
         #expect(UltraGate.failures(.full, g).map(\.reason) == ["today's share of the weekly limit is used"])
         g.dailyShareLeft = 0.01          // $15 is 1.5% of the week: more than today's room
         #expect(UltraGate.failures(.full, g).first?.reason.hasPrefix("the run would pass today's share") == true)
+    }
+
+    /// Round-1 re-review: `brahma why` says when the preset's turn ceiling, full with other companies' turns, is why a company
+    /// runs nothing.
+    @Test func whyNamesAFullCeiling() async throws {
+        let w = try world(.conservative)
+        let acme = try w.company("Acme", mode: .max), beta = try w.company("Beta", mode: .max)
+        let hold = Gate()
+        w.fake.defaultScript = .init(gate: hold)
+        for n in ["a", "b"] { try w.dm(acme, try w.hire(acme, n, role: "engineer")) }
+        await w.orchestrator.tick()
+        #expect(await eventually { w.fake.requests.count == 2 })
+        try w.dm(beta, try w.hire(beta, "c", role: "engineer"))
+        await w.orchestrator.tick()
+        let why = try w.store.stallReport(companyId: beta.id, now: w.clock.now)
+        #expect(why.reasons.contains("pacing conservative: at most 2 turns at once across all companies (2 running)"), "\(why.reasons)")
+        #expect(!(try w.store.stallReport(companyId: acme.id, now: w.clock.now)).reasons.contains { $0.hasPrefix("pacing ") },
+                "a company with turns running is not held by the ceiling")
+        hold.open()
+        try await w.orchestrator.waitUntilIdle(timeout: .seconds(300))
+    }
+
+    /// Round-1 re-review: the daily share never holds a company on its key — a fallback company switching to its key drops the
+    /// stored closure, so its gateway turns never read a closed pace.
+    @Test func keyTurnsNeverSeeTheDailyShare() async throws {
+        let w = try world(.conservative)
+        awayFromMidnight(w)
+        let c = try w.company("Acme", mode: .max)
+        try weekly(w, 0.20)
+        try weekly(w, 0.40)
+        await w.orchestrator.tick()
+        #expect(try w.store.dailyShareClosure(companyId: c.id) != nil)
+        try w.store.setProviderCaps(ProviderCaps(monthlyUSD: 100), companyId: c.id, provider: "anthropic")
+        try w.store.setBillingMode(.apiKey, companyId: c.id)
+        await w.orchestrator.tick()
+        #expect(try w.store.dailyShareClosure(companyId: c.id) == nil, "a company on its key holds no closure")
+        #expect(try w.store.stallReport(companyId: c.id, now: w.clock.now).reasons.allSatisfy { !$0.contains("today's share") })
     }
 }

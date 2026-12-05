@@ -75,10 +75,18 @@ extension Store {
         }
         var report = StallExplainer.explain(input, timeZone: ownerTimeZone(), now: now)
         // Plan X1 Task 15: a closed daily share (conservative pacing), in plain words, first among the usage reasons.
-        if let company = try company(id: companyId), company.billingMode != .apiKey, !onKey,
-           let reading = dailyShareReading(company, preset: preset, info: try latestRateLimit(), now: now),
-           case .closed(let until) = reading.decision {
-            report.reasons.insert(DailyShare.pausedText(resumes: formatTime(until)), at: 0)
+        // The persisted closure the engine made (Ruling 77): named even while the latest reading has no weekly figure.
+        if let company = try company(id: companyId), let closure = dailyShareClosureInForce(company, preset: preset, now: now) {
+            report.reasons.insert(DailyShare.pausedText(resumes: formatTime(closure.reopensAt)), at: 0)
+        }
+        // Round-1 re-review: the preset's turn ceiling, when it is full and this company runs nothing.
+        if let ceiling = preset.concurrency, input.running == 0 {
+            let total = try writer.read { db in
+                try Agent.filter(Column("state") == AgentState.running.rawValue).fetchCount(db)
+            }
+            if total >= ceiling {
+                report.reasons.append("pacing \(preset.name.rawValue): at most \(ceiling) turns at once across all companies (\(total) running)")
+            }
         }
         // Plan X1 Task 14: billing — the provider policy, and every reached cap (`<provider> daily cap reached ($x of $y); resets
         // <time>`), a usage closure of the company's gateway turns.

@@ -43,11 +43,11 @@ public struct WorkSnapshot: Equatable, Sendable {
     public var reservedCategories: [String] = []
     /// The 7-day pace, nil until a usage reading exists (under the pacing preset's reserve and burst).
     public var pace: Pace?
-    /// Plan X1 Task 15: the owner-wide pacing preset, the company's weekly reserve under it, and today's daily share (nil: none
-    /// applies, or no reading today).
+    /// Plan X1 Task 15: the owner-wide pacing preset, the company's weekly reserve under it, and its daily-share closure in
+    /// force (the persisted state the engine holds, Ruling 77; nil: none).
     public var pacing: PacingPreset = .standard
     public var pacedReserve: Double = UsageGate.defaultReserve
-    public var dailyShare: DailyShare.Reading?
+    public var dailyShareClosure: DailyShareClosure?
     /// $LE by work mode over the last 7 days.
     public var costByMode: [String: Double] = [:]
     /// The Budget view's Advanced row (Task 14u): `Ultra allowance <share>% of share · used <u>%`.
@@ -109,7 +109,7 @@ public struct WorkSnapshot: Equatable, Sendable {
         w.pacing = store.activePacing()
         w.pacedReserve = store.pacedReserve(company, preset: w.pacing)
         w.pace = store.pacedPace(company, preset: w.pacing, info: info, now: now)
-        w.dailyShare = store.dailyShareReading(company, preset: w.pacing, info: info, now: now)
+        w.dailyShareClosure = store.dailyShareClosureInForce(company, preset: w.pacing, now: now)
         w.costByMode = try store.costByMode(companyId: companyId, since: now.addingTimeInterval(-7 * 86_400))
         w.ultraAllowance = UltraAllowanceText.line(share: company.ultraShare, allowance: try store.ultraAllowance(companyId: companyId, now: now))
         if let reported = try store.latestProbe()?.reportedSubscription, let tier = PlanTier(reportedSubscription: reported),

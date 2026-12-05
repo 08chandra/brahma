@@ -90,4 +90,40 @@ import Testing
         #expect(r.status == 1); #expect(r.stderr.contains("owner key missing or invalid"), "\(r.stderr)")
         #expect(try runBrahma(["settings", "pacing"], home: nokey.url).status == 0)
     }
+
+    /// Fix round 2 (Ruling 77): `brahma status` and `brahma why` show the one persisted closure the engine holds.
+    @Test func statusAndWhyShowThePersistedClosure() throws {
+        let owner = try OwnerTestHome(); let home = owner.url
+        #expect(try runBrahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
+        let store = try Store(path: ownerPaths(home).database.path)
+        let id = try #require(try store.companies().first?.id)
+        let now = Date()
+        let reopens = Date(timeIntervalSince1970: (now.timeIntervalSince1970 + 3 * 3600).rounded(.down))
+        try store.closeDailyShare(DailyShareClosure(companyId: id, closedAt: now, reopensAt: reopens, baseline: 0.2,
+                                                    baselineDate: DailyShare.day(now, timeZone: store.ownerTimeZone()), reason: "daily share used"))
+        let text = "paused: today's share of the weekly limit is used; resumes \(store.formatTime(reopens))"
+        let status = try runBrahma(["status"], home: home)
+        #expect(status.status == 0, "\(status.stderr)")
+        #expect(status.stdout.contains("Acme [acme]") && status.stdout.contains(text), "\(status.stdout)")
+        #expect(status.stdout.contains("pacing conservative"), "\(status.stdout)")
+        let why = try runBrahma(["why", "acme"], home: home)
+        #expect(why.stdout.contains(text), "\(why.stdout) \(why.stderr)")
+        #expect(why.stdout.contains("\npacing conservative\n"), "why always names the preset: \(why.stdout)")
+        // Under standard there is no daily share: neither shows it.
+        try store.setPacingPreset(.standard)
+        #expect(!(try runBrahma(["status"], home: home).stdout.contains("today's share")))
+    }
+
+    /// Round-1 re-review: the saved doctor report's `pacing` item follows `brahma settings pacing`.
+    @Test func savedDoctorItemFollowsTheChange() throws {
+        let owner = try OwnerTestHome(); let home = owner.url
+        let store = try Store(path: ownerPaths(home).database.path)
+        try store.saveProbe(DoctorReport(cliVersion: "2.1.312", items: [DoctorItem(name: "version", status: .pass, detail: "2.1.312"),
+                                                                        Doctor.pacingItem(.conservative, ownerReserve: 0.3)],
+                                         checkedAt: Date()))
+        #expect(try runBrahma(["settings", "pacing", "full"], home: home).status == 0)
+        let items = try #require(try store.latestProbe()).items
+        #expect(items.first { $0.name == "pacing" } == Doctor.pacingItem(.full, ownerReserve: 0.3))
+        #expect(items.first { $0.name == "version" }?.status == .pass, "the rest of the report is kept")
+    }
 }

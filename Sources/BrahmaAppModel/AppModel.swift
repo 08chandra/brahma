@@ -214,7 +214,7 @@ public final class AppModel {
     public var usageGateLine: String? {
         guard let mode = selectedCompany?.company.usageMode else { return nil }
         return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone, preset: snapshot.work.pacing,
-                                  reserve: snapshot.work.pacedReserve, dailyShare: snapshot.work.dailyShare)
+                                  reserve: snapshot.work.pacedReserve, dailyShareReopens: snapshot.work.dailyShareClosure?.reopensAt)
     }
 
     // MARK: Restore
