@@ -76,8 +76,8 @@ struct ChangesWorld {
 /// `eventually` for an async condition (an actor's state).
 @MainActor
 func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -> Bool) async throws {
-    let deadline = AwakeTime.now + timeout
-    while AwakeTime.now < deadline {
+    var budget = PollBudget(timeout)
+    while budget.more() {
         if try await cond() { return }
         try await Task.sleep(for: .milliseconds(20))
     }
@@ -93,7 +93,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
                        setById: "a1", createdAt: .now, updatedAt: .now)
     }
 
-    @Test func changesTabAppearsWithWorktrees() throws {
+    @Test func changesTabAppearsWithWorktrees() async throws {
         #expect(PreviewTabID.changes == "changes")
         var p = PreviewSnapshot.empty
         p.surfaces = [Self.surface("s1", "web")]
@@ -118,7 +118,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(PreviewBody.changes == PreviewBody.changes)
 
         // From a real company: the snapshot lists the leased worktrees that are in place, and none once the lease is gone.
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let loaded = try PreviewSnapshot.load(store: cw.w.store, company: cw.w.company)
         #expect(loaded.worktreeKeys == [cw.key])
         #expect(try PreviewSnapshot.load(store: cw.w.store, company: try RefWorld().company).worktreeKeys.isEmpty)
@@ -162,7 +162,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     }
 
     @Test func selectingRowOpensLiveDiff() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try await cw.publish()
         let suite = TestDefaults.make("changes")
         let (m, live) = try cw.model(defaults: suite)
@@ -198,7 +198,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     }
 
     @Test func compareModePickerListsRevisions() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let (m, live) = try cw.model()
         m.start()
         m.select(cw.key)
@@ -226,7 +226,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     }
 
     @Test func liveYieldKeepsScrollStop() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
@@ -264,7 +264,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     }
 
     @Test func subscribesOnlyWhileVisible() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let (m, live) = try cw.model()
         m.select(cw.key)
         try await Task.sleep(for: .milliseconds(150))
@@ -308,7 +308,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     }
 
     @Test func commentMarkersPlaced() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
@@ -361,7 +361,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
 
         // Through the app: an invalid draft posts nothing; without an owner principal the review is refused before any write;
         // a valid one writes exactly one comment row and the model lists it.
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let app = await cw.w.app()
         let changes = try #require(app.changes)
         app.apply(.changes(key: cw.key))
@@ -392,7 +392,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     }
 
     @Test func changedSinceShownFlag() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let app = await cw.w.app()
         let changes = try #require(app.changes)
         // A live diff ref opened in the OPENED tab renders through the changes model (the engine's gated snapshot, live).
@@ -440,7 +440,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// ZWSP or bidi name is refused by the engine's walk (`SafeFS.checkComponent`): the whole live diff reads as unavailable, never
     /// as a live diff with a mislabelled file.
     @Test func hostilePathsKeepHunksAndComments() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let hostile = ["src/we ird.ts", "src/caf\u{E9}.ts", "src/two  spaces.ts", "src/qu\"ote.ts"]
         for (i, p) in hostile.enumerated() { try cw.write(p, "line \(i)\n") }
         try await cw.publish()
@@ -488,7 +488,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(ChangesTabModel.backoff(0) == .milliseconds(500) && ChangesTabModel.backoff(40) <= .seconds(30))
         #expect(ChangesTabModel.backoff(4) == .seconds(4) && ChangesTabModel.backoff(5) == .seconds(8))
         #expect(ChangesTabModel.maxRetries == 5)
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try await cw.publish()
         let (m, live) = try cw.model()
         m.start()
@@ -532,7 +532,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// I-3: the board reloads on the model's own cadence (the engine's idle interval), never on the app tick.
     @Test func boardReloadsOffTheTick() async throws {
         #expect(ChangesTabModel.boardInterval == ChangesLimits.idleInterval)
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let app = await cw.w.app()
         let changes = try #require(app.changes)
         #expect(changes.boardLoads == 0)
@@ -556,7 +556,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// (the one trailing CR of a CRLF line is the parser's line ending; a doubled or mid-line CR is shown) and raise the HIDDEN
     /// CHARACTERS chip, and the chips follow the stream.
     @Test func taintedLiveDiffShowsGatedChips() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         // M-8 (core case): a stored value that matches no secret pattern — built at runtime (C5b-4) — is withheld only because the
         // subscription's known values reached the gate.
         let secret = ["plum", "orchard", String(UInt64.random(in: 1_000_000...9_999_999))].joined(separator: "-")
@@ -623,7 +623,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// Ruling C6b-1: the OPENED header of a tainted live diff never shows less than the static TAINTED warning — before the first
     /// snapshot, while live (exactly one chip, the model's), and after the stream ends.
     @Test func taintedChipNeverDrops() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try cw.w.store.recordTaintedCommits(companyId: cw.w.company.id, itemId: cw.w.item.id, agentId: cw.w.eng1.id, turnId: nil, headBefore: cw.r1,
                                             headAfter: cw.r2, source: "docs.example.com", git: SafeGit(workspace: cw.w.workspace), now: cw.w.now)
         let app = await cw.w.app()
@@ -683,7 +683,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         try #require(appSections.files.count > 0)
         #expect(engineSections[0].hunks == ["@@ -0,0 +1 @@", "+x\r"] && engineSections[1].hunks.count == 2 && appSections.files[0].hunks[0].lines.count == 1)
         // A real snapshot names its sections, in the patch's order; the parse agrees and every file finds its section.
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try cw.write("A.txt", "x\r\n")   // sorts first: its CR-terminated last line precedes Sources/App.swift's `diff --git` (N-1)
         try cw.write("win.txt", "a\r\nb\r\n")
         try cw.write("src/caf\u{E9}.ts", "x\n")
@@ -804,7 +804,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// R2-2: the board loop holds the model only around its reload, never across its sleep: a running model dropped without
     /// `stop()` is freed long before the next `boardInterval`.
     @Test func droppedModelIsFreedDuringBoardSleep() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try await cw.publish()   // the board's reload reads this (no git of its own)
         weak var dropped: ChangesTabModel?
         do {
@@ -829,7 +829,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// retries after its backoff with a fresh subscription whose first good reading is live again, the retry forgotten. Only
     /// `maxRetries` ends in a row (`endedStreamIsNotLive`) reach the refusal.
     @Test func oneFailedReadingIsRetriedAndForgotten() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try await cw.publish()
         let (m, _) = try cw.model(retryDelay: ChangesTabModel.backoff)
         m.start()
@@ -860,9 +860,9 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     /// N3-1: a hunk's START lines are read by ONE parser on both sides (`DiffAnchoring.starts`: the first `-a[,b]` and `+c[,d]`
     /// right after `@@ `, up to the closing ` @@`), never from the function context git appends after it (a line of the agent's
     /// file); the snapshot's spans carry the engine's starts, so a parse that numbers a hunk from anywhere else is refused.
-    @Test func hunkStartsAgree() throws {
+    @Test func hunkStartsAgree() async throws {
         // Real git: the agent's first line `fn -1 +11` becomes the function context of the hunk around line 15.
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let original = ["fn -1 +11"] + (2...20).map { "    line \($0)" }
         _ = try RefWorld.write("src/fn.ts", original.joined(separator: "\n") + "\n", in: cw.wt)
         _ = try RefWorld.git(["add", "-A"], in: cw.wt)

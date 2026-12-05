@@ -21,7 +21,7 @@ import Foundation
     // MARK: Item 15 — R2-4
 
     @Test func refusedYieldIsNeverLive() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let app = await cw.w.app()
         let m = try #require(app.changes)
         m.select(cw.key)
@@ -56,7 +56,7 @@ import Foundation
     // MARK: Items 17 and 21 — C7c I-A
 
     @Test func showKeepsTheDraftAndSelectKeepsItsOwn() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let (m, _) = try cw.model()
         m.select(cw.key)
         let (good, _, parsed) = try Self.yields(cw)
@@ -79,7 +79,7 @@ import Foundation
     }
 
     @Test func backgroundAutoOpenLeavesTheChangesModelAlone() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let app = await cw.w.app()
         let m = try #require(app.changes)
         // The owner is on the CHANGES tab, writing a review on the world's item.
@@ -187,7 +187,7 @@ import Foundation
     // MARK: Item 19 — C7a m-3
 
     @Test func cutStaticDiffKeepsItsWarningChip() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         // 6 000 added lines: the engine cuts the patch at `SafeGit.maxDiffLines`; the body is marked cut and warns in its header.
         try RefWorld.write("src/big.ts", (1...6_000).map { "line \($0)" }.joined(separator: "\n") + "\n", in: cw.wt)
         let body = try RefBodies.bodyNow(for: try cw.w.resolve("\(cw.key):diff@worktree"), store: cw.w.store, companyId: cw.w.company.id,

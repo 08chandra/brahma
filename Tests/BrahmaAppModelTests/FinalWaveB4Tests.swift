@@ -19,7 +19,7 @@ import Foundation
     // MARK: B3 I-1
 
     @Test func reloadRefusalIsNeverLive() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let app = await cw.w.app()
         let m = try Self.refusingModel(cw)
         app.changes = m
@@ -47,8 +47,8 @@ import Foundation
 
     // MARK: B3 m-1
 
-    @Test func ambiguousDisplayPathGetsNoAnchor() throws {
-        let cw = try ChangesWorld()
+    @Test func ambiguousDisplayPathGetsNoAnchor() async throws {
+        let cw = try await ChangesWorld.make()
         let (m, _) = try cw.model()
         m.select(cw.key)
         // Two sections whose display paths collide (both withheld).

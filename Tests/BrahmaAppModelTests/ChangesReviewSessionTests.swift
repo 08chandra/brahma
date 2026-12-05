@@ -9,7 +9,7 @@ import Foundation
 /// only from the model (m-6); an alert another task raised is never replaced (m-5); the worktree nudger's root check (m-2).
 @MainActor @Suite(.scratch) struct ChangesReviewSessionTests {
     @Test func reviewDraftSurvivesYields() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try await cw.publish()
         let (m, _) = try cw.model()
         m.start()
@@ -50,7 +50,7 @@ import Foundation
     }
 
     @Test func postedReviewKeepsTheDraftOnRefusal() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         let app = await cw.w.app()
         let changes = try #require(app.changes)
         app.apply(.changes(key: cw.key))
@@ -90,7 +90,7 @@ import Foundation
     }
 
     @Test func liveYieldsScrollOnlyToAFollowedStop() async throws {
-        let cw = try ChangesWorld()
+        let cw = try await ChangesWorld.make()
         try await cw.publish()
         let (m, _) = try cw.model()
         m.start()

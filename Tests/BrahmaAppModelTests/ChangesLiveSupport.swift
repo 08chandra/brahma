@@ -140,6 +140,13 @@ final class ScriptedChanges: @unchecked Sendable {
     private static func id(_ key: String, _ compare: CompareMode) -> String { "\(key)|\(compare)" }
 }
 
+/// Final wave B5 (item 14): a world is built with dozens of git processes; built in a test's main-actor body they block every
+/// main-actor test of the suite (the full-suite starvation of C6b-3). `make()` builds it off the main actor, in the same task
+/// (a nonisolated async function: the test's scratch scope comes along), and hands it back.
+extension ChangesWorld: @unchecked Sendable {
+    static func make() async throws -> ChangesWorld { try ChangesWorld() }
+}
+
 extension ChangesWorld {
     /// The worktree's changes in `compare` now, read through real git off the main actor (under no budget), published as the
     /// loop's next reading of it. Call it before the first `select` of a compare, and after every edit a test wants yielded.

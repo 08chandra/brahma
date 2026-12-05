@@ -166,8 +166,8 @@ import Foundation
 
     /// I-1: the agent "now" live diff is the verified one, with the model's chips (UNCOMMITTED, LIVE, TAINTED…), never LIVE
     /// when refused.
-    @Test func agentNowLiveDiffIsVerifiedWithTheModelsChips() throws {
-        let c = try ChangesWorld()
+    @Test func agentNowLiveDiffIsVerifiedWithTheModelsChips() async throws {
+        let c = try await ChangesWorld.make()
         let body = try RefBodies.bodyNow(for: try c.w.resolve("@eng-1"), store: c.w.store, companyId: c.w.company.id,
                                          context: try c.w.renderContext(), via: nil)
         guard case .agentNow(let now) = body.content else {

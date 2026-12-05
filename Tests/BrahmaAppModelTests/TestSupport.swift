@@ -50,10 +50,28 @@ extension AppModel {
     }
 }
 
+/// Polls `cond` every 20 ms. It gives up only when `timeout` has passed AND the condition has had as many looks as that
+/// timeout nominally allows (a test starved of its actor under a loaded full suite gets its looks, not just wall time — final
+/// wave B5, C6b-3), or at ten times `timeout` whatever happened (a real hang still ends).
+struct PollBudget {
+    let deadline: SuspendingClock.Instant, hardStop: SuspendingClock.Instant, polls: Int
+    var done = 0
+    init(_ timeout: Duration) {
+        let now = AwakeTime.now
+        deadline = now + timeout; hardStop = now + timeout * 10
+        polls = max(1, Int(timeout / .milliseconds(20)))
+    }
+    mutating func more() -> Bool {
+        done += 1
+        let now = AwakeTime.now
+        return now < hardStop && (now < deadline || done < polls)
+    }
+}
+
 @MainActor
 func eventually(timeout: Duration = .seconds(60), _ cond: () throws -> Bool) async throws {
-    let deadline = AwakeTime.now + timeout
-    while AwakeTime.now < deadline {
+    var budget = PollBudget(timeout)
+    while budget.more() {
         if try cond() { return }
         try await Task.sleep(for: .milliseconds(20))
     }
