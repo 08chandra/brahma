@@ -15,7 +15,8 @@ struct ChangesWorld {
     let live: LiveHarness
     var key: String { w.item.key }
 
-    init() throws {
+    /// Final wave B6 (B5 re-review I-1): nonisolated, so `make()` really builds the world (dozens of git processes) off the main actor.
+    nonisolated init() throws {
         w = try RefWorld()
         live = LiveHarness(store: w.store)
         let (cId, itemId, eng1Id, now) = (w.company.id, w.item.id, w.eng1.id, w.now)
@@ -35,7 +36,7 @@ struct ChangesWorld {
         try RefWorld.write("Sources/App.swift", "let a = 1\n", in: wt)
     }
 
-    func addRun(commit: String, status: VerificationStatus, at: Date) throws {
+    nonisolated func addRun(commit: String, status: VerificationStatus, at: Date) throws {
         let (cId, itemId) = (w.company.id, w.item.id)
         try w.write { db in
             try VerificationRun(id: UUID().uuidString, companyId: cId, itemId: itemId, checkRevision: 0, scriptHash: "h", commit: commit, command: "true",
@@ -91,6 +92,25 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     static func surface(_ id: String, _ name: String) -> PreviewSurface {
         PreviewSurface(id: id, companyId: "c", name: name, position: 0, build: nil, run: "npm start", url: "http://127.0.0.1:{port}/", smoke: [],
                        setById: "a1", createdAt: .now, updatedAt: .now)
+    }
+
+    /// Final wave B6 (B5 re-review I-1): the world's dozens of git processes run off the main actor.
+    @Test func worldIsBuiltOffTheMainThread() async throws {
+        _ = try await ChangesWorld.make()
+        #expect(ChangesWorld.builtOnMainThread.last == false)
+    }
+
+    /// Final wave B6 (B5 re-review I-2): a sleep whose task is cancelled before it reaches the clock ends at once (thrown), never
+    /// waiting for an `advance` that may not come.
+    @Test func manualClockEndsASleepCancelledBeforeItRegisters() async throws {
+        let clock = ManualClock()
+        let task = Task.detached {
+            while !Task.isCancelled { await Task.yield() }
+            try await clock.sleep(for: .seconds(2))
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(clock.sleepers == 0)
     }
 
     @Test func changesTabAppearsWithWorktrees() async throws {

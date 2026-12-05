@@ -64,12 +64,15 @@ final class ManualClock: Clock, @unchecked Sendable {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
-                let due: Bool = lock.withLock {
-                    if deadline <= current { return true }
+                // Final wave B6 (B5 re-review I-2): a task cancelled before its sleep registers has already run `onCancel` (which
+                // found nothing to end), so it is checked here under the lock, as BrahmaCoreTests' ManualClock does.
+                let (due, cancelled): (Bool, Bool) = lock.withLock {
+                    if Task.isCancelled { return (true, true) }
+                    if deadline <= current { return (true, false) }
                     waiting.append(Sleeper(id: id, deadline: deadline, continuation: c))
-                    return false
+                    return (false, false)
                 }
-                if due { c.resume() }
+                if due { cancelled ? c.resume(throwing: CancellationError()) : c.resume() }
             }
         } onCancel: {
             // Only the cancelled task's sleep ends (another task's sleep on the same clock is its own).
@@ -142,9 +145,24 @@ final class ScriptedChanges: @unchecked Sendable {
 
 /// Final wave B5 (item 14): a world is built with dozens of git processes; built in a test's main-actor body they block every
 /// main-actor test of the suite (the full-suite starvation of C6b-3). `make()` builds it off the main actor, in the same task
-/// (a nonisolated async function: the test's scratch scope comes along), and hands it back.
+/// (a nonisolated async function: the test's scratch scope comes along), and hands it back. Final wave B6 (B5 re-review I-1):
+/// B5's `make()` inherited the type's main-actor isolation and so still ran on the main thread; `make()`, `ChangesWorld.init`
+/// and `RefWorld.init` (with its git helpers) are now `nonisolated`, and `worldIsBuiltOffTheMainThread` pins it.
 extension ChangesWorld: @unchecked Sendable {
-    static func make() async throws -> ChangesWorld { try ChangesWorld() }
+    nonisolated static func make() async throws -> ChangesWorld {
+        builtOnMainThread.set(pthread_main_np() != 0)
+        return try ChangesWorld()
+    }
+    /// Whether the last `make()` ran on the main thread (B6: the test of I-1's fix).
+    nonisolated static let builtOnMainThread = MainThreadProbe()
+}
+
+/// What thread `ChangesWorld.make()` last ran on.
+final class MainThreadProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool?
+    func set(_ v: Bool) { lock.withLock { value = v } }
+    var last: Bool? { lock.withLock { value } }
 }
 
 extension ChangesWorld {

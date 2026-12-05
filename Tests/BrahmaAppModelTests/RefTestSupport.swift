@@ -15,9 +15,9 @@ struct RefWorld {
     let item: WorkItem
     let general: Channel
     let now = Date(timeIntervalSince1970: 1_800_000_000)
-    var workspace: URL { URL(fileURLWithPath: company.workspacePath, isDirectory: true) }
+    nonisolated var workspace: URL { URL(fileURLWithPath: company.workspacePath, isDirectory: true) }
 
-    init(files: [String: String] = RefWorld.defaultFiles) throws {
+    nonisolated init(files: [String: String] = RefWorld.defaultFiles) throws {
         let (s, p) = try makeHome()
         store = s
         paths = p
@@ -39,7 +39,7 @@ struct RefWorld {
         general = g
     }
 
-    static let defaultFiles: [String: String] = [
+    nonisolated static let defaultFiles: [String: String] = [
         "src/checkout.tsx": (1...49).map { "const line\($0) = \($0)" }.joined(separator: "\n") + "\n",
         "src/a.ts": "one\ntwo\n",
         "Sources/App.swift": "let a = 1\nlet b = 2\nlet c = 3\n",
@@ -79,7 +79,7 @@ struct RefWorld {
     }
 
     /// One write transaction (the synchronous overload, from an async test).
-    func write(_ body: @escaping (Database) throws -> Void) throws { try store.writer.write(body) }
+    nonisolated func write(_ body: @escaping (Database) throws -> Void) throws { try store.writer.write(body) }
 
     func count(_ table: String) throws -> Int {
         try store.writer.read { db in
@@ -116,7 +116,7 @@ struct RefWorld {
     // MARK: Plain git
 
     @discardableResult
-    static func write(_ path: String, _ text: String, in root: URL) throws -> URL {
+    nonisolated static func write(_ path: String, _ text: String, in root: URL) throws -> URL {
         let url = root.appending(path: path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try text.write(to: url, atomically: true, encoding: .utf8)
@@ -124,7 +124,7 @@ struct RefWorld {
     }
 
     @discardableResult
-    static func git(_ args: [String], in dir: URL) throws -> String {
+    nonisolated static func git(_ args: [String], in dir: URL) throws -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = ["git", "-C", dir.path, "-c", "user.name=Test", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + args
