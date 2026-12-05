@@ -340,7 +340,9 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
 - read another item's worktree (`.brahma/wt/<KEY>`), its progress file (`.brahma/progress/<KEY>.md`) or its git admin
   dir (`.git/worktrees/<KEY>`), unless the agent is in that item's live reader set: the lease holder (else the assignee)
   and the reviewer. The set is read from the engine's lease and review records when the turn starts; if they can't be
-  read, no other item's places are mounted. Paths are matched after links are resolved, so a link the agent plants in its
+  read, no other item's places are mounted. It is fixed for the whole turn: an agent that stops being a reader mid-turn
+  (the lease moves, the reviewer is reassigned) keeps read access until that turn ends, and a new reader gets it on its
+  next turn (Brahma's own tools check the live set on every read). Paths are matched after links are resolved, so a link the agent plants in its
   own place that points into another item's worktree is denied too. The company's main checkout stays readable, read-only;
 - read `/Volumes`;
 - read or delete your backup targets and the WAL replica folder;
@@ -1094,7 +1096,10 @@ an agent's shell can read them." Reader sets, private labs and live diffs are Br
 profiles an agent's Bash can still read the workspace, other items' worktrees and the vault. On the Sandboxed profile
 the data home, and so the vault, is denied to agents, and so are other items' worktrees, progress files and git admin
 dirs unless the agent is in that item's live reader set. One residual: content a holder stages or commits itself is in
-the company's one git object store, which every turn reads to use git (an object id is needed to find it).
+the company's one git object store, which every turn reads to use git. Any turn can list that store (`ls .git/objects`,
+`git cat-file --batch-all-objects`), so any turn can read every blob a holder stages or commits, without knowing its id.
+(Live diffs Brahma computes hash uncommitted bytes into a private object directory under the data home, not this store;
+builds from before that change may have left such blobs in `.git/objects` until git prunes them.)
 
 **Not built yet (final wave):** the SHARED / MENTIONED / READ BY footer on a ref, the Handbook revision picker in the
 preview, diff folds, the concierge citing PDFs, short-secret protection (a stored value shorter than 8 characters is not
