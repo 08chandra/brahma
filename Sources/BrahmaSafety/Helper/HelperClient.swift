@@ -15,12 +15,18 @@ public protocol HelperTransport: Sendable {
     func policyBaseline() -> SandboxBaseline
     /// Whether calls can run at all (a verified binary, Seatbelt present).
     func available() -> Decision<Void>
-    func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, policy: ValidatedPolicy, callDir: URL,
+    /// The git the engine resolved at its start (`ToolPaths.git`), or nil. The client puts it into a worktree op's request
+    /// (S8 fix round 1, M5): no op's args name a git.
+    var engineGit: String? { get }
+    /// Runs one call. `git` is the engine's git for a worktree op (already checked by the client), nil for every other op;
+    /// it travels in the request envelope (`HelperRequest.git`).
+    func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy, callDir: URL,
                                                             limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R>
 }
 
 extension HelperTransport {
     public func available() -> Decision<Void> { .allow((), because: "always") }
+    public var engineGit: String? { nil }
 }
 
 /// A transport for a helper that failed `HelperBinary.verify` (or a platform with no Seatbelt): every call is
@@ -33,7 +39,7 @@ public struct UnavailableHelperTransport: HelperTransport {
         SandboxBaseline(userHome: URL(fileURLWithPath: "/"), protected: [], darwinUserTemp: nil, darwinUserCache: nil, problem: reason)
     }
     public func available() -> Decision<Void> { .deny(reason) }
-    public func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, policy: ValidatedPolicy, callDir: URL,
+    public func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy, callDir: URL,
                                                                    limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R> {
         throw .unavailable(reason)
     }
@@ -79,8 +85,10 @@ public enum HelperGate {
 
 /// Runs helper calls (Plan S Task S8, spec §6.4.5): every helper-assigned operation goes through `run`, with no in-process
 /// fallback. One call:
-/// 1. the gate (the emergency stop), the transport's availability (a verified binary, Seatbelt), a git the engine resolved
-///    (`HelperGitNaming`), then a slot from the pool (`.busy` past its wait);
+/// 1. the gate (the emergency stop), the transport's availability (a verified binary, Seatbelt), for a worktree op the
+///    engine's own git (the transport's `engineGit`, one of `ToolPaths.gitCandidates`, put into the request here: M5), then
+///    a slot from the pool (`.busy` past its wait), and then the gate and the availability again (I2: a stop set while the
+///    call waited for its slot refuses it, and its slot goes back);
 /// 2. the subjects arrive resolved (`PrincipalSet`, by the caller, once) with their places (`HelperTargets`);
 /// 3. the call dir `<home>/run/helper/<uuid>/{home,tmp,out}`, 0700, made by `EngineFiles` descriptors and verified as a
 ///    `Place` under the engine's own call-dir root; the helper dir is the verified helper's (M10);
@@ -103,14 +111,18 @@ public final class HelperClient: Sendable {
     let gate: @Sendable (HelperOp) -> Decision<Void>
     let limits: @Sendable (HelperOp) -> HelperLimits.Op
     let log: @Sendable (String) -> Void
+    /// The gits a request may carry (Ruling S5-3: exactly `ToolPaths.gitCandidates`; tests inject theirs).
+    let gitCandidates: @Sendable () -> Set<String>
 
     public convenience init(transport: any HelperTransport, home: URL, pool: HelperPool, gate: @escaping @Sendable (HelperOp) -> Decision<Void>) {
         self.init(transport: transport, home: home, pool: pool, gate: gate, limits: { HelperLimits.forOp($0) }, log: { _ in })
     }
 
     init(transport: any HelperTransport, home: URL, pool: HelperPool, gate: @escaping @Sendable (HelperOp) -> Decision<Void>,
-         limits: @escaping @Sendable (HelperOp) -> HelperLimits.Op, log: @escaping @Sendable (String) -> Void) {
+         limits: @escaping @Sendable (HelperOp) -> HelperLimits.Op, log: @escaping @Sendable (String) -> Void,
+         gitCandidates: @escaping @Sendable () -> Set<String> = { ToolPaths.gitCandidates }) {
         self.transport = transport; self.home = home; self.pool = pool; self.gate = gate; self.limits = limits; self.log = log
+        self.gitCandidates = gitCandidates
     }
 
     /// The engine's client: the live Seatbelt transport over `binary` when it verified (`HelperBinary.verify`), else one that
@@ -133,10 +145,25 @@ public final class HelperClient: Sendable {
                                                                   network: NetworkScope) async throws(HelperError) -> HelperReply<R> {
         if case .deny(let why) = gate(op) { throw .unavailable(why) }
         if case .deny(let why) = transport.available() { throw .unavailable(why) }
-        if let named = args as? any HelperGitNaming, case .deny(let why) = HelperServer.acceptGit(named.git, candidates: ToolPaths.gitCandidates) {
-            throw .refused(HelperRefusal(code: HelperRefusal.badGit, detail: why))
+        // M5: the git is structural. A worktree op carries the engine's own (`ToolPaths.git`, a candidate, Ruling S5-3) in its
+        // request envelope, whatever its args; every other op carries none.
+        let git: String?
+        if HelperOp.worktreeOps.contains(op) {
+            guard let engineGit = transport.engineGit else {
+                throw .refused(HelperRefusal(code: HelperRefusal.badGit, detail: "the engine has no resolved git for a \(op.rawValue) call"))
+            }
+            if case .deny(let why) = HelperServer.acceptGit(engineGit, candidates: gitCandidates()) {
+                throw .refused(HelperRefusal(code: HelperRefusal.badGit, detail: why))
+            }
+            git = engineGit
+        } else {
+            git = nil
         }
         try await pool.acquire()
+        // I2: the wait for a slot can be long (`HelperPool.maxWait`); the owner's stop may have come meanwhile, after its kill
+        // pass. Checked again now, so a write op that queued before the stop never starts after it.
+        if case .deny(let why) = gate(op) { pool.release(); throw .unavailable(why) }
+        if case .deny(let why) = transport.available() { pool.release(); throw .unavailable(why) }
         let dir: CallDir
         let reply: HelperTransportReply<R>
         do throws(HelperError) {
@@ -160,7 +187,7 @@ public final class HelperClient: Sendable {
             case .refused(let why): throw HelperError.refused(HelperRefusal(code: HelperRefusal.policy, detail: why))
             case .fullOptOut: throw HelperError.failed("a helper call was decided Full")   // the factory never does (spec §6.4.4)
             }
-            reply = try await transport.call(op, args: args, policy: policy, callDir: dir.url, limits: limits(op))
+            reply = try await transport.call(op, args: args, git: git, policy: policy, callDir: dir.url, limits: limits(op))
         } catch {
             pool.release()
             dir.remove(log: log)

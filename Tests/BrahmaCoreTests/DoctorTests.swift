@@ -66,6 +66,21 @@ private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.fi
         #expect(live.status != .fail && live.detail.hasPrefix("git /"), "\(live.detail)")
     }
 
+    /// S8 fix round 1, M3: `brahma doctor`'s outcome. A failed `helper` item is printed FAIL and fails the exit code, but it is
+    /// not an engine hold (S8-6): it never stops a passing doctor from clearing an account or CLI hold. A failed report or
+    /// tools item does both.
+    @Test func helperFailureFailsTheExitButNotTheHold() {
+        let pass = DoctorItem(name: "tools", status: .pass, detail: "")
+        let toolsFail = DoctorItem(name: "tools", status: .fail, detail: "")
+        let helperFail = Doctor.helperItem(.deny("not verified"))
+        let helperPass = DoctorItem(name: "helper", status: .pass, detail: "")
+        #expect(Doctor.outcome(reportOK: true, tools: pass, helper: helperPass) == Doctor.ExitOutcome(clearHold: true, exitFailure: false))
+        #expect(Doctor.outcome(reportOK: true, tools: pass, helper: helperFail) == Doctor.ExitOutcome(clearHold: true, exitFailure: true))
+        #expect(Doctor.outcome(reportOK: false, tools: pass, helper: helperPass) == Doctor.ExitOutcome(clearHold: false, exitFailure: true))
+        #expect(Doctor.outcome(reportOK: true, tools: toolsFail, helper: helperPass) == Doctor.ExitOutcome(clearHold: false, exitFailure: true))
+        #expect(Doctor.outcome(reportOK: false, tools: toolsFail, helper: helperFail) == Doctor.ExitOutcome(clearHold: false, exitFailure: true))
+    }
+
     @Test func allPass() async {
         let runner = ProbeRunner(good())
         let r = await Doctor.run(claudePath: "claude", runner: runner, exec: exec(), now: t0)

@@ -51,6 +51,7 @@ public final class ProcessGroupChild: @unchecked Sendable {
     private var status: Int32?
     private var signals = 0
     private var lost = false
+    private var maxRSS: Int?
     private let observer: Observer?
 
     private init(pid: pid_t, leaderStart: Double?, observer: Observer?) {
@@ -129,6 +130,10 @@ public final class ProcessGroupChild: @unchecked Sendable {
     /// never a pass (B-M1).
     public var lostTrack: Bool { lock.withLock { lost } }
 
+    /// The child's peak resident size in bytes, from its reap by `finish()` (`ru_maxrss`); nil before that, or when it was
+    /// reaped elsewhere.
+    public var peakRSSBytes: Int? { lock.withLock { lost ? nil : maxRSS } }
+
     /// Blocks until the leader exits and leaves it unreaped (a zombie: its pid and group id stay this child's). Returns its
     /// exit code, or the number of the signal that ended it (as Foundation's `terminationStatus` does).
     public func waitForExit() -> Int32 {
@@ -176,11 +181,18 @@ public final class ProcessGroupChild: @unchecked Sendable {
             signals += 1
             observer?(.signal(pid, SIGKILL))
             var raw: Int32 = 0
-            while waitpid(pid, &raw, 0) < 0 {
+            var usage = rusage()
+            while wait4(pid, &raw, 0, &usage) < 0 {
                 if errno == EINTR { continue }
                 raw = 0
                 break
             }
+            // Plan S Task S8 fix round 1 (M2): the reaped child's peak resident size (bytes on Darwin, KiB on Linux).
+            #if canImport(Darwin)
+            maxRSS = Int(usage.ru_maxrss)
+            #else
+            maxRSS = Int(usage.ru_maxrss) * 1024
+            #endif
             status = raw
             observer?(.reaped(pid))
             return raw

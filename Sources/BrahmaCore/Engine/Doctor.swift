@@ -138,6 +138,23 @@ public enum Doctor {
     /// `helper` (Plan S Task S8, spec §6.4.2, B4): the `brahma-helper` beside the engine, as `HelperBinary.verify` found it.
     /// Fails when it did not verify: every helper-backed feature (live diffs, `wt:` refs, smoke requests, publishing,
     /// OpenAPI copies, document text) then says unavailable. Not an engine hold.
+    /// What `brahma doctor` does at its end (S8 fix round 1, M3).
+    public struct ExitOutcome: Equatable, Sendable {
+        /// A passing doctor ends an account or CLI hold.
+        public let clearHold: Bool
+        /// The command exits non-zero: every printed FAIL fails it.
+        public let exitFailure: Bool
+        public init(clearHold: Bool, exitFailure: Bool) { self.clearHold = clearHold; self.exitFailure = exitFailure }
+    }
+
+    /// The doctor's outcome from its report, its tools item and its helper item. The hold is cleared on the report and the
+    /// tools alone: an unverified helper is not an engine hold (spec §6.4.2, Ruling S8-6). But a failed helper item, like
+    /// any printed FAIL, fails the exit code.
+    public static func outcome(reportOK: Bool, tools: DoctorItem, helper: DoctorItem) -> ExitOutcome {
+        let clear = reportOK && tools.status != .fail
+        return ExitOutcome(clearHold: clear, exitFailure: !clear || helper.status == .fail)
+    }
+
     public static func helperItem(_ binary: Decision<URL>) -> DoctorItem {
         switch binary {
         case .allow(let url, _):

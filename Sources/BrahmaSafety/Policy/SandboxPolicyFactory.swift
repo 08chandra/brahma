@@ -84,8 +84,16 @@ public enum SandboxPolicyFactory {
             case .allow(let decided, _): decidedNetwork = decided
             case .deny(let why): return .refused(why)
             }
-            policy = SandboxPolicy(writable: [call.url], readable: targets.map(\.url) + [helperDir.url] + engine.map(\.url),
-                                   network: decidedNetwork, toolchain: false)
+            // Ruling S8-R1 (spec §6.4.4, §6.4.6): deny-default (`SeatbeltProfile.renderConfined`). It runs only
+            // `<helperDir>/brahma-helper` (the verified binary's own name; any other program, the shell included, is
+            // denied), reads only the places above, the call dir and the named system paths, writes only the call dir, looks
+            // up no mach service but the run's marker, and forks only when the op has a tool of its own (`helperTools`).
+            var p = SandboxPolicy(writable: [call.url], readable: targets.map(\.url) + [helperDir.url] + engine.map(\.url),
+                                  network: decidedNetwork, toolchain: false)
+            p.confined = SandboxConfinement(executables: [URL(fileURLWithPath: helperDir.resolvedPath + "/" + HelperBinary.name, isDirectory: false)],
+                                            readableFiles: [], listableDirectories: [], writableFiles: [], writableTrees: [call.url],
+                                            childExecutables: helperTools(op))
+            policy = p
         case (.pdfReader(let memoryLimit), .pdfReader(let helper, let held, let out)):
             var p = SandboxPolicy(writable: [out.url], readable: [held.url], network: .none, toolchain: false)
             p.confined = SandboxConfinement(executables: [helper.url], readableFiles: [helper.url],
@@ -124,6 +132,16 @@ public enum SandboxPolicyFactory {
     private static func withGrants(_ domains: [String], _ grants: [String]) -> [String] {
         guard !grants.isEmpty else { return domains }
         return Array(Set((domains + grants).map(SandboxDomains.normalize))).sorted()
+    }
+
+    /// The programs a helper op may start under its confined profile (Ruling S8-R1's extension point): none in S8. S9–S12
+    /// add each op's own tool here as it is implemented (`worktreeDiff`/`worktreeStatus`/`worktreeCommit`: the engine's
+    /// `ToolPaths.git`; `extractText`: `/usr/bin/unzip`; `httpsProbe`: `ToolPaths.curl`), passed in from the engine's
+    /// resolved `ToolPaths`, never agent-named. Until then no helper op forks.
+    static func helperTools(_ op: HelperOp) -> [URL] {
+        switch op {
+        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .loopbackHTTP, .httpsProbe, .stageCopy, .extractText, .selftest: []
+        }
     }
 
     /// A helper call's network (spec §6.4.4): `httpsProbe` its base host through the egress proxy; `loopbackHTTP` exactly its

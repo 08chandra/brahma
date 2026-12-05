@@ -17,10 +17,13 @@ public enum HelperBinary {
     /// - owned by this user or root, not group- or world-writable, in a directory owned by this user or root that is not
     ///   group- or world-writable either (a writable directory could swap the file);
     /// - outside every `forbiddenRoots` entry (company workspaces, the data home), all compared resolved;
+    /// - in a directory that neither is nor holds a forbidden root or the owner's home `userHome` (S8 fix round 1, M10: the
+    ///   helper's directory is readable under every helper policy, so it must hold nothing of the engine's or the owner's;
+    ///   a dev build inside the owner's checkout is fine, a helper in `/` or `/Users` is not);
     /// - a program that answers `--protocol` with `HelperProtocol.version`.
     /// `.allow` carries the resolved path. Any failure is `.deny(why)`: every helper call is then `.unavailable` and the
     /// doctor's `helper` item fails (not an engine hold: only helper-backed features stop).
-    public static func verify(_ url: URL, forbiddenRoots: [URL]) -> Decision<URL> {
+    public static func verify(_ url: URL, forbiddenRoots: [URL], userHome: URL? = ownerHome()) -> Decision<URL> {
         let given = url.path
         guard given.hasPrefix("/"), !SandboxPath.isUnsafe(given) else { return .deny("\(given) is not an absolute path to the helper") }
         var st = stat()
@@ -31,6 +34,10 @@ public enum HelperBinary {
         if let problem = ownerAndModeProblem(resolved, regular: true) ?? ownerAndModeProblem(dir, regular: false) { return .deny(problem) }
         for root in forbiddenRoots.map({ SandboxPath.resolve($0.path) }) where SandboxPath.isInside(resolved, root) {
             return .deny("\(resolved) is inside \(root), a company workspace or data home")
+        }
+        guard let userHome else { return .deny("the owner's home cannot be read from the account database, so the helper's place cannot be checked") }
+        for root in forbiddenRoots.map({ SandboxPath.resolve($0.path) }) + [SandboxPath.resolve(userHome.path)] where SandboxPath.isInside(root, dir) {
+            return .deny("the helper's directory \(dir) is or holds \(root), a company workspace, data home or the owner's home")
         }
         let answer: Spawn.Output
         do {
@@ -44,6 +51,12 @@ public enum HelperBinary {
             return .deny("\(resolved) does not answer --protocol with \(HelperProtocol.version) (status \(answer.status), said \(HelperStrict.oneLine(said, max: 40)))")
         }
         return .allow(URL(fileURLWithPath: resolved, isDirectory: false), because: "a regular file of yours, not writable by others, outside every workspace and data home, protocol \(HelperProtocol.version)")
+    }
+
+    /// The owner's home from the account database (`getpwuid`), never `$HOME`; nil when it has none (`verify` then refuses).
+    public static func ownerHome() -> URL? {
+        guard let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir else { return nil }
+        return URL(fileURLWithPath: String(cString: dir), isDirectory: true)
     }
 
     /// `verify` of the helper beside `executable` (the engine's `mcpExecutable`); a relative executable has no sibling.

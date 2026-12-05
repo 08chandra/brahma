@@ -58,4 +58,6 @@ public enum HelperLimits {
 public enum HelperBudgets {
     /// `selftest` round trip, p95: spawn under Seatbelt, request, response, sweep, cleanup.
     public static let selftest: Duration = .milliseconds(60)
+    /// `selftest`'s peak resident size (spec §9.2: ≤ 64 MB), from the reap's `ru_maxrss` (S8 fix round 1, M2).
+    public static let selftestPeakRSS = 64 << 20
 }

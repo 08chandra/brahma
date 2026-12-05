@@ -68,10 +68,11 @@ struct Doctor: AsyncParsableCommand {
         if let item = await BrahmaCore.Doctor.npmItem(store: store) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }
-        // The helper item never fails the doctor itself nor keeps a hold (spec §6.4.2: an unverified helper is not an engine
-        // hold; only helper-backed features stop, each saying "unavailable (helper: …)").
-        if !report.ok || tools.status == .fail { throw ExitCode.failure }
+        // The helper item keeps no hold (spec §6.4.2: an unverified helper is not an engine hold; only helper-backed features
+        // stop, each saying "unavailable (helper: …)"), but its printed FAIL fails the exit code (S8 fix round 1, M3).
+        let outcome = BrahmaCore.Doctor.outcome(reportOK: report.ok, tools: tools, helper: helper)
         // A passing doctor is what ends an account or CLI hold (the running engine sees it on its next tick).
-        try? store.clearHoldAfterDoctor(now: Date())
+        if outcome.clearHold { try? store.clearHoldAfterDoctor(now: Date()) }
+        if outcome.exitFailure { throw ExitCode.failure }
     }
 }

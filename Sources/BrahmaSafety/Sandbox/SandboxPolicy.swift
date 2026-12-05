@@ -71,20 +71,28 @@ public struct SandboxPolicy: Equatable, Sendable {
 
 /// What a confined run (`SandboxPolicy.confined`) may do besides read the system's own libraries and frameworks: run
 /// exactly these programs (round 4: no shell, no fork; such a run is one program, `SandboxedRunner.runProgramBlocking`),
-/// read these files and list these directories, and create and write exactly these files. No network, no mach service
-/// but the run's own marker, nothing else.
+/// read these files and list these directories, and create and write exactly these files and trees. No network but the
+/// policy's own (`.none`, or a helper's `.loopbackConnect`), no mach service but the run's own marker, nothing else.
 public struct SandboxConfinement: Equatable, Sendable {
     public internal(set) var executables: [URL]
     public internal(set) var readableFiles: [URL]
     public internal(set) var listableDirectories: [URL]
     public internal(set) var writableFiles: [URL]
+    /// Plan S Task S8 fix round 1 (Ruling S8-R1): whole trees the run reads and writes (a `brahma-helper` call's call dir).
+    /// Each must be one of the policy's own `writable` entries, so it gets every check a writable entry gets.
+    public internal(set) var writableTrees: [URL]
+    /// The extension point for S9–S12 (Ruling S8-R1): programs the run may START as children (an op's own tool: git, unzip,
+    /// curl, from `ToolPaths`). Only a run with one may fork; S8's `selftest` has none.
+    public internal(set) var childExecutables: [URL]
 
-    init(executables: [URL], readableFiles: [URL], listableDirectories: [URL], writableFiles: [URL]) {
+    init(executables: [URL], readableFiles: [URL], listableDirectories: [URL], writableFiles: [URL], writableTrees: [URL] = [],
+         childExecutables: [URL] = []) {
         self.executables = executables; self.readableFiles = readableFiles
         self.listableDirectories = listableDirectories; self.writableFiles = writableFiles
+        self.writableTrees = writableTrees; self.childExecutables = childExecutables
     }
 
-    var all: [URL] { executables + readableFiles + listableDirectories + writableFiles }
+    var all: [URL] { executables + readableFiles + listableDirectories + writableFiles + writableTrees + childExecutables }
 }
 
 /// A policy `SandboxPolicyCheck.validate` accepted (spec §6.3.3): it holds the exact path strings validation checked, and
@@ -137,7 +145,8 @@ enum SandboxPolicyCheck {
         func plain(_ urls: [URL]) -> [URL] { urls.map { URL(fileURLWithPath: $0.path, isDirectory: false) } }
         let confined = policy.confined.map {
             SandboxConfinement(executables: plain($0.executables), readableFiles: plain($0.readableFiles),
-                               listableDirectories: plain($0.listableDirectories), writableFiles: plain($0.writableFiles))
+                               listableDirectories: plain($0.listableDirectories), writableFiles: plain($0.writableFiles),
+                               writableTrees: plain($0.writableTrees), childExecutables: plain($0.childExecutables))
         }
         let validated = ValidatedPolicy(writable: policy.writable.map(\.path), readable: policy.readable.map(\.path),
                                         network: policy.network, toolchain: policy.toolchain, memoryLimit: policy.memoryLimit,
@@ -172,6 +181,15 @@ enum SandboxPolicyCheck {
         // A confined run's own paths are literals: each must already be resolved (no link on the way).
         for path in confined where SandboxPath.resolve(path) != path {
             throw SandboxError.linkedPath(path)
+        }
+        // S8 fix round 1 (Ruling S8-R1): a confined run writes a tree only when it is one of the policy's writable entries (so
+        // every writable check below applies to it), and its network is none, the egress proxy, or one loopback port: never
+        // a listener.
+        if let confinement = policy.confined {
+            for tree in confinement.writableTrees.map(\.path) where !policy.writable.contains(tree) {
+                throw SandboxError.invalidPath("a confined run's writable tree \(tree) is not one of its writable entries")
+            }
+            if case .loopbackListen = policy.network { throw SandboxError.invalidPath("a confined run listens on no port") }
         }
         let roots = [baseline.userHome] + baseline.engineHomes + [URL(fileURLWithPath: "/Volumes"), URL(fileURLWithPath: "/")]
         // The same alias/identity helper as turn scopes (`SandboxPath.checkAllowed`): no alias spelling, and overlaps judged by

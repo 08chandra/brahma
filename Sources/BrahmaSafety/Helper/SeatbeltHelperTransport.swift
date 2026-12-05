@@ -26,6 +26,9 @@ public struct SeatbeltHelperTransport: HelperTransport {
     var sweep: @Sendable (_ marker: String, _ since: Double) -> SweepResult = { marker, since in
         SandboxSweep.run(probe: SandboxProbe(machMarker: marker), since: since)
     }
+    /// S8 fix round 1 (M2): sees the helper's peak resident size in bytes (`ru_maxrss` from its reap; nil when it was not
+    /// reaped here), for the budget tests and the bench (spec §9.2).
+    var onReap: (@Sendable (_ peakRSSBytes: Int?) -> Void)?
 
     /// `executable` must be the URL `HelperBinary.verify` allowed (`HelperClient.live` is the engine's way in).
     package init(executable: URL, tools: ToolPaths?, baseline: @escaping @Sendable () -> SandboxBaseline, groups: ChildGroups?,
@@ -39,14 +42,16 @@ public struct SeatbeltHelperTransport: HelperTransport {
 
     public func policyBaseline() -> SandboxBaseline { baseline() }
 
+    public var engineGit: String? { tools?.git }
+
     public func available() -> Decision<Void> {
         SandboxPath.kind(sandboxExec) == .file ? .allow((), because: "Seatbelt is here")
             : .deny("this Mac has no Seatbelt (\(sandboxExec))")
     }
 
-    public func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, policy: ValidatedPolicy, callDir: URL,
+    public func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy, callDir: URL,
                                                                    limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R> {
-        let request = try HelperWire.request(op, args: args, callDir: callDir)
+        let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
         let cancel = GroupRun.CancelFlag()
         // The run blocks (spawn, waits, the sweep): on its own thread, never the cooperative pool.
         let outcome: Result<Data, HelperError> = await withTaskCancellationHandler {
@@ -121,6 +126,7 @@ public struct SeatbeltHelperTransport: HelperTransport {
         // unreaped and never signalled again, and still recorded for the owner's stop.
         let raw = abandoned ? 0 : child.finish()
         if !abandoned { groups?.forget(record, pid: child.pid) }
+        onReap?(abandoned ? nil : child.peakRSSBytes)
         // B-I4: everything still holding the run's sandbox, out of the group or not (a setsid straggler), is killed before the
         // output is taken: a straggler holding stdout would otherwise keep it open.
         let swept = sweep(marker, since)

@@ -21,14 +21,21 @@ struct HelperLiveTests {
     static let engineSet = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
 
     /// A data home under the owner's real home (its denial is the real one), and the client over the built helper.
-    static func live(_ dataHome: URL) throws -> HelperClient {
+    static func live(_ dataHome: URL, onReap: (@Sendable (Int?) -> Void)? = nil) throws -> HelperClient {
         let verdict = HelperBinary.verify(helperURL(), forbiddenRoots: [dataHome])
-        guard case .allow = verdict else {
+        guard case .allow(let url, _) = verdict else {
             throw HelperClientTests.HelperTestError("the built brahma-helper did not verify (swift build first): \(verdict)")
         }
-        return HelperClient.live(binary: verdict, tools: nil, home: dataHome,
-                                 baseline: { SeatbeltRunnerTests.baseline(engineHomes: [dataHome]) }, groups: nil,
-                                 gate: { _ in .allow((), because: "test") })
+        guard let onReap else {
+            return HelperClient.live(binary: verdict, tools: nil, home: dataHome,
+                                     baseline: { SeatbeltRunnerTests.baseline(engineHomes: [dataHome]) }, groups: nil,
+                                     gate: { _ in .allow((), because: "test") })
+        }
+        // The same transport `HelperClient.live` builds, with the reap observed (peak RSS, M2).
+        var transport = SeatbeltHelperTransport(executable: url, tools: nil, baseline: { SeatbeltRunnerTests.baseline(engineHomes: [dataHome]) },
+                                                groups: nil)
+        transport.onReap = onReap
+        return HelperClient(transport: transport, home: dataHome, pool: HelperPool(), gate: { _ in .allow((), because: "test") })
     }
 
     /// A TCP listener on a kernel-assigned loopback port (closed by `close`).
@@ -89,6 +96,59 @@ struct HelperLiveTests {
         #expect(closed.result.verdicts[SelftestProbe.connect(own.port).key] == SelftestResult.denied)
         closed.finish()
         #expect(try SandboxPath.entries(dataHome.appending(path: HelperClient.callDirRelative).path).isEmpty)
+    }
+
+    /// S8 fix round 1, I3 (Ruling S8-R1, spec §6.4.4 and §6.4.6): the helper's profile is deny-default. Under it the real
+    /// helper still answers (selftest passes), it may read and write its own call dir, and it is denied what an allow-default
+    /// profile would have let through: a system file outside its places (`/private/etc/hosts`, `/usr/bin/true`), and a mach
+    /// lookup of any service but the run's marker (the window server, LaunchServices, cfprefsd).
+    @Test func helperProfileIsDenyDefault() async throws {
+        let scratch = try Scratch.homeDir().resolvedForSandbox
+        let dataHome = scratch.appending(path: "home")
+        try FileManager.default.createDirectory(at: dataHome, withIntermediateDirectories: true)
+        let client = try Self.live(dataHome)
+        let denied: [SelftestProbe] = [.read("/private/etc/hosts"), .read("/usr/bin/true"), .mach("com.apple.windowserver.active"),
+                                       .mach("com.apple.coreservices.launchservicesd"), .mach("com.apple.cfprefsd.daemon"),
+                                       .mach("com.apple.system.notification_center")]
+        let allowed: [SelftestProbe] = [.read("out"), .write("out/y"), .write("tmp/y")]
+        let reply: HelperReply<SelftestResult> = try await client.run(.selftest, args: SelftestArgs(probes: denied + allowed),
+                                                                       principals: Self.engineSet, places: HelperTargets(), network: .none)
+        let v = reply.result.verdicts
+        for probe in denied { #expect(v[probe.key] == SelftestResult.denied, "\(probe.key): \(v)") }
+        for probe in allowed { #expect(v[probe.key] == SelftestResult.allowed, "\(probe.key): \(v)") }
+        reply.finish()
+    }
+
+    /// S8 fix round 1, M8: the real helper applies its own rlimits before it reads its request. `selftest`'s
+    /// `RLIMIT_FSIZE` is 1 MiB: a write past it stops with `EFBIG` (`limited`), one under it goes through.
+    @Test func helperAppliesItsRlimits() async throws {
+        let scratch = try Scratch.homeDir().resolvedForSandbox
+        let dataHome = scratch.appending(path: "home")
+        try FileManager.default.createDirectory(at: dataHome, withIntermediateDirectories: true)
+        let client = try Self.live(dataHome)
+        let cap = Int(HelperLimits.forOp(.selftest).fileSize)
+        let over = SelftestProbe.fill("out/big", bytes: cap + 1), under = SelftestProbe.fill("out/small", bytes: cap / 2)
+        let reply: HelperReply<SelftestResult> = try await client.run(.selftest, args: SelftestArgs(probes: [over, under]),
+                                                                       principals: Self.engineSet, places: HelperTargets(), network: .none)
+        #expect(reply.result.verdicts[over.key] == SelftestResult.limited, "\(reply.result.verdicts)")
+        #expect(reply.result.verdicts[under.key] == SelftestResult.allowed, "\(reply.result.verdicts)")
+        reply.finish()
+    }
+
+    /// S8 fix round 1, M2 (spec §9.2): the helper's peak RSS for `selftest`, taken from the reap (`ru_maxrss`), is within
+    /// its 64 MB budget (`HelperBudgets.selftestPeakRSS`).
+    @Test func selftestPeakRSSIsWithinBudget() async throws {
+        let scratch = try Scratch.homeDir().resolvedForSandbox
+        let dataHome = scratch.appending(path: "home")
+        try FileManager.default.createDirectory(at: dataHome, withIntermediateDirectories: true)
+        let peaks = HelperClientTests.Lines()
+        let client = try Self.live(dataHome, onReap: { peaks.add("\($0 ?? -1)") })
+        let reply: HelperReply<SelftestResult> = try await client.run(.selftest, args: SelftestArgs(probes: [.write("out/x")]),
+                                                                       principals: Self.engineSet, places: HelperTargets(), network: .none)
+        reply.finish()
+        let peak = try #require(peaks.all.first.flatMap(Int.init))
+        print("brahma-helper selftest peak RSS: \(peak) bytes (\(String(format: "%.1f", Double(peak) / 1_048_576)) MiB)")
+        #expect(peak > 0 && peak <= HelperBudgets.selftestPeakRSS, "peak RSS \(peak) bytes, budget \(HelperBudgets.selftestPeakRSS)")
     }
 
     /// `brahma-helper --protocol` prints the protocol version, and the helper refuses an op name it does not know.

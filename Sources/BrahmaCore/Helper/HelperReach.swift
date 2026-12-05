@@ -2,10 +2,12 @@ import Foundation
 
 /// What the subjects of a helper call may have it read (Plan S Task S8; spec §6.4.4; S7 fix re-review m3): the engine builds
 /// the reach from its own layout, the WHOLE deny set here, and `SandboxPolicyFactory.decide` refuses any target outside it.
-/// - An agent: the company workspace minus the common git dir's internals (`SandboxScope.gitInternals`), minus the
-///   engine-only `.brahma` children (`SandboxScope.engineOnlyDotBrahma`), minus every agent's lab, home and notes (the
-///   other agents' among them) and every item worktree (B19, Ruling S7b-R3: an item turn reads only its own); plus its own
-///   lab, home and notes and the worktrees of the items it holds (an allowance inside a denied area is its own).
+/// - An agent: the company workspace minus the common git dir's internals (`SandboxScope.gitInternals`), minus `.brahma`
+///   WHOLE (S8 fix round 1, I1: like a turn's profile, an allow-list, so a `.brahma` child the engine adds later, or keeps
+///   today on neither list (`merge`, `conflicts`, other items' `plans/<KEY>`), is never in reach); plus, inside it, what
+///   every turn reads and the engine does not keep to itself (`dotBrahmaEveryAgentReads`: `progress`), its own lab, home and
+///   notes, and the worktree and plan directory of each item it holds (B19, Ruling S7b-R3: an item turn reads only its own
+///   worktree). An allowance inside a denied area is its own.
 /// - The owner: the company workspace.
 /// - An engine, external or unknown member: nothing of its own (the purpose's places only; the factory needs no reach for a
 ///   set of those alone).
@@ -20,10 +22,20 @@ public enum HelperReach {
         public init(handle: String, itemKeys: [String]) { self.handle = handle; self.itemKeys = itemKeys }
     }
 
-    /// The agent deny set, relative to the workspace (spec §6.4.4, plus B19's worktrees).
+    /// The agent deny set, relative to the workspace (spec §6.4.4): the git internals and `.brahma` whole, which covers the
+    /// spec's engine-only children and other agents' labs and notes, B19's sibling worktrees, and every child yet to come.
     public static var agentDenied: [String] {
-        SandboxScope.gitInternals.map { ".git/\($0)" } + SandboxScope.engineOnlyDotBrahma.map { ".brahma/\($0)" }
-            + [".brahma/labs", ".brahma/home", ".brahma/notes", ".brahma/wt"]
+        SandboxScope.gitInternals.map { ".git/\($0)" } + [".brahma"]
+    }
+
+    /// The `.brahma` children every agent's helper reach re-allows: those a turn's profile re-allows
+    /// (`SeatbeltProfile.readableDotBrahma`) minus every engine-only child or anything inside one
+    /// (`SandboxScope.engineOnlyDotBrahma`), and minus `wt` (only the agent's own items' worktrees come back). Today exactly
+    /// `progress` (pinned by `HelperReachTests`).
+    public static var dotBrahmaEveryAgentReads: [String] {
+        SeatbeltProfile.readableDotBrahma.filter { child in
+            child != "wt" && !SandboxScope.engineOnlyDotBrahma.contains { child == $0 || child.hasPrefix($0 + "/") }
+        }
     }
 
     /// The reach of the agent with `handle`, holding the items `ownItemKeys`, in `workspace`.
@@ -34,7 +46,8 @@ public enum HelperReach {
         }
         let ws = workspace.resolvedPath
         let own = [".brahma/labs/\(handle)", ".brahma/home/\(handle)", ".brahma/notes/agents/\(handle).md"]
-            + ownItemKeys.map { ".brahma/wt/\($0)" }
+            + dotBrahmaEveryAgentReads.map { ".brahma/\($0)" }
+            + ownItemKeys.flatMap { [".brahma/wt/\($0)", ".brahma/plans/\($0)"] }
         return .agent(workspace: workspace, denied: agentDenied.map { ws + "/" + $0 }, own: own.map { ws + "/" + $0 })
     }
 

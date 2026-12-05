@@ -391,6 +391,7 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
   - is owned by the current user or root;
   - is not group- or world-writable;
   - is not inside any company workspace or data home;
+  - sits in a directory that neither is nor holds a company workspace, the data home or the owner's home (the helper's directory is readable under every helper policy; S8 fix round 1, M10);
   - answers `--protocol` with `HelperProtocol.version`.
 
   A failure sets a `brahma doctor` item `helper` to fail, and every helper call refuses `.unavailable`. It is not an engine hold: only helper-backed features stop (**architect's call**).
@@ -398,7 +399,8 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
 #### 6.4.3 Protocol
 
 - **argv:** `brahma-helper <op>`, where `<op>` is a `HelperOp` raw value. Nothing agent-derived goes on argv.
-- **stdin:** one JSON `HelperRequest { v: Int, op: HelperOp, callDir: String, args: OpArgs }`, at most 64 KiB.
+- **stdin:** one JSON `HelperRequest { v: Int, op: HelperOp, callDir: String, git: String?, args: OpArgs }`, at most 64 KiB.
+  - `git` is the engine's resolved git (`ToolPaths.git`) for a worktree op, put there by `HelperClient` and never by an op's args; `null` for every other op (S8 fix round 1, M5). The helper refuses a worktree op without one and any other op with one.
   - Every path in `args` is an engine-computed absolute path, or a relative path the engine validated with `SafeFS.components` rules.
   - The helper re-validates both and refuses anything else.
 - **stdout:** one JSON `HelperResponse { v: Int, result: OpResult | refusal: HelperRefusal{code, detail} }`, at most 256 KiB.
@@ -407,6 +409,7 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
 - **exit:** 0 when a response was written. Anything else is `HelperError.failed(exitStatus, signal)`.
 - **Versioning:** `HelperProtocol.version = 1`. A mismatch on either side is a refusal: the binaries ship together, so a mismatch means a broken install.
 - **Decoding:** strict. `JSONDecoder` with every field required, unknown keys rejected (custom `init(from:)` checks the key set), and string lengths bounded per field. A response over its cap is killed and refused.
+  - A decoded `HelperRefusal`'s detail is made one line of at most 400 characters (control, format and separator characters replaced), and a code the engine does not know becomes `unrecognized` (S8 fix round 1, M7).
 
 #### 6.4.4 Operations
 
@@ -423,6 +426,12 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
 
 All rows share these rules:
 - The helper policy always adds the helper binary's resolved directory (and, on dev builds, the `.build/<triple>/<config>` directory) to `readable`.
+- The helper's profile is **deny-default** (`SeatbeltProfile.renderConfined`, Ruling S8-R1; S8 fix round 1). The "readable" column is then exactly what it may read, with the call dir, the helper's directory and the system paths named in `SeatbeltProfile.confinedSystemReads`/`confinedSystemFiles` (each with its reason: dyld, libSystem, the Swift runtime, frameworks, ICU and time zone data, randomness). It:
+  - writes only the call dir (`SandboxConfinement.writableTrees`), `/dev/null` and its own descriptors;
+  - runs only `<helper dir>/brahma-helper`, and forks only for an op that has a tool of its own: S9–S12 add `ToolPaths.git`, `/usr/bin/unzip` and `ToolPaths.curl` as the op's confined child executables (`SandboxConfinement.childExecutables`, `SandboxPolicyFactory.helperTools`). `selftest` has none;
+  - reaches the network only as the "network" column says (`.loopbackConnect(port)` renders one outbound loopback rule; none renders nothing);
+  - looks up no mach service but the run's marker (`SeatbeltProfile.confinedMachServices` is empty: the helper needs none, proven live by `HelperLiveTests`);
+  - has no job creation, no signal to others and no process inspection (all denied by default).
 - With purpose `.helper(op)` the factory:
   - never returns `fullOptOut`;
   - never adds `grantDomains`;
@@ -430,7 +439,7 @@ All rows share these rules:
   - refuses unless every place is inside the subject set's reach.
 
   Reach is defined as follows (**architect's call**):
-  - **agent:** the company workspace, minus `.git` internals listed in `SandboxScope.gitInternals`, minus `SandboxScope.engineOnlyDotBrahma` children, minus other agents' labs and notes, plus its own lab, home and notes;
+  - **agent:** the company workspace, minus `.git` internals listed in `SandboxScope.gitInternals`, minus `SandboxScope.engineOnlyDotBrahma` children, minus other agents' labs and notes, plus its own lab, home and notes. Built as an allow-list inside `.brahma` (S8 fix round 1, I1): `.brahma` is denied whole, which covers the engine-only children, other agents' places and any child on neither list (`merge`, `conflicts`, other items' `plans/<KEY>`, children added later), and only these come back: what every turn reads that is not engine-only (`progress`), its own lab, home and notes file, and the worktree and `plans/<KEY>` of each item it holds (B19);
   - **owner:** the company workspace;
   - **engine/external/unknown:** the purpose places only;
   - the call dir is always in reach.
@@ -512,6 +521,7 @@ Helper verdicts from complex parsers (zip ratio, glTF siblings) are **hints, nev
    - Refuse with `.unavailable` while the engine is in emergency stop, except owner-requested read-only operations (`worktreeDiff`, `worktreeStatus`, `extractText`).
    - Refuse with `.unavailable` while `HelperBinary` is unverified or the platform has no Seatbelt.
    - Take a slot from the global `HelperPool`: 4 concurrent calls; waiters are FIFO and time out after 30 s with `.busy` (**architect's call**).
+   - Once the slot is granted, check the emergency stop and the helper's availability again: a call that queued before the stop never starts after it; it gives its slot back and refuses `.unavailable` (S8 fix round 1, I2).
 2. **Resolve.** `PrincipalResolver.resolve(subject)`, once, by the caller, which passes the `PrincipalSet` in.
 3. **Places.** Build `Place`s from engine records (fd-anchored verification).
 4. **Call dir.** Create `<paths.home>/run/helper/<uuid>/` with `{home, tmp, out}`, mode 0700, by `EngineFiles` descriptors (never through a link).
@@ -536,9 +546,10 @@ Helper verdicts from complex parsers (zip ratio, glTF siblings) are **hints, nev
 #### 6.4.6 Quiescence
 
 The write side of the call dir belongs to the helper until step 8. After a clean sweep, no process holding the run's sandbox exists. The helper has no means to pass a descriptor or delegate writes elsewhere:
-- `deny job-creation`, `deny signal (target others)`;
+- `deny job-creation`, `deny signal (target others)` (the deny-default profile allows neither, §6.4.4);
 - writable means only the call dir;
-- no mach service except the marker.
+- no mach service except the marker;
+- no fork unless the op has a confined tool of its own (§6.4.4), whose processes carry the same sandbox and marker and so are swept.
 
 From then on `<call>/out` is a **quiescent untrusted tree**. The engine may walk it with `EngineFiles` (still no-follow, names validated) without TOCTOU, because nothing can change it any more. This is the only kind of agent-influenced tree the engine walks in-process after Plan S.
 
@@ -837,9 +848,9 @@ Conclusions:
 
 | Metric | Budget (p95) | Measured analogue | Measured (S8) |
 |---|---|---|---|
-| `selftest` round trip (spawn, request, response, sweep, cleanup) | ≤ 60 ms | 21 ms (debug `brahma` under Seatbelt) | p50 20–23 ms, p95 23–24 ms (`HelperBenchTests`, 40 runs after 3 warm-ups, 2 runs each with the release and the debug `brahma-helper`; engine side debug, see S8 report) |
+| `selftest` round trip (spawn, request, response, sweep, cleanup) | ≤ 60 ms | 21 ms (debug `brahma` under Seatbelt) | p50 20–23 ms, p95 23–24 ms (`HelperBenchTests`, 40 runs after 3 warm-ups, 2 runs each with the release and the debug `brahma-helper`; engine side debug, see S8 report). S8 fix round 1, deny-default profile (Ruling S8-R1), load average ≈16: release helper p50 16.7–16.8 ms, p95 19.5–19.7 ms; debug helper p50 17.0–18.6 ms, p95 20.1–20.8 ms (engine side debug). Under a load of 35–38 on 12 cores the same bench read p95 30–70 ms, and a same-load interleaved A/B of the profile alone (release helper, 40 runs each) gave deny-default p95 48–52 ms against allow-default 55–58 ms: the profile adds no cost. The release-engine bench is re-run after the C merge (Ruling S8-R2) |
 | `worktreeDiff`, 10 000-file worktree, ≤ 10 changed | ≤ 400 ms | 269 ms | — |
-| `worktreeDiff`, 1 000-file worktree | ≤ 120 ms | — (S8 measures) | — |
+| `worktreeDiff`, 1 000-file worktree | ≤ 120 ms | — (S10 measures: S8 has no `worktreeDiff` op) | — |
 | `worktreeStatus`, 10 000 files | ≤ 150 ms | 59 ms (`status` sandboxed) | — |
 | `loopbackHTTP` overhead beyond the server's own time, per call | ≤ 60 ms | — | — |
 | `stageCopy` of one 20 MB file | ≤ 400 ms | — | — |
@@ -847,7 +858,7 @@ Conclusions:
 | `worktreeCommit`, 10 000-file worktree, 10 changed files | ≤ 600 ms (including the engine's `index-pack` and verification) | the diff pipeline's 269 ms plus `write-tree`/`commit-tree`/`pack-objects`; S10b measures | — |
 | `httpsProbe` overhead beyond the request's own network time, per round | ≤ 80 ms | — | — |
 | Engine-side CPU per observed live diff at the 2 s cadence, 10 000 files | ≤ 15 % of one core | ≈ 13 % (269 ms / 2 s) | — |
-| Helper peak RSS (`selftest`, `worktreeDiff` 10k) | ≤ 64 MB / ≤ 160 MB | — | — |
+| Helper peak RSS (`selftest`, `worktreeDiff` 10k) | ≤ 64 MB / ≤ 160 MB | — | `selftest` 6.3–6.6 MiB (`ru_maxrss` from the reap; release and debug helper; S8 fix round 1, asserted by `HelperLiveTests` and `HelperBenchTests`); `worktreeDiff` S10 |
 
 ### 9.3 Limits stated
 

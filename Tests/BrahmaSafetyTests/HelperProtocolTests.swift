@@ -6,9 +6,11 @@ import Foundation
 /// unknown key or a wrong `v` refused, at most 64 KiB) and writes exactly one response, an op's result or a refusal; an op
 /// not implemented yet refuses `notImplemented`. Driven through `HelperServer.handle`, the code `brahma-helper` runs.
 @Suite(.scratch) struct HelperProtocolTests {
+    /// A raw request. `git` is the engine's git a worktree op carries (M5: always present, `null` for the other ops).
     static func request(_ op: HelperOp, callDir: String = "/private/tmp/brahma-call", args: String = #"{"probes":[]}"#,
                         v: Int = HelperProtocol.version, extra: String = "") -> Data {
-        Data(#"{"v":\#(v),"op":"\#(op.rawValue)","callDir":"\#(callDir)","args":\#(args)\#(extra)}"#.utf8)
+        let git = HelperOp.worktreeOps.contains(op) ? #""/opt/homebrew/bin/git""# : "null"
+        return Data(#"{"v":\#(v),"op":"\#(op.rawValue)","callDir":"\#(callDir)","git":\#(git),"args":\#(args)\#(extra)}"#.utf8)
     }
 
     static func refusal(_ response: Data) throws -> HelperRefusal? {
@@ -89,9 +91,20 @@ import Foundation
             }
         }
         // The request type round-trips through its own coding.
-        let request = HelperRequest(op: .selftest, callDir: dir.path, args: SelftestArgs(probes: [.read("/a"), .write("out/x"), .connect(4000), .exec("/usr/bin/true")]))
+        let request = HelperRequest(op: .selftest, callDir: dir.path, args: SelftestArgs(probes: [.read("/a"), .write("out/x"), .connect(4000),
+                                                                                             .exec("/usr/bin/true"), .mach("com.example.x"),
+                                                                                             .fill("out/f", bytes: 10)]))
         let again = try JSONDecoder().decode(HelperRequest<SelftestArgs>.self, from: try JSONEncoder().encode(request))
         #expect(again.args.probes == request.args.probes && again.callDir == request.callDir && again.v == HelperProtocol.version)
+        #expect(again.git == nil)
+        let withGit = HelperRequest(op: .worktreeDiff, callDir: dir.path, git: "/opt/homebrew/bin/git", args: HelperOpaque.null)
+        #expect(try JSONDecoder().decode(HelperRequest<HelperOpaque>.self, from: try JSONEncoder().encode(withGit)).git == "/opt/homebrew/bin/git")
+        // The git key is required (null when there is none), like every other.
+        let noGit = Data(#"{"v":1,"op":"selftest","callDir":"\#(dir.path)","args":{"probes":[]}}"#.utf8)
+        #expect(try Self.refusal(HelperServer.handle(noGit, op: "selftest"))?.code == HelperRefusal.badRequest)
+        // A fill probe past its own cap is no request.
+        let huge = Self.request(.selftest, callDir: dir.path, args: #"{"probes":[{"fill":{"path":"out/f","bytes":99999999999}}]}"#)
+        #expect(try Self.refusal(HelperServer.handle(huge, op: "selftest"))?.code == HelperRefusal.badRequest)
     }
 
     /// Enabled in S12: by then every op is implemented.
@@ -129,5 +142,34 @@ import Foundation
         guard case .deny = HelperServer.acceptGit(git, candidates: []) else { Issue.record("a git was taken with no candidates"); return }
         guard case .allow(let taken, _) = HelperServer.acceptGit(git, candidates: [git]) else { Issue.record("the engine's git was refused"); return }
         #expect(taken == git)
+    }
+
+    /// S8 fix round 1, M7: a refusal the helper sends is sanitized as it is decoded. Its detail becomes one bounded line (no
+    /// control, format or separator character: no newline, escape, bidi override), and a code the engine does not know becomes
+    /// the fixed `unrecognized`, so a helper cannot put its own text into a code a caller might show or branch on.
+    @Test func refusalTextIsSanitizedOnDecode() throws {
+        func decoded(_ code: String, _ detail: String) throws -> HelperRefusal {
+            let wire = try JSONEncoder().encode(["code": code, "detail": detail])
+            return try JSONDecoder().decode(HelperRefusal.self, from: wire)
+        }
+        let hostile = "line one\nline two\u{1B}[31m red \u{202E}desrever\u{2028}sep\u{0085}nel\u{200B}zw" + String(repeating: "x", count: 3000)
+        let r = try decoded(HelperRefusal.badPath, hostile)
+        #expect(r.code == HelperRefusal.badPath)
+        #expect(!r.detail.unicodeScalars.contains { s in
+            s.properties.generalCategory == .control || s.properties.generalCategory == .format
+                || s.properties.generalCategory == .lineSeparator || s.properties.generalCategory == .paragraphSeparator
+        }, "\(r.detail.debugDescription)")
+        #expect(r.detail.count <= 400, "\(r.detail.count)")
+        #expect(r.detail.hasPrefix("line one line two"))
+        for code in ["evil\ncode", "tooManyChanges!", "", "\u{202E}policy"] {
+            #expect(try decoded(code, "d").code == "unrecognized", "\(code.debugDescription)")
+        }
+        for code in [HelperRefusal.notImplemented, HelperRefusal.badRequest, HelperRefusal.badVersion, HelperRefusal.tooLarge,
+                     HelperRefusal.badPath, HelperRefusal.responseTooLarge, HelperRefusal.badGit, HelperRefusal.policy] {
+            #expect(try decoded(code, "d").code == code)
+        }
+        // A refusal still round-trips through the wire unchanged when it is clean.
+        let clean = HelperRefusal(code: HelperRefusal.policy, detail: "outside the subjects' reach")
+        #expect(try JSONDecoder().decode(HelperRefusal.self, from: try JSONEncoder().encode(clean)) == clean)
     }
 }

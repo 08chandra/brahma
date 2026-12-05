@@ -19,7 +19,8 @@ struct HelperBenchTests {
         let scratch = try Scratch.homeDir().resolvedForSandbox
         let dataHome = scratch.appending(path: "home")
         try FileManager.default.createDirectory(at: dataHome, withIntermediateDirectories: true)
-        let client = try HelperLiveTests.live(dataHome)
+        let peaks = HelperClientTests.Lines()
+        let client = try HelperLiveTests.live(dataHome, onReap: { peaks.add("\($0 ?? -1)") })
         var samples: [Double] = []
         for i in 0..<(Self.warmUps + Self.runs) {
             let start = AwakeTime.uptime()
@@ -31,13 +32,16 @@ struct HelperBenchTests {
         }
         let sorted = samples.sorted()
         let p50 = Self.percentile(sorted, 0.5), p95 = Self.percentile(sorted, 0.95)
+        let peakRSS = peaks.all.compactMap(Int.init).max() ?? -1
         let budget = Double(HelperBudgets.selftest.components.seconds) * 1000 + Double(HelperBudgets.selftest.components.attoseconds) / 1e15
         print("""
             helper budget (\(Self.runs) runs after \(Self.warmUps) warm-ups)
             | Metric | Budget (p95) | p50 | p95 |
             |---|---|---|---|
             | selftest round trip | ≤ \(Int(budget)) ms | \(String(format: "%.1f", p50)) ms | \(String(format: "%.1f", p95)) ms |
+            | selftest peak RSS (max of \(peaks.all.count)) | ≤ \(HelperBudgets.selftestPeakRSS >> 20) MiB | — | \(String(format: "%.1f", Double(peakRSS) / 1_048_576)) MiB |
             """)
         #expect(p95 <= budget, "selftest p95 \(p95) ms is over its \(budget) ms budget")
+        #expect(peakRSS > 0 && peakRSS <= HelperBudgets.selftestPeakRSS, "selftest peak RSS \(peakRSS) bytes is over its budget")
     }
 }

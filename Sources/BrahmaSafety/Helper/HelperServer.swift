@@ -21,7 +21,7 @@ public enum HelperServer {
         // The limits come first, before a byte of the request is read: the op's own, or selftest's (the smallest) for a name
         // that is no op (it is refused below anyway).
         if let problem = setLimits(HelperLimits.forOp(HelperOp(rawValue: name) ?? .selftest)) {
-            emit(respond(HelperResult<HelperOpaque>.refused(HelperRefusal(code: "limits", detail: problem))))
+            emit(respond(HelperResult<HelperOpaque>.refused(HelperRefusal(code: HelperRefusal.limits, detail: problem))))
             exit(0)
         }
         let input = readInput(max: HelperLimits.requestBytes + 1)
@@ -48,6 +48,13 @@ public enum HelperServer {
             return refusal(HelperRefusal.badVersion, "the engine speaks protocol \(envelope.v), the helper \(HelperProtocol.version)")
         }
         guard envelope.op == op else { return refusal(HelperRefusal.badRequest, "the request is for \(envelope.op.rawValue), argv for \(op.rawValue)") }
+        // M5: a worktree op runs the engine's git, named in the envelope (re-checked with `acceptGit` by the op, S10/S10b);
+        // no other op names one.
+        switch (HelperOp.worktreeOps.contains(op), envelope.git) {
+        case (true, nil): return refusal(HelperRefusal.badGit, "a \(op.rawValue) request names no git")
+        case (false, _?): return refusal(HelperRefusal.badRequest, "a \(op.rawValue) request names a git it does not run")
+        case (true, _?), (false, nil): break
+        }
         switch path(envelope.callDir, callDir: nil) {
         case .deny(let why): return refusal(HelperRefusal.badPath, "the call dir: \(why)")
         case .allow(let dir, _):

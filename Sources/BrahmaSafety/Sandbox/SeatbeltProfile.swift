@@ -122,7 +122,7 @@ public enum SeatbeltProfile {
     /// was built (`SandboxBaseline`, Ruling S7-R3): this render resolves nothing at all, of the policy or of the baseline.
     public static func render(_ policy: ValidatedPolicy, baseline: SandboxBaseline, proxyPort: UInt16?, marker: String? = nil) -> String {
         if let confinement = policy.confined {
-            return renderConfined(confinement, readable: policy.readable, marker: marker)
+            return renderConfined(confinement, readable: policy.readable, network: policy.network, proxyPort: proxyPort, marker: marker)
         }
         func subpath(_ p: String) -> String { "(subpath \(quote(p)))" }
         func unique(_ paths: [String]) -> [String] {
@@ -279,42 +279,91 @@ public enum SeatbeltProfile {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// The system places a confined run reads (and maps code from): the dynamic linker's and every framework's.
-    static let confinedSystemReads = ["/System", "/usr/lib", "/usr/share", "/Library/Apple", "/private/var/db/timezone"]
+    /// The system trees a confined run reads (the PDF reader, every `brahma-helper` call, Ruling S8-R1). Nothing else of
+    /// the system is readable; each entry says why it is needed.
+    static let confinedSystemReads: [(path: String, why: String)] = [
+        ("/System", "the dyld shared cache and every system framework (Foundation, CoreFoundation, libSystem's parts) are mapped from here"),
+        ("/usr/lib", "dyld itself, libSystem's dylibs and the Swift runtime (/usr/lib/swift) a Swift program loads at start"),
+        ("/usr/share", "ICU's and the time zone data Foundation reads (/usr/share/icu, zoneinfo)"),
+        ("/Library/Apple", "the system's cryptex-delivered parts some system libraries resolve through (/Library/Apple/System)"),
+        ("/private/var/db/timezone", "the time zone database /etc/localtime links into"),
+    ]
 
-    /// C2b fix round 3 (m-C): a deny-default profile for one engine helper (the PDF reader), written out in full (no system
-    /// profile imported):
-    /// - run only `confinement.executables` (round 4, R4-4: the helper itself, which `sandbox-exec` execs in place); no
-    ///   shell, no other program, no fork;
-    /// - read the system's libraries, frameworks and their data (`confinedSystemReads`), `/` and the few devices and
-    ///   files libSystem opens, the programs above, `confinement.readableFiles` and `listableDirectories` (the directory
-    ///   itself), and every tree in `readable`; stat only the ancestors of those paths;
-    /// - map code only from the system's frameworks and libraries and the programs above;
-    /// - write only `confinement.writableFiles` (none for the PDF reader: its output is the engine's pipe), `/dev/null`
-    ///   and its own descriptors;
-    /// - no network, no IPC, no mach service except the run's marker (`marker`), no signals but to itself.
-    static func renderConfined(_ confinement: SandboxConfinement, readable: [String], marker: String?) -> String {
+    /// Single system files a confined run reads, each with its reason.
+    static let confinedSystemFiles: [(path: String, why: String)] = [
+        ("/private/etc/localtime", "the local time zone (a link into /private/var/db/timezone) libSystem's time functions read"),
+        ("/dev/urandom", "randomness: Swift's hashing seed and Foundation's UUIDs"),
+        ("/dev/random", "randomness, the same, for code that opens /dev/random"),
+    ]
+
+    /// Directories a confined run may only stat (never list or read): the firmlinked roots a path walk passes through.
+    static let confinedStatOnly: [(path: String, why: String)] = [
+        ("/private", "the real parent of /tmp, /var and /etc: a path walk (getcwd, a resolved call dir) passes through it"),
+        ("/private/var", "the real parent of the per-user temp dirs and the time zone database"),
+        ("/private/tmp", "a path walk through /tmp"),
+        ("/private/etc", "the parent of /etc/localtime"),
+        ("/tmp", "the /tmp link itself"),
+        ("/var", "the /var link itself"),
+        ("/etc", "the /etc link itself"),
+    ]
+
+    /// Mach services a confined run may look up besides its own marker: none. A `brahma-helper` starts, decodes, runs its op
+    /// and answers with no mach service at all (spec §6.4.6: "no mach service except the marker"), proven live by
+    /// `HelperLiveTests` (`helperProfileIsDenyDefault`, `selftestDeniesOutsideReach`) and `HelperBenchTests`. An op that
+    /// provably needs one (S9–S12) adds it here with its reason, and only for its own run.
+    static let confinedMachServices: [(name: String, why: String)] = []
+
+    /// C2b fix round 3 (m-C): a deny-default profile for one engine helper, written out in full (no system profile imported).
+    /// Since Plan S Task S8 fix round 1 (Ruling S8-R1) every `brahma-helper` call renders through here too:
+    /// - run only `confinement.executables` (the helper itself, which `sandbox-exec` execs in place) and its
+    ///   `childExecutables` (the extension point for S9–S12: an op's own tool, git, unzip or curl, from `ToolPaths`); fork only
+    ///   when there is such a tool; no shell, no other program;
+    /// - read the system's trees and files above (`confinedSystemReads`, `confinedSystemFiles`), the programs,
+    ///   `confinement.readableFiles` and `listableDirectories` (the directory itself), every tree in `readable` (a helper
+    ///   call's places: its targets, the engine's places, the helper's own directory) and every `writableTrees` entry; stat
+    ///   only the ancestors of those paths and `confinedStatOnly`;
+    /// - map code only from `/System`, `/usr/lib` and the programs;
+    /// - write only `confinement.writableFiles`, every `writableTrees` entry (a helper's call dir), `/dev/null` and its own
+    ///   descriptors;
+    /// - the network: nothing for `.none`; for `.loopbackConnect(port)` one outbound loopback port; for `.outbound` only
+    ///   the egress proxy's port when one is given (none until S9b brings `httpsProbe`'s proxy);
+    /// - no IPC, no mach service except `confinedMachServices` (none) and the run's marker (`marker`), no signals but to
+    ///   itself, no job creation, no process inspection: everything not allowed here is denied by `(deny default)`.
+    static func renderConfined(_ confinement: SandboxConfinement, readable: [String], network: SandboxNetwork = .none,
+                               proxyPort: UInt16? = nil, marker: String?) -> String {
         func literal(_ p: String) -> String { "(literal \(quote(p)))" }
         func subpath(_ p: String) -> String { "(subpath \(quote(p)))" }
         var seen = Set<String>()
-        let programs = confinement.executables.map(\.path).filter { seen.insert($0).inserted }
+        let programs = (confinement.executables + confinement.childExecutables).map(\.path).filter { seen.insert($0).inserted }
         let files = confinement.readableFiles.map(\.path) + confinement.listableDirectories.map(\.path)
         let writes = confinement.writableFiles.map(\.path)
+        let trees = confinement.writableTrees.map(\.path)
         var lines = ["(version 1)", "(deny default)"]
         if !programs.isEmpty { lines.append("(allow process-exec " + programs.map(literal).joined(separator: " ") + ")") }
+        // The extension point (S9–S12): a run that starts a tool of its own may fork; one that does not, never.
+        if !confinement.childExecutables.isEmpty { lines.append("(allow process-fork)") }
         lines.append("(allow signal (target self))")
         lines.append("(allow sysctl-read)")
         lines.append("(allow system-fcntl (fcntl-command F_ADDFILESIGS_RETURN F_CHECK_LV F_GETPATH))")
-        let ancestors = (programs + files + writes + readable).map { "(path-ancestors \(quote($0)))" }
-        lines.append("(allow file-read-metadata " + (["/private", "/private/var", "/private/tmp", "/private/etc", "/tmp", "/var", "/etc"].map(literal)
-            + ancestors).joined(separator: " ") + ")")
-        lines.append("(allow file-read* " + ([literal("/")] + confinedSystemReads.map(subpath)
-            + ["/private/etc/localtime", "/dev/urandom", "/dev/random"].map(literal)
-            + (programs + files).map(literal) + readable.map(subpath)).joined(separator: " ") + ")")
+        let ancestors = (programs + files + writes + readable + trees).map { "(path-ancestors \(quote($0)))" }
+        lines.append("(allow file-read-metadata " + (confinedStatOnly.map { literal($0.path) } + ancestors).joined(separator: " ") + ")")
+        lines.append("(allow file-read* " + ([literal("/")] + confinedSystemReads.map { subpath($0.path) }
+            + confinedSystemFiles.map { literal($0.path) }
+            + (programs + files).map(literal) + (readable + trees).map(subpath)).joined(separator: " ") + ")")
         lines.append("(allow file-map-executable (subpath \"/System\") (subpath \"/usr/lib\") " + programs.map(literal).joined(separator: " ") + ")")
         lines.append("(allow file-read-data file-write-data (literal \"/dev/null\") (subpath \"/dev/fd\"))")
-        if !writes.isEmpty { lines.append("(allow file-write* " + writes.map(literal).joined(separator: " ") + ")") }
-        if let marker { lines.append("(allow mach-lookup (global-name \(quote(marker))))") }
+        let allowedWrites = writes.map(literal) + trees.map(subpath)
+        if !allowedWrites.isEmpty { lines.append("(allow file-write* " + allowedWrites.joined(separator: " ") + ")") }
+        switch network {
+        case .none, .loopbackListen:
+            break   // `.loopbackListen` never reaches a confined render (`SandboxPolicyCheck` refuses it)
+        case .loopbackConnect(let port):
+            lines.append("(allow network-outbound (remote ip \(quote("localhost:\(port)"))))")
+        case .outbound:
+            if let proxyPort { lines.append("(allow network-outbound (remote ip \(quote("localhost:\(proxyPort)"))))") }
+        }
+        let services = confinedMachServices.map { "(global-name \(quote($0.name)))" } + (marker.map { ["(global-name \(quote($0)))"] } ?? [])
+        if !services.isEmpty { lines.append("(allow mach-lookup " + services.joined(separator: " ") + ")") }
         return lines.joined(separator: "\n") + "\n"
     }
 

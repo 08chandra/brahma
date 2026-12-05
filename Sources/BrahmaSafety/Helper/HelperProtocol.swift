@@ -15,28 +15,34 @@ public struct HelperRequest<Args: Codable & Sendable>: Codable, Sendable {
     public let op: HelperOp
     /// The call dir, an engine-made absolute path (the helper's working directory).
     public let callDir: String
+    /// S8 fix round 1 (M5): the engine's git (`ToolPaths.git`) for a worktree op, put here by `HelperClient` (never by an op's
+    /// args, so no args type can name another or leave it out); `null` for every other op. Always present on the wire.
+    public let git: String?
     public let args: Args
 
-    public init(op: HelperOp, callDir: String, args: Args) {
-        self.init(v: HelperProtocol.version, op: op, callDir: callDir, args: args)
+    public init(op: HelperOp, callDir: String, git: String? = nil, args: Args) {
+        self.init(v: HelperProtocol.version, op: op, callDir: callDir, git: git, args: args)
     }
 
-    init(v: Int, op: HelperOp, callDir: String, args: Args) {
-        self.v = v; self.op = op; self.callDir = callDir; self.args = args
+    init(v: Int, op: HelperOp, callDir: String, git: String? = nil, args: Args) {
+        self.v = v; self.op = op; self.callDir = callDir; self.git = git; self.args = args
     }
 
     public init(from decoder: any Decoder) throws {
-        let c = try HelperStrict.container(decoder, keys: ["v", "op", "callDir", "args"], type: "request")
+        let c = try HelperStrict.container(decoder, keys: ["v", "op", "callDir", "git", "args"], type: "request")
         v = try c.decode(Int.self, forKey: HelperKey("v"))
         op = try c.decode(HelperOp.self, forKey: HelperKey("op"))
         callDir = try HelperStrict.string(c, "callDir", max: HelperLimits.pathBytes)
+        git = try c.decodeNil(forKey: HelperKey("git")) ? nil : HelperStrict.string(c, "git", max: HelperLimits.pathBytes)
         args = try c.decode(Args.self, forKey: HelperKey("args"))
     }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: HelperKey.self)
         try c.encode(v, forKey: HelperKey("v")); try c.encode(op, forKey: HelperKey("op"))
-        try c.encode(callDir, forKey: HelperKey("callDir")); try c.encode(args, forKey: HelperKey("args"))
+        try c.encode(callDir, forKey: HelperKey("callDir"))
+        if let git { try c.encode(git, forKey: HelperKey("git")) } else { try c.encodeNil(forKey: HelperKey("git")) }
+        try c.encode(args, forKey: HelperKey("args"))
     }
 }
 
@@ -49,11 +55,18 @@ public struct HelperRefusal: Codable, Sendable, Equatable, CustomStringConvertib
         self.code = String(code.prefix(64)); self.detail = String(detail.prefix(HelperLimits.detailBytes / 4))
     }
 
+    /// As the engine reads a helper's refusal (S8 fix round 1, M7): the detail is made one bounded line
+    /// (`HelperStrict.oneLine`: no control, format or separator character, at most `detailShown` characters), and a code the
+    /// engine does not know (`known`) becomes `unrecognized`, so a helper's text never reaches a code a caller shows or maps.
     public init(from decoder: any Decoder) throws {
         let c = try HelperStrict.container(decoder, keys: ["code", "detail"], type: "refusal")
-        code = try HelperStrict.string(c, "code", max: 64)
-        detail = try HelperStrict.string(c, "detail", max: HelperLimits.detailBytes)
+        let raw = try HelperStrict.string(c, "code", max: 64)
+        code = Self.known.contains(raw) ? raw : Self.unrecognized
+        detail = HelperStrict.oneLine(try HelperStrict.string(c, "detail", max: HelperLimits.detailBytes), max: Self.detailShown)
     }
+
+    /// The most characters of a decoded refusal's detail that are kept.
+    public static let detailShown = 400
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: HelperKey.self)
@@ -78,6 +91,13 @@ public struct HelperRefusal: Codable, Sendable, Equatable, CustomStringConvertib
     public static let badGit = "badGit"
     /// `SandboxPolicyFactory.decide` refused the call (a place outside the subjects' reach, the wrong places).
     public static let policy = "policy"
+    /// The helper could not set its own rlimits (`HelperServer.setLimits`).
+    public static let limits = "limits"
+    /// What a decoded refusal's code becomes when it is none of `known` (M7).
+    public static let unrecognized = "unrecognized"
+    /// Every code a helper may send. S9–S12, S9b and S10b add their ops' codes here as they implement them.
+    public static let known: Set<String> = [notImplemented, badRequest, badVersion, tooLarge, badPath, responseTooLarge, badGit,
+                                            policy, limits]
 }
 
 /// An op's result or its refusal.
@@ -207,12 +227,6 @@ public struct HelperTransportReply<R: Sendable>: Sendable {
     public init(result: R, files: [HelperOutFile]) { self.result = result; self.files = files }
 }
 
-/// Args that name a git (the worktree ops, S10/S10b): the client refuses one that is not the engine's own
-/// (`ToolPaths.gitCandidates`, Ruling S5-3) before anything starts, and the helper re-checks it (`HelperServer.acceptGit`).
-public protocol HelperGitNaming {
-    var git: String { get }
-}
-
 /// The helper's whole environment (spec §6.4.5 step 6): nothing inherited.
 public enum HelperEnv {
     public static func make(callDir: String) -> [String: String] {
@@ -223,11 +237,11 @@ public enum HelperEnv {
 /// The wire format both ways, shared by the live transport and the in-process one (tests).
 public enum HelperWire {
     /// The request bytes; one over `HelperLimits.requestBytes` is refused before anything starts.
-    public static func request<A: Codable & Sendable>(_ op: HelperOp, args: A, callDir: URL) throws(HelperError) -> Data {
+    public static func request<A: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, callDir: URL) throws(HelperError) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data: Data
-        do { data = try encoder.encode(HelperRequest(op: op, callDir: callDir.path, args: args)) } catch {
+        do { data = try encoder.encode(HelperRequest(op: op, callDir: callDir.path, git: git, args: args)) } catch {
             throw .failed("the request could not be encoded: \(error)")
         }
         guard data.count <= HelperLimits.requestBytes else { throw .failed("the request is over \(HelperLimits.requestBytes) bytes") }
@@ -313,8 +327,15 @@ enum HelperStrict {
         .dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: why))
     }
 
-    /// `text` on one line, control characters replaced, at most `max` characters (for refusal details and the log).
+    /// `text` on one line, at most `max` characters (for refusal details and the log): every control character, and since
+    /// S8 fix round 1 (M7) every format character (bidi overrides and isolates, zero-width marks) and line or paragraph
+    /// separator, becomes a space.
     static func oneLine(_ text: String, max: Int = 400) -> String {
-        String(String(text.unicodeScalars.map { $0.value < 0x20 || (0x7F...0x9F).contains($0.value) ? " " : Character($0) }).prefix(max))
+        String(String(text.unicodeScalars.map { scalar -> Character in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: return " "
+            default: return Character(scalar)
+            }
+        }).prefix(max))
     }
 }

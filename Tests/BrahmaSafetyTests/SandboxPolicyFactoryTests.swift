@@ -58,6 +58,15 @@ import Foundation
         return try SandboxPolicyCheck.validate(p, baseline: baseline)
     }
 
+    /// A helper call's policy shape (Ruling S8-R1): deny-default, running only `<helperDir>/brahma-helper`, writing only the
+    /// call dir, with no tool of its own.
+    static func helperShape(_ t: Tree) -> (inout SandboxPolicy) -> Void {
+        { p in
+            p.confined = SandboxConfinement(executables: [t.helper], readableFiles: [], listableDirectories: [], writableFiles: [],
+                                            writableTrees: [t.call], childExecutables: [])
+        }
+    }
+
     static func sandboxed(_ d: PolicyDecision, sourceLocation: SourceLocation = #_sourceLocation) -> ValidatedPolicy? {
         guard case .sandboxed(let v) = d else { Issue.record("not sandboxed: \(d)", sourceLocation: sourceLocation); return nil }
         return v
@@ -196,11 +205,11 @@ import Foundation
         let places = PurposePlaces.helper(op: .worktreeDiff, targets: [try t.place(t.ownLab), try t.place(t.gitDir)], call: try t.place(t.call),
                                           helperDir: try t.place(t.helperDir))
         let v = Self.sandboxed(Self.decide(.helper(.worktreeDiff), places, network: .none, reach: .owner(workspace: ws)))
-        #expect(v == (try Self.legacy([t.call], [t.ownLab, t.gitDir, t.helperDir], .none, toolchain: false)))
+        #expect(v == (try Self.legacy([t.call], [t.ownLab, t.gitDir, t.helperDir], .none, toolchain: false, Self.helperShape(t))))
         let probe = Self.sandboxed(Self.decide(.helper(.httpsProbe), .helper(op: .httpsProbe, targets: [], call: try t.place(t.call),
                                                                              helperDir: try t.place(t.helperDir)),
                                                network: .fixed(["site.example"]), reach: .owner(workspace: ws)))
-        #expect(probe == (try Self.legacy([t.call], [t.helperDir], .outbound(allow: ["site.example"]), toolchain: false)))
+        #expect(probe == (try Self.legacy([t.call], [t.helperDir], .outbound(allow: ["site.example"]), toolchain: false, Self.helperShape(t))))
     }
 
     /// `Refs/SandboxedPDFReader.swift` (spec §14.1's added site): the deny-default profile running only the helper, reading
@@ -493,7 +502,7 @@ import Foundation
         let places = PurposePlaces.helper(op: .worktreeDiff, targets: [try t.place(t.ownLab)], call: try t.place(t.call),
                                           helperDir: try t.place(t.helperDir), engine: [try t.place(t.gitDir)])
         let v = Self.sandboxed(Self.decide(.helper(.worktreeDiff), places, principals: a, network: .none, reach: reach))
-        #expect(v == (try Self.legacy([t.call], [t.ownLab, t.helperDir, t.gitDir], .none, toolchain: false)))
+        #expect(v == (try Self.legacy([t.call], [t.ownLab, t.helperDir, t.gitDir], .none, toolchain: false, Self.helperShape(t))))
     }
     // MARK: Plan S Task S8
 
@@ -528,6 +537,24 @@ import Foundation
         }
     }
 
+    /// S8 fix round 1, I3 (Ruling S8-R1): every helper policy renders deny-default (spec §6.4.4: it reads only its places;
+    /// §6.4.6: no mach service but the run's marker), whatever the op.
+    @Test func helperProfileIsDenyDefault() throws {
+        let t = try Tree()
+        let ws = try t.place(t.workspace)
+        for op in HelperOp.allCases {
+            let network: NetworkScope = op == .httpsProbe ? .fixed(["site.example"]) : (op == .loopbackHTTP ? .loopback(4100) : .none)
+            let places = PurposePlaces.helper(op: op, targets: [], call: try t.place(t.call), helperDir: try t.place(t.helperDir))
+            let v = try #require(Self.sandboxed(Self.decide(.helper(op), places, network: network, reach: .owner(workspace: ws))), "\(op)")
+            let profile = SeatbeltProfile.render(v, baseline: Self.baseline, proxyPort: nil, marker: "brahma.run.test-marker")
+            #expect(profile.hasPrefix("(version 1)\n(deny default)\n"), "\(op): \(profile)")
+            #expect(!profile.contains("(allow default)"), "\(op)")
+            let mach = profile.split(separator: "\n").filter { $0.contains("mach-lookup") }
+            #expect(mach == [#"(allow mach-lookup (global-name "brahma.run.test-marker"))"#], "\(op): \(mach)")
+            #expect(!profile.contains("process-fork"), "\(op) may fork")
+        }
+    }
+
     /// The helper's loopback network (spec §6.4.4): `.loopbackConnect(port)` for `loopbackHTTP` (which needs a port) and
     /// `selftest` (optional); any other op given a port is refused; port 0 is refused by the policy check.
     @Test func helperLoopbackConnect() throws {
@@ -537,7 +564,7 @@ import Foundation
         }
         let http = Self.sandboxed(Self.decide(.helper(.loopbackHTTP), try places(.loopbackHTTP), principals: Self.engineSet, network: .loopback(4100)))
         #expect(http?.network == .loopbackConnect(port: 4100))
-        #expect(http == (try Self.legacy([t.call], [t.helperDir], .loopbackConnect(port: 4100), toolchain: false)))
+        #expect(http == (try Self.legacy([t.call], [t.helperDir], .loopbackConnect(port: 4100), toolchain: false, Self.helperShape(t))))
         guard case .refused = Self.decide(.helper(.loopbackHTTP), try places(.loopbackHTTP), principals: Self.engineSet, network: .none) else {
             Issue.record("loopbackHTTP ran with no port"); return
         }
@@ -552,12 +579,15 @@ import Foundation
         guard case .refused = Self.decide(.helper(.selftest), try places(.selftest), principals: Self.engineSet, network: .loopback(0)) else {
             Issue.record("port 0 was taken"); return
         }
-        // Rendered with no proxy: every network denied, then the one outbound port.
+        // Rendered deny-default (Ruling S8-R1) with no proxy: the one outbound port is the only network rule.
         let profile = SeatbeltProfile.render(try #require(http), baseline: Self.baseline, proxyPort: 9999)
         let lines = profile.split(separator: "\n").map(String.init)
-        let deny = try #require(lines.firstIndex(of: "(deny network*)"))
-        #expect(Array(lines[deny...]) == ["(deny network*)", #"(allow network-outbound (remote ip "localhost:4100"))"#])
+        #expect(lines.prefix(2) == ["(version 1)", "(deny default)"])
+        #expect(lines.filter { $0.contains("network") } == [#"(allow network-outbound (remote ip "localhost:4100"))"#])
         #expect(!profile.contains("9999") && !profile.contains("network-bind"))
+        // No port, no network rule at all.
+        let quiet = try #require(Self.sandboxed(Self.decide(.helper(.selftest), try places(.selftest), principals: Self.engineSet, network: .none)))
+        #expect(!SeatbeltProfile.render(quiet, baseline: Self.baseline, proxyPort: 9999).contains("network"))
         #expect(http?.allowedDomains == nil)
     }
 }

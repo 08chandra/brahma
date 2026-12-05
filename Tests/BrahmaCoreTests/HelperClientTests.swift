@@ -24,13 +24,14 @@ import Glibc
                         darwinUserCache: nil, engineHomes: [home])
     }
 
-    /// A fake `brahma-helper` (it answers `--protocol`, then does `body`), verified as the engine verifies its helper.
-    static func fake(_ name: String, _ body: String) throws -> URL {
-        let url = try FakeTools.script(name, protocolAnswer + "\n" + body)
-        guard case .allow(let verified, _) = HelperBinary.verify(url, forbiddenRoots: []) else {
-            throw HelperTestError("the fake helper \(name) did not verify")
-        }
-        return verified
+    /// The git an in-process transport says the engine resolved, and the only candidate the clients below accept (M5).
+    static let engineGit = "/opt/brahma-test/bin/git"
+
+    /// A client over `transport` that accepts exactly `engineGit` as the engine's git.
+    static func client(_ transport: any HelperTransport, home: URL, pool: HelperPool = HelperPool(),
+                       gate: @escaping @Sendable (HelperOp) -> Decision<Void> = { _ in .allow((), because: "test") }) -> HelperClient {
+        HelperClient(transport: transport, home: home, pool: pool, gate: gate, limits: { HelperLimits.forOp($0) }, log: { _ in },
+                     gitCandidates: { [engineGit] })
     }
 
     struct HelperTestError: Error, CustomStringConvertible {
@@ -67,14 +68,21 @@ import Glibc
 
     // MARK: A misbehaving helper never yields success
 
+    /// The outer bound on a timed-out call's delivery (S8-7b): a HANG guard, not a latency claim. The property is the kill
+    /// time, measured at the transport's sweep (Ruling S8-7: within the wall, the kill escalation and 2 s); the error's
+    /// arrival in this task also waits on the test process's own scheduling, which a loaded full-suite run has delayed by
+    /// far more than the old 13 s bound (110 s seen, beside a 198 s `demoTimeout`; 3/3 alone). As in
+    /// `PreviewSupervisionTests.stopKillsProcessGroup`, this only catches a call that never comes back.
+    static let deliveryHangGuard: Double = 120
+
     @Test(.enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
     func misbehavingHelperNeverYieldsSuccess() async throws {
-        // Sleeps forever: timed out within its limit plus 2 s.
-        do {
+        // Never answers (and, M8, ignores SIGTERM): timed out, killed within its wall, the kill escalation and 2 s.
+        for mode in ["sleeps", "termignore"] {
             let home = try Self.home()
             // When the helper was gone: the transport sweeps right after the run's leader exited (or was killed).
             let gone = Lines()
-            let client = Self.seatbeltClient(try Self.fake("helper-sleeps", "exec /bin/sleep 1000"), home: home, wall: .seconds(1),
+            let client = Self.seatbeltClient(try HelperFake.install(mode), home: home, wall: .seconds(1),
                                              sweep: { marker, since in
                                                  gone.add("\(AwakeTime.uptime())")
                                                  return SandboxSweep.run(probe: SandboxProbe(machMarker: marker), since: since)
@@ -82,24 +90,22 @@ import Glibc
             let start = AwakeTime.uptime()
             do {
                 let value = try await Self.selftest(client)
-                Issue.record("a helper that never answered returned \(value.result)")
+                Issue.record("\(mode): a helper that never answered returned \(value.result)")
             } catch {
-                #expect(error == .timedOut, "\(error)")
+                #expect(error == .timedOut, "\(mode): \(error)")
             }
-            // The bound is on the helper: it was gone (killed, swept) within its limit plus 2 s. The reply's arrival in this
-            // task also waits for the test process's own scheduling, which a loaded run delays by seconds (seen: killed at
-            // 1.01 s, the error delivered at 5.7 s), so it gets only the outer bound: the wall, the kill escalation's
-            // patience and 2 s.
-            let killedAfter = try #require(gone.all.first.flatMap(Double.init), "the run was never swept") - start
-            #expect(killedAfter < 3, "the helper was gone only after \(killedAfter) s")
-            let outer = 1 + Double(HelperLimits.abandonAfter.components.seconds) + 2
-            #expect(AwakeTime.uptime() - start < outer, "the timeout arrived after \(AwakeTime.uptime() - start) s")
+            // The bound is on the helper: it was gone (killed, swept) within wall + killGrace + 2 s (a SIGTERM-ignoring one
+            // needs the SIGKILL `killGrace` later).
+            let killedAfter = try #require(gone.all.first.flatMap(Double.init), "\(mode): the run was never swept") - start
+            let bound = 1 + Double(HelperLimits.killGrace.components.seconds) + 2
+            #expect(killedAfter < bound, "\(mode): the helper was gone only after \(killedAfter) s (bound \(bound) s)")
+            #expect(AwakeTime.uptime() - start < Self.deliveryHangGuard, "\(mode): the call hung (\(AwakeTime.uptime() - start) s)")
             #expect(try Self.callDirs(home).isEmpty)
         }
         // Prints 300 MB: killed at its response cap, failed.
         do {
             let home = try Self.home()
-            let client = Self.seatbeltClient(try Self.fake("helper-floods", "cat >/dev/null; /usr/bin/head -c 314572800 /dev/zero"), home: home)
+            let client = Self.seatbeltClient(try HelperFake.install("floods"), home: home)
             do {
                 let value = try await Self.selftest(client)
                 Issue.record("a flooding helper returned \(value.result)")
@@ -107,54 +113,42 @@ import Glibc
                 guard case .failed = error else { Issue.record("expected failed, got \(error)"); return }
             }
         }
-        // Exits 0 with `{}`: no response, failed.
-        for (name, body) in [("helper-empty", "cat >/dev/null; printf '{}'"),
-                             ("helper-garbage", "cat >/dev/null; printf 'not json'"),
-                             ("helper-v2", "cat >/dev/null; printf '{\"v\":2,\"result\":{\"ok\":{\"verdicts\":{}}},\"files\":[]}'"),
-                             ("helper-exit3", "cat >/dev/null; printf '\(Self.okResponse)'; exit 3")] {
+        // Exits 0 with `{}`, garbage, a v2 response, or an ok response with status 3: no value.
+        for mode in ["empty", "garbage", "v2", "exit3"] {
             let home = try Self.home()
-            let client = Self.seatbeltClient(try Self.fake(name, body), home: home)
+            let client = Self.seatbeltClient(try HelperFake.install(mode), home: home)
             do {
                 let value = try await Self.selftest(client)
-                Issue.record("\(name) returned \(value.result)")
+                Issue.record("\(mode) returned \(value.result)")
             } catch {
                 switch error {
                 case .failed: break
-                case .refused(let r) where name == "helper-v2": #expect(r.code == HelperRefusal.badVersion)
-                default: Issue.record("\(name): expected failed, got \(error)")
+                case .refused(let r) where mode == "v2": #expect(r.code == HelperRefusal.badVersion)
+                default: Issue.record("\(mode): expected failed, got \(error)")
                 }
             }
-            #expect(try Self.callDirs(home).isEmpty, "\(name) left its call dir")
+            #expect(try Self.callDirs(home).isEmpty, "\(mode) left its call dir")
         }
-        // Forks a `sleep 1000` out of its process group and exits: the straggler is killed (the run's sandbox marker), and
-        // the response is honoured.
+        // Tries to fork a `sleep 1000` out of its process group: the deny-default helper profile refuses the fork (I3: no
+        // process-fork for an op without a confined tool), so nothing outlives the call, and the response is honoured.
         do {
             let home = try Self.home()
             let log = Lines()
-            let body = """
-                cat >/dev/null
-                /usr/bin/perl -e 'use POSIX; my $p = fork(); if ($p == 0) { POSIX::setsid(); exec "/bin/sleep", "1000"; } print STDERR "straggler=$p\\n";'
-                printf '\(Self.okResponse)'
-                """
-            let client = Self.seatbeltClient(try Self.fake("helper-forks", body), home: home, log: log)
+            let client = Self.seatbeltClient(try HelperFake.install("forks"), home: home, log: log)
             let reply = try await Self.selftest(client)
             #expect(reply.result.verdicts.isEmpty)
             reply.finish()
-            let line = try #require(log.all.first { $0.contains("straggler=") }, "no stderr line: \(log.all)")
-            let pid = try #require(Int32(line.components(separatedBy: "straggler=").last?.prefix { $0.isNumber } ?? ""))
-            var gone = false
-            for _ in 0..<100 where !gone {
-                gone = ProcessTable.entry(pid).map { $0.isZombie } ?? true
-                if !gone { usleep(20_000) }
+            #expect(log.all.contains { $0.contains("fork=denied") }, "the helper forked: \(log.all)")
+            if let line = log.all.first(where: { $0.contains("straggler=") }),
+               let pid = Int32(line.components(separatedBy: "straggler=").last?.prefix { $0.isNumber } ?? "") {
+                kill(pid, SIGKILL)
             }
-            #expect(gone, "the straggler \(pid) survived the call")
-            if !gone { kill(pid, SIGKILL) }
         }
-        // The same, but the straggler could not be killed (the sweep's survivors): failed, and the call dir quarantined.
+        // A straggler that could not be killed (the sweep's survivors): failed, and the call dir quarantined.
         do {
             let home = try Self.home()
-            let client = Self.seatbeltClient(try Self.fake("helper-ok", "cat >/dev/null; printf '\(Self.okResponse)'"),
-                                             home: home, sweep: { _, _ in SweepResult(killed: [], survivors: [99_999], tableUnreadable: false) })
+            let client = Self.seatbeltClient(try HelperFake.install("ok"), home: home,
+                                             sweep: { _, _ in SweepResult(killed: [], survivors: [99_999], tableUnreadable: false) })
             do {
                 let value = try await Self.selftest(client)
                 Issue.record("a call that left a survivor returned \(value.result)")
@@ -168,10 +162,7 @@ import Glibc
         // Writes a link into `out/` and lists it: failed, never read.
         do {
             let home = try Self.home()
-            let digest = String(repeating: "0", count: 64)
-            let response = #"{"v":1,"result":{"ok":{"verdicts":{}}},"files":[{"name":"x","size":3,"sha256":"\#(digest)"}]}"#
-            let body = "cat >/dev/null; /bin/ln -s /etc/hosts out/x; printf '\(response)'"
-            let client = Self.seatbeltClient(try Self.fake("helper-links", body), home: home)
+            let client = Self.seatbeltClient(try HelperFake.install("links"), home: home)
             do {
                 let value = try await Self.selftest(client)
                 Issue.record("a helper listing a link returned \(value.result)")
@@ -180,6 +171,39 @@ import Glibc
             }
             #expect(try Self.callDirs(home).isEmpty)
         }
+    }
+
+    /// Ruling S8-R1's extension point (S9–S12: an op's own tool as a confined child executable). With a child executable
+    /// the helper may fork; a `setsid` straggler it leaves behind still carries the run's sandbox, and the transport's sweep
+    /// kills it before the response is taken, which is then honoured. Built here by hand: no S8 op has a tool yet.
+    @Test(.enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
+    func stragglerOfAToolRunIsSwept() async throws {
+        let home = try Self.home()
+        let log = Lines()
+        let helper = try HelperFake.install("forks")
+        let transport = SeatbeltHelperTransport(executable: helper, tools: nil, baseline: { Self.baseline(home) }, groups: nil,
+                                                log: { log.add($0) })
+        let dir = try CallDir.make(home: home)
+        defer { dir.remove(log: { _ in }) }
+        var policy = SandboxPolicy(writable: [dir.url], readable: [helper.deletingLastPathComponent()], network: .none, toolchain: false)
+        policy.confined = SandboxConfinement(executables: [helper], readableFiles: [], listableDirectories: [], writableFiles: [],
+                                             writableTrees: [dir.url], childExecutables: [URL(fileURLWithPath: "/bin/sleep")])
+        let validated = try SandboxPolicyCheck.validate(policy, baseline: Self.baseline(home))
+        #expect(SeatbeltProfile.render(validated, baseline: Self.baseline(home), proxyPort: nil).contains("(allow process-fork)"))
+        let reply: HelperTransportReply<SelftestResult> = try await transport.call(.selftest, args: SelftestArgs(probes: []), git: nil,
+                                                                                    policy: validated, callDir: dir.url,
+                                                                                    limits: HelperLimits.forOp(.selftest))
+        #expect(reply.result.verdicts.isEmpty)
+        let line = try #require(log.all.first { $0.contains("straggler=") }, "no straggler line: \(log.all)")
+        let pid = try #require(Int32(line.components(separatedBy: "straggler=").last?.prefix { $0.isNumber } ?? ""))
+        var gone = false
+        for _ in 0..<100 where !gone {
+            gone = ProcessTable.entry(pid).map { $0.isZombie } ?? true
+            if !gone { usleep(20_000) }
+        }
+        #expect(gone, "the straggler \(pid) survived the call")
+        if !gone { kill(pid, SIGKILL) }
+        #expect(log.all.contains { $0.contains("killed 1 straggler") }, "\(log.all)")
     }
 
     /// The listed `out/` files are read through `EngineFiles` (regular, one link, size and SHA-256 as listed); a mismatch
@@ -330,8 +354,9 @@ import Glibc
         let reached = Lines()
         var transport = InProcessHelperTransport(helperDirectory: home)
         transport.onCall = { reached.add($0.rawValue) }
+        transport.engineGit = Self.engineGit
         func client(_ stopped: Result<Bool, any Error>) -> HelperClient {
-            HelperClient(transport: transport, home: home, pool: HelperPool(), gate: { HelperGate.decide($0, stopped: stopped) })
+            Self.client(transport, home: home, gate: { HelperGate.decide($0, stopped: stopped) })
         }
         let stopped = client(.success(true))
         for op in [HelperOp.stageCopy, .worktreeCommit, .loopbackHTTP, .httpsProbe, .selftest] {
@@ -369,6 +394,46 @@ import Glibc
         for op in HelperOp.allCases {
             guard case .allow = HelperGate.decide(op, stopped: .success(false)) else { Issue.record("\(op) refused without a stop"); continue }
         }
+    }
+
+    /// S8 fix round 1, I2: the stop is checked again once a slot is granted. A write op that queued for a slot before the
+    /// owner's stop never starts after it: it gets `.unavailable`, its slot goes back, and the transport is never reached.
+    @Test func stopIsRecheckedAfterThePoolWait() async throws {
+        let home = try Self.home()
+        let reached = Lines()
+        let stopped = Flag()
+        var transport = InProcessHelperTransport(helperDirectory: home)
+        transport.onCall = { reached.add($0.rawValue) }
+        let pool = HelperPool(capacity: 1, maxWait: .seconds(20))
+        let client = HelperClient(transport: transport, home: home, pool: pool,
+                                  gate: { HelperGate.decide($0, stopped: .success(stopped.value)) })
+        try await pool.acquire()
+        let queued = Task { () -> HelperError? in
+            do throws(HelperError) {
+                let r: HelperReply<HelperOpaque> = try await client.run(.stageCopy, args: HelperOpaque.object([:]), principals: Self.engineSet,
+                                                                         places: HelperTargets(), network: .none)
+                r.finish()
+                return nil
+            } catch {
+                return error
+            }
+        }
+        // The call is in line for the one slot (it passed the gate before the stop).
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(reached.all.isEmpty)
+        stopped.set(true)
+        pool.release()
+        let error = await queued.value
+        guard case .unavailable? = error else { Issue.record("a write op queued before the stop ran after it: \(String(describing: error))"); return }
+        #expect(reached.all.isEmpty, "\(reached.all)")
+        #expect(pool.inUse == 0, "the refused call kept its slot")
+    }
+
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var on = false
+        func set(_ v: Bool) { lock.withLock { on = v } }
+        var value: Bool { lock.withLock { on } }
     }
 
     // MARK: The binary
@@ -415,23 +480,54 @@ import Glibc
         guard case .deny = HelperBinary.verifySibling(of: "brahma", forbiddenRoots: []) else { Issue.record("a relative sibling verified"); return }
     }
 
-    /// Ruling S5-3 (S8's remainder): a request naming a git the engine did not resolve is refused before anything starts.
+    /// Ruling S5-3 (S8's remainder), S8 fix round 1 M5: the git a worktree op runs is the engine's, put into the request by
+    /// the client from the transport's `ToolPaths` (no args type can name or skip it). A git that is not a candidate, or no
+    /// git at all, refuses the op before anything starts; an op that runs no git carries none.
     @Test func requestsNameOnlyTheEnginesGit() async throws {
         let home = try Self.home()
-        let reached = Lines()
-        var transport = InProcessHelperTransport(helperDirectory: home)
-        transport.onCall = { reached.add($0.rawValue) }
-        let client = HelperClient(transport: transport, home: home, pool: HelperPool(), gate: { _ in .allow((), because: "test") })
-        struct GitArgs: Codable, Sendable, HelperGitNaming { let git: String }
-        do {
-            let r: HelperReply<HelperOpaque> = try await client.run(.worktreeStatus, args: GitArgs(git: "/tmp/planted/git"),
-                                                                     principals: Self.engineSet, places: HelperTargets(), network: .none)
-            Issue.record("a planted git was sent: \(r.result)")
-        } catch {
-            guard case .refused(let r) = error else { Issue.record("expected refused, got \(error)"); return }
-            #expect(r.code == HelperRefusal.badGit)
+        let reached = Lines(), gits = Lines()
+        for (engineGit, accepted) in [("/tmp/planted/git", false), (nil, false), (Self.engineGit, true)] as [(String?, Bool)] {
+            var transport = InProcessHelperTransport(helperDirectory: home)
+            transport.onCall = { reached.add($0.rawValue) }
+            transport.onGit = { gits.add($0 ?? "nil") }
+            transport.engineGit = engineGit
+            let client = Self.client(transport, home: home)
+            for op in HelperOp.worktreeOps.sorted(by: { $0.rawValue < $1.rawValue }) {
+                let before = reached.all.count
+                do {
+                    let r: HelperReply<HelperOpaque> = try await client.run(op, args: HelperOpaque.object([:]), principals: Self.engineSet,
+                                                                             places: HelperTargets(), network: .none)
+                    r.finish()
+                    #expect(accepted, "\(op) ran with \(String(describing: engineGit))")
+                } catch {
+                    if accepted {
+                        // The in-process helper does not implement the op until S10, but it was reached with the git.
+                        guard case .refused(let r) = error, r.code == HelperRefusal.notImplemented else { Issue.record("\(op): \(error)"); continue }
+                    } else {
+                        guard case .refused(let r) = error else { Issue.record("\(op): expected refused, got \(error)"); continue }
+                        #expect(r.code == HelperRefusal.badGit)
+                    }
+                }
+                #expect(reached.all.count == before + (accepted ? 1 : 0), "\(op) with \(String(describing: engineGit))")
+            }
         }
-        #expect(reached.all.isEmpty)
+        #expect(gits.all == Array(repeating: Self.engineGit, count: HelperOp.worktreeOps.count), "\(gits.all)")
+        // An op that runs no git carries none, whatever the engine resolved.
+        var transport = InProcessHelperTransport(helperDirectory: home)
+        transport.engineGit = Self.engineGit
+        let seen = Lines()
+        transport.onGit = { seen.add($0 ?? "nil") }
+        let reply = try await Self.selftest(Self.client(transport, home: home))
+        reply.finish()
+        #expect(seen.all == ["nil"])
+        // The helper refuses a git on an op that runs none, and a worktree op without one.
+        let dir = try tempDir().resolvedForSandbox
+        for (op, git) in [(HelperOp.selftest, Self.engineGit as String?), (.worktreeDiff, nil)] {
+            let request = try HelperWire.request(op, args: SelftestArgs(probes: []), git: git, callDir: dir)
+            let decoded = try HelperResponse<HelperOpaque>.decode(HelperServer.handle(request, op: op.rawValue, callDir: dir.path))
+            guard case .refused(let r) = decoded.result else { Issue.record("\(op) with git \(String(describing: git)) was answered"); continue }
+            #expect(r.code == (git == nil ? HelperRefusal.badGit : HelperRefusal.badRequest), "\(op): \(r)")
+        }
     }
 
     /// M10 / Ruling S7-R4: the call dir and the helper dir are the engine's own (built from its records: the call dir under
@@ -457,6 +553,43 @@ import Glibc
         let makers = try EngineGitGuardTests.sources(under: "Sources").filter { $0.text.contains("HelperEnginePlace(place:") }.map(\.path)
         #expect(makers == ["Sources/BrahmaCore/Helper/HelperReach.swift"], "\(makers)")
     }
+
+    /// S8 fix round 1, M9: a helper policy's places are built in one place only, `HelperClient.run` (the call dir and the
+    /// helper dir from the engine's records, M10 / Ruling S7-R4); no other source line names `.helper(op:`.
+    @Test func helperPlacesAreBuiltOnlyByTheClient() throws {
+        let builders = try EngineGitGuardTests.sources(under: "Sources")
+            .filter { $0.text.range(of: #"\.helper\(op:"#, options: .regularExpression) != nil }.map(\.path)
+        #expect(builders == ["Sources/BrahmaSafety/Helper/HelperClient.swift"], "\(builders)")
+    }
+
+    /// S8 fix round 1, M10: a helper whose directory equals or contains a forbidden root (or the owner's home) is refused:
+    /// the helper's directory is readable under every helper policy, so it must hold nothing of the engine's or the owner's.
+    @Test func helperDirectoryHoldsNoForbiddenRoot() throws {
+        let helper = try HelperFake.install("ok")
+        let dir = helper.deletingLastPathComponent()
+        let inner = dir.appending(path: "ws", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        guard case .allow = HelperBinary.verify(helper, forbiddenRoots: []) else { Issue.record("the fake did not verify"); return }
+        for roots in [[dir], [inner]] {
+            guard case .deny = HelperBinary.verify(helper, forbiddenRoots: roots) else {
+                Issue.record("a helper whose directory holds \(roots[0].path) verified"); continue
+            }
+        }
+        // The owner's home: a helper directory that is it, or holds it (`/`, `/Users`), is refused; one inside it (a dev
+        // build under the owner's checkout) is not.
+        for home in [dir, inner] {
+            guard case .deny = HelperBinary.verify(helper, forbiddenRoots: [], userHome: home) else {
+                Issue.record("a helper whose directory holds the home \(home.path) verified"); continue
+            }
+        }
+        guard case .allow = HelperBinary.verify(helper, forbiddenRoots: [], userHome: dir.deletingLastPathComponent()) else {
+            Issue.record("a helper inside the home was refused"); return
+        }
+        // A home that cannot be read from the account database refuses (fail closed).
+        guard case .deny = HelperBinary.verify(helper, forbiddenRoots: [], userHome: nil) else {
+            Issue.record("a helper verified with no owner home to check against"); return
+        }
+    }
 }
 
 /// A transport that runs `body` in the call dir instead of a helper (out/ fixtures, refusals), with the real reply shape.
@@ -473,7 +606,7 @@ struct ScriptedTransport<Fixed: Codable & Sendable>: HelperTransport {
         SandboxBaseline(userHome: URL(fileURLWithPath: "/nonexistent-brahma-owner-home"), protected: [], darwinUserTemp: nil, darwinUserCache: nil)
     }
 
-    func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, policy: ValidatedPolicy, callDir: URL,
+    func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy, callDir: URL,
                                                             limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R> {
         let reply: HelperTransportReply<Fixed>
         do { reply = try body(callDir) } catch let e as HelperError { throw e } catch { throw .failed("\(error)") }
