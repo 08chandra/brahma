@@ -114,8 +114,12 @@ struct CompanyGroup: ParsableCommand {
                     try store.setBillingMode(.apiKey, companyId: c.id)
                     print(safe("billing api-key on the \(p.id) provider key; caps \(BillingCommand.money(cap))/month"))
                 } else {
+                    // Task 15 fix-in (T14 minor): billing api-key needs the anthropic caps; another provider's key is used by
+                    // routing a model class to it.
+                    let then = p.id == LaunchAuth.anthropic ? "brahma billing \(c.slug) api-key"
+                        : "route a model class to it with brahma company models \(c.slug) <class>=\(p.id)/<model>"
                     print(safe("caps for \(p.id): \(BillingCommand.money(cap))/month. Next: set the key with brahma secret set \(c.slug) "
-                               + "\(keyName), then brahma billing \(c.slug) api-key"))
+                               + "\(keyName), then \(then)"))
                 }
             }
             if let staffed {

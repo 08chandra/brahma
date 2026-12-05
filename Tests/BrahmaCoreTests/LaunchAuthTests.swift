@@ -270,4 +270,23 @@ import Foundation
         #expect(LaunchAuth.heldByProbe(f.inputs(.apiKey, routes: routes, closed: ["openai": "cap"])) == nil)
         #expect(LaunchAuth.heldByProbe(f.inputs(.apiKey, routes: routes, probes: ["openai/gpt-x": .textOnly])) == nil)
     }
+
+    /// Task 15 fix-in (T14 minor): a re-selection that changes the model's class after the auth was decided. Subscription to
+    /// subscription is adopted with the new class's routed model (it used to be retried forever); the same auth is adopted; a
+    /// change of route is retried (nil).
+    @Test func redecidedSubscriptionIsAdopted() throws {
+        let f = try Fixture()
+        let routes = [f.route(.deep, "anthropic", Self.opus), f.route(.fast, "openai", "gpt-x")]
+        let inputs = f.inputs(.subscription, decision: .standard, routes: routes, probes: ["openai/gpt-x": .agent])
+        let first = try #require(LaunchAuth.decide(inputs).allowed)
+        #expect(first == .subscription(model: nil))
+        let decided = DecidedAuth(auth: first, decisionClass: .standard, inputs: inputs, probeLevels: [:])
+        let deep = try #require(Orchestrator.redecided(decided, class: .deep))
+        #expect(deep.auth == .subscription(model: Self.opus), "the deep class's route is applied")
+        #expect(deep.decisionClass == .deep && deep.inputs.decisionClass == .deep)
+        let back = try #require(Orchestrator.redecided(deep, class: .standard))
+        #expect(back.auth == .subscription(model: nil), "and dropped again for a class with no route")
+        #expect(Orchestrator.redecided(decided, class: .fast) == nil, "subscription to gateway: retried")
+        #expect(Orchestrator.redecided(decided, class: .standard)?.auth == first, "the same auth")
+    }
 }

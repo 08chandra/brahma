@@ -45,7 +45,15 @@ struct SecretGroup: ParsableCommand {
             // Plan X1 Ruling 72: a provider key for a company still in personal mode that has run no turn: say how to switch.
             if !test, Provider.isKeyName(name), let c = try store.company(id: selected.id), c.billingMode == .subscription,
                try store.turnCount(companyId: c.id) == 0 {
-                print(safe("this company is in personal mode; switch with brahma billing \(c.slug) api-key --monthly-cap <usd>"))
+                // Task 15 fix-in (T14 minor): only the Anthropic key switches the company's billing; another provider's key is used
+                // by routing a model class to that provider.
+                if name == Provider.anthropicKeyName {
+                    print(safe("this company is in personal mode; switch with brahma billing \(c.slug) api-key --monthly-cap <usd>"))
+                } else {
+                    let provider = try store.providers().first { $0.keySecret == name }?.id ?? "<provider>"
+                    print(safe("this company is in personal mode; to use this key, route a model class to it with brahma company models "
+                               + "\(c.slug) <class>=\(provider)/<model> and set its caps with brahma billing \(c.slug) caps \(provider) --monthly-cap <usd>"))
+                }
             }
         }
     }

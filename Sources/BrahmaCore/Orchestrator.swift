@@ -1335,6 +1335,14 @@ public actor Orchestrator {
                 keepModel = scope.itemId != nil && agent.model == "auto" && !mode.cacheBreak
                 applyRoutedModel()
             }
+            /// The mode policy's own model, before any route's (a re-decided auth applies its own route again).
+            func usePolicyModel() {
+                mode.model = selectedModel
+                model = selectedModel
+                sent.model = selectedModel
+                usedModel = selectedModel
+                modeDecision = mode
+            }
             /// Plan X1 Task 14 (fix round 1): the subscription turn of an explicit `anthropic/<model>` route runs that model
             /// (`LaunchAuth` checked it against the allowlist): `--model <model>`.
             func applyRoutedModel() {
@@ -1479,16 +1487,19 @@ public actor Orchestrator {
                 }
             }
             // Plan X1 Task 14: a re-selection since the decision (Ultra dropped, fan-out left out) that changed the model's class
-            // is decided again; an auth other than the one gated does not launch (retried shortly).
+            // is decided again; an auth other than the one gated does not launch (retried shortly). Task 15 fix-in: a subscription
+            // decision that stays on the subscription is adopted, with the new class's routed model (or the policy's own).
             if let d = decided, ModelClass.of(family: ModelAllowlist.family(selectedModel)) != d.decisionClass {
                 let retry = LaunchAuthRefused(reason: "the turn's model changed after its auth was decided; it is retried",
                                               until: clock().addingTimeInterval(EngineHealth.infraCooldown))
-                guard let c = ModelClass.of(family: ModelAllowlist.family(selectedModel)) else { throw retry }
-                var again = d.inputs
-                again.decisionClass = c
-                guard case .allow(let auth) = LaunchAuth.decide(again), auth == d.auth else { throw retry }
-                decided?.decisionClass = c
-                decided?.inputs = again
+                guard let c = ModelClass.of(family: ModelAllowlist.family(selectedModel)), let again = Self.redecided(d, class: c) else {
+                    throw retry
+                }
+                decided = again
+                if again.auth != d.auth {
+                    usePolicyModel()
+                    applyRoutedModel()
+                }
             }
             // A gateway turn's isolated config dir, checked before every gateway turn (Ruling 63): a link or a planted file refuses
             // the turn or quarantines the dir (a new one has no session).

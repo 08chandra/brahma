@@ -19,8 +19,9 @@ struct BillingCommand: ParsableCommand {
             <company> ANTHROPIC_API_KEY`), metered against the company's caps. fallback uses the subscription and switches to \
             the provider key while the subscription is limited. api-key and fallback need an anthropic monthly cap first; the \
             daily cap defaults to a twentieth of the monthly one. A model routed to another provider always runs on that \
-            provider's key and caps (`brahma billing <company> caps <provider>`). On api-key and fallback, \
-            agent turns run through the gateway; your own chats with the company use your login.
+            provider's key and caps (`brahma billing <company> caps <provider>`). On api-key, agent turns run through the \
+            gateway; fallback uses the gateway only while the subscription is limited; your own chats with the company use \
+            your login.
 
             \(onboarding)
 
@@ -112,12 +113,18 @@ struct BillingCommand: ParsableCommand {
             print("providers:")
             rows.forEach { print(safe($0)) }
         }
-        if c.billingMode != .subscription { print(ownChats) }
+        switch c.billingMode {
+        case .apiKey: print(ownChats)
+        case .fallback: print(fallbackChats)
+        case .subscription: break
+        }
         print(onboarding)
     }
 
     /// Ruling 73: the owner lane stays on the login whatever the mode.
     static let ownChats = "agent turns run through the gateway; your own chats with the company use your login"
+    /// Task 15 fix-in (T14 minor): a fallback company's turns use the gateway only while the subscription is limited.
+    static let fallbackChats = "fallback uses the gateway only while the subscription is limited; your own chats with the company use your login"
 
     static func money(_ usd: Double) -> String { String(format: "$%.2f", usd) }
 }

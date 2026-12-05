@@ -312,6 +312,21 @@ extension Orchestrator {
         }
     }
 
+    /// The turn's auth decided again for `newClass` (a re-selection after the decision changed the model's class): the new
+    /// decision when it is the same auth, or when both are the subscription (Task 15 fix-in: an explicit Anthropic route's model
+    /// may differ between classes; the route, and so the gated shape, is the same). Nil: the turn is retried.
+    nonisolated static func redecided(_ d: DecidedAuth, class newClass: ModelClass) -> DecidedAuth? {
+        var again = d.inputs
+        again.decisionClass = newClass
+        guard case .allow(let auth) = LaunchAuth.decide(again),
+              auth == d.auth || (auth.route == .subscription && d.auth.route == .subscription) else { return nil }
+        var out = d
+        out.auth = auth
+        out.decisionClass = newClass
+        out.inputs = again
+        return out
+    }
+
     /// The model the gateway serves the decision class with: the route's, or on Anthropic pass-through the class's Claude id.
     nonisolated static func routedModel(_ decided: DecidedAuth) -> (provider: String, model: String?)? {
         guard case .gateway(let provider, let aliases, let passThrough) = decided.auth else { return nil }

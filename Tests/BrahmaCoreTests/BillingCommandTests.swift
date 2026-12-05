@@ -152,6 +152,13 @@ import GRDB
         #expect(set.status == 0, "\(set.stderr)")
         #expect(set.stdout.contains("this company is in personal mode; switch with brahma billing acme api-key --monthly-cap <usd>"), "\(set.stdout)")
         #expect(try store.billingMode(companyId: id) == .subscription, "the nudge changes nothing")
+        // Task 15 fix-in: another provider's key points to routing a model class to that provider, never to billing api-key.
+        let openai = try brahma(["secret", "set", "acme", "BRAHMA_KEY_OPENAI"], home: home,
+                                stdin: ["sk", "proj", String(repeating: "y", count: 24)].joined(separator: "-") + "\n")
+        #expect(openai.status == 0, "\(openai.stderr)")
+        #expect(openai.stdout.contains("this company is in personal mode; to use this key, route a model class to it with brahma company "
+                                       + "models acme <class>=openai/<model>"), "\(openai.stdout)")
+        #expect(!openai.stdout.contains("billing acme api-key"), "\(openai.stdout)")
         // Another company created now still starts in personal mode (Ruling 72 replaces 7′'s default).
         #expect(try brahma(["company", "create", "Beta", "--goal", "g", "--agents", "0"], home: home).status == 0)
         #expect(try store.companies().first { $0.name == "Beta" }?.billingMode == .subscription)
@@ -168,9 +175,15 @@ import GRDB
         let (home, _, _) = try acme()
         let help = try brahma(["billing", "--help"], home: home)
         let flat = help.stdout.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        #expect(flat.contains("agent turns run through the gateway; your own chats with the company use your login"), "\(help.stdout)")
+        #expect(flat.contains("On api-key, agent turns run through the gateway; fallback uses the gateway only while the subscription "
+                              + "is limited; your own chats with the company use your login."), "\(help.stdout)")
+        #expect(!flat.contains("On api-key and fallback"), "Task 15 fix-in: fallback is not overstated")
         #expect(!flat.contains("Claude login"))
-        #expect(try brahma(["billing", "acme", "fallback", "--monthly-cap", "5"], home: home).stdout
+        let fallback = try brahma(["billing", "acme", "fallback", "--monthly-cap", "5"], home: home).stdout
+        #expect(fallback.contains("fallback uses the gateway only while the subscription is limited; your own chats with the company use your login"),
+                "\(fallback)")
+        #expect(!fallback.contains("agent turns run through the gateway"), "\(fallback)")
+        #expect(try brahma(["billing", "acme", "api-key"], home: home).stdout
             .contains("agent turns run through the gateway; your own chats with the company use your login"))
     }
 
@@ -181,8 +194,10 @@ import GRDB
         let made = try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0", "--api-key-provider", "openai", "--monthly-cap", "40"],
                               home: owner.url)
         #expect(made.status == 0, "\(made.stderr)")
-        #expect(made.stdout.contains("Next: set the key with brahma secret set acme BRAHMA_KEY_OPENAI, then brahma billing acme api-key"),
-                "\(made.stdout)")
+        // Task 15 fix-in: another provider's key is used by routing a model class to it, never by billing api-key.
+        #expect(made.stdout.contains("Next: set the key with brahma secret set acme BRAHMA_KEY_OPENAI, then route a model class to it with "
+                                     + "brahma company models acme <class>=openai/<model>"), "\(made.stdout)")
+        #expect(!made.stdout.contains("brahma billing acme api-key"), "\(made.stdout)")
         let store = try Store(path: ownerPaths(owner.url).database.path)
         let c = try #require(try store.companies().first)
         #expect(c.billingMode == .subscription)

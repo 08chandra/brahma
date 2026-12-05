@@ -13,11 +13,21 @@ extension Store {
         return company.billingMode
     }
 
-    public func setBillingMode(_ mode: BillingMode, companyId: String) throws {
+    public func setBillingMode(_ mode: BillingMode, companyId: String, now: Date = Store.now()) throws {
         try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process
         try writer.write { db in
             try Self.requireCompany(db, companyId)
+            let old = try String.fetchOne(db, sql: "SELECT billingMode FROM company WHERE id = ?", arguments: [companyId])
             try db.execute(sql: "UPDATE company SET billingMode = ? WHERE id = ?", arguments: [mode.rawValue, companyId])
+            // Task 15 fix-in (T14 minor): a switch away from the subscription releases the usage holds of the mode it leaves (the
+            // subscription's gate, or a fallback's): they are not the new mode's, which the next tick evaluates afresh (a reached cap
+            // holds them again). Once per switch, so a refused launch never relaunches in a loop.
+            guard mode != .subscription, old != mode.rawValue else { return }
+            let held = try Agent.filter(Column("companyId") == companyId && Column("state") == AgentState.blocked.rawValue).fetchAll(db)
+            for agent in held {
+                guard case .usageLimit? = agent.blocker else { continue }
+                _ = try Store.transition(db: db, agentId: agent.id, to: .ready, now: now)
+            }
         }
     }
 

@@ -111,6 +111,34 @@ import GRDB
         #expect(throws: (any Error).self) { try store.setBillingMode(.fallback, companyId: "nope") }
     }
 
+    /// Task 15 fix-in (T14 minor): a switch away from the subscription releases the usage holds of the mode it leaves, once;
+    /// other holds stay, and a switch back to the subscription releases nothing.
+    @Test func leavingTheSubscriptionReleasesItsUsageHolds() throws {
+        let (store, acme, beta) = try store()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)   // whole seconds: the blocker round-trips the database exactly
+        let until = now.addingTimeInterval(3600)
+        func held(_ c: Company, _ name: String, _ blocker: Blocker) throws -> Agent {
+            let a = try store.hire(companyId: c.id, name: name, role: "engineer", model: "sonnet")
+            return try store.transition(agentId: a.id, to: .blocked, blocker: blocker, now: now)
+        }
+        let limited = try held(acme, "eng-1", .usageLimit(until: until))
+        let waiting = try held(acme, "eng-2", .agent(limited.id))
+        let other = try held(beta, "eng-3", .usageLimit(until: until))
+        try store.setBillingMode(.apiKey, companyId: acme.id, now: now)
+        #expect(try store.agent(id: limited.id)?.state == .ready)
+        #expect(try store.agent(id: waiting.id)?.blocker == .agent(limited.id), "only usage holds")
+        #expect(try store.agent(id: other.id)?.blocker == .usageLimit(until: until), "only the company switched")
+        // The same mode again, or back to the subscription: nothing is released.
+        _ = try store.transition(agentId: limited.id, to: .blocked, blocker: .usageLimit(until: until), now: now)
+        try store.setBillingMode(.apiKey, companyId: acme.id, now: now)
+        #expect(try store.agent(id: limited.id)?.blocker == .usageLimit(until: until))
+        try store.setBillingMode(.subscription, companyId: beta.id, now: now)
+        #expect(try store.agent(id: other.id)?.blocker == .usageLimit(until: until))
+        // api-key to fallback is a switch too.
+        try store.setBillingMode(.fallback, companyId: acme.id, now: now)
+        #expect(try store.agent(id: limited.id)?.state == .ready)
+    }
+
     @Test func pacingDefaultsToConservative() throws {
         let (store, _, _) = try store()
         #expect(try store.pacingPreset() == .conservative)
