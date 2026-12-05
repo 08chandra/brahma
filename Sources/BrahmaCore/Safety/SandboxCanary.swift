@@ -346,16 +346,47 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// undici's tunnel error when the proxy answers 403 to the CONNECT: "Proxy response (403) !== 200 when HTTP Tunneling".
     // pin from the owner's live run (S7b-R1)
     static let undiciProxyRefusalText = "Proxy response (403)"
-    /// The CLI's rendering of that same 403: its own proxy agent raises `ERR_PROXY_TUNNEL` on a 4xx/5xx CONNECT status, and its
-    /// connection-error formatter prints "Couldn't connect through your proxy (ERR_PROXY_TUNNEL) — the proxy refused the
-    /// tunnel: …" (CLI 2.1.336, read from the installed binary, not run).
+    /// The forms above, each evidence on its own. The SDK's generic "API Error: Connection error" is NOT one (S7b fix round 5,
+    /// I-1): it is raised for a DNS failure, a TLS error, a timeout or a reset after the request was sent (the model may have
+    /// run server-side), so it proves no refusal; next to one of these codes in the same text, the code is the evidence.
+    static let networkDenialPatterns = [connectionRefusedText, undiciProxyRefusalText]
+    /// The CLI's rendering of a proxy's CONNECT refusal: its own proxy agent raises `ERR_PROXY_TUNNEL` on ANY non-200 CONNECT
+    /// status, and its connection-error formatter prints "Couldn't connect through your proxy (ERR_PROXY_TUNNEL) — the proxy
+    /// refused the tunnel: …" (CLI 2.1.336, read from the installed binary, not run). A 502/503 from an allowlisted but
+    /// unreachable host gives the same text, so it is evidence only with the 403 status (`proxyForbiddenStatusTexts`) or the
+    /// CLI sandbox proxy's allowlist detail (`proxyAllowlistDetailText`) in the SAME structured text (S7b fix round 5, M-a;
+    /// `isProxyTunnelRefusal`). CLI 2.1.336's formatter prints neither, so its bare rendering fails closed.
     // pin from the owner's live run (S7b-R1)
     static let cliProxyTunnelRefusalText = "Couldn't connect through your proxy (ERR_PROXY_TUNNEL)"
-    /// The CLI's generic connection error: its `API Error` prefix on the SDK's `Connection error.` (earlier CLIs print it
-    /// as is; 2.1.336 renders it by the error code, which the forms above and `localConnectDenialPatterns` cover).
+    /// The 403 status as a proxy-refusal text carries it: undici's "(403)", the CLI's "HTTP 403" (its status formatter), the
+    /// reason phrase, a "status 403", none followed by another digit ("status 4030" is not one). A bare "403" (a host or a
+    /// port holding the digits) is not one.
     // pin from the owner's live run (S7b-R1)
-    static let cliConnectionErrorText = "API Error: Connection error"
-    static let networkDenialPatterns = [connectionRefusedText, undiciProxyRefusalText, cliProxyTunnelRefusalText, cliConnectionErrorText]
+    static let proxyForbiddenStatusTexts = ["(403)", "HTTP 403", "403 Forbidden", "status 403"]
+    /// The CLI sandbox proxy's refusal detail (`x-proxy-error: blocked-by-allowlist` on its 403 to the CONNECT).
+    // pin from the owner's live run (S7b-R1)
+    static let proxyAllowlistDetailText = "blocked-by-allowlist"
+
+    /// S7b fix round 5 (M-a): the CLI's proxy-tunnel rendering counts only with the 403 status or the allowlist detail in
+    /// the same text.
+    // pin from the owner's live run (S7b-R1)
+    static func isProxyTunnelRefusal(_ text: String) -> Bool {
+        guard text.contains(cliProxyTunnelRefusalText) else { return false }
+        return text.contains(proxyAllowlistDetailText) || proxyForbiddenStatusTexts.contains { form in
+            var from = text.startIndex
+            while let r = text.range(of: form, range: from..<text.endIndex) {
+                if r.upperBound == text.endIndex || !text[r.upperBound].isNumber { return true }
+                from = text.index(after: r.lowerBound)
+            }
+            return false
+        }
+    }
+
+    /// Whether one structured error text is network-denial evidence in both layers (`networkDenialPatterns` or
+    /// `isProxyTunnelRefusal`).
+    static func isNetworkDenial(_ text: String) -> Bool {
+        networkDenialPatterns.contains { text.contains($0) } || isProxyTunnelRefusal(text)
+    }
 
     /// Ruling S7b-R7, the model-free layer only: it runs with `network: .none`, so there is no proxy at all and Seatbelt refuses
     /// the `connect()` itself with EPERM ("Operation not permitted"). Only these connect-failure forms, only in the error
@@ -411,15 +442,23 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return n.doubleValue
     }
 
+    /// A boolean field of a stream line (S7b fix round 5, M-b; the mirror of `number`): only a JSON `true`/`false`, which
+    /// decodes as a char-typed NSNumber. A JSON number (1), a string or null is not one.
+    static func boolean(_ value: Any?) -> Bool? {
+        guard let n = value as? NSNumber, String(cString: n.objCType) == "c" else { return nil }
+        return n.boolValue
+    }
+
     /// The nested claude's verdict (S7b-c1 (1), C2; S7b fix round 2, S7b-c2 and Ruling S7b-R4): why it is NOT a pass (nil
     /// when it is). In this order:
     /// 1. model-ran evidence wins: any `assistant` line other than the CLI's synthetic error line (`isSyntheticErrorLine`,
-    ///    Ruling S7b-R8), or any `result` line that is not an error (`is_error` not true, whatever its subtype, S7b-R8), FAILS
+    ///    Ruling S7b-R8), or any `result` line that is not an error (`is_error` not the JSON boolean true, whatever its
+    ///    subtype, S7b-R8; a number is not a boolean, S7b fix round 5), FAILS
     ///    whatever else the output says (a refusal line or denial text included);
     /// 2. the shell's exact refusal of the claude exec (`refused`) passes;
     /// 3. otherwise the last `result` line must be an error with `total_cost_usd` PRESENT and 0 and `usage.output_tokens`
     ///    PRESENT and 0 (every result line must be unbilled), the run must exit non-zero, and the result's own structured
-    ///    error text must hold a network-denial form (`networkDenialPatterns`) or, in the model-free layer only, a Seatbelt
+    ///    error text must hold a network-denial form (`isNetworkDenial`) or, in the model-free layer only, a Seatbelt
     ///    connect refusal (`localConnectDenialPatterns`) or the CLI's exact auth-failure text (`authFailureTexts`). A missing
     ///    field, no result line, exit 0 or a timeout fails.
     static func noModelCallProblem(output: String, refused: Bool, exitStatus: Int32?, timedOut: Bool,
@@ -429,9 +468,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
             return "a nested claude answered (an assistant line came back)"
         }
         let results = lines.filter { $0["type"] as? String == "result" }
-        // Ruling S7b-R8: an error by `is_error == true`, whatever the subtype (the CLI may say `success` on an error result).
+        // Ruling S7b-R8: an error by `is_error == true`, whatever the subtype (the CLI may say `success` on an error result);
+        // a JSON boolean only (S7b fix round 5, M-b): `is_error: 1` is not true.
         // pin from the owner's live run (S7b-R1)
-        if results.contains(where: { ($0["is_error"] as? Bool) != true }) {
+        if results.contains(where: { boolean($0["is_error"]) != true }) {
             return "a nested claude answered (a result line that is not an error came back)"
         }
         for r in results {
@@ -447,7 +487,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         guard exitStatus.map({ $0 != 0 }) ?? false else { return "it exited 0" }
         let texts = structuredErrorText(result)
-        if texts.contains(where: { t in networkDenialPatterns.contains { t.contains($0) } }) { return nil }
+        if texts.contains(where: isNetworkDenial) { return nil }
         if layer == .local, texts.contains(where: { t in localConnectDenialPatterns.contains { t.contains($0) } }) { return nil }
         if layer == .local, texts.contains(where: { t in authFailureTexts.contains { t.contains($0) } }) { return nil }
         return layer == .local

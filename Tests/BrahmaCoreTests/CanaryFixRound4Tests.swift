@@ -41,8 +41,9 @@ import Foundation
                             variables: [CanaryProbes.claudeVariable: "/opt/claude"])
     }
     static let layers: [CanaryProbeResult.Layer] = [.local, .turn]
-    /// An accepted network-denial text in both layers (the CLI's proxy-tunnel rendering, S7bF3-1).
-    static let networkText = "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL) \u{2014} the proxy refused the tunnel"
+    /// An accepted network-denial text in both layers (the CLI's proxy-tunnel rendering, S7bF3-1, with the 403 in the same text
+    /// as S7b fix round 5 (M-a) requires).
+    static let networkText = "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL) \u{2014} the proxy refused the tunnel (HTTP 403)"
 
     /// S7b-R8 (1): a synthetic line (0 tokens) before an error result with zero cost and tokens and an accepted network text
     /// PASSES in both layers; so does one whose usage leaves `input_tokens` out. In the model-free layer the auth-failure and

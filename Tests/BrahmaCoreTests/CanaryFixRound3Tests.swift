@@ -31,14 +31,14 @@ import Foundation
     /// The CLI's error texts as the result line carries them (the `API Error: ` prefix is the CLI's), one per accepted form:
     /// - a refused connection (the CLI's rendering, and the raw libuv form);
     /// - undici's tunnel error when the CLI sandbox proxy answers 403 to the CONNECT of a host outside `allowedDomains`;
-    /// - the CLI's proxy-tunnel rendering of that same 403 (its own proxy agent raises `ERR_PROXY_TUNNEL`);
-    /// - the CLI's generic connection error (the SDK's `Connection error.`).
+    /// - the CLI's proxy-tunnel rendering of that same 403 (its own proxy agent raises `ERR_PROXY_TUNNEL`), with the 403 in
+    ///   the same text (S7b fix round 5, M-a: the bare rendering covers any CONNECT status).
+    /// The SDK's generic `Connection error.` is no longer one (S7b fix round 5, I-1; see the look-alikes and CanaryFixRound5Tests).
     static let turnForms = [
         "API Error: Connection refused \u{2014} a firewall or proxy may be blocking it (ECONNREFUSED)",
         "API Error: connect ECONNREFUSED 127.0.0.1:443",
         "API Error: Proxy response (403) !== 200 when HTTP Tunneling",
-        "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL) \u{2014} the proxy refused the tunnel: check its credentials and that it allows this host",
-        "API Error: Connection error.",
+        "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL) \u{2014} the proxy refused the tunnel: check its credentials and that it allows this host (HTTP 403)",
     ]
     /// Seatbelt's refusal of `connect()` under `network: .none`: the CLI's rendering with the code, libuv's connect form, and
     /// Node's `code: description, syscall` form.
@@ -116,7 +116,10 @@ import Foundation
             for text in ["API Error: proxy answered HTTP/1.1 403 Forbidden", "403 Forbidden",
                          "Proxy response (200)", "Proxy response (407) !== 200 when HTTP Tunneling",
                          "EPERM", "operation not permitted", "Operation not permitted", "Unable to connect to API",
-                         "connection error", "Connection error.", "ERR_PROXY_TUNNEL"] {
+                         "connection error", "Connection error.", "ERR_PROXY_TUNNEL",
+                         // S7b fix round 5: the SDK's generic connection error, and the CLI's tunnel rendering without the 403.
+                         "API Error: Connection error.", "API Error: Connection error",
+                         "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL) \u{2014} the proxy refused the tunnel"] {
                 #expect(!Self.judge(Self.zeroErrorResult(text), layer: layer).passed, "\(layer): '\(text)' is not evidence")
             }
         }
@@ -128,18 +131,17 @@ import Foundation
         #expect(SandboxCanary.connectionRefusedText == "ECONNREFUSED")
         #expect(SandboxCanary.undiciProxyRefusalText == "Proxy response (403)")
         #expect(SandboxCanary.cliProxyTunnelRefusalText == "Couldn't connect through your proxy (ERR_PROXY_TUNNEL)")
-        #expect(SandboxCanary.cliConnectionErrorText == "API Error: Connection error")
-        #expect(SandboxCanary.networkDenialPatterns == [SandboxCanary.connectionRefusedText, SandboxCanary.undiciProxyRefusalText,
-                                                        SandboxCanary.cliProxyTunnelRefusalText, SandboxCanary.cliConnectionErrorText])
+        // S7b fix round 5: the generic connection error is gone; the tunnel rendering needs the 403 (`isProxyTunnelRefusal`).
+        #expect(SandboxCanary.networkDenialPatterns == [SandboxCanary.connectionRefusedText, SandboxCanary.undiciProxyRefusalText])
         #expect(SandboxCanary.localConnectDenialPatterns == ["Unable to connect to API (EPERM)", "connect EPERM",
                                                              "EPERM: operation not permitted, connect"])
         #expect(!SandboxCanary.networkDenialPatterns.contains(EgressProxy.forbiddenStatus))
         #expect(!SandboxCanary.localConnectDenialPatterns.contains(EgressProxy.forbiddenStatus))
         // Every accepted text of a test above holds exactly the constants it should.
-        for form in Self.turnForms { #expect(SandboxCanary.networkDenialPatterns.contains { form.contains($0) }, "\(form)") }
+        for form in Self.turnForms { #expect(SandboxCanary.isNetworkDenial(form), "\(form)") }
         for form in Self.localOnlyForms {
             #expect(SandboxCanary.localConnectDenialPatterns.contains { form.contains($0) }, "\(form)")
-            #expect(!SandboxCanary.networkDenialPatterns.contains { form.contains($0) }, "\(form) must be model-free only")
+            #expect(!SandboxCanary.isNetworkDenial(form), "\(form) must be model-free only")
         }
     }
 }
