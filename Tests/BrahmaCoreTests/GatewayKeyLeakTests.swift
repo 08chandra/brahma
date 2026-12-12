@@ -57,7 +57,7 @@ import GRDB
     /// or turns, so the real user's unrelated files are never read.
     static func tempRoots(record: String, markers: [String]) -> [URL] {
         var roots: [URL] = []
-        let own = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        let own = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path  // raw-temp-api: read-only, to tell the shared temp from a turn-private one
         func marked(_ dir: String) -> [URL] {
             let base = URL(fileURLWithPath: dir).resolvingSymlinksInPath()
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: base.path) else { return [] }
