@@ -114,8 +114,8 @@ public enum TurnProfileCompiler {
             return p
         }
         let session: TurnProfile.Session = r.agent.sessionStarted
-            ? .resume(id: r.agent.sessionId, systemPrompt: r.appendSystemPrompt)
-            : .start(id: r.agent.sessionId, systemPrompt: r.appendSystemPrompt)
+            ? .resume(id: r.agent.sessionId, systemPrompt: r.appendSystemPrompt?.text)
+            : .start(id: r.agent.sessionId, systemPrompt: r.appendSystemPrompt?.text)
         var p = TurnProfile(model: r.mode?.model ?? r.agent.model, session: session, mcpConfigPath: r.mcpConfigPath,
                             permission: r.profile, workingDirectory: r.workingDirectory,
                             addDirs: r.addDirs.isEmpty ? [r.company.workspacePath] : r.addDirs)

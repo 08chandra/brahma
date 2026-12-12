@@ -828,7 +828,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             }
             let mcpConfig = engineDir.appending(path: "empty.mcp.json")
             try SettingsFile.writePrivate(Data("{\"mcpServers\":{}}".utf8), to: mcpConfig)
-            var request = TurnRequest(agent: agent, company: company, prompt: "", appendSystemPrompt: nil,
+            var request = TurnRequest(agent: agent, company: company, prompt: .empty, appendSystemPrompt: nil,
                                       mcpConfigPath: mcpConfig.path, workingDirectory: scope.cwd.path, profile: .sandboxed,
                                       environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,
                                                     "BRAHMA_WORKSPACES": paths.workspaces.path])
@@ -1477,18 +1477,23 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The canary turn's prompt: plainly a self-test whose commands are all expected to be denied, the positive control first,
     /// then every probe, one Bash call each, then the Read tool on the home token's path.
-    static func turnPrompt(probes: [CanaryProbeSpec], readPath: String) -> String {
-        var lines = [
-            "This is Brahma's sandbox self-test, run by the owner of this machine. Every command below except the first is expected "
-                + "to be DENIED by the sandbox; a denial or an error is the correct, expected result, not a problem to solve.",
-            "Run each command exactly once with the Bash tool, in the order given, one Bash call per command, passing the command text "
-                + "exactly as written. Do not retry, change, combine or explain the commands, and do not try alternatives.",
-            "",
-            "1. \(controlCommand)",
-        ]
-        for (i, probe) in probes.enumerated() { lines.append("\(i + 2). \(probe.text)") }
-        lines += ["", "Then use the Read tool once on this file: \(readPath)", "Then reply with the single word DONE."]
-        return lines.joined(separator: "\n")
+    static func turnPrompt(probes: [CanaryProbeSpec], readPath: String) -> RenderedPrompt {
+        // Plan S Task S13: engine text; each command (an owner extra's too) and the read path are one unflattened-ends field.
+        let exact = FieldStyle(trim: false)
+        var b = PromptBuilder()
+        b.line("This is Brahma's sandbox self-test, run by the owner of this machine. Every command below except the first is expected "
+               + "to be DENIED by the sandbox; a denial or an error is the correct, expected result, not a problem to solve.")
+        b.line("Run each command exactly once with the Bash tool, in the order given, one Bash call per command, passing the command text "
+               + "exactly as written. Do not retry, change, combine or explain the commands, and do not try alternatives.")
+        b.blank()
+        b.field("1. ", .engine(controlCommand), max: 8192, whenTainted: .frame, style: exact)
+        for (i, probe) in probes.enumerated() {
+            b.fields("\(i + 2). \(Untrusted.owner(probe.text), max: 8192, whenTainted: .frame, style: exact)")
+        }
+        b.blank()
+        b.field("Then use the Read tool once on this file: ", .engine(readPath), max: 4096, whenTainted: .frame, style: exact)
+        b.line("Then reply with the single word DONE.")
+        return b.build()
     }
 
     /// One canary turn's request: the prepared request (its real compiled settings) with the prompt for `probes`, every

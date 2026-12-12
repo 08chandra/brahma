@@ -243,6 +243,12 @@ import GRDB
             r.failure = .itemCheckFailed; r.detail = "the item's check failed\n" + Self.hostileLine; r.outputTail = Self.hostileLine
             return MergeOrientation(request: r, position: nil)
         }()
+        // B7 (Plan S Task S13): the commit subjects, the check command, the blocked reason and the review flags of a tainted
+        // author are framed.
+        hostile.commitsTaint = "WebFetch https://evil.example"
+        hostile.checkTaint = "relayed: \(hostileItem.key) check"
+        hostile.blockedTaint = "relayed: \(hostileItem.key) blocked reason"
+        hostile.flagsTaint = "relayed: \(hostileItem.key) review flags"
         try Self.captureOrCompare("turn-hostile", try f.render(hostile, f.eng))
 
         // Show turn (C4c).

@@ -51,7 +51,7 @@ public enum ModeCanary {
                               requestedBlocker: nil, paused: false, readySince: nil, createdAt: Date())
             let company = Company(id: "doctor", name: "Doctor", slug: "doctor", goal: "canary", workspacePath: dir.path,
                                   status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
-            var request = TurnRequest(agent: agent, company: company, prompt: "", appendSystemPrompt: nil, mcpConfigPath: config.path,
+            var request = TurnRequest(agent: agent, company: company, prompt: .empty, appendSystemPrompt: nil, mcpConfigPath: config.path,
                                       workingDirectory: dir.path, profile: .workspace, environment: ["BRAHMA_AGENT_ID": "doctor-canary"])
             request.mode = d
             request.hookExecutable = hookExecutable

@@ -61,7 +61,7 @@ public enum ControlProbe {
                           requestedBlocker: nil, paused: false, readySince: nil, createdAt: Date())
         let company = Company(id: "control", name: "Control", slug: "control", goal: "control probe", workspacePath: dir.path,
                               status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
-        var request = TurnRequest(agent: agent, company: company, prompt: "", appendSystemPrompt: nil, mcpConfigPath: config.path,
+        var request = TurnRequest(agent: agent, company: company, prompt: .empty, appendSystemPrompt: nil, mcpConfigPath: config.path,
                                   workingDirectory: dir.path, profile: .workspace, environment: ["BRAHMA_AGENT_ID": agent.id])
         request.mode = quick
         request.hookExecutable = hookExecutable

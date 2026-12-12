@@ -3,8 +3,9 @@ import Foundation
 public struct TurnRequest: Sendable {
     public var agent: Agent
     public var company: Company
-    public var prompt: String
-    public var appendSystemPrompt: String?
+    /// Plan S Task S13: built only by `PromptBuilder` (spec §6.6.2).
+    public var prompt: RenderedPrompt
+    public var appendSystemPrompt: RenderedPrompt?
     public var mcpConfigPath: String
     public var workingDirectory: String
     public var profile: PermissionProfile
@@ -62,7 +63,7 @@ public struct TurnRequest: Sendable {
     /// carries `DISABLE_AUTOUPDATER=1` (`ClaudeBuildHold`). Never part of the settings, the argv or the canary key.
     public var holdClaudeUpdates = false
 
-    public init(agent: Agent, company: Company, prompt: String, appendSystemPrompt: String?,
+    public init(agent: Agent, company: Company, prompt: RenderedPrompt, appendSystemPrompt: RenderedPrompt?,
                 mcpConfigPath: String, workingDirectory: String, profile: PermissionProfile,
                 addDirs: [String] = [], environment: [String: String] = [:]) {
         self.addDirs = addDirs

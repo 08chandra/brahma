@@ -218,8 +218,8 @@ import GRDB
     }
 
     @Test func conciergePromptPrefixByteStable() {
-        let a = ConciergePrompt.prompt(input: ConciergePrompt.input(query: "why is checkout slow", answer: nil, candidates: ["ENG-1"], roster: []))
-        let b = ConciergePrompt.prompt(input: ConciergePrompt.input(query: "who owns billing", answer: nil, candidates: [], roster: ["@a — x — ready"]))
+        let a = ConciergePrompt.prompt(input: ConciergePrompt.inputPrompt(query: "why is checkout slow", answer: nil, candidates: ["ENG-1"], roster: []))
+        let b = ConciergePrompt.prompt(input: ConciergePrompt.inputPrompt(query: "who owns billing", answer: nil, candidates: [], roster: ["@a — x — ready"]))
         #expect(a.hasPrefix(ConciergePrompt.system + "\n\n") && b.hasPrefix(ConciergePrompt.system + "\n\n"))
         #expect(ConciergePrompt.system.contains("Answer only by calling show. Put up to 6 sources in refs. In note, end every sentence with the numbers of the sources it relies on, like [1] or [1][3]. Use only what search, find_refs and open_ref returned. If the sources don't answer the question, say so in one sentence and cite what you checked."))
         #expect(StableHash.fnv1a64(ConciergePrompt.system) == StableHash.fnv1a64(ConciergePrompt.system))

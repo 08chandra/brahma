@@ -31,6 +31,8 @@ public enum ExtensionTry {
     public static let model = "haiku"
     public static let stoppedRefusal = "Brahma is stopped (emergency stop); resume it before trying an extension"
     static let dir = ".brahma/ext-try"
+    /// The owner's try prompt is one field of at most this many characters (Plan S Task S13).
+    static let maxPrompt = 20_000
 
     /// The handle prefix of a trial (`try-<uuid8>`), reserved (S29): `Store.hire` and `OrgPlan` refuse any handle that starts
     /// with it (case-insensitive, after NFC).
@@ -253,10 +255,18 @@ extension Orchestrator {
         let mode = ModeDecision(mode: .quick, rung: .r0, model: ExtensionTry.model, effort: .low, maxEffortLevel: .low,
                                 maxBudgetUSD: ModeCaps.quick.budgetSonnetLE, maxTurns: ModeCaps.quick.maxTurns,
                                 wallClock: ModeCaps.quick.wallClock, quotas: ModeCaps.quick.quotas, reasons: ["ext try: Quick (haiku low)"])
-        let systemPrompt = RolePrompt.render(agent: agent, company: company, template: template, tools: [], sandboxed: true)
-            + "\n\nThis is the owner's one-off trial of the extension \(devId)@dev. You have no company tools in this turn."
+        // Plan S Task S13: the role prompt, then the engine's trial line (the extension id a field); the owner's try prompt is
+        // `Untrusted(from: .owner)`, one flattened field.
+        var system = PromptBuilder()
+        system.include(RolePrompt.prompt(agent: agent, company: company, template: template, tools: [], sandboxed: true))
+        system.blank()
+        system.fields("This is the owner's one-off trial of the extension \(Untrusted.engine(devId), max: 200, whenTainted: .frame)@dev. "
+                      + "You have no company tools in this turn.")
+        let systemPrompt = system.build()
+        var turn = PromptBuilder()
+        turn.field("", .owner(prompt), max: ExtensionTry.maxPrompt, whenTainted: .frame, style: FieldStyle(trim: false))
         try await blocking.tryRun { try SettingsFile.writePrivate(Data("{\"mcpServers\":{}}".utf8), to: mcpConfig) }
-        var request = TurnRequest(agent: agent, company: company, prompt: prompt, appendSystemPrompt: systemPrompt,
+        var request = TurnRequest(agent: agent, company: company, prompt: turn.build(), appendSystemPrompt: systemPrompt,
                                   mcpConfigPath: mcpConfig.path, workingDirectory: prepared.scope.cwd.path, profile: .sandboxed,
                                   addDirs: prepared.scope.readOnlyDirs.map(\.path),
                                   environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,

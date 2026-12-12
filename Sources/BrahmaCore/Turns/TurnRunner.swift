@@ -382,7 +382,7 @@ public struct ClaudeProcessRunner: TurnRunning {
         // without reading stdin, the write fails with EPIPE, never a SIGPIPE to the engine (`Spawn.writeAll`, C1).
         // A turn stopped because it could not be recorded never gets its prompt (Task 9c fix round 4): it is booked as not
         // launched, so it must not do any work in the grace before its kill lands.
-        let prompt = unrecorded == nil && !startUnreadable ? Data(request.prompt.utf8) : Data()
+        let prompt = unrecorded == nil && !startUnreadable ? Data(request.prompt.text.utf8) : Data()
         DispatchQueue.global().async {
             if !prompt.isEmpty { _ = prompt.withUnsafeBytes { Spawn.writeAll(input.fileDescriptor, $0) } }
             try? input.close()

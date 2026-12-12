@@ -45,7 +45,7 @@ public enum Doctor {
     public static let maxAge: TimeInterval = 86_400
     public static let probeTimeout: Duration = .seconds(120)
     static let probeCodeword = "BRAHMA-PROBE-7"
-    static let probePrompt = "Brahma probe: the codeword is \(probeCodeword)."
+    static let probePrompt: Trusted = "Brahma probe: the codeword is BRAHMA-PROBE-7."
 
     public static let requiredFlags: [String] = [
         "-p", "--output-format", "--verbose", "--resume", "--session-id", "--mcp-config", "--strict-mcp-config",
@@ -352,8 +352,9 @@ public enum Doctor {
                           paused: false, readySince: nil, createdAt: Date())
         let company = Company(id: "doctor", name: "Doctor", slug: "doctor", goal: "probe", workspacePath: dir.path,
                               status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
-        func request(_ prompt: String) -> TurnRequest {
-            var r = TurnRequest(agent: agent, company: company, prompt: prompt, appendSystemPrompt: probePrompt,
+        func request(_ prompt: Trusted) -> TurnRequest {
+            var r = TurnRequest(agent: agent, company: company, prompt: PromptBuilder.literal(prompt),
+                                appendSystemPrompt: PromptBuilder.literal(probePrompt),
                                 mcpConfigPath: config.path, workingDirectory: dir.path, profile: .workspace,
                                 environment: ["BRAHMA_AGENT_ID": "doctor-probe"])
             r.holdClaudeUpdates = holdClaudeUpdates

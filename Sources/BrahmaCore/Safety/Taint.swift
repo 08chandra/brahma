@@ -82,7 +82,7 @@ public enum TaintPolicy {
     public static let auditRelaySource = "relayed: audited items written by a session that read outside content"
 
     /// The digest's prefix for an item a tainted session wrote (I2).
-    public static let relayedPrefix = "[from a session that read outside content] "
+    public static let relayedPrefix = PromptBuilder.literal(PromptBuilder.relayedPrefix).text
 
     /// What one tool call read from outside the company, or nil, with no extension installed (every namespaced skill or agent
     /// taints).
@@ -608,7 +608,8 @@ public enum PostToolHook {
 /// is the owner is flagged, prefixed in the digest and chipped in the app, and never changes an ask.
 public enum OwnerImpersonation {
     public static let flag = "impersonation"
-    public static let digestPrefix = "[unverified: claims to be the owner] "
+    static let prefix: Trusted = "[unverified: claims to be the owner] "
+    public static let digestPrefix = PromptBuilder.literal(prefix).text
 
     /// Matched case-insensitively on `normalized(text)`, the form the recipient reads (I1).
     public static let patterns: [String] = [
