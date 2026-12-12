@@ -886,7 +886,7 @@ public actor Orchestrator {
         // at launch, starving the Workspace and Full companies. From memory, no I/O.
         let canaryHeldIds = canaryTick(ready: ready, companies: byId)
         // Plan X1 Task 13 (Rulings 15, 68): the capability probe pass, right after the canary pass and before the candidates.
-        modelProbeTick(now: now, held: held)
+        modelProbeTick(now: now, held: held, taintUnknown: taintUnknown, taintHeld: taintHeld)
         let candidates = ready.compactMap { a -> Candidate? in
             guard !a.paused, tasks[a.id] == nil, !dispatching.contains(a.id), infraCooldown[a.id] == nil, !mergingHolders.contains(a.id),
                   !canaryHeldIds.contains(a.id), !taintUnknown, !taintHeld.contains(a.companyId), let c = byId[a.companyId] else { return nil }

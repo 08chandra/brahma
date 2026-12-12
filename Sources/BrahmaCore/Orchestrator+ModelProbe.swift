@@ -44,8 +44,10 @@ extension Orchestrator {
     /// engine is stopped or held. At most one probe at a time, as a detached `healthTasks` entry the owner's stop cancels
     /// (`cancelModelProbes`). The oldest queued request is claimed (`queued` → `running`, one transaction); one that cannot run
     /// (no company, an unknown provider, a search-capable model id, no CLI fingerprint) fails at once with the reason.
-    func modelProbeTick(now: Date, held: Bool) {
-        guard let gate = modelProbe, !engineStoppedNow, !held else { return }
+    /// Ruling 83 (Ruling 23): a probe is a turn's work, so nothing is claimed while the taint holds cannot be read
+    /// (`taintUnknown`, fail closed), and a request of a held company (`taintHeld`) stays queued without blocking the others.
+    func modelProbeTick(now: Date, held: Bool, taintUnknown: Bool = false, taintHeld: Set<String> = []) {
+        guard let gate = modelProbe, !engineStoppedNow, !held, !taintUnknown else { return }
         guard !healthTasks.keys.contains(where: { $0.hasPrefix(Self.modelProbeTaskPrefix) }) else { return }
         // Engine start (Ruling 70, Minor 2): a request left `running` by a crash or a kill goes back to the queue, as
         // `Store.requeueOrError` does for a merge smoke; this engine has no probe in flight yet.
@@ -69,7 +71,7 @@ extension Orchestrator {
         }
         let request: ModelProbeRequest
         do {
-            guard let claimed = try store.claimNextQueuedProbe() else { return }
+            guard let claimed = try store.claimNextQueuedProbe(skippingCompanies: taintHeld) else { return }
             request = claimed
         } catch {
             log("model probe: cannot read the queue: \(error)")

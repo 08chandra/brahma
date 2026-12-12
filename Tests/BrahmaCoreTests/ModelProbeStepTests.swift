@@ -151,7 +151,7 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
             .appending(path: "Sources/BrahmaCore/Orchestrator.swift")
         let text = try String(contentsOf: source, encoding: .utf8)
         let canary = try #require(text.range(of: "let canaryHeldIds = canaryTick(ready: ready, companies: byId)"))
-        let probe = try #require(text.range(of: "modelProbeTick(now: now, held: held)"))
+        let probe = try #require(text.range(of: "modelProbeTick(now: now, held: held, taintUnknown: taintUnknown, taintHeld: taintHeld)"))
         let select = try #require(text.range(of: "Scheduler.select(candidates: candidates"))
         #expect(canary.upperBound <= probe.lowerBound && probe.upperBound <= select.lowerBound)
         // Only the comment lines lie between the two calls.
@@ -535,6 +535,46 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         for _ in 0..<3 { try await rig.cycle() }
         let status = try rig.request(id).status
         #expect(canary.runs == 1 && status == .done, "\(log.text)")
+    }
+
+    /// Ruling 83 (Ruling 23): a company held for an unrecorded taint starts no probe — its queued request stays queued and does
+    /// not block the queue (a younger request of a free company runs) — until the hold is cleared.
+    @Test func aTaintHeldCompanyStartsNoProbe() async throws {
+        let rig = try Rig()
+        let other = try rig.world.company("Beta")
+        try rig.probe.enable(companyId: other.id)
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke), .init(sideEffect: Rig.passingSmoke))
+        // The retry keeps failing, so the hold stands.
+        rig.store.refHooks.setFailTaintRecords(true)
+        defer { rig.store.refHooks.setFailTaintRecords(false) }
+        let now = Date()
+        try rig.store.holdForTaint(TaintHold(turnId: "t-held", companyId: rig.company.id, agentId: "a", heldAtStart: [:], heldItemsAtStart: [],
+                                             leasedItemId: nil, source: nil, markItems: true, createdAt: now), now: now)
+        let held = try rig.queue()
+        let free = try rig.store.queueProbe(provider: "anthropic", model: Self.model, requestedBy: "owner", companyId: other.id)
+        try await rig.cycle()
+        try await rig.cycle()
+        #expect(try rig.request(held).status == .queued, "a held company's probe started")
+        #expect(try rig.request(free).status == .done, "the held company's request blocked the queue")
+        #expect(try rig.store.clearTaintHolds(companyId: rig.company.id, now: now, owner: .test) == 1)
+        try await rig.cycle()
+        try await rig.cycle()
+        #expect(try rig.request(held).status == .done)
+    }
+
+    /// Ruling 83: while the taint holds cannot be read, no probe is claimed (fail closed); once they can, it runs.
+    @Test func unreadableTaintHoldsStartNoProbe() async throws {
+        let rig = try Rig()
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
+        rig.store.refHooks.setFailTaintHoldRead(true)
+        let id = try rig.queue()
+        try await rig.cycle()
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .queued && rig.probe.model.requests.isEmpty && rig.fake.requests.isEmpty)
+        rig.store.refHooks.setFailTaintHoldRead(false)
+        try await rig.cycle()
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .done)
     }
 
     /// Ruling 70, Important 4: a gateway or meter refusal is the engine's failure, not the model's — the request fails with an

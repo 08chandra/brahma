@@ -565,14 +565,19 @@ extension Store {
     /// Claims the oldest queued request for the engine: `queued` → `running` in one immediate transaction (Ruling 68), so the
     /// engine and the CLI's `--wait`, which both read the table, never see the same request as both queued and running.
     /// Nil when nothing is queued.
-    public func claimNextQueuedProbe() throws -> ModelProbeRequest? {
+    public func claimNextQueuedProbe(skippingCompanies skipped: Set<String> = []) throws -> ModelProbeRequest? {
         var claimed: ModelProbeRequest?
         try writer.writeWithoutTransaction { db in
             try db.inTransaction(.immediate) {
-                guard let row = try Row.fetchOne(db, sql: """
-                    SELECT * FROM modelProbeRequest WHERE status = ? ORDER BY createdAt, rowid LIMIT 1
-                    """, arguments: [ModelProbeRequest.Status.queued.rawValue]) else { return .commit }
-                var request = try Self.probeRequest(row)
+                // Ruling 83: a skipped (taint-held) company's requests stay queued and do not block the younger ones.
+                let rows = try Row.fetchAll(db, sql: """
+                    SELECT * FROM modelProbeRequest WHERE status = ? ORDER BY createdAt, rowid
+                    """, arguments: [ModelProbeRequest.Status.queued.rawValue])
+                guard let next = rows.first(where: { row in
+                    let companyId: String? = row["companyId"]
+                    return companyId.map { !skipped.contains($0) } ?? true
+                }) else { return .commit }
+                var request = try Self.probeRequest(next)
                 try db.execute(sql: "UPDATE modelProbeRequest SET status = ? WHERE id = ? AND status = ?",
                                arguments: [ModelProbeRequest.Status.running.rawValue, request.id, ModelProbeRequest.Status.queued.rawValue])
                 guard db.changesCount == 1 else { return .commit }
