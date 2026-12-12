@@ -105,7 +105,7 @@ public enum SeatbeltProfile {
     ///
     /// Many tools share this name pattern: the owner's builds leave thousands of these dirs in `<T>`, some holding
     /// `*.LinkFileList` and sources. Their names can be guessed by `stat`. So the check may only CREATE these names, and
-    /// nothing touches an existing entry (`toolchainTempCreateRules`, after the write rule; these names are not in the write
+    /// cannot change an existing entry, except as noted below (`toolchainTempCreateRules`, after the write rule; these names are not in the write
     /// allowance or any read allowance):
     /// - `(allow file-write-create …)` for a new `<T>/TemporaryDirectory.<name>` and a `.keep-directory` directly in one.
     ///   Every other write operation on them (data, unlink, rename, mode, ACL, owner, flags, xattr, times) stays denied by
@@ -116,7 +116,11 @@ public enum SeatbeltProfile {
     /// Residual: a check can create new `TemporaryDirectory.*` entries, or move or clone its own files and trees in under
     /// a fresh name (and write into a file through the descriptor that created it). It cannot read, change or delete
     /// them afterwards, so they pile up in `<T>` as litter, like the owner's own builds' leftovers. No owner tool opens a
-    /// name it did not mkdtemp itself (mkdtemp fails on an existing name). Follow-up (not done): an engine sweep of
+    /// name it did not mkdtemp itself (mkdtemp fails on an existing name). Also residual (re-review of a369f796): in an
+    /// existing owner `TemporaryDirectory.X` that has no `.keep-directory`, a check can create `X/.keep-directory` (a file
+    /// with any content written through the creating descriptor, a directory, its own tree renamed in, or a clone), which
+    /// also bumps X's mtime. It must guess X blind with `stat`, cannot touch X's other entries, and no tool reads a
+    /// `.keep-directory`, so the impact is low (pinned by `toolchainCanCreateSwiftBuildTemporaryDirectoryOnly`). Follow-up (not done): an engine sweep of
     /// check-created entries. Probed live: a real `swift build` and xcodebuild still link under these rules.
     static let toolchainTempCreateEntries = ["TemporaryDirectory\\.[A-Za-z0-9]+(/\\.keep-directory)?$"]
 
