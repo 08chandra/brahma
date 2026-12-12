@@ -68,7 +68,7 @@ Copied from Plans 2, C, S and G (as amended) and still binding, except where Pla
 - **O (review):** Tests live in `Tests/BrahmaCoreTests` (CLI tests too, next to `LiveCLITests.swift`; there is no CLI test target) and `Tests/BrahmaAppModelTests`.
 - **O (review):** `Sender.ownerClient(id)` is never privileged. Every `switch` over `Sender` handles it explicitly; a `default:` arm that gives it owner behaviour fails review.
 - **O (review):** New doctor items are `warn` at most and never make `report.ok` false (`Doctor.swift:37`). A test pins this.
-- **O (review):** The migration passes DB-1's `MigrationFreezeTests` (on `db1-build`: literal SQL, allowlisted types only). `"vO-outcomes"` is registered **last** at cut time and never reordered. The tail conflicts with X1's `vX1-*` and S's `vS-canary-auto` are textual only.
+- **O (review):** The migration passes DB-1's `MigrationFreezeTests` (on `db1-build`: literal SQL, allowlisted types only). `"vO-outcomes"` is appended after the current last migration at rebase time and never reordered (DB1-R16: append-only in registration order). The tail conflicts with X1's `vX1-*` and S's `vS-canary-auto` are textual only.
 - **No fail-open fallback.** A `nil` gate, a thrown read or a failed scrub withholds or refuses. Never write `?? raw` or `catch { return raw }`.
 - **Fail-closed tests are never weakened.** Every security test pins the refusal before the success leg.
 - No test touches the Keychain (`NoKeychainTests` stays green). The client-token store has an in-memory test double, as `OwnerKeyStore` does.
@@ -204,7 +204,7 @@ O0 changes no product code.
   - `migrationIsAdditive`: an old fixture database migrates, and every existing row reads back unchanged.
   - `agentProcessCannotLog`: `simulatingAgentProcess` → the setter refuses before writing.
   - `askTaintedOriginSetAtFiling` (review): every ask filing path (`propose`, `requestFromOwner`, `fileFailurePathBoost`, `requestAccess`, the engine's alerts, `fileClientAsk`, `fileNextTasksAsk`) sets `ask.taintedOrigin` from the requester's session taint and the ask's item **at filing**. A later change to the requester's taint does not change the column.
-  - The migration passes `MigrationFreezeTests` (once DB-1 is on `main`; until then the task note records that it was run on a `db1-build` rebase), and `vO-outcomes` is the last registered migration.
+  - The migration passes `MigrationFreezeTests` (once DB-1 is on `main`; until then the task note records that it was run on a `db1-build` rebase), and `vO-outcomes` is registered after every migration that existed when it was written (append-only, DB1-R16).
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(core): vO-outcomes migration and the owner setting-change log (spec §7, decision 11)`.

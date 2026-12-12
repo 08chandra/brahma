@@ -551,7 +551,7 @@ No existing column changes meaning. `AskKind.next` needs no schema change, becau
 
 **Migration rules (revised after design review):**
 - The migration must pass DB-1's `MigrationFreezeTests` (`Tests/BrahmaCoreTests/MigrationFreezeTests.swift` on `db1-build`): literal SQL only, allowlisted column types only.
-- `"vO-outcomes"` is registered **last** in `Migrations.swift` at the time Plan O is cut, and is never reordered. X1's six `vX1-*` migrations and S's `vS-canary-auto` also append at the file's tail; those conflicts are textual only and are resolved by keeping registration order as merged.
+- `"vO-outcomes"` is appended after the current last migration at rebase time and never reordered (controller ruling DB1-R16: migrations are append-only in registration order; once DB-1 is on `main` it follows `vDB1-hot-indexes` like any later migration). X1's six `vX1-*` migrations and S's `vS-canary-auto` also append at the file's tail; those conflicts are textual only and are resolved by keeping registration order as merged.
 
 ## 8. CLI additions (all additive; no existing output changes)
 
@@ -679,7 +679,7 @@ The controller adopted every change from the design review. Each one is folded i
     - the parity assertions go in `TurnProfileTests`, `SettingsCompilerTests` and `ConciergeTests`;
     - O7 is hard-gated on G9, and O19 on G13;
     - doctor items never flip `report.ok`;
-    - the migration passes DB-1's `MigrationFreezeTests` and is registered last;
+    - the migration passes DB-1's `MigrationFreezeTests` and is appended after the current last migration at rebase time, never reordered (DB1-R16);
     - O3, O4 and O13 are resized to L.
 11. **Decision 4:** unconfirmed proposals count against the quota.
 
