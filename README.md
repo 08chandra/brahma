@@ -572,7 +572,10 @@ while the brief is reviewed; call `set_preview_command`, `set_smoke_check` and `
 loopback port (`127.0.0.1`, ports 47100–47999, at most 8 per company), restarted when `main` moves. Agents and you write the
 command with `{port}` where the engine's port goes (`PORT={port} npm start`, `http://127.0.0.1:{port}/`). Every merge gives a
 fresh export: a preview never runs from an agent's working tree, and its process group is killed on restart. The app shows
-previews in a pane that loads only the loopback origin; the engine logs each preview under the data home.
+previews in a pane that loads only the loopback origin; the engine logs each preview under the data home. The server must
+listen on IPv4 `127.0.0.1` (the engine sets `HOST`): one bound only to `::1` is never reached and its start times out. The
+engine checks the readiness, demo and smoke requests (sent through `brahma-helper`) go only to a listener in the preview's
+own process group. A URL with a literal port that another program, or the engine itself, listens on is refused.
 
 **Hosting.** You pick the provider and project (`brahma hosting set`, or Company › Settings › HOSTING). Cloudflare Pages is
 the default: its free plan serves static sites with no commercial-use restriction and a scoped API token is enough.

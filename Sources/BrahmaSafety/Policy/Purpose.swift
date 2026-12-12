@@ -66,8 +66,9 @@ public enum HelperOp: String, Codable, Sendable, CaseIterable {
 
     /// The ops that read no place of their subjects (spec §6.4.4: readable "— (helper binary only)"): a call names no target
     /// and no engine place, so it needs no reach (Plan S Task S9: a preview whose setter is unconfirmed still has its
-    /// readiness answered, as it ran sandboxed before).
-    public static let placelessOps: Set<HelperOp> = [.loopbackHTTP, .httpsProbe]
+    /// readiness answered, as it ran sandboxed before). `loopbackHTTP` only (S9 fix round 1, m1): its port is proved the
+    /// preview's own before every call (Ruling S9-R1); `httpsProbe` stays reach-checked until S9b rules on it.
+    public static let placelessOps: Set<HelperOp> = [.loopbackHTTP]
 }
 
 /// Why the engine runs something under Seatbelt (spec §6.3.1). Exhaustive: a new purpose must be added here and decided in

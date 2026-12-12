@@ -297,7 +297,7 @@ public enum Purpose: Sendable, Equatable {
     case releaseTool                            // L ReleaseExecutor adapter tools
     case releaseSmoke                           // Store+Release main smoke command
     case providerProbe                          // Hosting/ProviderProbe
-    case extensionUnzip, extensionValidate      // 5-lite extensions
+    case extensionValidate                      // 5-lite extensions (extensionUnzip removed, Ruling S8-R3 b)
     case doctorExtensions                       // Engine/Doctor+Extensions
     case canary(CanaryProbe)                    // SandboxCanary scratch runs
     case helper(HelperOp)                       // every brahma-helper call (§6.4)
@@ -417,7 +417,7 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
 |---|---|---|---|---|---|---|---|---|
 | `worktreeDiff` | `RefResolver` ×2, `OpenRef` ×1 (C1b/C2a); `LiveChanges`/`changesSnapshot`/`changesBoard` (C5b) | `.worktree` | the item worktree; the repo's git common dir | call dir | none | no | ≤ 2000 changed paths, ≤ 100 000 untracked entries considered, patch ≤ 5000 lines, git output ≤ 8 MiB, index ≤ 64 MiB | 10 s (`SafeGit.timeout`) |
 | `worktreeStatus` | `isDirty(in:)` on item worktrees and run checkouts (`Orchestrator.swift:966, 1584`) | `.worktree` / `.verificationRun` | same / the checkout | call dir | none | no | output ≤ 1 MiB | 10 s |
-| `loopbackHTTP` | `BackendAdapter.smoke` (start, demo), `WebAdapter` readiness GET and demo GET | `.preview` | — (helper binary only) | call dir | `.loopbackConnect(port)` | no | ≤ 20 requests per call; request body ≤ 64 KiB; kept body ≤ `SmokeRequest.bodyKept` chars (helper reads ≤ 4×); headers ≤ 16 KiB | per request 10 s; call ≤ 210 s |
+| `loopbackHTTP` | `BackendAdapter.smoke` (start, demo), `WebAdapter` readiness GET and demo GET | `.preview` | — (helper binary only) | call dir | `.loopbackConnect(port)` | no | ≤ 20 requests per call; request body ≤ 64 KiB; kept body ≤ `bodyKept` (4096) UTF-8 bytes on a character boundary, C0 controls but tab/CR/LF replaced by U+FFFD (Ruling S9-R2; helper reads ≤ 4×); headers ≤ 16 KiB | per request 10 s; call ≤ 210 s |
 | `stageCopy` | `Store.publishArtifact` (file, folder, glTF set); `BackendAdapter.copyOpenAPI` | `.publish` / `.preview` | the resolved source (file, folder, or the glTF's folder) | call dir | none | no | 4a's `ArtifactPolicy` caps and remaining quota; OpenAPI ≤ 2 MiB; ≤ 2000 entries, depth ≤ 32 | 60 s |
 | `extractText` | `OpenRef` via `TextExtract.extract` (C2a) | `.vaultBlob` | an engine-made held copy of the blob | call dir | none | no (runs `/usr/bin/unzip` inside the helper) | `ArchiveLimits` (200 MiB decompressed, ratio 100); text out ≤ 2 MiB | 30 s |
 | `worktreeCommit` | `GitWorkspace.commitAll`/`commitAllWithParent` (callers: submit `WorkTools.swift:473`, auto-commit before release `WorkTools.swift:421`, auto-commit at worktree removal `GitWorkspace.swift:1231`) | `.worktree` | the item worktree (or the dir being committed); the repo's git common dir | call dir | none | no | 3a's `stage` caps as shipped (S1 records them; `maxUnsafeAdds` 1000 among them); ≤ 2000 changed paths; changed bytes ≤ 200 MiB; pack ≤ 256 MiB; FSIZE = 3a's per-file cap | 60 s |
@@ -506,6 +506,9 @@ A `DevHost` base (L's local dev release scenario, `http://127.0.0.1:<port>`) is 
 - **architect's call:** it avoids CFNetwork's mach-service dependencies inside Seatbelt, and loopback previews are plain HTTP.
 - `.loopbackConnect(port)` renders as `(deny network*)(allow network-outbound (remote ip "localhost:<port>"))`, with no proxy port.
 - SSRF to any other local service becomes impossible at the kernel level.
+- **IPv4 only:** it connects to `127.0.0.1` and nothing else. A preview server bound only to `::1` is never reached: its readiness times out ("not reachable"). The engine sets `HOST=127.0.0.1`.
+- An interim `1xx` head (`100 Continue`) is skipped, at most 8 of them; the next head is the answer.
+- **The port must be the preview's own (Ruling S9-R1).** The kernel rule lets out one port, but a literal port in a surface's URL is the agent's choice and could be another company's preview or dev host, an egress proxy or an owner's service. Before every call (each readiness poll, each demo, each smoke set) the engine asks `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpn` who listens: every listener must be in the preview's process group (its leader's pid) and one must accept `127.0.0.1` (`127.0.0.1` or `*`). A listener of another group, the engine's own pid, or a pid whose group cannot be read refuses the call ("port <p> is held by a process outside the preview; use {port} in run and url"), and the start fails. No listener yet, or lsof missing or failing, is "not listening": a readiness poll waits, any other call is refused (fail closed). The engine's own listener ports (`EngineListeners`: egress proxies, the dev host) are refused as a literal port outright.
 
 **`stageCopy`** reproduces 4a's `publishArtifact` copy rules inside the helper:
 - extension and sniff, no links, regular single-link files, a folder needs `index.html`, glTF bare-name siblings, per-kind caps;
@@ -762,7 +765,7 @@ Counts are from the C tree (`planC-collab`, which contains 4a through `51d2cee`)
 | `Release/ReleaseExecutor.swift:527, 865` | `.releaseTool` (×2 shapes) |
 | `Store/Store+Release.swift:290` | `.releaseSmoke` |
 | `Hosting/ProviderProbe.swift:409, 434` | `.providerProbe` (×2 shapes) |
-| `Extensions/ExtensionImporter.swift:316` | `.extensionUnzip` |
+| `Extensions/ExtensionImporter.swift:316` | none: `.extensionUnzip` was removed (Ruling S8-R3 b); Plan C's `SandboxedUnzipReader` runs under `legacyExtract` until S12 |
 | `Extensions/ExtensionValidator.swift:677` | `.extensionValidate` |
 | `Engine/Doctor+Extensions.swift:45` | `.doctorExtensions` |
 | `Safety/SandboxCanary.swift:669, 743` | `.canary(…)` |
