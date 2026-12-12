@@ -160,6 +160,13 @@ func agentTurnRefusal(runningTurnPids running: Set<Int32>) -> String? {
                             runningTurnPids: running)
 }
 
+/// Plan X1 Task 18: runs a shared owner write (`BillingSettings`), printing its refusal (`SettingsError.invalid`) as the
+/// command's error; other errors propagate.
+@discardableResult
+func owned<T>(_ body: () throws -> T) throws -> T {
+    do { return try body() } catch SettingsError.invalid(let why) { throw fail(why) }
+}
+
 /// Plan X1 Ruling 21: a read-only owner command refuses inside an agent turn (its environment or its ancestry), with no owner
 /// key needed; a state-changing one calls `requireOwnerShell()` instead.
 func refuseInsideAgentTurn() throws {

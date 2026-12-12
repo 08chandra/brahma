@@ -1,6 +1,11 @@
 import Foundation
 import BrahmaCore
 
+/// A panel of Company › Settings that can be scrolled to (Plan X1 Task 18: MODELS links to SECRETS; `settings:<section>`).
+public enum SettingsSection: String, Equatable, Sendable, CaseIterable {
+    case secrets, billing, models
+}
+
 public enum SelectTarget: Equatable, Sendable {
     case missionControl, activity, agents
     case backlog, board, inbox
@@ -8,6 +13,8 @@ public enum SelectTarget: Equatable, Sendable {
     case backups
     /// Inbox › Grants, Inbox › Digest, Company › Settings.
     case grants, digest, companySettings
+    /// `settings:<section>` (Plan X1 Task 18): Company › Settings scrolled to that panel (`SettingsSection`).
+    case settingsSection(SettingsSection)
     /// Work › Releases.
     case releases
     /// Work › Merge queue (Plan 4a; `merge`). `merge-settings` opens its sheet.
@@ -82,6 +89,9 @@ public enum SelectTarget: Equatable, Sendable {
             guard !value.isEmpty else { return nil }
             switch key {
             case "agent": self = .agent(handle: value.lowercased())
+            case "settings":
+                guard let section = SettingsSection(rawValue: value.lowercased()) else { return nil }
+                self = .settingsSection(section)
             case "item": self = .item(key: value.uppercased())
             case "release": self = .release(ref: value.uppercased())
             case "ask": self = .ask(id: value)

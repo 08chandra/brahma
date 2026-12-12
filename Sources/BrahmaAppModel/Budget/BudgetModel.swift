@@ -7,6 +7,9 @@ import BrahmaCore
 @MainActor
 public struct BudgetModel {
     public nonisolated static let panels = ["WEEKLY", "BY MODE", "STORAGE"]
+    /// Plan X1 Task 18: the panels after STORAGE.
+    public nonisolated static let providerSpendPanel = "PROVIDER SPEND"
+    public nonisolated static let pacingPanel = "PACING"
     public nonisolated static let noSpend = "No spend recorded this week."
     /// WEEKLY before the week has a pace (no calibration yet).
     public nonisolated static let noPace = "No weekly pace yet."
@@ -14,8 +17,8 @@ public struct BudgetModel {
     public let paceLine: String
     public let modeBreakdownLine: String?
     public let storage: StorageModel
-    /// Plan X1 Task 17: the company's gateway spend per provider (`providerSpendRows`); empty when it has none. The panel that
-    /// shows them is Task 18's (with PACING).
+    /// Plan X1 Task 17: the company's gateway spend per provider (`providerSpendRows`, gated by Task 18's `BillingModel`); empty
+    /// when it has none. Shown by Budget's PROVIDER SPEND panel.
     public let providerSpend: [ProviderSpendRow]
 
     public init(paceLine: String, modeBreakdownLine: String?, storage: StorageModel, providerSpend: [ProviderSpendRow] = []) {
@@ -74,13 +77,15 @@ extension AppModel {
                                   providerSpend: providerSpend) }
     }
 
-    /// Plan X1 Task 17: the selected company's gateway spend per provider; unreadable: one row saying so (never an empty table
-    /// that reads as no spend).
+    /// Plan X1 Task 17: the selected company's gateway spend per provider, as Task 18's `BillingModel` last read it (every
+    /// string gated against the company's stored values); unreadable: one row saying so (never an empty table that reads as no
+    /// spend).
     var providerSpend: [BudgetModel.ProviderSpendRow] {
-        guard let companyId = selectedCompanyId else { return [] }
-        do { return try BudgetModel.providerSpendRows(store: store, companyId: companyId, now: clock()) } catch {
+        guard selectedCompanyId != nil else { return [] }
+        if billing.errorMessage == BillingModel.unreadable {
             return [BudgetModel.ProviderSpendRow(provider: "—", today: BudgetModel.providerSpendUnreadable, month: "", closed: nil)]
         }
+        return billing.spendRows
     }
 
     /// The storage meter, made on first use, pointed at the selected company (cached measurements are reused).

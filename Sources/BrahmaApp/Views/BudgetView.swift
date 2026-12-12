@@ -1,8 +1,8 @@
 import SwiftUI
 import BrahmaAppModel
 
-/// Work › Budget (Plan ML, ruling h): WEEKLY (the 7-day pace), BY MODE (where this week's spend went) and STORAGE. The top
-/// bar's "Budget by mode" popover stays as it is.
+/// Work › Budget (Plan ML, ruling h): WEEKLY (the 7-day pace), BY MODE (where this week's spend went) and STORAGE, then Plan
+/// X1's PROVIDER SPEND and PACING. The top bar's "Budget by mode" popover stays as it is.
 struct BudgetView: View {
     let model: AppModel
 
@@ -38,6 +38,9 @@ struct BudgetView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     StoragePanel(storage: budget.storage, timeZone: model.ownerTimeZone)
+                    // Plan X1 Task 18: the company's gateway spend per provider, and the owner-wide pacing preset.
+                    ProviderSpendPanel(rows: budget.providerSpend)
+                    PacingPanel(billing: model.billing)
                 }
                 .padding(BrahmaTheme.spaceS)
             } else {
@@ -45,7 +48,10 @@ struct BudgetView: View {
             }
         }
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) { model.ensureStorage() }
+        .task(id: model.selectedCompanyId) {
+            model.ensureStorage()
+            await model.billing.reload()
+        }
     }
 
     private func paceColor(_ budget: BudgetModel) -> Color {

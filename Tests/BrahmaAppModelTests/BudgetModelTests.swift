@@ -66,6 +66,7 @@ import BrahmaCore
         let app = AppModel(store: store, paths: paths)
         await app.load()
         app.apply(.budget)
+        await app.billing.reload()  // Task 18: Budget shows them as BillingModel read them, gated
         #expect(try #require(app.budget).providerSpend == rows)
     }
 }

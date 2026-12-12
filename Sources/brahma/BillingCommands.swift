@@ -6,9 +6,9 @@ import BrahmaCore
 /// needs the owner shell. Caps given with a mode are the `anthropic` caps; `caps <provider>` sets another provider's.
 struct BillingCommand: ParsableCommand {
     /// Ruling 7c: what the subscription plans include, in the output and the help.
-    static let onboarding = "Pro plans pay full API price; Max, Ultra and Team plans include monthly API credits."
+    static let onboarding = BillingSettings.onboarding
     /// Ruling 7(a): the subscription is labelled everywhere.
-    static let personalMode = "personal mode: conservative pacing, capped concurrency; unattended runs should use an API key"
+    static let personalMode = BillingSettings.personalMode
 
     static let configuration = CommandConfiguration(
         commandName: "billing",
@@ -63,27 +63,12 @@ struct BillingCommand: ParsableCommand {
             throw fail("unknown billing mode '\(action)': subscription, api-key or fallback (or caps <provider>)")
         }
         guard provider == nil else { throw fail("a provider is named only with `caps`; a mode's caps are anthropic's") }
-        if let monthlyCap {
-            try Self.setCaps(store, c, provider: LaunchAuth.anthropic, monthly: monthlyCap, daily: dailyCap)
-        } else if let dailyCap {
-            guard let caps = try store.providerCaps(companyId: c.id, provider: LaunchAuth.anthropic) else {
-                throw fail("\(c.name) has no anthropic monthly cap yet: add --monthly-cap <usd>")
-            }
-            try Self.setCaps(store, c, provider: LaunchAuth.anthropic, monthly: caps.monthlyUSD, daily: dailyCap)
-        }
-        if mode != .subscription, try store.providerCaps(companyId: c.id, provider: LaunchAuth.anthropic) == nil {
-            throw fail("\(mode.rawValue) needs an anthropic monthly cap first: brahma billing \(c.slug) \(mode.rawValue) --monthly-cap <usd>")
-        }
-        try store.setBillingMode(mode, companyId: c.id)
+        try owned { try BillingSettings.setMode(store, c, mode: mode, monthlyCap: monthlyCap, dailyCap: dailyCap) }
         try Self.show(store, try store.company(id: c.id) ?? c)
     }
 
     static func setCaps(_ store: Store, _ c: Company, provider: String, monthly: Double, daily: Double?) throws {
-        guard try store.provider(id: provider) != nil else { throw fail("no such provider: \(provider) (see brahma providers)") }
-        let caps = ProviderCaps(monthlyUSD: monthly, dailyUSD: daily)
-        guard [caps.monthlyUSD, caps.dailyUSD].allSatisfy({ $0.isFinite && $0 >= 0 }) else { throw fail("caps must be zero or more dollars") }
-        guard caps.dailyUSD <= caps.monthlyUSD else { throw fail("the daily cap cannot be above the monthly cap") }
-        try store.setProviderCaps(caps, companyId: c.id, provider: provider)
+        try owned { try BillingSettings.setCaps(store, c, provider: provider, monthly: monthly, daily: daily) }
     }
 
     /// The mode, the provider policy, and per provider with caps or spend: the caps and today's and this month's spend.

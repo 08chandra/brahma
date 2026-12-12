@@ -46,6 +46,10 @@ public final class AppModel {
     public private(set) var access: AccessModel
     /// Company › Settings.
     public private(set) var settings: SettingsModel
+    /// The Company › Settings panel to scroll to (the view clears it once scrolled).
+    public var settingsScroll: SettingsSection?
+    /// Company › Settings › BILLING and MODELS, Budget › PACING and the agent inspector's MODEL row (Plan X1 Task 18).
+    public private(set) var billing: BillingModel
     /// Inbox › Digest.
     public private(set) var digest: DigestModel
     /// The message to scroll to and tint after opening a search hit; the chat view clears it after 2 s.
@@ -173,6 +177,7 @@ public final class AppModel {
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
         self.settings = SettingsModel(store: store)
+        self.billing = BillingModel(store: store, secretVault: secretVault, clock: clock)
         self.digest = DigestModel(store: store, secretVault: secretVault)
         self.showBar = ShowBarModel(backend: .empty)
         wireSubmodels()
@@ -182,9 +187,11 @@ public final class AppModel {
     private func wireSubmodels() {
         access.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         settings.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
+        billing.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         settings.vault = ownerSecretVault
         access.companyId = selectedCompanyId
         settings.companyId = selectedCompanyId
+        billing.companyId = selectedCompanyId
         digest.companyId = selectedCompanyId
     }
 
@@ -262,6 +269,7 @@ public final class AppModel {
             backups = BackupsModel(store: reopened, paths: paths)
             access = AccessModel(store: reopened, owner: owner)
             settings = SettingsModel(store: reopened)
+            billing = BillingModel(store: reopened, secretVault: secretVault, clock: clock)
             digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
@@ -316,6 +324,7 @@ public final class AppModel {
             selectedCompanyId = firstId
             access.companyId = firstId
             settings.companyId = firstId
+            billing.companyId = firstId
             digest.companyId = firstId
             cleanRenderScratch(all: true)
             if let firstId { loadPreviewNav(companyId: firstId) }
@@ -404,6 +413,7 @@ public final class AppModel {
         selectedCompanyId = id
         access.companyId = id
         settings.companyId = id
+        billing.companyId = id
         digest.companyId = id
         settings.pendingFull = nil
         sidebarSelection = .missionControl
@@ -462,6 +472,9 @@ public final class AppModel {
         case .grants: select(.inboxGrants)
         case .digest: select(.inboxDigest)
         case .companySettings: select(.companySettings)
+        case .settingsSection(let section):
+            select(.companySettings)
+            settingsScroll = section
         case .releases: select(.releases)
         case .mergeQueue: select(.mergeQueue)
         case .resources: select(.resources)

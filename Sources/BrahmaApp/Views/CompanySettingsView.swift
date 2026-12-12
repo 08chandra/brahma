@@ -5,25 +5,40 @@ import BrahmaAppModel
 /// Company › SETTINGS: PERMISSIONS (the profile chooser with the Full confirmation and role overrides), NETWORK (Bash egress
 /// and WebFetch domains, local binding, toolchain read paths), SECRETS (names and flags; values go to the vault through the
 /// secret sheet), HOSTING (Plan L: provider, project, account, production URL) and NOTIFICATIONS (banners, quiet hours,
-/// digest time, phone alerts with `Send test`).
+/// digest time, phone alerts with `Send test`), then Plan X1 Task 18's BILLING and MODELS (`BillingModel`).
 struct CompanySettingsView: View {
     let model: AppModel
 
     private var settings: SettingsModel { model.settings }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                PermissionsPanel(settings: settings)
-                NetworkPanel(settings: settings)
-                SecretsPanel(settings: settings)
-                HostingPanel(model: model).id(model.selectedCompanyId)
-                NotificationsPanel(settings: settings)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
+                    PermissionsPanel(settings: settings)
+                    NetworkPanel(settings: settings)
+                    SecretsPanel(settings: settings).id(SettingsSection.secrets)
+                    HostingPanel(model: model).id(model.selectedCompanyId)
+                    NotificationsPanel(settings: settings)
+                    BillingPanel(billing: model.billing).id(SettingsSection.billing)
+                    ModelsPanel(billing: model.billing) { model.settingsScroll = .secrets }.id(SettingsSection.models)
+                }
+                .padding(BrahmaTheme.spaceS)
             }
-            .padding(BrahmaTheme.spaceS)
+            .onChange(of: model.settingsScroll, initial: true) { _, section in
+                guard let section else { return }
+                // After the panels laid out (a launch target arrives before the first layout).
+                Task { @MainActor in
+                    withAnimation { proxy.scrollTo(section, anchor: .top) }
+                    model.settingsScroll = nil
+                }
+            }
         }
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) { await settings.reload() }
+        .task(id: model.selectedCompanyId) {
+            await settings.reload()
+            await model.billing.reload()
+        }
         // The pending value is handed to the actions: the binding's reset on dismissal never changes what is confirmed.
         .alert(Text(verbatim: "Switch to Full?"), isPresented: Binding(get: { settings.pendingFull != nil }, set: { if !$0 { settings.pendingFull = nil } }),
                presenting: settings.pendingFull) { pending in

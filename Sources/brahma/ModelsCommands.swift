@@ -16,30 +16,20 @@ private func splitAssignment(_ text: String) throws -> (ModelClass, String) {
     return (c, String(text[text.index(after: eq)...]))
 }
 
-/// `<provider>/<model>`, split at the first `/` (a model id may hold more, as `openrouter/vendor/model-1` does).
+/// `<provider>/<model>`, split at the first `/` (`BillingSettings.splitTarget`, shared with the app).
 private func splitTarget(_ text: String) throws -> (provider: String, model: String) {
-    guard let slash = text.firstIndex(of: "/"), slash != text.startIndex, text.index(after: slash) != text.endIndex else {
-        throw fail("name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
-    }
-    return (String(text[..<slash]), String(text[text.index(after: slash)...]))
+    try owned { try BillingSettings.splitTarget(text) }
 }
 
 /// Refuses (with `RouteRules.refusal`'s words) a target the gateway could not serve.
 private func requireRoutable(_ store: Store, _ target: (provider: String, model: String)) throws {
-    let prices = PriceBook(owner: try store.priceRows())
-    if let why = RouteRules.refusal(providerId: target.provider, model: target.model,
-                                    provider: try store.provider(id: target.provider), prices: prices) {
-        throw fail(why)
-    }
+    try owned { try BillingSettings.requireRoutable(store, provider: target.provider, model: target.model) }
 }
 
-/// Sets `route` and queues its probe (Task 13) in one transaction, printing one line.
+/// Sets `route` and queues its probe (Task 13) in one transaction (`BillingSettings.setRoute`, shared with the app), printing
+/// one line.
 private func setAndQueue(_ store: Store, _ route: ModelRoute, label: String) throws {
-    do {
-        try store.setRouteQueuingProbe(route, requestedBy: "owner")
-    } catch {
-        throw fail("\(error)")
-    }
+    try owned { try BillingSettings.setRoute(store, route) }
     print(safe("\(route.modelClass) → \(route.provider)/\(route.model) for \(label); probe queued"))
 }
 

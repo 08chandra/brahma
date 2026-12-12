@@ -34,12 +34,8 @@ extension SettingsGroup {
                 }
                 try requireOwnerShell()
                 let (store, _) = try openStore()
-                try store.setPacingPreset(name)
-                // The saved doctor report's `pacing` item follows the change (round-1 re-review), as a new `brahma doctor` would.
-                if var report = try store.latestProbe(), let i = report.items.firstIndex(where: { $0.name == "pacing" }) {
-                    report.items[i] = BrahmaCore.Doctor.pacingItem(.named(name), ownerReserve: 1 - store.weeklyShare())
-                    try store.saveProbe(report)
-                }
+                // Shared with the app's PACING panel; the saved doctor report's `pacing` item follows the change.
+                try BillingSettings.setPacing(store, name)
             }
             let (store, _) = try openStore()
             let current = PacingPreset.named(try store.pacingPreset())

@@ -1,0 +1,149 @@
+import Testing
+import Foundation
+@testable import BrahmaCore
+@testable import BrahmaAppModel
+
+/// Plan X1 Task 18: the BILLING, MODELS and PACING panels' model. Every write goes through the CLI's own calls
+/// (`BillingSettings`) with its validation and words; every company- or provider-derived string it shows is gated against the
+/// company's stored values, and a key is only ever "set" or "not set".
+@MainActor @Suite(.scratch) struct BillingModelTests {
+    @MainActor struct World {
+        let w: WorkWorld
+        var billing: BillingModel { w.model.billing }
+
+        static func make() async throws -> World {
+            let w = try await WorkWorld.make()
+            let world = World(w: w)
+            await world.billing.reload()
+            return world
+        }
+    }
+
+    @Test func apiKeyNeedsCapShowsCLIMessage() async throws {
+        let s = try await World.make()
+        #expect(s.billing.mode == .subscription && s.billing.caps.isEmpty)
+        await s.billing.setMode(.apiKey, monthlyCap: nil, dailyCap: nil)
+        #expect(s.billing.errorMessage == "api-key needs an anthropic monthly cap first: brahma billing acme api-key --monthly-cap <usd>")
+        #expect(s.billing.mode == .subscription)
+        #expect(try s.w.store.company(id: s.w.company.id)?.billingMode == .subscription, "a refused mode changes nothing")
+        // A daily cap alone, with no monthly one yet: the CLI's words.
+        await s.billing.setMode(.fallback, monthlyCap: nil, dailyCap: 3)
+        #expect(s.billing.errorMessage == "Acme has no anthropic monthly cap yet: add --monthly-cap <usd>")
+        // With a cap: set, the daily one defaulting to a twentieth.
+        await s.billing.setMode(.apiKey, monthlyCap: 100, dailyCap: nil)
+        #expect(s.billing.errorMessage == nil)
+        #expect(s.billing.mode == .apiKey)
+        #expect(s.billing.caps["anthropic"] == ProviderCaps(monthlyUSD: 100, dailyUSD: 5))
+        #expect(try s.w.store.company(id: s.w.company.id)?.billingMode == .apiKey)
+        // Another provider's caps, validated as `brahma billing <co> caps <provider>` is.
+        await s.billing.setCaps(provider: "openai", monthly: 10, daily: 20)
+        #expect(s.billing.errorMessage == "the daily cap cannot be above the monthly cap")
+        await s.billing.setCaps(provider: "nope", monthly: 10, daily: nil)
+        #expect(s.billing.errorMessage == "no such provider: nope (see brahma providers)")
+        await s.billing.setCaps(provider: "openai", monthly: 40, daily: 2)
+        #expect(s.billing.errorMessage == nil && s.billing.caps["openai"] == ProviderCaps(monthlyUSD: 40, dailyUSD: 2))
+        let row = try #require(s.billing.capRows.first { $0.provider == "openai" })
+        #expect(row.caps == "$2.00/day · $40.00/month" && row.today == "$0.00" && row.month == "$0.00")
+        #expect(s.billing.spend["openai"]?.day == 0)
+        #expect(s.billing.modeLine.contains("api-key"))
+    }
+
+    @Test func routesRoundTrip() async throws {
+        let s = try await World.make()
+        let co = s.w.company.id
+        let deep = ModelRoute(companyId: co, scope: .company, subject: "", modelClass: "deep", provider: "anthropic", model: "claude-opus-5-5")
+        await s.billing.setRoute(deep)
+        #expect(s.billing.errorMessage == nil)
+        #expect(s.billing.routes == [deep])
+        #expect(try s.w.store.routes(companyId: co) == [deep])
+        #expect(try s.w.store.openProbeRequests().map(\.model) == ["claude-opus-5-5"], "setting a route queues its probe")
+        #expect(s.billing.routeRows.map { [$0.scope, $0.modelClass, $0.target] } == [["company", "deep", "anthropic/claude-opus-5-5"]])
+        // An agent's own route, through the panel's text form; the agent's MODEL row resolves it per class.
+        await s.billing.setRoute(scope: .agent, subject: s.w.eng.id, modelClass: .fast, target: "anthropic/claude-haiku-5-5")
+        #expect(s.billing.errorMessage == nil)
+        #expect(s.billing.routeRows.last.map { [$0.scope, $0.modelClass, $0.target] } == ["@eng-1", "fast", "anthropic/claude-haiku-5-5"])
+        let lines = try #require(s.billing.agentRoutes[s.w.eng.id])
+        #expect(lines.map(\.modelClass) == ["deep", "standard", "fast"])
+        #expect(lines[0].target == "anthropic/claude-opus-5-5" && lines[0].scope == "company" && lines[0].probe == "not probed")
+        #expect(lines[1].target == BillingModel.runtimeDefault && lines[1].scope == "" && lines[1].probe == "")
+        #expect(lines[2].target == "anthropic/claude-haiku-5-5" && lines[2].scope == "agent")
+        // A probe record shows on the MODELS panel with each step's score, and on the MODEL row as its level.
+        try s.w.store.saveProbe(ModelProbeRecord(provider: "anthropic", model: "claude-opus-5-5", adapterVersion: "1", cliVersion: "2.1.0",
+                                                 level: .textOnly,
+                                                 steps: [ProbeStepResult(step: "streaming", passed: true, score: "1/1", detail: "ok"),
+                                                         ProbeStepResult(step: "tools", passed: false, score: "14/20", detail: "needs 19")],
+                                                 declaredContext: nil, probedAt: Date()))
+        await s.billing.reload()
+        #expect(s.billing.agentRoutes[s.w.eng.id]?[0].probe == "textOnly")
+        let probe = try #require(s.billing.probeRows.first)
+        #expect(probe.target == "anthropic/claude-opus-5-5" && probe.level == "textOnly")
+        #expect(probe.steps.map(\.text) == ["streaming 1/1", "tools 14/20"] && probe.steps.map(\.passed) == [true, false])
+        // Refusals are the CLI's.
+        await s.billing.setRoute(scope: .company, subject: "", modelClass: .standard, target: "openai/example-model")
+        #expect(s.billing.errorMessage == "openai/example-model has no price, so the gateway would refuse it: "
+                + "run `brahma settings model-price openai/example-model <usd-in> <usd-out>` first")
+        await s.billing.setRoute(scope: .company, subject: "", modelClass: .standard, target: "claude-sonnet")
+        #expect(s.billing.errorMessage == "name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
+        #expect(s.billing.routes.count == 2, "a refused route changes nothing")
+        // Back to inheriting.
+        await s.billing.clearRoute(try #require(s.billing.routes.first { $0.scope == .agent }))
+        #expect(s.billing.errorMessage == nil && s.billing.routes == [deep])
+        #expect(s.billing.agentRoutes[s.w.eng.id]?[2].target == BillingModel.runtimeDefault)
+    }
+
+    @Test func presetChangeNarrowsShownNumbers() async throws {
+        let s = try await World.make()
+        try s.w.store.setPacingPreset(.full)
+        await s.billing.reload()
+        #expect(s.billing.preset == .full)
+        #expect(s.billing.presets.map(\.name) == [.conservative, .standard, .full])
+        #expect(s.billing.presets.map(\.current) == [false, false, true])
+        #expect(s.billing.presets.map { $0.reminder != nil } == [false, false, true], "full shows the terms reminder")
+        #expect(s.billing.currentLines.contains("  five-hour threshold: 97%, or the company mode's if lower (eco 70%, standard 85%, deep 90%, ultra 95%)")
+                || s.billing.currentLines.contains { $0.hasPrefix("  five-hour threshold: 97%") })
+        #expect(!s.billing.currentLines.contains { $0.hasPrefix("  concurrent turns: 2") })
+        await s.billing.setPreset(.conservative)
+        #expect(s.billing.errorMessage == nil)
+        #expect(s.billing.preset == .conservative)
+        #expect(try s.w.store.pacingPreset() == .conservative)
+        #expect(s.billing.currentLines.first == "pacing: conservative (default)")
+        #expect(s.billing.currentLines.contains { $0.hasPrefix("  concurrent turns: 2,") })
+        #expect(s.billing.currentLines.contains { $0.hasPrefix("  five-hour threshold: 60%") })
+        #expect(s.billing.currentLines.contains { $0.hasPrefix("  daily share: ") && $0 != "  daily share: none" })
+        #expect(s.billing.presets.map(\.current) == [true, false, false])
+    }
+
+    @Test func keyValueNeverInModel() async throws {
+        let s = try await World.make()
+        let co = s.w.company.id
+        let key = "sk-ant-api03-" + String(repeating: "Q7xZ", count: 12)
+        try s.w.store.setSecret(companyId: co, name: "ANTHROPIC_API_KEY", value: key, isTest: false, vault: s.w.model.secretVault)
+        try s.w.store.setProviderCaps(ProviderCaps(monthlyUSD: 50), companyId: co, provider: "anthropic")
+        // An upstream error echoing the key into a probe step's detail, and a route target the owner pasted it into.
+        try s.w.store.saveProbe(ModelProbeRecord(provider: "anthropic", model: "claude-opus-5-5", adapterVersion: "1", cliVersion: "2.1.0",
+                                                 level: .unavailable,
+                                                 steps: [ProbeStepResult(step: "streaming", passed: false, score: "0/1", detail: "401 for key \(key)")],
+                                                 declaredContext: nil, probedAt: Date()))
+        await s.billing.reload()
+        await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "anthropic/\(key)")
+        #expect(s.billing.errorMessage == BillingModel.withheld)
+        #expect(s.billing.capRows.first { $0.provider == "anthropic" }?.key == "set")
+        #expect(s.billing.capRows.first { $0.provider == "openai" }?.key == "not set")
+        #expect(s.billing.probeRows.first?.steps.first?.detail == BillingModel.withheld)
+        let dump = Self.dump(s.billing)
+        #expect(!dump.isEmpty && dump.contains("claude-opus-5-5"), "the dump reads the model")
+        #expect(!dump.contains(key) && !dump.contains(String(key.suffix(24))), "no form of the key is held by the model")
+    }
+
+    /// Every value reachable from `value`'s stored properties, depth-first, except the store and the vault it reads through.
+    static func dump(_ value: Any, depth: Int = 0) -> String {
+        guard depth < 8 else { return "" }
+        let mirror = Mirror(reflecting: value)
+        if mirror.children.isEmpty { return String(describing: value) }
+        return mirror.children.map { child -> String in
+            let label = child.label ?? ""
+            if ["store", "_store", "vault", "_vault", "_$observationRegistrar", "afterChange", "_afterChange"].contains(label) { return "" }
+            return label + "=" + dump(child.value, depth: depth + 1)
+        }.joined(separator: "\n")
+    }
+}
