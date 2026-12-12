@@ -38,22 +38,21 @@ final class FakeHTTPProbe: HTTPProbing, @unchecked Sendable {
         }
     }
 
-    /// Plan S Task S9b: the in-process helper's `httpsProbe` curl (`InProcessHelperTransport.curl`): reads the method, the
-    /// body file, the header and body out files and the URL from curl's fixed argv, answers from this script as curl would
-    /// (`-D` head, `-o` body of at most 64 KiB, `-w` line), and records the request (its URL as curl was given it). No answer
-    /// is curl's exit 7 (could not connect).
+    /// Plan S Task S9b: the in-process helper's `httpsProbe` curl (`InProcessHelperTransport.curl`): reads the method (`-X`,
+    /// or `--head`), the body file, the header out file and the URL from curl's fixed argv, answers from this script as curl
+    /// would (`-D` head, the body on stdout: the whole body, which the op cuts at 64 KiB), and records the request (its URL
+    /// as curl was given it). No answer is curl's exit 7 (could not connect).
     var curl: HTTPSProbeOp.Runner {
         { [self] _, arguments, _, _ in
             func value(_ flag: String) -> String? { arguments.firstIndex(of: flag).flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } }
-            guard let method = value("-X"), let headers = value("-D"), let bodyOut = value("-o"), let last = arguments.last,
-                  let url = URL(string: last) else { return HTTPSProbeOp.Ran(status: 2, stdout: "") }
+            guard let method = value("-X") ?? (arguments.contains("--head") ? "HEAD" : nil), let headers = value("-D"),
+                  let last = arguments.last, let url = URL(string: last) else { return HTTPSProbeOp.Ran(status: 2, body: Data()) }
             let body = value("--data-binary").flatMap { FileManager.default.contents(atPath: String($0.dropFirst())) }
             let answer = respond(method: method, url: url, body: body)
-            guard let status = answer.status else { return HTTPSProbeOp.Ran(status: 7, stdout: "000 0.001") }
+            guard let status = answer.status else { return HTTPSProbeOp.Ran(status: 7, body: Data(), millis: 1) }
             let head = "HTTP/1.1 \(status) X\r\n" + (answer.contentType.map { "Content-Type: \($0)\r\n" } ?? "") + "\r\n"
             FileManager.default.createFile(atPath: headers, contents: Data(head.utf8))
-            FileManager.default.createFile(atPath: bodyOut, contents: answer.body.prefix(HTTPSProbeOp.bodyBytes))
-            return HTTPSProbeOp.Ran(status: 0, stdout: "\(status) 0.010")
+            return HTTPSProbeOp.Ran(status: 0, body: answer.body, millis: 10)
         }
     }
 
@@ -77,7 +76,7 @@ final class TestCompanyWorkspaces: @unchecked Sendable {
     private var urls: [URL] = []
     private var ids: [String: URL] = [:]
 
-    /// `url`, and (S9b: a reach-checked op such as `httpsProbe` needs the company's own) the company it is `id`'s.
+    /// `url`, and the company it is `id`'s (a reach given to a helper call must still be its company's own).
     func add(_ url: URL, id: String? = nil) {
         let resolved = URL(fileURLWithPath: SandboxPath.resolve(url.path), isDirectory: false)
         lock.withLock {

@@ -48,8 +48,8 @@ public struct HTTPSProbeArgs: Codable, Sendable, Equatable {
 }
 
 /// `httpsProbe`'s result: one response per request, in order (S9's `LoopbackResponse`: at most 4096 bytes of each body kept
-/// in it). Each answered request's body (at most 64 KiB, curl's `--max-filesize`) is also an out file, `body-<n>` (n from
-/// 0), where the engine looks for the expected text (`DeploySmoke.textWindow`).
+/// in it). The first 64 KiB of each answered request's body (S9b-R2: a longer body is cut there, never refused) is also an
+/// out file, `body-<n>` (n from 0), where the engine looks for the expected text (`DeploySmoke.textWindow`).
 public struct HTTPSProbeResult: Codable, Sendable, Equatable {
     public let responses: [LoopbackResponse]
 
@@ -72,22 +72,34 @@ public struct HTTPSProbeResult: Codable, Sendable, Equatable {
 /// itself and refuses private, link-local and loopback addresses (a DNS-rebinding base never reaches the Mac's services).
 /// The profile lets the helper start `/usr/bin/curl` only, connect only to the proxy's port, write only its call dir.
 /// `HOME=<call>/home` and `-q`, so no `.curlrc` is read. A redirect is the answer (`--max-redirs 0`), never followed.
+/// S9b fix round 1: the body comes on curl's stdout, of which the runner keeps the first 64 KiB and then stops curl
+/// (S9b-R2: `--max-filesize` refused a page that said a longer `Content-Length` before writing any of it); the status and
+/// `Content-Type` come from the `-D` head.
 public enum HTTPSProbeOp {
     /// The body's file and the headers' file of request `n`, under `out/`.
     public static func bodyFile(_ n: Int) -> String { "body-\(n)" }
     static func headersFile(_ n: Int) -> String { "headers-\(n)" }
-    /// How much of a body curl writes (`--max-filesize`), and the engine reads.
+    /// How much of a body the runner keeps (the rest is never read: curl is stopped), and the engine reads.
     public static let bodyBytes = 65_536
+    /// The longest one request's curl run takes in `live`: its own time bounded by the request's longest timeout plus 2 s,
+    /// then SIGTERM, 1 s, SIGKILL, and the reap (S9b fix round 1: `HelperLimits.forOp(.httpsProbe)` covers
+    /// `maxRequests` of these).
+    public static let requestWorstCase: Duration = HelperLimits.LoopbackHTTP.requestTimeout + .seconds(4)
 
     /// The error of a request the proxy refused (curl exit 56 on the `CONNECT`: the host is not the allowed one, or it
     /// resolves to a private, loopback or link-local address).
     public static let privateHostText = "the egress proxy refused the site (its name is not the allowed host, or it resolves to a private, loopback or link-local address)"
 
-    /// One curl run as the op sees it: its exit status and standard output (the `-w` line).
+    /// One curl run as the op sees it: its exit status, the start of its standard output (the body), whether the body went
+    /// past `bodyBytes` (then curl was stopped there and its exit status says nothing), and how long it took.
     public struct Ran: Sendable, Equatable {
         public var status: Int32
-        public var stdout: String
-        public init(status: Int32, stdout: String) { self.status = status; self.stdout = stdout }
+        public var body: Data
+        public var cut: Bool
+        public var millis: Int
+        public init(status: Int32, body: Data, cut: Bool = false, millis: Int = 0) {
+            self.status = status; self.body = body; self.cut = cut; self.millis = millis
+        }
     }
 
     /// Runs curl: `(curl, argv after argv[0], environment, call dir) -> Ran`. The helper's is `live`; the in-process test
@@ -102,31 +114,73 @@ public enum HTTPSProbeOp {
         return !host.split(separator: ".").allSatisfy { $0.allSatisfy(\.isNumber) }
     }
 
-    /// The fixed argv after `argv[0]` (spec §6.4.4) for request `n`: `-q -sS --proto =https --max-redirs 0 --max-time <s>
-    /// --max-filesize 65536 --proxy http://127.0.0.1:<p> --noproxy "" -X <method> [--data-binary @<call>/body-<n>]
-    /// -D <call>/out/headers-<n> -o <call>/out/body-<n> -w '%{http_code} %{time_total}' https://<host><path>`. A request
-    /// with no body sends none (no `--data-binary`).
+    /// The fixed argv after `argv[0]` (spec §6.4.4; S9b fix round 1) for request `n`: `-q -sS --globoff --proto =https
+    /// --max-redirs 0 --max-time <s> --proxy http://127.0.0.1:<p> --noproxy "" (-X <method> | --head)
+    /// [-H "Content-Type: application/json" --data-binary @<call>/body-<n>] -D <call>/out/headers-<n> https://<host><path>`.
+    /// The body goes to stdout (the runner keeps its first `bodyBytes`). `HEAD` is `--head` (with `-X HEAD` curl waits for
+    /// the body a `Content-Length` promises); `--globoff`, so `[]{}` in a path are sent as they are; a request with no body
+    /// sends none, and one with a body sends it as JSON (`--data-binary` alone says form-urlencoded).
     public static func argv(_ args: HTTPSProbeArgs, request: LoopbackRequest, index n: Int, callDir: String) -> [String] {
         let seconds = max(1, (request.timeoutMs + 999) / 1000)
-        var out = ["-q", "-sS", "--proto", "=https", "--max-redirs", "0", "--max-time", String(seconds),
-                   "--max-filesize", String(bodyBytes), "--proxy", "http://127.0.0.1:\(args.proxyPort)", "--noproxy", "",
-                   "-X", request.method]
-        if request.body != nil { out += ["--data-binary", "@\(callDir)/body-\(n)"] }
-        out += ["-D", "\(callDir)/out/\(headersFile(n))", "-o", "\(callDir)/out/\(bodyFile(n))", "-w", "%{http_code} %{time_total}",
-                "https://\(args.host)\(request.path)"]
+        var out = ["-q", "-sS", "--globoff", "--proto", "=https", "--max-redirs", "0", "--max-time", String(seconds),
+                   "--proxy", "http://127.0.0.1:\(args.proxyPort)", "--noproxy", ""]
+        out += request.method == "HEAD" ? ["--head"] : ["-X", request.method]
+        if request.body != nil { out += ["-H", "Content-Type: application/json", "--data-binary", "@\(callDir)/body-\(n)"] }
+        out += ["-D", "\(callDir)/out/\(headersFile(n))", "https://\(args.host)\(request.path)"]
         return out
     }
 
-    /// The helper's curl runner: `Spawn.run` in its own group, its time bounded by the request's own plus 2 s, 4 KiB of
-    /// output kept.
+    /// The helper's curl runner: `Spawn.start` in its own group, its stdout read until it ends or `bodyBytes` + 1 bytes came
+    /// (then the group is stopped: SIGTERM, 1 s, SIGKILL; `cut`, and the first `bodyBytes` kept), its time bounded by the
+    /// request's longest plus 2 s (then stopped the same way: exit 28, timed out). Its stderr is dropped.
     public static let live: Runner = { curl, arguments, environment, callDir in
+        let started = AwakeTime.uptime()
+        let deadline = started + Spawn.seconds(HelperLimits.LoopbackHTTP.requestTimeout + .seconds(2))
+        func millis() -> Int { Int(((AwakeTime.uptime() - started) * 1000).rounded()) }
+        let pipe: (read: Int32, write: Int32)
+        do { pipe = try Spawn.pipePair() } catch { return Ran(status: -1, body: Data()) }
+        let child: Spawn.Child
         do {
-            let out = try Spawn.run(curl, arguments, cwd: URL(fileURLWithPath: callDir, isDirectory: true), env: environment,
-                                    timeout: HelperLimits.LoopbackHTTP.requestTimeout + .seconds(2), outputCap: 4096)
-            return Ran(status: out.status, stdout: String(decoding: out.stdout, as: UTF8.self))
+            child = try Spawn.start(curl, arguments, cwd: URL(fileURLWithPath: callDir, isDirectory: true), env: environment,
+                                    stdout: .descriptor(pipe.write), stderr: .null)
         } catch {
-            return Ran(status: -1, stdout: "")
+            close(pipe.read); close(pipe.write)
+            return Ran(status: -1, body: Data())
         }
+        close(pipe.write)
+        defer { close(pipe.read) }
+        let (body, ended) = readCapped(pipe.read, cap: bodyBytes + 1, deadline: deadline)
+        if body.count > bodyBytes {
+            child.stop(grace: 1)
+            return Ran(status: 0, body: body.prefix(bodyBytes), cut: true, millis: millis())
+        }
+        // The output ended (or the time ran out): wait for the exit until the deadline, else stop it as timed out.
+        while ended, child.exitStatus() == nil, AwakeTime.uptime() < deadline { usleep(10_000) }
+        guard let status = child.exitStatus() else {
+            child.stop(grace: 1)
+            return Ran(status: 28, body: body, millis: millis())
+        }
+        return Ran(status: status, body: body, millis: millis())
+    }
+
+    /// Reads `fd` until end of file, `cap` bytes, or `deadline` (awake time). Returns what was read and whether the end of
+    /// file (or a read error) came first.
+    static func readCapped(_ fd: Int32, cap: Int, deadline: TimeInterval) -> (Data, ended: Bool) {
+        var out = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while out.count < cap {
+            let left = deadline - AwakeTime.uptime()
+            if left <= 0 { return (out, false) }
+            var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&p, 1, Int32(min(left * 1000, 1000).rounded(.up)))
+            if ready < 0 { if errno == EINTR { continue }; return (out, true) }
+            if ready == 0 { continue }
+            let n = Foundation.read(fd, &buffer, min(buffer.count, cap - out.count))
+            if n < 0 { if errno == EINTR || errno == EAGAIN { continue }; return (out, true) }
+            if n == 0 { return (out, true) }
+            out.append(contentsOf: buffer[0..<n])
+        }
+        return (out, false)
     }
 
     /// Every request of the round, in order. The result and the out files it lists (`body-<n>` of each answered request).
@@ -145,29 +199,30 @@ public enum HTTPSProbeOp {
                     continue
                 }
             }
-            let ran = runner(args.curl, argv(args, request: request, index: n, callDir: callDir), environment, callDir)
-            let (response, body) = answer(ran, headers: read("\(callDir)/out/\(headersFile(n))", max: HelperLimits.LoopbackHTTP.headerBytes),
-                                          body: read("\(callDir)/out/\(bodyFile(n))", max: bodyBytes))
+            var ran = runner(args.curl, argv(args, request: request, index: n, callDir: callDir), environment, callDir)
+            // At most `bodyBytes` kept, whatever the runner gave (the test runner gives a whole body).
+            if ran.body.count > bodyBytes { ran.body = ran.body.prefix(bodyBytes); ran.cut = true }
+            // `--head` writes the head on stdout: a HEAD answer has no body.
+            if request.method == "HEAD" { ran.body = Data() }
+            let (response, body) = answer(ran, headers: read("\(callDir)/out/\(headersFile(n))", max: HelperLimits.LoopbackHTTP.headerBytes))
             unlink("\(callDir)/out/\(headersFile(n))")
             responses.append(response)
-            if let body, response.status != nil {
+            if let body, response.status != nil, write(body, to: "\(callDir)/out/\(bodyFile(n))") {
                 files.append(HelperOutFile(name: bodyFile(n), size: body.count, sha256: SHA256.hex(body)))
-            } else {
-                unlink("\(callDir)/out/\(bodyFile(n))")
             }
         }
         return (.ok(HTTPSProbeResult(responses: responses)), files)
     }
 
-    /// One request's response from its curl run: the status from the `-w` line (`000`: none), the last head's
-    /// `Content-Type`, the body kept (`LoopbackHTTP.kept`), the time; an error for no answer (curl's exit named, the proxy's
-    /// refusal as `privateHostText`). A body over 64 KiB (exit 63) still answers with its status: the engine looks for the
-    /// expected text in what was written.
-    static func answer(_ ran: Ran, headers: Data?, body: Data?) -> (LoopbackResponse, Data?) {
-        let words = ran.stdout.split(separator: " ")
-        let code = words.first.flatMap { Int($0) } ?? 0
-        let millis = words.count > 1 ? Int(((Double(words[1]) ?? 0) * 1000).rounded()) : 0
-        let status: Int? = (100...599).contains(code) && (ran.status == 0 || ran.status == 63) ? code : nil
+    /// One request's response from its curl run: the status and `Content-Type` of the last head (`-D`), the body kept
+    /// (`LoopbackHTTP.kept`), the time; an error for no answer (curl's exit named, the proxy's refusal as
+    /// `privateHostText`). A body cut at 64 KiB (`cut`: curl stopped there) still answers with its status: the engine looks
+    /// for the expected text in its first 64 KiB.
+    static func answer(_ ran: Ran, headers: Data?) -> (LoopbackResponse, Data?) {
+        let millis = ran.millis
+        let head = lastHead(headers)
+        let code = head.flatMap { $0.first }.flatMap { line in line.split(separator: " ").dropFirst().first.flatMap { Int($0) } } ?? 0
+        let status: Int? = (100...599).contains(code) && (ran.status == 0 || ran.cut) ? code : nil
         guard let status else {
             let error: String
             switch ran.status {
@@ -180,19 +235,25 @@ public enum HTTPSProbeOp {
             }
             return (LoopbackResponse(status: nil, contentType: nil, bodyPrefix: "", millis: millis, error: error), nil)
         }
-        let bytes = body ?? Data()
+        let bytes = ran.body
         return (LoopbackResponse(status: status, contentType: contentType(headers), bodyPrefix: LoopbackHTTP.kept(bytes.prefix(HelperLimits.LoopbackHTTP.bodyRead)),
                                  millis: millis, error: nil), bytes)
     }
 
-    /// The `Content-Type` of the last head in `-D` output (an interim `1xx` or the proxy's `200 Connection established`
-    /// come first), at most `headerValueBytes`, one line.
-    static func contentType(_ headers: Data?) -> String? {
+    /// The lines of the last head in `-D` output that starts with a status line (`HTTP/…`: an interim `1xx` or the proxy's
+    /// `200 Connection established` come first; a block of trailers after it is not a head), or nil.
+    static func lastHead(_ headers: Data?) -> [Substring]? {
         guard let headers else { return nil }
         let text = String(decoding: headers, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
-        let heads = text.components(separatedBy: "\n\n").filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard let last = heads.last else { return nil }
-        for line in last.split(separator: "\n").dropFirst() {
+        let heads = text.components(separatedBy: "\n\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.hasPrefix("HTTP/") }
+        return heads.last.map { $0.split(separator: "\n") }
+    }
+
+    /// The `Content-Type` of the last head in `-D` output (`lastHead`), at most `headerValueBytes`, one line.
+    static func contentType(_ headers: Data?) -> String? {
+        guard let last = lastHead(headers) else { return nil }
+        for line in last.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             if line[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == "content-type" {
                 return HelperStrict.oneLine(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces),

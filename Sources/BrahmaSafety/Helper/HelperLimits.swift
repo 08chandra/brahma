@@ -62,7 +62,11 @@ public enum HelperLimits {
         switch op {
         case .worktreeDiff, .worktreeStatus: return Op(wall: .seconds(10), fileSize: 64 * mebibyte)
         case .worktreeCommit: return Op(wall: .seconds(60), fileSize: 256 * mebibyte)
-        case .loopbackHTTP, .httpsProbe: return Op(wall: .seconds(210), fileSize: 8 * mebibyte)
+        case .loopbackHTTP: return Op(wall: .seconds(210), fileSize: 8 * mebibyte)
+        // S9b fix round 1: every request of a full round at its curl's longest run (`HTTPSProbeOp.requestWorstCase`), with
+        // 30 s to spare (310 s), so the wall never ends a round that is within its own bounds.
+        case .httpsProbe:
+            return Op(wall: HTTPSProbeOp.requestWorstCase * LoopbackHTTP.maxRequests + .seconds(30), fileSize: 8 * mebibyte)
         case .stageCopy: return Op(wall: .seconds(60), fileSize: 200 * mebibyte)
         case .extractText: return Op(wall: .seconds(30), fileSize: 200 * mebibyte)
         case .selftest: return Op(wall: .seconds(5), fileSize: 1 * mebibyte)

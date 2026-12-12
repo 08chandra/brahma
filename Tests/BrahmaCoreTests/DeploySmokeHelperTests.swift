@@ -91,19 +91,32 @@ import Darwin
         #expect(!lateOK, "the text past the first 64 KB is not looked at")
     }
 
-    /// The argv the op builds is exactly spec §6.4.4's: https only, no redirect, the proxy, no `.curlrc`, the body from the
-    /// call dir, the head and body into `out/`.
+    /// The argv the op builds is exactly spec §6.4.4's: https only, no redirect, the proxy, no `.curlrc`, no URL globbing
+    /// (S9b fix round 1), the body from the call dir with a fixed JSON content type, the head into `out/`, the body on
+    /// stdout (the runner keeps its first 64 KiB, so no `--max-filesize`, S9b-R2), and `HEAD` as `--head` (a `-X HEAD`
+    /// waits for a body).
     @Test func curlArgvIsFixed() {
         let args = HTTPSProbeArgs(curl: "/usr/bin/curl", proxyPort: 51_000, host: "lumen.pages.dev",
                                   requests: [LoopbackRequest(method: "GET", path: "/", timeoutMs: 10_000),
-                                             LoopbackRequest(method: "POST", path: "/api?x=1", body: "{}", timeoutMs: 10_000)])
+                                             LoopbackRequest(method: "POST", path: "/api?x=1", body: "{}", timeoutMs: 10_000),
+                                             LoopbackRequest(method: "HEAD", path: "/h[1-2]", timeoutMs: 10_000)])
         #expect(HTTPSProbeOp.argv(args, request: args.requests[0], index: 0, callDir: "/c")
-                == ["-q", "-sS", "--proto", "=https", "--max-redirs", "0", "--max-time", "10", "--max-filesize", "65536",
+                == ["-q", "-sS", "--globoff", "--proto", "=https", "--max-redirs", "0", "--max-time", "10",
                     "--proxy", "http://127.0.0.1:51000", "--noproxy", "", "-X", "GET",
-                    "-D", "/c/out/headers-0", "-o", "/c/out/body-0", "-w", "%{http_code} %{time_total}", "https://lumen.pages.dev/"])
+                    "-D", "/c/out/headers-0", "https://lumen.pages.dev/"])
         let post = HTTPSProbeOp.argv(args, request: args.requests[1], index: 1, callDir: "/c")
         #expect(post.first == "-q" && post.contains("--data-binary") && post[post.firstIndex(of: "--data-binary")! + 1] == "@/c/body-1")
         #expect(post.last == "https://lumen.pages.dev/api?x=1")
+        // A body is sent as JSON (curl's `--data-binary` alone says form-urlencoded); a request with none sends no type.
+        let typed = post.indices.filter { post[$0] == "-H" }.map { post[$0 + 1] }
+        #expect(typed == ["Content-Type: application/json"], "\(post)")
+        #expect(!HTTPSProbeOp.argv(args, request: args.requests[0], index: 0, callDir: "/c").contains("-H"))
+        // HEAD is `--head`, never `-X HEAD`.
+        let head = HTTPSProbeOp.argv(args, request: args.requests[2], index: 2, callDir: "/c")
+        #expect(head.contains("--head") && !head.contains("-X") && !head.contains("HEAD"), "\(head)")
+        for argv in [post, head] {
+            #expect(argv.contains("--globoff") && !argv.contains("--max-filesize") && !argv.contains("-o"), "\(argv)")
+        }
         // The args refuse another curl, an IP or wildcard host, port 0.
         for bad in [HTTPSProbeArgs(curl: "/opt/homebrew/bin/curl", proxyPort: 1, host: "a.dev", requests: args.requests),
                     HTTPSProbeArgs(curl: "/usr/bin/curl", proxyPort: 1, host: "10.0.0.1", requests: args.requests),
@@ -113,6 +126,70 @@ import Darwin
             #expect(bad.problem != nil, "\(bad)")
         }
         #expect(args.problem == nil)
+    }
+
+    /// S9b-R2: a page over 64 KiB that says its length (`Content-Length`) is still searched in its first 64 KiB: the real
+    /// curl with the op's own argv (only https, the proxy and the host swapped for a local dev host), through the op.
+    @Test func bigPageWithLengthKeepsItsFirst64KiB() throws {
+        let dir = try tempDir()
+        try FileManager.default.createDirectory(at: dir.appending(path: "R-1"), withIntermediateDirectories: true)
+        let page = Data((String(repeating: "x", count: 20_000) + "Lumen" + String(repeating: "y", count: 100_000)).utf8)
+        try page.write(to: dir.appending(path: "R-1/index.html"))
+        let server = try DevHostServer(base: dir)
+        defer { server.stop() }
+        server.serve(folder: "R-1")
+        let (result, files, call) = try Self.runLocal(port: server.port, [LoopbackRequest(method: "GET", path: "/", timeoutMs: 10_000),
+                                                                          LoopbackRequest(method: "HEAD", path: "/", timeoutMs: 5_000)])
+        let responses = try #require(result.responses.count == 2 ? result.responses : nil, "\(result)")
+        #expect(responses[0].status == 200 && responses[0].error == nil, "\(responses[0])")
+        let file = try #require(files.first { $0.name == HTTPSProbeOp.bodyFile(0) }, "\(files)")
+        let body = try #require(FileManager.default.contents(atPath: call.appending(path: "out/\(file.name)").path))
+        #expect(body == page.prefix(HTTPSProbeOp.bodyBytes) && file.size == HTTPSProbeOp.bodyBytes)
+        #expect(String(decoding: body, as: UTF8.self).contains("Lumen"))
+        // HEAD answers at once (`--head`; `-X HEAD` would wait for the body the length promises, then fail).
+        #expect(responses[1].status == 200 && responses[1].error == nil && responses[1].millis < 4_000, "\(responses[1])")
+    }
+
+    /// S9b-R2: the live runner keeps the first 64 KiB of a body that goes on and stops its curl there (no waiting for the
+    /// rest, nor for its timeout).
+    @Test func liveRunnerStopsPastTheCap() throws {
+        let call = try tempDir()
+        let started = Date()
+        let ran = HTTPSProbeOp.live("/bin/sh", ["-c", "head -c 300000 /dev/zero; sleep 30"], [:], call.path)
+        #expect(Date().timeIntervalSince(started) < 8, "the runner waited for the rest")
+        #expect(ran.cut && ran.body.count == HTTPSProbeOp.bodyBytes, "\(ran.status) \(ran.body.count)")
+        let small = HTTPSProbeOp.live("/bin/sh", ["-c", "printf abc"], [:], call.path)
+        #expect(small == HTTPSProbeOp.Ran(status: 0, body: Data("abc".utf8), cut: false, millis: small.millis))
+    }
+
+    /// S9b fix round 1: the op's wall time covers its worst round (every request at its curl's longest run) with margin.
+    @Test func wallCoversTheWorstRound() {
+        let wall = HelperLimits.forOp(.httpsProbe).wall
+        let worst = HTTPSProbeOp.requestWorstCase * HelperLimits.LoopbackHTTP.maxRequests
+        #expect(wall >= worst + .seconds(20), "\(wall) vs \(worst)")
+        #expect(HTTPSProbeOp.requestWorstCase >= HelperLimits.LoopbackHTTP.requestTimeout + .seconds(2))
+    }
+
+    /// Runs `requests` through `HTTPSProbeOp.run` with the real curl against `127.0.0.1:<port>` over http (the op's argv
+    /// with `=https`, the proxy and the host swapped), in a fresh call dir.
+    static func runLocal(port: Int, _ requests: [LoopbackRequest]) throws -> (HTTPSProbeResult, [HelperOutFile], URL) {
+        let call = try tempDir()
+        try FileManager.default.createDirectory(at: call.appending(path: "out"), withIntermediateDirectories: true)
+        let args = HTTPSProbeArgs(curl: "/usr/bin/curl", proxyPort: 1, host: "lumen.pages.dev", requests: requests)
+        let site = "https://lumen.pages.dev"
+        let (result, files) = HTTPSProbeOp.run(args, callDir: call.path) { curl, argv, env, dir in
+            var local: [String] = []
+            var i = 0
+            while i < argv.count {
+                let a = argv[i]
+                if a == "--proxy" { i += 2; continue }
+                local.append(a == "=https" ? "=http" : a.hasPrefix(site) ? "http://127.0.0.1:\(port)" + a.dropFirst(site.count) : a)
+                i += 1
+            }
+            return HTTPSProbeOp.live(curl, local, env, dir)
+        }
+        guard case .ok(let value) = result else { throw HelperClientTests.HelperTestError("refused: \(result)") }
+        return (value, files, call)
     }
 
     /// A helper that cannot run fails every request of the round, never an ok; the release does not advance.
@@ -133,6 +210,9 @@ import Darwin
         #expect(r.smokeResults.first?.error?.hasPrefix("unavailable (helper: ") == true, "\(r.smokeResults)")
         #expect(fx.http.requests.isEmpty)
     }
+
+
+
 
     /// The stage runs only after the build's sweep was clean: none left, or every one killed.
     @Test func uploadStagerRequiresCleanSweep() throws {
