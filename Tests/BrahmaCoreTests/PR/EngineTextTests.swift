@@ -5,7 +5,7 @@ import Foundation
 /// Task 9 review minors (Ruling X8-49): the engine's squash title neutralises what GitHub reads in a commit title (references,
 /// mentions, links, skip-CI tokens, hidden characters), the closing-keyword check misses no spelling GitHub could fold, and the
 /// merge card shows the whole title.
-@Suite struct EngineTextTests {
+@Suite(.scratch) struct EngineTextTests {
     static let wj = PRBody.neutralizer
 
     @Test func titleIsNeutralisedLikeThePRTitle() {
