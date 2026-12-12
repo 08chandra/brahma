@@ -136,3 +136,20 @@ extension PreviewDependencies {
                             processes: SpawnedProcesses(), unsandboxed: unsandboxed)
     }
 }
+
+/// A real process-group leader (`sleep 300` in its own group) standing for a preview's recorded server (S9 fix round 2,
+/// m-b): a demo sends only to the group of a pid still started at its recorded `pidStart`.
+struct TestLeader {
+    let process: any SandboxedProcess
+
+    static func start() throws -> TestLeader {
+        let dir = try tempDir()
+        let process = try FakeSandbox().spawn(command: "exec sleep 300", cwd: dir, environment: ["PATH": "/bin:/usr/bin"],
+                                              logURL: dir.appending(path: "leader.log"), policy: .fixture(writable: [dir]))
+        return TestLeader(process: process)
+    }
+
+    var pid: Int32 { process.pid }
+    var start: Double? { process.leaderStart }
+    func stop() async { await process.terminate(grace: .seconds(2)) }
+}

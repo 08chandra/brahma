@@ -240,7 +240,7 @@ public enum LoopbackHTTP {
 
     /// The body a response keeps (S9 fix round 1, Ruling S9-R2): `bytes` decoded as UTF-8 (an invalid sequence becomes
     /// U+FFFD), every C0 control other than tab, CR and LF replaced by U+FFFD, then cut to at most
-    /// `HelperLimits.LoopbackHTTP.bodyKept` UTF-8 bytes on a character boundary. In the response's JSON each kept byte is at
+    /// `HelperLimits.LoopbackHTTP.bodyKept` UTF-8 bytes on a Unicode scalar boundary. In the response's JSON each kept byte is at
     /// most two (an escaped quote, backslash, tab, CR or LF), so 20 maximal responses stay well inside
     /// `HelperLimits.responseBytes`.
     public static func kept(_ bytes: some Sequence<UInt8>) -> String {
@@ -249,15 +249,17 @@ public enum LoopbackHTTP {
         for scalar in decoded.unicodeScalars {
             clean.append(scalar.value < 0x20 && scalar != "\t" && scalar != "\r" && scalar != "\n" ? "\u{FFFD}" : scalar)
         }
-        var out = ""
+        // S9 fix round 2: cut by Unicode scalar, not by grapheme cluster, so one huge leading cluster (a base letter with
+        // thousands of combining marks) still keeps its first `bodyKept` bytes instead of nothing.
+        var out = String.UnicodeScalarView()
         var used = 0
-        for character in String(clean) {
-            let n = character.utf8.count
+        for scalar in clean {
+            let n = UTF8.width(scalar)
             if used + n > HelperLimits.LoopbackHTTP.bodyKept { break }
-            out.append(character)
+            out.append(scalar)
             used += n
         }
-        return out
+        return String(out)
     }
 
     /// Whether `text` holds a C0 control other than tab, CR and LF (never in a body `kept` returns).

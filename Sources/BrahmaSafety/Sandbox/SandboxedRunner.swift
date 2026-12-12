@@ -113,10 +113,14 @@ public protocol SandboxedProcess: Sendable {
     /// The leader's exact start time, read at the spawn while it was unreaped (`ProcessGroupChild.leaderStart`); nil when it
     /// could not be read. A preview records it so a later stop signals only this process (final review I2).
     var leaderStart: Double? { get }
+    /// Whether `pid` holds this run's own sandbox (its per-run marker, `SandboxProbe`): a process the run started, even one
+    /// that left its group (S9 fix round 2: a daemonized preview server). False when it cannot be told.
+    func sharesRun(_ pid: Int32) -> Bool
 }
 
 extension SandboxedProcess {
     public var leaderStart: Double? { nil }
+    public func sharesRun(_ pid: Int32) -> Bool { false }
 }
 
 /// What every sandboxed command is kept from, whatever its policy: the owner's home (except what the policy reads or writes

@@ -29,12 +29,14 @@ public struct WebAdapter: PreviewAdapter {
 
     /// One GET of the running preview's URL: ok when it answers below 400, `"<name>: HTTP <status>"`; no answer is
     /// `"<name>: not reachable"`, no URL `"<name>: not running"`. Never the body. Plan S Task S9: the GET is one helper call
-    /// to the preview's own port (`PreviewLoopback`); a helper error is `"<name>: unavailable (helper: …)"`.
+    /// to the preview's own port (`PreviewLoopback`); a helper error is `"<name>: unavailable (helper: …)"`. S9 fix round 2
+    /// (m-b): the group asked about is the recorded pid only while it is still started at its recorded `pidStart`
+    /// (`PreviewLoopback.provenGroup`), else the demo is refused and nothing sent.
     public func demo(_ c: PreviewContext, state: PreviewState) async -> DemoCapture {
         let name = c.surface.name
         guard let text = state.resolvedURL, let url = URL(string: text) else { return DemoCapture(ok: false, line: "\(name): not running") }
         let answer: LoopbackResponse
-        do { answer = try await PreviewLoopback.get(c, deps: deps, group: state.pid, url, timeout: Self.demoTimeout) } catch {
+        do { answer = try await PreviewLoopback.get(c, deps: deps, group: PreviewLoopback.provenGroup(state), url, timeout: Self.demoTimeout) } catch {
             return DemoCapture(ok: false, line: "\(name): \(error.description)")
         }
         guard let status = answer.status else { return DemoCapture(ok: false, line: "\(name): not reachable") }
@@ -144,7 +146,7 @@ public struct WebAdapter: PreviewAdapter {
             addresses = await offPool { deps.listen.listenAddresses(port: c.port) }
             if !addresses.isEmpty { break }
         }
-        let refusalTail = "bind to 127.0.0.1 (the engine sets HOST and PORT)"
+        let refusalTail = PortOwnership.bindLoopback
         if addresses.isEmpty { return await fail("could not tell where it listens on port \(c.port); \(refusalTail)") }
         if let outside = addresses.first(where: { !LoopbackURL.isLoopback(host: $0) }) {
             return await fail("listens on \(Store.flat(outside, max: 60)); \(refusalTail)")

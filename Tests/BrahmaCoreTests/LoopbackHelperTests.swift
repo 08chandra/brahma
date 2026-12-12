@@ -105,8 +105,11 @@ import Glibc
         let demo = await s.adapter.demo(s.context, state: BackendAdapterTests.running(update))
         #expect(!demo.ok && demo.line == "api: 0/3 smoke requests ok", "\(demo)")
         // A web demo whose helper is down.
+        let leader = try TestLeader.start()
+        defer { Task { await leader.stop() } }
         let web = await WebAdapter(deps: s.deps).demo(s.context, state: PreviewState(surfaceId: "s1", companyId: "c1", status: .running,
-                                                                                    resolvedURL: "http://127.0.0.1:47100/", pid: 4242, updatedAt: Date()))
+                                                                                    resolvedURL: "http://127.0.0.1:47100/", pid: leader.pid,
+                                                                                    updatedAt: Date(), pidStart: leader.start))
         #expect(web == DemoCapture(ok: false, line: "api: unavailable (helper: helper down)"))
         // S9-R1: no process recorded, so its port cannot be proved its own: refused, nothing sent.
         let unknown = await WebAdapter(deps: s.deps).demo(s.context, state: PreviewState(surfaceId: "s1", companyId: "c1", status: .running,

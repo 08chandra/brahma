@@ -281,6 +281,8 @@ public final class SeatbeltProcess: SandboxedProcess, @unchecked Sendable {
     public var pid: Int32 { child.pid }
     public var leaderStart: Double? { child.leaderStart }
 
+    public func sharesRun(_ pid: Int32) -> Bool { pid > 1 && pid != getpid() && SandboxProbe(machMarker: marker).classify(pid) == .mine }
+
     public func isAlive() -> Bool { !child.hasExited() }
 
     public func exitStatus() -> Int32? {

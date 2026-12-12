@@ -50,8 +50,9 @@ import Glibc
     }
 
     static func running(_ update: PreviewUpdate) -> PreviewState {
+        // S9 fix round 2 (m-b): the start the runner records at the spawn, so a demo can prove the pid is still the server.
         PreviewState(surfaceId: "s1", companyId: "c1", status: update.status, resolvedURL: update.resolvedURL, pid: update.process,
-                     updatedAt: Date(), smokeResults: update.smokeResults)
+                     updatedAt: Date(), smokeResults: update.smokeResults, pidStart: update.process.flatMap { ProcessTable.entry($0)?.start })
     }
 
     @Test func smokeResultsRecorded() async throws {

@@ -41,10 +41,21 @@ enum PreviewLoopback {
         return reply.result.responses
     }
 
-    /// Whose listener the preview's port is (`deps.listen`, off the cooperative pool).
+    /// Whose listener the preview's port is (`deps.listen`, off the cooperative pool). A listener outside the group that
+    /// holds the preview run's own sandbox (its process in `deps.processes`) left the group: "run it in the foreground".
     static func ownership(_ c: PreviewContext, deps: PreviewDependencies, group: Int32) async -> PortOwnership {
         let listen = deps.listen, port = c.port
-        return await WebAdapter.offPool { listen.ownership(port: port, group: group) }
+        let process = deps.processes.process(group)
+        return await WebAdapter.offPool { listen.ownership(port: port, group: group, sameRun: { pid in process.map { $0.sharesRun(pid) } == true }) }
+    }
+
+    /// The process group a demo may send to (S9 fix round 2, m-b): the recorded pid only while it is still exactly the
+    /// server the engine spawned, proved the way a stop proves it (`PreviewRunner.orphanGroup`: the leader of its own
+    /// group, ours, alive, started at the recorded `pidStart`). Nil otherwise, so the demo is refused and nothing is sent
+    /// to a reused pid's group.
+    static func provenGroup(_ state: PreviewState) -> Int32? {
+        guard let pid = state.pid, PreviewRunner.orphanGroup(pid: pid, pidStart: state.pidStart) else { return nil }
+        return pid
     }
 
     /// One GET of `url`'s target (its path and query) on the preview's own port.

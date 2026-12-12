@@ -45,6 +45,8 @@ import Glibc
     }
 
     static func held(_ port: Int) -> String { "port \(port) is held by a process outside the preview; use {port} in run and url" }
+    static let wildcard = "listens on *; bind to 127.0.0.1 (the engine sets HOST and PORT)"
+    static let daemonized = "the server left the preview's process group; run it in the foreground"
 
     /// Another process's listener on the literal port (here: this test process, as another company's dev host or the owner's
     /// service would be) gets no request at all: the web start fails with the engine's reason, the backend start sends neither
@@ -99,7 +101,7 @@ import Glibc
         #expect(!EngineListeners.holds(port), "a stopped proxy's port is dropped")
     }
 
-    /// The decision: every listener in the group and one on `127.0.0.1` (or `*`) is own; another group's, the engine's pid,
+    /// The decision: every listener in the group and one on exactly `127.0.0.1` (none on `*`) is own; another group's, the engine's pid,
     /// an unreadable group or a non-preview group is foreign; none (or could not tell) is not listening.
     @Test func ownershipDecision() {
         let me = getpid()
@@ -108,7 +110,12 @@ import Glibc
             PortOwnership.decide(port: 47999, listeners: l, group: g, groupOf: groups)
         }
         #expect(decide([(100, "127.0.0.1")]) == .own)
-        #expect(decide([(100, "*"), (101, "[::1]")]) == .own)
+        // S9 fix round 2 (m-a): lsof prints `*` for a v6-only wildcard too, so `*` never counts as accepting 127.0.0.1; an
+        // own-group `*` listener fails at once with the bind message, and `own` needs exactly 127.0.0.1.
+        #expect(decide([(100, "*"), (101, "[::1]")]) == .foreign(Self.wildcard))
+        #expect(decide([(100, "*")]) == .foreign(Self.wildcard))
+        #expect(decide([(100, "127.0.0.1"), (101, "*")]) == .foreign(Self.wildcard))
+        #expect(decide([(100, "127.0.0.1"), (101, "[::1]")]) == .own)
         #expect(decide([(100, "[::1]")]) == .notListening, "IPv4 only: a ::1-only server is not reached")
         #expect(decide(nil) == .notListening)
         #expect(decide([]) == .notListening)
@@ -119,5 +126,112 @@ import Glibc
         #expect(LsofListenProbe.parseListeners("p100\nf3\nn127.0.0.1:47999\np200\nf4\nn*:47999\nn[::1]:47999\n")?.map { "\($0.pid) \($0.address)" }
                 == ["100 127.0.0.1", "200 *", "200 [::1]"])
         #expect(LsofListenProbe.parseListeners("n127.0.0.1:47999\n") == nil, "a name before any pid")
+    }
+
+    /// S9 fix round 2 (m-a), live: an own server bound to the wildcard fails its start at once with the bind message, no
+    /// request sent (before: `*` counted as accepting 127.0.0.1 and the readiness GET went out).
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3"), "no python3"))
+    func ownWildcardListenerFailsAtOnce() async throws {
+        let port = try PortAllocator.allocate(excluding: [])
+        let web = try Self.live(kind: "web", port: port, run: "exec /usr/bin/python3 -m http.server --bind 0.0.0.0 \(port)")
+        let started = await WebAdapter.startServer(web.context, deps: web.deps)
+        await Self.stop(started, web.deps)
+        #expect(started.status == .failed && started.message == Self.wildcard, "\(started)")
+        #expect(web.deps.processes.count == 0)
+    }
+
+    /// S9 fix round 2 (m-b): a demo sends only to the group of a pid still started at its recorded `pidStart` (the proof a
+    /// stop uses), never to a recorded pid alone, which may since have been reused.
+    @Test func demoNeedsTheRecordedStart() async throws {
+        let leader = try TestLeader.start()
+        defer { Task { await leader.stop() } }
+        let start = try #require(leader.start)
+        let w = try WebAdapterTests.setup()
+        let api = try BackendAdapterTests.setup(smoke: [SmokeRequest(method: "GET", path: "/health")], http: FakeHTTPProbe([FakeHTTPProbe.ok()]))
+        func state(_ pidStart: Double?) -> PreviewState {
+            PreviewState(surfaceId: "s1", companyId: "c1", status: .running, resolvedURL: "http://127.0.0.1:47100/", pid: leader.pid,
+                         updatedAt: Date(), pidStart: pidStart)
+        }
+        for unproven in [nil, start + 1] {
+            let web = await WebAdapter(deps: w.deps).demo(w.context, state: state(unproven))
+            #expect(!web.ok && web.line.hasPrefix("web: refused: "), "\(web)")
+            let backend = await api.adapter.demo(api.context, state: state(unproven))
+            #expect(!backend.ok && backend.line == "api: 0/1 smoke requests ok", "\(backend)")
+        }
+        #expect(w.http.requests.isEmpty && api.http.requests.isEmpty, "a request went to an unproven group")
+        #expect(await WebAdapter(deps: w.deps).demo(w.context, state: state(start)) == DemoCapture(ok: true, line: "web: HTTP 200"))
+        #expect(await api.adapter.demo(api.context, state: state(start)) == DemoCapture(ok: true, line: "api: 1/1 smoke requests ok"))
+    }
+
+    /// S9 fix round 2: a server that left the preview's group (it daemonized: a new session, still a descendant of the
+    /// leader, or holding the run's sandbox) is told to run in the foreground, not to use {port}; it gets no request.
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3"), "no python3"))
+    func daemonizedServerIsToldToStayInTheForeground() async throws {
+        let port = try PortAllocator.allocate(excluding: [])
+        let dir = try tempDir()
+        let pidFile = dir.appending(path: "daemon.pid")
+        let script = "import os,http.server as h; os.setsid(); open('\(pidFile.path)','w').write(str(os.getpid())); "
+            + "h.HTTPServer(('127.0.0.1',\(port)),h.SimpleHTTPRequestHandler).serve_forever()"
+        let web = try Self.live(kind: "web", port: port, run: "/usr/bin/python3 -c \"\(script)\" & exec sleep 300")
+        let started = await WebAdapter.startServer(web.context, deps: web.deps)
+        await Self.stop(started, web.deps)
+        if let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = Int32(text) { kill(pid, SIGKILL) }
+        #expect(started.status == .failed && started.message == Self.daemonized, "\(started)")
+        // Pure: a listener of another group that left this one is told so; any other is held elsewhere.
+        func groups(_ pid: Int32) -> Int32? { [100: 100, 300: 300, 400: 400][pid] }
+        #expect(PortOwnership.decide(port: 47999, listeners: [(300, "127.0.0.1")], group: 100, groupOf: groups, leftGroup: { $0 == 300 })
+                == .foreign(Self.daemonized))
+        #expect(PortOwnership.decide(port: 47999, listeners: [(400, "127.0.0.1")], group: 100, groupOf: groups, leftGroup: { $0 == 300 })
+                == .foreign(Self.held(47999)))
+        #expect(PortOwnership.decide(port: 47999, listeners: [(getpid(), "127.0.0.1")], group: 100, groupOf: groups, leftGroup: { _ in true })
+                == .foreign(Self.held(47999)), "the engine itself never counts as the run's")
+    }
+
+    /// S9 fix round 2, live under the real Seatbelt runner and the real preview policy: an own listener's process group is
+    /// the preview process's pid (the leader `PortOwnership` is asked about), so the real probe answers `own`.
+    @Test(.enabled(if: Toolchain.seatbeltAvailable && FileManager.default.isExecutableFile(atPath: "/usr/bin/python3"), "no sandbox-exec or python3"))
+    func ownListenerGroupIsThePreviewPidUnderSeatbelt() async throws {
+        let home = try Scratch.homeDir().resolvedForSandbox
+        let run = home.appending(path: "run", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        let ws = home.appending(path: "ws", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+        let layout = EngineLayout(workspace: ws)
+        _ = try EngineFiles.directory(workspace: ws, ".brahma/preview/logs")
+        let port = try PortAllocator.allocate(excluding: [])
+        let company = Company(id: "c1", name: "Acme", slug: "acme", goal: "g", workspacePath: ws.path, status: .running,
+                              usageMode: .low, priorityWeight: 1, createdAt: Date())
+        let policy = try #require(PreviewPolicy.server(layout, run: run, company: company, port: port))
+        let realHome = FileManager.default.homeDirectoryForCurrentUser.resolvedForSandbox  // raw-temp-api: read-only, the home the policy denies
+        let baseline = SandboxBaseline.current(paths: BrahmaPaths(home: realHome.appending(path: "Library/Application Support/Brahma"),
+                                                                  workspaces: realHome.appending(path: "Brahma")),
+                                               otherWorkspaces: [], backupTargets: [])
+        let proxies = EgressProxyPool()
+        let runner = SeatbeltRunner(baseline: { baseline }, proxies: proxies)
+        let env = PreviewContext.environment(base: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"], port: port)
+        let process = try runner.spawn(command: "/usr/bin/python3 -m http.server --bind 127.0.0.1 \(port)", cwd: run, environment: env,
+                                       logURL: layout.previewLog(name: "web"), policy: policy)
+        let probe = LsofListenProbe()
+        var ownership = PortOwnership.notListening
+        let deadline = AwakeTime.deadline(after: .seconds(30))
+        while ownership == .notListening, AwakeTime.now < deadline, process.isAlive() {
+            try await Task.sleep(for: .milliseconds(200))
+            ownership = probe.ownership(port: port, group: process.pid)
+        }
+        // Each listener's group, read while the server still runs.
+        let listeners = (LsofListenProbe.parseListeners(Self.lsof(port)) ?? []).map { (pid: $0.pid, address: $0.address, pgid: ProcessTable.entry($0.pid)?.pgid) }
+        await process.terminate(grace: .seconds(2))
+        await proxies.stopAll()
+        #expect(ownership == .own, "\(ownership) log: \(PreviewLog.tail(layout, name: "web", lines: 20))")
+        #expect(!listeners.isEmpty && listeners.allSatisfy { $0.pgid == process.pid },
+                "listeners \(listeners.map { "\($0.pid)@\($0.address) pgid \(String(describing: $0.pgid))" }), preview pid \(process.pid)")
+    }
+
+    /// `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpn`'s output (empty when it cannot run).
+    static func lsof(_ port: Int) -> String {
+        let result = GroupExec.run(executable: "/usr/sbin/lsof", arguments: ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpn"],
+                                   environment: ChildEnvironment.make(base: ProcessInfo.processInfo.environment),
+                                   output: .capture(cap: 65_536, stderr: false), timeout: 5)
+        return String(decoding: result.output, as: UTF8.self)
     }
 }

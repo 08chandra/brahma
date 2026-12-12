@@ -84,7 +84,7 @@ public struct BackendAdapter: PreviewAdapter {
         guard let base = Self.origin(resolvedURL: resolved, port: c.port) else {
             return DemoCapture(ok: false, line: "\(name): \(Self.ownPortOnly)")
         }
-        let results = await Self.smoke(c, base: base, deps: deps, group: state.pid)
+        let results = await Self.smoke(c, base: base, deps: deps, group: PreviewLoopback.provenGroup(state))
         return DemoCapture(ok: results.allSatisfy(\.ok), line: "\(name): \(Self.summary(results))")
     }
 

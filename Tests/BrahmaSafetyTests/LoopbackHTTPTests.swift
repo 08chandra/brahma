@@ -173,6 +173,10 @@ import Glibc
         #expect(LoopbackHTTP.kept(Data("a\u{01}\t\r\n\u{1F}b".utf8)) == "a\u{FFFD}\t\r\n\u{FFFD}b")
         let emoji = LoopbackHTTP.kept(Data(("x" + String(repeating: "\u{1F600}", count: 2000)).utf8))
         #expect(emoji.utf8.count == 1 + 4 * 1023 && emoji.hasSuffix("\u{1F600}"))
+        // S9 fix round 2: the cut is by Unicode scalar, so a leading grapheme cluster longer than the cap (one letter with
+        // thousands of combining marks) keeps its first bytes, never nothing.
+        let cluster = LoopbackHTTP.kept(Data(("e" + String(repeating: "\u{0301}", count: 4000)).utf8))
+        #expect(cluster.utf8.count == 1 + 2 * ((kept - 1) / 2) && cluster.unicodeScalars.first == "e", "\(cluster.utf8.count)")
         // The decoder enforces the byte cap and refuses a control.
         func decode(_ body: String) -> LoopbackResponse? {
             let object: [String: Any] = ["status": 200, "millis": 0, "bodyPrefix": body, "contentType": NSNull(), "error": NSNull()]
