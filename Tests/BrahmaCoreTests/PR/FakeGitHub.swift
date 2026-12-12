@@ -84,7 +84,8 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         var issueComments: [Int: [IssueCommentRecord]] = [:]
     }
     /// One comment on an issue (Task 9), as GitHub keeps it.
-    struct IssueCommentRecord: Equatable { var id: Int; var user: String; var body: String }
+    /// `updatedAt` nil: new enough for any `since` the engine sends (the engine's own POSTs, a comment added at "now").
+    struct IssueCommentRecord: Equatable { var id: Int; var user: String; var body: String; var updatedAt: Date? = nil }
 
     enum Failure: Error, Equatable { case notFound(String), unavailable, lostResponse }
 
@@ -108,6 +109,11 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     private var nextCommentFailure: OpenFailure?
     private var commentPosts: [String] = []
     private var commentIds = 1000
+    /// Task 9 follow-up (minor 1): `GET /issues/{n}/comments` answers this many per page, and every `since` it was sent.
+    private var commentPageSize = 100
+    private var commentSinces: [String?] = []
+    func setCommentPageSize(_ size: Int) { lock.withLock { commentPageSize = size } }
+    var commentReadSinces: [String?] { lock.withLock { commentSinces } }
     /// Ruling X8-46: the login the engine's token authenticates as (`GET /user`, and the author of every comment it posts); nil:
     /// `GET /user` fails.
     private var viewer: String? = "brahma-bot"
@@ -145,11 +151,14 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     /// The comments GitHub holds on issue `number`, oldest first.
     func comments(on repo: GitHubRepoRef, _ number: Int) -> [IssueCommentRecord] { lock.withLock { repos[repo]?.issueComments[number] ?? [] } }
     /// Someone else comments on the issue (a forged marker, a human).
-    func addComment(_ repo: GitHubRepoRef, issue: Int, user: String, body: String) {
+    func addComment(_ repo: GitHubRepoRef, issue: Int, user: String, body: String, updatedAt: Date? = nil) {
         lock.withLock {
             commentIds += 1
             let id = commentIds
-            if var r = repos[repo] { r.issueComments[issue, default: []].append(IssueCommentRecord(id: id, user: user, body: body)); repos[repo] = r }
+            if var r = repos[repo] {
+                r.issueComments[issue, default: []].append(IssueCommentRecord(id: id, user: user, body: body, updatedAt: updatedAt))
+                repos[repo] = r
+            }
         }
     }
 
@@ -418,13 +427,27 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         }
     }
 
-    /// `GET /issues/{n}/comments`, every page, oldest first (Task 9).
-    func comments(_ repo: GitHubRepoRef, issue: Int) async throws -> [GitHubIssueComment] {
-        try logged("GET /repos/\(repo.owner)/\(repo.name)/issues/\(issue)/comments") {
-            if down { throw Failure.unavailable }
-            guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
-            // A comment whose author GitHub does not name (a deleted account, "ghost" removed) has an empty `user` here.
-            return (r.issueComments[issue] ?? []).map { GitHubIssueComment(id: $0.id, body: $0.body, userLogin: $0.user.isEmpty ? nil : $0.user) }
+    /// `GET /issues/{n}/comments?since=`, oldest first, page by page until the page holding a comment `found` accepts (Task 9
+    /// follow-up). Page 1 is logged as `GET …/comments`, later ones as `GET …/comments page=<n>`.
+    func comments(_ repo: GitHubRepoRef, issue: Int, since: String?,
+                  until found: @escaping @Sendable (GitHubIssueComment) -> Bool) async throws -> [GitHubIssueComment] {
+        let floor = since.flatMap { ISO8601DateFormatter().date(from: $0) }
+        lock.withLock { commentSinces.append(since) }
+        var read: [GitHubIssueComment] = [], page = 1
+        while true {
+            let path = "GET /repos/\(repo.owner)/\(repo.name)/issues/\(issue)/comments" + (page == 1 ? "" : " page=\(page)")
+            let (batch, more): ([GitHubIssueComment], Bool) = try logged(path) {
+                if down { throw Failure.unavailable }
+                guard let r = repos[repo] else { throw Failure.notFound("/repos/\(repo.owner)/\(repo.name)") }
+                let all = (r.issueComments[issue] ?? []).filter { floor == nil || ($0.updatedAt ?? .distantFuture) >= floor! }
+                let slice = all.dropFirst((page - 1) * commentPageSize).prefix(commentPageSize)
+                // A comment whose author GitHub does not name (a deleted account, "ghost" removed) has an empty `user` here.
+                return (slice.map { GitHubIssueComment(id: $0.id, body: $0.body, userLogin: $0.user.isEmpty ? nil : $0.user) },
+                        all.count > page * commentPageSize)
+            }
+            read += batch
+            if !more || batch.contains(where: found) { return read }
+            page += 1
         }
     }
 

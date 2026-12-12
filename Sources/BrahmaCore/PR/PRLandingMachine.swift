@@ -793,13 +793,37 @@ public actor PRLandingMachine: PRLandingBeginning {
     /// who can comment can copy a marker, and a forged one must never suppress the engine's comment or move its record on. An
     /// author GitHub does not name, another login, or an engine login that cannot be learned: not the engine's (fail closed —
     /// the engine posts its own; at worst twice, never suppressed).
+    ///
+    /// Task 9 follow-up (review minor 1): the read is bounded — only comments GitHub updated since the record was made
+    /// (`Store.issueCommentReadFloor`: the item's creation instead for a record a restore may have dropped and the engine made
+    /// again; less `commentReadSkew`, for the engine's clock against GitHub's), and paging stops at the first page holding the
+    /// engine's own comment (`GitHubAPI.comments`' contract), judged by the recorded id and the engine's login as already
+    /// recorded — a copied marker never ends the read early. With no login recorded the read goes on to the end (or the
+    /// recorded id), and only a marker found in it makes the engine learn its login (`GET /user`) to judge it.
     private func ownComment(_ comment: IssueComment, _ repo: GitHubRepoRef) async throws -> GitHubIssueComment? {
-        let all = try await github.comments(repo, issue: comment.issueNumber)
-        if let id = comment.commentId, let recorded = all.first(where: { $0.id == id }) { return recorded }
-        let marked = all.filter { $0.body.contains(IssueComment.marker(comment.requestId)) }
-        guard !marked.isEmpty, let login = await engineLogin(comment.repo) else { return nil }
-        return marked.first { Self.carries($0, comment, engineLogin: login) }
+        let login: String?
+        do { login = try store.githubLogin(repo: comment.repo) } catch {
+            note("the engine's GitHub login for \(comment.repo) could not be read: \(error)")
+            login = nil
+        }
+        let recordedId = comment.commentId
+        let isOwn: @Sendable (GitHubIssueComment) -> Bool = { posted in
+            if let recordedId, posted.id == recordedId { return true }
+            guard let login else { return false }
+            return PRLandingMachine.carries(posted, comment, engineLogin: login)
+        }
+        let since = IssueImportStep.cursorText(try store.issueCommentReadFloor(comment).addingTimeInterval(-Self.commentReadSkew))
+        let read = try await github.comments(repo, issue: comment.issueNumber, since: since, until: isOwn)
+        if let recordedId, let recorded = read.first(where: { $0.id == recordedId }) { return recorded }
+        if login != nil { return read.first(where: isOwn) }
+        let marked = read.filter { $0.body.contains(IssueComment.marker(comment.requestId)) }
+        guard !marked.isEmpty, let learned = await engineLogin(comment.repo) else { return nil }
+        return marked.first { Self.carries($0, comment, engineLogin: learned) }
     }
+
+    /// How much earlier than its record the read-back of a comment starts (`ownComment`): the engine's clock may run ahead of
+    /// GitHub's.
+    static let commentReadSkew: TimeInterval = 3600
 
     /// Ruling X8-46: a comment is the engine's for `comment` only with the request's marker and the engine's login as author
     /// (case-insensitive, as GitHub's logins are).

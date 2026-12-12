@@ -507,6 +507,64 @@ import GRDB
         #expect(try s.count("SELECT COUNT(*) FROM issueComment") == 0)
     }
 
+    // MARK: Task 9 follow-up (review minors)
+
+    /// Minor 1: the read-back before every POST is bounded — only comments GitHub updated since the record was made (less the
+    /// skew), and paging stops at the page holding the engine's own comment; a copied marker never stops it early.
+    @Test func commentReadIsBoundedAndStopsAtTheEnginesComment() async throws {
+        let s = try World()
+        s.github.setCommentPageSize(2)
+        try s.store.recordGitHubLogin(repo: "acme/app", login: "brahma-bot", now: Self.t0)   // the stop judges by the recorded login
+        func reads(_ issue: Int) -> [String] { s.github.requests.filter { $0.hasPrefix("GET /repos/acme/app/issues/\(issue)/comments") } }
+        let old = Date(timeIntervalSince1970: 1_000_000_000)
+        let item = try s.start(try s.imported(7, "Flooded"))
+        for n in 0..<7 { s.github.addComment(Self.repo, issue: 7, user: "mallory", body: "old \(n)", updatedAt: old) }
+        // GitHub posts the comment and the answer is lost: the read before the POST asked only for comments since the record.
+        s.github.failNextComment(.lostResponse)
+        await s.sync()
+        let row = try s.row(item, .pickedUp)
+        #expect(row.state == .sending && s.posts().count == 1)
+        #expect(reads(7) == ["GET /repos/acme/app/issues/7/comments"], "the old comments are not paged through: \(reads(7))")
+        #expect(s.github.commentReadSinces.last == IssueImportStep.cursorText(row.createdAt.addingTimeInterval(-PRLandingMachine.commentReadSkew)))
+        // A flood after the engine's comment: the read-back stops at the first page (the engine's comment is on it).
+        for n in 0..<9 { s.github.addComment(Self.repo, issue: 7, user: "mallory", body: "flood \(n)") }
+        await s.sync()
+        #expect(try s.row(item, .pickedUp).state == .posted)
+        #expect(reads(7).count == 2 && !reads(7).contains { $0.contains("page=") }, "\(reads(7))")
+
+        // A copied marker before the engine's comment does not end the read: it goes on to the page with the engine's own.
+        let other = try s.start(try s.imported(8, "Forged first"))
+        s.github.addComment(Self.repo, issue: 8, user: "mallory", body: IssueComment.marker("\(other.id)-picked-up"))
+        for n in 0..<3 { s.github.addComment(Self.repo, issue: 8, user: "mallory", body: "filler \(n)") }
+        s.github.failNextComment(.lostResponse)
+        await s.sync()
+        for n in 0..<6 { s.github.addComment(Self.repo, issue: 8, user: "mallory", body: "flood \(n)") }
+        let before = reads(8).count
+        await s.sync()
+        let pass = Array(reads(8).dropFirst(before))
+        #expect(try s.row(other, .pickedUp).state == .posted && s.posts().count == 2)
+        #expect(pass == ["GET /repos/acme/app/issues/8/comments", "GET /repos/acme/app/issues/8/comments page=2",
+                         "GET /repos/acme/app/issues/8/comments page=3"], "\(pass)")
+    }
+
+    /// Minor 1: a record a restore may have dropped and the engine made again (the item predates the latest restore, the record
+    /// postdates it) reads back from the item's creation, so a comment posted before the restore is still found.
+    @Test func readFloorReachesBackOverARestore() throws {
+        let s = try World()
+        let item = try s.start(try s.imported(7, "Restored"))
+        let created = try #require(try s.store.workItem(id: item.id)).createdAt
+        func record(_ at: Date) -> IssueComment {
+            IssueComment(requestId: "\(item.id)-picked-up", companyId: s.company.id, itemId: item.id, kind: .pickedUp, prNumber: nil,
+                         repo: "acme/app", issueNumber: 7, body: "b", state: .pending, createdAt: at, updatedAt: at)
+        }
+        let later = created.addingTimeInterval(86_400)
+        #expect(try s.store.issueCommentReadFloor(record(later)) == later, "no restore: the record's own time")
+        try s.sql("INSERT INTO restoreEvent (nonce, snapshot, restoredAt, notes) VALUES ('n1', 'snap', ?, '')", [created.addingTimeInterval(3600)])
+        #expect(try s.store.issueCommentReadFloor(record(later)) == created, "made after a restore the item predates")
+        let early = created.addingTimeInterval(60)
+        #expect(try s.store.issueCommentReadFloor(record(early)) == early, "made before the restore: kept")
+    }
+
     /// Restore (Ruling 36: the persisted request ids): live wins, snapshot-only records are dropped.
     @Test func restoreKeepsTheLiveCommentRecords() throws {
         let env = try BackupEnv()

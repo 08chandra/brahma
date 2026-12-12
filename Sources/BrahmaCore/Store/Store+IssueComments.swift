@@ -62,6 +62,20 @@ extension Store {
         }
     }
 
+    /// Task 9 follow-up (review minor 1): the earliest time the engine's own comment for `comment` can have — the read-back
+    /// reads only comments GitHub updated since (less `PRLandingMachine.commentReadSkew`). The record's `createdAt`, unless the
+    /// record may be one a restore dropped and the engine made again: the item predates the latest restore and the record
+    /// postdates it — then the item's `createdAt` (its comment may have been posted before the restore, never before the item).
+    func issueCommentReadFloor(_ comment: IssueComment) throws -> Date {
+        try writer.read { db in
+            guard try db.tableExists("restoreEvent"),
+                  let restored = try Date.fetchOne(db, sql: "SELECT MAX(restoredAt) FROM restoreEvent"), comment.createdAt >= restored,
+                  let itemCreated = try Date.fetchOne(db, sql: "SELECT createdAt FROM workItem WHERE id = ?", arguments: [comment.itemId]),
+                  itemCreated < restored else { return comment.createdAt }
+            return itemCreated
+        }
+    }
+
     /// Ruling X8-46: the login the engine's token posts as on `repo` (`owner/name` lowercased), as learned; nil when unknown.
     func githubLogin(repo: String) throws -> String? {
         try writer.read { db in try String.fetchOne(db, sql: "SELECT login FROM githubLogin WHERE repo = ?", arguments: [repo]) }

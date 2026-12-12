@@ -131,10 +131,17 @@ public protocol GitHubAPI: Sendable {
     /// (`comments`) for the marker, never posts blind. There is no call that edits, closes or locks an issue: an issue is closed
     /// by GitHub through a merged PR's `Fixes #n`, never by the engine.
     func comment(_ repo: GitHubRepoRef, issue: Int, body: String) async throws -> GitHubIssueComment
-    /// `GET /repos/{o}/{r}/issues/{issue}/comments`, every page (following `Link: rel="next"`), oldest first: how an unknown
-    /// `comment` is reconciled (its marker). A conformer that cannot read a page throws — it never returns part of the list
-    /// (a missing marker would post the comment twice).
-    func comments(_ repo: GitHubRepoRef, issue: Int) async throws -> [GitHubIssueComment]
+    /// `GET /repos/{o}/{r}/issues/{issue}/comments?since=<since>&per_page=100`, oldest first, page by page (following
+    /// `Link: rel="next"`): how an unknown `comment` is reconciled (its marker). Task 9 follow-up (review minor 1), the read's
+    /// bound — anyone who can comment can flood an issue, and this read runs before every POST:
+    /// - `since` (an ISO 8601 time, nil: all): only comments GitHub last updated at or after it (GitHub's own `since` filter).
+    ///   The engine passes its record's `createdAt` less `PRLandingMachine.commentReadSkew` (its comment cannot be older).
+    /// - `found`: the conformer stops after the page holding the first comment `found` accepts and returns what it read up to
+    ///   there (that comment included); no later page is read. With none accepted it reads every page from `since`.
+    /// A conformer that cannot read a page it would read throws — it never returns part of the list as if it were all (a
+    /// missing marker would post the comment twice).
+    func comments(_ repo: GitHubRepoRef, issue: Int, since: String?,
+                  until found: @escaping @Sendable (GitHubIssueComment) -> Bool) async throws -> [GitHubIssueComment]
     /// `GET /user`: the login of the account the engine's own token authenticates as (Ruling X8-46). A marker in a comment is
     /// the engine's only when GitHub names this login as its author (anyone who can comment can copy a marker). Throws when it
     /// cannot be read; the engine then counts no marker as its own.
