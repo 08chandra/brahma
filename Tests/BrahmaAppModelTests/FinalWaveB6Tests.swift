@@ -1127,6 +1127,32 @@ import Observation
         let clean = Self.kbHit("kb:ops/notes")
         #expect(SearchModel.drawable([bidi, spaced, clean], gate: gate).map(\.ref) == ["kb:ops/notes"])
     }
+
+    // MARK: Ruling FW-B6-11 (5): the locked-vault search notice is raised once per locked period
+
+    @Test func lockedVaultSearchNoticeIsRaisedOncePerLockedPeriod() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeValuePage(w)
+        let vault = LockableVault(w.model.secretVault)
+        let app = AppModel(store: w.store, paths: w.paths, secretVault: vault)
+        await app.load()
+        await app.selectCompany(w.company.id)
+        vault.locked = true
+        app.search.query = "zebra"
+        await app.runSearch()
+        #expect(app.errorMessage == SearchModel.memoryNeedsValues)
+        app.errorMessage = nil
+        await app.runSearch()
+        await app.runSearch()
+        #expect(app.errorMessage == nil, "not raised again while still locked")
+        vault.locked = false
+        await app.runSearch()
+        #expect(app.errorMessage == nil)
+        vault.locked = true
+        await app.runSearch()
+        #expect(app.errorMessage == SearchModel.memoryNeedsValues, "a new locked period raises it again")
+    }
+
 }
 
 /// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.
@@ -1143,4 +1169,26 @@ final class B6Flag: @unchecked Sendable {
     private var value = false
     func set() { lock.withLock { value = true } }
     var isSet: Bool { lock.withLock { value } }
+}
+
+/// A vault that can be locked (reads fail) and unlocked.
+final class LockableVault: SecretVault, @unchecked Sendable {
+    private let inner: any SecretVault
+    private let lock = NSLock()
+    private var isLocked = false
+    init(_ inner: any SecretVault) { self.inner = inner }
+    var locked: Bool {
+        get { lock.withLock { isLocked } }
+        set { lock.withLock { isLocked = newValue } }
+    }
+    func set(companyId: String, name: String, value: String) throws {
+        if locked { throw UnreadableVault.Locked() }
+        try inner.set(companyId: companyId, name: name, value: value)
+    }
+    func value(companyId: String, name: String) throws -> String? {
+        if locked { throw UnreadableVault.Locked() }
+        return try inner.value(companyId: companyId, name: name)
+    }
+    func delete(companyId: String, name: String) throws { try inner.delete(companyId: companyId, name: name) }
+    func nonInteractive() -> any SecretVault { self }
 }

@@ -108,6 +108,8 @@ public final class AppModel {
     @ObservationIgnored public var mapSecretVault: (any SecretVault)? = nil
     /// Between `closeStore()` and a successful `reopenStore()`: `store` is closed, so no live map may be built over it.
     @ObservationIgnored private var storeClosed = false
+    /// Ruling FW-B6-11 (5): the search's locked-vault notice was raised in the current locked period.
+    @ObservationIgnored private var searchNoticeRaised = false
 
     /// Plan C: the preview's OPENED slot and its history (per company, `PreviewNavStore`).
     public internal(set) var previewNav = PreviewNav()
@@ -586,7 +588,13 @@ public final class AppModel {
         guard let companyId = selectedCompanyId else { return }
         do {
             try await search.run(companyId: companyId)
-            if let notice = search.notice { errorMessage = notice }
+            // Ruling FW-B6-11 (5): raised once per locked period, not on every search while the values stay unreadable.
+            if let notice = search.notice {
+                if !searchNoticeRaised { errorMessage = notice }
+                searchNoticeRaised = true
+            } else if !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                searchNoticeRaised = false   // the values were read: the locked period is over
+            }
         } catch { errorMessage = "Search failed: \(error)" }
     }
 
