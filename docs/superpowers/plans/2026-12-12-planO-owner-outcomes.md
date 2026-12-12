@@ -24,17 +24,19 @@
 
 **Tech Stack:** Swift 6 toolchain (manifest `swift-tools-version: 6.0`, `.macOS(.v14)`), SwiftPM, GRDB, Swift Testing, SwiftUI, Swift Charts (macOS 14 SDK; app target only), UserNotifications, WebKit (export preview).
 
+**Revised after design review** of `280ad9c9` (controller adopted every change; spec §16). Changed tasks carry a **Revision** note.
+
 **Spec (authoritative):** `docs/superpowers/specs/2026-12-12-planO-owner-outcomes-design.md` (cited as "spec §n"). Read it before Task O0. Decisions marked "(architect's call)" in the spec are binding. Changing one needs a controller ruling.
 
 **Owner decisions (open, 2026-12-12; the plan follows each recommended answer; spec, top section):**
 1. **Owner MCP over stdio only.** No socket (O2, O3).
 2. **Agent text reaches the owner's client only in `UntrustedBlock`s. Tainted bodies are withheld** (O3).
-3. **Client proposals are owner-authored but agent-bounded.** Backlog only, no check, no assignee; asks are owner-only, `other` or `info` (O4).
-4. **Client quotas per active day:** 20 items, 40 comments, 5 asks, 600 reads (O4).
-5. **Notification Approve and Deny only under `NotificationActionPolicy`'s allowlist**, with the Mac unlocked (O6, O7).
+3. **Client proposals are client-authored and unverified until confirmed** (revised). `Sender.ownerClient(id)`, never `.owner`; born `taintedOrigin`; relayed to agents with the relayed prefix and an untrusted block; mentions inert; the owner's **Confirm** (`vouchItem`) clears them. Backlog only, no check, no assignee; asks are owner-only, `other` or `info` (O4).
+4. **Client quotas per active day:** 20 items, 40 comments, 5 asks, 600 reads. Unconfirmed proposals count (O4).
+5. **Notification Approve and Deny** (revised): an opt-in setting, off by default; `other` asks only, not high-risk, untainted at filing, not client-filed; the Mac unlocked; a token over the rendered text plus an app-held nonce (O6, O7).
 6. **Phone approvals:** Phase 2, a local-network companion. No relay. Supersedes Plan X item 7. Design only here.
 7. **Replay export:** items or a week. Tainted lines omitted. Paths, personal data and URLs scrubbed. Preview of the exact bytes first (O8–O10).
-8. **What next: manual only**, at most one open per company (O13, O14).
+8. **What next: manual only** (revised): at most one open per company, counting in-flight requests; at most 3 per day; a concierge-only `propose_next` tool; the picked item is concierge-authored, "chosen by the owner" (O13, O14).
 9. **Setup on the CLI:** a new `brahma setup` command. `status` is untouched (O15).
 10. **Grants are rendered as they are.** No "$X" grant. Enforced dollar caps are shown separately (O11, O12).
 11. **Setting changes are logged from now on** in `ownerSettingChange`. No backfill (O1, O17).
@@ -42,12 +44,12 @@
 
 A different answer changes only the tasks named.
 
-**Order:** O0 → O1 → **O2 → O3 → O4 → O5** (owner MCP, highest risk) → **O6 → O7** (notification approvals) → **O8 → O9 → O10** (outward replay) → O11 → O12 → O13 → O14 → O15 → O16 → O17 → O18 → O19.
+**Order:** O0 → O1 → **O2 → O3 → O4 → O5 → O5b** (owner MCP and the merge-time config alert, highest risk) → **O6 → O7** (notification approvals) → **O8 → O9 → O10** (outward replay) → O11 → O12 → O13 → O14 → O15 → O16 → O17 → O18 → O19.
 - **Risk first.** Everything that adds a channel into owner-level APIs (O2–O7) or moves data off the Mac (O8–O10) lands before any read-only view.
 - **Lanes.** After O5, the notification lane (O6–O7) and the replay lane (O8–O10) touch disjoint files and may run in parallel. After O10, the pairs (O11, O12), (O13, O14), (O15, O16) and (O17, O18) may run as lanes. Every **[App]** task edits `MissionControlView.swift` or `Sidebar.swift` at one insertion point each, so merges are one at a time.
 - **Independent merges.** Each task leaves `main` green and shippable. A core and CLI task never needs its **[App]** partner in order to ship.
 - **Against other plans** (spec §13):
-  - **After G.** The **[App]** tasks need G1, G2 and G9. Core tasks may start earlier if the controller rules so.
+  - **After G.** The **[App]** tasks need G1 and G2. **O7 is hard-gated on G9 (`GatedNotice`) and O19 on G13 (`--ui-text-dump`)**: neither starts until that G task is on `main`. Core tasks may start earlier if the controller rules so.
   - **Independent of P.** No ThemeLint, ScreenInventory or `ui-inventory.sh` is needed.
   - **S and R** rebase as described in spec §13.
 
@@ -63,6 +65,10 @@ Copied from Plans 2, C, S and G (as amended) and still binding, except where Pla
 - **O:** `ProcessRole.ownerClient` is sticky. Nothing lifts it, the test seam included.
 - **O:** Existing CLI output is frozen. A golden test pins `brahma status`, `brahma replay`, `brahma inbox` and `brahma doctor`'s existing lines byte-for-byte (O0). Doctor may only **add** lines.
 - **O:** No network listener, no outbound request, no telemetry. `NoNetworkInOutcomesTests` scans `Outcomes/` and `OwnerTools.swift` for `URLSession`, `NWListener`, `socket(` and `bind(`.
+- **O (review):** Tests live in `Tests/BrahmaCoreTests` (CLI tests too, next to `LiveCLITests.swift`; there is no CLI test target) and `Tests/BrahmaAppModelTests`.
+- **O (review):** `Sender.ownerClient(id)` is never privileged. Every `switch` over `Sender` handles it explicitly; a `default:` arm that gives it owner behaviour fails review.
+- **O (review):** New doctor items are `warn` at most and never make `report.ok` false (`Doctor.swift:37`). A test pins this.
+- **O (review):** The migration passes DB-1's `MigrationFreezeTests` (on `db1-build`: literal SQL, allowlisted types only). `"vO-outcomes"` is registered **last** at cut time and never reordered. The tail conflicts with X1's `vX1-*` and S's `vS-canary-auto` are textual only.
 - **No fail-open fallback.** A `nil` gate, a thrown read or a failed scrub withholds or refuses. Never write `?? raw` or `catch { return raw }`.
 - **Fail-closed tests are never weakened.** Every security test pins the refusal before the success leg.
 - No test touches the Keychain (`NoKeychainTests` stays green). The client-token store has an in-memory test double, as `OwnerKeyStore` does.
@@ -76,14 +82,16 @@ Copied from Plans 2, C, S and G (as amended) and still binding, except where Pla
 
 | Constant | Value | Owner |
 |---|---|---|
-| Client token | 32 random bytes, 64 lowercase hex; SHA-256 in the Keychain | `OwnerClientToken` |
+| Client token | 32 random bytes, 64 lowercase hex; held only in the Keychain (`brahma.owner-client`, account = client id, `WhenUnlockedThisDeviceOnly`); fetched by `serve --client <name>`; never in the environment, client config or history | `OwnerClientToken` |
 | Client quotas per active day | items 20 · comments 40 · asks 5 · reads 600 | `OwnerClientQuota` |
 | Client comment max | 4 000 characters | `OwnerClientQuota.commentMax` |
 | `ownerClientCall` retention | 30 days | `OwnerClientCall.retention` |
-| Notification actionable kinds | `other`, `boost`, `sprintPlan` | `NotificationActionPolicy.kinds` |
+| Notification actionable kinds | `other` only; setting off by default | `NotificationActionPolicy.kinds`, `ownerSettings.notificationActions` |
+| Notification post nonce | 32 random bytes, in app memory only, per request id | `NoticeNonces` |
 | Replay export max items | 20 | `ReplayExport.maxItems` |
 | Replay export max bytes | 4 MiB of HTML | `ReplayExport.maxBytes` |
 | What next options | 2…3; title ≤ 80; why ≤ 300 | `NextTasks.optionRange`, `.titleMax`, `.whyMax` |
+| What next daily cap | 3 per company per day | `NextTasks.dailyCap` |
 | What next input | ≤ 30 backlog titles, ≤ 10 merges | `NextTasks.backlogMax`, `.mergesMax` |
 | Timeline window | 28 days; ≤ 5 merge annotations per window | `OutcomeTimeline.days`, `.maxMergeMarks` |
 | Results shipped list | 5 newest | `OutcomeSummary.shippedShown` |
@@ -141,7 +149,7 @@ Other new code:
 - `Sources/brahma/OwnerMCPCommand.swift` (O2, O3), `SetupCommand.swift` (O15), `ApprovalsCommand.swift` (O11), `NextCommand.swift` (O13), `ReplayExportCommand.swift` (O9), `ResultsCommand.swift` (O17). `InboxCommands.swift` gains `choose` (O13).
 - `Sources/BrahmaAppModel/Outcomes/`: `ResultsModel.swift`, `SetupModel.swift`, `ApprovalsModel.swift`, `NextModel.swift`, `ExportModel.swift`, `AppModel+NotificationDecide.swift`.
 - `Sources/BrahmaApp/Views/Outcomes/`: `ResultsStrip.swift`, `OutcomeTimelineChart.swift`, `SetupCard.swift`, `ApprovalsView.swift`, `NextOptionsCard.swift`, `ReplayExportSheet.swift`.
-- Tests: in `Tests/BrahmaCoreTests/Outcomes/`, `Tests/BrahmaCLITests/`, `Tests/BrahmaAppModelTests/Outcomes/`.
+- Tests: in `Tests/BrahmaCoreTests/Outcomes/` (CLI tests included) and `Tests/BrahmaAppModelTests/Outcomes/`.
 
 ---
 
@@ -150,7 +158,7 @@ Other new code:
 O0 changes no product code.
 
 **Files:**
-- Create: `Tests/BrahmaCLITests/FrozenOutputGoldenTests.swift` with fixtures in `Tests/BrahmaCLITests/Fixtures/frozen/`, and `Tests/BrahmaCoreTests/Outcomes/NoNetworkInOutcomesTests.swift`.
+- Create: `Tests/BrahmaCoreTests/Outcomes/FrozenOutputGoldenTests.swift` with fixtures in `Tests/BrahmaCoreTests/Fixtures/frozen/`, and `Tests/BrahmaCoreTests/Outcomes/NoNetworkInOutcomesTests.swift`.
 - Modify:
   - `Tests/BrahmaAppModelTests/DisplayLintTests.swift` (G's): add `planOFilesHaveNoBaseline`, which fails if any path under `Views/Outcomes/` or `BrahmaAppModel/Outcomes/` appears in the baseline JSON.
   - Spec §15: the re-checked citations and G's API names as merged.
@@ -181,7 +189,8 @@ O0 changes no product code.
   - `setAutoMerge` / `setAutoMergeSmall` (`Store+Audit.swift:56,67`);
   - `setUltraShare` (`Sources/BrahmaCore/Modes/UltraReservation.swift:184`);
   - `EmergencyStop` stop and resume (`Sources/BrahmaCore/Safety/EmergencyStop.swift`).
-- Test: `Tests/BrahmaCoreTests/Outcomes/OwnerSettingChangeTests.swift`, `MigrationVOTests.swift`.
+- Modify: every ask filing path, to set `ask.taintedOrigin` (review item 3).
+- Test: `Tests/BrahmaCoreTests/Outcomes/OwnerSettingChangeTests.swift`, `MigrationVOTests.swift`, `AskTaintedOriginTests.swift`.
 
 **Interfaces:**
 - `public struct OwnerSettingChange: Codable, FetchableRecord, MutablePersistableRecord` with `kind: SettingKind`. `SettingKind` is a closed enum: `autonomy, usageMode, autoMerge, autoMergeSmall, ultraShare, stop, resume`.
@@ -194,6 +203,8 @@ O0 changes no product code.
   - `stopAndResumeLogged`.
   - `migrationIsAdditive`: an old fixture database migrates, and every existing row reads back unchanged.
   - `agentProcessCannotLog`: `simulatingAgentProcess` → the setter refuses before writing.
+  - `askTaintedOriginSetAtFiling` (review): every ask filing path (`propose`, `requestFromOwner`, `fileFailurePathBoost`, `requestAccess`, the engine's alerts, `fileClientAsk`) sets `ask.taintedOrigin` from the requester's session taint and the ask's item **at filing**. A later change to the requester's taint does not change the column.
+  - The migration passes `MigrationFreezeTests` (once DB-1 is on `main`; until then the task note records that it was run on a `db1-build` rebase), and `vO-outcomes` is the last registered migration.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(core): vO-outcomes migration and the owner setting-change log (spec §7, decision 11)`.
@@ -206,6 +217,12 @@ O0 changes no product code.
 
 ### Task O2: `ProcessRole.ownerClient`, `OwnerClientPrincipal` and client pairing (security)
 
+> **Revision (design review, item 7).** The token lives **only** in the Keychain. Read every mention below of a "hash", `BRAHMA_OWNER_CLIENT_TOKEN` or "prints the token once" as replaced by these rules:
+> - `OwnerClientKeyStore` stores and returns the token itself: `token(clientId:paths:)`, `setToken`, `remove`. The Keychain item is `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and not synchronizable.
+> - `pair` prints only `claude mcp add --scope user brahma-owner -- brahma owner-mcp serve --client <name>`, with no `-e` and no secret.
+> - `OwnerClientPrincipal.mint(clientName:…)` reads the token from the store inside the process.
+> - The test `tokenHashOnly` becomes `TokenNeverLeavesKeychain`. After pairing, the token appears in no stdout or stderr, no database byte, no file under the data home, and not in the printed config line. A test double asserts that the item is written with the ThisDeviceOnly attribute.
+
 **Files:**
 - Modify: `Sources/BrahmaCore/Collab/OwnerPrincipal.swift`:
   - add `ProcessRole.ownerClient`, sticky;
@@ -215,7 +232,7 @@ O0 changes no product code.
   - `mint` refuses `.ownerClient`;
   - `refuseForgedOwner` refuses `.owner` in `.ownerClient` unless it is called with an `OwnerClientPrincipal` (a new overload).
 - Create: `Sources/BrahmaCore/Outcomes/OwnerClient.swift`, `Sources/BrahmaKeychain/KeychainOwnerClientStore.swift`, `Sources/brahma/OwnerMCPCommand.swift` (`pair`, `list`, `revoke` only; `serve` comes in O3).
-- Test: `Tests/BrahmaCoreTests/Outcomes/OwnerClientTests.swift`, `Tests/BrahmaCoreTests/Outcomes/OwnerClientRoleTests.swift`, `Tests/BrahmaCLITests/OwnerMCPPairTests.swift`.
+- Test: `Tests/BrahmaCoreTests/Outcomes/OwnerClientTests.swift`, `Tests/BrahmaCoreTests/Outcomes/OwnerClientRoleTests.swift`, `Tests/BrahmaCoreTests/Outcomes/OwnerMCPPairTests.swift`.
 
 **Interfaces:**
 - `public protocol OwnerClientKeyStore: Sendable { func hash(clientId:paths:) -> String?; func setHash(_:clientId:paths:) throws; func remove(clientId:paths:) }`. It is implemented by the Keychain store (service `brahma.owner-client.<id>`), by a 0600 file store for temp homes only (the same refusal rule as `PlatformOwnerKeyStore`), and by a memory store for tests.
@@ -257,12 +274,20 @@ O0 changes no product code.
 
 ### Task O3: The owner MCP server — read tools and `serve` (security)
 
+> **Revision (design review, items 1, 6, 7, 10).**
+> - `serve --client <name>` fetches its token from the Keychain (O2's revision).
+> - Add the §6.1.4 check 6. The cwd and every client root (`roots/list` when the client advertises roots, re-checked on `roots/list_changed`) must be outside every company workspace and the data home.
+>   - New test `ServeRefusedInsideWorkspace`: cwd inside a workspace, a root inside one, a root that is a link into one, and the data home. A root reported later by `list_changed` revokes service.
+> - Session taint: the first response carrying an `UntrustedBlock` or `[tainted]` sets `ownerClient.sessionTainted`, and it stays set.
+>   - New test `SessionTaintSticky`.
+> - **Size raised to L.**
+
 **Files:**
 - Create: `Sources/BrahmaCore/MCP/MCPToolProviding.swift`, `Sources/BrahmaCore/MCP/OwnerTools.swift`.
 - Modify:
   - `Sources/BrahmaCore/MCP/MCPServer.swift`: hold `any MCPToolProviding`. `CompanyTools` conforms with **no** behaviour change. The server name stays `brahma` for `CompanyTools`; `OwnerTools` reports `brahma-owner`.
   - `Sources/brahma/OwnerMCPCommand.swift`: `serve`.
-- Test: `Tests/BrahmaCoreTests/Outcomes/OwnerToolsTests.swift`, `OwnerToolsLintTests.swift`, `Tests/BrahmaCLITests/OwnerMCPServeTests.swift` (process tier).
+- Test: `Tests/BrahmaCoreTests/Outcomes/OwnerToolsTests.swift`, `OwnerToolsLintTests.swift`, `Tests/BrahmaCoreTests/Outcomes/OwnerMCPServeTests.swift` (process tier).
 
 **Interfaces:**
 - `public protocol MCPToolProviding { func specs() -> [ToolSpec]; func call(name: String, arguments: [String: JSONValue]) throws -> String; var serverName: String { get } }`.
@@ -295,7 +320,7 @@ O0 changes no product code.
 - `facts` uses `reader: .owner`, but every output still goes through the gate.
 - No tool takes a raw SQL string or a path.
 
-**Size:** M.
+**Size:** L (raised in review).
 
 ---
 
@@ -307,11 +332,14 @@ O0 changes no product code.
   - `Sources/BrahmaCore/MCP/OwnerTools.swift`: the three tools.
   - `Store+Asks.swift`: `propose` gains an internal `ownerRoleOverride: OwnerRole?`, reachable only from `fileClientAsk`.
   - `Store+WorkItems.swift`: thread `viaClientId` into `createWorkItem` and `commentWorkItem` as an internal parameter.
+  - `Sources/BrahmaCore/Model/Messaging.swift`: `Sender.ownerClient(String)`; every `switch` over `Sender` handled explicitly.
+  - `Sources/BrahmaCore/Safety/Taint.swift` (`OwnerImpersonation`: flags `.ownerClient` like an agent); `Sources/BrahmaCore/Turns/Prompts.swift:188` (the digest renders `@client:<name>` behind `TaintPolicy.relayedPrefix`, inside an `UntrustedBlock`); `Store+WorkItems.swift:493` (an `@mention` from `.ownerClient` wakes no one while the item is unconfirmed).
+  - The item card and the Inbox card: a **Confirm** action that calls the existing `vouchItem` (`RefTaint.swift:69`) with the app's `OwnerPrincipal`. The app side is a one-button change and is reviewed under this task.
 - Test: `Tests/BrahmaCoreTests/Outcomes/ClientProposalsTests.swift`.
 
 **Interfaces:**
-- `func proposeItemFromClient(companyId:, title:, description:, type:, principal: OwnerClientPrincipal) throws -> WorkItem`. It creates the item with `status: .backlog`, no check, no assignee, `priority: .normal`, `viaClientId`, and `Sender.owner`.
-- `func fileClientAsk(companyId:, kind: AskKind /* .other | .info */, category: String?, title:, question:, principal:) throws -> Ask`. The ask is always `pendingOwner`, and its category must be in `ReservedMatters.ordinary`.
+- `func proposeItemFromClient(companyId:, title:, description:, type:, principal: OwnerClientPrincipal) throws -> WorkItem`. It creates the item with `status: .backlog`, no check, no assignee, `priority: .normal`, `viaClientId`, `taintedOrigin: true`, and `Sender.ownerClient(principal.clientId)`. **Never `Sender.owner`** (review item 1).
+- `func fileClientAsk(companyId:, kind: AskKind /* .other | .info */, category: String?, title:, question:, principal:) throws -> Ask`. The ask is always `pendingOwner`, `taintedOrigin: true`, with `viaClientId` set, and its category must be in `ReservedMatters.ordinary`.
 - `func commentFromClient(companyId:, itemKey:, text:, principal:) throws -> WorkItemEvent`.
 - Each call checks and increments the day counter in the same transaction, and writes an `ownerClientCall` row.
 
@@ -325,19 +353,25 @@ O0 changes no product code.
     - a reserved category is refused.
   - `askNeverPresetApproved`: under `AutonomyPreset.auto`, a client `other` ask stays `pendingOwner` and `fyi == false`.
   - `QuotaRefuses`: the 21st item, 41st comment and 6th ask of a day are refused, and the counter resets on the next active day.
-  - `ForgedOwnerRefusedOutsideProposals`: in the `.ownerClient` role, `createWorkItem(by: .owner …)` called directly, without the principal path, throws.
+  - `ClientProposalNeverOwnerSender`: every proposal row's sender is `ownerClient:<id>`. In the `.ownerClient` role, **any** `.owner` sender throws (`refuseForgedOwner`), the proposal APIs included.
+  - `ClientTextRelayedToAgents`: an agent's prompt that shows a client item or comment renders it behind `TaintPolicy.relayedPrefix` and inside an `UntrustedBlock`, never as `commented by @owner:`.
+  - `MentionsInertUntilConfirmed`: `@eng` in a client comment on an in-progress item wakes nobody.
+  - `ConfirmClearsTaint`: the owner's `vouchItem` clears `taintedOrigin`. Mentions in comments filed after the confirm still never wake anyone (the sender stays `.ownerClient`).
+  - `SessionTaintIsFloor`: after a tainted read in the session, the proposal records the session as its taint source.
+  - `unconfirmedCountAgainstQuota` (decision 4).
   - `provenanceRecorded`: the item, the ask and the comment carry `viaClientId`, and `ownerClientCall` has an `ok` row with the ref.
   - `textGatedOnWrite`: a title holding a stored value is stored redacted (the existing `Redactor` path) and reported as such.
   - `listsSevenTools` (after O17: eight), updating O3's test.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(core|mcp): owner-client proposals — backlog items, owner-only asks and comments, bounded and counted (spec §6.1.1, decisions 3–4, M10–M11)`.
+- [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(core|mcp): owner-client proposals — client-authored, born tainted, confirmed by the owner (spec §6.1.1, decisions 3–4, M10–M11, M13)`.
 
 **Review notes:**
 - `ownerRoleOverride` must not be reachable from `CompanyTools` (the lint).
+- Grep every `case .owner` and every `== .owner` in `BrahmaCore`, and confirm that `.ownerClient` never falls into one.
 - Check that an `info` ask from a client can't be answered by the client: there is no tool for it.
 
-**Size:** M.
+**Size:** L (raised in review).
 
 ---
 
@@ -345,7 +379,7 @@ O0 changes no product code.
 
 **Files:**
 - Modify:
-  - the turn config parity tests (`Tests/BrahmaCoreTests/…ConfigParity…`): assert that no compiled `--mcp-config` names `owner-mcp`;
+  - `Tests/BrahmaCoreTests/TurnProfileTests.swift`, `SettingsCompilerTests.swift` and `ConciergeTests.swift` (there is no `ConfigParityTests`): assert that no compiled `--mcp-config` or settings names `owner-mcp`;
   - `Sources/BrahmaCore/Safety/CanaryProbes.swift`: a probe `owner-mcp-denied`, in which a sandboxed turn's shell runs `brahma owner-mcp serve` with a dummy token and must fail on the guard;
   - `Sources/BrahmaCore/Engine/Doctor.swift`: the items `owner-client-weak-profile` and `workspace-client-config` (spec M3, M8).
 - Test: `Tests/BrahmaCoreTests/Outcomes/OwnerServerHardeningTests.swift`, `DoctorOwnerClientTests.swift`.
@@ -356,6 +390,7 @@ O0 changes no product code.
   - `DoctorFlagsClientConfigInMain`: a company whose `main` holds a new `.mcp.json`, `.claude/settings.json` or `CLAUDE.md` since the recorded review commit gets a warn line naming the file and the company slug. A clean company passes.
   - `weakProfileWarnsOnlyWithClient`: the warning appears only when a client is paired **and** a company has a Workspace or Full profile.
   - Existing doctor lines are unchanged (O0 golden).
+  - `newItemsNeverFail`: with both new items triggered, `report.ok` is unchanged, and each item's status is `warn`, never `fail`.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement. "Since the owner last reviewed them" is a new `ownerSettings` key, `clientConfigReviewedCommit` per company, set by `brahma doctor --ack-client-config <company>`.
 - [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(safety|doctor): owner server never in a turn config; canary probe; doctor warns on weak profiles and client config in main (spec M1, M3, M8)`.
@@ -366,24 +401,54 @@ O0 changes no product code.
 
 ---
 
+### Task O5b: Merge-time owner alert on client config files (security; new in review)
+
+**Files:**
+- Modify: the engine's merge landing path (`Sources/BrahmaCore/Orchestrator+Merge.swift` and `Store+MergeQueue.swift`, at the point where a batch's diff is known before `main` moves).
+- Create: `Sources/BrahmaCore/Outcomes/ClientConfigWatch.swift`.
+- Test: `Tests/BrahmaCoreTests/Outcomes/ClientConfigWatchTests.swift`.
+
+**Interfaces:**
+- `ClientConfigWatch.paths(in diff: [String]) -> [String]` matches `.mcp.json` (any depth), anything under `.claude/` (any depth) and `CLAUDE.md` (any depth). Matching is case-insensitive on macOS. A path holding bidi or hidden characters is matched after `InvisibleMarkers` normalization.
+- When a landing batch touches a match, the engine files **one** `engineAlert` ask per batch. Its engine text is: `Merged <n> item(s) that change files your own Claude Code may load: <paths> (<keys>). Review before opening the workspace in a client.` The paths and keys are gated. The merge itself is **not** blocked: the alert informs and does not hold work (architect's call; blocking is a follow-up the owner may ask for).
+
+- [ ] **Step 1: Write the failing tests.**
+  - `MergeAlertsOnClientConfig`: `.mcp.json`, `sub/.claude/settings.json`, `docs/CLAUDE.md` and `.Claude/x` each give one alert.
+  - `oneAlertPerBatch`.
+  - `noAlertOnUnrelated`.
+  - `alertIsOwnerOnlyAndNotPresetApproved`: under `auto`, it is still pending.
+  - `pathsGated`.
+- [ ] **Step 2:** Run them. Expected: FAIL.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(merge): owner alert when a merge changes client config files (spec M8, E10)`.
+
+**Size:** S.
+
+---
+
 ### Task O6: `NotificationActionPolicy` and the ask version (security)
 
 **Files:**
 - Create: `Sources/BrahmaCore/Outcomes/NotificationActionPolicy.swift`.
-- Modify: `Store+Asks.swift`: add `public func isAskTainted(_ ask: Ask) throws -> Bool`, which combines the item's `taintedOrigin`, the requester's open session taint and `taintHold`. A read error throws, and callers treat the throw as tainted.
+- Reads `ask.taintedOrigin` and `ask.viaClientId` (both from O1's migration and filing paths) and `ownerSettings.notificationActions`. **No `isAskTainted`:** the review replaced the live taint read with the column set at filing.
 - Test: `Tests/BrahmaCoreTests/Outcomes/NotificationActionPolicyTests.swift`.
 
 **Interfaces:**
 - `public enum NotificationAction: Equatable { case actionable(version: String), openOnly(reason: String) }`.
-- `public static func decide(ask: Ask, release: Release?, documentChanged: Bool, tainted: Bool, pack: IndustryPack?, engineStopped: Bool) -> NotificationAction`.
-- `public static func version(_ ask: Ask) -> String`.
+- `public static func decide(ask: Ask, release: Release?, documentChanged: Bool, pack: IndustryPack?, engineStopped: Bool, enabled: Bool) -> NotificationAction`.
+- `public static func askVersion(_ ask: Ask) -> String`.
+- `public static func postToken(askVersion: String, title: String, body: String, nonce: Data) -> String` (SHA-256 hex).
 
 - [ ] **Step 1: Write the failing tests.**
   - One `openOnly` leg for each clause of spec §6.2.2, with its reason text pinned, plus `engineStopped`.
   - `allowlistNotDenylist`: an unknown future kind, `AskKind("brandNew")`, is `openOnly`.
   - `neverActionableWhenAppWouldNeedMore`: for 500 generated asks, `.actionable` implies status `pendingOwner`, not reserved, risk not high, no `proposedGrant`, no release and no quarantine ref.
   - `versionChangesOnEdit`: changing `updatedAt` or `detailsHash` changes the version.
-  - `taintReadErrorIsTainted`.
+  - `offByDefault`: with `enabled == false`, every ask is `openOnly("decide-from-notifications is off")`.
+  - `otherOnly`: `sprintPlan` and `boost` are `openOnly`.
+  - `clientAskNeverActionable`: `viaClientId != nil` gives `openOnly`.
+  - `taintReadFromColumn`: `taintedOrigin == true` gives `openOnly`, whatever the requester's taint is now.
+  - `postTokenBindsText`: changing one character of the title or the body, or the nonce, changes the token.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(core): notification action policy — an allowlist of low-stakes asks with a version token (spec §6.2.2, decision 5)`.
@@ -393,6 +458,18 @@ O0 changes no product code.
 ---
 
 ### Task O7: [App] Actionable notifications (security)
+
+> **Revision (design review, items 2, 4, 5).** **Hard-gated on G9 (`GatedNotice`) being on `main`.**
+> - Add the setting "Decide from notifications" (off by default) in Settings, which writes `ownerSettings.notificationActions` through the owner principal.
+> - The poster keeps `NoticeNonces` (request id → 32 random bytes) in memory only. It puts `postToken` in `userInfo`, and `decideFromNotification(requestId:askId:token:approve:)` re-renders the notice with the current gate and compares tokens.
+> - The **title** is engine text only (`Decision waiting in <company>`). The gated agent title goes in the body, and the category sets `hiddenPreviewsBodyPlaceholder` (N8).
+> - A client-filed ask's body begins "from your client <name>".
+> - New tests:
+>   - `restartForgetsNonces`: a fresh model gives `.openApp`;
+>   - `renderedTextChangedRefused`: a value stored after posting changes the rendered body, so the result is `.openApp`;
+>   - `titleIsEngineTextOnly`;
+>   - `settingOffOpensApp`.
+> - Docs and help text state the phishing residual (N7).
 
 **Files:**
 - Modify:
@@ -431,6 +508,14 @@ O0 changes no product code.
 
 ### Task O8: `ReplayScrub` (security, privacy)
 
+> **Revision (design review, item 8).**
+> - First, move `InvisibleMarkers` from `Sources/BrahmaAppModel/Refs/InvisibleMarkers.swift` to `Sources/BrahmaCore/Safety/InvisibleMarkers.swift`, byte-identical. Its existing tests move with it. `BrahmaAppModel` call sites compile through the `BrahmaCore` import, and G's `DisplayGate` keeps its output.
+> - Add host-name scrubbing: this Mac's names (`ProcessInfo.hostName`, the local host name, the computer name, `*.local`) → `<this-mac>`, and other bare host names → `<host>`. The `ScrubContext` gains `machineNames: [String]`.
+> - New tests:
+>   - `markersMovedByteIdentical`;
+>   - `machineNamesScrubbed`;
+>   - `bareHostScrubbedKeptHostKept`.
+
 **Files:**
 - Create: `Sources/BrahmaCore/Outcomes/ReplayScrub.swift`.
 - Test: `Tests/BrahmaCoreTests/Outcomes/ReplayScrubTests.swift`.
@@ -463,7 +548,7 @@ O0 changes no product code.
 
 **Files:**
 - Create: `Sources/BrahmaCore/Outcomes/ReplayExport.swift`, `ReplayHTML.swift`, `Sources/brahma/ReplayExportCommand.swift`.
-- Test: `Tests/BrahmaCoreTests/Outcomes/ReplayExportTests.swift`, `Tests/BrahmaCLITests/ReplayExportCommandTests.swift`.
+- Test: `Tests/BrahmaCoreTests/Outcomes/ReplayExportTests.swift`, `Tests/BrahmaCoreTests/Outcomes/ReplayExportCommandTests.swift`.
 
 **Interfaces:**
 - `ReplayExport.Subject` is `.items([String])` or `.week(Date)`.
@@ -475,7 +560,9 @@ O0 changes no product code.
 - [ ] **Step 1: Write the failing tests.**
   - `kindsFiltered`: the document has no `toolUse`, `transcript`, `memory`, `resource` or `handbook` lines; turns are counts only; messages appear only with `includeComments`.
   - `secondGateRefusesWhole`: a value that appears only after HTML escaping and joining (split across two lines that the renderer joins) refuses the export, and nothing is written.
-  - `htmlSelfContained`: there is no `<script`, `src=http`, `href=http`, `@import` or `url(` except `data:`, and the CSP meta tag is present and first in `<head>`.
+  - `htmlSelfContained`: there is no `<script`, `<img`, `src=`, `href=http`, `@import` or `url(`. The CSP meta tag is present, first in `<head>`, and exactly `default-src 'none'; style-src 'unsafe-inline'` (no `img-src`, review item 8).
+  - `hostileTitleEscaped` (review): an item titled `</td><script>alert(1)</script><img src=x onerror=…>` with `"` and `'` renders as text. The parsed HTML has no element or attribute the renderer did not emit.
+  - `writtenBytesAreThePreviewBuffer` (review, CLI): the bytes written to `--out` have the SHA-256 of the in-memory buffer that was previewed. A test hook swaps the tmp preview file's contents between preview and confirm, and the written file still equals the buffer, because the tmp file is never read back.
   - `manifestHasNoValues`.
   - `maxItemsAndBytes`.
   - CLI legs:
@@ -522,7 +609,7 @@ O0 changes no product code.
 
 **Files:**
 - Create: `Sources/BrahmaCore/Outcomes/ApprovalPolicyText.swift`, `Sources/brahma/ApprovalsCommand.swift`.
-- Test: `Tests/BrahmaCoreTests/Outcomes/ApprovalPolicyTextTests.swift`, `Tests/BrahmaCLITests/ApprovalsCommandTests.swift`.
+- Test: `Tests/BrahmaCoreTests/Outcomes/ApprovalPolicyTextTests.swift`, `Tests/BrahmaCoreTests/Outcomes/ApprovalsCommandTests.swift`.
 
 **Interfaces:**
 - `ApprovalPolicyText.page(company:pack:grants:presets:sprints:now:) -> ApprovalPage`, with the sections `setting`, `alwaysYours`, `matrix`, `standing` and `limits`. Every cell is computed by `AutonomyPolicy.ownerRole`.
@@ -568,16 +655,29 @@ O0 changes no product code.
 
 ### Task O13: What next — core and CLI (security-adjacent)
 
+> **Revision (design review, item 9).**
+> - **Do not change the shared `show` schema or `answerShow`.** Add a concierge-only tool, `propose_next(options, recommended)`, in the concierge's tool set (`CollabTools.swift`). It is listed **only** when the run's request has `kind: .next`, and for such a run `show` is not listed.
+>   - `CompanyToolsUnchanged` (O3) and every existing `tools/list` golden stay byte-identical.
+> - "One open" counts a pending `next` ask **and** an open or running `.next` show request.
+> - Add `NextTasks.dailyCap = 3`, counted in `nextRequestDay`.
+> - The picked item is created with `Sender.agent(ConciergeCaps.agentId)`, through an engine-internal path, with the item event `chosen by the owner in A-<n>`. It is never `Sender.owner`.
+> - Replace the tests `optionsOnlyForNext` and `oneOpenPerCompany` with:
+>   - `proposeNextOnlyOnNextRuns`;
+>   - `showAbsentOnNextRuns`;
+>   - `inFlightCountsAsOpen`;
+>   - `dailyCapRefuses`;
+>   - `pickedItemConciergeAuthored`.
+> - **Size raised to L.**
+
 **Files:**
 - Create: `Sources/BrahmaCore/Outcomes/NextTasks.swift`, `Sources/brahma/NextCommand.swift`.
 - Modify:
   - `ShowRouting.swift`: `ShowKind.next`.
   - `Ask.swift`: `AskKind.next`, which is reserved, with the title "Next task".
   - `Concierge.swift`: `ConciergePrompt.nextSystem` and `nextInput`.
-  - `ShowRequests.swift`: `answerShow` accepts `options` and `recommended` only for `.next`.
-  - The concierge `show` tool schema in `CollabTools.swift`.
+  - `CollabTools.swift`: the concierge-only `propose_next` tool (revision above). The `show` schema and `answerShow` are unchanged.
   - `InboxCommands.swift`: `choose`.
-- Test: `Tests/BrahmaCoreTests/Outcomes/NextTasksTests.swift`, `Tests/BrahmaCLITests/NextCommandTests.swift`.
+- Test: `Tests/BrahmaCoreTests/Outcomes/NextTasksTests.swift`, `Tests/BrahmaCoreTests/Outcomes/NextCommandTests.swift`.
 
 **Interfaces:**
 - `Store.requestNextTasks(companyId:owner:) throws -> ShowRequest`. It refuses while a `next` ask is pending.
@@ -601,7 +701,7 @@ O0 changes no product code.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(core|cli): What next — concierge options filed by the engine as one owner-only ask; the pick becomes a backlog item (spec §6.6, decision 8)`.
 
-**Size:** M.
+**Size:** L (raised in review).
 
 ---
 
@@ -634,7 +734,7 @@ O0 changes no product code.
 - Modify:
   - the preview supervisor: set `everRan` on the first `running` state;
   - `Store+Asks.swift`: `companyIsSmall` becomes `internal`.
-- Test: `Tests/BrahmaCoreTests/Outcomes/SetupChecklistTests.swift`, `Tests/BrahmaCLITests/SetupCommandTests.swift`.
+- Test: `Tests/BrahmaCoreTests/Outcomes/SetupChecklistTests.swift`, `Tests/BrahmaCoreTests/Outcomes/SetupCommandTests.swift`.
 
 **Steps:**
 - [ ] **Step 1: Write the failing tests.**
@@ -678,7 +778,7 @@ O0 changes no product code.
 **Files:**
 - Create: `Sources/BrahmaCore/Outcomes/OutcomeSummary.swift`, `OutcomeTimeline.swift`, `Sources/brahma/ResultsCommand.swift`.
 - Modify: `OwnerTools.swift` (`results`).
-- Test: `Tests/BrahmaCoreTests/Outcomes/OutcomeSummaryTests.swift`, `OutcomeTimelineTests.swift`, `Tests/BrahmaCLITests/ResultsCommandTests.swift`.
+- Test: `Tests/BrahmaCoreTests/Outcomes/OutcomeSummaryTests.swift`, `OutcomeTimelineTests.swift`, `Tests/BrahmaCoreTests/Outcomes/ResultsCommandTests.swift`.
 
 **Steps:**
 - [ ] **Step 1: Write the failing tests.**
@@ -729,6 +829,12 @@ O0 changes no product code.
 
 ### Task O19: Red team, docs and the final gate
 
+> **Revision (design review, item 10).** **Hard-gated on G13 (`--ui-text-dump`, `seed-redteam.sh`) being on `main`.** The red team adds these checks:
+> - a client item reaches an agent's prompt only behind the relayed prefix and in an untrusted block;
+> - a client `@mention` wakes no one;
+> - a client opened in a workspace is refused;
+> - a merge of `.mcp.json` files an alert.
+
 **Files:**
 - Create: `scripts/seed-outcomes.sh` (a `seed-demo.sh` extension), `scripts/redteam-outcomes.sh`, and `.superpowers/sdd/planO/task-O19-report.md`.
 - Modify: `site/` docs: new pages for Results, Setup, Approvals, What next, Owner MCP (including the threat model's owner-facing advice from M3, M7 and M8), Replay export and Notifications. Also the CLI reference, regenerated with `scripts/site-cli-docs.sh`.
@@ -755,22 +861,23 @@ O0 changes no product code.
 | O0 | Re-baseline, frozen goldens, lint hooks | S | — | build only |
 | O1 | Migration, setting-change log | S | — | build only |
 | O2 | `ownerClient` role, client principal, pairing | M | yes | build only |
-| O3 | Owner MCP read tools, `serve` | M | yes | build only |
-| O4 | Client proposals | M | yes | build only |
+| O3 | Owner MCP read tools, `serve` | **L** | yes | build only |
+| O4 | Client proposals (client sender, born tainted, Confirm) | **L** | yes | build only (+ one Confirm button) |
 | O5 | Turn-config, canary, doctor hardening | S | yes | build only |
+| O5b | Merge-time alert on client config files | S | yes | build only |
 | O6 | Notification action policy | S | yes | build only |
-| O7 | Actionable notifications | M | yes | **[App]** |
+| O7 | Actionable notifications (gated on G9) | M | yes | **[App]** |
 | O8 | Replay scrub | M | yes | build only |
 | O9 | Replay export and CLI | M | yes | build only |
 | O10 | Export sheet | S | — | **[App]** |
 | O11 | Approval policy text and CLI | S | — | build only |
 | O12 | Approvals page | S | — | **[App]** |
-| O13 | What next, core and CLI | M | yes | build only |
+| O13 | What next, core and CLI | **L** | yes | build only |
 | O14 | What next UI | S | — | **[App]** |
 | O15 | Setup checklist and CLI | S | — | build only |
 | O16 | Setup card | S | — | **[App]** |
 | O17 | Results core, CLI and MCP tool | M | — | build only |
 | O18 | Results strip and chart | M | — | **[App]** |
-| O19 | Red team, docs, baselines | M | yes | **[App]** |
+| O19 | Red team, docs, baselines (gated on G13) | M | yes | **[App]** |
 
-Total: 20 tasks, 10 S and 10 M, about 2.5–3 weeks at Plan G's pace. "Build only" means the merge gate builds every target with Xcode, but the task's code and tests are core or CLI.
+Total: 21 tasks, 11 S, 7 M and 3 L, about 3–3.5 weeks at Plan G's pace. "Build only" means the merge gate builds every target with Xcode, but the task's code and tests are core or CLI.

@@ -1,6 +1,6 @@
 # Plan O — Owner outcomes: design spec
 
-**Status:** proposed (2026-12-12), awaiting the owner's answers to the open decisions below. Build order: cut from `main` **after Plan G (gated display) is merged**, or at the earliest after G1, G2 and G9 are on `main` (§13).
+**Status:** proposed (2026-12-12); revised after the design review of `280ad9c9` (§16). Awaiting the owner's answers to the open decisions below. Build order: cut from `main` **after Plan G (gated display) is merged**, or at the earliest after G1, G2 and G9 are on `main` (§13).
 **Motivating request:** the owner's seven ideas of 2026-12-12, drawn from a competitor review. None of them copies a competitor's naming, branding or look. Each is restated here in Brahma's own terms.
 **Implementation plan:** `docs/superpowers/plans/2026-12-12-planO-owner-outcomes.md`.
 **Convention:** every decision in this spec that was not taken from the owner is marked **(architect's call)**. A builder may not reopen one of these without a controller ruling.
@@ -33,22 +33,28 @@ Each question has a recommended answer. The plan is written to that answer. A di
    - **Alternative:** serve tainted bodies inside the untrusted block. This is more useful, but it hands web-sourced text to an unsandboxed agent. **Not recommended.**
    - Tasks affected: O3.
 3. **How much a proposal from the owner's client counts.**
-   - **Recommended:** it is owner-authored (`Sender.owner`, provenance `via <client name>`), but it is held to the agent bounds:
+   - **Recommended (revised after design review): client-authored, unverified until confirmed.** A proposal is **not** `Sender.owner`. `.owner` is fully trusted: `OwnerImpersonation` never flags it (`Taint.swift:673`), the work-notice digest prints `commented by @owner:` unwrapped (`Prompts.swift:188`), and an `@mention` in an owner comment wakes agents on in-progress items (`Store+WorkItems.swift:493`). Writing client text as the owner would launder whatever the owner's client read into owner-trusted text. Instead:
+     - a new non-privileged sender, `Sender.ownerClient(id)`, writes every proposal;
+     - every proposal is **born `taintedOrigin`**, whatever the session read. Agents see it with `TaintPolicy.relayedPrefix` and inside an `UntrustedBlock`, and an `@mention` in it is inert (no wake);
+     - it stays unverified until the owner presses **Confirm** in the app, which is the existing `vouchItem` path (`Sources/BrahmaCore/Refs/RefTaint.swift:69`), taking an `OwnerPrincipal`;
+     - per-process session taint is the floor: once the server has served any `UntrustedBlock` or `[tainted]` title, the process is marked tainted, and the confirm sheet names that reason;
      - an item lands in Backlog, with no check command, no assignee and no priority above normal;
-     - an ask is always routed to the owner, never to an autonomy preset, and may be only `other` (ordinary categories) or `info`;
-     - a comment is a plain item comment.
+     - an ask is always routed to the owner, never to an autonomy preset, and may be only `other` (ordinary categories) or `info`. It is never actionable from a notification;
+     - a comment is a plain item comment, under the rules above.
    - Nothing the client files can approve, merge, deploy, grant, vouch, purge or read a secret.
    - Tasks affected: O4.
 4. **Owner-client quotas.**
-   - **Recommended:** per client, per company-active day: 20 items, 40 comments, 5 asks and 600 read calls. Past a quota the tool says so and refuses.
+   - **Recommended:** per client, per company-active day: 20 items, 40 comments, 5 asks and 600 read calls. **Unconfirmed proposals count against the quota** (revised: a confirm never refunds it). Past a quota the tool says so and refuses.
    - Tasks affected: O4.
 5. **Which Inbox asks get Approve and Deny buttons on a macOS notification.**
-   - **Recommended:** only asks that pass `NotificationActionPolicy` (§6.2.2), which is roughly "low- and medium-stakes decisions":
-     - the kind is `other`, `boost` or `sprintPlan`;
+   - **Recommended (revised after design review):** an **opt-in** setting, "Decide from notifications", **off by default**. When it is on, only asks that pass `NotificationActionPolicy` (§6.2.2) get the buttons:
+     - the kind is `other` only (`sprintPlan` and `boost` were dropped in review);
      - the category is ordinary (not in `ReservedMatters`), the risk is not `high`, and the class is not `goalChanging`;
-     - the ask is untainted, its document is unchanged, and it is not a quarantine or main-accept ask.
-   - Everything else gets only **Open in Brahma**. That covers deploys, releases, grants, spend, outbox, extensions, staffing, gate kinds (`prd`, `architecture`) and engine alerts.
+     - `ask.taintedOrigin` is false (a new column, set when the ask is filed; §7), its document is unchanged, and it is not a quarantine or main-accept ask;
+     - it was not filed by an owner client (`viaClientId == nil`).
+   - Everything else gets only **Open in Brahma**. That covers deploys, releases, grants, spend, outbox, extensions, staffing, gate kinds (`prd`, `architecture`, `sprintPlan`), boosts, engine alerts and client-filed asks.
    - An action needs the Mac unlocked (`UNNotificationActionOptions.authenticationRequired`).
+   - The version token hashes the rendered notice text together with a per-post nonce held only in the app's memory (§6.2.1).
    - Tasks affected: O6, O7.
 6. **Approvals from a phone (later phase; design only in Plan O).**
    - **Recommended:** Phase 2 is a **local-network companion app**:
@@ -72,7 +78,10 @@ Each question has a recommended answer. The plan is written to that answer. A di
      - The owner sees the exact bytes in a preview before anything is written.
    - Tasks affected: O8, O9, O10.
 8. **"What next?" trigger.**
-   - **Recommended:** manual only. The owner presses **What next?** on Mission Control, or runs `brahma next <company>`. At most one open "what next" ask per company.
+   - **Recommended (revised after design review):** manual only. The owner presses **What next?** on Mission Control, or runs `brahma next <company>`.
+     - At most one open "what next" per company. That counts an open `next` ask **and** a `.next` show request still waiting or running.
+     - At most 3 requests per company per day.
+     - The picked item is authored by the concierge and recorded as "chosen by the owner in A-<n>"; it is not owner-authored text.
    - **Alternative:** also file one automatically when the backlog has no Ready or In-progress item for a day. That spends usage without being asked. **Not recommended for v1.**
    - Tasks affected: O13, O14.
 9. **Setup checklist on the CLI.**
@@ -211,15 +220,20 @@ All new engine logic lives in a new folder, `Sources/BrahmaCore/Outcomes/`. It i
 #### 6.1.1 Shape
 
 - **Command.** `brahma owner-mcp` is a new top-level command group:
-  - `pair --client <name>`: owner shell. It creates a client, prints its token **once**, and prints the `claude mcp add` line to paste;
+  - `pair --client <name>`: owner shell. It creates a client, stores its token in the Keychain, and prints the `claude mcp add` line to paste. That line holds **no secret** (§6.1.1 Token);
   - `list`: shows clients, last use and call counts;
   - `revoke <name>`;
   - `serve`: the stdio server the client starts. `serve` is the default when stdin is not a TTY.
 - **Transport.** stdio only (owner decision 1). There is no socket, no port and no file the server listens on.
-- **Token.** 32 random bytes, hex.
-  - The client's MCP config passes it as `BRAHMA_OWNER_CLIENT_TOKEN`.
-  - The Keychain holds only its SHA-256, under service `brahma.owner-client.<id>`, through a new `OwnerClientKeyStore`. It has the shape of `PlatformOwnerKeyStore`, and the same `file` store is allowed only for temp homes.
-  - The database row (`ownerClient`, §7) holds the id, the name, `createdAt`, `revokedAt`, `lastUsedAt` and the per-day counters. It never holds the token or its hash **(architect's call: a database copy would let anyone with read access to the data home test guesses offline; the Keychain item is denied to sandboxed turns)**.
+- **Token (revised after design review: the location is fixed).** 32 random bytes, hex, held **in the Keychain only**.
+  - It is a generic password item, service `brahma.owner-client`, account `<client id>`, with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and no iCloud sync, through a new `OwnerClientKeyStore` in `BrahmaKeychain`. The temp-home `file` store follows `PlatformOwnerKeyStore`'s rule and is refused for the default home.
+  - The client's MCP config names only the client: `claude mcp add --scope user brahma-owner -- brahma owner-mcp serve --client <name>`. The `serve` process fetches the token by that name. **No token is passed through `-e`, the environment, `~/.claude.json` or shell history.**
+  - Why the Keychain, not a 0600 file under `~/Library/Application Support/Brahma/owner-clients/`:
+    - **Sandboxed turns:** both are out of reach. The Keychain services and `/usr/bin/security` are denied (`SeatbeltProfile.swift:48,77`), and so is the data home.
+    - **Workspace and Full turns:** both are equally reachable from an unsandboxed process of the same user. Neither is a wall there; the §6.1.4 guard is.
+    - **Elsewhere the Keychain is strictly better:** it is not copied by file backups, dotfile sync or a support bundle, and it is locked with the session.
+    - So the token proves "this user's unlocked session, outside every turn". It is a revocation handle and an audit identity, not a boundary against same-user code (M12).
+  - The database row (`ownerClient`, §7) holds the id, the name, `createdAt`, `revokedAt`, `lastUsedAt`, `sessionTainted` and the per-day counters. It never holds the token or a hash of it.
 - **Tool surface** (`OwnerTools: MCPToolProviding`; `CompanyTools` is not touched):
 
 | Tool | Kind | Engine path | Notes |
@@ -229,9 +243,9 @@ All new engine logic lives in a new folder, `Sources/BrahmaCore/Outcomes/`. It i
 | `search` | read | `GlobalSearch` with `text: .visible(gate)` | the vault-blanked search (Ruling 57); no hit with a nil gate |
 | `open` | read | `RefResolver` as `.owner` | item, ask, release, `AR-n`; bodies of tainted refs withheld (decision 2) |
 | `results` | read | `OutcomeSummary` (O17) | the Results strip as JSON |
-| `file_item` | propose | `Store.proposeItemFromClient` → `createWorkItem(by: .owner, …)` with bounds | decision 3 |
-| `file_ask` | propose | `Store.fileClientAsk` → `propose(… by: .owner …)` with `ownerRoleOverride: .approve` | `other` (ordinary category) or `info` only |
-| `comment` | propose | `Store.commentWorkItem(id:by: .owner, text:)` (`Store+WorkItems.swift:493`) plus `viaClientId` | plain comment, ≤ 4 000 characters |
+| `file_item` | propose | `Store.proposeItemFromClient` → `createWorkItem(by: .ownerClient(id), …)`, born `taintedOrigin`, with bounds | decision 3 |
+| `file_ask` | propose | `Store.fileClientAsk` → `propose(… by: .ownerClient(id) …)` with `ownerRoleOverride: .approve`, `taintedOrigin: true` | `other` (ordinary category) or `info` only |
+| `comment` | propose | `Store.commentWorkItem(id:by: .ownerClient(id), text:)` (`Store+WorkItems.swift:493`): relayed prefix, untrusted block, mentions inert | plain comment, ≤ 4 000 characters |
 
 - **What is deliberately missing:** approve, reject, answer, acknowledge, rescind, merge, `main accept`, deploy, rollback, grants, access presets, autonomy, modes, secrets, vouch, purge, resources, export, STOP, hire, fire. There is no tool for any of these, and the Store APIs behind them refuse an `ownerClient` process anyway (§6.1.3).
 
@@ -244,6 +258,7 @@ All new engine logic lives in a new folder, `Sources/BrahmaCore/Outcomes/`. It i
 - Engine words (statuses, counts, refs such as `INITE-3` and `A-2`) are plain fields, so the client can act on them without parsing a block.
 - **The whole response text is gated once more** before it is written. A hit there replaces the response with `{"error":"withheld: the response held a stored secret"}` **(architect's call: the same "gate the exact output" rule as C2b)**.
 - Tainted refs (`RefTaint`, `WorkItem.taintedOrigin`, tainted messages) are served as a title marked `[tainted]` and `body: null, withheld: "tainted"` (decision 2).
+- **Session taint.** The first response that carries an `UntrustedBlock` or a `[tainted]` title sets `ownerClient.sessionTainted` for the process, and it stays set (sticky). Every later proposal records it as its taint source, which the confirm sheet shows.
 
 #### 6.1.3 Process role and principal
 
@@ -251,6 +266,7 @@ All new engine logic lives in a new folder, `Sources/BrahmaCore/Outcomes/`. It i
   - `OwnerPrincipal.mint` refuses in it.
   - `ProcessRole.refuseInAgentProcess()` (renamed internally to `refuseUnlessOwnerProcess`, with the old name kept as a forwarding alias so no call site changes) refuses in it.
   - Every existing owner-only Store API therefore refuses inside `brahma owner-mcp serve`, with no change at its call site.
+- **`Sender.ownerClient(id)`** is a new sender case. It is never privileged: `OwnerImpersonation` treats it like an agent, prompts render it as `@client:<name>` behind `TaintPolicy.relayedPrefix` and in an `UntrustedBlock`, and its `@mentions` never wake anyone. Every `switch` over `Sender` must handle it explicitly; a `default:` that grants owner behaviour fails review.
 - The proposals go through a new principal type, `OwnerClientPrincipal`. It has no public initializer and is minted only by `OwnerClientPrincipal.mint(token:paths:store:)` after every check in §6.1.4. The three proposal APIs take it, and **no other API does** **(architect's call)**.
 - A source lint test (`OwnerToolsLintTests`) fails if `Sources/BrahmaCore/MCP/OwnerTools.swift` or `Sources/BrahmaCore/Outcomes/ClientProposals.swift` mentions `OwnerPrincipal`, `ownerDecide`, `ownerAnswer`, `acknowledge(`, `approveAccess`, `revokeGrant`, `setAutonomy`, `vouch`, `purge`, `provideSecret` or `knownSecretValues(` outside the gate read.
 
@@ -259,10 +275,11 @@ All new engine logic lives in a new folder, `Sources/BrahmaCore/Outcomes/`. It i
 1. `OwnerShellGuard.refusal(environment:ancestors:runningTurnPids:)` is nil, with `Store.recordedTurnLeaders(paths:)` as the running turns. This refuses on `BRAHMA_AGENT_ID`, `BRAHMA_TURN_MARK` or `BRAHMA_TURN_TOKEN`, or when a running turn is an ancestor.
 2. `ProcessRole` is set to `.ownerClient` **before** any Store opens (the mirror of `MCPCommand.swift`'s `enterAgentProcess`).
 3. `OwnerKey.databaseIsInsideHome(paths:)`: the database is the data home's own file, not a link.
-4. `BRAHMA_OWNER_CLIENT_TOKEN` is present and 64 lowercase hex characters, and its SHA-256 equals the Keychain hash of a client whose `revokedAt` is nil. The comparison is constant-time.
+4. `--client <name>` names a client whose `revokedAt` is nil, and the Keychain holds its token (a 64-hex item). The item is read by the `serve` process itself; it never crosses a pipe or an environment.
 5. The data home is not inside any workspace (`DataHomeGuard.validate`).
+6. **Workspace check (config injection).** The process's working directory, and every root the client reports (MCP `roots/list`, asked at `initialize` when the client advertises roots), must lie outside every company workspace and outside the data home. The comparison is resolved and as given, as in `DataHomeGuard`. A client opened inside a workspace is refused with `brahma owner-mcp: refusing to serve a client opened inside a company workspace (<slug>)`, because that client may have loaded the workspace's agent-authored `.mcp.json`, `.claude/**` or `CLAUDE.md`. A `roots/list_changed` notification re-runs the check.
 
-Checks 1–4 run again on **every** tool call: a turn may have started under the server since it launched, and a client may have been revoked. The re-check runs as `MCPServer.beforeCall`, together with `prepareForToolCall`'s secret reload.
+Checks 1, 3, 4 and 6 run again on **every** tool call: a turn may have started under the server since it launched, and a client may have been revoked. The re-check runs as `MCPServer.beforeCall`, together with `prepareForToolCall`'s secret reload.
 
 #### 6.1.5 Threat model
 
@@ -281,34 +298,38 @@ Checks 1–4 run again on **every** tool call: a turn may have started under the
 
 | # | Threat | Mitigation | Test |
 |---|---|---|---|
-| M1 | An agent's `claude` loads the owner server as an MCP tool | Turns run with `--strict-mcp-config` and an engine-compiled config (`TurnProfile.swift:384`). The owner server is never in it. `ConfigParityTests` gains an assertion that no compiled turn config names `owner-mcp` | O5 `TurnConfigNeverNamesOwnerServer` |
+| M1 | An agent's `claude` loads the owner server as an MCP tool | Turns run with `--strict-mcp-config` and an engine-compiled config (`TurnProfile.swift:384`). The owner server is never in it. `TurnProfileTests`, `SettingsCompilerTests` and `ConciergeTests` gain an assertion that no compiled turn config names `owner-mcp` (there is no `ConfigParityTests`) | O5 `TurnConfigNeverNamesOwnerServer` |
 | M2 | An agent's Bash runs `brahma owner-mcp serve` (Sandboxed profile) | The sandbox denies the data home and the Keychain services. The turn variables are set, so check 1 refuses. Ancestry refuses too | O5 `OwnerServerRefusedInTurn` (env, ancestry); canary probe `owner-mcp-denied` |
-| M3 | The same on the Workspace or Full profile (Bash not sandboxed) | Check 1 still refuses on the variables and the ancestry. An agent that scrubs its environment and double-forks out of the tree still needs the token, which lives only in the owner's client config, not in the data home. **Residual:** on Workspace and Full the owner's home directory is readable, so a determined agent could read the client's config. The blast radius is then bounded by the anti-goals: it can only **propose**, which an agent can already do through its own tools, plus read owner-only facts (A5). Doctor warns when any company runs a Workspace or Full profile while an owner client is paired | O5 `ProposalsAreBoundedLikeAnAgent`; doctor item `owner-client-weak-profile` |
+| M3 | The same on the Workspace or Full profile (Bash not sandboxed) | Check 1 still refuses on the variables and the ancestry. An agent that scrubs its environment and double-forks out of the tree can then reach the Keychain item as the same user. **Residual:** on Workspace and Full there is no wall between an agent's unsandboxed shell and the owner's session. The blast radius is bounded: it can only **propose**, every proposal is born tainted and unverified under `Sender.ownerClient`, so it carries less weight than an agent's own tool call; and it can read owner-only facts (A5). Doctor warns when any company runs a Workspace or Full profile while an owner client is paired | O5 `ProposalsAreBoundedLikeAnAgent`; doctor item `owner-client-weak-profile` |
 | M4 | Approval through the server (A1) | There is no tool. `ProcessRole.ownerClient` makes every owner-only API refuse. `OwnerClientPrincipal` is accepted by three APIs only. The lint is in §6.1.3 | O2 `EveryOwnerApiRefusesOwnerClientRole` (an enumerated list of every API that calls `refuseInAgentProcess`); `OwnerToolsLintTests` |
 | M5 | Secret read (A2) | There is no secrets tool. Every string field and the whole response are gated against the current values, which are reloaded before each call | O3 `ValueStoredLaterIsWithheldInEveryTool`; red team |
 | M6 | A search oracle for secrets | Search runs only on the visible text (`text: .visible(gate)`, Ruling 57). A gate that can't be read returns no hits | O3 `SearchIsNotAnOracle` |
 | M7 | Prompt injection of the owner's client through agent or web text (T2→T4→A4) | Every agent string is in an `UntrustedBlock`. Tainted bodies are withheld. Tool descriptions tell the client that block content is data. **Residual:** Brahma cannot control what the owner's client does with data. The pairing output and the docs say so, and recommend running the client outside company workspaces | O3 `AgentTextAlwaysWrapped`, `TaintedBodyWithheld` |
-| M8 | Agent-authored `.mcp.json` or `.claude/settings.json` in `main` configures the owner's client when it is opened in a workspace | Not new to Plan O, but more valuable with a paired client. `doctor` gains `workspace-client-config`: it warns when any company's `main` holds `.mcp.json`, `.claude/` or `CLAUDE.md` changes since the owner last reviewed them. Pairing prints the advice to register the server at user scope and to decline project servers in company workspaces | O5 `DoctorFlagsClientConfigInMain` |
-| M9 | Token theft from the Keychain | Only the hash is stored. Sandboxed turns are denied the Keychain service (`SandboxCanary` probe extended). A stolen hash cannot be replayed | O2 `TokenHashOnly`, `TokenNeverPrinted` (pairing prints it once; `list` never does) |
+| M8 | Agent-authored `.mcp.json`, `.claude/**` or `CLAUDE.md` in `main` configures the owner's client when it is opened in a workspace | Three layers (revised after design review): (1) `serve` refuses when the client's cwd or roots are inside a workspace or the data home (§6.1.4 check 6); (2) **the engine raises an owner alert at merge**: when a landing batch adds or changes `.mcp.json`, anything under `.claude/`, or any `CLAUDE.md`, the merge path files an `engineAlert` ask naming the item and the files (O5b); (3) `doctor` gains `workspace-client-config` as an extra warning. Pairing prints the advice to register the server at user scope | O5 `ServeRefusedInsideWorkspace`; O5b `MergeAlertsOnClientConfig`; O5 `DoctorFlagsClientConfigInMain` |
+| M9 | Token theft | The token exists only in the Keychain, `ThisDeviceOnly`; it is never printed, never in the client config, the environment or shell history. Sandboxed turns are denied the Keychain service (`SandboxCanary` probe extended) | O2 `TokenNeverLeavesKeychain` (pair output, `list`, `~/.claude.json` line, database and home scans), `TokenNeverPrinted` |
 | M10 | Flooding the backlog or Inbox (A3) | The quotas (decision 4), counted in `ownerClient`'s day counters. Items land in Backlog only. Asks are capped by the existing `AskQuota` as well | O4 `QuotaRefuses` |
-| M11 | A forged `Sender.owner` from the client path | Proposals are written as `Sender.owner` with a non-null `viaClientId`. `refuseForgedOwner` (`OwnerPrincipal.swift:24`) is extended: a `.owner` sender in an `ownerClient` process is accepted **only** by the three proposal APIs, which carry `OwnerClientPrincipal` | O4 `ForgedOwnerRefusedOutsideProposals` |
+| M11 | Taint laundering: client text becoming owner-trusted text | Proposals are written as `Sender.ownerClient(id)`, never `.owner`, and born `taintedOrigin`. `refuseForgedOwner` (`OwnerPrincipal.swift:24`) refuses **every** `.owner` sender in an `ownerClient` process. Only the owner's **Confirm** in the app (`vouchItem`, `OwnerPrincipal`) clears the taint | O4 `ClientProposalNeverOwnerSender`, `ClientTextRelayedToAgents`, `MentionsInertUntilConfirmed`, `ConfirmClearsTaint` |
+| M13 | The client's session read agent or web text, then proposes | Per-process session taint (sticky) is recorded as the floor taint source of every later proposal (§6.1.2) | O4 `SessionTaintIsFloor` |
 | M12 | A local process of the same user (T3) | Out of scope as a boundary: such a process can already run `brahma` as the owner. The token adds a step but is not claimed to stop it | documented |
 
 ### 6.2 Approvals away from the desk, v1: actionable notifications (idea 7)
 
 #### 6.2.1 Flow
 
-1. `NoticeDelivery.plan` stays as it is. The app's poster builds a `GatedNotice` (G9) for each due ask.
-2. The engine computes `NotificationActionPolicy.decide(ask:release:documentChanged:tainted:pack:)` → `.actionable(version)` or `.openOnly(reason)`.
-   - `version` is `"\(ask.id):\(ask.updatedAt.timeIntervalSince1970):\(ask.detailsHash ?? "-")"`.
+0. Nothing here runs unless the owner turned on "Decide from notifications" (`ownerSettings.notificationActions`, default **off**; §7). While it is off, every notice is `.openOnly`.
+1. `NoticeDelivery.plan` stays as it is. The app's poster builds a `GatedNotice` (G9) for each due ask. **This task is hard-gated on G9 being merged.**
+2. The engine computes `NotificationActionPolicy.decide(ask:release:documentChanged:pack:engineStopped:enabled:)` → `.actionable(askVersion)` or `.openOnly(reason)`.
+   - `askVersion` is `"\(ask.id):\(ask.updatedAt.timeIntervalSince1970):\(ask.detailsHash ?? "-")"`.
+   - The poster then makes the **post token**: `SHA-256(askVersion ‖ notice.title.text ‖ notice.body.text ‖ nonce)`, where `nonce` is 32 random bytes kept only in the app's memory, keyed by the notification's request id. The token goes into `userInfo`; the nonce never leaves the process. An app restart forgets every nonce, so an old banner can only open the app.
 3. An actionable notice gets the category `brahma.ask.decide`, with two actions:
    - **Approve** (`.authenticationRequired`);
    - **Deny** (`.authenticationRequired`, `.destructive`).
 
    Any other notice gets `brahma.ask.open`, with **Open in Brahma** only.
-4. On an action, the delegate calls `AppModel.decideFromNotification(askId:version:approve:)`. That method:
+4. On an action, the delegate calls `AppModel.decideFromNotification(requestId:askId:token:approve:)`. That method:
    - re-reads the ask and runs `NotificationActionPolicy.decide` **again** against the current state;
-   - refuses unless the policy is still `.actionable` with the **same** `version`, so an ask edited since the banner was posted can't be approved from the stale banner;
+   - re-renders the notice text with the current gate, and recomputes the post token with the nonce held for `requestId`;
+   - refuses unless the policy is still `.actionable` and the token matches, so an ask edited since the banner was posted, or a banner whose text would now render differently, can't be decided from;
    - then calls the existing `decide(askId:approve:note:acknowledgeChange: false)`. That is the same `ownerAct` and `ownerDecide` the Inbox button uses, under the app's own minted principal.
 5. On any refusal, the app opens on the ask (`SelectTarget.ask(id:)`) and shows one engine line: `Not decided from the notification: <reason>. Decide it here.`
 6. Each decision made from a notification writes an `activityEvent` of kind `approval`, with the engine text `decided from a notification`. The ask's `decidedBy` stays `owner`: the decision is the owner's.
@@ -317,12 +338,14 @@ Checks 1–4 run again on **every** tool call: a turn may have started under the
 
 `.actionable` only when **all** of these hold. Anything else is `.openOnly`, with the first failing reason **(architect's call: an allowlist, not a denylist)**:
 - `ask.status == .pendingOwner`;
-- `ask.kind` ∈ {`other`, `boost`, `sprintPlan`} (owner decision 5);
+- the setting `notificationActions` is on;
+- `ask.kind == .other` (owner decision 5, revised);
+- `ask.viaClientId == nil` (a client-filed ask is never actionable; its banner reads "from your client <name>");
 - `!ReservedMatters.isReserved(ask.category, extra: pack.reservedCategories)`;
 - `ask.risk != .high` and `ask.decisionClass != .goalChanging`;
 - `ask.proposedGrant == nil`, no release is attached, and `Store.quarantineRef(of: ask) == nil`;
 - `documentChanged == false` (the app path would need `acknowledgeChange`);
-- the requester's session and the ask's item are untainted (`Store.isAskTainted`, a new read that combines the item's `taintedOrigin`, the requester's open taint and `taintHold`).
+- `ask.taintedOrigin == false`. This is a new column set **when the ask is filed** (§7), from the requester's session taint and the ask's item at that moment; the policy reads the column, never the requester's taint now, which may have changed since.
 
 #### 6.2.3 Threat model (notifications)
 
@@ -334,6 +357,8 @@ Checks 1–4 run again on **every** tool call: a turn may have started under the
 | N4 | Another app posts a look-alike notification | Only Brahma's own notification center delivers responses to Brahma's delegate. The response carries Brahma's own request identifier, and the ask id and version are re-validated against the database |
 | N5 | A secret value in the banner, which persists in Notification Center | `GatedNotice` (G9). A withheld title falls back to `Brahma: 1 item needs you in <company>`, and that notice is `.openOnly` **(architect's call: never act on what can't be shown)** |
 | N6 | Approval while the engine is stopped or held | `ownerDecide` already runs under the owner's STOP rules. The policy adds `engineStopped() == nil` as a precondition for `.actionable`, so a STOP shows Open only |
+| N7 | Phishing: a turn posts a look-alike banner | A Sandboxed turn can't: `osascript` and Apple events are denied (`SeatbeltProfile.swift:48,77`). **Residual:** a Workspace or Full turn can run `osascript -e 'display notification …'`. That banner comes from Script Editor, not Brahma, and its clicks can't reach Brahma's delegate, so it can't decide anything; it can only mislead the owner into opening something. The docs and the setting's help text say "Brahma's approvals come only from the Brahma app icon" |
+| N8 | An agent-written title on the lock screen | The notice **title** is engine text only (`Decision waiting in <company>`; the company name gated). The gated agent title is in the body, and the category sets `hiddenPreviewsBodyPlaceholder`, so with previews hidden when locked the lock screen shows only engine text |
 
 ### 6.3 Approvals from a phone (later phase: design and decision only)
 
@@ -385,8 +410,8 @@ Lines come from `Replay.timeline` (for items) and from `OutcomeTimeline` (for th
    Engine-word lines about a tainted item are kept (`INITE-3 merged`), and the title is replaced by `INITE-3 (title omitted: external)`.
 2. **Secrets.** `TextGate.final` on each line. A withheld line becomes `[withheld]` and is counted.
 3. **Paths.** Every absolute path is rewritten: the data home → `<brahma>`, each workspace → `<repo>`, `$HOME` → `~`, any other `/Users/<name>` → `~`, and any other absolute path → `<path>`. Paths are recognized with `SandboxPath` normalization, both resolved and as given, and the longest prefix wins.
-4. **Personal data.** Emails, phone numbers (E.164 and common national shapes), IPv4, IPv6 and MAC addresses → `<email>`, `<phone>`, `<ip>`, `<mac>`. Each URL → `<host>` (owner decision 7). The owner's own name, read from the macOS full user name and the git `user.name` the engine records, → `owner`.
-5. **Hidden characters.** `InvisibleMarkers.marked`, so a bidi trick shows as `⟦U+202E⟧`.
+4. **Personal data.** Emails, phone numbers (E.164 and common national shapes), IPv4, IPv6 and MAC addresses → `<email>`, `<phone>`, `<ip>`, `<mac>`. Each URL → `<host>` (owner decision 7). The owner's own name, read from the macOS full user name and the git `user.name` the engine records, → `owner`. **Host names (added in review):** this Mac's names (`ProcessInfo.hostName`, the local host name, the computer name, any `*.local` name) → `<this-mac>`, and any other bare host name that is not the kept production host → `<host>`.
+5. **Hidden characters.** `InvisibleMarkers.marked`, so a bidi trick shows as `⟦U+202E⟧`. `InvisibleMarkers` moves from `Sources/BrahmaAppModel/Refs/InvisibleMarkers.swift` to `Sources/BrahmaCore/Safety/InvisibleMarkers.swift`, with byte-identical output, so the core scrub can use it. `BrahmaAppModel` keeps its call sites through the import.
 6. **Second gate.** The rendered whole (HTML and JSON) passes `TextGate.holdsSecret` and `SecretScan` patterns. A hit **refuses the export**: the preview shows which line, and nothing is written **(architect's call: no partial export)**.
 
 The manifest is embedded in the file and also shown in the preview. It lists the subject, the generation time, the Brahma version, the counts per scrub rule, and the statement `Generated locally by Brahma. Redacted: stored secrets, paths, personal data, external text.` It never lists the scrubbed values.
@@ -395,12 +420,14 @@ The manifest is embedded in the file and also shown in the preview. It lists the
 
 - **One HTML file.**
   - Inline CSS only. No script, no external resource, no web font.
-  - `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`.
+  - `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">`. There is no image of any kind (`img-src data:` was dropped in review).
+  - Every company string is HTML-escaped (`&`, `<`, `>`, `"`, `'`) after scrubbing and before it is placed. No string is placed in an attribute, a `<style>` block or a comment.
   - The layout is plain: a summary, a timeline table and the manifest. The look follows Brahma's own design tokens (`BrahmaTheme`), not any other product's.
   - An optional sibling `.json` has the same content.
 - **Preview.**
   - The app shows the exact bytes in a `WKWebView` with JavaScript off and a content rule list that blocks every load.
   - The CLI writes the preview to `<data home>/tmp/replay-export-<id>.html` (0600), prints the manifest counts, and writes the target file only with `--yes` or after an interactive `y`. A non-TTY run without `--yes` refuses.
+  - **The bytes written are the in-memory buffer that was previewed**, compared by SHA-256 before the write. The tmp preview file is never read back.
 - **Write.** Through `ExportName.sanitize` and the existing C5 save path (`O_EXCL`, no link follow). The target must be outside every workspace and outside the data home (`DataHomeGuard` overlap logic).
 - **Audit.** A `replayExport` row records the subject, the manifest counts, the SHA-256 of the bytes and the time. It never records the path **(architect's call: the path names the owner's folders)**.
 
@@ -427,7 +454,8 @@ The CLI mirror is `brahma approvals <company>` (new). It prints sections 1–5 a
 ### 6.6 What next? (idea 4)
 
 1. **Request.** The owner presses **What next?** or runs `brahma next <company>`.
-   - The request is refused while a "what next" ask is open for the company. The refusal names the ask, as `A-<n>`.
+   - The request is refused while a "what next" is open for the company: a pending `next` ask, **or** a `.next` show request that is still open or running (revised). The refusal names it, as `A-<n>` or `S-<n>`.
+   - It is also refused past 3 requests per company per day (`NextTasks.dailyCap`).
    - Otherwise the engine creates a `ShowRequest` with `kind: .next`, `target: .concierge`.
 2. **Input.** `ConciergePrompt.nextInput(company:)` builds the input. Each part is an `UntrustedBlock` gated as in `ConciergePrompt.block`:
    - the goal;
@@ -438,10 +466,9 @@ The CLI mirror is `brahma approvals <company>` (new). It prints sections 1–5 a
 
    The system prompt is a new byte-stable constant, `ConciergePrompt.nextSystem`. It asks for two or three options, each a title (≤ 80 characters), a reason (≤ 300 characters) with `[n]` citations, the refs it relies on, and one marked recommended.
 3. **Answer.**
-   - The concierge answers with its existing `show` tool. For a `.next` request only, `show` accepts `options: [{title, why, refs}]` (2…3) and `recommended: Int`.
-   - Any other request with `options` is refused, and so is a `.next` request without them.
+   - **Revised after design review:** the shared `show` schema is **not** changed (that would break `CompanyToolsUnchanged`). Instead a concierge-only tool variant, `propose_next(options: [{title, why, refs}], recommended: Int)`, is offered **only** by the concierge's server and **only** for a run whose request has `kind: .next`. For such a run `show` is not offered, so the run has exactly one way to answer.
    - `CitationCheck.verify` runs on each option's `why` against its own refs.
-   - This is not a new power: `show` already posts cited text to the owner **(architect's call)**.
+   - It is not a new power: like `show`, it only delivers cited text to the owner; the engine decides what happens with it **(architect's call)**.
 4. **Filing.** The **engine** (`Store.fileNextTasksAsk`) files **one** ask:
    - kind `next`: a new reserved `AskKind`, titled "Next task". Reserved means owner-only under every preset;
    - requester `system`;
@@ -451,7 +478,7 @@ The CLI mirror is `brahma approvals <company>` (new). It prints sections 1–5 a
 
    If the concierge run was tainted (`conciergeRun.taintSource`) or any cited ref is tainted, the ask is marked tainted, and an option chosen from it creates a tainted-origin item.
 5. **Choice.**
-   - `Store.ownerChoose(askId:option:owner:)` takes an `OwnerPrincipal`. It answers the ask (`ownerAnswer` with the label) and creates a Backlog item through `createWorkItem(by: .owner, …)`:
+   - `Store.ownerChoose(askId:option:owner:)` takes an `OwnerPrincipal`. It answers the ask (`ownerAnswer` with the label) and creates a Backlog item **authored by the concierge** (`createWorkItem(by: .agent(ConciergeCaps.agentId), …)`, through an engine-internal path; the concierge itself never calls it), with an item event `chosen by the owner in A-<n>`. The owner's choice does not turn concierge text into owner-authored text (revised):
      - the title is the option title;
      - the description is the reason plus `Suggested in A-<n>; sources: <refs>`;
      - `taintedOrigin` is set per step 4;
@@ -506,11 +533,19 @@ The strip polls with the snapshot (`AppModel.refreshSnapshot`). It never runs a 
 | `ownerClientCall` | `id` PK, `clientId`, `companyId`, `tool`, `outcome` (`ok`/`refused`/`error`), `ref` (the created ref, if any), `createdAt`; pruned after 30 days | the server | `owner-mcp list --calls`, replay |
 | `replayExport` | `id` PK, `companyId`, `subject` TEXT (engine words: `items:INITE-3,INITE-5` or `week:2026-12-07`), `counts` JSON, `sha256`, `createdAt` | the export path | Settings → Exports |
 | `workItem.viaClientId` | TEXT NULL | `proposeItemFromClient` | item card ("filed via <client>") |
-| `ask.viaClientId` | TEXT NULL | `fileClientAsk` | Inbox card |
+| `ask.viaClientId` | TEXT NULL | `fileClientAsk` | Inbox card, `NotificationActionPolicy` |
+| `ask.taintedOrigin` | BOOLEAN NOT NULL DEFAULT 0 | every ask filing path, from the requester's session taint and the item at filing time (revised) | `NotificationActionPolicy`, Inbox marker |
+| `ownerClient.sessionTainted` | BOOLEAN NOT NULL DEFAULT 0 (in `ownerClient`) | the server, sticky per process | proposal taint source |
+| `ownerSettings.notificationActions` | BOOLEAN NOT NULL DEFAULT 0 | Settings (owner) | the poster |
+| `nextRequestDay` | `companyId`, `day` TEXT, `count` INTEGER; PK (`companyId`, `day`) | `requestNextTasks` | the daily cap |
 | `workItemEvent.viaClientId` | TEXT NULL | the client `comment` tool | item thread ("via <client>") |
 | `previewSurface.everRan` | BOOLEAN NOT NULL DEFAULT 0 | the preview supervisor | `SetupChecklist` |
 
 No existing column changes meaning. `AskKind.next` needs no schema change, because `kind` is free text.
+
+**Migration rules (revised after design review):**
+- The migration must pass DB-1's `MigrationFreezeTests` (`Tests/BrahmaCoreTests/MigrationFreezeTests.swift` on `db1-build`): literal SQL only, allowlisted column types only.
+- `"vO-outcomes"` is registered **last** in `Migrations.swift` at the time Plan O is cut, and is never reordered. X1's six `vX1-*` migrations and S's `vS-canary-auto` also append at the file's tail; those conflicts are textual only and are resolved by keeping registration order as merged.
 
 ## 8. CLI additions (all additive; no existing output changes)
 
@@ -521,8 +556,8 @@ No existing column changes meaning. `AskKind.next` needs no schema change, becau
 | `brahma next <company>` | yes | `asked the concierge; the options will arrive in your Inbox (S-<n>)` |
 | `brahma inbox choose <company> A-<n> <1-3> \| --none` | yes | `INITE-<k> created from A-<n>` |
 | `brahma replay-export <company> (--item KEY…  \| --week yyyy-MM-dd) --out FILE [--json] [--include-comments] [--keep-url] [--yes]` | yes | the manifest counts, then `wrote FILE (sha256 …)` |
-| `brahma owner-mcp pair --client NAME` / `list [--calls]` / `revoke NAME` | yes | token once, then the config line |
-| `brahma owner-mcp serve` | **no** owner key; §6.1.4 checks instead | JSON-RPC on stdout only |
+| `brahma owner-mcp pair --client NAME` / `list [--calls]` / `revoke NAME` | yes | the config line (no secret); the token stays in the Keychain |
+| `brahma owner-mcp serve --client NAME` | **no** owner key; §6.1.4 checks instead | JSON-RPC on stdout only |
 | `brahma results <company> [--json]` | yes | the four Results numbers and the turning points of the last 7 days |
 
 `brahma status` and `brahma replay` are not changed. A golden test pins each one byte-identical (O0).
@@ -550,7 +585,9 @@ No existing column changes meaning. `AskKind.next` needs no schema change, becau
 | E6 | `brahma owner-mcp` exists. Items, asks and comments can show "via <client>" | the item card, the Inbox card, replay |
 | E7 | **Export replay…** on an item and on a week | a sheet with a preview; `brahma replay-export` |
 | E8 | Setting changes and STOP show as turning points | the timeline |
-| E9 | Doctor gains `owner-client-weak-profile` and `workspace-client-config` | `brahma doctor` (new lines only) |
+| E9 | Doctor gains `owner-client-weak-profile` and `workspace-client-config` | `brahma doctor` (new lines only, `warn` at most: they never make `report.ok` false, `Doctor.swift:37`) |
+| E10 | A merge that changes `.mcp.json`, `.claude/**` or `CLAUDE.md` files an engine alert | Inbox |
+| E11 | Client proposals show "from your client <name> — unconfirmed" with a **Confirm** button | item card, Inbox |
 
 Every changed snapshot names its E-row in the commit message.
 
@@ -608,3 +645,34 @@ Every changed snapshot names its E-row in the commit message.
 ## 15. Re-baseline on merged `main` (O0 fills this in)
 
 (empty until O0)
+
+## 16. Revisions after design review (2026-12-12, review of `280ad9c9`)
+
+The controller adopted every change from the design review. Each one is folded into the sections above. This list is the index:
+
+1. **Taint laundering (blocker).** Client proposals are written as a new non-privileged `Sender.ownerClient(id)`, never `.owner`. They are born `taintedOrigin`, relayed to agents with `TaintPolicy.relayedPrefix` and an `UntrustedBlock`, and their `@mentions` are inert until the owner confirms in the app (`vouchItem`). Per-process session taint is the floor. Decision 3 is now "client-authored, unverified until confirmed" (§6.1.1–6.1.3, M11, M13).
+2. **Client asks are never actionable from a notification** (`viaClientId != nil → openOnly`). Their banner says "from your client <name>" (§6.2.2).
+3. **`ask.taintedOrigin`** is set at filing, and the policy reads it rather than the requester's current taint (§6.2.2, §7).
+4. **Notification actions:** `other` only; opt-in and off by default; the token hashes the rendered notice text and an app-held per-post nonce. Decision 5 is revised (§6.2.1).
+5. **Phishing residual and the lock screen** are stated (N7, N8).
+6. **Config injection:** `serve` refuses a client opened inside a workspace or the data home, and the engine files an owner alert at merge (O5b). The doctor warning stays as an extra (§6.1.4 check 6, M8).
+7. **Token location:** the Keychain only. The serve process fetches the token by client name, and nothing secret goes into `claude mcp add -e`, `~/.claude.json` or shell history (§6.1.1).
+8. **Replay:**
+   - `InvisibleMarkers` moves to Core;
+   - the written bytes are the previewed in-memory buffer, checked by SHA;
+   - a hostile-title escaping test;
+   - host-name scrubbing;
+   - no `img-src data:` (§6.4).
+9. **What next:**
+   - a concierge-only tool, `propose_next`, so the shared `show` schema is unchanged;
+   - "one open" counts in-flight requests;
+   - a daily cap of 3;
+   - the picked item is authored by the concierge, "chosen by the owner". Decision 8 is revised (§6.6).
+10. **Mechanics:**
+    - test paths are in `Tests/BrahmaCoreTests` (there is no CLI test target);
+    - the parity assertions go in `TurnProfileTests`, `SettingsCompilerTests` and `ConciergeTests`;
+    - O7 is hard-gated on G9, and O19 on G13;
+    - doctor items never flip `report.ok`;
+    - the migration passes DB-1's `MigrationFreezeTests` and is registered last;
+    - O3, O4 and O13 are resized to L.
+11. **Decision 4:** unconfirmed proposals count against the quota.
