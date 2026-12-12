@@ -134,7 +134,8 @@ import Glibc
     /// Live (spec §6.4.4: SSRF to any other local service is impossible at the kernel level): the built helper under the real
     /// `.helper(.loopbackHTTP)` policy gets an answer from the preview's port, while a second local server on another port
     /// gets no connection, even when the request names that port (the policy's `.loopbackConnect` is the preview's).
-    @Test(.serialized, .enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
+    @Test(.serialized, .enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"),
+          .enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip))
     func otherLocalServiceUnreachable() async throws {
         let scratch = try Scratch.homeDir().resolvedForSandbox
         let dataHome = scratch.appending(path: "home")

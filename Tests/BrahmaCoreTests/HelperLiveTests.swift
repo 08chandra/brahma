@@ -8,12 +8,28 @@ import Glibc
 @testable import BrahmaCore
 @testable import BrahmaSafety
 
+/// Whether the built helper lies outside every `SandboxBaseline.claudeTempPlaces` entry (resolved). Inside one (a build under
+/// `/private/tmp/claude-*`, as an agent's session scratch is) every helper profile denies reading the binary, so it cannot
+/// start: the live helper tests skip there with `skip`. Test-only (S9 fix round 1, item 6): production keeps refusing such a
+/// helper.
+enum LiveHelperPlace {
+    static var outsideClaudeTemp: Bool {
+        let helper = SandboxPath.resolve(HelperLiveTests.helperURL().path)
+        return !SandboxBaseline.claudeTempPlaces.contains { SandboxPath.isInside(helper, SandboxPath.resolve($0.path)) }
+    }
+
+    static let skip: Comment =
+        "the built brahma-helper is inside a Claude temp place (/private/tmp/claude-*), which every helper profile denies; build outside it to run the live helper tests"
+}
+
 /// Plan S Task S8 (spec §10.2, live sandbox): the built `brahma-helper` runs under the real `.helper(.selftest)` policy from
 /// `SandboxPolicyFactory`, through the real `SeatbeltHelperTransport`. It is denied the data home's database, a file under the
 /// owner's (denied) home, writes outside its call dir, a second loopback port and a denied tool; it is allowed its own
 /// `out/` and its one loopback port. Seatbelt-local (no model, no network beyond loopback), so not `BRAHMA_LIVE`-gated.
-@Suite(.scratch, .serialized, .enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
+@Suite(.scratch, .serialized, .enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"),
+       .enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip))
 struct HelperLiveTests {
+
     /// The built helper, among the built products beside this test bundle (where `swift build` puts `brahma` too). It never
     /// launches `brahma` itself, so it needs no CLI environment (`NoKeychainTests.everyCLISubprocessHelperUsesTheFileStore`).
     static func helperURL() -> URL { builtProduct(HelperBinary.name) }
