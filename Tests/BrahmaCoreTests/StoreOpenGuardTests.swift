@@ -76,6 +76,18 @@ import GRDB
         #expect(try Self.applied(path) == Migrations.migrator().migrations)
     }
 
+    /// DB1-R6: an agent's shell `brahma …` (BRAHMA_AGENT_ID set) never migrates under a running older engine.
+    @Test func cliPolicyRefusesForAgentShell() throws {
+        #expect(MigrationPolicy.forCLI(environment: [:]) == .apply)
+        #expect(MigrationPolicy.forCLI(environment: ["BRAHMA_AGENT_ID": "a1"]) == .refuseIfPending)
+        let path = try Self.oldDatabase()
+        let applied = try Self.applied(path)
+        #expect(throws: StoreError.self) {
+            try Store(path: path, migrations: MigrationPolicy.forCLI(environment: ["BRAHMA_AGENT_ID": "a1"]))
+        }
+        #expect(try Self.applied(path) == applied)
+    }
+
     @Test func applyStillMigratesOldDatabase() throws {
         let path = try Self.oldDatabase()
         let store = try Store(path: path, backupsDir: try tempDir().appending(path: "backups"))

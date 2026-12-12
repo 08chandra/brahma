@@ -23,6 +23,12 @@ public enum StoreError: Error, Equatable {
 /// hooks) pass `.refuseIfPending`: they migrate only a brand-new empty database, which has nothing to protect.
 public enum MigrationPolicy: Sendable {
     case apply, refuseIfPending
+
+    /// The CLI's policy: an owner's `brahma …` migrates (after its snapshot); an agent's shell (`BRAHMA_AGENT_ID` set) never
+    /// does, so it cannot migrate the database under a running older engine (DB1-R6).
+    public static func forCLI(environment: [String: String]) -> MigrationPolicy {
+        environment["BRAHMA_AGENT_ID"] == nil ? .apply : .refuseIfPending
+    }
 }
 
 extension StoreError: LocalizedError, CustomStringConvertible {
