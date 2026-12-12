@@ -612,6 +612,15 @@ import GRDB
             .appendingPathComponent("Sources/BrahmaApp")
         let files = FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }
             .filter { $0.pathExtension == "swift" } ?? []
+        // Ruling FW-B6-8 (2): nor does the model offer an ungated document render (`SafeMarkdown.load`, `document(for:)`).
+        let modelFiles = FileManager.default.enumerator(at: app.deletingLastPathComponent().appendingPathComponent("BrahmaAppModel"),
+                                                        includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "SafeMarkdown.swift" } ?? []
+        #expect(!modelFiles.isEmpty)
+        for file in files + modelFiles {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.contains("SafeMarkdown.load(") && !text.contains("document(for"), Comment(rawValue: file.lastPathComponent))
+        }
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             #expect(!text.contains("SafeMarkdown.render("), Comment(rawValue: file.lastPathComponent))

@@ -71,12 +71,6 @@ extension AppModel {
 
     public var selectedItem: WorkItem? { selectedItemKey.flatMap(item(key:)) }
 
-    /// The ask's document, rendered safely, or nil when the ask names none.
-    public func document(for row: InboxRow) -> Result<AttributedString, SafeMarkdownError>? {
-        guard let path = row.documentPath else { return nil }
-        return SafeMarkdown.load(documentPath: path, workspace: work.workspace)
-    }
-
     /// The org the new-company form would create, with the seat budget of the owner's plan tier.
     public func orgPreview(_ form: CompanyForm) -> OrgPreview? {
         form.preview(catalog: store.catalog, seatBudget: store.seatBudget())

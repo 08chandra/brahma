@@ -96,8 +96,9 @@ public enum SafeMarkdown {
     }
 
     /// Reads `documentPath` (relative to the workspace, or absolute) with symlinks followed, requires it to lie inside the
-    /// workspace and to be a small regular text file, and renders it.
-    public static func load(documentPath: String, workspace: String) -> Result<AttributedString, SafeMarkdownError> {
+    /// workspace and to be a small regular text file, and renders it. Ruling FW-B6-8 (2): ungated, so internal (tests only);
+    /// the app reads a document with `loadText` and renders it through `renderGated`.
+    static func load(documentPath: String, workspace: String) -> Result<AttributedString, SafeMarkdownError> {
         loadText(documentPath: documentPath, workspace: workspace).map { marked(render($0)) }
     }
 
