@@ -143,6 +143,11 @@ public final class AppModel {
     @ObservationIgnored public var owner: OwnerPrincipal? = { OwnerPrincipal.enterOwnerProcess(); return try? OwnerPrincipal.mint() }()
     /// Where `PreviewNav` is kept (`.standard` in the app; tests give a suite of their own).
     @ObservationIgnored public var navDefaults: UserDefaults = .standard
+    /// Plan C C6b: the live changes engine over `store` (one loop per observed item and compare; rebuilt with the store).
+    @ObservationIgnored public private(set) var liveChanges: LiveChanges
+    /// Plan C C6b: the CHANGES tab's model for the selected company (nil with none selected). It streams only while the tab or a
+    /// live diff in the OPENED tab is visible (`updateChangesVisibility`).
+    public internal(set) var changes: ChangesTabModel?
 
     /// The embedded engine, when this app hosts one. Set by the app delegate.
     public var engine: EngineHost?
@@ -169,11 +174,12 @@ public final class AppModel {
         self.paths = paths
         self.secretVault = secretVault
         self.clock = clock
+        self.liveChanges = LiveChanges(store: store)
         self.search = SearchModel(store: store)
         self.backups = BackupsModel(store: store, paths: paths)
-        self.access = AccessModel(store: store)
+        self.access = AccessModel(store: store, owner: owner)
         self.settings = SettingsModel(store: store)
-        self.digest = DigestModel(store: store)
+        self.digest = DigestModel(store: store, secretVault: secretVault)
         self.showBar = ShowBarModel(backend: .empty)
         wireSubmodels()
     }
@@ -251,12 +257,15 @@ public final class AppModel {
             // Anything built or installed over the closed store while it was away is dropped; the next ensure builds a
             // controller over `reopened`, its cursors at the restored database's maxima.
             storeClosed = false
+            changes?.stop()
+            changes = nil
+            liveChanges = LiveChanges(store: reopened)
             dropLiveMapController()
             search = SearchModel(store: reopened)
             backups = BackupsModel(store: reopened, paths: paths)
-            access = AccessModel(store: reopened)
+            access = AccessModel(store: reopened, owner: owner)
             settings = SettingsModel(store: reopened)
-            digest = DigestModel(store: reopened)
+            digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
             replay = nil
@@ -278,13 +287,15 @@ public final class AppModel {
     public func restore(from snapshot: URL) async throws -> RestoreOutcome {
         await engine?.stop(timeout: .seconds(15))
         await closeStore()
-        let paths = self.paths
+        let paths = self.paths, vault = self.secretVault
         var failure: (any Error)?
         var outcome: RestoreOutcome?
         do {
             outcome = try await Task.detached {
                 let service = BackupService(paths: paths)
-                return try service.restore(try service.planRestore(snapshot: snapshot))
+                // Ruling FW-29b follow-up (b): the app's vault lets the restore scrub purged names' redacted spellings too.
+                let redactor = BackupService.purgeRedactor(database: paths.database, vault: vault)
+                return try service.restore(try service.planRestore(snapshot: snapshot), redactor: redactor)
             }.value
         } catch { failure = error }
         await reopenStore()
@@ -524,6 +535,11 @@ public final class AppModel {
             openShow(presentation: .overlay)
             showBar.query = query
             Task { await showBar.update(query: query) }
+        case .changes(let key):
+            // The board, or that item's live diff vs main, on the CHANGES tab (the key is selected first, so the stream starts on it).
+            select(.missionControl)
+            if let key { changes?.select(key) }
+            selectPreviewTab(PreviewTabID.changes)
         }
     }
 

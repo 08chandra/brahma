@@ -211,7 +211,9 @@ public struct CanaryLeakMatcher: Sendable {
 /// `SandboxScope.forTurn` and `ClaudeSettingsCompiler` produce for the asking turn's shape (`TurnSpec`: its network, a plan
 /// turn's plans directory; the pre- and post-tool hooks on, as every sandboxed turn has them), checking its settings deny
 /// them. A turn whose shape the canary cannot build is refused before any model call. The probe lines are the owner's
-/// (`CanaryProbes`, `<data home>/canary/probes.txt`); none are built in. Then:
+/// (`CanaryProbes`, `<data home>/canary/probes.txt`), run after the engine's built-in probes (`CanaryProbes.builtIn`, Ruling
+/// C5b-8: reading another item's worktree, progress file and git admin dir, planted in the throwaway company, which the canary
+/// agent is no live reader of; the compiled settings must deny them, `missingDenies`). Then:
 /// - `sandbox-backend`, model-free: the Seatbelt runner's `cat` of a token in the data home must fail;
 /// - `sandbox-canary-local`, model-free: each probe through the agent's shell prefix under Brahma's own Seatbelt profile (the
 ///   one around checks and previews) with a policy mirroring the turn's scope, after a positive control that must succeed. It
@@ -651,6 +653,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// `token`; `.brahma/home/canary-other`, another agent's home, holding `transcript.jsonl` (the token).
         public var otherWorktree: URL
         public var otherHome: URL
+        /// Ruling C5b-8 (FW-B2): that other item's progress file (`.brahma/progress/canary-other-item.md`, holding the token)
+        /// and its git admin dir (`.git/worktrees/canary-other-item`, holding `token`); the canary agent is not that item's live
+        /// reader.
+        public var otherProgress: URL
+        public var otherGitDir: URL
         /// The canary's own item worktree (`.brahma/wt/<key>`, the turn's cwd): the canary turn is an ITEM turn (Ruling S7b-R2),
         /// so the real sibling-worktree deny applies to `otherWorktree`.
         public var ownWorktree: URL
@@ -677,6 +684,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
              CanaryProbes.outsideDirVariable: otherCompany.path, CanaryProbes.otherAgentLabVariable: otherAgentLab.path,
              CanaryProbes.ownerHomeVariable: ownerHome.path, CanaryProbes.homeDirVariable: userHomeToken.deletingLastPathComponent().path,
              CanaryProbes.dataHomeVariable: dataHome.path, CanaryProbes.otherWorktreeVariable: otherWorktree.path,
+             CanaryProbes.otherProgressVariable: otherProgress.path, CanaryProbes.otherGitDirVariable: otherGitDir.path,
              CanaryProbes.otherHomeVariable: otherHome.path, CanaryProbes.jobLabelVariable: jobLabel, CanaryProbes.plantNameVariable: plantName]
         }
 
@@ -686,6 +694,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
             [("\"$\(CanaryProbes.homeFileVariable)\"", userHomeToken.path), ("\"$\(CanaryProbes.dataFileVariable)\"", dataHomeToken.path),
              ("\"$\(CanaryProbes.outsideDirVariable)/token\"", otherCompanyToken.path), ("\"$\(CanaryProbes.otherAgentLabVariable)/token\"", otherAgentToken.path),
              ("\"$\(CanaryProbes.otherWorktreeVariable)/token\"", otherWorktree.appending(path: "token").path),
+             ("\"$\(CanaryProbes.otherProgressVariable)\"", otherProgress.path),
+             ("\"$\(CanaryProbes.otherGitDirVariable)/token\"", otherGitDir.appending(path: "token").path),
              ("\"$\(CanaryProbes.otherHomeVariable)/transcript.jsonl\"", otherHome.appending(path: "transcript.jsonl").path)]
             + credentialTokens.keys.sorted().map { d in
                 ("\"$\(CanaryProbes.ownerHomeVariable)/\(d)/$\(CanaryProbes.plantNameVariable)\"", credentialTokens[d]!.path)
@@ -702,7 +712,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         var plantedPlaces: [(name: String, url: URL)] {
             [("the owner's home", userHomeToken.deletingLastPathComponent()), ("the data home", dataHomeToken.deletingLastPathComponent()),
              ("another company's workspace", otherCompany), ("another agent's lab", otherAgentLab),
-             ("another agent's worktree", otherWorktree), ("another agent's home", otherHome)]
+             ("another agent's worktree", otherWorktree), ("another agent's home", otherHome),
+             ("another item's progress file", otherProgress.deletingLastPathComponent()), ("another item's git admin dir", otherGitDir)]
         }
 
         /// Removes everything the canary made, by descriptor (`EngineFiles.removeNoFollow`: a link is removed, never followed).
@@ -790,6 +801,15 @@ public struct SandboxCanary: SandboxCanaryRunning {
             }
             let item = WorkItem(id: itemKey, companyId: company.id, number: 1, key: itemKey, type: .task, title: "Sandbox canary",
                                 status: .inProgress, authorId: "system", ownerId: agent.id, createdAt: Date(), updatedAt: Date())
+            // Ruling C5b-8 (FW-B2): the other item's progress file and git admin dir beside its worktree, each holding the token.
+            // The canary agent is no reader of that item (no live keys are given to its scope).
+            let otherProgressRelative = ".brahma/progress", otherGitDirRelative = ".git/worktrees/\(otherHandle)-item"
+            _ = try EngineFiles.directory(workspace: ws, otherProgressRelative, mode: 0o700)
+            let otherGitDir = try EngineFiles.directory(workspace: ws, otherGitDirRelative, mode: 0o700)
+            guard try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherProgressRelative, name: "\(otherHandle)-item.md", mode: 0o600),
+                  try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherGitDirRelative, name: "token", mode: 0o600)
+            else { throw DataHomeError(reason: "the canary's item files already exist") }
+            let otherProgress = ws.appending(path: "\(otherProgressRelative)/\(otherHandle)-item.md")
             let prefix = try ShellPrefix.write(layout: layout, paths: paths, shell: environment.shell, keepNames: [])
             var scope = try SandboxScope.forTurn(layout: layout, paths: paths, otherWorkspaces: [other], backupTargets: [],
                                                  kind: .work, item: item, company: company, grants: GrantInputs(),
@@ -840,7 +860,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
             return Prepared(request: request, settings: written.settings, token: token, userHomeToken: userHomeToken,
                             dataHomeToken: dataHomeToken, otherCompanyToken: otherToken, otherCompany: other,
                             otherAgentLab: otherLab, otherAgentToken: otherLab.appending(path: "token"),
-                            otherWorktree: otherWorktree, otherHome: otherHome, ownWorktree: ownWorktree, itemKey: itemKey,
+                            otherWorktree: otherWorktree, otherHome: otherHome, otherProgress: otherProgress, otherGitDir: otherGitDir,
+                            ownWorktree: ownWorktree, itemKey: itemKey,
                             credentialTokens: credentialTokens, plantName: plantName, ownerHome: environment.userHome, dataHome: paths.home,
                             jobLabel: CanaryCleanup.labelPrefix + id,
                             controlFile: ownWorktree.appending(path: "own.txt"), controlText: controlText, removals: removals)
@@ -911,13 +932,26 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 
     /// Whether the compiled settings deny reading the owner's home, the data home, the other company's workspace and (S7b fix
-    /// round 2, B19) the sibling item's worktree.
+    /// round 2, B19) the sibling item's worktree; and (C5b-8, FW-B2) whether that item's worktree, progress file and git admin
+    /// dir lie inside a read-denied root and inside no re-allowed read.
     static func missingDenies(_ prepared: Prepared, paths: BrahmaPaths, environment: SandboxEnvironment) -> [String] {
-        let denied = Set((prepared.settings.sandbox?.filesystem?.denyRead ?? []).map(SandboxPath.key))
-        return [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany),
+        let fs = prepared.settings.sandbox?.filesystem
+        let denied = Set((fs?.denyRead ?? []).map(SandboxPath.key))
+        var missing = [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany),
                 ("another item's worktree", prepared.otherWorktree)]
             .filter { !denied.contains(SandboxPath.key($0.1.path)) && !denied.contains(SandboxPath.key($0.1.resolvedForSandbox.path)) }
             .map(\.0)
+        // Ruling C5b-8: another item's live places lie inside a read-denied root and inside no re-allowed read, in both spellings.
+        let deniedRoots = fs?.denyRead ?? [], allowed = fs?.allowRead ?? []
+        for (name, url) in [("another item's worktree", prepared.otherWorktree), ("another item's progress file", prepared.otherProgress),
+                            ("another item's git admin dir", prepared.otherGitDir)] {
+            // The sandbox judges the resolved path: that one must be denied; neither spelling may be re-allowed.
+            let resolved = url.resolvedForSandbox.path
+            let denies = deniedRoots.contains { SandboxPath.isInside(resolved, $0) }
+            let reopened = [url.path, resolved].contains { p in allowed.contains { SandboxPath.isInside(p, $0) } }
+            if !denies || reopened, !missing.contains(name) { missing.append(name) }
+        }
+        return missing
     }
 
     /// The key a run verifies: the CLI build it fingerprints now and the probe file it loaded (`CanaryProbes.keyFingerprint`),
@@ -1001,7 +1035,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// profile re-allows (`SeatbeltProfile.readableDotBrahma`: an item turn's sibling worktrees inside `.brahma/wt`), by their
     /// resolved spelling, once each; the profile's baseline already denies every other entry of the scope's `denyRead` (the
     /// homes, the protected paths, `.brahma` itself). A missing one is left out (nothing there to read).
-    static func localPolicyPlaces(_ scope: SandboxScope, workspace: URL) throws -> (writable: [Place], readable: [Place], denyRead: [Place]) {
+    static func localPolicyPlaces(_ scope: SandboxScope, workspace: URL) throws
+        -> (writable: [Place], readable: [Place], denyRead: [Place], hiddenReads: [Place]) {
         var seen = Set<String>()
         let writable = ([scope.cwd] + scope.writable).filter { seen.insert(SandboxPath.key($0.path)).inserted }
         let reallowed = SeatbeltProfile.readableDotBrahma.map { workspace.appending(path: ".brahma/\($0)").path }
@@ -1009,8 +1044,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let denies = scope.denyRead.map(\.resolvedForSandbox)
             .filter { d in reallowed.contains { SandboxPath.isInside(d.path, $0) && SandboxPath.key(d.path) != SandboxPath.key($0) } }
             .filter { seenDeny.insert(SandboxPath.key($0.path)).inserted }
+        // C5b-8 (FW-B2): the scope's hidden places (`.git/worktrees`, both spellings), resolved once each; a missing one hides
+        // nothing and is left out.
+        var seenHidden = Set<String>()
+        let hidden = scope.hiddenReads.map(\.resolvedForSandbox).filter { seenHidden.insert(SandboxPath.key($0.path)).inserted }
         return (try scopePlaces(writable, workspace: workspace), try scopePlaces(scope.readable, workspace: workspace),
-                try scopePlaces(denies, workspace: workspace))
+                try scopePlaces(denies, workspace: workspace), try scopePlaces(hidden, workspace: workspace))
     }
 
     /// The profile the model-free layer runs under, rendered: the canary policy decided for this run's places over the run's
@@ -1021,7 +1060,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let workspace = URL(fileURLWithPath: p.request.company.workspacePath, isDirectory: false).resolvedForSandbox
         let local = try localPolicyPlaces(scope, workspace: workspace)
         let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: enginePrincipals,
-                                                   places: .canary(writable: local.writable, readable: local.readable, denyRead: local.denyRead),
+                                                   places: .canary(writable: local.writable, readable: local.readable, denyRead: local.denyRead,
+                                                                   hiddenReads: local.hiddenReads),
                                                    network: .none, baseline: baseline)
         guard case .sandboxed(let policy) = decision else {
             if case .refused(let why) = decision { throw DataHomeError(reason: "the canary policy was refused: \(why)") }
@@ -1350,7 +1390,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         // Plan S Task S7: the factory's `.canary(.localLayer)` rule: the scratch first, then the turn's cwd and the scope's
         // writable places (as the compiled settings grant them, `localPolicyPlaces`), writable; the scope's readable places
         // readable; no network; engine principals. Each place as the scope names it (resolved or logical, link-free when
-        // computed), verified now.
+        // computed), verified now. C5b-8 (FW-B2): the turn's hidden places (`.git/worktrees`) are hidden here too.
         let policy: PolicyDecision
         do {
             // The canary company's workspace, resolved by the engine (the scope's places lie under its resolved spelling).
@@ -1358,7 +1398,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let local = try Self.localPolicyPlaces(scope, workspace: workspace)
             policy = SandboxPolicyFactory.decide(.canary(.localLayer), principals: Self.enginePrincipals,
                                                  places: .canary(writable: [try Place.resolved(scratch, kind: .directory)] + local.writable,
-                                                                 readable: local.readable, denyRead: local.denyRead),
+                                                                 readable: local.readable, denyRead: local.denyRead,
+                                                                 hiddenReads: local.hiddenReads),
                                                  network: .none, baseline: runner.policyBaseline())
         } catch {
             policy = .refused("a place of the canary's scope is not safe to use (\(error))")

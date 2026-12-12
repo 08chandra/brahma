@@ -200,6 +200,17 @@ extension Store {
         }
     }
 
+    /// C7a fix round 1 (M-6): the company's newest recorded reads, owner only (the SHARING filter's READS toggle reads these
+    /// rows as they are, never a canonical parsed back out of display text).
+    public func recentRefReads(companyId: String, limit: Int, owner: OwnerPrincipal) throws -> [RefRead] {
+        _ = owner
+        return try writer.read { db in
+            try RefRead.fetchAll(db, sql: """
+                SELECT * FROM refRead WHERE companyId = ? ORDER BY createdAt DESC, rowid DESC LIMIT ?
+                """, arguments: [companyId, max(0, limit)])
+        }
+    }
+
     /// Writes one read.
     static func recordRefRead(db: Database, companyId: String, reader: Reader, canonical: String, rev: String?, bytes: Int?,
                            tainted: Bool, via: String, turnId: String?, now: Date, exportPath: String? = nil) throws {
@@ -228,6 +239,18 @@ final class RefHooks: @unchecked Sendable {
     /// Runs between the purge's first running-turn check and its fence (a turn starting in that window).
     var afterPurgeTurnCheck: (@Sendable () throws -> Void)? { lock.withLock { afterTurnCheck } }
     func setFenceHome(_ home: URL?) { lock.withLock { fence = home } }
+    private var gitBudget: Duration?
+    /// Final wave B5 (item 14, C6b-3): the per-call budget of every `refGit` in place of `SafeGit.timeout`. Tests of what a live
+    /// diff shows lift it, so a loaded machine never trips the budget under them; nil is the pinned 10 s.
+    var gitTimeout: Duration? { lock.withLock { gitBudget } }
+    func setGitTimeout(_ budget: Duration?) { lock.withLock { gitBudget = budget } }
+    private var boardSource: (@Sendable (_ companyId: String, _ key: String, _ compare: CompareMode) throws -> RawChanges)?
+    /// Final wave B5 (item 14, C6b-3): where `changesBoard` reads each row's raw changes in place of `changesRaw` — the live
+    /// tests' scripted readings, so the board's reload runs no git under them; nil (the app) is `changesRaw`.
+    var boardRaw: (@Sendable (_ companyId: String, _ key: String, _ compare: CompareMode) throws -> RawChanges)? { lock.withLock { boardSource } }
+    func setBoardRaw(_ source: (@Sendable (_ companyId: String, _ key: String, _ compare: CompareMode) throws -> RawChanges)?) {
+        lock.withLock { boardSource = source }
+    }
     private var wait: Duration?
     /// How long an item check or an extension trial waits for a purge holding the fence (R4-6), and (round 5) a purge for
     /// the fence; nil: `PurgeFence.defaultWait`.
@@ -254,6 +277,23 @@ final class RefHooks: @unchecked Sendable {
     /// C5 fix round 1, ruling (3): runs after an export opened its folder, before it writes there (a folder swapped meanwhile).
     var afterExportFolderOpened: (@Sendable () throws -> Void)? { lock.withLock { exportOpened } }
     func setAfterExportFolderOpened(_ body: (@Sendable () throws -> Void)?) { lock.withLock { exportOpened = body } }
+    private var taintRecordFails = false
+    /// Final wave B1 (Ruling 23): every turn-end taint write fails (`recordTaintedCommits`, the `unrecorded-…` marker and
+    /// `markHeldItemsIfTainted`), as a database that refuses writes would.
+    var failTaintRecords: Bool { lock.withLock { taintRecordFails } }
+    func setFailTaintRecords(_ fails: Bool) { lock.withLock { taintRecordFails = fails } }
+    private var afterTaintRecord: (@Sendable () -> Void)?
+    /// FW-B1 re-review M-2: runs on a turn's end right after its taint record, before any further `await`.
+    var afterTurnTaintRecord: (@Sendable () -> Void)? { lock.withLock { afterTaintRecord } }
+    func setAfterTurnTaintRecord(_ body: (@Sendable () -> Void)?) { lock.withLock { afterTaintRecord = body } }
+    private var taintHoldWriteFails = false
+    /// FW-B1 fix round 1 (3): writing a taint hold's row fails (the hold stays in memory; the row is written again every tick).
+    var failTaintHoldWrite: Bool { lock.withLock { taintHoldWriteFails } }
+    func setFailTaintHoldWrite(_ fails: Bool) { lock.withLock { taintHoldWriteFails = fails } }
+    private var taintHoldReadFails = false
+    /// Controller Ruling FW-1: reading the taint holds fails (the orchestrator then starts nothing that ships this tick).
+    var failTaintHoldRead: Bool { lock.withLock { taintHoldReadFails } }
+    func setFailTaintHoldRead(_ fails: Bool) { lock.withLock { taintHoldReadFails = fails } }
     private var leaseFails: Set<String> = []
     /// C3b fix round 4 (N3-1): putting a share artifact of these lease kinds (`resource`, `snapshot`, `shareRef`) under a
     /// share's lease fails (a lease write that hits BUSY or a full disk).

@@ -25,20 +25,25 @@ public enum EncodedForms {
             if seen.insert("\(name)\u{0}\(form)").inserted { out.append((name, form)) }
         }
         for (name, value) in values { add(name, value, always: true) }
-        for (name, value) in values where value.count >= Redactor.minLength {
+        // FW-7b (1, 5): a protected short value's encodings are expanded too, and protected (`protectDerivedForms`).
+        for (name, value) in values where Redactor.gates(value) {
+            let short = value.count < Redactor.minLength
+            var derived: [String] = []
+            func encoded(_ form: String) { derived.append(form); add(name, form, always: short) }
             if let percent = value.addingPercentEncoding(withAllowedCharacters: unreserved) {
-                add(name, percent)
-                add(name, lowercaseEscapes(percent))
-                add(name, percent.replacingOccurrences(of: "%20", with: "+"))
+                encoded(percent)
+                encoded(lowercaseEscapes(percent))
+                encoded(percent.replacingOccurrences(of: "%20", with: "+"))
             }
             let bytes = Array(value.utf8)
-            add(name, bytes.map { hexDigit($0 >> 4, upper: false) + hexDigit($0 & 0xF, upper: false) }.joined())
-            add(name, bytes.map { hexDigit($0 >> 4, upper: true) + hexDigit($0 & 0xF, upper: true) }.joined())
+            encoded(bytes.map { hexDigit($0 >> 4, upper: false) + hexDigit($0 & 0xF, upper: false) }.joined())
+            encoded(bytes.map { hexDigit($0 >> 4, upper: true) + hexDigit($0 & 0xF, upper: true) }.joined())
             for offset in 0...2 {
                 guard let interior = base64Interior(bytes, offset: offset) else { continue }
-                add(name, interior)
-                add(name, interior.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_"))
+                encoded(interior)
+                encoded(interior.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_"))
             }
+            if short { Redactor.protectDerivedForms(of: value, derived) }
         }
         return out
     }

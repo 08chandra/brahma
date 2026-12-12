@@ -57,10 +57,14 @@ public struct SandboxPolicy: Equatable, Sendable {
     /// policy's sibling item worktrees: `SeatbeltProfile.readableDotBrahma` re-allows `.brahma/wt` whole). Rendered as a read
     /// and clone deny AFTER every read allowance, so it wins. Each is already resolved, like every other policy path.
     public internal(set) var denyRead: [URL] = []
+    /// Ruling C5b-8 (FW-B2): places read-denied even inside a readable entry (a turn's `SandboxScope.hiddenReads`:
+    /// `<ws>/.git/worktrees`); the policy's own readable and writable entries inside one stay readable. Hidden like the
+    /// private parts of `.brahma` (`SeatbeltProfile`): stat-able, never listable or readable. Each is already resolved.
+    public internal(set) var hiddenReads: [URL] = []
 
-    init(writable: [URL], readable: [URL], network: SandboxNetwork, toolchain: Bool, denyRead: [URL] = []) {
+    init(writable: [URL], readable: [URL], network: SandboxNetwork, toolchain: Bool, denyRead: [URL] = [], hiddenReads: [URL] = []) {
         self.writable = writable; self.readable = readable; self.network = network; self.toolchain = toolchain
-        self.denyRead = denyRead
+        self.denyRead = denyRead; self.hiddenReads = hiddenReads
     }
 
     /// The domains the egress proxy lets through, or nil for `.none`.
@@ -110,12 +114,14 @@ public struct ValidatedPolicy: Sendable, Equatable {
     let confined: SandboxConfinement?
     /// `SandboxPolicy.denyRead`, as validated (B19).
     public let denyRead: [String]
+    /// `SandboxPolicy.hiddenReads`, as validated (C5b-8).
+    public let hiddenReads: [String]
 
     /// Only `SandboxPolicyCheck.validate` calls this.
     init(writable: [String], readable: [String], network: SandboxNetwork, toolchain: Bool, memoryLimit: Int?,
-         confined: SandboxConfinement?, denyRead: [String] = []) {
+         confined: SandboxConfinement?, denyRead: [String] = [], hiddenReads: [String] = []) {
         self.writable = writable; self.readable = readable; self.network = network; self.toolchain = toolchain
-        self.memoryLimit = memoryLimit; self.confined = confined; self.denyRead = denyRead
+        self.memoryLimit = memoryLimit; self.confined = confined; self.denyRead = denyRead; self.hiddenReads = hiddenReads
     }
 
     /// The domains the egress proxy lets through, or nil for `.none`.
@@ -134,7 +140,7 @@ enum SandboxPolicyCheck {
     /// - there is no writable entry (`.invalidPath`);
     /// - a policy or baseline path is not absolute, or holds a character no profile string may carry (`.invalidPath`,
     ///   `.unsafePathCharacter`);
-    /// - a policy path (a read deny included, B19) is not already resolved (a link on the way, or `..`) (`.linkedPath`);
+    /// - a policy path (a read deny or hidden read included, B19, C5b-8) is not already resolved (a link on the way, or `..`) (`.linkedPath`);
     /// - a policy path overlaps a protected path, or equals or contains the home, an engine home, `/Volumes` or `/`
     ///   (`.overlapsProtected`);
     /// - a writable path equals or contains a company workspace (the workspace deny covers reads only) (`.overlapsProtected`);
@@ -150,7 +156,8 @@ enum SandboxPolicyCheck {
         }
         let validated = ValidatedPolicy(writable: policy.writable.map(\.path), readable: policy.readable.map(\.path),
                                         network: policy.network, toolchain: policy.toolchain, memoryLimit: policy.memoryLimit,
-                                        confined: confined, denyRead: policy.denyRead.map(\.path))
+                                        confined: confined, denyRead: policy.denyRead.map(\.path),
+                                        hiddenReads: policy.hiddenReads.map(\.path))
         try recheck(validated, baseline: baseline)
         return validated
     }
@@ -164,18 +171,19 @@ enum SandboxPolicyCheck {
         let baselinePaths = ([baseline.userHome] + baseline.protected + baseline.engineHomes + baseline.companyWorkspaces
             + [baseline.darwinUserTemp, baseline.darwinUserCache, baseline.darwinUserDir].compactMap { $0 }).map(\.path)
         let confined = (policy.confined?.all ?? []).map(\.path)
-        for path in policy.writable + policy.readable + policy.denyRead + baselinePaths + confined {
+        for path in policy.writable + policy.readable + policy.denyRead + policy.hiddenReads + baselinePaths + confined {
             if SandboxPath.isUnsafe(path) { throw SandboxError.unsafePathCharacter(path) }
             if !path.hasPrefix("/") { throw SandboxError.invalidPath(path) }
         }
         // B19: a read deny is rendered as validated, never resolved, so it must already be the resolved path (a deny spelled
         // through a link would miss what it names); it never coexists with a confinement (a deny-default profile).
-        for path in policy.denyRead {
+        // C5b-8: a hidden read likewise (rendered as validated).
+        for path in policy.denyRead + policy.hiddenReads {
             if SandboxPath.resolve(path) != path || path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) {
                 throw SandboxError.linkedPath(path)
             }
         }
-        if policy.confined != nil, !policy.denyRead.isEmpty {
+        if policy.confined != nil, !policy.denyRead.isEmpty || !policy.hiddenReads.isEmpty {
             throw SandboxError.invalidPath("a confined policy takes no read deny")
         }
         // A confined run's own paths are literals: each must already be resolved (no link on the way).

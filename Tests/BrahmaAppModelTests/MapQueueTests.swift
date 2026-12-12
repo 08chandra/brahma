@@ -74,26 +74,26 @@ import Foundation
         #expect(conserved(m))
     }
 
-    @Test func coalescesSamePair() {
+    @Test func coalescesSamePair() throws {
         var (m, agents) = small()
         let a = agents[3].id, b = agents[4].id
         for i in 0..<5 { m.ingest([dm(a, [b])], now: t0 + Double(i) * 0.075) }
         let spawned = m.step(now: t0 + 0.3, resolve: id)
-        #expect(spawned.count == 1)
+        try #require(spawned.count == 1)
         #expect(spawned[0].count == 5)
         #expect(spawned[0].label == "×5")
         #expect(m.stats.coalesced == 4)
         #expect(conserved(m))
     }
 
-    @Test func coalescesIntoAnActiveEvent() {
+    @Test func coalescesIntoAnActiveEvent() throws {
         var (m, agents) = small()
         let a = agents[3].id, b = agents[4].id
         m.ingest([dm(a, [b])], now: t0)
         #expect(m.step(now: t0, resolve: id).count == 1)
         for i in 1...4 { m.ingest([dm(a, [b])], now: t0 + Double(i) * 0.1) }
         #expect(m.step(now: t0 + 0.4, resolve: id).isEmpty)
-        #expect(m.active.count == 1)
+        try #require(m.active.count == 1)
         #expect(m.active[0].count == 5)
         #expect(m.active[0].label == "×5")
         // A later one is outside the window: a new event.
@@ -266,13 +266,13 @@ import Foundation
         #expect(m.stats.spawned + m.stats.coalesced + m.stats.aggregated + m.stats.dropped == m.stats.ingested)
     }
 
-    @Test func hiddenPairBecomesBroadcast() {
+    @Test func hiddenPairBecomesBroadcast() throws {
         var (m, agents) = small()
         let manager = agents[1]
         let a = agents[10].id, b = agents[11].id
         m.ingest([dm(a, [b])], now: t0)
         let spawned = m.step(now: t0, resolve: { _ in .agent(manager.id) })
-        #expect(spawned.count == 1)
+        try #require(spawned.count == 1)
         #expect(spawned[0].kind == .broadcast)
         #expect(spawned[0].from == .agent(manager.id))
         #expect(spawned[0].to == nil)
@@ -335,7 +335,7 @@ import Foundation
 
     // MARK: - Synthetic company
 
-    @Test func syntheticIsDeterministic() {
+    @Test func syntheticIsDeterministic() throws {
         let a = SyntheticCompany.make(agents: 300, seed: 42), b = SyntheticCompany.make(agents: 300, seed: 42)
         #expect(a.agents == b.agents)
         #expect(a.vacancies == b.vacancies)
@@ -348,7 +348,7 @@ import Foundation
         #expect((10...20).contains(killed))                        // 5 % of 300
         #expect(a.vacancies.count == 12)
         #expect(a.vacancies.allSatisfy { $0.source == .org })
-        #expect(a.meetings.count == 1)
+        try #require(a.meetings.count == 1)
         #expect(a.meetings[0].kind == .sprintPlanning)
         #expect(a.meetings[0].title == "SPRINT 1 PLANNING")
         #expect(a.meetings[0].participantIds.count >= 2)

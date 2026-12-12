@@ -70,11 +70,12 @@ import Glibc
         #expect(r.map(\.method) == ["GET", "POST", "GET", "GET"])
         #expect(r.map(\.url) == ["http://127.0.0.1:47100/health", "http://127.0.0.1:47100/items", "http://127.0.0.1:47100/missing",
                                  "http://127.0.0.1:47100/teapot"])
+        try #require(r.count > 3)
         #expect(r[0].bodyPrefix == "healthy" && r[0].error == nil)
         #expect(r[3].error == "expected 418, got 200")
         // The readiness GET, then each request with its body (the probe sends JSON content type with a body).
         let sent = http.requests
-        #expect(sent.count == 5)
+        try #require(sent.count == 5)
         #expect(sent[2].method == "POST" && sent[2].body == Data("{\"a\":1}".utf8))
         #expect(sent[1].body == nil)
         // demo re-runs them.
@@ -132,7 +133,7 @@ import Glibc
         let update = await s.adapter.start(s.context)
         #expect(update.status == .running, "\(update)")
         let r = update.smokeResults
-        #expect(r.count == 3)
+        try #require(r.count == 3)
         #expect(r[0].ok == false && r[0].status == nil && r[0].error == "the smoke path does not stay on the preview's origin", "\(r[0])")
         #expect(r[1].url == "http://127.0.0.1:47100/go" && r[1].status == 302)
         let sent = http.requests

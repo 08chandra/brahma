@@ -31,6 +31,7 @@ extension Store {
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let fs = try SafeFS(workspace: workspace, ownHandle: nil)
         var rows: [BoardRow] = []
+        let read = refHooks.boardRaw ?? { try self.changesRaw(companyId: $0, key: $1, compare: $2) }
         for lease in try leases(companyId: companyId) {
             guard let item = try workItem(id: lease.itemId), item.companyId == companyId,
                   let holder = try agent(id: lease.agentId), holder.companyId == companyId else { continue }
@@ -38,7 +39,7 @@ extension Store {
             guard (try? checkChangesAccess(companyId: companyId, key: item.key, compare: .main, reader: reader)) != nil else { continue }
             guard (try? fs.worktreeDirectory(key: item.key)) != nil else { continue }
             let raw: RawChanges
-            do { raw = try changesRaw(companyId: companyId, key: item.key, compare: .main) } catch { continue }
+            do { raw = try read(companyId, item.key, .main) } catch { continue }
             let snapshot = Self.finishChanges(raw, knownValues: knownValues, now: now)
             let reviewer = try item.reviewerId.flatMap { try agent(id: $0) }.map(\.name)
             let latest = try checkRuns(companyId: companyId, itemId: item.id).last
@@ -55,6 +56,22 @@ extension Store {
             default: return $0.key < $1.key
             }
         }
+    }
+
+    /// Plan C Task C6b: the keys of the company's active leases whose worktree is in place (the live worktree rule's subjects), in
+    /// key order. The CHANGES tab shows whenever this is not empty. No diff is computed; a workspace that can't be walked reads
+    /// as none (the tab is presence only, never content).
+    public func worktreeKeys(companyId: String) throws -> [String] {
+        guard let company = try company(id: companyId) else { return [] }
+        let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
+        guard let fs = try? SafeFS(workspace: workspace, ownHandle: nil) else { return [] }
+        var keys: [String] = []
+        for lease in try leases(companyId: companyId) {
+            guard let item = try workItem(id: lease.itemId), item.companyId == companyId else { continue }
+            guard (try? fs.worktreeDirectory(key: item.key)) != nil else { continue }
+            keys.append(item.key)
+        }
+        return keys.sorted()
     }
 
     /// `passed`, `failed`, `running` or `none`.

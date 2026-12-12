@@ -63,6 +63,7 @@ import Glibc
         #expect(s.listen.ports.contains(47100))
         let calls = s.sandbox.calls
         #expect(calls.map(\.kind) == [.spawn])
+        try #require(calls.count > 0)
         #expect(calls[0].policy == s.context.policy && calls[0].cwd == s.context.run && calls[0].output == s.context.logURL)
         let pid = try #require(update.process)
         #expect(s.deps.processes.process(pid) != nil)
@@ -116,6 +117,7 @@ import Glibc
         let update = await WebAdapter.startServer(s.context, deps: s.deps)
         #expect(update == PreviewUpdate(status: .failed, message: "build failed (exit 2)"))
         #expect(s.sandbox.calls.map(\.kind) == [.run], "run never spawned")
+        try #require(s.sandbox.calls.count > 0)
         let build = s.sandbox.calls[0]
         #expect(build.command == "echo building; exit 2" && build.cwd == s.context.run && build.policy == s.context.policy)
         #expect(build.output == s.context.logURL)

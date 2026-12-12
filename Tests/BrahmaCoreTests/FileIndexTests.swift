@@ -19,6 +19,7 @@ import Foundation
         let idx = FileIndex(testPaths: paths, recency: ["a/foo.ts": 100, "b/foo.ts": 200])
         let hits = idx.search("foo", limit: 2)
         #expect(hits.map(\.path) == ["b/foo.ts", "a/foo.ts"])
+        try #require(hits.count > 1)
         #expect(hits[0].score == hits[1].score)
         // Without recency: the shorter path, then lexicographic.
         #expect(FileIndex(testPaths: ["b/foo.ts", "a/foo.ts", "cc/foo.ts"]).search("foo", limit: 3).map(\.path) == ["a/foo.ts", "b/foo.ts", "cc/foo.ts"])

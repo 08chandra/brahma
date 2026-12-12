@@ -139,6 +139,11 @@ approver, who may be the CEO or another executive, before they reach you. Ask li
 rejected, answered, rescinded or expired, with reminders to you at 1 and 3 active days. `brahma inbox` lists asks;
 `brahma approve`, `answer` and `rescind` decide them (rescinding reverses what the ask started; for a sprint plan it
 cancels the sprint). If a proposed document changes after it was proposed, approval requires acknowledging the change.
+In the app, every Inbox card (and a proposal's document) shows every agent-written field checked against your stored
+values, with hidden and bidi characters drawn as visible markers. When a field holds one of them (a deploy's commands, an access request's value or role, a task's post text or a
+field prefix, or the ask's own summary, details or proposal), the card is read-only and names the commands: read it in full
+with `brahma inbox show <co> A-<n>` (your stored secrets redacted by name, hidden characters marked), then decide it.
+A card whose details can't be shown or checked is read-only too; none of them falls back to a card with Approve.
 Autonomy presets (`brahma company autonomy <name> everything|important|auto`): Everything asks you for every ask,
 Important (the default) asks you for the ones that matter and shows internally approved PRDs as waiting for you,
 Auto lets ordinary asks go through once the C-suite approves and gives you an FYI. **Reserved matters** (money,
@@ -186,6 +191,8 @@ brahma company create <name> --goal <text> [--agents <n>]   n agents (default 6;
 brahma org [show|vacancies|fill]; brahma org move <company> <handle> ...; brahma org acting <company> <handle>
 brahma items list|show|add|edit|depend|confirm ...          the backlog
 brahma inbox <company> [--all]                              asks: pending, FYI, recently decided
+brahma inbox show <company> <ask>                           one ask in full (owner only): every field, stored secrets
+                                                            redacted by name, hidden characters shown as ⟦U+XXXX⟧
 brahma approve <company> <ask> [--reject] [--note <text>] [--ack-changed]
 brahma answer <company> <ask> <text>
 brahma rescind <company> <ask> --note <text>
@@ -269,9 +276,13 @@ message, add or fill a vacancy, hire) bring the main window to the front, where 
 ```
 scripts/map-demo.sh [agents] [--flag=value ...]  # read-only synthetic company, no write actions, temp home
 scripts/map-snapshots.sh                          # offscreen PNGs of the scenes into .superpowers/maps
-Brahma --map-demo --map-demo-agents=300           # the same demo, straight from the app binary
-Brahma --map-bench=20                             # implies --map-demo: prints one MAP BENCH line and exits
 ```
+
+The harness flags (`--map-demo`, `--map-bench=<s>` (implies `--map-demo`), `--smoke-test`, `--ui-snapshot <path>`) never run
+under the owner's app: they would write its `dev.brahma.app` defaults (window frames, preview navigation, the CHANGES
+layout). The app refuses them unless its bundle identifier is a harness copy's (`dev.brahma.harness.<id>`), and
+`scripts/map-demo.sh`, `scripts/smoke-app.sh` and `scripts/ui-snapshot.sh` launch such a copy (`scripts/harness-app.sh`)
+and remove its defaults domain when they end.
 
 `--map-bench=<s>` measures the on-screen frame rate for `<s>` seconds and prints
 `MAP BENCH mode=org agents=<n> fps=… p95=…ms max=…ms dropped=… aggregate=…s`. The display must be awake. AppKit
@@ -334,6 +345,13 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
   `~/.netrc`, `~/.docker`, `~/.kube`, `~/.claude`, `~/.gitconfig`, shell histories, the Keychains, cookies, Mail, Messages,
   Safari, browser and other app profiles (Chrome, Firefox, Arc, Claude, Slack, 1Password, VS Code, ...);
 - read or write other companies' workspaces;
+- read another item's worktree (`.brahma/wt/<KEY>`), its progress file (`.brahma/progress/<KEY>.md`) or its git admin
+  dir (`.git/worktrees/<KEY>`), unless the agent is in that item's live reader set: the lease holder (else the assignee)
+  and the reviewer. The set is read from the engine's lease and review records when the turn starts; if they can't be
+  read, no other item's places are mounted. It is fixed for the whole turn: an agent that stops being a reader mid-turn
+  (the lease moves, the reviewer is reassigned) keeps read access until that turn ends, and a new reader gets it on its
+  next turn (Brahma's own tools check the live set on every read). Paths are matched after links are resolved, so a link the agent plants in its
+  own place that points into another item's worktree is denied too. The company's main checkout stays readable, read-only;
 - read `/Volumes`;
 - read or delete your backup targets and the WAL replica folder;
 - write outside its own places in the workspace: the item turn's worktree, or the agent's lab, plus its home (with its
@@ -349,7 +367,8 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
 
 **Engine-run checks** run under Brahma's own Seatbelt policy, not a turn's. A check writes only its own checkout under
 the data home. It reads the company's workspace except the private parts of `.brahma` (agents' homes, labs and notes,
-extension review pages, `ext try` copies, trash and plans), and it cannot read Claude's temp folders. Its network goes
+extension review pages, `ext try` copies, trash and plans, every item's worktree and progress file), and it cannot read
+Claude's temp folders. A check can still read `.git/worktrees` (its own checkout's admin dir lives there). Its network goes
 only through Brahma's egress proxy: HTTPS (port 443) to the company's Bash allowlist (grants are not included), and only
 at public addresses (loopback, private ranges and cloud metadata are refused). `brahma run --profile` narrows checks
 as it narrows turns: a check runs unconfined as your user only when its company's profile, and the profile of the
@@ -383,7 +402,8 @@ held, no turn of any profile runs on a claude build the canary has not passed: W
 the concierge (a show request stays open), and the canary runs for the new build by itself. The menu shows the tested and the installed build.
 
 The canary is a self-test. Its probes are built in (credential folders, the Keychain, the data home, another agent's
-lab, worktree and home, writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or
+lab, worktree and home, another item's worktree, progress file and git admin dir (directly and through a link; the canary
+agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or
 generated from the deny rules of the profile and settings that run; `brahma canary edit` opens an optional
 `<data home>/canary/probes.txt` for extra lines (a regular file you own, mode 0600, never a link; a missing file is no
 extras, a refused one fails the canary), one shell command per line, each expected to be DENIED. Probes refer to
@@ -505,7 +525,7 @@ and Full profiles an agent shell can still read the key, the hash and the MCP co
 
 For temp or demo data homes only, `BRAHMA_OWNER_KEY_STORE=file` keeps the owner-key hash in a 0600 file `<data home>/owner/keyhash` instead of the Keychain (a rebuilt dev binary re-prompts for the login password on every Keychain access); the CLI and app refuse it for the default data home and for any other value, and print a warning when it is used.
 
-**Secrets.** `brahma secret set <company> NAME [--test]` stores the value in the Keychain (service `dev.brahma.secrets`); the database holds only names and flags. Each item trusts only the running Brahma binary and its sibling (the app and its bundled `brahma`), so other programs, `/usr/bin/security` included, get the system prompt instead of the value. Residual risk: Keychain asks once per item per binary build to allow access (a rebuilt or re-signed binary is a new application to macOS, and only the binaries trusted by the build that last wrote an item can read it). Background reads (the engine, `brahma mcp`, other CLI commands, app launch) never show a prompt: a read that needs your permission fails, is retried with backoff (5 s doubling to 5 min) and pauses agents, and Brahma posts one notice; run `brahma secret load` (or press Load secrets in the app) to allow access. Values are redacted from everything the engine stores; until every secret has loaded, the engine starts no turns, checks or merges, `brahma mcp` refuses tool calls ("secrets are not loaded yet; try again shortly") and text writes fail instead of storing unredacted text. Read-only CLI commands never read secrets. A test key (`--test`) needs a name containing `KEY`, `TOKEN` or `SECRET` that is not a variable that changes how programs run (`GIT_*`, `SSH_*`, `DYLD_*`, `LD_*`, `NODE_*`, `PYTHON*`, `*PATH`, `*_OPTIONS`, ...). For temp or demo data homes only, `BRAHMA_SECRET_STORE=file` keeps values in a 0600 file `<data home>/secrets/vault.json` (`memory` is for in-process tests and the CLI and app refuse it); like the owner-key switch it is refused for the default data home and for any other value.
+**Secrets.** `brahma secret set <company> NAME [--test] [--protect-short]` stores the value in the Keychain (service `dev.brahma.secrets`); the database holds only names and flags. Each item trusts only the running Brahma binary and its sibling (the app and its bundled `brahma`), so other programs, `/usr/bin/security` included, get the system prompt instead of the value. Residual risk: Keychain asks once per item per binary build to allow access (a rebuilt or re-signed binary is a new application to macOS, and only the binaries trusted by the build that last wrote an item can read it). Background reads (the engine, `brahma mcp`, other CLI commands, app launch) never show a prompt: a read that needs your permission fails, is retried with backoff (5 s doubling to 5 min) and pauses agents, and Brahma posts one notice; run `brahma secret load` (or press Load secrets in the app) to allow access. Values are redacted from everything the engine stores; until every secret has loaded, the engine starts no turns, checks or merges, `brahma mcp` refuses tool calls ("secrets are not loaded yet; try again shortly") and text writes fail instead of storing unredacted text. Read-only CLI commands never read secrets. A value shorter than 8 characters is not matched by the secret gate unless you set it with `--protect-short` (or turn on Protect short value in the app's secret sheet); a protected short value is withheld wherever it appears as a whole word, so a common word or number withholds ordinary text too. A test key (`--test`) needs a name containing `KEY`, `TOKEN` or `SECRET` that is not a variable that changes how programs run (`GIT_*`, `SSH_*`, `DYLD_*`, `LD_*`, `NODE_*`, `PYTHON*`, `*PATH`, `*_OPTIONS`, ...). For temp or demo data homes only, `BRAHMA_SECRET_STORE=file` keeps values in a 0600 file `<data home>/secrets/vault.json` (`memory` is for in-process tests and the CLI and app refuse it); like the owner-key switch it is refused for the default data home and for any other value.
 
 A test key (`--test`) can be put in an agent's environment, and its checks', for an item it holds (`use_secret`), from its
 next turn until it releases the item or the item is done. Every other secret is engine-held: no agent is ever given it.
@@ -612,7 +632,9 @@ that restriction, so while a deploy or rollback step runs, an agent process runn
 environment, token included. That is a documented limit of those profiles: deploy from a Sandboxed company when the token
 matters, or rotate the token after a deploy you did not watch.
 
-**Releases, rollback and recovery.** Work › Releases lists every release with its status, commit, URL and smoke result; the
+**Releases, rollback and recovery.** Work › Releases lists every release with its status, commit, URL and smoke result. A
+release's Open opens only the deploy URL Brahma read from the hosting CLI's output, when it is https, shown in full beside
+the button; the production URL (yours, or derived) is text. The
 PATH TO LIVE strip shows `main`'s health and the milestones (`GOAL 0:00 · PRD +0:52 · … · LIVE +3:10`) with what each stretch
 cost and how often you were needed. Only the live release can be rolled back: the newest one that changed, or may have
 changed, what is live (deployed; interrupted while deploying; or failed after its deploy step started; a release that
@@ -631,7 +653,8 @@ restore's warnings name each one.
 their links, steps and paste-back fields: `hosting-account` (the provider token into your Keychain, plus the account ID),
 `domain` (buy or connect a domain, with the DNS records to add), `stripe-test-keys` (test-mode keys only; a live key is
 refused) and `launch-post` (the text to post, with links that open the post pre-filled on X, LinkedIn and Hacker News, and a
-field for the posted URL). An agent's own custom task can only ask for https links and URL fields; whatever you type in a
+field for the posted URL). Brahma never opens a task's link: the card shows it as text with Copy link, and you paste it into
+your browser. An agent's own custom task can only ask for https links and URL fields; whatever you type in a
 non-secret field is shown to the agent that asked, so the form says so. Secret values go to the Keychain and are recorded only
 as "saved". Do a task with `brahma task done <co> A-<n> --field name=value [--secret NAME]` (secrets read from standard input)
 or in the Inbox; decline it with `brahma task decline`. A work item an agent blocked on the task resumes when you answer.
@@ -962,6 +985,163 @@ Keychain. Secrets then go to a 0600 file vault under the data home, and this is 
 CLI refuses `BRAHMA_SECRET_STORE=memory`; that store is only for in-process tests. `scripts/seed-demo.sh` uses the file
 stores and seeds Initech's handbook, memory, resources and replay. Its developer hooks (`brahma dev …`, with
 `BRAHMA_DEV=1`) act as an agent, or as you dropping a file in a DM.
+
+## Sharing and the preview
+
+Plan C lets you and the agents point at the work itself instead of pasting it: a file and its line range, a diff, an
+item, an ask, a resource, a message. Everything below is built from **refs**. A ref is pinned when it is shared and is
+opened only through Brahma's tools, never pasted into a prompt.
+
+### Refs
+
+| Form | What it names |
+|---|---|
+| `INITE-12`, `item:INITE-12` | a work item |
+| `INITE-12:diff[/<path>][@worktree\|@<rev>]`, `INITE-12:changes` | an item's diff (`:changes` is its live, uncommitted diff vs main) |
+| `INITE-12:<path>[:<a-b>][@worktree\|@<rev>]`, `<path>[:<a-b>][@<rev>]` | a file, on the item's branch or `main`, with a line range |
+| `diff:<sha>..<sha>`, `wt:@handle` | two revisions; an agent's current leased worktree |
+| `commit:<rev>` | a commit |
+| `A-<n>` (`ask:<n>`), `AR-<n>`, `F-<n>` | an ask, an artifact, a resource |
+| `kb:<page>[#<section>]`, `mem:<n>` | a Handbook page or section, a memory entry |
+| `INITE-12:run`, `run:<id>`, `rel:<n>`, `sprint:<n>` | a check run, a release, a sprint |
+| `preview:<surface>[/<path>][@<viewport>]` | a preview surface, e.g. `preview:web@iphone` |
+| `msg:<id>`, `thread:<id>`, `@handle`, `#channel` | a message (sharing one is a quote), a thread, an agent, a channel |
+
+A leading `:` (`:diff`, `:<path>`) means the current item. A shared file or diff is pinned to the commit it was shared at
+(`index.html:1-20 @503148f`). A worktree file or diff is pinned to a snapshot, so the share opens the same bytes after the
+branch is merged or the worktree is gone, with "view latest" when newer content exists. Ranges are 1-based and at most 2000
+lines. Words that only look like refs ("UTF-8", "GPT-4") stay plain text: only a token that resolves for its reader
+becomes a chip.
+
+### The Show bar and ⌘K
+
+The search-and-ask bar sits above the PREVIEW tab strip; ⌘K opens the same bar as an overlay anywhere in the app. Typing
+searches, with plain code and no model, what you can read: items, asks, files on `main` and on leased item branches,
+commits, artifacts and resources, Handbook pages, memory, messages, people, releases, sprints, previews and activity. Hits
+are grouped (TOP HIT, ANSWER, ITEMS, FILES, …), at most 5 per group.
+
+- **Filters:** `kind:<k>` (`item`, `msg`, `file`, `commit`, `kb`, `mem`, `rel`, …), a status word or `is:<status>`
+  (`blocked`, `failing`, `pending`, `open`, `done`, `in review`), a window (`today`, `this week`, `last 7 days`,
+  `since 2026-11-01`, `this sprint`), an actor (`by @eng-1`, `@eng-1's`) and `in:#channel`. Each filter shows as a chip
+  you can remove.
+- **Keys:** Enter opens the selected row in the OPENED tab; ⌥Enter opens the top candidates as steps; ⌘Enter or the ASK
+  row asks; Tab cycles who is asked; Esc closes. A direct ref (`INITE-1`, `src/index.html`, `AR-1`, `A-1`, `@devops-1`,
+  `run:1`) opens without any turn.
+- **Fact answers, zero turns:** "what's blocked", "what shipped this week", "how's the sprint going", "who is on
+  checkout", "failing checks", "pending asks" and "usage this week" get an ANSWER card computed from the database (at most
+  12 lines). No agent runs and no request is filed. Usage and pending asks are answered only to you.
+- **Ask:** when nothing answers, the last row asks. It goes to Brahma by default (the concierge: haiku, at most 4 turns
+  and 60 s, one run at a time, stopped at 1 % of the five-hour window) and shows its estimated cost, e.g.
+  `Ask Brahma · quick · ~0.1% of 5H`. Tab routes it to an agent instead (`~1% of 5H`, plus "busy: answers after its current
+  turn" when it is working). A waiting chip shows until the answer arrives; the answer opens in the OPENED tab with its
+  steps, and under the step chips a note strip shows that step's note from the answer (else the answer's own note), checked
+  against your stored values and flagged when it claims to be you. Budget shows one `OWNER REQUESTS · …% 5H · …% 7D` line.
+- **What an opened ref shows:** an item opens as the backlog inspector's read view (check, people, branch, MERGE section,
+  what it waits for, last events), an ask as its Inbox card (drawn exactly as the Inbox draws it), a release as the
+  Releases inspector (Roll Back… asks first; no Open link), a run as the terminal view, and a Handbook page with its
+  revision picker (newest first; picking one shows that revision, read as the current one is). An item's diff carries its check and merge chips (`CHECK
+  FAILED`, `M-3 · QUEUED`, `2nd in queue`). At the foot of every ref: SHARED (the messages that share or attach it),
+  MENTIONED (the messages that name it) and READ BY (the latest recorded reads: you, an agent's `open_ref`, `show`, export).
+  Every agent-written string there, the ask's deploy, human-task and access cards included, is checked against your stored
+  values when it is shown, and nothing in it is a link: a human task's links are plain text with Copy link.
+- **Cited answers:** Brahma's answers, and every `show` an agent sends you, end each claim with the sources it relies on
+  (`[1]`). Plain code checks the note: an answer where any claim of three or more words has no valid source is shown
+  **UNVERIFIED**. A source is a ref already resolved for you, so a citation can't point at something you can't open.
+
+### The CHANGES tab
+
+CHANGES is a live board of every leased item worktree: KEY, TITLE, AGENT, FILES, +/−, EDITED and CHECK, newest edit
+first. It refreshes every 2 s while you watch it (10 s while the holder isn't running), and a file-system event nudges it
+sooner. Opening a row shows its diff:
+
+- **Compare:** VS MAIN, VS LAST COMMIT, VS LAST CHECK, or REVISIONS… (`r1..worktree`, any two rounds). The header reads
+  `LIVE · UNCOMMITTED` and "updated n s ago" on a live worktree diff.
+- **Views:** UNIFIED or SPLIT (⌘⇧D, remembered per company), ‹ › or ⌘↓/⌘↑ between changes, a file list with per-file
+  stats. Diff text is never clickable, and invisible or bidi characters show as markers.
+- **Inline review:** hover a line or hunk and click "+" to comment, or "Ask to revert this hunk". The comment goes to the
+  holder as an item comment and a DM with the quoted hunk (`Sent to @<holder> as an item comment. Brahma never edits their
+  files.`). The review never touches the agent's worktree. The hunk quote goes only to the live reader set (below); the
+  item event every item reader sees carries only your words and the compare mode.
+
+- **Folds:** the CHANGES patches carry 10 lines of context around each change, so a long unchanged run between two edits
+  folds to `⋯ N unchanged lines` (click to expand). Diffs an agent reads keep git's default 3 lines.
+
+### Sharing, quotes, threads and file asks
+
+- **Shares:** agents call `share` (1–6 refs, a note of at most 600 characters) to `@handle`, `@owner` or `#channel`, and
+  may attach refs to `post_message`/`send_dm`. You share from a ref's header or context menu (Share to…). A DM share is
+  refused when the recipient couldn't read a ref ("ask the owner to widen it"). Each reader sees a card resolved for
+  them: a ref they can't read is a locked kind chip, never its content. Agents read shared content only with `open_ref`
+  (at most 400 lines or 40 KB at a time; `copy: true` copies it into their own lab), and every read is recorded.
+- **Quotes:** sharing `msg:<id>` quotes a message. Readers who can read the source see its text as stored now; others see
+  `[locked message · ask the owner]`. A message in your DM with an agent is quoted only in that DM.
+- **Threads:** `reply_to: "msg:<id>"` replies in a message's thread; `read_channel {thread}` reads at most 30 replies. A
+  thread of agents alone caps at 8 replies within an active hour; your reply lifts the cap.
+- **File asks:** ask an agent for a file from the app; it lands in its DM and it answers with a share in that thread. An
+  agent asks you with `request_from_owner {wants_file: true}`, which reaches your Inbox; answer with a drop, or decline.
+  Drops into a DM, channel, thread, item or request go through the Resources drop pipeline above.
+
+### What protects shared content
+
+- **The secret gate on every read.** Everything an agent reads through Brahma (`open_ref`, a share, search snippets,
+  fact answers, the concierge's reads), every ref the preview and chat cards render for you, and everything exported or
+  copied passes the secret gate with the company's stored secret values. Agent-written titles (an ask's, an artifact's,
+  a resource's) and quoted message lines are checked against the stored values when they are shown, on owner and agent
+  surfaces alike, not only redacted when written. A stored value of 8 or more characters refuses the read or share, naming the line,
+  never the value (a shorter value is matched only if you protect it, as a whole word: `brahma secret set … --protect-short`); a
+  secret pattern is redacted in what is shown and copied; an archive, Office file or PDF is scanned by a sandboxed helper
+  the engine runs, never inside a turn, and one that can't be scanned is refused. If the stored values can't be read,
+  nothing is shown (fail closed).
+- **Reader sets.** Shares, quotes and cards resolve for each reader with the access rules of the thing they point at
+  (scopes, restricted Handbook sections, private labs, DMs). A live diff or live worktree file is readable only by you,
+  the concierge, the item's lease holder (else its assignee) and its reviewer; every other agent is refused. Pinned
+  snapshots keep the company's access class. On the Sandboxed profile the same live reader rules hold at the filesystem
+  layer: a turn's Bash reads another item's worktree, progress file and git admin dir only when its agent is in that item's
+  live reader set (see "What Sandboxed blocks"). A live diff the engine computes (CHANGES, `:changes`, `@worktree`) hashes
+  the changed files into a private object store under the data home, removed after the diff, never into the company's
+  `.git/objects` that every turn reads.
+- **The vault.** Scoped, tainted, private and redacted bytes live only in the vault under the data home
+  (`<data home>/vault/<company id>/`) and in copies in the reader's own lab. Sandboxed turns can't read the data home.
+- **Taint chips.** A share carries the taint of the session that made it. A reader that opens tainted content is marked
+  tainted before any byte is shown; it reads the content as an untrusted block, and its high-risk tools (decisions among
+  them) are refused until a fresh session. Tainted refs show a TAINTED chip with the reason, and a tainted artifact,
+  resource or page shows as `(untrusted)` instead of its agent-written title. Only you clear taint: **Vouch** (I vouch) on
+  a ref, resource or Handbook page.
+- **PDFs.** A PDF whose structure can't be verified is refused, with a `brahma vouch file <co> --id <file id> --sha256
+  <full hash>` command and an Inbox action. Vouch only for a file you trust. A vouched PDF is shared, shown and exported
+  only as a flattened copy, never the original.
+- **Owner-only actions.** Rendering a ref for you, your shares and thread replies, review comments and revert requests,
+  View original, vouching an item and purging a shared ref take the owner principal. Only the app and the owner CLI can
+  mint one; `brahma mcp` and every agent turn run as agent processes and can't. No agent tool reaches Save As or purge.
+  The owner decisions (asks, resource and file vouches, resource purge and scope, access approvals, secrets, file requests,
+  Handbook vouches, restore vouches, exports, file asks, show requests) take the owner principal too. The remaining owner
+  settings (autonomy, auto-merge, merge settings, rollback, hosting, …) refuse in an agent process through an interim
+  guard; passing the principal through them is later work (Plan S).
+- **Save As.** Exports go only to a folder you choose outside the data home, the vault, the workspaces and every `.brahma`
+  folder. The bytes pass the gate again (a vouched PDF as its flattened copy), the file is marked downloaded
+  (`com.apple.quarantine`, so Gatekeeper asks before opening anything), and the export is recorded.
+- **Purge.** Purge… on a ref (`brahma resource <co> purge F-<n> --yes` for a resource) removes the content from the vault,
+  its share refs and pinned git objects (never while a turn of the company runs), and turns every card that carried it
+  into a PURGED tombstone. You get a notice for each backup, transcript or exported copy that may still hold it, and for
+  content that is still in the company's git history. A purge that couldn't remove everything says so and can be run
+  again.
+
+**Profile caveat (Workspace and Full profiles):** "Resource scopes and lab privacy are enforced only by Brahma's tools;
+an agent's shell can read them." Reader sets, private labs and live diffs are Brahma's rules for its own tools; on these
+profiles an agent's Bash can still read the workspace, other items' worktrees and the vault. On the Sandboxed profile
+the data home, and so the vault, is denied to agents, and so are other items' worktrees, progress files and git admin
+dirs unless the agent is in that item's live reader set. One residual: content a holder stages or commits itself is in
+the company's one git object store, which every turn reads to use git. Any turn can list that store (`ls .git/objects`,
+`git cat-file --batch-all-objects`), so any turn can read every blob a holder stages or commits, without knowing its id.
+(Live diffs Brahma computes hash uncommitted bytes into a private object directory under the data home, not this store;
+builds from before that change may have left such blobs in `.git/objects` until git prunes them.)
+
+**The seed.** `scripts/seed-demo.sh` gives Initech one of each: @devops-1's share of `index.html:1-20` in #general,
+@mgr-1's share of `INITE-5:diff` with a three-message thread under it, your file ask to @devops-1, a company resource
+(`launch-checklist.md`), and an uncommitted edit in INITE-5's leased worktree, which is a live row in CHANGES.
+
+**Live end-to-end tests** (your Claude plan, haiku, Balanced mode, tier `max5x`, aborted at $5):
+`BRAHMA_LIVE=1 swift test --filter "LiveShowBarTests|LiveCollabTests|VaultTests/vaultNotReadableFromSandbox"`.
 
 ## Backups
 

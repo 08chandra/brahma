@@ -42,7 +42,7 @@ import BrahmaCore
 
     // MARK: Tabs (A7)
 
-    @Test func tabOrderSurfaceArtifactsLive() {
+    @Test func tabOrderSurfaceArtifactsLive() throws {
         let live = URL(string: "https://acme.pages.dev")!
         let p = Self.snap([(Self.surface("s2", "api", position: 1), Self.state("s2", .building)),
                            (Self.surface("s1", "web", position: 0), Self.state("s1", .running, url: "http://127.0.0.1:47100/"))],
@@ -50,6 +50,7 @@ import BrahmaCore
         let tabs = PreviewTabs.make(p)
         #expect(tabs.map(\.title) == ["WEB", "API", "ARTIFACTS", "LIVE"])
         #expect(tabs.map(\.id) == ["surface:s1", "surface:s2", PreviewTabID.artifacts, PreviewTabID.live])
+        try #require(tabs.count > 2)
         #expect(tabs[2].statusTitle == "AR-2" && tabs[2].surfaceId == nil)
         #expect(tabs[2].tone == .idle, "not a health state: a neutral chip")
         // No artifact: no ARTIFACTS tab.

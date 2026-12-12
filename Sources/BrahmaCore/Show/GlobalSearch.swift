@@ -126,16 +126,18 @@ public struct GlobalSearch: Sendable {
             for (name, value) in knownValues {
                 let nfkc = value.precomposedStringWithCompatibilityMapping
                 // The value as the display pipeline would print it, so a form the pipeline produces is caught.
-                for form in [value, nfkc, Self.display(value, inert: false), Self.display(value, inert: true)]
-                where !form.isEmpty && seen.insert(name + "\u{0}" + form).inserted {
+                let derived = [value, nfkc, Self.display(value, inert: false), Self.display(value, inert: true)]
+                for form in derived where !form.isEmpty && seen.insert(name + "\u{0}" + form).inserted {
                     forms.append((name, form))
                 }
+                // FW-7b (5): the display forms of a protected short value are protected too (decided from the original).
+                Redactor.protectDerivedForms(of: value, derived)
             }
             expanded = EncodedForms.expand(forms)
             fingerprint = StableHash.fnv1a64(expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}"))
             if SecretScan.patterns.map(\.ere) == Self.patternTriggers.patterns {
                 needles = Self.patternTriggers.triggers
-                    + expanded.filter { $0.value.count >= Redactor.minLength }.flatMap { Redactor.scanForms(of: $0.value) }.filter { !$0.isEmpty }
+                    + expanded.filter { Redactor.gates($0.value) }.flatMap { Redactor.scanForms(of: $0.value) }.filter { !$0.isEmpty }
             } else {
                 needles = nil
             }
@@ -171,6 +173,13 @@ public struct GlobalSearch: Sendable {
                 }
             }
             return String(out)
+        }
+
+        /// Ruling FW-B6-5: `s` with every secret pattern and every form of every stored value replaced by `[redacted …]`
+        /// (`ContentScan.redact` over the gate's value forms). Callers check `holdsSecret` on the result: a value split by
+        /// characters the redactor can't see through is not removed by this.
+        public func redacted(_ s: String) -> String {
+            mayHold(s) ? ContentScan.redact(text: s, findings: [], knownValues: expanded) : s
         }
 
         /// The text holds a pattern or a value: as written, without the characters a display drops, or in the inert

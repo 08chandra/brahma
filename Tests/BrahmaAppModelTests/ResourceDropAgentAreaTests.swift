@@ -23,6 +23,7 @@ import BrahmaCore
         await m.add(urls: [try write("notes\n", w.paths.home.appending(path: "exports/notes.md"))])
         await m.add(urls: [try w.file("mine.md", "# mine\n")])
         #expect(m.pending.map(\.name) == ["design.md", "notes.md", "mine.md"])
+        try #require(m.pending.count > 2)
         #expect(m.pending[0].chip == .external(reason: DropTrust.agentAreaReason))
         #expect(m.pending[1].chip == .external(reason: DropTrust.agentAreaReason))
         #expect(m.pending[2].chip == .fromYou)

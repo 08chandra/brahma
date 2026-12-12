@@ -54,6 +54,7 @@ extension Store {
 
     /// Switching it off also takes back every auto-approval that has not landed (`revokeAutoApprovals`).
     public func setAutoMerge(_ on: Bool, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): decides what lands without the owner; never from an agent process
         try writer.write { db in
             try Store.ensureOwnerSettings(db)
             try db.execute(sql: "UPDATE ownerSettings SET autoMerge = ? WHERE id = 1", arguments: [on])
@@ -64,6 +65,7 @@ extension Store {
     /// The company's auto-merge switch (off for a new company). Switching it off takes back the company's auto-approvals that
     /// have not landed (`revokeAutoApprovals`).
     public func setAutoMergeSmall(companyId: String, _ on: Bool, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): decides what lands without the owner; never from an agent process
         try writer.write { db in
             guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
             _ = try Company.filter(key: companyId).updateAll(db, Column("autoMergeSmall").set(to: on))

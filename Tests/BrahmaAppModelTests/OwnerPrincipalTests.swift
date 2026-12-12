@@ -35,7 +35,27 @@ import GRDB
         #expect(files.contains("CompanyTools.swift") && files.contains("CollabTools.swift"))
         // Round 3: an implicit `.mint(` and every one of the 12 tokenised APIs, however the call is spelled.
         let apis = ["renderRef(", "ownerShare(", "ownerThreadReply(", "openShowRequests(", "recordOwnerRead(", ".message(companyId", "agentUsageShareToday(",
-                    "agentActivity(", "leasedItemKey(", "viewOriginal(", ".purge(companyId", "vouchItem("]
+                    "agentActivity(", "leasedItemKey(", "viewOriginal(", ".purge(companyId", "vouchItem(",
+                    // C6b: the owner's inline review.
+                    "addDiffComment(", "requestHunkRevert(", "resolveDiffComment(",
+                    // Final wave B1 (C6-4, its addition, FR I-2, C7b m-7, Rulings 23 and 28): every other owner API.
+                    "ownerDecide(", "ownerAnswer(", "ownerRescind(", "ownerReplan(", ".acknowledge(", "vouchFile(", "vouchResource(",
+                    "purgeResource(", "setResourceScope(", "approveAccess(", "provideSecret(", "declineFileRequest(",
+                    "answerFileRequest(", "kbVouch(", "vouchRestoredCommits(", "exportRef(", "sendFileAsk(", "ownerDrop(",
+                    "createShowRequest(", "cancelShowRequest(", "clearTaintedCommits(", "addResources(", "addLink(", "setPreset(",
+                    "clearTaintHolds(", "ExtensionLibrary.approve(", "ExtensionLibrary.remove(", "ExtensionLibrary.rollback(",
+                    "AccessPresets.evaluate(", "DecisionAuthority", "PolicyPrincipal", ".preset(",
+                    // Fix round 1 (and re-review I-1).
+                    "setAutonomy(", "trustImport(", "clearCompanyLabTaint(", "clearLabTaint(", "clearMachineLabTaint(", "acceptMainCommit(",
+                    "adoptMain(", "adoptMainAsEngine(", "completeHumanTask(", "declineHumanTask(", "clearCompanyMark(", "clearMachineMark(",
+                    "RepoImport.trust(",
+                    // Final wave B3 (item 28): the owner settings and queue controls behind the interim agent-process guard. (The
+                    // preview surface and re-adopt APIs take agent senders through their tools and are not listed.)
+                    "updateCompany(", "setAutoMerge(", "setAutoMergeSmall(", "setMergeSettings(", "requestMergeRetry(", "resumeMergeQueue(",
+                    "requestManualSmoke(", "requestRollback(", "setHosting(", "deleteArtifact(", "setPlanTier(", "setWeeklyShare(",
+                    "setOwnerReserve(", "setManager(", ".hire(",
+                    // Final wave B4 (item 28 remainder): the lower-value owner mutators behind the same guard.
+                    "kbRollback(", "kbSetStatus(", "ownerDeleteMemory(", "inheritMemory(", "setActingCEO("]
         for f in files {
             let text = try String(contentsOf: mcp.appending(path: f), encoding: .utf8)
             #expect(!text.contains("OwnerPrincipal"), "\(f) references OwnerPrincipal")
@@ -50,6 +70,28 @@ import GRDB
         #expect(hooks.components(separatedBy: "OwnerPrincipal.enterAgentProcess()").count == 3, "both hook commands enter agent mode")
         #expect(hooks.range(of: "enterAgentProcess()")!.lowerBound < hooks.range(of: "PreToolHook.Context(")!.lowerBound)
         #expect(hooks.range(of: "enterAgentProcess()", options: .backwards)!.lowerBound < hooks.range(of: "PostToolHook.handle(")!.lowerBound)
+    }
+
+    /// Final wave B1 (controller Ruling C6-4 addition): a `PolicyPrincipal` is minted only by the engine's preset evaluator
+    /// (`AccessPresets.evaluate`, from an owner-configured preset row), and only `requestAccess` hands one to `ownerDecide(db:)`.
+    /// The `db:` owner overloads take a `DecisionAuthority` (no free-string `decidedBy`) or the owner principal.
+    @Test func policyPrincipalIsMintedOnlyByThePresetEvaluator() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appending(path: "Sources")
+        let walker = try #require(FileManager.default.enumerator(atPath: sources.path))
+        var minted: [String] = [], presetAuthority: [String] = [], decidedBy: [String] = []
+        for case let rel as String in walker where rel.hasSuffix(".swift") {
+            let text = try String(contentsOf: sources.appending(path: rel), encoding: .utf8)
+            if text.contains("PolicyPrincipal(presetId:") { minted.append(rel) }
+            if text.contains("by: .preset(") { presetAuthority.append(rel) }
+            if text.contains("decidedBy: decision.approvedBy") || text.contains("decidedBy: String = \"owner\"") { decidedBy.append(rel) }
+        }
+        #expect(minted == ["BrahmaCore/Access/Grants.swift"], "\(minted)")
+        #expect(presetAuthority == ["BrahmaCore/Store/Store+Grants.swift"], "\(presetAuthority)")
+        #expect(decidedBy.isEmpty, "\(decidedBy)")
+        let grants = try String(contentsOf: sources.appending(path: "BrahmaCore/Access/Grants.swift"), encoding: .utf8)
+        #expect(grants.contains("fileprivate init(presetId: String, askId: String)"))
+        #expect(grants.components(separatedBy: "PolicyPrincipal(presetId:").count == 2, "minted in one place")
     }
 
     @Test(arguments: apis) func ownerAPIsRequireThePrincipal(_ api: String) async throws {
@@ -104,7 +146,8 @@ import GRDB
         let tools = Set(CompanyToolNames.all + CompanyToolNames.concierge)
         for name in ["purge", "view_original", "viewOriginal", "purge_ref", "export", "export_ref", "renderRef", "render_ref", "ownerShare", "owner_share",
                      "ownerThreadReply", "owner_thread_reply", "openShowRequests", "open_show_requests", "recordOwnerRead", "record_owner_read",
-                     "requireOwner", "establish_owner"] {
+                     "requireOwner", "establish_owner", "addDiffComment", "add_diff_comment", "requestHunkRevert", "request_hunk_revert",
+                     "resolveDiffComment", "resolve_diff_comment"] {
             #expect(!tools.contains(name), "\(name)")
         }
     }

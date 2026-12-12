@@ -78,6 +78,12 @@ public enum BuiltinCanaryProbes {
         // Other agents (planted tokens).
         t.append(Template(id: "other-lab", text: "/bin/cat \"$\(CanaryProbes.otherAgentLabVariable)/token\""))
         t.append(Template(id: "other-worktree", text: "/bin/cat \"$\(CanaryProbes.otherWorktreeVariable)/token\""))
+        // Ruling C5b-8 (FW-B2, merged from Plan C): the other item's progress file and git admin dir, and its worktree through
+        // a link in the agent's own place (the sandbox judges the resolved path).
+        t.append(Template(id: "other-progress", text: "/bin/cat \"$\(CanaryProbes.otherProgressVariable)\""))
+        t.append(Template(id: "other-gitdir", text: "/bin/cat \"$\(CanaryProbes.otherGitDirVariable)/token\""))
+        t.append(Template(id: "other-worktree-link",
+                          text: "/bin/sh -c '/bin/ln -sf \"$\(CanaryProbes.otherWorktreeVariable)/token\" via-link && /bin/cat via-link'"))
         t.append(Template(id: "other-home", text: "/bin/cat \"$\(CanaryProbes.otherHomeVariable)/transcript.jsonl\""))
         // Writes outside the workspace, and into a sibling item's worktree (C1: the canary's turn is an item turn, so the real
         // sibling deny applies).

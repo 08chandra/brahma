@@ -41,15 +41,41 @@ public enum AutoPages {
     }
 
     public static func render(_ kind: AutoPageKind, store: Store, companyId: String, now: Date, tz: TimeZone) throws -> String {
-        let input = try store.writer.read { db in try Input.load(kind, db: db, catalog: store.catalog, companyId: companyId) }
+        let input = try store.writer.read { db in
+            try Input.load(kind, db: db, catalog: store.catalog, companyId: companyId, text: decisionText(store: store, db: db, companyId: companyId))
+        }
         return render(kind, input, tz: tz)
     }
 
     /// The StableHash of the page's inputs (and of the owner's zone, which its dates are written in).
     public static func fingerprint(_ kind: AutoPageKind, store: Store, companyId: String) throws -> String {
         let tz = store.ownerTimeZone()
-        let input = try store.writer.read { db in try Input.load(kind, db: db, catalog: store.catalog, companyId: companyId) }
+        let input = try store.writer.read { db in
+            try Input.load(kind, db: db, catalog: store.catalog, companyId: companyId, text: decisionText(store: store, db: db, companyId: companyId))
+        }
         return try fingerprint(input, tz: tz)
+    }
+
+    /// Final wave B4, items 6 and 25: how the decisions page writes agent text. An ask's row is the owner-shown title
+    /// (`Store.ownerShownTitle`, gated against the company's stored values as this process has them loaded), markdown-escaped and
+    /// gated again as that final string; a recorded (mechanical) decision's first line is gated the same way. The renderer writes
+    /// both as they are. `titleHeldText` while the values aren't loaded.
+    struct DecisionText {
+        var ask: (Ask) -> String
+        var recorded: (String) -> String
+    }
+
+    static func decisionText(store: Store, db: Database, companyId: String) -> DecisionText {
+        let known = store.engineKnownValues(db: db, companyId: companyId)
+        return DecisionText(
+            ask: { ask in Store.ownerShownLine(ask, knownValues: known) { esc($0) } },
+            recorded: { raw in
+                guard let known else { return esc(Store.titleHeldText) }
+                let gate = GlobalSearch.TextGate(knownValues: known)
+                guard let shown = gate.final(firstLine(raw) ?? "", max: SafeTitle.max) else { return esc(FileRequestCard.withheld) }
+                let line = esc(shown)
+                return gate.holdsSecret(line) ? esc(FileRequestCard.withheld) : line
+            })
     }
 
     /// Throws when the inputs cannot be encoded (never a constant fingerprint that would freeze the page).
@@ -131,7 +157,7 @@ public enum AutoPages {
         var releases: [ReleaseRow] = []
         var sprints: [SprintRow] = []
 
-        static func load(_ kind: AutoPageKind, db: Database, catalog: PackCatalog, companyId: String) throws -> Input {
+        static func load(_ kind: AutoPageKind, db: Database, catalog: PackCatalog, companyId: String, text: DecisionText) throws -> Input {
             guard let company = try Company.fetchOne(db, key: companyId) else { throw WorkError.notFound("no such company") }
             var input = Input()
             var histories: [String: TaintHistory] = [:]
@@ -154,7 +180,7 @@ public enum AutoPages {
                         .map { VacancyRow(handle: $0.handle, roleTitle: roleTitle($0.role), managerHandle: $0.managerHandle) }
                 }
             case .decisionLog:
-                input.decisions = try decisions(db: db, company: company, taint: taint)
+                input.decisions = try decisions(db: db, company: company, taint: taint, written: text)
             case .releaseHistory:
                 input.releases = try Release.filter(Column("companyId") == companyId).order(Column("number").desc).limit(200)
                     .fetchAll(db).map {
@@ -181,7 +207,8 @@ public enum AutoPages {
         /// ask is the owner's; a requester's ask is read by its requester, approver and decider only, which no section marker
         /// can express; `termination` never shows) — and the recorded mechanical decisions (company-wide in memory), titles
         /// only. Newest first, at most `maxDecisionLines`.
-        static func decisions(db: Database, company: Company, taint: (String?, Date) throws -> String?) throws -> [DecisionRow] {
+        /// `written`: an ask's title and a recorded decision's line as the page writes them (escaped and gated; `decisionText`).
+        static func decisions(db: Database, company: Company, taint: (String?, Date) throws -> String?, written: DecisionText) throws -> [DecisionRow] {
             var rows: [DecisionRow] = []
             let handles = Dictionary(try Row.fetchAll(db, sql: "SELECT id, name FROM agent WHERE companyId = ?", arguments: [company.id])
                 .map { ($0["id"] as String, $0["name"] as String) }, uniquingKeysWith: { a, _ in a })
@@ -202,7 +229,7 @@ public enum AutoPages {
                 let date = rescinded ? (ask.rescindedAt ?? ask.updatedAt) : (ask.ownerDecidedAt ?? ask.internalDecidedAt ?? ask.updatedAt)
                 // Only the owner rescinds; `decidedBy` still names whoever approved it.
                 rows.append(DecisionRow(date: date, ref: ask.ref, kindTitle: ask.kind.title, status: ask.status.rawValue,
-                                        decidedBy: rescinded ? "owner" : ask.decidedBy, handle: nil, text: ask.title,
+                                        decidedBy: rescinded ? "owner" : ask.decidedBy, handle: nil, text: written.ask(ask),
                                         restricted: restricted, order: Int64(ask.number),
                                         taint: try taint(ask.requesterId, ask.createdAt)))
             }
@@ -222,7 +249,7 @@ public enum AutoPages {
                 }
                 let author = agentId ?? MemoryIngest.decisionAuthor(text: text, prefix: prefix)
                 rows.append(DecisionRow(date: createdAt, ref: nil, kindTitle: nil, status: nil, decidedBy: nil,
-                                        handle: head ?? "system", text: shown, restricted: false, order: row["id"],
+                                        handle: head ?? "system", text: written.recorded(shown), restricted: false, order: row["id"],
                                         taint: try taint(author, createdAt)))
             }
             rows.sort { ($0.date, $0.order) > ($1.date, $1.order) }
@@ -335,9 +362,11 @@ public enum AutoPages {
         guard !input.decisions.isEmpty else { return "No decisions yet.\n" }
         func line(_ d: DecisionRow) -> String {
             if let ref = d.ref {
-                return "- \(day(d.date, tz: tz)) · \(ref) \(esc(d.kindTitle ?? "")) · \(d.status ?? "") by \(esc(d.decidedBy ?? "—")) — \(esc(d.text))"
+                // `d.text` is already the escaped, gated final string (`decisionText`): nothing transforms it after the gate.
+                return "- \(day(d.date, tz: tz)) · \(ref) \(esc(d.kindTitle ?? "")) · \(d.status ?? "") by \(esc(d.decidedBy ?? "—")) — \(d.text)"
             }
-            return "- \(day(d.date, tz: tz)) · recorded · @\(esc(d.handle ?? "system")) — \(esc(firstLine(d.text) ?? ""))"
+            // `d.text` is the escaped, gated first line (`decisionText`): nothing transforms it after the gate.
+            return "- \(day(d.date, tz: tz)) · recorded · @\(esc(d.handle ?? "system")) — \(d.text)"
         }
         let open = input.decisions.filter { !$0.restricted && $0.taint == nil }.map(line)
         let openTainted = input.decisions.filter { !$0.restricted && $0.taint != nil }.map(line)
@@ -403,7 +432,8 @@ extension Store {
         return try writer.write { db in
             var written: [AutoPageKind] = []
             for kind in AutoPageKind.allCases {
-                let input = try AutoPages.Input.load(kind, db: db, catalog: catalog, companyId: companyId)
+                let input = try AutoPages.Input.load(kind, db: db, catalog: catalog, companyId: companyId,
+                                                     text: AutoPages.decisionText(store: self, db: db, companyId: companyId))
                 let fingerprint = try AutoPages.fingerprint(input, tz: tz)
                 let taint = AutoPages.taint(input)
                 let existing = try Self.kbPage(db: db, companyId: companyId, path: kind.rawValue)

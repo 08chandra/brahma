@@ -64,9 +64,9 @@ public enum SandboxPolicyFactory {
         case (.extensionValidate, .extensionValidate(let scratch, let readable)),
              (.doctorExtensions, .doctorExtensions(let scratch, let readable)):
             policy = SandboxPolicy(writable: [scratch.url], readable: readable.map(\.url), network: .none, toolchain: false)
-        case (.canary, .canary(let writable, let readable, let denyRead)):
+        case (.canary, .canary(let writable, let readable, let denyRead, let hiddenReads)):
             policy = SandboxPolicy(writable: writable.map(\.url), readable: readable.map(\.url), network: .none, toolchain: false,
-                                   denyRead: denyRead.map(\.url))
+                                   denyRead: denyRead.map(\.url), hiddenReads: hiddenReads.map(\.url))
         case (.helper(let op), .helper(let placesOp, let targets, let call, let helperDir, let engine)) where op == placesOp:
             // The targets are the subjects' (checked against their reach, each with its whole subtree); the call directory,
             // the helper's directory and the engine's own places of the call (Ruling S7-R2: the git common dir a worktree op

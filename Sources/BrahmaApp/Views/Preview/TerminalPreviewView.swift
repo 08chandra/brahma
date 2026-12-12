@@ -8,10 +8,12 @@ import BrahmaAppModel
 struct TerminalPreviewView: View {
     let lines: [String]
     let footer: String
+    /// Final wave B6 (item 18): lines the model already parsed and gated (a run ref's log): drawn as they are, never re-parsed.
+    var spans: [[AnsiSpan]]?
 
     var body: some View {
         VStack(spacing: 0) {
-            AnsiLinesView(lines: lines, emptyTitle: "NO OUTPUT", followsTail: true)
+            AnsiLinesView(lines: lines, emptyTitle: "NO OUTPUT", followsTail: true, spans: spans)
             Hairline()
             HStack(spacing: BrahmaTheme.spaceS) {
                 Text(verbatim: footer)
@@ -19,7 +21,7 @@ struct TerminalPreviewView: View {
                     .foregroundStyle(BrahmaTheme.text2)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                MonoChip(text: "\(lines.count)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: "\(spans?.count ?? lines.count)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                     .help("Lines of output kept")
             }
             .padding(.horizontal, BrahmaTheme.spaceS)
@@ -40,7 +42,11 @@ struct AnsiLinesView: View {
     var emptyTitle = "NO OUTPUT"
     /// Scroll to the last line on appear and whenever the tail changes.
     var followsTail = false
+    /// Final wave B6 (item 18): already-parsed (and gated) lines, drawn as given.
+    var spans: [[AnsiSpan]]?
     @State private var parsed: Parsed?
+
+    private struct Input: Equatable { let lines: [String]; let spans: [[AnsiSpan]]? }
 
     private enum Parsed: Equatable {
         case lines([[AnsiSpan]])
@@ -80,7 +86,11 @@ struct AnsiLinesView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BrahmaTheme.bg0)
-        .task(id: lines) {
+        .task(id: Input(lines: lines, spans: spans)) {
+            if let spans {
+                parsed = .lines(spans)
+                return
+            }
             let text = lines.joined(separator: "\n")
             do {
                 let rows = try await RendererCaps.parse { AnsiText.parse(text) }

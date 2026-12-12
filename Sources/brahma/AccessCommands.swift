@@ -34,7 +34,7 @@ struct AccessList: ParsableCommand {
             let wanted = Grants.requested(ask)
             let who = handles[ask.requesterId].map { "@\($0)" } ?? ask.requesterId
             let wildcard = wanted?.value.hasPrefix("*.") == true ? "  [WILDCARD: every subdomain]" : ""
-            print(safe("\(ask.ref)  \(ask.title)\(wildcard)  \(who)  risk \(ask.risk.rawValue)  "
+            print(safe("\(ask.ref)  \(cliShownTitle(store, ask))\(wildcard)  \(who)  risk \(ask.risk.rawValue)  "
                        + "asks for scope \(ask.proposedGrant?.scope ?? "agent"), duration \(wanted?.duration.rawValue ?? "?")"))
             if !ask.summary.isEmpty { print(safe("    | " + ask.summary.replacingOccurrences(of: "\n", with: "\n    | "))) }
         }
@@ -62,12 +62,12 @@ struct AccessApprove: ParsableCommand {
     @Option(help: "Why.") var note: String = ""
 
     func run() throws {
-        try requireOwnerShell()
+        let owner = try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
         guard let a = try store.ask(companyId: c.id, ref: ask) else { throw fail("no ask \(ask) in \(c.name)") }
         let grant: Grant
-        do { grant = try store.approveAccess(askId: a.id, scope: scope, duration: duration, note: note) } catch let e as WorkError {
+        do { grant = try store.approveAccess(askId: a.id, scope: scope, duration: duration, note: note, owner: owner) } catch let e as WorkError {
             throw fail(e.message)
         } catch {
             throw fail("\(error)")
@@ -162,11 +162,11 @@ struct Presets: ParsableCommand {
     }
 
     func run() throws {
-        try requireOwnerShell()
+        let owner = try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
         if words.count == 2, let preset = AccessPreset(rawValue: words[1]) {
-            try store.setPreset(companyId: c.id, preset, enabled: words[0] == "enable")
+            try store.setPreset(companyId: c.id, preset, enabled: words[0] == "enable", owner: owner)
         }
         let on = try store.enabledPresets(companyId: c.id)
         print(safe(c.name))

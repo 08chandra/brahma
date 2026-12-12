@@ -24,9 +24,13 @@ public struct AttachmentCard: Equatable, Sendable {
     public var preview: CardPreview
     public var chips: [RefChip]
     public var locked: Bool
+    /// C7a: the ref the card opens (in chat's inspector) and its context menu acts on, without agent-written parameters
+    /// (`OpenedRef.stripped`); nil for a locked card, which opens nothing.
+    public var ref: WorkRef?
 
-    public init(kindChip: String, title: String, meta: String, preview: CardPreview, chips: [RefChip], locked: Bool) {
+    public init(kindChip: String, title: String, meta: String, preview: CardPreview, chips: [RefChip], locked: Bool, ref: WorkRef? = nil) {
         self.kindChip = kindChip; self.title = title; self.meta = meta; self.preview = preview; self.chips = chips; self.locked = locked
+        self.ref = ref
     }
 }
 
@@ -61,8 +65,11 @@ public enum AttachmentCards {
         case .diff, .commit:
             if let render = try? store.renderRef(companyId: ctx.companyId, ref: r.ref, knownValues: ctx.knownValues, paths: ctx.paths,
                                                   archives: ctx.archives, via: nil, now: ctx.now, owner: ctx.owner), let text = render.text {
-                let m = DiffModel.parse(patch: RefBodies.redacted(text, knownValues: ctx.knownValues))
-                preview = .diffStat(added: m.added, removed: m.removed, files: m.files.count)
+                // C7a fix round 1 (I-1): counts only from a parse the engine's reading of the same text agrees with.
+                if let m = RefBodies.verifiedDiff(patch: RefBodies.redacted(text, knownValues: ctx.knownValues),
+                                                  gate: GlobalSearch.TextGate(knownValues: ctx.knownValues)) {
+                    preview = .diffStat(added: m.added, removed: m.removed, files: m.files.count)
+                }
             }
         case .item:
             let parts = r.subtitle.split(separator: " · ").map(String.init)
@@ -78,7 +85,7 @@ public enum AttachmentCards {
         default:
             break
         }
-        return AttachmentCard(kindChip: kindChip, title: title, meta: meta, preview: preview, chips: chips, locked: false)
+        return AttachmentCard(kindChip: kindChip, title: title, meta: meta, preview: preview, chips: chips, locked: false, ref: OpenedRef.stripped(r.ref))
     }
 
     /// The first `previewLines` highlighted lines of a text file (from the ref's range when it has one); a thumbnail for an

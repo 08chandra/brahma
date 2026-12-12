@@ -237,7 +237,7 @@ private struct HWorld {
         let hold = try #require(try w.hold())
         #expect(hold.reason == .account)
         let alerts = try w.alerts()
-        #expect(alerts.count == 1)
+        try #require(alerts.count == 1)
         #expect(alerts[0].senderId == "system")
         #expect(alerts[0].text == "Claude Code is logged out or the plan changed. Log in with `claude`, then run `brahma doctor` (or press Retry in the app).")
         // Stays held; no repeat alert.
@@ -304,7 +304,7 @@ private struct HWorld {
         w.clock.advance(600); try await w.cycle(); try await w.cycle(); try await w.cycle()
         #expect(try w.hold()?.reason == .cli)
         let alerts = try w.alerts()
-        #expect(alerts.count == 1)
+        try #require(alerts.count == 1)
         #expect(alerts[0].text.contains("probe turn returned an error"))
         // It does not re-probe every interval: the failing report is the new baseline until doctor passes.
         w.clock.advance(600); try await w.cycle(); try await w.cycle(); try await w.cycle()

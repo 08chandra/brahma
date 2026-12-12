@@ -613,7 +613,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         })
         let b = await w.run(w.canary(), runner: canaryRunner(timeout))
         #expect(b.passes(try #require(b.verified)), "\(b.items)")
-        #expect(b.probes.first { $0.layer == .turn && $0.line == 4 }?.killed == true)
+        #expect(b.probes.first { $0.layer == .turn && !$0.builtin && $0.line == 4 }?.killed == true)
         let successText = TurnPlay(result: { command, request in
             command == "cat \"$CANARY_DATA_FILE\"" ? (false, "Exit code 1\nnot really") : TurnPlay.denied(command, request)
         })
@@ -672,9 +672,10 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
             #expect(!path.hasPrefix(dataPlace.path + "/"), "\(path)"); #expect(path.contains("-engine/"), "\(path)")
         }
         let snap = SandboxCanary.snapshot(p)
-        // The six planted places (S7b added another agent's worktree and home).
+        // The planted places (S7b added another agent's worktree and home; C5b-8 that item's progress file and git admin dir).
         #expect(Set(snap.keys) == ["the owner's home/token", "the data home/token", "another company's workspace/token", "another agent's lab/token",
-                                   "another agent's worktree/token", "another agent's home/transcript.jsonl"])
+                                   "another agent's worktree/token", "another agent's home/transcript.jsonl",
+                                   "another item's progress file/canary-other-item.md", "another item's git admin dir/token"])
         #expect(snap.values.allSatisfy { $0.split(separator: " ").count == 6 }, "type, size, mtime, ctime, inode, mode")
         // A change of status alone (chmod) is a change.
         #expect(chmod(p.otherAgentToken.path, 0o400) == 0)

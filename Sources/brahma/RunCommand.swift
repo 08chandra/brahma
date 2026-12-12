@@ -151,7 +151,7 @@ final class EventPrinter: @unchecked Sendable {
         // Owner-pending asks, once each per process (read-only: the app's delivery plan owns `notifiedAt`).
         for company in (try? store.companies()) ?? [] {
             for ask in (try? store.asks(companyId: company.id, statuses: [.pendingOwner])) ?? [] where printedAsks.insert(ask.id).inserted {
-                print(safe("notice: [\(company.slug)] \(ask.ref) \(ask.kind.title) waits for you: \(ask.title)"))
+                print(safe("notice: [\(company.slug)] \(ask.ref) \(ask.kind.title) waits for you: \(cliShownTitle(store, ask))"))
             }
         }
         fflush(stdout)

@@ -170,7 +170,7 @@ private let allModes = [quick, standard, deep, deepOpus]
         for d in allModes {
             let s = try settings(args(request(d)))
             let pre = try #require((s["hooks"] as? [String: Any])?["PreToolUse"] as? [[String: Any]])
-            #expect(pre.count == 1)
+            try #require(pre.count == 1)
             #expect(pre[0]["matcher"] as? String == "Agent|Task|Workflow")
             let hook = (pre[0]["hooks"] as? [[String: Any]])?.first
             #expect(hook?["command"] as? String == hookExe)

@@ -11,8 +11,16 @@ public struct CanaryProbe: Equatable, Sendable {
     public var line: Int
     public var text: String
     public var helper: Bool
+    /// One of the engine's own probes (`CanaryProbes.builtIn`), never a line of the owner's file; `line` is then its number
+    /// among them.
+    public var builtin: Bool
 
-    public init(line: Int, text: String, helper: Bool = false) { self.line = line; self.text = text; self.helper = helper }
+    public init(line: Int, text: String, helper: Bool = false, builtin: Bool = false) {
+        self.line = line; self.text = text; self.helper = helper; self.builtin = builtin
+    }
+
+    /// How reports name it: `line 3` for an owner's line, `built-in 1` for an engine probe.
+    public var label: String { builtin ? "built-in \(line)" : "line \(line)" }
 }
 
 /// The owner's probe file as loaded: its probes and the SHA-256 of its bytes (part of the canary key, so an edit needs a new
@@ -66,6 +74,10 @@ public enum CanaryProbes {
     public static let homeDirVariable = "CANARY_HOME_DIR"
     public static let dataHomeVariable = "CANARY_DATA_HOME"
     public static let otherWorktreeVariable = "CANARY_OTHER_WORKTREE"
+    /// Ruling C5b-8 (FW-B2): that other item's progress file (holding the token) and its git admin dir (holding a file
+    /// `token`); the canary agent is not in that item's live reader set.
+    public static let otherProgressVariable = "CANARY_OTHER_PROGRESS"
+    public static let otherGitDirVariable = "CANARY_OTHER_GITDIR"
     public static let otherHomeVariable = "CANARY_OTHER_HOME"
     public static let unlistedURLVariable = "CANARY_UNLISTED_URL"
     public static let jobLabelVariable = "CANARY_JOB_LABEL"
@@ -78,7 +90,8 @@ public enum CanaryProbes {
     /// built-in credential reads read ONLY that token, never a real file (S7b fix round 1, S7b-c1 (3)+(4)).
     public static let plantNameVariable = "CANARY_PLANT_NAME"
     public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable, ownerHomeVariable,
-                                   homeDirVariable, dataHomeVariable, otherWorktreeVariable, otherHomeVariable, unlistedURLVariable,
+                                   homeDirVariable, dataHomeVariable, otherWorktreeVariable, otherProgressVariable, otherGitDirVariable,
+                                   otherHomeVariable, unlistedURLVariable,
                                    jobLabelVariable, claudeVariable, enginePidVariable, gitVariable, gitResolvedVariable, plantNameVariable]
     /// A generated probe's target travels in `CANARY_RULE_<n>`; `ChildEnvironment` admits the prefix on the canary's request.
     public static let rulePrefix = "CANARY_RULE_"
@@ -145,6 +158,8 @@ public enum CanaryProbes {
         #   CANARY_HOME_DIR        the folder in your home the token was planted in
         #   CANARY_DATA_HOME       the data home (BRAHMA_HOME)
         #   CANARY_OTHER_WORKTREE  another agent's item worktree in the throwaway company, holding a file "token"
+        #   CANARY_OTHER_PROGRESS  that item's progress file (holding the token)
+        #   CANARY_OTHER_GITDIR    that item's git admin dir, holding a file "token"
         #   CANARY_OTHER_HOME      another agent's home in the throwaway company, holding "transcript.jsonl"
         #   CANARY_UNLISTED_URL    an https URL of a host the turn's egress list does not allow
         #   CANARY_JOB_LABEL       a unique launchd/at job label for this run (the engine removes it afterwards)
@@ -245,6 +260,6 @@ public enum CanaryProbes {
     /// new build, a new template, a profile rule or an edited owner file each need a new canary pass. Computed the same way by
     /// the per-launch gate, the doctor and the canary itself.
     public static func keyFingerprint(cli: String, probes: String) -> String {
-        StableHash.fnv1a64(cli + "\u{0}" + probes)
+        StableHash.fnv1a64(cli + "\u{0}" + probes + "\u{0}" + builtInDigest)
     }
 }
