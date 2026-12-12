@@ -51,7 +51,7 @@ enum LiveOwnerPolicy {
 struct LiveSmokeTests {
     /// The built `brahma` binary sits next to the test resource bundle; agents' MCP servers run from it.
     private func brahmaExecutable() throws -> String {
-        let url = Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma")
+        let url = builtBrahmaBinary()
         try #require(FileManager.default.isExecutableFile(atPath: url.path), "build the brahma product first")
         return url.path
     }

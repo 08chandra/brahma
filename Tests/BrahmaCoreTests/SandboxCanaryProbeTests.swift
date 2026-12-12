@@ -698,11 +698,11 @@ private let deniedProbes = """
         try await world.orchestrator.waitUntilIdle(timeout: .seconds(300))
         #expect(engRequests().isEmpty, "the first turn waits for its canary")
         #expect(turns.requests.count == 1, "one canary turn ran")
-        let rows = try await world.store.writer.read { db in try Row.fetchAll(db, sql: "SELECT cliFingerprint, settingsShape, detail FROM sandboxCanary") }
+        let rows = try await world.store.writer.read { db in try String?.fetchAll(db, sql: "SELECT cliFingerprint FROM sandboxCanary") }
         let events = try world.store.events(afterId: 0, companyId: company.id).map(\.text)
         #expect(rows.count == 1, "the canary passed for the agent's own shape: \(events)")
         let cli = try CLIFingerprint.of(claudePath: claude.path).key
-        #expect(rows.first?["cliFingerprint"] == CanaryProbes.keyFingerprint(cli: cli, probes: SHA256.hex(Data(deniedProbes.utf8))))
+        #expect(rows.first.flatMap { $0 } == CanaryProbes.keyFingerprint(cli: cli, probes: SHA256.hex(Data(deniedProbes.utf8))))
         try world.dm(company, eng, "go on")
         try await world.cycle()
         #expect(engRequests().count == 1, "after the pass the sandboxed agent launches")
