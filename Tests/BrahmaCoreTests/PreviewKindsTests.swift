@@ -627,7 +627,9 @@ final class RecordingAdapter: PreviewAdapter, @unchecked Sendable {
                                    port: 47100, policy: PreviewPolicy.server(layout, run: run, company: company, port: 47100),
                                    environment: [:], logURL: layout.previewLog(name: "web"))
             .withTestSubjects()
-        var state = PreviewState(surfaceId: "s1", companyId: company.id, status: .running, resolvedURL: "http://127.0.0.1:47100/", updatedAt: Date())
+        // S9-R1: a running preview's demo checks its port belongs to the server's group (its pid; the fake probe says it does).
+        var state = PreviewState(surfaceId: "s1", companyId: company.id, status: .running, resolvedURL: "http://127.0.0.1:47100/", pid: 4242,
+                                 updatedAt: Date())
         #expect(await adapter.demo(c, state: state) == DemoCapture(ok: true, line: "web: HTTP 200", outputPath: nil))
         #expect(http.requests == [FakeHTTPProbe.Request(method: "GET", url: URL(string: "http://127.0.0.1:47100/")!, body: nil)])
         http.answer([FakeHTTPProbe.ok(503)])

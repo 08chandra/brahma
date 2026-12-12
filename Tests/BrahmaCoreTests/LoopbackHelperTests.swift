@@ -106,8 +106,12 @@ import Glibc
         #expect(!demo.ok && demo.line == "api: 0/3 smoke requests ok", "\(demo)")
         // A web demo whose helper is down.
         let web = await WebAdapter(deps: s.deps).demo(s.context, state: PreviewState(surfaceId: "s1", companyId: "c1", status: .running,
-                                                                                    resolvedURL: "http://127.0.0.1:47100/", updatedAt: Date()))
+                                                                                    resolvedURL: "http://127.0.0.1:47100/", pid: 4242, updatedAt: Date()))
         #expect(web == DemoCapture(ok: false, line: "api: unavailable (helper: helper down)"))
+        // S9-R1: no process recorded, so its port cannot be proved its own: refused, nothing sent.
+        let unknown = await WebAdapter(deps: s.deps).demo(s.context, state: PreviewState(surfaceId: "s1", companyId: "c1", status: .running,
+                                                                                        resolvedURL: "http://127.0.0.1:47100/", updatedAt: Date()))
+        #expect(unknown == DemoCapture(ok: false, line: "api: refused: the preview's process is not known, so its port cannot be checked"))
 
         // Refused or failed from the first call: the readiness GET ends the start, unavailable, its server stopped.
         for error in [HelperError.unavailable("helper down"), .refused(HelperRefusal(code: HelperRefusal.policy, detail: "no")), .failed("bad")] {

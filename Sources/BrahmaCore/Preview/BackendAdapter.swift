@@ -61,7 +61,7 @@ public struct BackendAdapter: PreviewAdapter {
                 update.message = notes.joined(separator: "; ")
                 return update
             }
-            let results = await Self.smoke(c, base: base, helper: deps.helper)
+            let results = await Self.smoke(c, base: base, deps: deps, group: update.process)
             if Task.isCancelled { return PreviewUpdate(status: .stopped, message: nil, process: update.process) }
             update.smokeResults = results
             notes.append(Self.summary(results))
@@ -84,7 +84,7 @@ public struct BackendAdapter: PreviewAdapter {
         guard let base = Self.origin(resolvedURL: resolved, port: c.port) else {
             return DemoCapture(ok: false, line: "\(name): \(Self.ownPortOnly)")
         }
-        let results = await Self.smoke(c, base: base, helper: deps.helper)
+        let results = await Self.smoke(c, base: base, deps: deps, group: state.pid)
         return DemoCapture(ok: results.allSatisfy(\.ok), line: "\(name): \(Self.summary(results))")
     }
 
@@ -113,11 +113,13 @@ public struct BackendAdapter: PreviewAdapter {
         return URL(string: "http://127.0.0.1:\(port)")
     }
 
-    /// Every request once, in order, in ONE helper call to the preview's own port (Plan S Task S9, `PreviewLoopback`; B4, B6).
+    /// Every request once, in order, in ONE helper call to the preview's own port (Plan S Task S9, `PreviewLoopback`; B4, B6),
+    /// only once its listener is proved the preview's own (`group`, the server's process group; Ruling S9-R1: otherwise every
+    /// request fails `"refused: …"` and none is sent).
     /// A request whose path would leave the origin is never sent (`offOrigin`, decided here, before the call). A helper error
     /// fails every request that was to be sent with `"unavailable (helper: …)"`: never an empty or ok result. Cancelled before
     /// the call: no request is sent.
-    static func smoke(_ c: PreviewContext, base: URL, helper: HelperClient) async -> [SmokeResult] {
+    static func smoke(_ c: PreviewContext, base: URL, deps: PreviewDependencies, group: Int32?) async -> [SmokeResult] {
         if Task.isCancelled { return [] }
         let urls = c.surface.smoke.map { request in DeploySmoke.url(base: base, path: request.path).flatMap { $0.user == nil ? $0 : nil } }
         var sent: [(index: Int, url: URL)] = []
@@ -126,10 +128,10 @@ public struct BackendAdapter: PreviewAdapter {
             let r = c.surface.smoke[i]
             return LoopbackRequest(method: r.method, path: PreviewLoopback.target(url), body: r.body, timeoutMs: PreviewLoopback.millis(requestTimeout))
         }
-        var answers: [Int: Result<LoopbackResponse, HelperError>] = [:]
+        var answers: [Int: Result<LoopbackResponse, PreviewLoopbackError>] = [:]
         if !requests.isEmpty {
             do {
-                let responses = try await PreviewLoopback.send(c, helper: helper, requests)
+                let responses = try await PreviewLoopback.send(c, deps: deps, group: group, requests)
                 for (k, response) in responses.enumerated() { answers[sent[k].index] = .success(response) }
             } catch {
                 for s in sent { answers[s.index] = .failure(error) }
@@ -146,7 +148,7 @@ public struct BackendAdapter: PreviewAdapter {
 
     /// One request's result: ok = `status != nil && (expectStatus.map { $0 == status } ?? status! < 400)`; a helper error is
     /// the request's error (`"unavailable (helper: …)"`), never ok.
-    static func result(_ request: SmokeRequest, url: URL, answer: Result<LoopbackResponse, HelperError>, redactor: Redactor?) -> SmokeResult {
+    static func result(_ request: SmokeRequest, url: URL, answer: Result<LoopbackResponse, PreviewLoopbackError>, redactor: Redactor?) -> SmokeResult {
         let response: LoopbackResponse
         switch answer {
         case .success(let r): response = r

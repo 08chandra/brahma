@@ -148,6 +148,7 @@ final class DevHostServer: @unchecked Sendable {
         }
         fd = s
         port = Int(UInt16(bigEndian: addr.sin_port))
+        EngineListeners.register(UInt16(port))   // S9-R1: no preview may name or reach it
         let thread = Thread { [self] in serve() }
         thread.name = "brahma dev host"
         thread.start()
@@ -169,6 +170,7 @@ final class DevHostServer: @unchecked Sendable {
         guard first else { return }
         done.wait()
         close(fd)
+        EngineListeners.unregister(UInt16(port))
     }
 
     private var isStopped: Bool { lock.withLock { stopped } }

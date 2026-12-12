@@ -106,18 +106,24 @@ extension PreviewContext {
     }
 }
 
-/// A `ListenProbing` that reports fixed addresses for every port, and records the ports asked about.
+/// A `ListenProbing` that reports fixed addresses for every port, and records the ports asked about. Its ownership answer
+/// (Ruling S9-R1) is `owner` (default: the preview's own), and records the groups asked about.
 final class FakeListenProbe: ListenProbing, @unchecked Sendable {
     private let lock = NSLock()
     private var addresses: [String]
     private var asked: [Int] = []
+    private var owner: PortOwnership
+    private var groupsAsked: [Int32] = []
 
-    init(_ addresses: [String] = ["127.0.0.1"]) { self.addresses = addresses }
+    init(_ addresses: [String] = ["127.0.0.1"], owner: PortOwnership = .own) { self.addresses = addresses; self.owner = owner }
 
     var ports: [Int] { lock.withLock { asked } }
+    var groups: [Int32] { lock.withLock { groupsAsked } }
     func set(_ addresses: [String]) { lock.withLock { self.addresses = addresses } }
+    func set(owner: PortOwnership) { lock.withLock { self.owner = owner } }
 
     func listenAddresses(port: Int) -> [String] { lock.withLock { asked.append(port); return addresses } }
+    func ownership(port: Int, group: Int32) -> PortOwnership { lock.withLock { groupsAsked.append(group); return owner } }
 }
 
 extension PreviewDependencies {

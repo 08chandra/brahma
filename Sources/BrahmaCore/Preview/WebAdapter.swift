@@ -34,7 +34,7 @@ public struct WebAdapter: PreviewAdapter {
         let name = c.surface.name
         guard let text = state.resolvedURL, let url = URL(string: text) else { return DemoCapture(ok: false, line: "\(name): not running") }
         let answer: LoopbackResponse
-        do { answer = try await PreviewLoopback.get(c, helper: deps.helper, url, timeout: Self.demoTimeout) } catch {
+        do { answer = try await PreviewLoopback.get(c, deps: deps, group: state.pid, url, timeout: Self.demoTimeout) } catch {
             return DemoCapture(ok: false, line: "\(name): \(error.description)")
         }
         guard let status = answer.status else { return DemoCapture(ok: false, line: "\(name): not reachable") }
@@ -59,7 +59,9 @@ public struct WebAdapter: PreviewAdapter {
     /// 2. `run` with `{port}` substituted, spawned the same way (its process is put in `deps.processes`; `onSpawn` hears its
     ///    pid); a missing sandbox is `unavailable`;
     /// 3. `GET` of the resolved URL's target on the preview's own port (`c.port`) every `poll`, each one helper call (Plan S
-    ///    Task S9), until any status answers; an exit first is `failed("exited during start (exit <n>)")`, `ready` elapsing
+    ///    Task S9), until any status answers; each poll first proves the port's listener is the server's own process group
+    ///    (`PortOwnership`, Ruling S9-R1): none yet is polled again, another process's fails the start with the
+    ///    engine's reason and no request sent; an exit first is `failed("exited during start (exit <n>)")`, `ready` elapsing
     ///    is `failed("not reachable at <url> after <s> s")`, a helper error other than busy or timed out is
     ///    `unavailable("unavailable (helper: …)")`;
     /// 4. any listen address on the port that is not the loopback is `failed("listens on <addr>; bind to 127.0.0.1 (the
@@ -111,13 +113,21 @@ public struct WebAdapter: PreviewAdapter {
                 deps.processes.remove(process.pid)
                 return PreviewUpdate(status: .failed, message: "exited during start (exit \(code))")
             }
-            // Plan S Task S9: each poll is one helper call with one GET to the preview's own port. A helper that is busy or
-            // ran out of time is asked again at the next poll; any other helper error ends the start (never a ready).
-            let answered: Bool
-            do { answered = try await PreviewLoopback.get(c, helper: deps.helper, url, timeout: probeTimeout).status != nil } catch {
-                switch error {
-                case .busy, .timedOut: answered = false
-                case .unavailable, .refused, .failed: return await fail(error.description, status: .unavailable)
+            // Ruling S9-R1: each poll first asks whose listener the port is. Nothing of the preview's own yet: poll again,
+            // no request sent; another process's (a literal port another company, the engine or the owner listens on):
+            // the start fails, no request ever sent there.
+            var answered = false
+            switch await PreviewLoopback.ownership(c, deps: deps, group: process.pid) {
+            case .foreign(let why): return await fail(why)
+            case .notListening: break
+            case .own:
+                // Plan S Task S9: one helper call with one GET to the preview's own port. A helper that is busy or ran out of
+                // time is asked again at the next poll; any other helper error ends the start (never a ready).
+                do { answered = try await PreviewLoopback.get(c, deps: deps, group: process.pid, url, timeout: probeTimeout).status != nil } catch {
+                    switch error {
+                    case .helper(.busy), .helper(.timedOut), .notOwnListener: answered = false
+                    case .helper: return await fail(error.description, status: .unavailable)
+                    }
                 }
             }
             if answered { break }

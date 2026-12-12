@@ -316,6 +316,7 @@ public final class EgressProxy: @unchecked Sendable {
         _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
         listener = fd
         port = UInt16(bigEndian: addr.sin_port)
+        EngineListeners.register(port)   // S9-R1: no preview may name or reach it
         Self.setNonBlocking(fd)
         let thread = Thread { [self] in acceptLoop() }
         thread.name = "brahma-egress-accept"
@@ -417,6 +418,7 @@ public final class EgressProxy: @unchecked Sendable {
             }
         }
         close(listener)
+        EngineListeners.unregister(port)
         acceptDone.signal()
     }
 
