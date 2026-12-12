@@ -265,6 +265,29 @@ import GRDB
         }
     }
 
+    /// DB1-R14: a trigger's event is never parsed: a quoted name holding another event's keyword and a comment before the
+    /// event still get the trigger compiled (all three statements are prepared per table with triggers).
+    @Test func rebuildChecksTriggersWhateverTheirNameOrComments() throws {
+        let w = try W()
+        try Self.scratch(w, extra: """
+            CREATE TABLE rtOther (id INTEGER PRIMARY KEY, a TEXT);
+            CREATE TRIGGER "b-delete-x" /* insert delete */ AFTER UPDATE OF a ON rtOther BEGIN UPDATE rt SET gone = NEW.a; END;
+            """)
+        do {
+            try w.migrate { db in try Migrations.rebuildTable(db, "rt", createSQL: Self.rtWithoutGone, columns: ["id", "a"]) }
+            Issue.record("a trigger broken by the rebuild was not refused")
+        } catch let error as MigrationRefused {
+            #expect(error.description.contains("b-delete-x"), "\(error)")
+        }
+        // A view with only an INSTEAD OF INSERT trigger that still compiles passes.
+        let v = try W()
+        try Self.scratch(v, extra: """
+            CREATE VIEW rtV AS SELECT id, a FROM rt;
+            CREATE TRIGGER "rtV-update" INSTEAD OF INSERT ON rtV BEGIN INSERT INTO rt (a) VALUES (NEW.a); END;
+            """)
+        try v.rebuild("rt")
+    }
+
     /// F5: a failure after the swap (a saved index names a dropped column) restores `legacy_alter_table` and
     /// `secure_delete`, and the migration rolls back whole: schema, rows, sequence.
     @Test func rebuildFailureRestoresPragmasAndRollsBack() throws {

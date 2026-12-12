@@ -108,22 +108,26 @@ extension Migrations {
                 throw MigrationRefused("rebuild of \(table) broke view \(view): \(error)")
             }
         }
-        for trigger in try Row.fetchAll(db, sql: "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY rowid") {
-            let name: String = trigger["name"], on: String = trigger["tbl_name"], sql: String = trigger["sql"]
-            // The event is the first of the three keywords: a trigger's name cannot hold one as a whole word unquoted.
-            let event = ["DELETE", "INSERT", "UPDATE"].compactMap { word in
-                sql.uppercased().range(of: "\\b" + word + "\\b", options: .regularExpression).map { (word, $0.lowerBound) }
-            }.min { $0.1 < $1.1 }?.0
-            let fire: String
-            switch event {
-            case "DELETE": fire = "DELETE FROM \(quote(on)) WHERE 0"
-            case "INSERT": fire = "INSERT INTO \(quote(on)) DEFAULT VALUES"
-            default:
-                let columns = try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info(?)", arguments: [on])
-                fire = "UPDATE \(quote(on)) SET " + columns.map { "\(quote($0)) = \(quote($0))" }.joined(separator: ", ") + " WHERE 0"
+        // DB1-R14: no parsing of a trigger's event (a quoted name or a comment can hold any keyword): every table or view with
+        // triggers gets all three statements prepared, so each of its triggers is compiled whatever its event. A view rejects
+        // the statements it has no INSTEAD OF trigger for ("cannot modify … because it is a view"), which fires none.
+        let targets = try Row.fetchAll(db, sql: """
+            SELECT t.tbl_name AS name, group_concat(t.name, ', ') AS triggers, MAX(o.type = 'view') AS isView
+            FROM sqlite_master t LEFT JOIN sqlite_master o ON o.name = t.tbl_name AND o.type IN ('table', 'view')
+            WHERE t.type = 'trigger' GROUP BY t.tbl_name ORDER BY MIN(t.rowid)
+            """)
+        for target in targets {
+            let on: String = target["name"], names: String = target["triggers"], isView: Bool = target["isView"] ?? false
+            let columns = try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info(?)", arguments: [on])
+            var fires = ["DELETE FROM \(quote(on)) WHERE 0", "INSERT INTO \(quote(on)) DEFAULT VALUES"]
+            if !columns.isEmpty {
+                fires.append("UPDATE \(quote(on)) SET " + columns.map { "\(quote($0)) = \(quote($0))" }.joined(separator: ", ") + " WHERE 0")
             }
-            do { _ = try db.makeStatement(sql: fire) } catch {
-                throw MigrationRefused("rebuild of \(table) broke trigger \(name): \(error)")
+            for fire in fires {
+                do { _ = try db.makeStatement(sql: fire) } catch {
+                    if isView, "\(error)".contains("because it is a view") { continue }
+                    throw MigrationRefused("rebuild of \(table) broke a trigger on \(on) (\(names)): \(error)")
+                }
             }
         }
         let probe = table + "_rebuild_probe"
