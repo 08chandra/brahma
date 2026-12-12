@@ -78,7 +78,7 @@ struct World {
          smokeSandbox: FakeSandbox = FakeSandbox(), smokeUnsandboxed: FakeSandbox = FakeSandbox(),
          releaseDeps: ReleaseDependencies = .fake(), mcpEnvironment: [String: String]? = nil,
          modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, ownerPresence: OwnerPresence = .present,
-         runner: (any TurnRunning)? = nil) throws {
+         runner: (any TurnRunning)? = nil, claudeTmpRoot: URL? = nil) throws {
         self.store = try store ?? Store.inMemory()
         try self.store.setPlanTier(.max20x)   // Plan 1 tests assume the 2/6/16 mode caps
         try self.store.setPacingPreset(.standard)   // and today's pacing (X1 Task 15's default is conservative: PacingStepTests)
@@ -91,7 +91,7 @@ struct World {
         orchestrator = Orchestrator(store: self.store, runner: runner ?? fake, paths: paths, config: config,
                                     mcpExecutable: "/usr/local/bin/brahma", profile: profile,
                                     sandboxEnvironment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh",
-                                                                          canSeeSandboxes: canSeeSandboxes),
+                                                                          canSeeSandboxes: canSeeSandboxes, claudeTmpRoot: claudeTmpRoot),
                                     clock: clock.function,
                                     memory: memory ?? DispatchMemoryPressureSource(), checkRunner: checkRunner ?? checks,
                                     checkBaseEnvironment: checkEnvironment ?? ProcessInfo.processInfo.environment,

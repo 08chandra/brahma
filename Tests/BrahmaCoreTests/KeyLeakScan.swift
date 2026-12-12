@@ -14,7 +14,31 @@ enum KeyLeakScan {
             let inner = String(j.dropFirst().dropLast())
             if inner != needle { out.append(inner) }
         }
-        return out
+        out += base64Forms(needle)
+        out += chunks(needle)
+        return Array(Set(out)).sorted()
+    }
+
+    /// Ruling 84: the key base64-encoded wherever it starts in the encoded bytes (offsets 0, 1 and 2 of a 3-byte group): each
+    /// form is the part of `base64(<offset bytes> + key)` that the key alone decides (the first group, when it holds an offset
+    /// byte, and a last partial group are dropped).
+    static func base64Forms(_ needle: String) -> [String] {
+        let key = Data(needle.utf8)
+        return (0..<3).compactMap { offset -> String? in
+            let encoded = Array((Data(repeating: 0x41, count: offset) + key).base64EncodedString())
+            let head = offset == 0 ? 0 : 4
+            let tail = (offset + key.count) % 3 == 0 ? 0 : 4
+            guard encoded.count - head - tail >= 16 else { return nil }
+            return String(encoded[head..<(encoded.count - tail)])
+        }
+    }
+
+    /// Ruling 84: every 16-character piece of the key (a truncated or wrapped copy is still a leak).
+    static let chunkLength = 16
+    static func chunks(_ needle: String) -> [String] {
+        let c = Array(needle)
+        guard c.count > chunkLength else { return [] }
+        return (0...(c.count - chunkLength)).map { String(c[$0..<($0 + chunkLength)]) }
     }
 
     static func scan(home: URL, runDir: URL, db: Store, needle: String, roots: [URL] = [], extra: [String: String] = [:]) -> [String] {

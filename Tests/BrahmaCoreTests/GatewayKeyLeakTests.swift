@@ -40,19 +40,68 @@ import GRDB
         var record: String
         var outcome: TurnOutcome?
         var log: String
+        /// The gateway's HTTP status for the turn's own token after the turn ended (Ruling 84: "401").
+        var tokenAfterTurn: String
+        /// The turn's `CLAUDE_CODE_TMPDIR` (its private temp under `/private/tmp/b-<uid>`), scanned.
+        var claudeTmp: String?
+    }
+
+    /// The value of `name` in the fake's recorded environment (the first turn's).
+    static func recorded(_ name: String, in record: String) -> String? {
+        record.split(separator: "\n").first { $0.hasPrefix("\(name)=") }.map { String($0.dropFirst(name.count + 1)) }
+    }
+
+    /// Ruling 84: the shared temp places a turn could write, scoped to this run. A turn-private directory (the turn's
+    /// `CLAUDE_CODE_TMPDIR` under `/private/tmp/b-<uid>`, a `TMPDIR` that is not this test process's own) is scanned whole; in a
+    /// shared one (this process's `TMPDIR`, `/tmp/claude-tool-results`) only the entries named after this run's agent, session
+    /// or turns, so the real user's unrelated files are never read.
+    static func tempRoots(record: String, markers: [String]) -> [URL] {
+        var roots: [URL] = []
+        let own = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        func marked(_ dir: String) -> [URL] {
+            let base = URL(fileURLWithPath: dir).resolvingSymlinksInPath()
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: base.path) else { return [] }
+            return names.filter { n in markers.contains { !$0.isEmpty && n.contains($0) } }.map { base.appending(path: $0) }
+        }
+        if let tmp = recorded("CLAUDE_CODE_TMPDIR", in: record) { roots.append(URL(fileURLWithPath: tmp)) }
+        roots += marked(SandboxEnvironment.defaultClaudeTmpRoot.path)
+        if let tmp = recorded("TMPDIR", in: record) {
+            let path = URL(fileURLWithPath: tmp).resolvingSymlinksInPath().path
+            if path == own || path == "/private/tmp" || path == "/tmp" { roots += marked(path) } else { roots.append(URL(fileURLWithPath: path)) }
+        }
+        roots += marked("/tmp/claude-tool-results")
+        return roots
+    }
+
+    /// The gateway's HTTP status for a Messages request with `token`.
+    static func gatewayStatus(baseURL: String, token: String) throws -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        p.arguments = ["-s", "-m", "10", "--noproxy", "*", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
+                       (baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL) + "/v1/messages",
+                       "-H", "x-api-key: \(token)", "-H", "anthropic-version: 2023-06-01", "-H", "content-type: application/json",
+                       "--data", #"{"model":"claude-sonnet-5-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        try p.run()
+        p.waitUntilExit()
+        return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     }
 
     /// One gateway turn of an api-key Sandboxed company whose key is `key`; returns what the scan found. Sandboxed because the
     /// real runner compiles a Workspace/Full gateway turn only with its shell prefix in the owner's real cache area
     /// (`GatewayShellPrefix.area`, X1-42), which a test must not write; the gateway config dir, token and environment are the
     /// same on every profile.
-    static func turn(key: String, leak: Bool) async throws -> Outcome {
+    static func turn(key: String, leak: Bool, upstream401: Bool = false) async throws -> Outcome {
         let root = try tempDir()
         let dbDir = root.appending(path: "db")
         try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
         let store = try Store(path: dbDir.appending(path: "brahma.sqlite").path)
         let vault = MemoryVault()
-        let upstream = FakeUpstream([ok])
+        // Ruling 84: a provider that refuses the key and echoes it in its error body.
+        let refused = FakeUpstream.json(401, #"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key: "#
+                                        + key + #""}}"#)
+        let upstream = FakeUpstream([upstream401 ? refused : ok])
         let log = LogCapture()
         let meter = GatewayMeter(store: store, prices: { PriceBook(owner: []) }, clock: { Date() })
         let model = ModelGateway(registry: TurnTokenRegistry(), providers: { try store.provider(id: $0) },
@@ -63,7 +112,9 @@ import GRDB
         defer { gateway.gateway.stop() }
         let fake = repo.appending(path: "scripts/fake-claude.sh")
         let runner = LeakingRunner(inner: ClaudeProcessRunner(claudePath: fake.path, maxTurnDuration: .seconds(120)), leak: leak ? key : nil)
-        let world = try World(store: store, vault: vault, gateway: gateway, runner: runner)
+        // The engine's own claude temp root (`/private/tmp/b-<uid>`), so the turn has the private temp a real one has.
+        let world = try World(store: store, vault: vault, gateway: gateway, runner: runner,
+                              claudeTmpRoot: SandboxEnvironment.defaultClaudeTmpRoot)
         world.orchestrator.logSink = { log.append($0) }
         try await world.orchestrator.start()
         let record = root.appending(path: "fake-claude.record")
@@ -80,15 +131,30 @@ import GRDB
         #expect(await eventually(within: 120) { ((try? world.turns(eng))?.last?.outcome).map { $0 != .inProgress } ?? false },
                 "the gateway turn never ended")
         try await world.orchestrator.waitUntilIdle(timeout: .seconds(testPatience))
+        let recorded = (try? String(contentsOf: record, encoding: .utf8)) ?? ""
+        // Ruling 84: the turn's own token is refused once the turn ended.
+        var tokenAfterTurn = "no token recorded"
+        if let token = Self.recorded("ANTHROPIC_API_KEY", in: recorded), let base = Self.recorded("ANTHROPIC_BASE_URL", in: recorded) {
+            tokenAfterTurn = try Self.gatewayStatus(baseURL: base, token: token)
+        }
         await world.orchestrator.shutdown(bound: .seconds(10))
 
-        let recorded = (try? String(contentsOf: record, encoding: .utf8)) ?? ""
+        let turns = (try? world.turns(eng)) ?? []
+        let markers = [eng.id, eng.sessionId] + turns.map(\.id)
+        let claudeTmp = Self.recorded("CLAUDE_CODE_TMPDIR", in: recorded)
+        defer {
+            // The turn's private temp (named for this test's workspace) goes with the test.
+            if let claudeTmp, URL(fileURLWithPath: claudeTmp).deletingLastPathComponent().path == SandboxEnvironment.defaultClaudeTmpRoot.path {
+                try? FileManager.default.removeItem(atPath: claudeTmp)
+            }
+        }
         let hits = KeyLeakScan.scan(home: world.paths.home, runDir: world.paths.runDir, db: store, needle: key,
-                                    roots: [world.paths.workspaces, world.userHome, dbDir],
+                                    roots: [world.paths.workspaces, world.userHome, dbDir] + Self.tempRoots(record: recorded, markers: markers),
                                     extra: ["the fake's recorded argv and environment": recorded, "the engine log": log.text])
         let sawKey = upstream.requests.contains { $0.headers.values.contains { $0.contains(key) } }
-        return Outcome(hits: hits, upstreamSawKey: sawKey, record: recorded, outcome: try world.turns(eng).last?.outcome,
-                       log: log.text + "\nturn summary: " + ((try? world.turns(eng).last?.summary) ?? "none"))
+        return Outcome(hits: hits, upstreamSawKey: sawKey, record: recorded, outcome: turns.last?.outcome,
+                       log: log.text + "\nturn summary: " + (turns.last?.summary ?? "none"), tokenAfterTurn: tokenAfterTurn,
+                       claudeTmp: claudeTmp)
     }
 
     /// A gateway turn leaves the key nowhere: not in the fake's environment or argv, any file under the data home (run dir,
@@ -102,6 +168,19 @@ import GRDB
         #expect(o.record.contains("ANTHROPIC_BASE_URL=http://127.0.0.1:"), "the fake ran as a gateway turn: \(o.record.prefix(400))")
         #expect(o.upstreamSawKey, "the request reached the provider on the company's key")
         #expect(o.hits.isEmpty, "the key was found: \(o.hits)")
+        #expect(o.tokenAfterTurn == "401", "the turn's token after the turn: \(o.tokenAfterTurn)")
+        #expect(o.claudeTmp?.hasPrefix(SandboxEnvironment.defaultClaudeTmpRoot.path + "/") == true, "\(o.claudeTmp ?? "no CLAUDE_CODE_TMPDIR")")
+    }
+
+    /// Ruling 84: a provider that refuses the key with a 401 whose body echoes it: the echo reaches no transcript (the fake keeps
+    /// the gateway's reply in its session file), no log, no column, nowhere.
+    @Test(.timeLimit(.minutes(4))) func anUpstream401EchoingTheKeyLeavesItNowhere() async throws {
+        let key = Self.randomKey()
+        let o = try await Self.turn(key: key, leak: false, upstream401: true)
+        #expect(o.upstreamSawKey, "the request reached the provider on the company's key")
+        #expect(o.record.contains("gateway-reply:") && o.record.contains("authentication_error"), "\(o.record.suffix(600))")
+        #expect(o.hits.isEmpty, "the key was found: \(o.hits)")
+        #expect(o.tokenAfterTurn == "401", "the turn's token after the turn: \(o.tokenAfterTurn)")
     }
 
     /// The scan's positive control: the same turn with a deliberately broken compile that puts the key in the turn's
@@ -126,5 +205,15 @@ import GRDB
         let hits = KeyLeakScan.scan(home: home, runDir: run, db: store, needle: key, extra: ["log": "line \(key)", "clean": "nothing"])
         #expect(hits.contains { $0.hasSuffix("a.log") } && hits.contains { $0.hasSuffix("b.txt") })
         #expect(hits.contains("db company.goal") && hits.contains("log") && !hits.contains("clean"), "\(hits) \(c.id)")
+        // Ruling 84: base64 at each of the three offsets, and any 16-character piece.
+        for offset in 0..<3 {
+            let encoded = (Data(repeating: 0x7a, count: offset) + Data(key.utf8) + Data("tail".utf8)).base64EncodedString()
+            let found = KeyLeakScan.scan(home: home, runDir: run, db: try Store.inMemory(), needle: key, extra: ["b64": "Authorization: Basic \(encoded)"])
+            #expect(found.contains("b64"), "base64 at offset \(offset) not found: \(encoded)")
+        }
+        let piece = String(Array(key)[20..<36])
+        #expect(KeyLeakScan.scan(home: home, runDir: run, db: try Store.inMemory(), needle: key, extra: ["piece": "…\(piece)…"]).contains("piece"))
+        #expect(KeyLeakScan.scan(home: home, runDir: run, db: try Store.inMemory(), needle: key,
+                                 extra: ["short": String(piece.prefix(15))]).contains("short") == false)
     }
 }

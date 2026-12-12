@@ -153,6 +153,13 @@ struct LiveGatewayTests {
             try await live.run(seconds: 1200) { try live.world.turns(eng).contains { $0.outcome == .succeeded && $0.authRoute == "gateway" } }
             let turn = try #require(try live.world.turns(eng).first { $0.outcome == .succeeded }, "\(provider): no gateway turn finished")
             #expect(turn.provider == provider && (turn.meteredUSD ?? 0) > 0, "\(provider): \(turn)")
+            // Ruling 84: the work itself was done — a matrix.txt holding MATRIX somewhere in the company's workspace (its
+            // working directory: the agent's worktree or lab).
+            let workspace = URL(fileURLWithPath: c.workspacePath).resolvingSymlinksInPath()
+            let files = (FileManager.default.enumerator(at: workspace, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+                .filter { $0.lastPathComponent == "matrix.txt" }
+            #expect(files.contains { ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").contains("MATRIX") },
+                    "\(provider): no matrix.txt holding MATRIX in \(workspace.path) (found \(files.map(\.path)))")
             let caps = try #require(try live.store.providerCaps(companyId: c.id, provider: provider))
             let spent = try live.store.spend(companyId: c.id, provider: provider, period: .day, now: Date())
             #expect(spent <= (caps.dailyUSD ?? caps.monthlyUSD), "\(provider): cap overruns")
