@@ -1052,7 +1052,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         // nothing and is left out.
         var seenHidden = Set<String>()
         let hidden = scope.hiddenReads.map(\.resolvedForSandbox).filter { seenHidden.insert(SandboxPath.key($0.path)).inserted }
-        return (try scopePlaces(writable, workspace: workspace), try scopePlaces(scope.readable, workspace: workspace),
+        return (try scopePlaces(writable, workspace: workspace, creatable: true), try scopePlaces(scope.readable, workspace: workspace),
                 try scopePlaces(denies, workspace: workspace), try scopePlaces(hidden, workspace: workspace))
     }
 
@@ -1290,11 +1290,21 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// inside it, else under its own parent, so nothing is resolved here: a link planted at or above the place since the
     /// scope was computed refuses the run, as the policy check refused it before. One that does not exist is left out: a
     /// rule for nothing there allowed nothing. A link, or anything else, refuses the run too.
-    static func scopePlaces(_ urls: [URL], workspace: URL) throws -> [Place] {
+    ///
+    /// `creatable` (the writable list; S9b fix round 2): a missing place strictly inside the workspace whose parent is a
+    /// directory there is kept, named logically (`Place.logical`, the policy check refusing a link on its way), so a place
+    /// the turn creates is still granted: an item turn's own branch ref lock (`.git/refs/heads/item/<KEY>.lock`, made by
+    /// every `git commit`), its ref and reflog before they exist, its progress file. Only the scope's own entries, by name.
+    static func scopePlaces(_ urls: [URL], workspace: URL, creatable: Bool = false) throws -> [Place] {
         try urls.compactMap { url in
             let kind: PlaceKind
             switch SandboxPath.kind(url.path) {
-            case .missing: return nil
+            case .missing:
+                let parent = url.deletingLastPathComponent().path
+                guard creatable, SandboxPath.isInside(url.path, workspace.path),
+                      parent == workspace.path || SandboxPath.isInside(parent, workspace.path),
+                      SandboxPath.kind(parent) == .directory else { return nil }
+                return try Place.logical(url, under: Place.verify(workspace, kind: .directory, under: workspace))
             case .file: kind = .file
             case .directory, .link, .other: kind = .directory
             }
