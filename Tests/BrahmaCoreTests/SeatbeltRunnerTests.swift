@@ -807,6 +807,37 @@ struct SeatbeltRunnerTests {
         #expect(tc.exitCode != 0); #expect(!tcText.contains("top-secret"))
     }
 
+    /// Swift 6.4's build system makes a `TemporaryDirectory.<random>` (holding `.keep-directory`) in the per-user temp dir at
+    /// every link step, whatever TMPDIR says (Foundation's `NSTemporaryDirectory()`); denied, `swift build` failed its link
+    /// with a bare `permissionDenied` under CLT and Xcode alike. The toolchain policy lets a check create one, but not read or
+    /// list it, nor create any other name in the temp dir. Needs no Xcode, so CLT-only machines catch a regression too.
+    @Test func toolchainCanCreateSwiftBuildTemporaryDirectoryOnly() async throws {
+        let h = try Self.homeDir(); defer { Self.remove(h) }
+        let w = try Self.mkdir(h.appending(path: "w"))
+        let base = SandboxBaseline.current(paths: BrahmaPaths(home: Self.realHome.appending(path: "Library/Application Support/Brahma"),
+                                                              workspaces: Self.realHome.appending(path: "Brahma")),
+                                           otherWorkspaces: [], backupTargets: [])
+        let temp = try #require(base.darwinUserTemp).path
+        let made = "TemporaryDirectory.brahma\(UInt32.random(in: 0...UInt32.max))"
+        let other = "brahma-tdir-\(UUID().uuidString)"
+        defer {
+            try? FileManager.default.removeItem(atPath: temp + "/" + made)
+            try? FileManager.default.removeItem(atPath: temp + "/" + other)
+        }
+        let script = "mkdir '\(temp)/\(made)' && : > '\(temp)/\(made)/.keep-directory' && echo MADE; "
+            + "ls '\(temp)/\(made)' 2>/dev/null && echo LISTED; cat '\(temp)/\(made)/.keep-directory' 2>/dev/null && echo READ; "
+            + "mkdir '\(temp)/\(other)' 2>/dev/null && echo OTHER; true"
+        let (tc, text) = try await Self.run(script, Self.policy(writable: [w], readable: [h], toolchain: true))
+        #expect(tc.exitCode == 0)
+        #expect(text.contains("MADE"), "SwiftBuild's temporary directory could not be created: \(text)")
+        #expect(!text.contains("LISTED") && !text.contains("READ"), "SwiftBuild's temporary directory is readable: \(text)")
+        #expect(!text.contains("OTHER"), "another temp-dir name was writable: \(text)")
+        // Without the toolchain allowances it cannot be created.
+        try? FileManager.default.removeItem(atPath: temp + "/" + made)
+        let (_, bare) = try await Self.run(script, Self.policy(writable: [w]))
+        #expect(!bare.contains("MADE"), "created without the toolchain policy: \(bare)")
+    }
+
     /// NSIRD ruling test: a sandboxed check cannot enumerate another process's open files (`lsof -p <owner pid>`), so it
     /// cannot discover the per-user temp staging names. It still sees its own process.
     @Test func cannotInspectOtherProcessesOpenFiles() async throws {
@@ -1223,6 +1254,11 @@ struct SeatbeltRunnerTests {
         // Toolchain reads: the xcrun_db and NSIRD temp regexes and the one narrowed C read subpath (no broad `(subpath C)`).
         #expect(text.contains("(regex #\"^/private/var/folders/x\\+y/T/xcrun_db\")"))
         #expect(text.contains("TemporaryItems/NSIRD_(swift-(build|package|test|run)|xcodebuild|SWBBuildService)_"))
+        // SwiftBuild's per-link temporary directory is writable, and only writable (not in the read allowance).
+        let tdir = "(regex #\"^/private/var/folders/x\\+y/T/TemporaryDirectory\\.[A-Za-z0-9]+(/|$)\")"
+        let readLine = try #require(text.split(separator: "\n").first { $0.hasPrefix("(allow file-read-data ") })
+        let writeLine = try #require(text.split(separator: "\n").first { $0.hasPrefix("(deny file-write* ") })
+        #expect(writeLine.contains(tdir), "\(writeLine)"); #expect(!readLine.contains("TemporaryDirectory"), "\(readLine)")
         #expect(text.contains("(subpath \"/private/var/folders/x+y/C/com.apple.DeveloperTools\")"))
         #expect(!text.contains("C/clang"), "the default module cache is not readable (fix round 3)")
         #expect(!text.contains("Library/Caches/org.swift.swiftpm"), "the owner's SwiftPM cache is not readable (fix round 3)")

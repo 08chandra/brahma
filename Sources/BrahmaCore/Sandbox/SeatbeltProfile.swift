@@ -94,6 +94,15 @@ public enum SeatbeltProfile {
     /// save its PIF cache. Residual: the owner's own builds by the same tools stage there too.
     static let toolchainTempEntries = ["xcrun_db", "TemporaryItems/NSIRD_(swift-(build|package|test|run)|xcodebuild|SWBBuildService)_"]
 
+    /// Entries of the per-user temp dir the toolchain creates but never needs to read (regexes after `^<T>/`): the
+    /// `TemporaryDirectory.<random>` directory (holding one empty `.keep-directory`) that Swift 6.4's build system (SwiftBuild,
+    /// the SwiftPM front ends' and xcodebuild's backend, under CLT and Xcode alike) makes at every link step. Foundation's
+    /// `NSTemporaryDirectory()` ignores TMPDIR on Darwin, so it lands in `<T>`; without this the link fails with a bare
+    /// `error: permissionDenied` (probed, Swift 6.4.2). Write-only: the check cannot read or list any such directory (the
+    /// owner's tools make them too), and their random names are not discoverable from inside (`<T>` is unlistable, FSEvents
+    /// and process-info are denied), the same residual as the NSIRD staging above.
+    static let toolchainTempCreateEntries = ["TemporaryDirectory\\.[A-Za-z0-9]+(/|$)"]
+
     /// Subpaths of the per-user Darwin cache (`C`) the toolchain reads: only Xcode's cached build-system specifications and
     /// plug-in cache (xcodebuild). Read-only. `C/clang` (clang's and swiftc's default implicit module cache, whose `.pcm` files
     /// embed the text of every header built there, the owner's own included) is not readable: compiler caches are
@@ -147,6 +156,8 @@ public enum SeatbeltProfile {
                 let temps = toolchainTempEntries.map { "(regex #\"^\(regexEscape(temp))/\($0)\")" }
                 writes.insert(contentsOf: temps, at: 0)
                 reads += temps
+                // SwiftBuild's per-link `TemporaryDirectory.<random>`: created, never read back.
+                writes += toolchainTempCreateEntries.map { "(regex #\"^\(regexEscape(temp))/\($0)\")" }
             }
         }
         if !reads.isEmpty { lines.append("(allow file-read-data " + unique(reads).joined(separator: " ") + ")") }
