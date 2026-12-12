@@ -32,7 +32,7 @@ struct ModelsPanel: View {
                         Text(verbatim: row.modelClass).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).frame(width: 80, alignment: .leading)
                         Text(verbatim: row.target).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(row.target)
-                        Button("Remove") { Task { await billing.clearRoute(row.route) } }.buttonStyle(.brahma).frame(width: 64, alignment: .trailing)
+                        Button("Remove") { Task { await billing.clearRoute(row) } }.buttonStyle(.brahma).frame(width: 64, alignment: .trailing)
                     }
                     .tableRow(index: index)
                 }

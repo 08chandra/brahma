@@ -8,7 +8,8 @@ import BrahmaCore
 ///
 /// Every company- or provider-derived string it shows (provider ids, model ids, probe details, refusals) is gated against the
 /// company's stored secret values when it is read (`GlobalSearch.TextGate`; values unreadable: every such string withheld),
-/// and only the gated strings are kept: the model never holds a value, and a provider key is only ever "set" or "not set".
+/// and only the gated strings are public: the views never read a value, and a provider key is only ever "set" or "not set". The
+/// stored routes the MODELS rows act on are kept privately (X1-50).
 @MainActor @Observable
 public final class BillingModel {
     /// A string that held a stored value (or could not be checked).
@@ -23,12 +24,9 @@ public final class BillingModel {
     public nonisolated static let onboarding = BillingSettings.onboarding
 
     public private(set) var mode: BillingMode = .subscription
-    public private(set) var caps: [String: ProviderCaps] = [:]
-    public private(set) var spend: [String: (day: Double, month: Double)] = [:]
-    /// The company's routes as stored (the panel's writes act on them); shown through `routeRows`.
-    public private(set) var routes: [ModelRoute] = []
-    /// Every probe record, its model id and step details gated.
-    public private(set) var probes: [ModelProbeRecord] = []
+    /// X1-50: the company's routes as stored, row for row with `routeRows` (`clearRoute` acts on them). Private: the views
+    /// read only the gated rows.
+    private var rawRoutes: [ModelRoute] = []
     public private(set) var preset: PacingPresetName = .conservative
     /// X1-53: the panel a write belongs to; each shows only its own last refusal.
     public enum Pane: String, Sendable, CaseIterable { case billing, models, pacing }
@@ -79,8 +77,8 @@ public final class BillingModel {
     }
 
     public struct RouteRow: Equatable, Sendable, Identifiable {
-        public var id: String { "\(route.scope.rawValue)|\(route.subject)|\(route.modelClass)" }
-        public var route: ModelRoute
+        /// The row's position in the read (X1-50: no raw route on the public surface).
+        public var id: Int
         /// `company`, `role engineer` or `@eng-1`.
         public var scope: String
         public var modelClass: String
@@ -146,10 +144,7 @@ public final class BillingModel {
 
     private struct Read: Sendable {
         var mode: BillingMode
-        var caps: [String: ProviderCaps]
-        var spend: [String: Spend]
         var routes: [ModelRoute]
-        var probes: [ModelProbeRecord]
         var preset: PacingPresetName
         var modeLine: String
         var policyLine: String
@@ -164,7 +159,6 @@ public final class BillingModel {
         var errors: [Pane: String]
     }
 
-    private struct Spend: Sendable { var day: Double; var month: Double }
     private struct Choice: Sendable { var id: String; var label: String }
 
     /// Rereads everything shown; each panel keeps its last refusal, gated again with the read's values.
@@ -180,10 +174,7 @@ public final class BillingModel {
             let read = try await Task.detached { try Self.read(store: store, vault: vault, companyId: companyId, now: now, errors: raw) }.value
             guard gen == generation, companyId == self.companyId else { return }
             mode = read.mode
-            caps = read.caps
-            spend = read.spend.mapValues { (day: $0.day, month: $0.month) }
-            routes = read.routes
-            probes = read.probes
+            rawRoutes = read.routes
             preset = read.preset
             modeLine = read.modeLine
             policyLine = read.policyLine
@@ -205,7 +196,7 @@ public final class BillingModel {
     }
 
     private func clear() {
-        mode = .subscription; caps = [:]; spend = [:]; routes = []; probes = []
+        mode = .subscription; rawRoutes = []
         modeLine = ""; policyLine = ""; capRows = []; routeRows = []; probeRows = []; agentRoutes = [:]; spendRows = []
         presets = []; roleChoices = []; agentChoices = []; errors = [:]; readError = nil
     }
@@ -218,15 +209,11 @@ public final class BillingModel {
 
         let providers = try store.providers()
         let secrets = try store.secrets(companyId: companyId)
-        var caps: [String: ProviderCaps] = [:]
-        var spend: [String: Spend] = [:]
         var capRows: [CapRow] = []
         for p in providers {
             let c = try store.providerCaps(companyId: companyId, provider: p.id)
             let day = try store.spend(companyId: companyId, provider: p.id, period: .day, now: now)
             let month = try store.spend(companyId: companyId, provider: p.id, period: .month, now: now)
-            if let c { caps[p.id] = c }
-            spend[p.id] = Spend(day: day, month: month)
             let key: String
             if let name = p.keySecret {
                 switch secrets.first(where: { $0.name == name }) {
@@ -251,25 +238,17 @@ public final class BillingModel {
             case .agent: shown("@" + (agents.first { $0.id == subject }?.name ?? subject), max: 80)
             }
         }
-        let routeRows = routes.map {
-            RouteRow(route: $0, scope: scopeLabel($0.scope, $0.subject), modelClass: shown($0.modelClass, max: 32),
-                     target: shown("\($0.provider)/\($0.model)"))
+        let routeRows = routes.enumerated().map { index, r in
+            RouteRow(id: index, scope: scopeLabel(r.scope, r.subject), modelClass: shown(r.modelClass, max: 32),
+                     target: shown("\(r.provider)/\(r.model)"))
         }
 
         let records = try store.probeRecords()
         let zone = store.ownerTimeZone()
         let day = Date.ISO8601FormatStyle(dateSeparator: .dash, dateTimeSeparator: .space, timeZone: zone).year().month().day()
-        let probes = records.map { r -> ModelProbeRecord in
-            var g = r
-            g.provider = shown(r.provider, max: 64); g.model = shown(r.model)
-            g.steps = r.steps.map { ProbeStepResult(step: shown($0.step, max: 40), passed: $0.passed, score: shown($0.score, max: 20),
-                                                    detail: shown($0.detail, max: 400)) }
-            return g
-        }
-        let probeRows = zip(records, probes).enumerated().map { index, pair in
-            let (raw, g) = pair
-            return ProbeRow(id: index, target: shown("\(raw.provider)/\(raw.model)"), level: raw.level.rawValue,
-                     steps: g.steps.map { ProbeStep(text: "\($0.step) \($0.score)", passed: $0.passed, detail: $0.detail) },
+        let probeRows = records.enumerated().map { index, raw in
+            ProbeRow(id: index, target: shown("\(raw.provider)/\(raw.model)"), level: raw.level.rawValue,
+                     steps: raw.steps.map { ProbeStep(text: shown("\($0.step) \($0.score)", max: 64), passed: $0.passed, detail: shown($0.detail, max: 400)) },
                      date: raw.probedAt.formatted(day))
         }
         // The newest record per (provider, model) gives the MODEL row's level.
@@ -306,7 +285,7 @@ public final class BillingModel {
         if let pack = store.catalog.pack(company.packId) { roles.formUnion(pack.roles.map(\.id)) }
 
         let allowed = try store.subscriptionAllowed()
-        return Read(mode: company.billingMode, caps: caps, spend: spend, routes: routes, probes: probes, preset: preset,
+        return Read(mode: company.billingMode, routes: routes, preset: preset,
                     modeLine: shown(modeLine, max: 400),
                     policyLine: "provider policy: subscription turns \(allowed ? "on" : "off")",
                     capRows: capRows, routeRows: routeRows, probeRows: probeRows, agentRoutes: agentRoutes, spendRows: spendRows,
@@ -343,8 +322,11 @@ public final class BillingModel {
         }
     }
 
-    /// Removes one route (`<class>=inherit` for an agent; the class's route of a role or the company).
-    public func clearRoute(_ route: ModelRoute) async {
+    /// Removes one route (`<class>=inherit` for an agent; the class's route of a role or the company): the stored route the
+    /// shown `row` stands for (a row from an earlier read than the current one: nothing happens).
+    public func clearRoute(_ row: RouteRow) async {
+        guard routeRows.indices.contains(row.id), routeRows[row.id] == row, rawRoutes.indices.contains(row.id) else { return }
+        let route = rawRoutes[row.id]
         await write(.models) { store, _ in
             try store.clearRoute(companyId: route.companyId, scope: route.scope, subject: route.subject, modelClass: route.modelClass)
         }

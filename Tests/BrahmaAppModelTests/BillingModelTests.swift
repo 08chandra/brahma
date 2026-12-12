@@ -21,7 +21,7 @@ import Foundation
 
     @Test func apiKeyNeedsCapShowsCLIMessage() async throws {
         let s = try await World.make()
-        #expect(s.billing.mode == .subscription && s.billing.caps.isEmpty)
+        #expect(s.billing.mode == .subscription && s.billing.capRows.allSatisfy { $0.caps == "no caps (refused)" })
         await s.billing.setMode(.apiKey, monthlyCap: nil, dailyCap: nil)
         #expect(s.billing.error(.billing) == "api-key needs an anthropic monthly cap first: brahma billing acme api-key --monthly-cap <usd>")
         #expect(s.billing.mode == .subscription)
@@ -33,7 +33,8 @@ import Foundation
         await s.billing.setMode(.apiKey, monthlyCap: 100, dailyCap: nil)
         #expect(s.billing.error(.billing) == nil)
         #expect(s.billing.mode == .apiKey)
-        #expect(s.billing.caps["anthropic"] == ProviderCaps(monthlyUSD: 100, dailyUSD: 5))
+        #expect(try s.w.store.providerCaps(companyId: s.w.company.id, provider: "anthropic") == ProviderCaps(monthlyUSD: 100, dailyUSD: 5))
+        #expect(s.billing.capRows.first { $0.provider == "anthropic" }?.caps == "$5.00/day · $100.00/month")
         #expect(try s.w.store.company(id: s.w.company.id)?.billingMode == .apiKey)
         // Another provider's caps, validated as `brahma billing <co> caps <provider>` is.
         await s.billing.setCaps(provider: "openai", monthly: 10, daily: 20)
@@ -41,10 +42,10 @@ import Foundation
         await s.billing.setCaps(provider: "nope", monthly: 10, daily: nil)
         #expect(s.billing.error(.billing) == "no such provider: nope (see brahma providers)")
         await s.billing.setCaps(provider: "openai", monthly: 40, daily: 2)
-        #expect(s.billing.error(.billing) == nil && s.billing.caps["openai"] == ProviderCaps(monthlyUSD: 40, dailyUSD: 2))
+        #expect(s.billing.error(.billing) == nil)
+        #expect(try s.w.store.providerCaps(companyId: s.w.company.id, provider: "openai") == ProviderCaps(monthlyUSD: 40, dailyUSD: 2))
         let row = try #require(s.billing.capRows.first { $0.provider == "openai" })
         #expect(row.caps == "$2.00/day · $40.00/month" && row.today == "$0.00" && row.month == "$0.00")
-        #expect(s.billing.spend["openai"]?.day == 0)
         #expect(s.billing.modeLine.contains("api-key"))
     }
 
@@ -54,7 +55,6 @@ import Foundation
         let deep = ModelRoute(companyId: co, scope: .company, subject: "", modelClass: "deep", provider: "anthropic", model: "claude-opus-5-5")
         await s.billing.setRoute(deep)
         #expect(s.billing.error(.models) == nil)
-        #expect(s.billing.routes == [deep])
         #expect(try s.w.store.routes(companyId: co) == [deep])
         #expect(try s.w.store.openProbeRequests().map(\.model) == ["claude-opus-5-5"], "setting a route queues its probe")
         #expect(s.billing.routeRows.map { [$0.scope, $0.modelClass, $0.target] } == [["company", "deep", "anthropic/claude-opus-5-5"]])
@@ -84,10 +84,11 @@ import Foundation
                 + "run `brahma settings model-price openai/example-model <usd-in> <usd-out>` first")
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .standard, target: "claude-sonnet")
         #expect(s.billing.error(.models) == "name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
-        #expect(s.billing.routes.count == 2, "a refused route changes nothing")
+        #expect(try s.w.store.routes(companyId: co).count == 2 && s.billing.routeRows.count == 2, "a refused route changes nothing")
         // Back to inheriting.
-        await s.billing.clearRoute(try #require(s.billing.routes.first { $0.scope == .agent }))
-        #expect(s.billing.error(.models) == nil && s.billing.routes == [deep])
+        await s.billing.clearRoute(try #require(s.billing.routeRows.first { $0.scope == "@eng-1" }))
+        #expect(s.billing.error(.models) == nil && s.billing.routeRows.map(\.target) == ["anthropic/claude-opus-5-5"])
+        #expect(try s.w.store.routes(companyId: co) == [deep])
         #expect(s.billing.agentRoutes[s.w.eng.id]?[2].target == BillingModel.runtimeDefault)
     }
 
@@ -189,6 +190,9 @@ import Foundation
         #expect(!s.billing.isShown)
     }
 
+    /// X1-50: the public surface never holds a stored value in any form, even when the stored data does (a probe detail
+    /// echoing the key, a route whose model is the key, a refusal quoting it); the raw routes the rows act on are private,
+    /// and every stored property is either one of the gated projections or a known private one.
     @Test func keyValueNeverInModel() async throws {
         let s = try await World.make()
         let co = s.w.company.id
@@ -200,15 +204,38 @@ import Foundation
                                                  level: .unavailable,
                                                  steps: [ProbeStepResult(step: "streaming", passed: false, score: "0/1", detail: "401 for key \(key)")],
                                                  declaredContext: nil, probedAt: Date()))
+        // A route the store holds whose model is the key (priced, so stored): the raw route holds it, no public row does.
+        try s.w.store.setPriceRow(PriceRow(provider: "anthropic", model: key, inPerMTok: 1, outPerMTok: 2, setBy: "owner"))
+        try s.w.store.setRoute(ModelRoute(companyId: co, scope: .company, subject: "", modelClass: "fast", provider: "anthropic", model: key))
         await s.billing.reload()
-        await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "anthropic/\(key)")
+        await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "openai/\(key)")
         #expect(s.billing.error(.models) == BillingModel.withheld)
         #expect(s.billing.capRows.first { $0.provider == "anthropic" }?.key == "set")
         #expect(s.billing.capRows.first { $0.provider == "openai" }?.key == "not set")
         #expect(s.billing.probeRows.first?.steps.first?.detail == BillingModel.withheld)
-        let dump = Self.dump(s.billing)
+        #expect(s.billing.routeRows.map(\.target) == [BillingModel.withheld])
+        #expect(s.billing.agentRoutes[s.w.eng.id]?.last?.target == BillingModel.withheld)
+
+        // The public surface, property by property.
+        let b = s.billing
+        let surface: [String: Any] = [
+            "mode": b.mode, "preset": b.preset, "errors": b.errors, "readError": b.readError as Any, "modeLine": b.modeLine,
+            "policyLine": b.policyLine, "capRows": b.capRows, "routeRows": b.routeRows, "probeRows": b.probeRows,
+            "agentRoutes": b.agentRoutes, "spendRows": b.spendRows, "presets": b.presets, "roleChoices": b.roleChoices,
+            "agentChoices": b.agentChoices, "companyId": b.companyId as Any,
+        ]
+        let dump = surface.map { $0.key + "=" + Self.dump($0.value) }.joined(separator: "\n")
         #expect(!dump.isEmpty && dump.contains("claude-opus-5-5"), "the dump reads the model")
-        #expect(!dump.contains(key) && !dump.contains(String(key.suffix(24))), "no form of the key is held by the model")
+        #expect(!dump.contains(key) && !dump.contains(String(key.suffix(24))), "no form of the key is on the public surface")
+        // Every stored property is a projection above or a known private one: a new one must be classified here.
+        let internals: Set<String> = ["store", "vault", "clock", "owner", "afterChange", "generation", "viewers", "$observationRegistrar", "rawRoutes"]
+        let stored = Set(Mirror(reflecting: b).children.compactMap { $0.label.map { $0.hasPrefix("_") ? String($0.dropFirst()) : $0 } })
+        #expect(stored.subtracting(internals) == Set(surface.keys), "\(stored.subtracting(internals).symmetricDifference(Set(surface.keys)))")
+        // The rows carry no raw record.
+        func labels(_ v: Any) -> [String] { Mirror(reflecting: v).children.compactMap(\.label) }
+        #expect(labels(try #require(b.routeRows.first)) == ["id", "scope", "modelClass", "target"])
+        #expect(labels(try #require(b.probeRows.first)) == ["id", "target", "level", "steps", "date"])
+        #expect(labels(try #require(b.capRows.first)) == ["provider", "key", "caps", "today", "month"])
     }
 
     /// Every value reachable from `value`'s stored properties, depth-first, except the store and the vault it reads through.
