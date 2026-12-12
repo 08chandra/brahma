@@ -140,8 +140,8 @@ public enum HandbookPresentation {
     /// every hidden or bidi character is its `⟦U+XXXX⟧` marker. A slug is lowercased `[a-z0-9-]`, so a heading withheld for a
     /// value can still carry it in a `kb:<path>#<slug>` ref.
     public static func shown(_ s: String, gate: GlobalSearch.TextGate?) -> String {
-        guard let gate, !gate.holdsSecret(s) else { return RefBodies.withheldText }
-        return InvisibleMarkers.marked(s)
+        // Plan G1: `DisplayGate.show`, single-line (a line break is drawn as its marker, as before).
+        DisplayGate.transient(gate).show(s, multiline: false).text
     }
 
     /// The handbook search's hits as the PAGES list draws them: the ref and the snippet (else the title) each `shown`.

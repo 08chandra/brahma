@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import BrahmaAppModel
 
 // Controls: dense table rows, buttons, fields, avatar, map grid, split divider.
 
@@ -41,21 +42,34 @@ extension View {
 /// Uppercase `text2` column header label for a `bg3` table header row.
 /// With `sorted` set, the header shows an arrow for the direction (`true` = ascending); with `action` it is a button.
 struct ColumnHeader: View {
-    let title: String
+    let title: ThemeText
     var sorted: Bool?
     var action: (() -> Void)?
 
-    init(_ title: String, sorted: Bool? = nil, action: (() -> Void)? = nil) {
+    init(themeTitle title: ThemeText, sorted: Bool? = nil, action: (() -> Void)? = nil) {
         self.title = title
         self.sorted = sorted
         self.action = action
+    }
+
+    init(_ title: StaticString, sorted: Bool? = nil, action: (() -> Void)? = nil) {
+        self.init(themeTitle: ThemeText(title), sorted: sorted, action: action)
+    }
+
+    init(_ title: Shown, sorted: Bool? = nil, action: (() -> Void)? = nil) {
+        self.init(themeTitle: .shown(title), sorted: sorted, action: action)
+    }
+
+    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
+    init(_ title: String, sorted: Bool? = nil, action: (() -> Void)? = nil) {
+        self.init(themeTitle: .raw(title), sorted: sorted, action: action)
     }
 
     var body: some View {
         if let action {
             Button(action: action) { label }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: "Sort by \(title)"))
+                .accessibilityLabel(Text(verbatim: "Sort by \(title.string())"))
         } else {
             label
         }
@@ -63,7 +77,7 @@ struct ColumnHeader: View {
 
     private var label: some View {
         HStack(spacing: 3) {
-            CapsLabel(title, color: sorted == nil ? BrahmaTheme.text2 : BrahmaTheme.text0)
+            CapsLabel(themeText: title, color: sorted == nil ? BrahmaTheme.text2 : BrahmaTheme.text0)
             if let sorted {
                 Image(systemName: sorted ? "chevron.up" : "chevron.down")
                     .font(.system(size: 7, weight: .bold))

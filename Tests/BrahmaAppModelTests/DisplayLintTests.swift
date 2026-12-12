@@ -161,6 +161,8 @@ enum DisplayLint {
             for scope in rule.scopes {
                 for (path, text) in try sources(under: scope, root: root) {
                     if path == gatedFile, [.verbatim, .pasteboard].contains(rule) { continue }
+                    // The gate's own types (`Shown`, `EngineText`, `ShownRows`): their `String` is the gated output (G1).
+                    if rule == .modelStrings, path.hasPrefix("Sources/BrahmaAppModel/Display/") { continue }
                     if rule == .privateGate, path.hasPrefix("Sources/BrahmaAppModel/Display/") || writePathAllowlist.contains(path) {
                         continue
                     }

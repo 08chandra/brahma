@@ -126,10 +126,19 @@ enum FileLoad<T> {
 
 /// `FileLoad.failed` as the body: the empty-state title and reason.
 struct FileLoadFailure: View {
-    let title: String
-    let detail: String?
+    let title: ThemeText
+    let detail: ThemeText?
 
-    var body: some View { MonoEmptyState(title, detail: detail) }
+    init(title: StaticString, detail: Shown?) { self.title = ThemeText(title); self.detail = detail.map { .shown($0) } }
+
+    init(title: StaticString, detail: StaticString) { self.title = ThemeText(title); self.detail = ThemeText(detail) }
+
+    init(title: Shown, detail: Shown?) { self.title = .shown(title); self.detail = detail.map { .shown($0) } }
+
+    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
+    init(title: String, detail: String?) { self.title = .raw(title); self.detail = detail.map { .raw($0) } }
+
+    var body: some View { MonoEmptyState(themeTitle: title, detail: detail) }
 }
 
 /// Byte counts for the file card and the size reasons (`1.2 MB`).

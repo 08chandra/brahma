@@ -234,13 +234,20 @@ struct HandbookChip: View {
 
 /// A dismissible one-line refusal or failure, in `danger`.
 struct ErrorStrip: View {
-    let text: String
+    let text: ThemeText
     let dismiss: () -> Void
+
+    init(text: Shown, dismiss: @escaping () -> Void) { self.text = .shown(text); self.dismiss = dismiss }
+
+    init(text: StaticString, dismiss: @escaping () -> Void) { self.text = ThemeText(text); self.dismiss = dismiss }
+
+    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
+    init(text: String, dismiss: @escaping () -> Void) { self.text = .raw(text); self.dismiss = dismiss }
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             Image(systemName: "exclamationmark.triangle").font(.system(size: 10)).foregroundStyle(BrahmaTheme.danger)
-            Text(verbatim: text).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+            text.text().font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: BrahmaTheme.spaceS)
             Button("Dismiss", action: dismiss).buttonStyle(.brahma)

@@ -502,4 +502,6 @@ Measured on `plan-gated-display` after merging `planC-fwb6-8` at `ede78d0a` (Pla
 
 **`EngineToken` cases G1 needs:** `state(AgentState)`, `itemStatus(WorkItemStatus)` (the plan's `ItemStatus` is `WorkItemStatus`), `askKind(AskKind)` (only the engine's own kinds draw their `title`; any other kind draws `ask`, because `AskKind.title` falls back to the raw value, which a later plan may let an agent choose), `activityKind(ActivityKind)`, and `ref(prefix: EngineRefPrefix, number: Int)` with `EngineRefPrefix { R, AR, G, F, A, mem }`.
 
-**Bench (G1):** recorded by G1 below.
+**Bench (G1, debug build, shared machine, `BRAHMA_BENCH=1`):** tail of 200 lines through `LineGate` 14.0 ms (budget 10); gate rebuild for 50 values 18.2 ms (budget 30); backlog stand-in, 2000 rows `line`d: cold 442 ms (budget 50), warm from `ShownMemo` 0.62 ms (budget 4). A debug build is about ten times slower than the release build the budgets are pinned for, so in debug the bench allows 20 × the budget (release: 2 ×). The cold backlog number is the one to re-measure in release before G6 builds the real projection; no release run was made here.
+
+**Lint after G1:** `verbatim` 482 (−7: the theme components and `ErrorStrip` now take `StaticString` or `Shown`); the rest unchanged. `modelStrings` leaves out `Sources/BrahmaAppModel/Display/` (the gate's own types, whose `String` is the gated output). The deprecated `String` overloads warn at 256 call sites (unique `file:line:col`).

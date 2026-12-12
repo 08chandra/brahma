@@ -46,13 +46,23 @@ struct DangerChip: View {
 
 /// Mono block for check output and other tails; selectable, never interpreted.
 struct MonoBlock: View {
-    let text: String
+    let text: ThemeText
     var maxHeight: CGFloat = 120
+
+    init(text: Shown, maxHeight: CGFloat = 120) { self.text = .shown(text); self.maxHeight = maxHeight }
+
+    init(text: StaticString, maxHeight: CGFloat = 120) { self.text = ThemeText(text); self.maxHeight = maxHeight }
+
+    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
+    init(text: String, maxHeight: CGFloat = 120) { self.text = .raw(text); self.maxHeight = maxHeight }
 
     var body: some View {
         ScrollView {
-            // Re-review 2, I-D: hidden and bidi characters as visible markers (deploy commands, alert details, plans).
-            RefStyle.marked(text, color: BrahmaTheme.text1)
+            // Re-review 2, I-D: hidden and bidi characters as visible markers (deploy commands, alert details, plans). A
+            // `Shown` is already marked by its gate.
+            Group {
+                if case .shown(let s) = text { Text(shown: s).foregroundStyle(BrahmaTheme.text1) } else { RefStyle.marked(text.string(), color: BrahmaTheme.text1) }
+            }
                 .font(BrahmaTheme.monoSmall)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
