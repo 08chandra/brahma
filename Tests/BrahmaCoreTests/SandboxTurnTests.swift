@@ -82,7 +82,7 @@ private func value(_ a: [String], _ flag: String) -> String? { a.firstIndex(of: 
     @Test func leaseholderRunsInItsWorktree() async throws {
         let w = try SandboxTurnWorld()
         let i = try w.item()
-        _ = try w.tools().call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        _ = try w.tools().call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         try w.world.dm(w.company, w.eng)
         try await w.world.cycle()
         let r = try #require(w.requests().last)
@@ -106,7 +106,7 @@ private func value(_ a: [String], _ flag: String) -> String? { a.firstIndex(of: 
         let i = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(
             type: .task, title: "Reviewed", acceptanceCriteria: "it works", checkSpec: CheckSpec(command: "true", paths: ["src/a"]),
             ownerId: w.eng.id, reviewerId: reviewer.id, status: .ready), now: w.world.clock.now)
-        _ = try w.tools().call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        _ = try w.tools().call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         let progress = w.ws.appending(path: ".brahma/progress/\(i.key).md")
         try FileManager.default.createDirectory(at: progress.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("progress".utf8).write(to: progress)
@@ -165,7 +165,8 @@ private func value(_ a: [String], _ flag: String) -> String? { a.firstIndex(of: 
         #expect(settings.permissions?.deny?.contains("Read(/\(w.world.paths.home.path)/**)") == true)
         let path = try #require(r.settingsFilePath)
         #expect((try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int) == 0o600)
-        #expect(!(r.appendSystemPrompt?.text ?? "").contains(RolePrompt.sandboxLine))
+        let system = r.appendSystemPrompt?.text ?? ""
+        #expect(!system.contains(RolePrompt.sandboxLine))
     }
 
     @Test func linkedOwnPlaceFailsTheTurnAlertsAndIsRepaired() async throws {
@@ -199,7 +200,7 @@ private func value(_ a: [String], _ flag: String) -> String? { a.firstIndex(of: 
     @Test func linkedPlaceThatIsNotTheAgentsIsNotRepaired() async throws {
         let w = try SandboxTurnWorld()
         let i = try w.item()
-        _ = try w.tools().call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        _ = try w.tools().call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         // An intermediate directory of the item's reflog (engine-made, shared by every item) is a link.
         let logs = w.ws.appending(path: ".git/logs/refs/heads/item")
         let elsewhere = try tempDir()
