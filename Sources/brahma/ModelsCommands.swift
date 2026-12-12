@@ -50,10 +50,6 @@ private func routeLine(_ c: ModelClass, _ r: ResolvedRoute?, role: String?) -> S
     c.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0) + describe(r, role: role)
 }
 
-private let roleRule = "a role is 1-64 of a-z, 0-9, - and _"
-
-private func isRoleName(_ role: String) -> Bool { role.range(of: "^[a-z0-9_-]{1,64}$", options: .regularExpression) != nil }
-
 extension CompanyGroup {
     struct Models: ParsableCommand {
         static let configuration = CommandConfiguration(
@@ -83,7 +79,7 @@ extension CompanyGroup {
 
         func run() throws {
             try refuseInsideAgentTurn()  // first: inside a turn nothing else is checked (Ruling 21)
-            if let role, !isRoleName(role) { throw fail(roleRule) }
+            if let role, !BillingSettings.isRoleName(role) { throw fail(BillingSettings.roleRule) }
             guard !assignments.isEmpty else { return try show() }
             let scope: RouteScope = role == nil ? .company : .role
             let subject = role ?? ""

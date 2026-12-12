@@ -10,6 +10,10 @@ public enum BillingSettings {
     /// Ruling 7c: what the subscription plans include.
     public static let onboarding = "Pro plans pay full API price; Max, Ultra and Team plans include monthly API credits."
 
+    /// `brahma company models --role`'s rule (X1-52: the app's MODELS form applies it too).
+    public static let roleRule = "a role is 1-64 of a-z, 0-9, - and _"
+    public static func isRoleName(_ role: String) -> Bool { role.range(of: "^[a-z0-9_-]{1,64}$", options: .regularExpression) != nil }
+
     /// `<provider>/<model>`, split at the first `/` (a model id may hold more, as `openrouter/vendor/model-1` does).
     public static func splitTarget(_ text: String) throws -> (provider: String, model: String) {
         guard let slash = text.firstIndex(of: "/"), slash != text.startIndex, text.index(after: slash) != text.endIndex else {

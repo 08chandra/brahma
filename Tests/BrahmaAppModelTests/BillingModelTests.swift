@@ -193,6 +193,37 @@ import Foundation
     /// X1-50: the public surface never holds a stored value in any form, even when the stored data does (a probe detail
     /// echoing the key, a route whose model is the key, a refusal quoting it); the raw routes the rows act on are private,
     /// and every stored property is either one of the gated projections or a known private one.
+    /// X1-52: the caps and role pickers carry the raw provider id and role name as their tags and the gated text as their
+    /// labels, so a name the gate withholds is still the one written; a role outside the CLI's rule is refused with its words.
+    @Test func pickersCarryRawIdsWithGatedLabels() async throws {
+        let s = try await World.make()
+        let co = s.w.company.id
+        let value = "zqsecretvalue7788"
+        try s.w.store.setSecret(companyId: co, name: "LAN_TOKEN", value: value, isTest: false, vault: s.w.model.secretVault)
+        try s.w.store.addProvider(Provider(id: value, adapter: "openai-compatible", baseURL: URL(string: "https://x.example.com")!,
+                                           host: "x.example.com", keySecret: nil, createdAt: Date()))
+        _ = try s.w.store.hire(companyId: co, name: "lan-1", role: value, model: "sonnet")
+        await s.billing.reload()
+        let row = try #require(s.billing.capRows.first { $0.providerId == value })
+        #expect(row.provider == BillingModel.withheld && row.id == value)
+        await s.billing.setCaps(provider: row.id, monthly: 30, daily: nil)
+        #expect(s.billing.error(.billing) == nil)
+        #expect(try s.w.store.providerCaps(companyId: co, provider: value) == ProviderCaps(monthlyUSD: 30, dailyUSD: 1.5))
+        let role = try #require(s.billing.roleChoices.first { $0.id == value })
+        #expect(role.label == BillingModel.withheld)
+        #expect(s.billing.roleChoices.contains { $0.id == "engineer" && $0.label == "engineer" })
+        await s.billing.setRoute(scope: .role, subject: role.id, modelClass: .deep, target: "anthropic/claude-opus-5-5")
+        #expect(s.billing.error(.models) == nil)
+        #expect(try s.w.store.routes(companyId: co).map(\.subject) == [value])
+        // The CLI's role rule, in the app's path too.
+        await s.billing.setRoute(scope: .role, subject: "Bad Role", modelClass: .fast, target: "anthropic/claude-haiku-5-5")
+        #expect(s.billing.error(.models) == "a role is 1-64 of a-z, 0-9, - and _")
+        await s.billing.setRoute(ModelRoute(companyId: co, scope: .role, subject: "Bad Role", modelClass: "fast", provider: "anthropic",
+                                            model: "claude-haiku-5-5"))
+        #expect(s.billing.error(.models) == BillingSettings.roleRule)
+        #expect(try s.w.store.routes(companyId: co).count == 1)
+    }
+
     @Test func keyValueNeverInModel() async throws {
         let s = try await World.make()
         let co = s.w.company.id
@@ -235,7 +266,7 @@ import Foundation
         func labels(_ v: Any) -> [String] { Mirror(reflecting: v).children.compactMap(\.label) }
         #expect(labels(try #require(b.routeRows.first)) == ["id", "scope", "modelClass", "target"])
         #expect(labels(try #require(b.probeRows.first)) == ["id", "target", "level", "steps", "date"])
-        #expect(labels(try #require(b.capRows.first)) == ["provider", "key", "caps", "today", "month"])
+        #expect(labels(try #require(b.capRows.first)) == ["providerId", "provider", "key", "caps", "today", "month"])
     }
 
     /// Every value reachable from `value`'s stored properties, depth-first, except the store and the vault it reads through.

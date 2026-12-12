@@ -57,7 +57,7 @@ struct BillingPanel: View {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         Picker("Provider", selection: $capsProvider) {
                             Text(verbatim: "Provider…").tag("")
-                            ForEach(billing.capRows) { Text(verbatim: $0.provider).tag($0.provider) }
+                            ForEach(billing.capRows) { Text(verbatim: $0.provider).tag($0.providerId) }   // X1-52: the raw id, the gated label
                         }
                         .labelsHidden().frame(width: 160)
                         TextField("Monthly cap", text: $capsMonthly, prompt: Text(verbatim: "monthly $")).brahmaField().font(BrahmaTheme.mono).frame(width: 90)

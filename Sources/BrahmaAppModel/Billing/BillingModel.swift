@@ -47,8 +47,9 @@ public final class BillingModel {
     /// Budget's PROVIDER SPEND rows (`BudgetModel.providerSpendRows`), gated.
     public private(set) var spendRows: [BudgetModel.ProviderSpendRow] = []
     public private(set) var presets: [PresetCard] = []
-    /// The roles and live agents a route may name (the MODELS form's pickers): (subject, label).
-    public private(set) var roleChoices: [String] = []
+    /// The roles and live agents a route may name (the MODELS form's pickers): (id, label). X1-52: the id is the raw role name
+    /// or agent id (the picker's tag, written as the route's subject), the label gated; a role outside `isRoleName` is left out.
+    public private(set) var roleChoices: [(id: String, label: String)] = []
     public private(set) var agentChoices: [(id: String, label: String)] = []
 
     public var companyId: String? {
@@ -66,7 +67,10 @@ public final class BillingModel {
     @ObservationIgnored private var generation = 0
 
     public struct CapRow: Equatable, Sendable, Identifiable {
-        public var id: String { provider }
+        public var id: String { providerId }
+        /// X1-52: the provider's id as stored (`Provider.isValidId`), the caps picker's tag; never shown.
+        public var providerId: String
+        /// The id as shown, gated.
         public var provider: String
         /// "set", "not set", "test key (refused)", or "no key" for a provider with no key secret. Never the value.
         public var key: String
@@ -154,7 +158,7 @@ public final class BillingModel {
         var agentRoutes: [String: [AgentRouteLine]]
         var spendRows: [BudgetModel.ProviderSpendRow]
         var presets: [PresetCard]
-        var roles: [String]
+        var roles: [Choice]
         var agents: [Choice]
         var errors: [Pane: String]
     }
@@ -184,7 +188,7 @@ public final class BillingModel {
             agentRoutes = read.agentRoutes
             spendRows = read.spendRows
             presets = read.presets
-            roleChoices = read.roles
+            roleChoices = read.roles.map { (id: $0.id, label: $0.label) }
             agentChoices = read.agents.map { (id: $0.id, label: $0.label) }
             errors = read.errors
             readError = nil
@@ -224,7 +228,7 @@ public final class BillingModel {
             } else {
                 key = "no key"
             }
-            capRows.append(CapRow(provider: shown(p.id, max: 64), key: key,
+            capRows.append(CapRow(providerId: p.id, provider: shown(p.id, max: 64), key: key,
                                   caps: c.map { "\(BudgetModel.money($0.dailyUSD))/day · \(BudgetModel.money($0.monthlyUSD))/month" } ?? "no caps (refused)",
                                   today: BudgetModel.money(day), month: BudgetModel.money(month)))
         }
@@ -289,7 +293,7 @@ public final class BillingModel {
                     modeLine: shown(modeLine, max: 400),
                     policyLine: "provider policy: subscription turns \(allowed ? "on" : "off")",
                     capRows: capRows, routeRows: routeRows, probeRows: probeRows, agentRoutes: agentRoutes, spendRows: spendRows,
-                    presets: presets, roles: roles.sorted().map { shown($0, max: 64) },
+                    presets: presets, roles: roles.filter(BillingSettings.isRoleName).sorted().map { Choice(id: $0, label: shown($0, max: 64)) },
                     agents: agents.filter { $0.state != .killed }.map { Choice(id: $0.id, label: shown("@" + $0.name, max: 80)) },
                     errors: errors.mapValues { shown($0, max: 400) })
     }
@@ -308,7 +312,10 @@ public final class BillingModel {
 
     /// Sets a route and queues its probe (`brahma company models` / `brahma agent model`).
     public func setRoute(_ route: ModelRoute) async {
-        await write(.models) { store, _ in try BillingSettings.setRoute(store, route) }
+        await write(.models) { store, _ in
+            if route.scope == .role, !BillingSettings.isRoleName(route.subject) { throw SettingsError.invalid(BillingSettings.roleRule) }
+            try BillingSettings.setRoute(store, route)
+        }
     }
 
     /// The MODELS form: `target` is `<provider>/<model>`, parsed as the CLI parses it.
@@ -316,6 +323,8 @@ public final class BillingModel {
         guard let companyId else { return }
         let text = target.trimmingCharacters(in: .whitespacesAndNewlines)
         await write(.models) { store, _ in
+            // X1-52: `brahma company models --role`'s check, before anything else is read.
+            if scope == .role, !BillingSettings.isRoleName(subject) { throw SettingsError.invalid(BillingSettings.roleRule) }
             let (provider, model) = try BillingSettings.splitTarget(text)
             try BillingSettings.setRoute(store, ModelRoute(companyId: companyId, scope: scope, subject: subject, modelClass: modelClass.rawValue,
                                                            provider: provider, model: model))

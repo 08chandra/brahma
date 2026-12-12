@@ -44,7 +44,7 @@ struct ModelsPanel: View {
                         if scope == .role {
                             Picker("Role", selection: $subject) {
                                 Text(verbatim: "Role…").tag("")
-                                ForEach(billing.roleChoices, id: \.self) { Text(verbatim: $0).tag($0) }
+                                ForEach(billing.roleChoices, id: \.id) { Text(verbatim: $0.label).tag($0.id) }   // X1-52: the raw role, the gated label
                             }
                             .labelsHidden().frame(width: 140)
                         } else if scope == .agent {
