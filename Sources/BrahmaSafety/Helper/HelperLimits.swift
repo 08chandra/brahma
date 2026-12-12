@@ -40,6 +40,22 @@ public enum HelperLimits {
 
     static let mebibyte: Int64 = 1 << 20
 
+    /// `loopbackHTTP` (Plan S Task S9, spec §6.4.4): at most 20 requests per call, 10 s each, the call at most 210 s (its
+    /// wall, `forOp`); a request body at most 64 KiB; response headers at most 16 KiB; at most `bodyKept` characters of a
+    /// body kept (`SmokeRequest.bodyKept`, pinned equal by a test) and at most 4 × that many bytes read.
+    public enum LoopbackHTTP {
+        public static let maxRequests = 20
+        public static let requestTimeout: Duration = .seconds(10)
+        public static let requestBodyBytes = 65_536
+        public static let headerBytes = 16_384
+        public static let bodyKept = 4096
+        public static let bodyRead = 4 * bodyKept
+        /// The longest request target.
+        public static let pathBytes = 2048
+        /// The longest `Content-Type` kept (bytes).
+        public static let headerValueBytes = 1024
+    }
+
     /// The limits of `op` (spec §6.4.4's time column). S8 owns `selftest`'s; the rest are the spec's values, which the task
     /// implementing each op (S9–S12, S9b, S10b) re-pins with its caps.
     public static func forOp(_ op: HelperOp) -> Op {
@@ -60,4 +76,6 @@ public enum HelperBudgets {
     public static let selftest: Duration = .milliseconds(60)
     /// `selftest`'s peak resident size (spec §9.2: ≤ 64 MB), from the reap's `ru_maxrss` (S8 fix round 1, M2).
     public static let selftestPeakRSS = 64 << 20
+    /// `loopbackHTTP`'s overhead beyond the server's own time, per call, p95 (Plan S Task S9; spec §9.2: ≤ 60 ms).
+    public static let loopbackHTTPOverhead: Duration = .milliseconds(60)
 }

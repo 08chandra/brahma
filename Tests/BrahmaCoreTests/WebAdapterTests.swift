@@ -33,9 +33,10 @@ import Glibc
                                      url: "http://127.0.0.1:{port}/", setById: "owner", createdAt: now, updatedAt: now)
         let company = Company(id: "c1", name: "Acme", slug: "acme", goal: "g", workspacePath: layout.workspace.path, status: .running,
                               usageMode: .low, priorityWeight: 1, createdAt: now)
-        let context = PreviewContext(surface: surface, company: company, layout: layout, run: runDir, commit: String(repeating: "a", count: 40),
-                                     port: port, policy: policy, environment: ["PATH": "/bin:/usr/bin"],
-                                     logURL: layout.previewLog(name: "web"), timeouts: timeouts)
+        let context = try PreviewContext(surface: surface, company: company, layout: layout, run: runDir, commit: String(repeating: "a", count: 40),
+                                         port: port, policy: policy, environment: ["PATH": "/bin:/usr/bin"],
+                                         logURL: layout.previewLog(name: "web"), timeouts: timeouts)
+            .withTestSubjects()
         let sandbox = FakeSandbox()
         let probe = FakeListenProbe(listen)
         return Setup(dir: dir, context: context, sandbox: sandbox, http: http, listen: probe,
@@ -211,11 +212,13 @@ import Glibc
                                                                   workspaces: realHome.appending(path: "Brahma")),
                                                otherWorkspaces: [], backupTargets: [])
         let sandbox = SandboxRunners.platformDefault(baseline: { baseline }, proxies: EgressProxyPool())
-        let deps = PreviewDependencies.live(sandbox: sandbox)
+        // The readiness GET goes through the helper's op code in process, over a real socket (Plan S Task S9).
+        let deps = PreviewDependencies.live(sandbox: sandbox, helper: .fakePreviews(http: nil))
         let env = PreviewContext.environment(base: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"], port: port)
-        let context = PreviewContext(surface: surface, company: company, layout: layout, run: run, commit: String(repeating: "a", count: 40),
-                                     port: port, policy: policy, environment: env, logURL: layout.previewLog(name: "web"),
-                                     timeouts: PreviewTimeouts(ready: .seconds(600), poll: .milliseconds(250)))
+        let context = try PreviewContext(surface: surface, company: company, layout: layout, run: run, commit: String(repeating: "a", count: 40),
+                                         port: port, policy: policy, environment: env, logURL: layout.previewLog(name: "web"),
+                                         timeouts: PreviewTimeouts(ready: .seconds(600), poll: .milliseconds(250)))
+            .withTestSubjects()
         let update = await WebAdapter.startServer(context, deps: deps)
         #expect(update.status == .running, "\(update) log: \(PreviewLog.tail(layout, name: "web", lines: 20))")
         #expect(update.resolvedURL == "http://127.0.0.1:\(port)/")

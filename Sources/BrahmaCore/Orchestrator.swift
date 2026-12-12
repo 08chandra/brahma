@@ -265,11 +265,12 @@ public actor Orchestrator {
         self.helperBinary = helperBinary
         let helperTools: ToolPaths?
         if case .success(let resolved) = tools { helperTools = resolved } else { helperTools = nil }
-        self.helper = HelperClient.live(binary: helperBinary, tools: helperTools, home: paths.home,
+        let helperClient = HelperClient.live(binary: helperBinary, tools: helperTools, home: paths.home,
                                         baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
                                         groups: ChildGroups(dir: ChildGroups.directory(runDir: paths.runDir), kind: "helper"),
                                         gate: { [store] op in HelperGate.decide(op, stopped: Result { try store.engineStopped() != nil }) },
                                         log: { FileHandle.standardError.write(Data("brahma orchestrator: \($0)\n".utf8)) })
+        self.helper = helperClient
         let engineBlocking = Blocking()
         self.blocking = engineBlocking
         let engineId = UUID().uuidString
@@ -292,7 +293,7 @@ public actor Orchestrator {
             environment: releaseDeps.environment ?? checkBaseEnvironment, ceiling: profile)
         self.releaseExecutor = executor
         // Previews (Plan L): the platform sandbox with the checks' baseline by default (`defaultPreviewDependencies`).
-        let previewDeps = previewDeps ?? Orchestrator.defaultPreviewDependencies(store: store, paths: paths)
+        let previewDeps = previewDeps ?? Orchestrator.defaultPreviewDependencies(store: store, paths: paths, helper: helperClient)
         let previews = PreviewRunner(store: store, paths: paths, deps: previewDeps,
                                      sandboxLayout: { SandboxLayout(paths: paths, company: $0, agentHandle: "preview") },
                                      timeouts: PreviewTimeouts(), memory: { memory.current != .normal }, clock: clock,

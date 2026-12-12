@@ -41,9 +41,10 @@ import Glibc
                                      url: url, smoke: smoke, setById: "owner", createdAt: now, updatedAt: now, openapiPath: openapiPath)
         let company = Company(id: "c1", name: "Acme", slug: "acme", goal: "g", workspacePath: layout.workspace.path, status: .running,
                               usageMode: .low, priorityWeight: 1, createdAt: now)
-        let context = PreviewContext(surface: surface, company: company, layout: layout, run: runDir, commit: String(repeating: "a", count: 40),
-                                     port: 47100, policy: policy, environment: ["PATH": "/bin:/usr/bin"], logURL: layout.previewLog(name: "api"),
-                                     timeouts: PreviewTimeouts(ready: .seconds(600), poll: .milliseconds(50)), redactor: redactor)
+        let context = try PreviewContext(surface: surface, company: company, layout: layout, run: runDir, commit: String(repeating: "a", count: 40),
+                                         port: 47100, policy: policy, environment: ["PATH": "/bin:/usr/bin"], logURL: layout.previewLog(name: "api"),
+                                         timeouts: PreviewTimeouts(ready: .seconds(600), poll: .milliseconds(50)), redactor: redactor)
+            .withTestSubjects()
         let sandbox = FakeSandbox()
         return Setup(dir: dir, context: context, sandbox: sandbox, http: http, deps: .fake(sandbox: sandbox, http: http))
     }

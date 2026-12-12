@@ -36,6 +36,12 @@ public enum HelperServer {
     /// The response to `input`, a request for the op named `op` (argv). `callDir`, when given, is the helper's own working
     /// directory: the request's call dir must be exactly it. Every failure is a refusal response, never a crash or silence.
     public static func handle(_ input: Data, op name: String, callDir expected: String? = nil) -> Data {
+        handle(input, op: name, callDir: expected, loopback: LoopbackHTTP.send)
+    }
+
+    /// `handle`, with `loopbackHTTP`'s sender given (the in-process test transport answers from a script; the helper sends).
+    static func handle(_ input: Data, op name: String, callDir expected: String?,
+                       loopback: (LoopbackRequest, UInt16) -> LoopbackResponse) -> Data {
         guard input.count <= HelperLimits.requestBytes else {
             return refusal(HelperRefusal.tooLarge, "the request is over \(HelperLimits.requestBytes) bytes")
         }
@@ -67,7 +73,13 @@ public enum HelperServer {
                 return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
             }
             return respond(SelftestOp.run(request.args, callDir: request.callDir))
-        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .loopbackHTTP, .httpsProbe, .stageCopy, .extractText:
+        case .loopbackHTTP:
+            let request: HelperRequest<LoopbackHTTPArgs>
+            do { request = try JSONDecoder().decode(HelperRequest<LoopbackHTTPArgs>.self, from: input) } catch {
+                return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
+            }
+            return respond(LoopbackHTTPOp.run(request.args, send: loopback))
+        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .httpsProbe, .stageCopy, .extractText:
             return refusal(HelperRefusal.notImplemented, "\(op.rawValue) is not implemented by this helper yet")
         }
     }

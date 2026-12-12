@@ -379,8 +379,6 @@
     "Sources/BrahmaCore/Orchestrator+Release.swift" : 1,
     "Sources/BrahmaCore/Owner/PushChannel.swift" : 10,
     "Sources/BrahmaCore/Owner/PushDispatcher.swift" : 3,
-    "Sources/BrahmaCore/Preview/BackendAdapter.swift" : 2,
-    "Sources/BrahmaCore/Preview/PreviewAdapter.swift" : 3,
     "Sources/BrahmaCore/Preview/Supervision.swift" : 8,
     "Sources/BrahmaCore/Release/DeploySmoke.swift" : 2,
     "Sources/BrahmaCore/Release/DevReleaseScenario.swift" : 1,

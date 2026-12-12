@@ -515,12 +515,14 @@ public actor PreviewRunner: EmergencyStopObserver {
             return
         }
         var environment = PreviewContext.environment(base: baseEnvironment, port: port)
+        let helperSubjects = Self.helperSubjects(principals, store: engineStore, surface: surface.name)
         if kind == .ios || kind == .macos { environment["BRAHMA_DERIVED_DATA"] = PreviewPolicy.derivedData(run: run).path }
-        let context = PreviewContext(surface: surface, company: live, layout: layout, run: run, commit: commit, port: port,
+        var context = PreviewContext(surface: surface, company: live, layout: layout, run: run, commit: commit, port: port,
                                      policy: policy, environment: environment, logURL: logURL, timeouts: timeouts,
                                      outputURL: layout.previewOutput(name: surface.name), appPolicy: appPolicy,
                                      optOut: optOut,
                                      onSpawn: { pid, start in await self.spawned(id, pid: pid, start: start) }, redactor: engineStore.redactor)
+        context.helperSubjects = helperSubjects
         runs[id]?.context = context
         let update = await adapter.start(context)
         if Task.isCancelled || epoch != stopEpoch || update.status == .stopped {
@@ -584,7 +586,18 @@ public actor PreviewRunner: EmergencyStopObserver {
         case .fullOptOut(let optOut): (c.policy, c.appPolicy, c.optOut) = (nil, nil, optOut)
         case .refused: return nil
         }
+        c.helperSubjects = Self.helperSubjects(resolved.principals, store: store, surface: context.surface.name)
         return c
+    }
+
+    /// Plan S Task S9: the subjects of a start's (or demo's) loopback requests through the helper, with the reach built for
+    /// them in their company's workspace (`HelperSubjects.forPlacelessCall`). Nil when they cannot be placed (logged): each
+    /// such request then says "unavailable (helper: …)".
+    static func helperSubjects(_ principals: PrincipalSet, store: Store, surface: String) -> HelperSubjects? {
+        do { return try HelperSubjects.forPlacelessCall(principals, store: store) } catch {
+            FileHandle.standardError.write(Data("brahma preview: the subjects of \(surface)'s requests could not be placed (\(error))\n".utf8))
+            return nil
+        }
     }
 
     /// The adapter spawned the server (or app): its pid and its exact start time, read while it was unreaped (final review I2).

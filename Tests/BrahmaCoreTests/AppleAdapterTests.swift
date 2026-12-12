@@ -319,7 +319,7 @@ final class FakeSimulator: SimulatorControlling, @unchecked Sendable {
         var shipped = s.deps
         shipped.macApps = ProcessMacAppLauncher()
         #expect(MacAppAdapter(deps: shipped).availability() == "macOS app previews need the sandbox to allow GUI apps")
-        #expect(PreviewDependencies.live(sandbox: FakeSandbox()).macApps.availability() == ProcessMacAppLauncher.guiResidual)
+        #expect(PreviewDependencies.live(sandbox: FakeSandbox(), helper: .unavailable("test")).macApps.availability() == ProcessMacAppLauncher.guiResidual)
         let heard = Heard()
         var context = s.context
         context.onSpawn = { pid, _ in heard.set(pid) }

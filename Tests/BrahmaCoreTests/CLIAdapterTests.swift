@@ -89,7 +89,7 @@ import Foundation
         // No sandbox on this platform: unavailable, nothing ran.
         var u = try Self.setup()
         u = Setup(dir: u.dir, context: u.context, sandbox: u.sandbox,
-                  deps: PreviewDependencies(sandbox: UnavailableSandboxRunner(), http: FakeHTTPProbe(), listen: FakeListenProbe(),
+                  deps: PreviewDependencies(sandbox: UnavailableSandboxRunner(), listen: FakeListenProbe(),
                                             processes: SpawnedProcesses()), redactor: u.redactor)
         let off = await u.adapter.start(u.context)
         #expect(off.status == .unavailable && off.message == UnavailableSandboxRunner.tail, "\(off)")

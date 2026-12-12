@@ -633,7 +633,7 @@ import Glibc
         let x = try Fx(run: "sleep 301")
         try x.set("api")
         let gated = GatedSandbox(marker: "sleep 301")
-        let deps = PreviewDependencies(sandbox: gated, http: x.http, listen: x.listen, processes: SpawnedProcesses(),
+        let deps = PreviewDependencies(sandbox: gated, helper: x.deps.helper, listen: x.listen, processes: SpawnedProcesses(),
                                        unsandboxed: FakeSandbox())
         let paths = x.w.paths
         let runner = PreviewRunner(store: x.store, paths: paths, deps: deps,

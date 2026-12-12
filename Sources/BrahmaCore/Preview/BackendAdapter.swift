@@ -10,8 +10,9 @@ import Glibc
 /// `http://127.0.0.1:<c.port>`, the engine's port, which L's start verified listens on the loopback only (fix round 1, I1).
 /// When the surface's URL names another port (a literal port), no smoke request is sent at all (`ownPortOnly`): the engine
 /// runs unsandboxed, and agent-chosen methods, paths and bodies must never reach another local service. A request whose path
-/// would leave the origin is never sent, and a redirect is the answer (`HTTPProbing` follows none). A request is ok when it got a status, and that status is
-/// its `expectStatus`, or below 400 when it has none. The result is `running` with `"<ok>/<n> smoke requests ok"`; the
+/// would leave the origin is never sent, and a redirect is the answer (the helper's `LoopbackHTTP` follows none). Plan S Task
+/// S9: all of a start's (or demo's) requests go in one `brahma-helper` call to that port only (`PreviewLoopback`). A request
+/// is ok when it got a status, and that status is its `expectStatus`, or below 400 when it has none. The result is `running` with `"<ok>/<n> smoke requests ok"`; the
 /// requests run again on every start (so every restart) and for every `demo`.
 ///
 /// URLs, response bodies and errors are agent-controlled text: each result keeps at most `SmokeRequest.bodyKept` characters
@@ -60,7 +61,7 @@ public struct BackendAdapter: PreviewAdapter {
                 update.message = notes.joined(separator: "; ")
                 return update
             }
-            let results = await Self.smoke(c, base: base, http: deps.http)
+            let results = await Self.smoke(c, base: base, helper: deps.helper)
             if Task.isCancelled { return PreviewUpdate(status: .stopped, message: nil, process: update.process) }
             update.smokeResults = results
             notes.append(Self.summary(results))
@@ -83,7 +84,7 @@ public struct BackendAdapter: PreviewAdapter {
         guard let base = Self.origin(resolvedURL: resolved, port: c.port) else {
             return DemoCapture(ok: false, line: "\(name): \(Self.ownPortOnly)")
         }
-        let results = await Self.smoke(c, base: base, http: deps.http)
+        let results = await Self.smoke(c, base: base, helper: deps.helper)
         return DemoCapture(ok: results.allSatisfy(\.ok), line: "\(name): \(Self.summary(results))")
     }
 
@@ -112,37 +113,58 @@ public struct BackendAdapter: PreviewAdapter {
         return URL(string: "http://127.0.0.1:\(port)")
     }
 
-    /// Each request once, in order; cancellation stops before the next one.
-    static func smoke(_ c: PreviewContext, base: URL, http: any HTTPProbing) async -> [SmokeResult] {
-        var results: [SmokeResult] = []
-        for request in c.surface.smoke {
-            if Task.isCancelled { break }
-            results.append(await probe(base: base, request: request, http: http, redactor: c.redactor))
+    /// Every request once, in order, in ONE helper call to the preview's own port (Plan S Task S9, `PreviewLoopback`; B4, B6).
+    /// A request whose path would leave the origin is never sent (`offOrigin`, decided here, before the call). A helper error
+    /// fails every request that was to be sent with `"unavailable (helper: …)"`: never an empty or ok result. Cancelled before
+    /// the call: no request is sent.
+    static func smoke(_ c: PreviewContext, base: URL, helper: HelperClient) async -> [SmokeResult] {
+        if Task.isCancelled { return [] }
+        let urls = c.surface.smoke.map { request in DeploySmoke.url(base: base, path: request.path).flatMap { $0.user == nil ? $0 : nil } }
+        var sent: [(index: Int, url: URL)] = []
+        for (i, url) in urls.enumerated() { if let url { sent.append((i, url)) } }
+        let requests = sent.map { i, url in
+            let r = c.surface.smoke[i]
+            return LoopbackRequest(method: r.method, path: PreviewLoopback.target(url), body: r.body, timeoutMs: PreviewLoopback.millis(requestTimeout))
         }
-        return results
+        var answers: [Int: Result<LoopbackResponse, HelperError>] = [:]
+        if !requests.isEmpty {
+            do {
+                let responses = try await PreviewLoopback.send(c, helper: helper, requests)
+                for (k, response) in responses.enumerated() { answers[sent[k].index] = .success(response) }
+            } catch {
+                for s in sent { answers[s.index] = .failure(error) }
+            }
+        }
+        return c.surface.smoke.enumerated().map { i, request in
+            guard let url = urls[i], let answer = answers[i] else {
+                return SmokeResult(url: redacted(Store.flat(request.path, max: 200), c.redactor) ?? "", method: request.method, status: nil,
+                                   millis: 0, bodyPrefix: "", ok: false, error: offOrigin)
+            }
+            return result(request, url: url, answer: answer, redactor: c.redactor)
+        }
     }
 
-    /// One request: ok = `status != nil && (expectStatus.map { $0 == status } ?? status! < 400)`.
-    static func probe(base: URL, request: SmokeRequest, http: any HTTPProbing, redactor: Redactor?) async -> SmokeResult {
-        guard let url = DeploySmoke.url(base: base, path: request.path), url.user == nil else {
-            return SmokeResult(url: redacted(Store.flat(request.path, max: 200), redactor) ?? "", method: request.method, status: nil,
-                               millis: 0, bodyPrefix: "", ok: false, error: offOrigin)
+    /// One request's result: ok = `status != nil && (expectStatus.map { $0 == status } ?? status! < 400)`; a helper error is
+    /// the request's error (`"unavailable (helper: …)"`), never ok.
+    static func result(_ request: SmokeRequest, url: URL, answer: Result<LoopbackResponse, HelperError>, redactor: Redactor?) -> SmokeResult {
+        let response: LoopbackResponse
+        switch answer {
+        case .success(let r): response = r
+        case .failure(let error):
+            return SmokeResult(url: redacted(url.absoluteString, redactor) ?? "", method: request.method, status: nil, millis: 0, bodyPrefix: "",
+                               ok: false, error: redacted(error.description, redactor) ?? "withheld (secrets not loaded)")
         }
-        let started = AwakeTime.now
-        let answer = await http.send(method: request.method, url: url, body: request.body.map { Data($0.utf8) }, timeout: requestTimeout)
-        let elapsed = started.duration(to: AwakeTime.now)
-        let millis = Int(elapsed.components.seconds) * 1000 + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
         let ok: Bool
-        if let status = answer.status { ok = request.expectStatus.map { $0 == status } ?? (status < 400) } else { ok = false }
-        var error = answer.error
-        if error == nil, let status = answer.status, !ok {
+        if let status = response.status { ok = request.expectStatus.map { $0 == status } ?? (status < 400) } else { ok = false }
+        var error = response.error
+        if error == nil, let status = response.status, !ok {
             error = request.expectStatus.map { "expected \($0), got \(status)" } ?? "got \(status)"
-        } else if error == nil, answer.status == nil {
+        } else if error == nil, response.status == nil {
             error = "no response"
         }
-        let body = String(String(decoding: answer.body.prefix(SmokeRequest.bodyKept * 4), as: UTF8.self).prefix(SmokeRequest.bodyKept))
-        return SmokeResult(url: redacted(url.absoluteString, redactor) ?? "", method: request.method, status: answer.status, millis: millis,
-                           bodyPrefix: redacted(body, redactor) ?? "", ok: ok,
+        let body = String(response.bodyPrefix.prefix(SmokeRequest.bodyKept))
+        return SmokeResult(url: redacted(url.absoluteString, redactor) ?? "", method: request.method, status: response.status,
+                           millis: response.millis, bodyPrefix: redacted(body, redactor) ?? "", ok: ok,
                            error: error.map { redacted($0, redactor) ?? "withheld (secrets not loaded)" })
     }
 

@@ -263,8 +263,9 @@ import Glibc
     }
 
     @Test func liveDependencies() {
-        let deps = PreviewDependencies.live(sandbox: FakeSandbox())
+        let helper = HelperClient.unavailable("test")
+        let deps = PreviewDependencies.live(sandbox: FakeSandbox(), helper: helper)
         #expect(deps.processes.count == 0)
-        #expect(deps.http is URLSessionHTTPProbe && deps.listen is LsofListenProbe)
+        #expect(deps.helper === helper && deps.listen is LsofListenProbe)
     }
 }

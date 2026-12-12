@@ -77,7 +77,10 @@ enum SafetyLint {
             case .sandboxPolicy:
                 return ["Sources/BrahmaCore/", "Sources/brahma/", "Sources/BrahmaSafety/Path/", "Sources/BrahmaSafety/Process/",
                         "Sources/BrahmaSafety/Prompt/", "Sources/BrahmaSafety/Sandbox/"] + Self.appAndHelpers.map { $0 + "/" }
-            case .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .turnScope:
+            // S9: every loopback request of a preview goes through the helper (`PreviewLoopback`); the engine sends none
+            // from `Preview/` (spec §6.8.2).
+            case .loopbackHTTP: return ["Sources/BrahmaCore/Preview/"]
+            case .descriptor, .fileAPI, .dirWalk, .turnScope:
                 return []
             }
         }
@@ -105,7 +108,10 @@ enum SafetyLint {
             case .sandboxPolicy:
                 return ["Sources/BrahmaCore/Refs/TextExtract.swift":
                             "removed in S12: `SandboxedUnzipReader`'s policy is `SandboxPolicyFactory.legacyExtract`, the one policy not yet decided by purpose, until text extraction moves into the helper (`.helper(.extractText)`)"]
-            case .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
+            case .loopbackHTTP:
+                return ["Sources/BrahmaCore/Preview/Supervision.swift":
+                            "defines `HTTPProbing` and `URLSessionHTTPProbe` for the engine's non-loopback users (the deployed-site smoke until S9b, the release executor's and provider probe's owner-configured endpoints); no preview sends through them since S9"]
+            case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
                 return [:]
             }
         }

@@ -114,6 +114,7 @@ struct World {
     /// companies) has its own tests (`SandboxTurnTests`).
     func company(_ name: String, mode: UsageMode = .low, profile: PermissionProfile = .workspace) throws -> Company {
         var c = try store.createCompany(name: name, goal: "Ship it", workspacesRoot: paths.workspaces)
+        TestCompanyWorkspaces.shared.add(URL(fileURLWithPath: c.workspacePath, isDirectory: true))
         c.usageMode = mode
         try store.updateCompany(c)
         if profile != c.permissionProfile {

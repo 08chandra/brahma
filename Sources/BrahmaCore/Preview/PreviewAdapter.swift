@@ -45,6 +45,9 @@ public struct PreviewContext: Sendable {
     /// What scrubs the captured output, the build log and the smoke results before anything keeps them (the runner passes
     /// `Store.redactor`; Plan 4a Task 5). Nil, or not loaded: nothing that would need it is kept (fail closed).
     public var redactor: Redactor? = nil
+    /// Plan S Task S9: the start's subject principals (resolved once by the runner) with their helper reach, for the
+    /// preview's loopback requests through `brahma-helper` (`PreviewLoopback`). Nil: every such request is unavailable.
+    public var helperSubjects: HelperSubjects? = nil
     /// The sprint a `demo` is for (its number), set by the sprint-review demo (Plan 4a Task 7): names a Simulator screenshot
     /// `<name>-demo-<sprint>.png`. Nil outside a sprint demo.
     public var demoSprint: Int? = nil
@@ -109,10 +112,12 @@ extension PreviewAdapter {
     }
 }
 
-/// What previews run on: the sandbox, the probes and the table of spawned processes.
+/// What previews run on: the sandbox, the helper, the listen probe and the table of spawned processes.
 public struct PreviewDependencies: Sendable {
     public var sandbox: any SandboxedRunner
-    public var http: any HTTPProbing
+    /// Plan S Task S9: every loopback request of a preview (readiness, demo, smoke) goes through `brahma-helper`
+    /// (`PreviewLoopback`); the engine sends none itself. Unconfigured: every such request is unavailable.
+    public var helper: HelperClient
     public var listen: any ListenProbing
     public var processes: SpawnedProcesses
     /// What a Full company's previews run through when its checks would run unsandboxed too (PR-5): only with the start's
@@ -126,10 +131,11 @@ public struct PreviewDependencies: Sendable {
     /// (Task 9c: tests inject an adapter here to drive the engine's own runner).
     public var adapters: [PreviewKind: any PreviewAdapter]? = nil
 
-    public init(sandbox: any SandboxedRunner, http: any HTTPProbing, listen: any ListenProbing, processes: SpawnedProcesses,
+    public init(sandbox: any SandboxedRunner, helper: HelperClient = .unavailable("no helper was configured for previews"),
+                listen: any ListenProbing, processes: SpawnedProcesses,
                 unsandboxed: any UnsandboxedRunning = UnsandboxedPreviewRunner(), simulator: any SimulatorControlling = UnavailableSimulator(),
                 macApps: any MacAppLaunching = UnavailableMacApps()) {
-        self.sandbox = sandbox; self.http = http; self.listen = listen; self.processes = processes; self.unsandboxed = unsandboxed
+        self.sandbox = sandbox; self.helper = helper; self.listen = listen; self.processes = processes; self.unsandboxed = unsandboxed
         self.simulator = simulator; self.macApps = macApps
     }
 
@@ -141,10 +147,11 @@ public struct PreviewDependencies: Sendable {
         return PreviewRoute(route: .sandboxed(sandbox, app ? (c.appPolicy ?? c.policy) : c.policy))
     }
 
-    /// The real probes (`URLSessionHTTPProbe`, `LsofListenProbe`), a fresh process table around `sandbox`, the real Simulator
-    /// controller (`xcrun simctl`) and macOS app launcher (Plan 4a Task 7; each says when it cannot work here).
-    public static func live(sandbox: any SandboxedRunner) -> PreviewDependencies {
-        PreviewDependencies(sandbox: sandbox, http: URLSessionHTTPProbe(), listen: LsofListenProbe(), processes: SpawnedProcesses(),
+    /// The engine's `helper` (Plan S Task S9), the real listen probe (`LsofListenProbe`), a fresh process table around
+    /// `sandbox`, the real Simulator controller (`xcrun simctl`) and macOS app launcher (Plan 4a Task 7; each says when it
+    /// cannot work here).
+    public static func live(sandbox: any SandboxedRunner, helper: HelperClient) -> PreviewDependencies {
+        PreviewDependencies(sandbox: sandbox, helper: helper, listen: LsofListenProbe(), processes: SpawnedProcesses(),
                             simulator: SimctlController(), macApps: ProcessMacAppLauncher())
     }
 }

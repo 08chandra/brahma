@@ -623,9 +623,10 @@ final class RecordingAdapter: PreviewAdapter, @unchecked Sendable {
         let surface = PreviewSurface(id: "s1", companyId: company.id, name: "web", position: 0, build: nil, run: "x",
                                      url: "http://127.0.0.1:{port}/", setById: "owner", createdAt: Date(), updatedAt: Date())
         let run = try tempDir()
-        let c = PreviewContext(surface: surface, company: company, layout: layout, run: run, commit: String(repeating: "a", count: 40),
-                               port: 47100, policy: PreviewPolicy.server(layout, run: run, company: company, port: 47100),
-                               environment: [:], logURL: layout.previewLog(name: "web"))
+        let c = try PreviewContext(surface: surface, company: company, layout: layout, run: run, commit: String(repeating: "a", count: 40),
+                                   port: 47100, policy: PreviewPolicy.server(layout, run: run, company: company, port: 47100),
+                                   environment: [:], logURL: layout.previewLog(name: "web"))
+            .withTestSubjects()
         var state = PreviewState(surfaceId: "s1", companyId: company.id, status: .running, resolvedURL: "http://127.0.0.1:47100/", updatedAt: Date())
         #expect(await adapter.demo(c, state: state) == DemoCapture(ok: true, line: "web: HTTP 200", outputPath: nil))
         #expect(http.requests == [FakeHTTPProbe.Request(method: "GET", url: URL(string: "http://127.0.0.1:47100/")!, body: nil)])

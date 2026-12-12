@@ -139,6 +139,13 @@ public final class HelperClient: Sendable {
         return HelperClient(transport: transport, home: home, pool: pool, gate: gate, limits: { HelperLimits.forOp($0) }, log: log)
     }
 
+    /// A client whose every call is `.unavailable(reason)`, before anything is made or started (a dependency the engine did
+    /// not configure: fail closed).
+    public static func unavailable(_ reason: String) -> HelperClient {
+        HelperClient(transport: UnavailableHelperTransport(reason: reason), home: URL(fileURLWithPath: "/nonexistent-brahma-helper-home"),
+                     pool: HelperPool(), gate: { _ in .allow((), because: "the transport refuses every call") })
+    }
+
     /// Whether calls can run (the doctor; the gate's emergency stop aside).
     public var availability: Decision<Void> { transport.available() }
 

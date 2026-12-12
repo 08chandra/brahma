@@ -16,12 +16,18 @@ struct InProcessHelperTransport: HelperTransport {
     var engineGit: String?
     /// Sees the git each request carried (nil for an op that runs none).
     var onGit: (@Sendable (String?) -> Void)?
+    /// Plan S Task S9: answers `loopbackHTTP`'s requests in place of the socket (nil: the real `LoopbackHTTP.send`).
+    var loopback: (@Sendable (LoopbackRequest, UInt16) -> LoopbackResponse)?
+    /// Sees each `loopbackHTTP` call's args (one call per start, demo or readiness GET).
+    var onLoopback: (@Sendable (LoopbackHTTPArgs) -> Void)?
+    /// The baseline, when it is not the fixed `baseline` (the fake previews' lists the test companies' workspaces).
+    var baselineProvider: (@Sendable () -> SandboxBaseline)?
 
     init(helperDirectory: URL) {
         self.helperDirectory = URL(fileURLWithPath: SandboxPath.resolve(helperDirectory.path), isDirectory: false)
     }
 
-    func policyBaseline() -> SandboxBaseline { baseline }
+    func policyBaseline() -> SandboxBaseline { baselineProvider?() ?? baseline }
 
     func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy, callDir: URL,
                                                             limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R> {
@@ -31,8 +37,9 @@ struct InProcessHelperTransport: HelperTransport {
         if delay > .zero {
             do { try await Task.sleep(for: delay) } catch { throw .failed("cancelled") }
         }
+        if let loopbackArgs = args as? LoopbackHTTPArgs { onLoopback?(loopbackArgs) }
         let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
-        let response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path)
+        let response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send)
         return try HelperWire.reply(response)
     }
 }
