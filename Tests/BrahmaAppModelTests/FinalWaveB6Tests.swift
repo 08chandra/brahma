@@ -617,9 +617,19 @@ import GRDB
                                                         includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }
             .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "SafeMarkdown.swift" } ?? []
         #expect(!modelFiles.isEmpty)
+        // Ruling FW-B6-9 (2): the call is caught however it is spaced or wrapped (`loadText` is the gated read, not a match).
+        let load = try Regex(#"SafeMarkdown\s*\.\s*load\s*\("#)
+        func ungatedLoad(_ text: String) -> Bool { text.contains(load) }
+        for spaced in ["SafeMarkdown.load(", "SafeMarkdown .load(", "SafeMarkdown. load (", "SafeMarkdown\n    .load(url"] {
+            #expect(ungatedLoad(spaced), Comment(rawValue: spaced))
+        }
+        #expect(!ungatedLoad("SafeMarkdown.loadText("))
         for file in files + modelFiles {
             let text = try String(contentsOf: file, encoding: .utf8)
-            #expect(!text.contains("SafeMarkdown.load(") && !text.contains("document(for"), Comment(rawValue: file.lastPathComponent))
+            // `document(for` is matched broadly on purpose: any method of that name (the removed ungated
+            // AppModel.document(for:), or one reintroduced under another type or with other labels) is flagged; the gated
+            // render is `gatedDocument(for:)`, whose capital D keeps it out of the match.
+            #expect(!ungatedLoad(text) && !text.contains("document(for"), Comment(rawValue: file.lastPathComponent))
         }
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
