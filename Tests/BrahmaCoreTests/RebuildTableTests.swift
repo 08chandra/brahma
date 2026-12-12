@@ -170,4 +170,144 @@ import GRDB
         let check = try w.store.writer.read { db in try Row.fetchAll(db, sql: "PRAGMA foreign_key_check") }
         #expect(check.isEmpty)
     }
+
+    // MARK: Fix round 1 (DB1-R7, R8, F4, F5)
+
+    /// The migrations applied, by identifier.
+    static func applied(_ w: W) throws -> [String] {
+        try w.store.writer.read { db in try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid") }
+    }
+
+    /// A scratch table `rt` (an index, a trigger, an AUTOINCREMENT key, a column `gone`) and a log table `rtLog`.
+    static func scratch(_ w: W, extra: String = "") throws {
+        try w.store.writer.writeWithoutTransaction { db in
+            try db.execute(sql: """
+                CREATE TABLE rt (id INTEGER PRIMARY KEY AUTOINCREMENT, a TEXT NOT NULL, gone TEXT);
+                CREATE INDEX rt_a ON rt(a);
+                CREATE TABLE rtLog (id INTEGER PRIMARY KEY, a TEXT);
+                CREATE TRIGGER rt_log AFTER INSERT ON rt BEGIN INSERT INTO rtLog (a) VALUES (NEW.a); END;
+                INSERT INTO rt (a, gone) VALUES ('x', 'g1'), ('y', 'g2');
+                """ + extra)
+        }
+    }
+
+    static let rtWithoutGone = "CREATE TABLE rt_rebuild (id INTEGER PRIMARY KEY AUTOINCREMENT, a TEXT NOT NULL)"
+
+    /// DB1-R7: `DROP TABLE` matches names without case, `sqlite_master.tbl_name = ?` with it: a wrong-case name is refused
+    /// before anything changes, never a rebuild that silently loses the indexes and triggers.
+    @Test func rebuildRefusesWrongCaseName() throws {
+        let w = try W()
+        _ = try w.item()
+        let before = try w.objectLines("workItem")
+        let (sql, columns) = try w.createSQL("workItem")
+        let upper = sql.replacingOccurrences(of: "workItem_rebuild", with: "WorkItem_rebuild")
+        do {
+            try w.migrate { db in try Migrations.rebuildTable(db, "WorkItem", createSQL: upper, columns: columns) }
+            Issue.record("a wrong-case table name was not refused")
+        } catch let error as MigrationRefused {
+            #expect(error.description.contains("WorkItem"), "\(error)")
+        }
+        #expect(try w.objectLines("workItem") == before)
+        #expect(try Self.applied(w).last != "test-rebuild")
+    }
+
+    /// DB1-R8: outside a transaction (foreign keys off by hand) a rebuild is refused: a failure half-way would leave the
+    /// table dropped.
+    @Test func rebuildRefusesOutsideTransaction() throws {
+        let w = try W()
+        let (sql, columns) = try w.createSQL("turn")
+        try w.store.writer.writeWithoutTransaction { db in
+            try db.execute(sql: "PRAGMA foreign_keys = OFF")
+            defer { try? db.execute(sql: "PRAGMA foreign_keys = ON") }
+            #expect(!db.isInsideTransaction)
+            #expect(throws: MigrationRefused.self) { try Migrations.rebuildTable(db, "turn", createSQL: sql, columns: columns) }
+            #expect(try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE name LIKE 'turn_rebuild'").isEmpty)
+        }
+    }
+
+    /// F4: a view that names a column the rebuild dropped is caught after the swap (legacy rename mode never checks it).
+    @Test func rebuildRefusesBrokenView() throws {
+        let w = try W()
+        try Self.scratch(w, extra: "CREATE VIEW rtView AS SELECT id, gone FROM rt;")
+        do {
+            try w.migrate { db in try Migrations.rebuildTable(db, "rt", createSQL: Self.rtWithoutGone, columns: ["id", "a"]) }
+            Issue.record("a view broken by the rebuild was not refused")
+        } catch let error as MigrationRefused {
+            #expect(error.description.contains("rtView"), "\(error)")
+        }
+        // Rolled back: the old table, its column and rows.
+        let gone = try w.store.writer.read { db in try String.fetchAll(db, sql: "SELECT gone FROM rt ORDER BY id") }
+        #expect(gone == ["g1", "g2"])
+    }
+
+    /// F4/F5: another table's trigger that names the rebuilt table keeps working; one that names a dropped column is refused.
+    @Test func rebuildChecksCrossTableTriggers() throws {
+        let w = try W()
+        try Self.scratch(w, extra: """
+            CREATE TABLE rtOther (id INTEGER PRIMARY KEY, a TEXT);
+            CREATE TRIGGER rtOther_copy AFTER INSERT ON rtOther BEGIN INSERT INTO rt (a) VALUES (NEW.a); END;
+            """)
+        try w.rebuild("rt")
+        try w.store.writer.writeWithoutTransaction { db in try db.execute(sql: "INSERT INTO rtOther (a) VALUES ('z')") }
+        let rows = try w.store.writer.read { db in try String.fetchAll(db, sql: "SELECT a FROM rt ORDER BY id") }
+        #expect(rows == ["x", "y", "z"])
+
+        let v = try W()
+        try Self.scratch(v, extra: """
+            CREATE TABLE rtOther (id INTEGER PRIMARY KEY, a TEXT);
+            CREATE TRIGGER rtOther_gone AFTER INSERT ON rtOther BEGIN UPDATE rt SET gone = NEW.a; END;
+            """)
+        do {
+            try v.migrate { db in try Migrations.rebuildTable(db, "rt", createSQL: Self.rtWithoutGone, columns: ["id", "a"]) }
+            Issue.record("a cross-table trigger broken by the rebuild was not refused")
+        } catch let error as MigrationRefused {
+            #expect(error.description.contains("rtOther_gone"), "\(error)")
+        }
+    }
+
+    /// F5: a failure after the swap (a saved index names a dropped column) restores `legacy_alter_table` and
+    /// `secure_delete`, and the migration rolls back whole: schema, rows, sequence.
+    @Test func rebuildFailureRestoresPragmasAndRollsBack() throws {
+        let w = try W()
+        try Self.scratch(w, extra: "CREATE INDEX rt_gone ON rt(gone);")
+        let before = try w.objectLines("rt")
+        let (secure, legacy) = try w.store.writer.writeWithoutTransaction { db in
+            (try Int.fetchOne(db, sql: "PRAGMA secure_delete"), try Int.fetchOne(db, sql: "PRAGMA legacy_alter_table"))
+        }
+        #expect(throws: (any Error).self) {
+            try w.migrate { db in try Migrations.rebuildTable(db, "rt", createSQL: Self.rtWithoutGone, columns: ["id", "a"]) }
+        }
+        let after = try w.store.writer.writeWithoutTransaction { db in
+            (try Int.fetchOne(db, sql: "PRAGMA secure_delete"), try Int.fetchOne(db, sql: "PRAGMA legacy_alter_table"),
+             try String.fetchAll(db, sql: "SELECT gone FROM rt ORDER BY id"),
+             try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE name = 'rt_rebuild'"),
+             try Int64.fetchOne(db, sql: "SELECT seq FROM sqlite_sequence WHERE name = 'rt'"))
+        }
+        #expect(after.0 == secure)
+        #expect(after.1 == legacy)
+        #expect(after.2 == ["g1", "g2"])
+        #expect(after.3.isEmpty)
+        #expect(after.4 == 2)
+        #expect(try w.objectLines("rt") == before)
+        #expect(try Self.applied(w).last != "test-rebuild")
+    }
+
+    /// F5: a WITHOUT ROWID table keeps its rows and indexes (no rowid to copy).
+    @Test func rebuildWithoutRowid() throws {
+        let w = try W()
+        try w.store.writer.writeWithoutTransaction { db in
+            try db.execute(sql: """
+                CREATE TABLE "wr" (k TEXT PRIMARY KEY, v INTEGER NOT NULL) WITHOUT ROWID;
+                CREATE INDEX wr_v ON wr(v);
+                INSERT INTO wr VALUES ('b', 2), ('a', 1), ('c', 3);
+                """)
+        }
+        let before = try w.objectLines("wr")
+        try w.rebuild("wr")
+        #expect(try w.objectLines("wr") == before)
+        let rows = try w.store.writer.read { db in try Row.fetchAll(db, sql: "SELECT k, v FROM wr ORDER BY k").map { "\($0[0] as String)\($0[1] as Int)" } }
+        #expect(rows == ["a1", "b2", "c3"])
+        let wr = try w.store.writer.read { db in try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE name = 'wr'") }
+        #expect(wr?.contains("WITHOUT ROWID") == true)
+    }
 }

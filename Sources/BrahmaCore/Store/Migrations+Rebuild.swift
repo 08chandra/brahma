@@ -11,12 +11,23 @@ extension Migrations {
     /// `columns` (plus the rowid, so external-content FTS and rowid orderings stay valid), then recreates every index and
     /// trigger the old table had, restores its `sqlite_sequence` row, and runs with `secure_delete = ON`. Refuses the
     /// tables in `rebuildDenylist`. Must run inside a migration (foreign keys deferred): with foreign keys on, dropping
-    /// the old table would cascade into its children, so it refuses.
+    /// the old table would cascade into its children, so it refuses; so it does outside a transaction, and for a name that is
+    /// not exactly a table's. After the swap it checks that every view and trigger still compiles.
     static func rebuildTable(_ db: Database, _ table: String, createSQL: String, columns: [String]) throws {
-        // 1. Denylist, and foreign keys must be off (GRDB's deferred migration checks them before it commits).
+        // 1. Denylist, inside a transaction (a failure half-way must roll back, never leave the table dropped), and foreign
+        // keys off (GRDB's deferred migration checks them before it commits).
         guard !rebuildDenylist.contains(table) else { throw MigrationRefused("rebuild of \(table) is not allowed") }
+        guard db.isInsideTransaction else {
+            throw MigrationRefused("rebuild of \(table) must run inside a migration (no transaction is open)")
+        }
         guard try Int.fetchOne(db, sql: "PRAGMA foreign_keys") == 0 else {
             throw MigrationRefused("rebuild of \(table) must run inside a migration (foreign keys are on)")
+        }
+        // The exact name: `DROP TABLE` matches names without case, `tbl_name = ?` below with it, so a wrong-case name would
+        // drop the table and silently lose its indexes and triggers.
+        guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+                               arguments: [table]) == 1 else {
+            throw MigrationRefused("rebuild of \(table): no table has exactly that name")
         }
         let rebuilt = table + "_rebuild"
         func quote(_ name: String) -> String { "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
@@ -87,6 +98,42 @@ extension Migrations {
         }
         guard try Row.fetchOne(db, sql: "PRAGMA foreign_key_check(\(quote(table)))") == nil else {
             throw MigrationRefused("rebuild of \(table) broke foreign keys")
+        }
+
+        // 10. Every view and every trigger still compiles: legacy rename mode never checked them, and one that names a column
+        // the rebuild dropped would only fail when used. A view is prepared; a trigger is compiled by preparing (never
+        // running) a statement that fires it, `WHERE 0`; and a no-op rename in modern mode re-resolves the whole schema.
+        for view in try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY rowid") {
+            do { _ = try db.makeStatement(sql: "SELECT * FROM \(quote(view)) LIMIT 0") } catch {
+                throw MigrationRefused("rebuild of \(table) broke view \(view): \(error)")
+            }
+        }
+        for trigger in try Row.fetchAll(db, sql: "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY rowid") {
+            let name: String = trigger["name"], on: String = trigger["tbl_name"], sql: String = trigger["sql"]
+            // The event is the first of the three keywords: a trigger's name cannot hold one as a whole word unquoted.
+            let event = ["DELETE", "INSERT", "UPDATE"].compactMap { word in
+                sql.uppercased().range(of: "\\b" + word + "\\b", options: .regularExpression).map { (word, $0.lowerBound) }
+            }.min { $0.1 < $1.1 }?.0
+            let fire: String
+            switch event {
+            case "DELETE": fire = "DELETE FROM \(quote(on)) WHERE 0"
+            case "INSERT": fire = "INSERT INTO \(quote(on)) DEFAULT VALUES"
+            default:
+                let columns = try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info(?)", arguments: [on])
+                fire = "UPDATE \(quote(on)) SET " + columns.map { "\(quote($0)) = \(quote($0))" }.joined(separator: ", ") + " WHERE 0"
+            }
+            do { _ = try db.makeStatement(sql: fire) } catch {
+                throw MigrationRefused("rebuild of \(table) broke trigger \(name): \(error)")
+            }
+        }
+        let probe = table + "_rebuild_probe"
+        do {
+            try db.execute(sql: "PRAGMA legacy_alter_table = OFF")
+            try db.execute(sql: "CREATE TABLE \(quote(probe)) (x)")
+            try db.execute(sql: "ALTER TABLE \(quote(probe)) RENAME TO \(quote(probe + "2"))")
+            try db.execute(sql: "DROP TABLE \(quote(probe + "2"))")
+        } catch {
+            throw MigrationRefused("rebuild of \(table) broke the schema: \(error)")
         }
     }
 }
