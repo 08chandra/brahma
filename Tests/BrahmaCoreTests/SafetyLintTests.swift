@@ -10,7 +10,7 @@ import Foundation
 /// happens. Same scan style as `EngineGitGuardTests` (comments blanked with its `code`).
 enum SafetyLint {
     enum Rule: String, CaseIterable {
-        case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject
+        case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject, companyWorkspace
 
         /// The code-only pattern (spec §6.8.2). `alertScope` is matched by `alertScopeHits` instead, which reads the argument
         /// list up to the matching `)`. `failOpen` also holds spec §6.7's two other bans (S4): a `catch` with an empty body
@@ -24,7 +24,9 @@ enum SafetyLint {
         /// `IdSubject`, internal to BrahmaCore (S6 fix round 3, M-2), so the compiler keeps every other module off them; this
         /// rule is the guard inside BrahmaCore itself. Zero in every scanned
         /// root, the resolver's own file included: it switches over those rows (`case .preview(let surfaceId)`) but never
-        /// calls `resolve(` on one, so it needs no exemption.
+        /// calls `resolve(` on one, so it needs no exemption. `companyWorkspace` (S9 fix round 1, Ruling S9-R4): a
+        /// `CompanyWorkspace` is minted only by `Store.companyWorkspace(id:)` from the company row, so `CompanyWorkspace(`
+        /// appears in no source but `Helper/HelperEnginePlaces.swift` (its `package init` is open package-wide).
         var pattern: String {
             switch self {
             case .spawn: return #"\bProcess\(\)|\bposix_spawn\(|"/usr/bin/env"|\[\s*"git""#
@@ -40,6 +42,7 @@ enum SafetyLint {
             case .turnScope: return #"\bSandboxScope\.forTurn\("#
             case .publicBool:
                 return #"\bpublic\s+(?:(?:static|class|final|nonisolated|override|mutating|@\w+)\s+)*func\b[^{]*?->\s*Bool\b"#
+            case .companyWorkspace: return #"\bCompanyWorkspace\("#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -50,7 +53,8 @@ enum SafetyLint {
         var only: [String]? {
             switch self {
             case .publicBool: return Self.policyAndPrincipal
-            case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject:
+            case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject,
+                 .companyWorkspace:
                 return nil
             }
         }
@@ -80,6 +84,8 @@ enum SafetyLint {
             // S9: every loopback request of a preview goes through the helper (`PreviewLoopback`); the engine sends none
             // from `Preview/` (spec §6.8.2).
             case .loopbackHTTP: return ["Sources/BrahmaCore/Preview/"]
+            // S9 fix round 1 (Ruling S9-R4): every scanned source, the app and helper modules included.
+            case .companyWorkspace: return SafetyLint.scanned.map { $0 + "/" } + Self.appAndHelpers.map { $0 + "/" }
             case .descriptor, .fileAPI, .dirWalk, .turnScope:
                 return []
             }
@@ -89,7 +95,7 @@ enum SafetyLint {
         /// other module too, while their other hits (file APIs, spawns) stay outside the baseline.
         var alsoScanned: [String] {
             switch self {
-            case .sandboxPolicy: return Self.appAndHelpers
+            case .sandboxPolicy, .companyWorkspace: return Self.appAndHelpers
             case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
                 return []
             }
@@ -111,6 +117,9 @@ enum SafetyLint {
             case .loopbackHTTP:
                 return ["Sources/BrahmaCore/Preview/Supervision.swift":
                             "defines `HTTPProbing` and `URLSessionHTTPProbe` for the engine's non-loopback users (the deployed-site smoke until S9b, the release executor's and provider probe's owner-configured endpoints); no preview sends through them since S9"]
+            case .companyWorkspace:
+                return ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift":
+                            "the one mint (Ruling S8-R4): `Store.companyWorkspace(id:)` makes a company's workspace from its own row (`WHERE id = ?`), resolved and verified"]
             case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
                 return [:]
             }
@@ -400,6 +409,23 @@ enum SafetyLint {
         #expect(SafetyLint.zeroOffenders(synthetic, zero: []).isEmpty)
         #expect(SafetyLint.zeroOffenders(synthetic, zero: ["Sources/BrahmaCore/Refs/"], exempt: ["Sources/BrahmaCore/Refs/A.swift": "why"]).isEmpty)
         #expect(SafetyLint.zeroOffenders(synthetic, zero: ["Sources/BrahmaCore/Git", "Sources/brahma"]).map(\.path) == ["Sources/BrahmaCore/Git/C.swift"])
+    }
+
+    /// S9 fix round 1 (Ruling S9-R4): `CompanyWorkspace(` is the store's mint alone. The rule finds a mint anywhere in the
+    /// scanned sources (a synthetic one in another file is an offender), and the only exemption is `HelperEnginePlaces.swift`.
+    @Test func companyWorkspaceIsMintedOnlyByTheStore() throws {
+        let rule = SafetyLint.Rule.companyWorkspace
+        #expect(SafetyLint.regexHits(in: "let w = CompanyWorkspace(companyId: id, place: p)", pattern: rule.pattern).count == 1)
+        #expect(SafetyLint.regexHits(in: "public struct CompanyWorkspace: Hashable {}\nlet x: CompanyWorkspace? = nil", pattern: rule.pattern).isEmpty)
+        let stray = [SafetyLint.Hit(path: "Sources/BrahmaCore/Preview/PreviewRunner.swift", line: 1, text: ""),
+                     SafetyLint.Hit(path: "Sources/BrahmaSafety/Policy/HelperReach.swift", line: 1, text: ""),
+                     SafetyLint.Hit(path: "Sources/BrahmaApp/X.swift", line: 1, text: ""),
+                     SafetyLint.Hit(path: "Sources/BrahmaCore/Helper/HelperEnginePlaces.swift", line: 1, text: "")]
+        #expect(SafetyLint.zeroOffenders(stray, zero: rule.zero, exempt: rule.zeroExempt).map(\.path)
+                == ["Sources/BrahmaCore/Preview/PreviewRunner.swift", "Sources/BrahmaSafety/Policy/HelperReach.swift", "Sources/BrahmaApp/X.swift"])
+        #expect(Array(rule.zeroExempt.keys) == ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift"])
+        let found = try SafetyLint.hits(root: Self.root)[rule] ?? []
+        #expect(found.map(\.path) == ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift"], "\(found)")
     }
 
     /// Ruling S3-2: a zero scope (or an exemption) outside the scanned roots would pass whatever its directory holds.

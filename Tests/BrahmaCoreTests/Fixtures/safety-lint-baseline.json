@@ -2,6 +2,9 @@
   "alertScope" : {
 
   },
+  "companyWorkspace" : {
+    "Sources/BrahmaCore/Helper/HelperEnginePlaces.swift" : 1
+  },
   "descriptor" : {
     "Sources/BrahmaCore/Backup/Compressor.swift" : 4,
     "Sources/BrahmaCore/Backup/HomeFiles.swift" : 5,
