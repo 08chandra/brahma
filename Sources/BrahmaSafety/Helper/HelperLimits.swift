@@ -41,8 +41,8 @@ public enum HelperLimits {
     static let mebibyte: Int64 = 1 << 20
 
     /// `loopbackHTTP` (Plan S Task S9, spec §6.4.4): at most 20 requests per call, 10 s each, the call at most 210 s (its
-    /// wall, `forOp`); a request body at most 64 KiB; response headers at most 16 KiB; at most `bodyKept` characters of a
-    /// body kept (`SmokeRequest.bodyKept`, pinned equal by a test) and at most 4 × that many bytes read.
+    /// wall, `forOp`); a request body at most 64 KiB; response headers at most 16 KiB; at most `bodyKept` UTF-8 bytes of a
+    /// body kept (S9-R2; `SmokeRequest.bodyKept`, characters, pinned equal by a test) and at most 4 × that many bytes read.
     public enum LoopbackHTTP {
         public static let maxRequests = 20
         public static let requestTimeout: Duration = .seconds(10)

@@ -40,13 +40,12 @@ final class FakeHTTPProbe: HTTPProbing, @unchecked Sendable {
 
     /// Plan S Task S9: the in-process helper's `loopbackHTTP` sender (`InProcessHelperTransport.loopback`), answering from this
     /// script as the helper's `LoopbackHTTP.send` would: the request recorded with its URL on `127.0.0.1:<port>`, at most
-    /// `bodyKept` characters of the body kept.
+    /// `bodyKept` bytes of the body kept (`LoopbackHTTP.kept`).
     func loopback(_ request: LoopbackRequest, port: UInt16) -> LoopbackResponse {
         let url = URL(string: "http://127.0.0.1:\(port)\(request.path)")!
         let answer = respond(method: request.method, url: url, body: request.body.map { Data($0.utf8) })
-        let text = String(decoding: answer.body.prefix(HelperLimits.LoopbackHTTP.bodyRead), as: UTF8.self)
         return LoopbackResponse(status: answer.status, contentType: answer.contentType,
-                                bodyPrefix: String(text.prefix(HelperLimits.LoopbackHTTP.bodyKept)), millis: 0, error: answer.error)
+                                bodyPrefix: LoopbackHTTP.kept(answer.body.prefix(HelperLimits.LoopbackHTTP.bodyRead)), millis: 0, error: answer.error)
     }
 }
 

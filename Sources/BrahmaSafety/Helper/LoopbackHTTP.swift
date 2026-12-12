@@ -58,7 +58,8 @@ public struct LoopbackRequest: Codable, Sendable, Equatable {
 }
 
 /// What one request got: its status (nil when there was no HTTP answer), its `Content-Type`, at most
-/// `HelperLimits.LoopbackHTTP.bodyKept` characters of its body (read: at most `bodyRead` bytes), how long it took, and what
+/// `HelperLimits.LoopbackHTTP.bodyKept` UTF-8 bytes of its body, C0 controls but tab, CR and LF replaced (`LoopbackHTTP.kept`;
+/// read: at most `bodyRead` bytes), how long it took, and what
 /// went wrong (nil when it got an answer). Agent-controlled text: the engine redacts it before keeping it.
 public struct LoopbackResponse: Codable, Sendable, Equatable {
     public let status: Int?
@@ -76,9 +77,9 @@ public struct LoopbackResponse: Codable, Sendable, Equatable {
         status = try c.decodeNil(forKey: HelperKey("status")) ? nil : c.decode(Int.self, forKey: HelperKey("status"))
         contentType = try c.decodeNil(forKey: HelperKey("contentType")) ? nil
             : HelperStrict.string(c, "contentType", max: HelperLimits.LoopbackHTTP.headerValueBytes)
-        // A character is at most 4 UTF-8 bytes.
-        bodyPrefix = try HelperStrict.string(c, "bodyPrefix", max: HelperLimits.LoopbackHTTP.bodyKept * 4)
-        guard bodyPrefix.count <= HelperLimits.LoopbackHTTP.bodyKept else { throw HelperStrict.corrupt(decoder, "the body kept is too long") }
+        // S9 fix round 1 (Ruling S9-R2): at most `bodyKept` UTF-8 bytes, no C0 control but tab, CR and LF (`LoopbackHTTP.kept`).
+        bodyPrefix = try HelperStrict.string(c, "bodyPrefix", max: HelperLimits.LoopbackHTTP.bodyKept)
+        guard !LoopbackHTTP.holdsControl(bodyPrefix) else { throw HelperStrict.corrupt(decoder, "the body kept holds a control character") }
         millis = try c.decode(Int.self, forKey: HelperKey("millis"))
         error = try c.decodeNil(forKey: HelperKey("error")) ? nil : HelperStrict.string(c, "error", max: HelperLimits.detailBytes)
     }
@@ -139,8 +140,8 @@ public struct LoopbackHTTPResult: Codable, Sendable, Equatable {
 /// profile's `.loopbackConnect(port)` lets out that one port and nothing more. It sends `Connection: close`,
 /// `Host: 127.0.0.1:<port>`, `Content-Length` (and `Content-Type: application/json` with a body, as the engine's probe did);
 /// it follows no redirect (a 3xx is the answer), and has no TLS, cookies or proxy. Headers over
-/// `HelperLimits.LoopbackHTTP.headerBytes` are refused; at most `bodyRead` bytes of a body are read (chunked or
-/// `Content-Length` or to the close), and `bodyKept` characters kept.
+/// `HelperLimits.LoopbackHTTP.headerBytes` are refused; an interim 1xx head is skipped; at most `bodyRead` bytes of a body
+/// are read (chunked or `Content-Length` or to the close), and at most `bodyKept` bytes kept (`kept`).
 public enum LoopbackHTTP {
     /// Sends `request` to `127.0.0.1:port`. Never throws: what went wrong is the response's `error`.
     public static func send(_ request: LoopbackRequest, port: UInt16) -> LoopbackResponse {
@@ -168,26 +169,43 @@ public enum LoopbackHTTP {
         head += "Accept: */*\r\nUser-Agent: brahma-helper\r\n\r\n"
         if let why = connection.write(Data(head.utf8) + body, deadline: deadline) { return failure(why.text) }
 
-        // The head: read until the blank line, at most `headerBytes`.
+        // The head: read until the blank line, at most `headerBytes`. S9 fix round 1 (m2): an interim head (1xx other than
+        // 101, such as `100 Continue`) is skipped and the next one read, at most `interimHeads` of them.
         var buffer = [UInt8]()
-        var headEnd: Int?
-        while headEnd == nil {
-            switch connection.read(deadline: deadline) {
-            case .failure(let why): return failure(why.text)
-            case .success(let chunk):
-                if chunk.isEmpty { return failure(buffer.isEmpty ? "the server closed the connection without an answer" : "not an HTTP response") }
-                buffer += chunk
-                headEnd = Self.find([13, 10, 13, 10], in: buffer)
-                if headEnd == nil, buffer.count > HelperLimits.LoopbackHTTP.headerBytes {
+        var answered = false
+        var interim = 0
+        var parsed: Head
+        while true {
+            var headEnd = Self.find([13, 10, 13, 10], in: buffer)
+            while headEnd == nil {
+                if buffer.count > HelperLimits.LoopbackHTTP.headerBytes {
                     return failure("the response headers are over \(HelperLimits.LoopbackHTTP.headerBytes) bytes")
                 }
+                switch connection.read(deadline: deadline) {
+                case .failure(let why): return failure(why.text)
+                case .success(let chunk):
+                    if chunk.isEmpty {
+                        return failure(buffer.isEmpty && !answered ? "the server closed the connection without an answer" : "not an HTTP response")
+                    }
+                    buffer += chunk
+                    headEnd = Self.find([13, 10, 13, 10], in: buffer)
+                }
             }
+            guard let end = headEnd, end <= HelperLimits.LoopbackHTTP.headerBytes else {
+                return failure("the response headers are over \(HelperLimits.LoopbackHTTP.headerBytes) bytes")
+            }
+            guard let head = Head.parse(Array(buffer[..<end])) else { return failure("not an HTTP response") }
+            buffer = Array(buffer[(end + 4)...])
+            answered = true
+            if (100...199).contains(head.status), head.status != 101 {
+                interim += 1
+                guard interim <= Self.interimHeads else { return failure("more than \(Self.interimHeads) interim responses") }
+                continue
+            }
+            parsed = head
+            break
         }
-        guard let end = headEnd, end <= HelperLimits.LoopbackHTTP.headerBytes else {
-            return failure("the response headers are over \(HelperLimits.LoopbackHTTP.headerBytes) bytes")
-        }
-        guard let parsed = Head.parse(Array(buffer[..<end])) else { return failure("not an HTTP response") }
-        var rest = Array(buffer[(end + 4)...])
+        var rest = buffer
         let cap = HelperLimits.LoopbackHTTP.bodyRead
         var bodyBytes: [UInt8] = []
         let noBody = request.method == "HEAD" || (100...199).contains(parsed.status) || parsed.status == 204 || parsed.status == 304
@@ -213,9 +231,38 @@ public enum LoopbackHTTP {
                 rest = []
             }
         }
-        let text = String(decoding: bodyBytes.prefix(cap), as: UTF8.self)
-        return LoopbackResponse(status: parsed.status, contentType: parsed.contentType,
-                                bodyPrefix: String(text.prefix(HelperLimits.LoopbackHTTP.bodyKept)), millis: elapsedMillis(), error: nil)
+        return LoopbackResponse(status: parsed.status, contentType: parsed.contentType, bodyPrefix: kept(bodyBytes.prefix(cap)),
+                                millis: elapsedMillis(), error: nil)
+    }
+
+    /// The most interim (1xx) heads skipped before the final one.
+    static let interimHeads = 8
+
+    /// The body a response keeps (S9 fix round 1, Ruling S9-R2): `bytes` decoded as UTF-8 (an invalid sequence becomes
+    /// U+FFFD), every C0 control other than tab, CR and LF replaced by U+FFFD, then cut to at most
+    /// `HelperLimits.LoopbackHTTP.bodyKept` UTF-8 bytes on a character boundary. In the response's JSON each kept byte is at
+    /// most two (an escaped quote, backslash, tab, CR or LF), so 20 maximal responses stay well inside
+    /// `HelperLimits.responseBytes`.
+    public static func kept(_ bytes: some Sequence<UInt8>) -> String {
+        let decoded = String(decoding: Array(bytes), as: UTF8.self)
+        var clean = String.UnicodeScalarView()
+        for scalar in decoded.unicodeScalars {
+            clean.append(scalar.value < 0x20 && scalar != "\t" && scalar != "\r" && scalar != "\n" ? "\u{FFFD}" : scalar)
+        }
+        var out = ""
+        var used = 0
+        for character in String(clean) {
+            let n = character.utf8.count
+            if used + n > HelperLimits.LoopbackHTTP.bodyKept { break }
+            out.append(character)
+            used += n
+        }
+        return out
+    }
+
+    /// Whether `text` holds a C0 control other than tab, CR and LF (never in a body `kept` returns).
+    static func holdsControl(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0.value < 0x20 && $0 != "\t" && $0 != "\r" && $0 != "\n" }
     }
 
     /// The index of `needle` in `haystack`, or nil.

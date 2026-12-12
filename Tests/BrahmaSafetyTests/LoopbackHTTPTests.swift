@@ -146,6 +146,55 @@ import Glibc
         #expect(h.status == 200 && h.bodyPrefix.isEmpty && h.error == nil, "\(h)")
     }
 
+    /// S9 fix round 1 (Ruling S9-R2): a body kept is at most `bodyKept` UTF-8 bytes on a character boundary, its C0
+    /// controls (but tab, CR, LF) replaced by U+FFFD, so 20 maximal responses (control characters, emoji, quotes) still fit
+    /// the helper's response cap and the engine reads them back: never a `responseTooLarge` that fails every smoke request.
+    @Test func twentyMaximalResponsesFitTheResponseCap() throws {
+        let kept = HelperLimits.LoopbackHTTP.bodyKept
+        let controls = Data((0..<HelperLimits.LoopbackHTTP.bodyRead).map { UInt8($0 % 32) })
+        let bodies: [Data] = [controls, Data(String(repeating: "\u{1F600}", count: 5000).utf8), Data(String(repeating: "\"", count: 20_000).utf8),
+                              Data(String(repeating: "a\u{1F600}\u{01}\\", count: 3000).utf8)]
+        for body in bodies {
+            let server = try TinyServer { _ in Data("HTTP/1.1 200 OK\r\nContent-Type: \(String(repeating: "\"", count: 300))\r\nContent-Length: \(body.count)\r\n\r\n".utf8) + body }
+            defer { server.stop() }
+            let args = LoopbackHTTPArgs(port: server.port, requests: Array(repeating: Self.get("/", timeoutMs: 5000), count: HelperLimits.LoopbackHTTP.maxRequests))
+            let result = LoopbackHTTPOp.run(args)
+            let data = HelperServer.respond(result)
+            #expect(data.count <= HelperLimits.responseBytes, "\(data.count) bytes")
+            let decoded = try HelperResponse<LoopbackHTTPResult>.decode(data)
+            guard case .ok(let r) = decoded.result else { Issue.record("refused: \(decoded.result)"); continue }
+            #expect(r.responses.count == HelperLimits.LoopbackHTTP.maxRequests)
+            for response in r.responses {
+                #expect(response.status == 200 && response.bodyPrefix.utf8.count <= kept && response.bodyPrefix.utf8.count > kept - 4)
+                #expect(!response.bodyPrefix.unicodeScalars.contains { $0.value < 0x20 && $0 != "\t" && $0 != "\r" && $0 != "\n" })
+            }
+        }
+        // The replacement and the cut: tab, CR, LF kept; other controls U+FFFD; an emoji never split.
+        #expect(LoopbackHTTP.kept(Data("a\u{01}\t\r\n\u{1F}b".utf8)) == "a\u{FFFD}\t\r\n\u{FFFD}b")
+        let emoji = LoopbackHTTP.kept(Data(("x" + String(repeating: "\u{1F600}", count: 2000)).utf8))
+        #expect(emoji.utf8.count == 1 + 4 * 1023 && emoji.hasSuffix("\u{1F600}"))
+        // The decoder enforces the byte cap and refuses a control.
+        func decode(_ body: String) -> LoopbackResponse? {
+            let object: [String: Any] = ["status": 200, "millis": 0, "bodyPrefix": body, "contentType": NSNull(), "error": NSNull()]
+            return (try? JSONSerialization.data(withJSONObject: object)).flatMap { try? JSONDecoder().decode(LoopbackResponse.self, from: $0) }
+        }
+        #expect(decode(String(repeating: "a", count: kept)) != nil)
+        #expect(decode(String(repeating: "\u{1F600}", count: kept / 4 + 1)) == nil, "over the byte cap")
+        #expect(decode("a\u{01}") == nil, "a control character")
+    }
+
+    /// S9 fix round 1 (m2): an interim `100 Continue` head is skipped; the final head is the answer.
+    @Test func interimHeadIsSkipped() throws {
+        let server = try TinyServer { _ in Data("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok".utf8) }
+        defer { server.stop() }
+        let r = LoopbackHTTP.send(LoopbackRequest(method: "POST", path: "/items", body: "{}", timeoutMs: 2000), port: server.port)
+        #expect(r.status == 201 && r.bodyPrefix == "ok" && r.error == nil, "\(r)")
+        let many = try TinyServer { _ in Data((String(repeating: "HTTP/1.1 100 Continue\r\n\r\n", count: 9) + "HTTP/1.1 200 OK\r\n\r\n").utf8) }
+        defer { many.stop() }
+        let m = LoopbackHTTP.send(Self.get("/"), port: many.port)
+        #expect(m.status == nil && m.error == "more than 8 interim responses", "\(m)")
+    }
+
     @Test func oversizedHeadersRefused() throws {
         let filler = String(repeating: "x", count: HelperLimits.LoopbackHTTP.headerBytes + 100)
         let server = try TinyServer { _ in Data("HTTP/1.1 200 OK\r\nX-Filler: \(filler)\r\nContent-Length: 2\r\n\r\nok".utf8) }
