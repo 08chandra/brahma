@@ -72,6 +72,10 @@ public actor PRLandingMachine: PRLandingBeginning {
     static let noSquashTaintedText = "this repository doesn't allow squash merges; untrusted work can only land squashed (the item "
         + "carries outside content, and a merge commit or a rebase would put its own commit messages on main); allow squash merges "
         + "on GitHub, or merge it yourself"
+    /// Controller Ruling X8-47: why any other item's merge is held there.
+    static let noSquashText = "this repository doesn't allow squash merges; Brahma lands work only squashed (a merge commit or a "
+        + "rebase would put the branch's own commit messages, and any `Fixes #n` in them, on the default branch); allow squash "
+        + "merges on GitHub, or merge it yourself"
 
     // MARK: Entry points
 
@@ -399,25 +403,17 @@ public actor PRLandingMachine: PRLandingBeginning {
                                                     + "\(Store.flat(info.defaultBranch, max: 100)); merge it yourself or abandon the landing"),
                         durable: true, origin: .engine)
         }
-        guard let anyMethod = MergeMethod.preferred(info) else {
-            return hold(landing, Self.mergeHeldText(number, "the repository allows no merge method (merge, squash or rebase); "
-                                                    + "allow one on GitHub, or merge it yourself"), durable: true, origin: .engine)
+        // Controller Ruling X8-47 (extending X8-45′ to every item): the engine's merges are squashes, or none — only a squash
+        // keeps the branch's own (agent-written) commit messages, and any closing keyword in them, off the default branch. A
+        // repository that does not allow squash merges is a merge refused for good: held, the owner told once.
+        guard let method = MergeMethod.forEngine(info) else {
+            let why = item.carriesTaint ? Self.noSquashTaintedText : Self.noSquashText
+            return hold(landing, Self.mergeHeldText(number, why), durable: true, origin: .engine)
         }
-        // Ruling X8-45′: an item that carries taint lands squashed or not at all (one commit, `<KEY>: (untrusted)`); a
-        // repository that does not allow squash merges is a merge refused for good — held, the owner told once.
-        let method: MergeMethod
-        if item.carriesTaint {
-            guard let keyOnly = MergeMethod.preferredKeyOnly(info) else {
-                return hold(landing, Self.mergeHeldText(number, Self.noSquashTaintedText), durable: true, origin: .engine)
-            }
-            method = keyOnly
-        } else {
-            method = anyMethod
-        }
-        // Ruling 47: an item that carries taint merges under its key and `(untrusted)`, never GitHub's default message.
-        let untrusted = item.carriesTaint ? MergePullRequest.untrustedText(key: item.key) : nil
+        // Rulings 47 and X8-47: always the engine's own commit title and message, never GitHub's default.
+        let text = MergePullRequest.engineText(key: item.key, title: item.title, number: number, tainted: item.carriesTaint)
         let facts = PRActionDigest.Merge(number: number, head: pr.headSHA, method: method, base: pr.baseRef,
-                                         commitTitle: untrusted, commitMessage: untrusted)
+                                         commitTitle: text.title, commitMessage: text.message)
         let action: PRActionRequest
         do {
             action = PRActionRequest(type: .mergePR, companyId: item.companyId, itemId: item.id, payload: nil,

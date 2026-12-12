@@ -67,6 +67,8 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         var mergedAt: Date? = nil
         /// The commits GitHub associates with the PR (`GET /commits/{sha}/pulls` finds it by them, its head and its merge commit).
         var commits: [String] = []
+        /// Ruling X8-47: the messages of the branch's own commits (agent-written), oldest first, as a merge lands them.
+        var commitMessages: [String] = []
     }
     struct Repo {
         var visibility: String
@@ -140,6 +142,21 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
 
     /// Every `PUT /pulls/{n}/merge` body, as sent (JSON, sorted keys).
     var mergeBodies: [String] { lock.withLock { merges } }
+    /// Ruling X8-47: every commit message the engine's merges put on a default branch (`mergePR`).
+    private var defaultBranchMessages: [String] = []
+    var landedCommitMessages: [String] { lock.withLock { defaultBranchMessages } }
+    /// Issue `number`'s state (`open`, `closed`), nil when there is none.
+    func issueState(_ repo: GitHubRepoRef, _ number: Int) -> String? {
+        lock.withLock { repos[repo]?.issues.first { $0.number == number && !$0.isPullRequest }?.state }
+    }
+
+    /// The issue numbers GitHub's closing keywords name in one commit message (`Fixes #3`, `closes: #4`, any case).
+    static func closingReferences(_ message: String) -> [Int] {
+        let regex = try! NSRegularExpression(pattern: #"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#([0-9]+)"#)
+        return regex.matches(in: message, range: NSRange(message.startIndex..., in: message)).compactMap { match in
+            Range(match.range(at: 1), in: message).flatMap { Int(message[$0]) }
+        }
+    }
 
     func failNextOpen(_ failure: OpenFailure?) { lock.withLock { nextOpenFailure = failure } }
     func failNextMerge(_ failure: MergeFailure?) { lock.withLock { nextMergeFailure = failure } }
@@ -494,6 +511,23 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
             r.pulls[i].merged = true
             r.pulls[i].mergeCommitSHA = sha
             r.branches[pr.base] = sha
+            if pr.base == r.defaultBranch {
+                // Ruling X8-47, as GitHub does: every commit message that reaches the default branch closes the issues its closing
+                // keywords name. A merge commit lands the branch's commits and its own message (GitHub's default: the PR's title);
+                // a rebase lands the branch's commits; a squash lands one commit, its title and message (default: every commit
+                // message of the branch).
+                let landed: [String] = switch request.mergeMethod {
+                case .merge: pr.commitMessages + [(request.commitTitle ?? "Merge pull request #\(number)") + "\n\n" + (request.commitMessage ?? pr.title)]
+                case .rebase: pr.commitMessages
+                case .squash: [(request.commitTitle ?? "\(pr.title) (#\(number))") + "\n\n"
+                               + (request.commitMessage ?? pr.commitMessages.map { "* \($0)" }.joined(separator: "\n"))]
+                }
+                defaultBranchMessages += landed
+                for n in landed.flatMap(Self.closingReferences) {
+                    guard let j = r.issues.firstIndex(where: { $0.number == n && !$0.isPullRequest }) else { continue }
+                    r.issues[j].state = "closed"
+                }
+            }
             repos[repo] = r
             if failure == .lostResponse { throw Failure.lostResponse }
             return GitHubMergeResult(sha: sha, merged: true, message: "Pull Request successfully merged")

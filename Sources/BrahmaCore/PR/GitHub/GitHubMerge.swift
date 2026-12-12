@@ -1,32 +1,39 @@
 import Foundation
 
-/// How GitHub merges a pull request (`merge_method`). The engine takes the repository's own choice, read fresh
-/// (`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`), preferring a merge commit, then squash, then rebase.
+/// How GitHub merges a pull request (`merge_method`).
 public enum MergeMethod: String, Codable, CaseIterable, Sendable {
     case merge, squash, rebase
 
-    /// The method the repository allows, in that order of preference; nil when it allows none (the engine never changes the
-    /// repository's settings to make one allowed).
-    public static func preferred(_ info: RepoInfo) -> MergeMethod? {
-        if info.allowMergeCommit { return .merge }
-        if info.allowSquashMerge { return .squash }
-        if info.allowRebaseMerge { return .rebase }
-        return nil
-    }
-
-    /// Ruling X8-45′: the method for an item that carries taint — squash only. A rebase lands the item's own commits under
-    /// their own (agent-written) messages, and a merge commit keeps every one of them in `main`'s history too; only a squash
-    /// leaves one commit whose title and message are `<KEY>: (untrusted)`. nil when the repository does not allow squash
-    /// merges (the merge is then held for the owner).
-    public static func preferredKeyOnly(_ info: RepoInfo) -> MergeMethod? {
+    /// Controller Ruling X8-47: the method of EVERY merge the engine presses — squash, or none (nil when the repository does
+    /// not allow squash merges; the merge is then held for the owner, who may merge it any way they choose). Only a squash lands
+    /// exactly one commit on the default branch whose title and message are the engine's own (`MergePullRequest.engineText`):
+    /// a merge commit keeps every one of the item's commits (their agent-written messages) in the default branch's history,
+    /// and a rebase lands them directly — GitHub closes an issue for a closing keyword (`Fixes #3`) in any commit that reaches
+    /// the default branch, and only the PR's own `Fixes #n` may close one (plan, Architecture: Import). Ruling X8-45′'s
+    /// squash-only rule for an item that carries taint is now every item's.
+    public static func forEngine(_ info: RepoInfo) -> MergeMethod? {
         info.allowSquashMerge ? .squash : nil
     }
 }
 
+/// GitHub's closing keywords (Ruling X8-47): `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`,
+/// `resolved`, any case, followed by an issue reference (`#3`, `owner/repo#3`, an issue URL, `GH-3`).
+public enum GitHubClosing {
+    private static let keyword = #"(?i)(?<![A-Za-z0-9_])(close[sd]?|fix(e[sd])?|resolve[sd]?)(?![A-Za-z0-9_])"#
+    private static let reference = #"(?i)(#|/|gh-[0-9])"#
+
+    /// Whether GitHub could read `text` as closing an issue. Deliberately broad: any closing keyword anywhere together with
+    /// anything that could be an issue reference anywhere (`#`, a `/`, `GH-<digit>`) counts, so no spelling GitHub accepts
+    /// (`Fixes: #3`, `fixes o/r#3`, a URL) slips through; `Fix the login bug` does not.
+    public static func mayClose(_ text: String) -> Bool {
+        text.range(of: keyword, options: .regularExpression) != nil && text.range(of: reference, options: .regularExpression) != nil
+    }
+}
+
 /// The body of `PUT /repos/{o}/{r}/pulls/{n}/merge` (the `merge-pr` action), and all of it: the head commit the owner approved
-/// (`sha`: GitHub refuses with 409 if the branch moved since), the method, and — Ruling 47, only for an item that carries taint
-/// — the commit title and message (`commit_title`, `commit_message`: `<KEY>: (untrusted)`), so GitHub's default message (the
-/// PR title, the branch) never puts an untrusted title onto `main`. There is no other field — no bypass, no admin override —
+/// (`sha`: GitHub refuses with 409 if the branch moved since), the method (always `squash`, Ruling X8-47), and the commit
+/// title and message (`commit_title`, `commit_message`: `MergePullRequest.engineText`, Rulings 47 and X8-47), so GitHub's
+/// default message (the PR title, every commit message of the branch) never reaches the default branch. There is no other field — no bypass, no admin override —
 /// and none can be added by a caller; an absent title or message is left out of the JSON.
 public struct MergePullRequest: Equatable, Sendable, Encodable {
     public let sha: String
@@ -41,6 +48,24 @@ public struct MergePullRequest: Equatable, Sendable, Encodable {
     /// Ruling 47: the title and message of the merge of an item that carries taint — its key and `(untrusted)`, nothing an
     /// agent or an outside account wrote.
     public static func untrustedText(key: String) -> String { "\(key): (untrusted)" }
+
+    /// Controller Ruling X8-47: the `commit_title` and `commit_message` of every engine merge (a squash: `MergeMethod.forEngine`),
+    /// so GitHub's default text — for a squash, every commit message of the branch — never reaches the default branch. An item
+    /// that carries taint: `<KEY>: (untrusted)` for both (Ruling 47). Otherwise the title is `<KEY>: <title> (PR <n>)` (no `#`: a
+    /// `#<n>` after a title saying `Fix …` would read as a reference), and the
+    /// message the engine's fixed sentence. Each text is the first of its candidates `GitHubClosing.mayClose` finds nothing in
+    /// (the title without the item's title, then without the key; the bare `(untrusted)`): neither can ever close an issue —
+    /// only the PR's own `Fixes #n` (its body) does.
+    public static func engineText(key: String, title: String, number: Int, tainted: Bool) -> (title: String, message: String) {
+        func safe(_ candidates: [String]) -> String { candidates.first { !GitHubClosing.mayClose($0) } ?? candidates[candidates.count - 1] }
+        if tainted {
+            let text = safe([untrustedText(key: key), "(untrusted)"])
+            return (text, text)
+        }
+        let flat = Store.flat(title, max: 200)
+        return (safe((flat.isEmpty ? [] : ["\(key): \(flat) (PR \(number))"]) + ["\(key) (PR \(number))", "Pull request \(number)"]),
+                "Landed by Brahma from pull request \(number).")
+    }
 
     private enum CodingKeys: String, CodingKey {
         case sha, mergeMethod = "merge_method", commitTitle = "commit_title", commitMessage = "commit_message"

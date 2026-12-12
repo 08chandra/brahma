@@ -91,6 +91,16 @@ import GRDB
 
     static func puts(_ w: World) -> [String] { w.github.requests.filter { $0.hasPrefix("PUT ") } }
 
+    /// The body the engine sends for the item's merge as it is now (Ruling X8-47: a squash under the engine's own text).
+    static func engineBody(_ w: World, _ item: WorkItem, _ sha: String, number: Int = 1) throws -> String {
+        let now = try #require(try w.store.workItem(id: item.id))
+        let text = MergePullRequest.engineText(key: now.key, title: now.title, number: number, tainted: now.carriesTaint)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return String(decoding: try encoder.encode(MergePullRequest(sha: sha, mergeMethod: .squash, commitTitle: text.title,
+                                                                    commitMessage: text.message)), as: UTF8.self)
+    }
+
     static func mergeCards(_ w: World) throws -> [Ask] { try w.cards().filter { $0.subjectId?.hasPrefix("pr:merge-pr@") == true } }
 
     static func mergeRequestRow(_ w: World, _ item: WorkItem) throws -> MergeRequest? { try PRStepTests.request(w.store, item) }
@@ -178,7 +188,7 @@ import GRDB
         #expect(card.requestId == "pr-merge-pr-\(item.id)-\(sha)" && card.payload?.reversible == .oneWay)
         let details = try #require(card.payload?.details)
         for fact in ["Action: merge-pr (modify; irreversible)", "Item: \(item.key)", "Pull request: #1", "Head: \(landing.branch) at \(sha)",
-                     "Base: main", "Merge method: merge", "mergeable_state (GitHub): clean", "Title (on GitHub: agent-influenced, untrusted): ",
+                     "Base: main", "Merge method: squash · commit title: \(item.key): Engine merges (PR 1)", "mergeable_state (GitHub): clean", "Title (on GitHub: agent-influenced, untrusted): ",
                      "    | ci: completed, success", "    | @Maintainer-1 APPROVED at \(sha.prefix(7)) (MEMBER)"] {
             #expect(details.contains(fact), "\(fact): \(details)")
         }
@@ -203,13 +213,12 @@ import GRDB
         #expect(try Self.mergeCards(refused).isEmpty && Self.puts(refused).isEmpty)
     }
 
-    /// The approved merge sends exactly `{ merge_method, sha }`: the pushed commit and the repository's preferred method.
+    /// The approved merge sends exactly `{ commit_message, commit_title, merge_method, sha }`: the pushed commit, a squash
+    /// (Ruling X8-47: the engine's only method) and the engine's own text.
     @Test func mergePinsSHA() async throws {
-        #expect(MergeMethod.preferred(RepoInfo(visibility: "private", defaultBranch: "main")) == .merge)
-        #expect(MergeMethod.preferred(RepoInfo(visibility: "private", defaultBranch: "main", allowMergeCommit: false)) == .squash)
-        #expect(MergeMethod.preferred(RepoInfo(visibility: "private", defaultBranch: "main", allowMergeCommit: false, allowSquashMerge: false)) == .rebase)
-        #expect(MergeMethod.preferred(RepoInfo(visibility: "private", defaultBranch: "main", allowMergeCommit: false, allowSquashMerge: false,
-                                               allowRebaseMerge: false)) == nil)
+        #expect(MergeMethod.forEngine(RepoInfo(visibility: "private", defaultBranch: "main")) == .squash)
+        #expect(MergeMethod.forEngine(RepoInfo(visibility: "private", defaultBranch: "main", allowMergeCommit: false)) == .squash)
+        #expect(MergeMethod.forEngine(RepoInfo(visibility: "private", defaultBranch: "main", allowSquashMerge: false)) == nil)
 
         let w = try Self.world(engineMerge: true)
         let step = PRStep(store: w.store, machine: w.machine)
@@ -222,7 +231,8 @@ import GRDB
         _ = try w.store.ownerDecide(askId: card.id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
         #expect(Self.puts(w) == ["PUT /repos/acme/app/pulls/1/merge"])
-        #expect(w.github.mergeBodies == ["{\"merge_method\":\"squash\",\"sha\":\"\(sha)\"}"], "\(w.github.mergeBodies)")
+        #expect(w.github.mergeBodies == [try Self.engineBody(w, item, sha)], "\(w.github.mergeBodies)")
+        #expect(w.github.mergeBodies.first?.contains("\"commit_title\":\"\(item.key): Pinned (PR 1)\"") == true, "\(w.github.mergeBodies)")
         #expect(try w.landing(item).state == .merged)
         Self.expectNoBypassOrProtection(w)
     }
@@ -430,7 +440,7 @@ import GRDB
         #expect(try w.landing(item).state == .merged && Self.mergeCards(w).count == 1)
     }
 
-    /// The approval answers exactly the merge it showed: the head moving (or the method changing) after the approval runs
+    /// The approval answers exactly the merge it showed: the head moving (or the commit text changing) after the approval runs
     /// nothing; the head moved outside Brahma holds; a resubmitted commit needs its own card, and only that one merges it.
     @Test func headMovedAfterApprovalNeedsNewCard() async throws {
         let w = try Self.world(engineMerge: true)
@@ -440,12 +450,13 @@ import GRDB
         await step.tick(now: ticks.next())
         let first = try #require(try Self.mergeCards(w).first)
         _ = try w.store.ownerDecide(askId: first.id, approve: true, owner: .test)
-        // The method changes after the approval: what would run is not what the owner saw.
-        w.github.update(Self.repo) { $0.allowMergeCommit = false }
+        // The commit text changes after the approval (the owner renames the item): what would run is not what the owner saw.
+        _ = try w.store.updateWorkItem(id: item.id, by: .owner, patch: WorkItemPatch(title: "Renamed after approval"))
         await step.tick(now: ticks.next())
         #expect(Self.puts(w).isEmpty)
         var cards = try Self.mergeCards(w)
-        #expect(cards.count == 2 && cards[1].payload?.details?.contains("Merge method: squash") == true && cards[1].status == .pendingOwner)
+        #expect(cards.count == 2 && cards[1].payload?.details?.contains("commit title: \(item.key): Renamed after approval (PR 1)") == true
+                && cards[1].status == .pendingOwner, "\(cards.map { $0.payload?.details ?? "" })")
         _ = try w.store.ownerDecide(askId: cards[1].id, approve: true, owner: .test)
         // The head moves on GitHub after that approval: nothing merges; the landing goes back to open and holds.
         w.github.update(Self.repo) { $0.pulls[0].headSHA = "f00d" + String(sha.dropFirst(4)) }
@@ -469,7 +480,7 @@ import GRDB
         #expect(fresh.requestId == "pr-merge-pr-\(item.id)-\(sha2)" && fresh.status == .pendingOwner, "\(cards.map { $0.requestId ?? "-" })")
         _ = try w.store.ownerDecide(askId: fresh.id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
-        #expect(w.github.mergeBodies == ["{\"merge_method\":\"squash\",\"sha\":\"\(sha2)\"}"], "\(w.github.mergeBodies)")
+        #expect(w.github.mergeBodies == [try Self.engineBody(w, item, sha2)], "\(w.github.mergeBodies)")
         #expect(try w.landing(item).state == .merged)
     }
 
@@ -509,7 +520,8 @@ import GRDB
         #expect(try Self.mergeRequestRow(w, item)?.status == .merged)
     }
 
-    /// A repository that allows no merge method is a merge refused for good: held in `mergeable`, the owner told once.
+    /// A repository that allows no squash merge (Ruling X8-47: the engine's only method) is a merge refused for good: held in
+    /// `mergeable`, the owner told once.
     @Test func noMergeMethodHoldsAndAlertsOnce() async throws {
         let w = try Self.world(engineMerge: true)
         let step = PRStep(store: w.store, machine: w.machine)
@@ -519,7 +531,7 @@ import GRDB
         await step.tick(now: ticks.next())
         await step.tick(now: ticks.next())
         let landing = try w.landing(item)
-        #expect(landing.state == .mergeable && landing.lastError?.contains("allows no merge method") == true, "\(landing)")
+        #expect(landing.state == .mergeable && landing.lastError?.contains(PRLandingMachine.noSquashText) == true, "\(landing)")
         #expect(try Self.mergeCards(w).isEmpty && Self.puts(w).isEmpty)
         let alerts = try PRStepTests.alerts(w.store)
         // Brahma's own words, not GitHub's: not marked as GitHub's.
@@ -610,7 +622,7 @@ import GRDB
         #expect(try w.landing(item).lastError == "waiting for the owner: \(GitHubRules.irreversibleMergeText)")
         _ = try w.store.ownerDecide(askId: try #require(cards.first).id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
-        #expect(w.github.mergeBodies == ["{\"merge_method\":\"merge\",\"sha\":\"\(sha)\"}"])
+        #expect(w.github.mergeBodies == [try Self.engineBody(w, item, sha)])
         #expect(try w.landing(item).state == .merged)
         // No approval at all (a card that never was): never a merge.
         #expect(try !w.store.startPRMerge(itemId: item.id, sha: sha, approvalAskId: "no-such-ask", now: Self.t0))
@@ -671,7 +683,7 @@ import GRDB
     }
 
     /// A merge GitHub refused for good (403) is not put in front of the owner again every back-off: only a change in the
-    /// request (here the method) files a fresh card.
+    /// request (here the commit text: the owner renames the item) files a fresh card.
     @Test func refusedForGoodAsksAgainOnlyOnChange() async throws {
         let w = try Self.world(engineMerge: true)
         let step = PRStep(store: w.store, machine: w.machine)
@@ -686,10 +698,11 @@ import GRDB
         #expect(alerts.count == 1 && alerts.first?.summary.contains("GitHub said: ") == true, "\(alerts.map(\.summary))")
         for _ in 0..<3 { await step.tick(now: ticks.next()) }
         #expect(try Self.mergeCards(w).count == 1 && Self.puts(w).count == 1)
-        w.github.update(Self.repo) { $0.allowMergeCommit = false }
+        _ = try w.store.updateWorkItem(id: item.id, by: .owner, patch: WorkItemPatch(title: "Forbidden, renamed"))
         await step.tick(now: ticks.next())
         let cards = try Self.mergeCards(w)
-        #expect(cards.count == 2 && cards[1].status == .pendingOwner && cards[1].payload?.details?.contains("Merge method: squash") == true)
+        #expect(cards.count == 2 && cards[1].status == .pendingOwner
+                && cards[1].payload?.details?.contains("commit title: \(item.key): Forbidden, renamed (PR 1)") == true)
         #expect(Self.puts(w).count == 1)
     }
 
@@ -735,17 +748,15 @@ import GRDB
     /// Ruling X8-45′: tainted work lands squashed or not at all — a merge commit keeps the item's own commits (and their
     /// agent-written messages) in main's history, a rebase lands them directly. A repository without squash merges holds the
     /// merge for good (merge-only or rebase-only alike): one owner alert, no card, no PUT. With squash allowed: squash, under
-    /// `<KEY>: (untrusted)`. A clean item keeps the normal preference (merge → squash → rebase).
+    /// `<KEY>: (untrusted)`. Ruling X8-47: a clean item is squashed too (under the engine's own text), or held the same way.
     @Test func taintedItemLandsSquashedOrNotAtAll() async throws {
         func info(merge: Bool, squash: Bool, rebase: Bool) -> RepoInfo {
             RepoInfo(visibility: "private", defaultBranch: "main", allowMergeCommit: merge, allowSquashMerge: squash, allowRebaseMerge: rebase)
         }
-        #expect(MergeMethod.preferredKeyOnly(info(merge: true, squash: true, rebase: true)) == .squash)
-        #expect(MergeMethod.preferredKeyOnly(info(merge: true, squash: false, rebase: true)) == nil)
-        #expect(MergeMethod.preferredKeyOnly(info(merge: true, squash: false, rebase: false)) == nil)
-        #expect(MergeMethod.preferredKeyOnly(info(merge: false, squash: false, rebase: true)) == nil)
-        #expect(MergeMethod.preferred(info(merge: true, squash: true, rebase: true)) == .merge)
-        #expect(MergeMethod.preferred(info(merge: false, squash: false, rebase: true)) == .rebase)
+        #expect(MergeMethod.forEngine(info(merge: true, squash: true, rebase: true)) == .squash)
+        #expect(MergeMethod.forEngine(info(merge: true, squash: false, rebase: true)) == nil)
+        #expect(MergeMethod.forEngine(info(merge: true, squash: false, rebase: false)) == nil)
+        #expect(MergeMethod.forEngine(info(merge: false, squash: false, rebase: true)) == nil)
 
         // Tainted, no squash (merge only, then rebase only): held, told once, nothing sent.
         for (name, merge, rebase) in [("merge only", true, false), ("rebase only", false, true)] {
@@ -779,15 +790,56 @@ import GRDB
         #expect(m.github.mergeBodies == ["{\"commit_message\":\"\(keyed)\",\"commit_title\":\"\(keyed)\",\"merge_method\":\"squash\",\"sha\":\"\(mSha)\"}"],
                 "\(m.github.mergeBodies)")
 
-        // Clean, rebase only: still rebases, no commit text.
+        // Clean, rebase only (Ruling X8-47): held too — a rebase would land the branch's own commit messages.
         let c = try Self.world(engineMerge: true)
         let cStep = PRStep(store: c.store, machine: c.machine)
         let cTicks = Ticks()
         c.github.update(Self.repo) { $0.allowMergeCommit = false; $0.allowSquashMerge = false; $0.allowRebaseMerge = true }
-        let (_, cSha) = try await Self.mergeable(c, cStep, cTicks, "Clean rebase")
+        let (cItem, _) = try await Self.mergeable(c, cStep, cTicks, "Clean rebase")
         await cStep.tick(now: cTicks.next())
-        _ = try c.store.ownerDecide(askId: try #require(try Self.mergeCards(c).first).id, approve: true, owner: .test)
         await cStep.tick(now: cTicks.next())
-        #expect(c.github.mergeBodies == ["{\"merge_method\":\"rebase\",\"sha\":\"\(cSha)\"}"], "\(c.github.mergeBodies)")
+        #expect(try c.landing(cItem).lastError?.contains(PRLandingMachine.noSquashText) == true)
+        #expect(try Self.mergeCards(c).isEmpty && Self.puts(c).isEmpty && c.github.mergeBodies.isEmpty)
+    }
+
+    /// Controller Ruling X8-47: an agent's commit message `Fixes #3` (or an item title that says it) never reaches the default
+    /// branch in a form GitHub acts on — the engine's merges are squashes under the engine's own title and message, whatever
+    /// the repository also allows; only the PR's own `Fixes #n` closes an issue.
+    @Test func agentClosingKeywordNeverReachesTheDefaultBranch() async throws {
+        for text in ["Fixes #3", "fixes: #3", "CLOSED acme/app#3", "Resolves https://github.com/acme/app/issues/3", "fix GH-3", "x\ncloses #3"] {
+            #expect(GitHubClosing.mayClose(text), "\(text)")
+        }
+        for text in ["Fix the login bug", "Add #hashtag support", "Prefix #3 handling", "Fixtures and closets"] {
+            #expect(!GitHubClosing.mayClose(text), "\(text)")
+        }
+        #expect(MergePullRequest.engineText(key: "APP-1", title: "Fix the login bug", number: 7, tainted: false).title == "APP-1: Fix the login bug (PR 7)")
+        for (key, title) in [("APP-1", "Fixes #3"), ("FIX-1", "Crash"), ("FIX-1", "Fixes #3"), ("APP-1", "Resolve acme/app#3 crash"), ("APP-1", "")] {
+            for tainted in [false, true] {
+                let text = MergePullRequest.engineText(key: key, title: title, number: 4, tainted: tainted)
+                #expect(!GitHubClosing.mayClose(text.title) && !GitHubClosing.mayClose(text.message), "\(key) \(title) \(tainted): \(text)")
+                #expect(FakeGitHub.closingReferences(text.title + "\n\n" + text.message).isEmpty)
+            }
+        }
+
+        // End to end: a repository allowing every method (the old preference was a merge commit), issue #3 open, the branch's
+        // commits saying `Fixes #3`, and the item's title too.
+        let w = try Self.world(engineMerge: true)
+        let step = PRStep(store: w.store, machine: w.machine)
+        let ticks = Ticks()
+        w.github.update(Self.repo) { $0.issues.append(.init(number: 3, title: "Crash", body: "", user: "alice", labels: [])) }
+        let (item, sha) = try await Self.mergeable(w, step, ticks, "Fixes #3 crash")
+        w.github.update(Self.repo) { $0.pulls[0].commitMessages = ["Fixes #3", "tidy up\n\nCloses #3"] }
+        await step.tick(now: ticks.next())
+        let number = try #require(try w.landing(item).prNumber)
+        let card = try #require(try Self.mergeCards(w).first)
+        #expect(card.payload?.details?.contains("Merge method: squash · commit title: \(item.key) (PR \(number))") == true, "\(card.payload?.details ?? "")")
+        _ = try w.store.ownerDecide(askId: card.id, approve: true, owner: .test)
+        await step.tick(now: ticks.next())
+        #expect(try w.landing(item).state == .merged)
+        #expect(w.github.mergeBodies == [try Self.engineBody(w, item, sha, number: number)], "\(w.github.mergeBodies)")
+        #expect(w.github.mergeBodies.first?.contains("\"merge_method\":\"squash\"") == true)
+        let landed = w.github.landedCommitMessages
+        #expect(!landed.isEmpty && landed.flatMap(FakeGitHub.closingReferences).isEmpty, "\(landed)")
+        #expect(w.github.issueState(Self.repo, 3) == "open")
     }
 }
