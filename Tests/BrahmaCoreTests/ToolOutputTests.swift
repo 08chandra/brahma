@@ -12,7 +12,7 @@ import Foundation
     static let relaying: Set<String> = ["read_channel", "list_channels", "list_agents", "list_work", "show_work_item", "search_memory",
                                         "recall", "search_kb", "kb_read", "open_ref", "search"]
 
-    /// `ToolOutputLegacy.allowed` as recorded when S14a landed: it may only lose names.
+    /// The tools S14a left on the shim (S14b types them all).
     static let recordedLegacy: Set<String> = [
         "post_message", "send_dm", "create_channel", "set_blocked", "review", "audit", "create_work_item", "update_work_item",
         "link_dependency", "comment_work_item", "claim_lease", "release_lease", "submit_for_review", "write_handoff",
@@ -60,17 +60,19 @@ import Foundation
 
     // MARK: The boundary
 
-    @Test func legacySetOnlyShrinks() {
-        #expect(ToolOutputLegacy.allowed.isSubset(of: Self.recordedLegacy), "\(ToolOutputLegacy.allowed.subtracting(Self.recordedLegacy))")
-        #expect(ToolOutputLegacy.allowed.isDisjoint(with: Self.relaying))
-        let untyped = Set(CompanyToolNames.all + CompanyToolNames.review).subtracting(Self.relaying).subtracting(ToolOutputLegacy.allowed)
-        #expect(untyped.isEmpty, "every tool is relaying (typed) or still legacy: \(untyped)")
+    /// Plan S Task S14b: the shim is gone. No source under `MCP/` (or anywhere in the engine) builds tool output from a bare
+    /// string; `SafetyLintTests`' `prompt` rule holds it at zero.
+    @Test func everyToolTyped() throws {
+        let root = EngineGitGuardTests.packageRoot
+        var offenders: [String] = []
+        for dir in ["Sources/BrahmaCore", "Sources/BrahmaSafety", "Sources/brahma"] {
+            for (path, text) in try SafetyLint.sources(under: dir, root: root)
+            where text.contains("ToolOutputLegacy") || text.contains(".legacy(") || text.contains("func legacy(") {
+                offenders.append(path)
+            }
+        }
+        #expect(offenders.isEmpty, "\(offenders)")
         #expect(Self.relaying.isSubset(of: Set(CompanyToolNames.all)))
-    }
-
-    @Test func legacyPassesAnAllowedTool() {
-        #expect(ToolOutputLegacy.allowed.contains("post_message"))
-        #expect(RenderedPrompt.legacy("Posted.", tool: "post_message").text == "Posted.")
     }
 
     // MARK: Framing (one per relaying tool)
@@ -238,5 +240,54 @@ import Foundation
         let items = try #require((try Self.json(r.text) as? [String: Any])?["items"] as? [[String: Any]])
         let clean = items.filter { ($0["title"] as? String)?.hasPrefix("pelican") != true }
         #expect(!clean.isEmpty && clean.allSatisfy { $0["untrusted"] is NSNull }, "an untainted row carries no note")
+    }
+
+    // MARK: S14b: echoed input and refusals
+
+    /// Each tool that echoes what the caller passed, called with the hostile string where it echoes: whether it answers or
+    /// refuses, the hostile text is a flattened field (no raw ESC/RLO/ZWJ, no line of its own).
+    @Test(arguments: [
+        ("post_message", ["channel": .string(ToolOutputTests.hostile), "text": .string(ToolOutputTests.hostile)]),
+        ("create_channel", ["name": .string(ToolOutputTests.hostile), "members": .array([.string(ToolOutputTests.hostile)])]),
+        ("set_blocked", ["on": .string(ToolOutputTests.hostile), "reason": .string(ToolOutputTests.hostile)]),
+        ("create_work_item", ["type": .string("task"), "title": .string(ToolOutputTests.hostile)]),
+        ("update_work_item", ["key": .string(ToolOutputTests.hostile), "title": .string(ToolOutputTests.hostile)]),
+        ("comment_work_item", ["key": .string(ToolOutputTests.hostile), "text": .string(ToolOutputTests.hostile)]),
+        ("request_from_owner", ["title": .string(ToolOutputTests.hostile), "question": .string(ToolOutputTests.hostile)]),
+        ("request_human_task", ["title": .string(ToolOutputTests.hostile), "reason": .string(ToolOutputTests.hostile)]),
+        ("propose_decision", ["kind": .string(ToolOutputTests.hostile), "title": .string(ToolOutputTests.hostile), "summary": .string(ToolOutputTests.hostile)]),
+        ("kb_write", ["path": .string(ToolOutputTests.hostile), "body": .string(ToolOutputTests.hostile), "item": .string(ToolOutputTests.hostile)]),
+        ("remember", ["fact": .string(ToolOutputTests.hostile), "key": .string(ToolOutputTests.hostile)]),
+        ("set_preview_command", ["name": .string(ToolOutputTests.hostile), "kind": .string(ToolOutputTests.hostile), "demo": .string(ToolOutputTests.hostile)]),
+        ("set_smoke_check", ["command": .string(ToolOutputTests.hostile)]),
+        ("set_main_check", ["command": .string(ToolOutputTests.hostile)]),
+        ("set_deploy_config", ["build": .string(ToolOutputTests.hostile), "output_dir": .string(ToolOutputTests.hostile)]),
+        ("publish_artifact", ["path": .string(ToolOutputTests.hostile), "title": .string(ToolOutputTests.hostile)]),
+    ] as [(String, [String: JSONValue])])
+    func echoedInputIsFramed(_ tool: String, _ args: [String: JSONValue]) throws {
+        let w = try W()
+        for agent in [w.eng1, w.ceo] {
+            let r = w.call(agent, tool, args)
+            Self.expectFramed(r.text, "\(tool) as @\(agent.name) (ok: \(r.ok))")
+        }
+        // A tool that succeeds with the caller's text, and echoes it, still frames it.
+        let item = try Self.hostileItem(w, tainted: false)
+        let r = w.call(w.eng1, "update_work_item", ["key": .string(item.key), "title": .string(Self.hostile)])
+        Self.expectFramed(r.text, "update_work_item ok")
+    }
+
+    /// A refusal echoing a bad id shows it flattened (one line, markers for hidden characters).
+    @Test func errorTextsFramed() throws {
+        let w = try W()
+        for (tool, args) in [("show_work_item", ["key": JSONValue.string(Self.hostile)]),
+                             ("read_channel", ["channel": .string(Self.hostile)]),
+                             ("claim_lease", ["key": .string(Self.hostile)]),
+                             ("send_dm", ["to": .string(Self.hostile), "text": .string("hi")]),
+                             ("list_work", ["scope": .string(Self.hostile)])] {
+            let r = w.call(w.eng1, tool, args)
+            #expect(!r.ok, "\(tool): \(r.text)")
+            #expect(!r.text.contains("\n"), "\(tool): \(r.text)")
+            Self.expectFramed(r.text, tool)
+        }
     }
 }

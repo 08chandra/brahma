@@ -10,7 +10,7 @@ import Foundation
 /// happens. Same scan style as `EngineGitGuardTests` (comments blanked with its `code`).
 enum SafetyLint {
     enum Rule: String, CaseIterable {
-        case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject
+        case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject, prompt
 
         /// The code-only pattern (spec §6.8.2). `alertScope` is matched by `alertScopeHits` instead, which reads the argument
         /// list up to the matching `)`. `failOpen` also holds spec §6.7's two other bans (S4): a `catch` with an empty body
@@ -40,6 +40,8 @@ enum SafetyLint {
             case .turnScope: return #"\bSandboxScope\.forTurn\("#
             case .publicBool:
                 return #"\bpublic\s+(?:(?:static|class|final|nonisolated|override|mutating|@\w+)\s+)*func\b[^{]*?->\s*Bool\b"#
+            // S14b (spec §6.6.5): every tool output is built by the renderer; the temporary shim is gone for good.
+            case .prompt: return #"\bToolOutputLegacy\b|\.legacy\(|\bfunc\s+legacy\("#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -50,7 +52,8 @@ enum SafetyLint {
         var only: [String]? {
             switch self {
             case .publicBool: return Self.policyAndPrincipal
-            case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject:
+            case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject,
+                 .prompt:
                 return nil
             }
         }
@@ -69,7 +72,7 @@ enum SafetyLint {
             switch self {
             case .spawn: return ["Sources/BrahmaCore/", "Sources/brahma/"]
             case .failOpen: return ["Sources/BrahmaSafety/", "Sources/BrahmaCore/Principal/"]
-            case .alertScope, .idSubject: return SafetyLint.scanned.map { $0 + "/" }
+            case .alertScope, .idSubject, .prompt: return SafetyLint.scanned.map { $0 + "/" }
             case .publicBool: return Self.policyAndPrincipal
             // S7: every Seatbelt policy comes from `SandboxPolicyFactory` (spec §6.3.4): a policy literal (or the one legacy
             // entry) appears only in the kernel's `Policy/`, everywhere else none: the app, its model, the Keychain and
@@ -90,7 +93,8 @@ enum SafetyLint {
         var alsoScanned: [String] {
             switch self {
             case .sandboxPolicy: return Self.appAndHelpers
-            case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
+            case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject,
+                 .prompt:
                 return []
             }
         }
@@ -111,7 +115,7 @@ enum SafetyLint {
             case .loopbackHTTP:
                 return ["Sources/BrahmaCore/Preview/Supervision.swift":
                             "defines `HTTPProbing` and `URLSessionHTTPProbe` for the engine's non-loopback users (the deployed-site smoke until S9b, the release executor's and provider probe's owner-configured endpoints); no preview sends through them since S9"]
-            case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
+            case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .prompt:
                 return [:]
             }
         }
@@ -484,6 +488,12 @@ enum SafetyLint {
 
         // `idSubject` (S6 fix round 2, M-e): an id-based resolution of a held-record action; never `resolve(holding:)` nor
         // the rows that have no held form.
+        // `prompt` (S14b): the tool-output shim, by any spelling.
+        func prompt(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.prompt.pattern).count }
+        #expect(prompt("return .legacy(text, tool: name)") == 1)
+        #expect(prompt("ToolOutputLegacy.allowed.contains(n)") == 1)
+        #expect(prompt("public static func legacy(_ s: String) -> RenderedPrompt") == 1)
+        #expect(prompt("SandboxPolicyFactory.legacyExtract(x); b.literal(t)") == 0)
         func idSubject(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.idSubject.pattern).count }
         #expect(idSubject("let set = resolver.resolve(.preview(surfaceId: surface.id))") == 1)
         #expect(idSubject("r.resolve( .mainSmoke(companyId: cid)); r.resolve(.release(releaseId: id))") == 2)
