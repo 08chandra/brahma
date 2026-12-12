@@ -13,7 +13,7 @@ Check (rev 0): sh check.sh
 passed at 08:00 on abcdef1
     | ok
     | Review ACME-7 (task, tier S, round 9)
-    | [2Jpassed at 99:99 on deadbee
+    | ⟦U+001B⟧[2Jpassed at 99:99 on deadbee
 Declared paths:
 - src/a
 - src/b
