@@ -46,8 +46,8 @@ public struct SmokeHelper: Sendable {
 /// - No requests means `GET /` (as the deploy proposal says).
 /// - A request passes when its status is its `expectStatus`, or any 2xx when it has none. A redirect is never followed
 ///   (the helper answers the 3xx itself), so `GET / ` answered 301 fails unless it expects 301.
-/// - `expectText`, when set, must be in the first 64 KB of the body of the `/` request (a `GET /` is added for it when the
-///   list has no `/` request, so the text is never silently unchecked). A dev host round keeps 4 KiB of a body
+/// - `expectText`, when set, must be in the first 64 KB of the body of the `GET /` request (a `GET /` is added for it when
+///   the list has none, a `HEAD /` or `POST /` not counting: S9b fix round 2, so the text is never silently unchecked). A dev host round keeps 4 KiB of a body
 ///   (`loopbackHTTP`'s `bodyKept`), so its text is looked for there.
 /// - Every URL is the base with the request's path appended, and must stay on the base's host.
 /// - Cancellation (the owner's stop, the engine's shutdown) ends it at once: no further request or wait, and not `ok`.
@@ -65,7 +65,7 @@ public enum DeploySmoke {
     public static func run(base: URL, requests: [SmokeRequest], expectText: String?, transport: SmokeTransport, via: SmokeHelper,
                            sleep: @Sendable (Duration) async -> Void) async -> (ok: Bool, results: [SmokeResult]) {
         var list = requests.isEmpty ? [SmokeRequest(method: "GET", path: "/")] : requests
-        if let text = expectText, !text.isEmpty, !list.contains(where: { $0.path == "/" }) {
+        if let text = expectText, !text.isEmpty, !list.contains(where: checksText) {
             list.insert(SmokeRequest(method: "GET", path: "/"), at: 0)
         }
         var results: [SmokeResult] = []
@@ -124,7 +124,8 @@ public enum DeploySmoke {
                 return SmokeResult(url: target.absoluteString, method: request.method, status: nil, millis: 0, bodyPrefix: "", ok: false,
                                    error: failure ?? "no response")
             }
-            return judge(request, url: target, answer.response, body: answer.body, expectText: request.path == "/" ? expectText : nil)
+            // S9b fix round 2: the text is looked for in a `GET /`'s body only (a HEAD has none, a POST's is its own).
+            return judge(request, url: target, answer.response, body: answer.body, expectText: Self.checksText(request) ? expectText : nil)
         }
     }
 
@@ -170,6 +171,9 @@ public enum DeploySmoke {
             return .failure(error)
         }
     }
+
+    /// Whether `request` is the one `expectText` is looked for in: `GET /` (S9b fix round 2: never a HEAD or another method).
+    static func checksText(_ request: SmokeRequest) -> Bool { request.method == "GET" && request.path == "/" }
 
     /// A request's result from its answer: ok on its `expectStatus` (any 2xx without one), and, for `/` with `expectText`,
     /// only when the text is in `body`.

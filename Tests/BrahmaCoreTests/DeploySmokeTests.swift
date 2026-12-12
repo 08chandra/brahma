@@ -128,4 +128,23 @@ import Testing
         #expect(!ok)
         #expect(http.requests.count <= 1 && sleeps.all.isEmpty, "\(http.requests.count) requests, \(sleeps.all.count) waits")
     }
+
+    /// S9b fix round 2: the expected text is looked for in a `GET /` only: a `HEAD /` (no body) or a `POST /` (its own
+    /// answer) is judged on its status, and a `GET /` is added for the text when the list has none.
+    @Test func expectTextOnlyOnGetSlash() async {
+        let http = FakeHTTPProbe([FakeHTTPProbe.ok(200, body: "<title>Lumen</title>"), FakeHTTPProbe.ok(200),
+                                  FakeHTTPProbe.ok(201, body: "{\"id\":1}")])
+        let (ok, results) = await Self.run(http, [SmokeRequest(method: "HEAD", path: "/"),
+                                                  SmokeRequest(method: "POST", path: "/", body: "{}", expectStatus: 201)],
+                                           expectText: "Lumen")
+        #expect(ok, "\(results)")
+        #expect(results.map(\.method) == ["GET", "HEAD", "POST"], "\(results)")
+        #expect(http.requests.map(\.method) == ["GET", "HEAD", "POST"])
+        // Without the text on the GET, only the GET fails.
+        let missing = FakeHTTPProbe([FakeHTTPProbe.ok(200, body: "Nothing is here yet"), FakeHTTPProbe.ok(200)])
+        let (missingOK, missingResults) = await Self.run(missing, [SmokeRequest(method: "HEAD", path: "/")], expectText: "Lumen")
+        #expect(!missingOK)
+        #expect(missingResults.map(\.ok) == [false, true] && missingResults.first?.error == "the page does not contain the expected text",
+                "\(missingResults)")
+    }
 }
