@@ -222,6 +222,7 @@ public final class SettingsModel {
             try store.setSecret(companyId: companyId, name: name, value: value, isTest: isTest, protectShort: short, vault: vault)
         } != nil
         await reload(keepingError: true)
+        if ok { await afterChange?() }   // X1-48: the gated models reread against the new value
         return ok
     }
 
@@ -229,8 +230,9 @@ public final class SettingsModel {
         guard let companyId else { return }
         guard let vault else { error = "No secrets vault is available in this app, so nothing was removed."; return }
         let store = self.store
-        _ = await run("remove the secret") { try store.deleteSecret(companyId: companyId, name: name, vault: vault) }
+        let ok = await run("remove the secret") { try store.deleteSecret(companyId: companyId, name: name, vault: vault) } != nil
         await reload(keepingError: true)
+        if ok { await afterChange?() }
     }
 
     // MARK: Notifications

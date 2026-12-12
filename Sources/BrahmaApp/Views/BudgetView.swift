@@ -52,6 +52,9 @@ struct BudgetView: View {
             model.ensureStorage()
             await model.billing.reload()
         }
+        // X1-48: while shown, the tick rereads Billing (spend and probe results stay live).
+        .onAppear { model.billing.appeared() }
+        .onDisappear { model.billing.disappeared() }
     }
 
     private func paceColor(_ budget: BudgetModel) -> Color {

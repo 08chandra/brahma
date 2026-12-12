@@ -129,6 +129,13 @@ public final class BillingModel {
         self.clock = clock
     }
 
+    /// X1-48: how many views now show this model's rows (BILLING/MODELS, Budget, an agent's MODEL row); while any does, the app
+    /// model's tick rereads it (spend and probes move without a write here).
+    @ObservationIgnored public private(set) var viewers = 0
+    public var isShown: Bool { viewers > 0 }
+    public func appeared() { viewers += 1 }
+    public func disappeared() { viewers = max(0, viewers - 1) }
+
     /// What `pane` shows under its form: the read's failure, else its own last refusal.
     public func error(_ pane: Pane) -> String? { readError ?? errors[pane] }
 

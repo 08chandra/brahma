@@ -39,6 +39,9 @@ struct CompanySettingsView: View {
             await settings.reload()
             await model.billing.reload()
         }
+        // X1-48: while shown, the tick rereads Billing (spend and probe results stay live).
+        .onAppear { model.billing.appeared() }
+        .onDisappear { model.billing.disappeared() }
         // The pending value is handed to the actions: the binding's reset on dismissal never changes what is confirmed.
         .alert(Text(verbatim: "Switch to Full?"), isPresented: Binding(get: { settings.pendingFull != nil }, set: { if !$0 { settings.pendingFull = nil } }),
                presenting: settings.pendingFull) { pending in

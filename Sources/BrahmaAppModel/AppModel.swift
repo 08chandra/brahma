@@ -161,6 +161,7 @@ public final class AppModel {
     @ObservationIgnored private var ticksSinceTakeoverCheck = 0
     @ObservationIgnored private var cursor: Int64 = 0
     @ObservationIgnored private var ticksSinceSnapshot = 0
+    @ObservationIgnored private var ticksSinceBilling = 0
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     /// The DB-read error of the current failure streak; an identical one is not re-raised every tick.
     @ObservationIgnored private var lastDBError: String?
@@ -188,7 +189,12 @@ public final class AppModel {
     /// The per-company models follow the selection and refresh the snapshot after a change.
     private func wireSubmodels() {
         access.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
-        settings.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
+        // X1-48: a settings change (a secret stored or removed above all) changes the values Billing's strings are gated
+        // against: reread it (its refusals gated again) whether or not a panel shows it.
+        settings.afterChange = { [weak self] in
+            await self?.billing.reload()
+            await self?.tick(forceSnapshot: true)
+        }
         billing.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         settings.vault = ownerSecretVault
         access.companyId = selectedCompanyId
@@ -376,6 +382,12 @@ public final class AppModel {
             ticksSinceSnapshot += 1
             if forceSnapshot || !events.isEmpty || ticksSinceSnapshot >= 4 {
                 try await refreshSnapshot()
+            }
+            // X1-48: Billing while shown, at the snapshot's cadence (PROVIDER SPEND and the probe results move on their own).
+            ticksSinceBilling += 1
+            if billing.isShown, forceSnapshot || ticksSinceBilling >= 4 {
+                ticksSinceBilling = 0
+                await billing.reload()
             }
             if turnStreamAgentId != nil { await refreshTurnStream() }
             await refreshCollab()

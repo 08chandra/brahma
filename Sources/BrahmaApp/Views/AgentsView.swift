@@ -166,6 +166,9 @@ private struct AgentInspector: View {
             model.observeTurnStream(agentId: a.id)
             await model.billing.reload()
         }
+        // X1-48: while shown, the tick rereads Billing (spend and probe results stay live).
+        .onAppear { model.billing.appeared() }
+        .onDisappear { model.billing.disappeared() }
         .onDisappear { model.stopObservingTurnStream() }
         .confirmationDialog(Text(verbatim: "Kill @\(a.name)?"), isPresented: $confirmKill, titleVisibility: .visible) {
             Button(role: .destructive) { Task { await model.kill(agentId: a.id) } } label: {

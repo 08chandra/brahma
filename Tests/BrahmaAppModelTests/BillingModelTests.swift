@@ -159,6 +159,36 @@ import Foundation
         #expect(Set(s.billing.probeRows.map(\.id)).count == 2)
     }
 
+    /// X1-48: Billing is read again when a setting changes (a secret stored through Settings: a refusal that echoed the now
+    /// stored value is withheld, without a Billing write) and on the tick while a view shows it (PROVIDER SPEND moves with
+    /// gateway charges); not shown, the tick leaves it alone.
+    @Test func reloadsOnSettingsChangeAndTickWhileShown() async throws {
+        let s = try await World.make()
+        let co = s.w.company.id
+        let value = "zq-live-" + String(repeating: "R8vK", count: 8)
+        await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "openai/\(value)")
+        #expect(s.billing.error(.models)?.contains(value) == true, "not stored yet: the refusal is shown as written")
+        s.w.model.ownerSecretVault = s.w.model.secretVault
+        let settings = s.w.model.settings
+        settings.companyId = co
+        #expect(await settings.addSecret(SecretsForm(name: "OPENAI_API_KEY", value: value)))
+        #expect(s.billing.error(.models) == BillingModel.withheld, "stored now: the refusal is gated again")
+
+        #expect(s.billing.spendRows.first { $0.provider == "anthropic" } == nil, "no caps and no spend yet: no row")
+        try s.w.store.recordCharge(GatewayCharge(companyId: co, turnId: "t1", itemId: nil, agentId: s.w.eng.id, provider: "anthropic",
+                                                 model: "claude-opus-5-5", inputTokens: 10, outputTokens: 5, cacheReadTokens: 0,
+                                                 cacheWriteTokens: 0, usd: 1.25, estimated: false, state: .settled, at: Date()))
+        await s.w.model.tick(forceSnapshot: true)
+        #expect(s.billing.spendRows.first { $0.provider == "anthropic" } == nil, "not shown: not reread")
+        s.billing.appeared()
+        await s.w.model.tick(forceSnapshot: true)
+        let after = try #require(s.billing.spendRows.first { $0.provider == "anthropic" }?.today)
+        #expect(after == "$1.25 today (no cap)", "\(after)")
+        #expect(s.w.model.budget == nil || s.w.model.budget?.providerSpend.first?.today == after)
+        s.billing.disappeared()
+        #expect(!s.billing.isShown)
+    }
+
     @Test func keyValueNeverInModel() async throws {
         let s = try await World.make()
         let co = s.w.company.id
