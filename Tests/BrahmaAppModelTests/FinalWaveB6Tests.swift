@@ -968,6 +968,21 @@ import Observation
         await hb.refresh()
         #expect(!again.isSet)
     }
+
+    // MARK: Ruling FW-B6-10 (M3): error messages naming a path are gated
+
+    @Test func handbookErrorsNamingAPathAreGated() async throws {
+        let w = try await WorkWorld.make()
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w.model.secretVault)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        await hb.select("ops/\(Self.searchValue)")
+        let error = try #require(hb.error)
+        #expect(error.hasPrefix("No handbook page kb:") && !error.contains(Self.searchValue), Comment(rawValue: error))
+        await hb.select("ops/clean-missing")
+        #expect(hb.error == "No handbook page kb:ops/clean-missing")
+    }
 }
 
 /// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.

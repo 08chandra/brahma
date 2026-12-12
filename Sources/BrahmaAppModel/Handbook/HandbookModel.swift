@@ -84,6 +84,15 @@ public final class HandbookModel {
     public nonisolated static let searchNeedsValues =
         "Search shows nothing: the company's stored secrets couldn't be read, so no result could be checked."
 
+    /// Ruling FW-B6-10 (M3): an error message as drawn: `path` (agent-written) shown through the gate, and the whole
+    /// message withheld if it still holds a value.
+    private func failure(_ message: String, path: String? = nil) -> String {
+        var m = message
+        if let path, !path.isEmpty { m = m.replacingOccurrences(of: path, with: shown(path), options: .caseInsensitive) }
+        guard let gate else { return m }
+        return HandbookPresentation.shown(m, gate: gate)
+    }
+
     public var blocks: [KBBlock] { view.map { HandbookPresentation.blocks($0.text, gate: gate) } ?? [] }
 
     /// Ruling FW-B6-9 (1): what the views draw as plain text, each gated and marked (`HandbookPresentation.shown`).
@@ -159,7 +168,7 @@ public final class HandbookModel {
             if snap != snapshot { snapshot = snap }
         } catch {
             guard gen == listGeneration else { return }
-            self.error = "Couldn't read the handbook: \(error)"
+            self.error = failure("Couldn't read the handbook: \(error)")
         }
     }
 
@@ -203,14 +212,14 @@ public final class HandbookModel {
             if let view {
                 self.selection = view.page.path
             } else {
-                self.error = "No handbook page kb:\(selection)"
+                self.error = failure("No handbook page kb:\(selection)", path: selection)
             }
         } catch let e as WorkError {
             guard gen == pageGeneration else { return }
-            self.error = e.message
+            self.error = failure(e.message, path: selection)
         } catch {
             guard gen == pageGeneration else { return }
-            self.error = "Couldn't read kb:\(selection): \(error)"
+            self.error = failure("Couldn't read kb:\(selection): \(error)", path: selection)
         }
     }
 
@@ -245,7 +254,7 @@ public final class HandbookModel {
             if known == nil { self.error = Self.searchNeedsValues }
         } catch {
             guard gen == searchGeneration else { return }
-            self.error = "Search failed: \(error)"
+            self.error = failure("Search failed: \(error)")
         }
     }
 
@@ -319,10 +328,10 @@ public final class HandbookModel {
         do {
             try await Task.detached { try body() }.value
         } catch let e as WorkError {
-            error = e.message
+            error = failure(e.message, path: selection)
             return false
         } catch {
-            self.error = "Couldn't \(what): \(error)"
+            self.error = failure("Couldn't \(what): \(error)", path: selection)
             return false
         }
         revision = nil
