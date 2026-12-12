@@ -71,8 +71,41 @@ public final class HandbookModel {
     }
 
     /// Ruling FW-B6-6: the stored-value gate read with the page (FW-B6-9: and with the lists and the search); nil until
-    /// read, or when unreadable.
-    @ObservationIgnored private var gate: GlobalSearch.TextGate?
+    /// read, or when unreadable. Observed (Ruling FW-B6-10 (M1)): every string drawn through it redraws when the values
+    /// change; it is replaced only then (`setGate`), so a poll that reads the same values redraws nothing.
+    private var gate: GlobalSearch.TextGate?
+
+    private func setGate(_ known: [(name: String, value: String)]?) {
+        let new = known.map { GlobalSearch.TextGate(knownValues: $0) }
+        switch (new, gate) {
+        case (nil, nil): return
+        case let (new?, old?) where new.sameValues(as: old): return
+        default: gate = new
+        }
+    }
+
+    /// Ruling FW-B6-10 (N2): the Handbook search's words when the stored values can't be read (no result can be checked).
+    public nonisolated static let searchNeedsValues =
+        "Search shows nothing: the company's stored secrets couldn't be read, so no result could be checked."
+
+    /// Ruling FW-B6-11 (3): what an error reads when the stored values can't be read with it (nothing in it can be checked).
+    public nonisolated static let errorNeedsValues =
+        "That didn't work, and the company's stored secrets couldn't be read, so the details aren't shown."
+
+    /// Ruling FW-B6-10 (M3): an error message as drawn: `path` (agent-written) shown through the gate, and the whole
+    /// message withheld if it still holds a value. Ruling FW-B6-11 (3): gated against the values read now, with the
+    /// error (not the last gate drawn); unreadable: `errorNeedsValues`, nothing of the message.
+    private func failure(_ message: String, path: String? = nil) async -> String {
+        let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
+        let known = await Task.detached { try? store.knownSecretValues(companyId: companyId, vault: vault) }.value
+        guard let known else { return Self.errorNeedsValues }
+        let gate = GlobalSearch.TextGate(knownValues: known)
+        var m = message
+        if let path, !path.isEmpty {
+            m = m.replacingOccurrences(of: path, with: HandbookPresentation.shown(path, gate: gate), options: .caseInsensitive)
+        }
+        return HandbookPresentation.shown(m, gate: gate)
+    }
 
     public var blocks: [KBBlock] { view.map { HandbookPresentation.blocks($0.text, gate: gate) } ?? [] }
 
@@ -145,11 +178,12 @@ public final class HandbookModel {
             }.value
             guard gen == listGeneration else { return }
             // Ruling FW-B6-9 (1): the lists' titles are drawn against the values read with them.
-            gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
+            setGate(known)
             if snap != snapshot { snapshot = snap }
         } catch {
+            let message = await failure("Couldn't read the handbook: \(error)")
             guard gen == listGeneration else { return }
-            self.error = "Couldn't read the handbook: \(error)"
+            self.error = message
         }
     }
 
@@ -187,20 +221,24 @@ public final class HandbookModel {
                 return (view, try store.kbRevisions(companyId: companyId, path: view.page.path), known)
             }.value
             guard gen == pageGeneration else { return }
-            self.gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
+            setGate(known)
             self.view = view
             self.revisions = revisions
             if let view {
                 self.selection = view.page.path
             } else {
-                self.error = "No handbook page kb:\(selection)"
+                let message = await failure("No handbook page kb:\(selection)", path: selection)
+                guard gen == pageGeneration else { return }
+                self.error = message
             }
         } catch let e as WorkError {
+            let message = await failure(e.message, path: selection)
             guard gen == pageGeneration else { return }
-            self.error = e.message
+            self.error = message
         } catch {
+            let message = await failure("Couldn't read kb:\(selection): \(error)", path: selection)
             guard gen == pageGeneration else { return }
-            self.error = "Couldn't read kb:\(selection): \(error)"
+            self.error = message
         }
     }
 
@@ -220,18 +258,23 @@ public final class HandbookModel {
         defer { if gen == searchGeneration { isSearching = false } }
         let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
         do {
-            let (hits, known) = try await Task.detached {
-                (try MemoryIndex(store: store).search(companyId: companyId, scope: .owner, query: q, sources: [.kb],
-                                                      limit: MemoryPolicy.maxHits, now: Store.now()),
-                 try? store.knownSecretValues(companyId: companyId, vault: vault))
+            // Ruling FW-B6-10 (N2): matched on the vault-blanked text and cut by the gate (`MemoryIndex.gatedSearch`); no
+            // values read, no hits.
+            let (hits, known) = try await Task.detached { () -> ([MemoryHit], [(name: String, value: String)]?) in
+                let known = try? store.knownSecretValues(companyId: companyId, vault: vault)
+                let gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
+                return (try MemoryIndex(store: store).gatedSearch(companyId: companyId, scope: .owner, query: q, sources: [.kb],
+                                                                  limit: MemoryPolicy.maxHits, now: Store.now(), gate: gate), known)
             }.value
             guard gen == searchGeneration else { return }
             // Ruling FW-B6-9 (1): the hits are drawn against the values read with them (`hitRows`).
-            gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
+            setGate(known)
             searchHits = hits
+            if known == nil { self.error = Self.searchNeedsValues }
         } catch {
+            let message = await failure("Search failed: \(error)")
             guard gen == searchGeneration else { return }
-            self.error = "Search failed: \(error)"
+            self.error = message
         }
     }
 
@@ -305,10 +348,10 @@ public final class HandbookModel {
         do {
             try await Task.detached { try body() }.value
         } catch let e as WorkError {
-            error = e.message
+            error = await failure(e.message, path: selection)
             return false
         } catch {
-            self.error = "Couldn't \(what): \(error)"
+            self.error = await failure("Couldn't \(what): \(error)", path: selection)
             return false
         }
         revision = nil

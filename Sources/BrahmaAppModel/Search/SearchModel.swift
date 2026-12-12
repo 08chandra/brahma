@@ -43,13 +43,20 @@ public final class SearchModel {
     /// The non-empty memory groups, in `groupOrder`.
     public private(set) var groups: [SearchGroup] = []
     public private(set) var isSearching = false
+    /// Ruling FW-B6-10 (N2): set when the memory groups are left out because the stored values couldn't be read.
+    public private(set) var notice: String?
+
+    public nonisolated static let memoryNeedsValues =
+        "Memory results are hidden: the company's stored secrets couldn't be read, so no result could be checked."
 
     @ObservationIgnored private let store: Store
+    @ObservationIgnored private let secretVault: (any SecretVault)?
     @ObservationIgnored private var generation = 0
     /// Test seam: runs off-main with the query before a run searches (holds a run to prove stale results are dropped).
     @ObservationIgnored var beforeSearch: (@Sendable (String) async -> Void)?
 
-    public init(store: Store) { self.store = store }
+    /// `secretVault`: the store the memory groups are gated with; nil (or unreadable): no memory groups (fail closed).
+    public init(store: Store, secretVault: (any SecretVault)?) { self.store = store; self.secretVault = secretVault }
 
     /// Searches `companyId` for the trimmed query. A blank query clears the hits without querying.
     public func run(companyId: String) async throws {
@@ -59,31 +66,55 @@ public final class SearchModel {
         guard !q.isEmpty else {
             hits = []
             groups = []
+            notice = nil
             isSearching = false
             return
         }
         isSearching = true
         defer { if gen == generation { isSearching = false } }
-        let (store, hook) = (self.store, beforeSearch)
-        let (found, groups) = try await Task.detached {
+        let (store, hook, vault) = (self.store, beforeSearch, secretVault)
+        let (found, groups, read) = try await Task.detached {
             await hook?(q)
+            // Ruling FW-B6-10 (N2): the memory groups are matched and shown against the values read now.
+            let known = vault.flatMap { try? store.knownSecretValues(companyId: companyId, vault: $0) }
+            let gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
             return (try Self.search(store: store, companyId: companyId, query: q),
-                    try Self.searchMemory(store: store, companyId: companyId, query: q))
+                    try Self.searchMemory(store: store, companyId: companyId, query: q, gate: gate), gate != nil)
         }.value
         guard gen == generation else { return }  // a newer run (or a clear) superseded this one (R-243)
         hits = found
         self.groups = groups
+        notice = read ? nil : Self.memoryNeedsValues
     }
 
-    /// One owner-scope `MemoryIndex` search per group, `groupLimit` hits each; empty groups are left out.
-    private nonisolated static func searchMemory(store: Store, companyId: String, query: String) throws -> [SearchGroup] {
+    /// One owner-scope `MemoryIndex.gatedSearch` per group, `groupLimit` hits each; empty groups are left out. Ruling
+    /// FW-B6-10 (N2): matched on the vault-blanked text (no query finds a value), a hit whose ref holds a value dropped, the
+    /// snippet cut by the gate; the title, snippet and taint reason (drawn verbatim) are `HandbookPresentation.shown`. `gate`
+    /// nil: no groups.
+    nonisolated static func searchMemory(store: Store, companyId: String, query: String,
+                                         gate: GlobalSearch.TextGate?) throws -> [SearchGroup] {
+        guard let gate else { return [] }
         let index = MemoryIndex(store: store)
         let now = Store.now()
         return try groupSources.compactMap { group in
-            let hits = try index.search(companyId: companyId, scope: .owner, query: query, sources: group.sources,
-                                        limit: groupLimit, now: now)
+            let hits = drawable(try index.gatedSearch(companyId: companyId, scope: .owner, query: query, sources: group.sources,
+                                                      limit: groupLimit, now: now, gate: gate), gate: gate)
+                .map { hit in
+                var h = hit
+                h.title = HandbookPresentation.shown(hit.title, gate: gate)
+                h.snippet = hit.snippet.map { HandbookPresentation.shown($0, gate: gate) }
+                h.taintReason = hit.taintReason.map { HandbookPresentation.shown($0, gate: gate) }
+                return h
+            }
             return hits.isEmpty ? nil : SearchGroup(title: group.title, hits: Array(hits.prefix(groupLimit)))
         }
+    }
+
+    /// The hits whose ref the view may draw verbatim (it is also what opens the hit): one holding a value is dropped, and
+    /// (Ruling FW-B6-11 (4)) so is one whose display form differs from it (a hidden or bidi character, odd white space),
+    /// so the drawn ref is always exactly the gated final string.
+    nonisolated static func drawable(_ hits: [MemoryHit], gate: GlobalSearch.TextGate) -> [MemoryHit] {
+        hits.filter { !gate.holdsSecret($0.ref) && gate.final($0.ref, max: Int.max) == $0.ref && !InvisibleMarkers.holdsHidden($0.ref) }
     }
 
     private nonisolated static func search(store: Store, companyId: String, query: String) throws -> [SearchHit] {

@@ -63,6 +63,30 @@ public struct MemoryIndex: Sendable {
         }
     }
 
+    /// Ruling FW-B6-10 (N2): an app search (the Handbook's, the memory-wide groups) as shown. `gate` nil (the stored values
+    /// couldn't be read): no hits (fail closed). Otherwise matched on the vault-blanked shadow (`text: .visible(gate)`), so no
+    /// query finds a value's characters; its snippet is cut by the gate from the doc's whole text (`TextGate.snippet`: none
+    /// when any value is in it), only for an untainted doc the reader may read in full. The ref (what opens the hit) and the
+    /// title are returned as they are, for the caller's gate (`TextGate.holdsSecret`: withhold or drop them).
+    public func gatedSearch(companyId: String, scope: Reader, query: String, sources: Set<MemorySource>? = nil,
+                            limit: Int = MemoryPolicy.defaultHits, now: Date, gate: GlobalSearch.TextGate?) throws -> [MemoryHit] {
+        guard let gate else { return [] }
+        let hits = try search(companyId: companyId, scope: scope, query: query, sources: sources, limit: limit, now: now,
+                              text: .visible(gate))
+        return try store.writer.read { db in
+            try hits.map { hit -> MemoryHit in
+                var out = hit
+                out.snippet = nil
+                if !hit.tainted, hit.level == .full,
+                   let body = try String.fetchOne(db, sql: "SELECT body FROM memoryDoc WHERE companyId = ? AND id = ?",
+                                                  arguments: [companyId, hit.docId]) {
+                    out.snippet = gate.snippet(body, around: query, max: GlobalSearch.snippetMax)
+                }
+                return out
+            }
+        }
+    }
+
     private func searchOnce(companyId: String, scope: Reader, query: String, sources: Set<MemorySource>?, limit: Int, now: Date,
                             match: MemoryMatch, gate: GlobalSearch.TextGate?, dropStale: Bool) throws -> [MemoryHit] {
         try store.writer.read { db in

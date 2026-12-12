@@ -107,12 +107,32 @@ public struct GlobalSearch: Sendable {
     /// value's characters.
     public struct TextGate: Sendable {
         let expanded: [(name: String, value: String)]
-        /// Identifies the value set (memos keyed by it never hold a value).
+        /// Identifies the value set within this process (memos keyed by it never hold a value). Ruling FW-B6-11 (2): a hash
+        /// of the values salted with `processSalt`, a random key made once per process and never stored, so it is no
+        /// offline oracle for a value; it stays internal, and callers compare gates with `sameValues(as:)`.
         let fingerprint: String
+        static let processSalt: String = (0..<4).map { _ in String(UInt64.random(in: .min ... .max), radix: 16) }.joined()
+
+        /// Whether `other` gates the same values (a caller that redraws when the values change, Ruling FW-B6-10 (M1)).
+        public func sameValues(as other: TextGate) -> Bool {
+            fingerprint == other.fingerprint
+        }
         /// Every literal `ContentScan.redact` could find (each value form's `Redactor.forms`) plus a literal every secret
         /// pattern starts with: a text holding none of them, in any spelling the gate checks, holds no secret, so the regexes
         /// are skipped. Nil (always scan) if the patterns are not the ones these literals were written for.
         let needles: [String]?
+        /// Ruling FW-B6-10 (N1): each stored value (at least `Redactor.minLength` long) as `KBMarkdown.slug` spells it, its
+        /// `-` ends trimmed, kept when the slug is itself at least `Redactor.minLength` long (a shorter one would match
+        /// ordinary text). A section ref `kb:<path>#<slug>` lowercases the heading and drops all but `[a-z0-9-]`, so a value
+        /// in a heading reaches every ref, chip and search hit in that spelling.
+        let slugNeedles: [String]
+        /// Ruling FW-B6-11 (1): a gated value's slug spelling shorter than `Redactor.minLength`, kept when it is most of the
+        /// value (`shortSlugMin` characters or more, and at least `shortSlugShare` of the value's letters and digits):
+        /// `Hunter2!` → `hunter2`. Too short to match in ordinary text, it is matched only as a whole slug token (bounded by
+        /// `-`, a segment's ends) of a `kb:` ref's path or section (`shortSlugRefs`).
+        let shortSlugNeedles: [String]
+        static let shortSlugMin = 4
+        static let shortSlugShare = 0.6
 
         static let patternTriggers: (patterns: [String], triggers: [String]) = (
             ["AKIA[0-9A-Z]{16}", "-----BEGIN [A-Z ]*PRIVATE KEY-----", "gh[pousr]_[A-Za-z0-9]{36,}", "github_pat_[A-Za-z0-9_]{60,}",
@@ -134,7 +154,25 @@ public struct GlobalSearch: Sendable {
                 Redactor.protectDerivedForms(of: value, derived)
             }
             expanded = EncodedForms.expand(forms)
-            fingerprint = StableHash.fnv1a64(expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}"))
+            var slugs: [String] = []
+            var shortSlugs: [String] = []
+            for (_, value) in knownValues where value.count >= Redactor.minLength {
+                let alphanumerics = value.unicodeScalars.filter { $0.properties.isAlphabetic || $0.properties.numericType != nil }.count
+                for form in [value, value.precomposedStringWithCompatibilityMapping, Self.display(value, inert: false)] {
+                    let slug = KBMarkdown.slug(form).trimmingCharacters(in: ["-"])
+                    if slug.count >= Redactor.minLength {
+                        if !slugs.contains(slug) { slugs.append(slug) }
+                    } else {
+                        let kept = slug.filter { $0 != "-" }.count
+                        if kept >= Self.shortSlugMin, Double(kept) >= Self.shortSlugShare * Double(alphanumerics),
+                           !shortSlugs.contains(slug) { shortSlugs.append(slug) }
+                    }
+                }
+            }
+            slugNeedles = slugs
+            shortSlugNeedles = shortSlugs
+            fingerprint = StableHash.fnv1a64(Self.processSalt + "\u{2}"
+                + expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}"))
             if SecretScan.patterns.map(\.ere) == Self.patternTriggers.patterns {
                 needles = Self.patternTriggers.triggers
                     + expanded.filter { Redactor.gates($0.value) }.flatMap { Redactor.forms(of: $0.value) }.filter { !$0.isEmpty }
@@ -186,9 +224,53 @@ public struct GlobalSearch: Sendable {
         /// spelling (`"` ↔ `'`, brackets ↔ parentheses), so a value differing only by those is withheld everywhere.
         public func holdsSecret(_ s: String) -> Bool {
             if mayHold(s), ContentScan.redact(text: s, findings: [], knownValues: expanded) != s { return true }
-            if skeletonHolds(s) { return true }
+            if skeletonHolds(s) || slugHolds(s) || !shortSlugRefs(s).isEmpty { return true }
             let inert = Self.display(s, inert: true)
             return inert != s && mayHold(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
+        }
+
+        /// Ruling FW-B6-10 (N1): the text, slug-normalized (`KBMarkdown.slug`, as written and NFKC), holds a value's slug: a
+        /// section ref of a heading holding a mixed-case, `_`, space or punctuation value, or the value lowercased.
+        private func slugHolds(_ s: String) -> Bool {
+            guard !slugNeedles.isEmpty else { return false }
+            let nfkc = s.precomposedStringWithCompatibilityMapping
+            for candidate in nfkc == s ? [s] : [s, nfkc] {
+                let slug = KBMarkdown.slug(candidate) as NSString
+                if slugNeedles.contains(where: { slug.range(of: $0, options: .literal).location != NSNotFound }) { return true }
+            }
+            return false
+        }
+
+        /// Ruling FW-B6-11 (1): the `kb:` refs in `s` (each `kb:` up to the next white space) whose path or section holds a
+        /// short slug needle as a whole token: each `/`- or `#`-separated segment, slug-normalized (`KBMarkdown.slug`, as
+        /// written and NFKC), split on `-`, holds the needle's tokens consecutively. `#hunter2-rotation` matches `hunter2`;
+        /// `#hunter22-rotation` and `#xhunter2` don't.
+        private func shortSlugRefs(_ s: String) -> [Range<String.Index>] {
+            guard !shortSlugNeedles.isEmpty else { return [] }
+            var found: [Range<String.Index>] = []
+            var searchFrom = s.startIndex
+            while let kb = s.range(of: "kb:", options: .caseInsensitive, range: searchFrom..<s.endIndex) {
+                let end = s[kb.upperBound...].firstIndex(where: { $0.isWhitespace }) ?? s.endIndex
+                let body = String(s[kb.upperBound..<end])
+                if refHoldsShortSlug(body) { found.append(kb.lowerBound..<end) }
+                searchFrom = end
+            }
+            // A full-width or otherwise compatibility-spelled `kb:` (or segment): checked as NFKC, the whole text withheld.
+            let nfkc = s.precomposedStringWithCompatibilityMapping
+            if found.isEmpty, nfkc != s, !shortSlugRefs(nfkc).isEmpty { found.append(s.startIndex..<s.endIndex) }
+            return found
+        }
+
+        private func refHoldsShortSlug(_ body: String) -> Bool {
+            let segments = body.split(whereSeparator: { $0 == "/" || $0 == "#" })
+            return segments.contains { segment in
+                let tokens = KBMarkdown.slug(String(segment)).split(separator: "-").map(String.init)
+                return shortSlugNeedles.contains { needle in
+                    let want = needle.split(separator: "-").map(String.init)
+                    guard !want.isEmpty, want.count <= tokens.count else { return false }
+                    return (0...(tokens.count - want.count)).contains { Array(tokens[$0..<($0 + want.count)]) == want }
+                }
+            }
         }
 
         /// A value split by characters a display drops or turns into a space (`SecretGate.isInvisible`).
@@ -210,10 +292,12 @@ public struct GlobalSearch: Sendable {
         /// What a query is matched against: the display form with every secret span blanked (a space: no query token can
         /// match it), or "" when a value can't be located (split across dropped characters).
         func matchText(_ raw: String) -> String {
-            let d = Self.display(raw, inert: false)
+            var d = Self.display(raw, inert: false)
+            // Ruling FW-B6-11 (1): a kb: ref holding a short slug form is blanked (the rest of the text still matches).
+            for r in shortSlugRefs(d).reversed() { d.replaceSubrange(r, with: " ") }
             guard holdsSecret(d) else { return d }
             let r = ContentScan.redact(text: d, findings: [], knownValues: expanded)
-            if r == d { return skeletonHolds(d) ? "" : d }
+            if r == d { return skeletonHolds(d) || slugHolds(d) ? "" : d }
             let blanked = r.replacingOccurrences(of: #"\[redacted [^\]]*\]"#, with: " ", options: .regularExpression)
             return holdsSecret(blanked) ? "" : blanked
         }
@@ -221,7 +305,7 @@ public struct GlobalSearch: Sendable {
         /// A snippet of `raw`: the whole display text is gated first (any value in it: no snippet at all, so no part of a value
         /// is ever cut out and shown), then a window of at most `max` characters starting a little before the query's first
         /// word, gated again.
-        func snippet(_ raw: String, around query: String, max: Int) -> String? {
+        public func snippet(_ raw: String, around query: String, max: Int) -> String? {
             let full = Self.display(raw, inert: false)
             guard !full.isEmpty, !holdsSecret(full) else { return nil }
             var start = full.startIndex

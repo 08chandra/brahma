@@ -16,7 +16,7 @@ import BrahmaCore
         let r = MessageRouter(store: w.store)
         _ = try r.post(companyId: w.acme.id, channel: "general", from: .agent(w.ceo.id), text: "stripe webhooks")
         _ = try r.sendDM(companyId: w.acme.id, from: .agent(w.ceo.id), to: "owner", text: "stripe keys")
-        let search = SearchModel(store: w.store)
+        let search = SearchModel(store: w.store, secretVault: MemoryVault())
         search.query = "stripe"
         try await search.run(companyId: w.acme.id)
         #expect(search.hits.count == 2)
@@ -29,7 +29,7 @@ import BrahmaCore
     @Test func blankQueryClears() async throws {
         let w = try world()
         _ = try MessageRouter(store: w.store).post(companyId: w.acme.id, channel: "general", from: .owner, text: "stripe")
-        let search = SearchModel(store: w.store)
+        let search = SearchModel(store: w.store, secretVault: MemoryVault())
         search.query = "stripe"
         try await search.run(companyId: w.acme.id)
         #expect(search.hits.count == 1)
@@ -51,7 +51,7 @@ import BrahmaCore
         let globex = try #require(try w.store.companies().first { $0.name == "Globex" })
         _ = try MessageRouter(store: w.store).post(companyId: globex.id, channel: "general", from: .owner, text: "stripe in globex")
         _ = try MessageRouter(store: w.store).post(companyId: w.acme.id, channel: "general", from: .owner, text: "stripe in acme")
-        let search = SearchModel(store: w.store)
+        let search = SearchModel(store: w.store, secretVault: MemoryVault())
         search.query = "stripe"
         try await search.run(companyId: w.acme.id)
         #expect(search.hits.map(\.message.text) == ["stripe in acme"])
@@ -106,7 +106,7 @@ import BrahmaCore
                             knownValues: [], paths: paths)
         _ = try w.store.remember(companyId: w.acme.id, by: w.ceo.id, fact: "Checkout uses Stripe", scope: .company, knownValues: [],
                                  paths: paths)
-        let search = SearchModel(store: w.store)
+        let search = SearchModel(store: w.store, secretVault: MemoryVault())
         search.query = "checkout"
         try await search.run(companyId: w.acme.id)
         #expect(search.hits.map(\.message.text) == ["checkout is slow"])
@@ -136,7 +136,7 @@ import BrahmaCore
         try w.store.kbWrite(companyId: w.acme.id, by: .owner, path: "Engineering/Beta", body: "# Beta\n\nbeta notes",
                             knownValues: [], paths: paths)
         let gate = Gate()
-        let search = SearchModel(store: w.store)
+        let search = SearchModel(store: w.store, secretVault: MemoryVault())
         search.beforeSearch = { query in if query == "alpha" { await gate.wait() } }
         search.query = "alpha"
         let first = Task { try await search.run(companyId: w.acme.id) }

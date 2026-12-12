@@ -108,6 +108,8 @@ public final class AppModel {
     @ObservationIgnored public var mapSecretVault: (any SecretVault)? = nil
     /// Between `closeStore()` and a successful `reopenStore()`: `store` is closed, so no live map may be built over it.
     @ObservationIgnored private var storeClosed = false
+    /// Ruling FW-B6-11 (5): the search's locked-vault notice was raised in the current locked period.
+    @ObservationIgnored private var searchNoticeRaised = false
 
     /// Plan C: the preview's OPENED slot and its history (per company, `PreviewNavStore`).
     public internal(set) var previewNav = PreviewNav()
@@ -169,7 +171,7 @@ public final class AppModel {
         self.secretVault = secretVault
         self.clock = clock
         self.liveChanges = LiveChanges(store: store)
-        self.search = SearchModel(store: store)
+        self.search = SearchModel(store: store, secretVault: secretVault)
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
         self.settings = SettingsModel(store: store)
@@ -255,7 +257,7 @@ public final class AppModel {
             changes = nil
             liveChanges = LiveChanges(store: reopened)
             dropLiveMapController()
-            search = SearchModel(store: reopened)
+            search = SearchModel(store: reopened, secretVault: secretVault)
             backups = BackupsModel(store: reopened, paths: paths)
             access = AccessModel(store: reopened, owner: owner)
             settings = SettingsModel(store: reopened)
@@ -584,7 +586,16 @@ public final class AppModel {
     /// Runs the current search query against the selected company.
     public func runSearch() async {
         guard let companyId = selectedCompanyId else { return }
-        do { try await search.run(companyId: companyId) } catch { errorMessage = "Search failed: \(error)" }
+        do {
+            try await search.run(companyId: companyId)
+            // Ruling FW-B6-11 (5): raised once per locked period, not on every search while the values stay unreadable.
+            if let notice = search.notice {
+                if !searchNoticeRaised { errorMessage = notice }
+                searchNoticeRaised = true
+            } else if !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                searchNoticeRaised = false   // the values were read: the locked period is over
+            }
+        } catch { errorMessage = "Search failed: \(error)" }
     }
 
     /// Opens the hit's conversation, loads back to the message and highlights it.

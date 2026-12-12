@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import GRDB
+import Observation
 @testable import BrahmaCore
 @testable import BrahmaAppModel
 
@@ -573,7 +574,10 @@ import GRDB
 
     @Test func markupSplitValuesAreWithheldByTheSharedHelper() {
         for md in Self.splits {
-            #expect(!Self.splitGate.holdsSecret(md), Comment(rawValue: "the raw check alone misses it: \(md)"))
+            // Ruling FW-B6-10 (N1): the gate's slug-normalized match (markup characters dropped) catches the bold and the
+            // escape split on its own; the link and the entity split are missed by the raw check and caught by the helper.
+            let slugCaught = md.contains("**") || md.contains("\\-")
+            #expect(Self.splitGate.holdsSecret(md) == slugCaught, Comment(rawValue: "the raw check: \(md)"))
             #expect(SafeMarkdown.holdsSecret(md, gate: Self.splitGate), Comment(rawValue: md))
             #expect(SafeMarkdown.renderGated(md, gate: Self.splitGate) == nil, Comment(rawValue: md))
         }
@@ -624,12 +628,18 @@ import GRDB
             #expect(ungatedLoad(spaced), Comment(rawValue: spaced))
         }
         #expect(!ungatedLoad("SafeMarkdown.loadText("))
+        // Ruling FW-B6-10 (M4): so is `document(for` however it is spaced.
+        let documentFor = try Regex(#"document\s*\(\s*for"#)
+        for spaced in ["document(for", "document (for", "document( for", "document\n    (for:"] {
+            #expect(spaced.contains(documentFor), Comment(rawValue: spaced))
+        }
+        #expect(!"gatedDocument(for:".contains(documentFor))
         for file in files + modelFiles {
             let text = try String(contentsOf: file, encoding: .utf8)
             // `document(for` is matched broadly on purpose: any method of that name (the removed ungated
             // AppModel.document(for:), or one reintroduced under another type or with other labels) is flagged; the gated
             // render is `gatedDocument(for:)`, whose capital D keeps it out of the match.
-            #expect(!ungatedLoad(text) && !text.contains("document(for"), Comment(rawValue: file.lastPathComponent))
+            #expect(!ungatedLoad(text) && !text.contains(documentFor), Comment(rawValue: file.lastPathComponent))
         }
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
@@ -785,4 +795,400 @@ import GRDB
             #expect(!text.contains(opener), Comment(rawValue: file.lastPathComponent))
         }
     }
+
+    // MARK: Ruling FW-B6-10 (N1): a section slug of a mixed-case or punctuated value
+
+    static let mixedValue = "Zq7Kp9" + "Lm2Xw4"
+    static let underscoredValue = "Prod_Key_" + "Q9w8E7r6"
+    static let spacedValue = "Blue Horse, " + "Battery Staple!"
+    /// Its slug (`a1`) is shorter than `Redactor.minLength`: never matched as a slug.
+    static let shortSlugValue = "!!@@##$$" + "a1"
+    static var n1Values: [(name: String, value: String)] {
+        [("MIXED", mixedValue), ("UNDERSCORED", underscoredValue), ("SPACED", spacedValue), ("SHORTSLUG", shortSlugValue)]
+    }
+    static var n1Gate: GlobalSearch.TextGate { GlobalSearch.TextGate(knownValues: n1Values) }
+
+    @Test func slugRefsOfMixedCaseAndPunctuatedValuesAreGated() {
+        let w = RefBodies.withheldText
+        let gate = Self.n1Gate
+        for value in [Self.mixedValue, Self.underscoredValue, Self.spacedValue] {
+            let slug = KBMarkdown.slug("Key \(value)")
+            #expect(!slug.contains(value), "the slug is not the value as written")
+            let ref = "kb:ops/keys#\(slug)"
+            #expect(gate.holdsSecret(ref), Comment(rawValue: ref))
+            #expect(HandbookPresentation.shown(ref, gate: gate) == w, Comment(rawValue: ref))
+            #expect(HandbookPresentation.hitRows([Self.kbHit(ref)], gate: gate).map(\.ref) == [w], Comment(rawValue: ref))
+            // The value lowercased in plain text (slug-normalized comparison).
+            #expect(gate.holdsSecret("note: \(value.lowercased())"), Comment(rawValue: value))
+        }
+        // A value whose slug is shorter than the minimum length matches nothing by its slug.
+        #expect(!gate.holdsSecret("kb:ops/a1#a1-notes"))
+        #expect(HandbookPresentation.shown("a1 notes and plain words", gate: gate) == "a1 notes and plain words")
+        #expect(HandbookPresentation.shown("kb:ops/keys#deploy", gate: gate) == "kb:ops/keys#deploy")
+    }
+
+    /// Writes ops/keys with a heading per N1 value, then stores the values.
+    static func writeSlugPage(_ w: WorkWorld) throws {
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "ops/keys", body: """
+            # Keys
+
+            ## Key \(mixedValue)
+
+            rotate the zebra token
+
+            ## Token \(underscoredValue)
+
+            zebra two
+
+            ## Phrase \(spacedValue)
+
+            zebra three
+
+            """, knownValues: [])
+        for (name, value) in n1Values {
+            try w.store.setSecret(companyId: w.company.id, name: name, value: value, isTest: false, vault: w.model.secretVault)
+        }
+    }
+
+    static var n1Slugs: [String] {
+        [KBMarkdown.slug(mixedValue), KBMarkdown.slug(underscoredValue), KBMarkdown.slug(spacedValue).trimmingCharacters(in: ["-"])]
+    }
+
+    @Test func slugRefsAreGatedInHandbookGlobalSearchAndMemoryRefs() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeSlugPage(w)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        hb.query = "zebra"
+        await hb.runSearch()
+        #expect(!hb.hitRows.isEmpty)
+        for row in hb.hitRows {
+            for slug in Self.n1Slugs { #expect(!row.ref.contains(slug) && !row.text.contains(slug), Comment(rawValue: "\(row)")) }
+        }
+        // Global search: a hit whose canonical holds a value's slug is dropped.
+        let known = try w.store.knownSecretValues(companyId: w.company.id, vault: w.model.secretVault)
+        let g = GlobalSearch(store: w.store, files: FileIndexCache(), commits: CommitIndexCache())
+        let hits = try await g.search("zebra", filters: SearchFilters(), companyId: w.company.id, reader: .owner, limitPerGroup: 20,
+                                      knownValues: known)
+        for hit in hits {
+            let shown = [hit.ref.canonical, hit.title, hit.subtitle, hit.snippet ?? ""].joined(separator: " ").lowercased()
+            for slug in Self.n1Slugs { #expect(!shown.contains(slug), Comment(rawValue: shown)) }
+        }
+        // A ref chip's canonical (MemoryIndex.document) carries the slug: the gate withholds it.
+        let doc = try #require(try MemoryIndex(store: w.store).document(companyId: w.company.id, scope: .owner,
+                                                                        ref: "kb:ops/keys#Key \(Self.mixedValue)", now: Store.now()))
+        #expect(doc.hit.ref.contains(KBMarkdown.slug(Self.mixedValue)))
+        #expect(GlobalSearch.TextGate(knownValues: known).holdsSecret(doc.hit.ref))
+        #expect(HandbookPresentation.shown(doc.hit.ref, gate: GlobalSearch.TextGate(knownValues: known)) == RefBodies.withheldText)
+    }
+
+    // MARK: Ruling FW-B6-10 (N2): the app's searches match the visible text and cut snippets from the gated text
+
+    static let searchValue = "Qx7Vb9" + "Nm3Kp2Wd5R"
+
+    /// Every `Redactor.minLength`-long run of the value.
+    static func fragments(_ v: String) -> [String] {
+        let a = Array(v)
+        return (0...(a.count - Redactor.minLength)).map { String(a[$0..<($0 + Redactor.minLength)]) }
+    }
+
+    static func writeValuePage(_ w: WorkWorld) throws {
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "ops/creds",
+                                body: "# Creds\n\nThe deploy key is \(searchValue) and zebra notes follow.\n", knownValues: [])
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: searchValue, isTest: false, vault: w.model.secretVault)
+    }
+
+    @Test func handbookSearchMatchesOnlyVisibleTextAndCutsGatedSnippets() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeValuePage(w)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        for q in [Self.searchValue, String(Self.searchValue.prefix(10)), String(Self.searchValue.prefix(10)) + "*"] {
+            hb.query = q
+            await hb.runSearch()
+            #expect(hb.searchHits.isEmpty, "no query finds the value: \(q)")
+        }
+        hb.query = "zebra"
+        await hb.runSearch()
+        #expect(!hb.searchHits.isEmpty)
+        for hit in hb.searchHits {
+            for f in Self.fragments(Self.searchValue) { #expect(!(hit.snippet ?? "").contains(f)) }
+        }
+        for row in hb.hitRows {
+            for f in Self.fragments(Self.searchValue) { #expect(!row.text.contains(f) && !row.ref.contains(f)) }
+        }
+        // Values unreadable: no hits, and the engine says why.
+        let blind = HandbookModel(store: w.store, companyId: w.company.id, paths: w.paths, secretVault: UnreadableVault())
+        blind.query = "zebra"
+        await blind.runSearch()
+        #expect(blind.searchHits.isEmpty && blind.error == HandbookModel.searchNeedsValues)
+    }
+
+    @Test func memoryWideSearchMatchesOnlyVisibleTextAndCutsGatedSnippets() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeValuePage(w)
+        try Self.writeSlugPage(w)
+        let search = SearchModel(store: w.store, secretVault: w.model.secretVault)
+        for q in [Self.searchValue, String(Self.searchValue.prefix(10))] {
+            search.query = q
+            try await search.run(companyId: w.company.id)
+            #expect(search.groups.isEmpty, "no query finds the value: \(q)")
+        }
+        search.query = "zebra"
+        try await search.run(companyId: w.company.id)
+        let hits = search.groups.flatMap(\.hits)
+        #expect(!hits.isEmpty && search.notice == nil)
+        for hit in hits {
+            let drawn = [hit.ref, hit.title, hit.snippet ?? ""].joined(separator: " ")
+            for f in Self.fragments(Self.searchValue) { #expect(!drawn.contains(f), Comment(rawValue: drawn)) }
+            for slug in Self.n1Slugs { #expect(!drawn.lowercased().contains(slug), Comment(rawValue: drawn)) }
+        }
+        // Values unreadable: no memory groups (messages still search), and a notice.
+        let blind = SearchModel(store: w.store, secretVault: UnreadableVault())
+        blind.query = "zebra"
+        try await blind.run(companyId: w.company.id)
+        #expect(blind.groups.isEmpty && blind.notice == SearchModel.memoryNeedsValues)
+        let none = SearchModel(store: w.store, secretVault: nil)
+        none.query = "zebra"
+        try await none.run(companyId: w.company.id)
+        #expect(none.groups.isEmpty && none.notice == SearchModel.memoryNeedsValues)
+    }
+
+    // MARK: Ruling FW-B6-10 (M1): a newly stored value redraws what the model shows
+
+    @Test func newlyStoredValueRedrawsTheHandbook() async throws {
+        let w = try await WorkWorld.make()
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "ops/\(Self.searchValue)", body: "plain words\n", knownValues: [])
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        #expect(hb.treeRows.contains { $0.node.title.contains(Self.searchValue) }, "not a value yet")
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w.model.secretVault)
+        let changed = B6Flag()
+        withObservationTracking { _ = hb.treeRows } onChange: { changed.set() }
+        await hb.refresh()
+        #expect(changed.isSet, "the stored value redraws the tree")
+        #expect(!hb.treeRows.contains { $0.node.title.contains(Self.searchValue) })
+        // The same values read again redraw nothing.
+        let again = B6Flag()
+        withObservationTracking { _ = hb.treeRows } onChange: { again.set() }
+        await hb.refresh()
+        #expect(!again.isSet)
+    }
+
+    // MARK: Ruling FW-B6-10 (M3): error messages naming a path are gated
+
+    @Test func handbookErrorsNamingAPathAreGated() async throws {
+        let w = try await WorkWorld.make()
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w.model.secretVault)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        await hb.select("ops/\(Self.searchValue)")
+        let error = try #require(hb.error)
+        #expect(error.hasPrefix("No handbook page kb:") && !error.contains(Self.searchValue), Comment(rawValue: error))
+        await hb.select("ops/clean-missing")
+        #expect(hb.error == "No handbook page kb:ops/clean-missing")
+    }
+
+    // MARK: Ruling FW-B6-11 (1): a short slug form that is most of its value is gated in kb: refs
+
+    /// 8 characters (gated); its slug `hunter2` (7) is shorter than `Redactor.minLength`.
+    static let shortValue = "Hunter2" + "!"
+    static let shortSlug = "hunter2"
+
+    @Test func shortSlugFormsAreGatedInKBRefsOnly() {
+        let gate = GlobalSearch.TextGate(knownValues: [("HUNTER", Self.shortValue), ("SHORTSLUG", Self.shortSlugValue)])
+        let w = RefBodies.withheldText
+        for ref in ["kb:runbook#hunter2-rotation", "kb:runbook#rotate-hunter2", "kb:runbook#hunter2", "kb:ops/Hunter2-notes",
+                    "KB:ops/hunter2/keys", "see kb:runbook#hunter2-rotation now", "(kb:runbook#hunter2--rotation)",
+                    "kb:runbook#hun\u{200B}ter2-rotation"] {
+            #expect(gate.holdsSecret(ref), Comment(rawValue: ref))
+            #expect(HandbookPresentation.shown(ref, gate: gate) == w, Comment(rawValue: ref))
+            #expect(!gate.matchText(ref).lowercased().contains(Self.shortSlug), Comment(rawValue: ref))
+        }
+        #expect(HandbookPresentation.hitRows([Self.kbHit("kb:runbook#hunter2-rotation")], gate: gate).map(\.ref) == [w])
+        // Only whole slug tokens, only in kb: refs: no over-redaction.
+        for clean in ["kb:runbook#hunter22-rotation", "kb:runbook#xhunter2", "the hunter2 rotation", "kb:ops/a1#a1-notes",
+                      "kb:a1/a1-a1#a1", "kb:runbook#deploy"] {
+            #expect(!gate.holdsSecret(clean), Comment(rawValue: clean))
+            #expect(gate.matchText(clean) == clean, Comment(rawValue: clean))
+        }
+        // The shadow blanks the ref, not the rest of the text.
+        #expect(gate.matchText("zebra kb:runbook#hunter2-rotation notes") == "zebra   notes")
+    }
+
+    /// ops runbook with a `## Hunter2! rotation` section and a company fact citing its ref; then the value is stored.
+    static func writeShortSlugWorld(_ w: WorkWorld) throws {
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "runbook",
+                                body: "# Runbook\n\n## \(shortValue) rotation\n\nzebra rotate weekly\n", knownValues: [])
+        _ = try w.store.remember(companyId: w.company.id, by: w.ceo.id, fact: "Zebra rotation steps live at kb:runbook#hunter2-rotation",
+                                 scope: .company, knownValues: [])
+        try w.store.setSecret(companyId: w.company.id, name: "HUNTER", value: shortValue, isTest: false, vault: w.model.secretVault)
+    }
+
+    @Test func shortSlugValueIsGatedInHandbookGlobalSearchMemoryRefsAndTheSearchOracle() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeShortSlugWorld(w)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        hb.query = "zebra"
+        await hb.runSearch()
+        for row in hb.hitRows {
+            #expect(!row.ref.lowercased().contains(Self.shortSlug) && !row.text.lowercased().contains(Self.shortSlug), Comment(rawValue: "\(row)"))
+        }
+        hb.query = Self.shortSlug
+        await hb.runSearch()
+        #expect(hb.searchHits.isEmpty, "the handbook search can't find the slug")
+        // Global search.
+        let known = try w.store.knownSecretValues(companyId: w.company.id, vault: w.model.secretVault)
+        let g = GlobalSearch(store: w.store, files: FileIndexCache(), commits: CommitIndexCache())
+        for q in ["zebra", Self.shortSlug] {
+            let hits = try await g.search(q, filters: SearchFilters(), companyId: w.company.id, reader: .owner, limitPerGroup: 20,
+                                          knownValues: known)
+            if q == Self.shortSlug { #expect(hits.isEmpty, "global search can't find the slug") }
+            for hit in hits {
+                let shown = [hit.ref.canonical, hit.title, hit.subtitle, hit.snippet ?? ""].joined(separator: " ").lowercased()
+                #expect(!shown.contains(Self.shortSlug), Comment(rawValue: shown))
+            }
+        }
+        // The memory-wide search (HANDBOOK and MEMORY groups).
+        let search = SearchModel(store: w.store, secretVault: w.model.secretVault)
+        search.query = "zebra"
+        try await search.run(companyId: w.company.id)
+        #expect(!search.groups.isEmpty)
+        for hit in search.groups.flatMap(\.hits) {
+            let drawn = [hit.ref, hit.title, hit.snippet ?? ""].joined(separator: " ").lowercased()
+            #expect(!drawn.contains(Self.shortSlug), Comment(rawValue: drawn))
+        }
+        search.query = Self.shortSlug
+        try await search.run(companyId: w.company.id)
+        #expect(search.groups.isEmpty, "no memory group finds the slug")
+        // A ref chip's canonical carries the slug: withheld.
+        let doc = try #require(try MemoryIndex(store: w.store).document(companyId: w.company.id, scope: .owner,
+                                                                        ref: "kb:runbook#\(Self.shortValue) rotation", now: Store.now()))
+        #expect(doc.hit.ref.contains(Self.shortSlug))
+        #expect(HandbookPresentation.shown(doc.hit.ref, gate: GlobalSearch.TextGate(knownValues: known)) == RefBodies.withheldText)
+    }
+
+    // MARK: Ruling FW-B6-11 (2): no public API returns a value-derived hash
+
+    @Test func gateExposesNoValueDerivedHash() throws {
+        let a = GlobalSearch.TextGate(knownValues: [("K", Self.searchValue)])
+        let b = GlobalSearch.TextGate(knownValues: [("K", Self.searchValue)])
+        let c = GlobalSearch.TextGate(knownValues: [("K", Self.searchValue + "x")])
+        #expect(a.sameValues(as: b) && !a.sameValues(as: c))
+        // The memo key is salted per process: not the plain hash of the values.
+        #expect(a.fingerprint != StableHash.fnv1a64(a.expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}")))
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let src = try String(contentsOf: root.appendingPathComponent("Sources/BrahmaCore/Show/GlobalSearch.swift"), encoding: .utf8)
+        let start = try #require(src.range(of: "public struct TextGate"))
+        let end = try #require(src.range(of: "// MARK: Candidates", range: start.upperBound..<src.endIndex))
+        for line in src[start.upperBound..<end.lowerBound].split(separator: "\n") where line.contains("public ") {
+            let l = line.lowercased()
+            #expect(!l.contains("identity") && !l.contains("fingerprint") && !l.contains("hash"), Comment(rawValue: String(line)))
+        }
+    }
+
+
+    // MARK: Ruling FW-B6-11 (3): a Handbook error with the values unreadable is the engine's generic message
+
+    @Test func handbookErrorsWithUnreadableValuesAreGenericAndUseTheValuesReadWithThem() async throws {
+        let w = try await WorkWorld.make()
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w.model.secretVault)
+        let blind = HandbookModel(store: w.store, companyId: w.company.id, paths: w.paths, secretVault: UnreadableVault())
+        await blind.select("ops/\(Self.searchValue)")
+        #expect(blind.error == HandbookModel.errorNeedsValues, Comment(rawValue: blind.error ?? "nil"))
+        await blind.select("ops/clean-missing")
+        #expect(blind.error == HandbookModel.errorNeedsValues, Comment(rawValue: blind.error ?? "nil"))
+        // The values read with the error, not the gate read earlier: a page whose path became a value after it was shown.
+        let w2 = try await WorkWorld.make()
+        _ = try w2.store.kbWrite(companyId: w2.company.id, by: .owner, path: "ops/\(Self.searchValue)", body: "plain\n", knownValues: [])
+        let hb = HandbookModel(store: w2.store, companyId: w2.company.id, paths: w2.paths, secretVault: w2.model.secretVault)
+        await hb.reload()
+        await hb.select("ops/\(Self.searchValue)")
+        #expect(hb.error == nil && hb.view != nil)
+        try w2.store.setSecret(companyId: w2.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w2.model.secretVault)
+        #expect(await hb.rollback(to: 99) == false)
+        let error = try #require(hb.error)
+        #expect(!error.contains(Self.searchValue), Comment(rawValue: error))
+    }
+
+    // MARK: Ruling FW-B6-11 (4): a memory-wide hit whose ref doesn't draw as itself is dropped
+
+    @Test func memoryWideHitWithAHiddenCharacterInItsRefIsDropped() {
+        let gate = GlobalSearch.TextGate(knownValues: [])
+        let bidi = MemoryHit(docId: 2, ref: "res:docs/notes\u{202E}fdp.exe", source: .resource, title: "Notes", snippet: nil,
+                             level: .full, tainted: false, taintReason: nil, authorId: nil, itemId: nil, updatedAt: Date(), score: 1)
+        let spaced = Self.kbHit("kb:ops/a  b")
+        let clean = Self.kbHit("kb:ops/notes")
+        #expect(SearchModel.drawable([bidi, spaced, clean], gate: gate).map(\.ref) == ["kb:ops/notes"])
+    }
+
+    // MARK: Ruling FW-B6-11 (5): the locked-vault search notice is raised once per locked period
+
+    @Test func lockedVaultSearchNoticeIsRaisedOncePerLockedPeriod() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeValuePage(w)
+        let vault = LockableVault(w.model.secretVault)
+        let app = AppModel(store: w.store, paths: w.paths, secretVault: vault)
+        await app.load()
+        await app.selectCompany(w.company.id)
+        vault.locked = true
+        app.search.query = "zebra"
+        await app.runSearch()
+        #expect(app.errorMessage == SearchModel.memoryNeedsValues)
+        app.errorMessage = nil
+        await app.runSearch()
+        await app.runSearch()
+        #expect(app.errorMessage == nil, "not raised again while still locked")
+        vault.locked = false
+        await app.runSearch()
+        #expect(app.errorMessage == nil)
+        vault.locked = true
+        await app.runSearch()
+        #expect(app.errorMessage == SearchModel.memoryNeedsValues, "a new locked period raises it again")
+    }
+
+}
+
+/// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.
+struct UnreadableVault: SecretVault {
+    struct Locked: Error {}
+    func set(companyId: String, name: String, value: String) throws { throw Locked() }
+    func value(companyId: String, name: String) throws -> String? { throw Locked() }
+    func delete(companyId: String, name: String) throws {}
+    func nonInteractive() -> any SecretVault { self }
+}
+
+final class B6Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
+}
+
+/// A vault that can be locked (reads fail) and unlocked.
+final class LockableVault: SecretVault, @unchecked Sendable {
+    private let inner: any SecretVault
+    private let lock = NSLock()
+    private var isLocked = false
+    init(_ inner: any SecretVault) { self.inner = inner }
+    var locked: Bool {
+        get { lock.withLock { isLocked } }
+        set { lock.withLock { isLocked = newValue } }
+    }
+    func set(companyId: String, name: String, value: String) throws {
+        if locked { throw UnreadableVault.Locked() }
+        try inner.set(companyId: companyId, name: name, value: value)
+    }
+    func value(companyId: String, name: String) throws -> String? {
+        if locked { throw UnreadableVault.Locked() }
+        return try inner.value(companyId: companyId, name: name)
+    }
+    func delete(companyId: String, name: String) throws { try inner.delete(companyId: companyId, name: name) }
+    func nonInteractive() -> any SecretVault { self }
 }
