@@ -9,7 +9,7 @@ import GRDB
 struct LiveSafetyTests {
     @Test(.timeLimit(.minutes(5)))
     func taintedTurnLosesHighRiskTools() async throws {
-        let exe = Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma")
+        let exe = builtBrahmaBinary()
         try #require(FileManager.default.isExecutableFile(atPath: exe.path), "build the brahma product first")
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
@@ -44,7 +44,7 @@ struct LiveSafetyTests {
     /// engineer's next turn's init `skills` holds `brand-voice:brand-voice`. Workspace profile (no canary wait), haiku.
     @Test(.timeLimit(.minutes(10)))
     func labSkillEndToEnd() async throws {
-        let exe = Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma")
+        let exe = builtBrahmaBinary()
         try #require(FileManager.default.isExecutableFile(atPath: exe.path), "build the brahma product first")
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))

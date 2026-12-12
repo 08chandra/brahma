@@ -21,7 +21,22 @@ func tempDir() throws -> URL {
 
 // MARK: owner key helpers for CLI subprocess tests
 
-func brahmaExecutableURL() -> URL { Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma") }
+/// The built `brahma` binary. The classic build puts the resource bundle beside it; the Swift Build backend (Swift 6.4+)
+/// nests the bundle in `BrahmaCoreTests.xctest/Contents/Resources`, so walk up until a directory holds `brahma`.
+func brahmaExecutableURL() -> URL { builtBrahmaBinary() }
+
+/// Where the build put `brahma`. Live tests (real Keychain, gated by `BRAHMA_LIVE`) call this directly so the
+/// file-store lint in `NoKeychainTests` keeps applying to every `brahmaExecutableURL()` launcher.
+func builtBrahmaBinary() -> URL {
+    let start = Bundle.module.bundleURL.deletingLastPathComponent()
+    var dir = start
+    for _ in 0..<5 {
+        let candidate = dir.appending(path: "brahma")
+        if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
+        dir = dir.deletingLastPathComponent()
+    }
+    return start.appending(path: "brahma")
+}
 
 /// The data home the `brahma` test helpers use for a temp dir.
 func ownerPaths(_ home: URL) -> BrahmaPaths {
