@@ -30,6 +30,46 @@ import Foundation
         return Set(regex.matches(in: code, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) })
     }
 
+    /// F7: the module's lowercase live symbols a migration could call without naming a capitalized type: free functions and
+    /// top-level constants, and the members of the module's extensions on the allowed types (`Database`, `String`, …).
+    static func liveLowercaseSymbols(_ files: [(path: String, text: String)]) -> Set<String> {
+        let decl = try! NSRegularExpression(pattern: #"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|private|fileprivate|nonisolated(?:\(unsafe\))?|static|mutating|@discardableResult)\s+)*(?:func|var|let)\s+([a-z_][A-Za-z0-9_]*)"#)
+        let ext = try! NSRegularExpression(pattern: #"^(?:(?:public|internal|private|fileprivate)\s+)*extension\s+([A-Za-z_][A-Za-z0-9_]*)"#)
+        var out: Set<String> = []
+        for file in files where !URL(fileURLWithPath: file.path).lastPathComponent.hasPrefix("Migrations") {
+            var inAllowedExtension = false
+            for line in stripLiterals(Array(file.text)).components(separatedBy: "\n") {
+                let ns = line as NSString
+                let whole = NSRange(location: 0, length: ns.length)
+                if let m = ext.firstMatch(in: line, range: whole) {
+                    inAllowedExtension = allowed.contains(ns.substring(with: m.range(at: 1))); continue
+                }
+                if line.hasPrefix("}") { inAllowedExtension = false; continue }
+                let topLevel = !line.hasPrefix(" ")
+                let member = inAllowedExtension && line.hasPrefix("    ") && !line.hasPrefix("     ")
+                guard topLevel || member else { continue }
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                let tns = trimmed as NSString
+                if let m = decl.firstMatch(in: trimmed, range: NSRange(location: 0, length: tns.length)) {
+                    out.insert(tns.substring(with: m.range(at: 1)))
+                }
+            }
+        }
+        return out
+    }
+
+    /// The lowercase identifiers `source`'s code calls or reads as a member: `name(` or `.name` (comments and literals removed).
+    static func lowercaseUses(_ source: String) -> Set<String> {
+        let code = stripLiterals(Array(source))
+        let regex = try! NSRegularExpression(pattern: #"(?:\.\s*([a-z_][A-Za-z0-9_]*))|(?:\b([a-z_][A-Za-z0-9_]*)\s*\()"#)
+        let ns = code as NSString
+        var out: Set<String> = []
+        for m in regex.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
+            for k in 1...2 where m.range(at: k).location != NSNotFound { out.insert(ns.substring(with: m.range(at: k))) }
+        }
+        return out
+    }
+
     /// `chars` with `//` and `/* */` comments and the text of `"…"` and `"""…"""` literals replaced by spaces.
     private static func stripLiterals(_ chars: [Character]) -> String {
         var out = ""
@@ -90,6 +130,42 @@ import Foundation
                 Issue.record("\(file.path): migration code names \(token), which is live code; use a literal or a migration-local copy")
             }
         }
+    }
+
+    /// F7: a lowercase live call (a free function, or the module's extension on `Database` / `String`) is live code too.
+    @Test func migrationsCallNoLowercaseLiveCode() throws {
+        let module = try EngineGitGuardTests.sources(under: "Sources/BrahmaCore")
+        let live = Self.liveLowercaseSymbols(module)
+        #expect(live.contains("leftPadded") && live.contains("closeDescriptor"), "the scan finds the module's symbols: \(live.sorted())")
+        for file in try Self.migrationFiles() {
+            for name in Self.lowercaseUses(file.text).intersection(live).sorted() {
+                Issue.record("\(file.path): migration code calls \(name), which is live code; use a literal or a migration-local copy")
+            }
+        }
+    }
+
+    @Test func lintCatchesLowercaseLiveCall() {
+        let module: [(path: String, text: String)] = [
+            ("Sources/BrahmaCore/X.swift", """
+                func helper(_ x: Int) -> Int { x }
+                public let table = "t"
+                extension Database {
+                    func liveInsert() throws {}
+                    static func liveStatic() {}
+                }
+                extension String {
+                    var shouted: String { uppercased() }
+                }
+                extension Agent {
+                    func notAllowedType() {}
+                }
+                """),
+            ("Sources/BrahmaCore/Store/Migrations+X.swift", "func migrationLocal() {}"),
+        ]
+        let live = Self.liveLowercaseSymbols(module)
+        #expect(live == ["helper", "table", "liveInsert", "liveStatic", "shouted"])
+        let migration = #"m.registerMigration("x") { db in try db.liveInsert(); _ = helper(1); _ = "a".shouted; _ = Database.liveStatic; try db.execute(sql: "helper(2)") }"#
+        #expect(Self.lowercaseUses(migration).intersection(live) == ["liveInsert", "helper", "shouted", "liveStatic"])
     }
 
     @Test func migrationIdentifiersAreUnique() throws {
