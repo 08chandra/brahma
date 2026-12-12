@@ -26,11 +26,16 @@ struct FileBodyView: View {
     /// Ruling FW-B6-6: renders a Markdown file only when neither its text nor its rendered text holds a stored value
     /// (`AppModel.renderGatedMarkdown`); nil withholds it. The default withholds every Markdown file (fail closed).
     var renderMarkdown: @MainActor (String) async -> AttributedString? = { _ in nil }
+    /// Plan G4 (H4): the company's current gate. A table's or a text file's decoded text is gated whole at render against it
+    /// (a value stored after the copy was made withholds it), and its cells and lines are drawn through it. The default
+    /// withholds both (fail closed).
+    var gate: DisplayGate = .unread
 
     init(body: FileBody, provenance: Provenance, builtBy: String = "", publishedBy: String = "",
          phoneFrameOverride: Bool? = nil, onPhoneFrame: ((Bool) -> Void)? = nil, scripts: Bool = false,
-         renderMarkdown: @escaping @MainActor (String) async -> AttributedString? = { _ in nil }) {
+         renderMarkdown: @escaping @MainActor (String) async -> AttributedString? = { _ in nil }, gate: DisplayGate = .unread) {
         self.renderMarkdown = renderMarkdown
+        self.gate = gate
         self.file = body
         self.provenance = provenance
         self.builtBy = builtBy
@@ -38,13 +43,6 @@ struct FileBodyView: View {
         self.phoneFrameOverride = phoneFrameOverride
         self.onPhoneFrame = onPhoneFrame
         self.scripts = scripts
-    }
-
-    /// Stats the file (never reads it) and shows it.
-    init(url: URL, kind: ArtifactKind, root: URL, provenance: Provenance, builtBy: String = "", publishedBy: String = "",
-         phoneFrameOverride: Bool? = nil, onPhoneFrame: ((Bool) -> Void)? = nil, scripts: Bool = false) {
-        self.init(body: FileBody.make(url: url, kind: kind, root: root), provenance: provenance, builtBy: builtBy, publishedBy: publishedBy,
-                  phoneFrameOverride: phoneFrameOverride, onPhoneFrame: onPhoneFrame, scripts: scripts)
     }
 
     private var isAgentMade: Bool {
@@ -79,11 +77,11 @@ struct FileBodyView: View {
             case .image:
                 ImagePreviewView(url: file.url, card: card)
             case .table:
-                CSVFileView(url: file.url)
+                CSVFileView(url: file.url, gate: gate)
             case .fileCard:
                 card
             case .text:
-                TextFileView(url: file.url)
+                TextFileView(url: file.url, gate: gate)
             case .gltf:
                 // Only gltf/glb ≤ 20 MB arrive here (`FileBody.make`); the mesh is parsed in process by the bounds-checked loader.
                 ModelPreviewView(url: file.url)
@@ -104,6 +102,8 @@ enum FileLoad<T> {
 
     static var timedOut: FileLoad { .failed(title: PreviewBodies.cantShowTitle, detail: PreviewBodies.tookTooLong) }
     static var unreadable: FileLoad { .failed(title: PreviewBodies.cantShowTitle, detail: "it couldn't be read") }
+    /// Plan G4: the text holds a stored value, or the values can't be read.
+    static var withheld: FileLoad { .failed(title: FileWithheld.title, detail: FileWithheld.detail) }
     static func tooLarge(_ maxBytes: Int) -> FileLoad {
         .failed(title: PreviewBodies.cantShowTitle, detail: "it is larger than \(ByteCount.string(Int64(maxBytes)))")
     }
@@ -118,10 +118,24 @@ enum FileLoad<T> {
             return .timedOut
         } catch RendererCaps.FileReadFailure.tooLarge {
             return .tooLarge(maxBytes)
+        } catch is FileWithheld {
+            return .withheld
         } catch {
             return .unreadable
         }
     }
+}
+
+/// Plan G4 (H4): thrown by a parse whose decoded text the gate holds (`FileLoad.withheld`).
+struct FileWithheld: Error {
+    static let title = "WITHHELD"
+    static let detail = "This file holds one of your stored values, or they can't be read, so it isn't shown."
+}
+
+/// A renderer's load is redone when the file or the gate changes (Plan G4).
+struct GateTaskKey: Hashable {
+    var url: URL
+    var gate: String
 }
 
 /// `FileLoad.failed` as the body: the empty-state title and reason.
@@ -345,6 +359,7 @@ private struct MarkdownFileView: View {
 /// 4 KB): a `bg3` header row, then dense rows; a `TRUNCATED` chip when the parser left anything out.
 private struct CSVFileView: View {
     let url: URL
+    let gate: DisplayGate
     @State private var load: FileLoad<CSVTable>?
 
     static let cellWidth: CGFloat = 140
@@ -362,11 +377,15 @@ private struct CSVFileView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BrahmaTheme.bg2)
-        .task(id: url) {
+        .task(id: GateTaskKey(url: url, gate: gate.fingerprint)) {
             load = nil
             let separator: Character = ArtifactKind.ext(of: url.lastPathComponent) == "tsv" ? "\t" : ","
+            let gate = self.gate
+            // Plan G4 (H4): the decoded text gated whole at render; a table that holds a value is not parsed at all.
             let result = await FileLoad<CSVTable>.load(url, maxBytes: ArtifactPolicy.maxFileBytes) { data in
-                CSVTable.parse(String(decoding: data, as: UTF8.self), separator: separator)
+                let text = String(decoding: data, as: UTF8.self)
+                if StreamGate.holds(text, gate: gate) { throw FileWithheld() }
+                return CSVTable.parse(text, separator: separator)
             }
             if let result { load = result }
         }
@@ -385,7 +404,7 @@ private struct CSVFileView: View {
                             ForEach(Array(table.rows.enumerated()), id: \.offset) { index, row in
                                 HStack(spacing: 0) {
                                     ForEach(0..<columns, id: \.self) { c in
-                                        Text(verbatim: c < row.count ? row[c] : "")
+                                        GatedText(c < row.count ? gate.show(row[c], multiline: false) : .empty)
                                             .font(BrahmaTheme.monoSmall)
                                             .foregroundStyle(BrahmaTheme.text0)
                                             .lineLimit(1)
@@ -399,7 +418,7 @@ private struct CSVFileView: View {
                         } header: {
                             HStack(spacing: 0) {
                                 ForEach(0..<columns, id: \.self) { c in
-                                    ColumnHeader(c < table.header.count ? table.header[c] : "")
+                                    ColumnHeader(c < table.header.count ? gate.show(table.header[c], multiline: false) : .empty)
                                         .frame(width: Self.cellWidth, alignment: .leading)
                                         .padding(.trailing, BrahmaTheme.spaceS)
                                 }
@@ -435,6 +454,7 @@ private struct CSVFileView: View {
 /// `RendererCaps.truncateLine`, the first `AnsiText.maxLines` shown (the terminal's cap) with a count of what is not.
 private struct TextFileView: View {
     let url: URL
+    let gate: DisplayGate
     @State private var load: FileLoad<TextLines>?
 
     struct TextLines: Sendable {
@@ -454,7 +474,7 @@ private struct TextFileView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(text.shown.enumerated()), id: \.offset) { _, line in
-                                Text(verbatim: line.isEmpty ? " " : line)
+                                GatedText(line.isEmpty ? .engine(" ") : gate.show(line, multiline: false))
                                     .font(BrahmaTheme.monoSmall)
                                     .foregroundStyle(BrahmaTheme.text0)
                                     .textSelection(.enabled)
@@ -480,10 +500,13 @@ private struct TextFileView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BrahmaTheme.bg0)
-        .task(id: url) {
+        .task(id: GateTaskKey(url: url, gate: gate.fingerprint)) {
             load = nil
+            let gate = self.gate
             let result = await FileLoad<TextLines>.load(url, maxBytes: RendererCaps.maxTextBytes) { data in
                 let text = String(decoding: data, as: UTF8.self)
+                // Plan G4 (H4): gated whole at render, against the gate the view has now.
+                if StreamGate.holds(text, gate: gate) { throw FileWithheld() }
                 var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
                 if lines.last?.isEmpty == true { lines.removeLast() }
                 let shown = lines.prefix(AnsiText.maxLines).map { RendererCaps.truncateLine($0) }

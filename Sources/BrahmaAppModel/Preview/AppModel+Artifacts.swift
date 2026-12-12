@@ -6,11 +6,46 @@ extension AppModel {
     public static let artifactDeletedTitle = "ARTIFACT DELETED"
     public static let artifactDeletedNotice = "This artifact was deleted"
 
-    /// The entry file's render mode and size, as the snapshot stat'd it (no view reads a file); a pinned older artifact's body
-    /// was stat'd when it was looked up.
-    public func fileBody(for a: Artifact) -> FileBody? {
-        snapshot.preview.fileBodies[a.id] ?? (pinnedArtifact?.artifact.id == a.id ? pinnedArtifact?.body : nil)
+    /// Plan G4 (H4): what the ARTIFACTS tab's body is memoized by: the artifact, its row's size (4a's copy is written once and
+    /// records no hash) and the company's gate token, so a value stored, replaced or removed renders it again.
+    public func artifactBodyKey(_ a: Artifact) -> ArtifactBodyKey {
+        ArtifactBodyKey(artifactId: a.id, bytes: a.bytes, gate: displayGate(for: a.companyId).fingerprint)
     }
+
+    /// Plan G4 (H4): THE body of the ARTIFACTS tab: the `AR-<n>` ref's render (`RefBodies`' `.artifact`: the entry through
+    /// `Store.gatedBytes`, a web artifact's folder staged file by file through it) into a per-open confined copy under
+    /// `renderScratch` (`open-artifact-*`). No workspace URL reaches a view. One body is kept, by `artifactBodyKey`; a new one
+    /// removes the last one's copy. Unread values, a missing owner or any refusal: `.unavailable` with the engine's words.
+    public func artifactBody(_ a: Artifact) async -> RefBody {
+        let gate = await freshDisplayGate(for: a.companyId)
+        let key = ArtifactBodyKey(artifactId: a.id, bytes: a.bytes, gate: gate.fingerprint)
+        if let memo = artifactBodyMemo, memo.key == key { return memo.body }
+        func unavailable(_ text: String) -> RefBody {
+            RefBody(header: RefHeader(title: "", subtitle: "", chips: [], actions: []), content: .unavailable(text))
+        }
+        guard gate.isRead else { return unavailable(RefBodies.withheldText) }
+        artifactBodyGeneration += 1
+        let generation = artifactBodyGeneration
+        let store = self.store, companyId = a.companyId, number = a.number
+        let body: RefBody
+        do {
+            let ctx = try await renderContext(companyId: companyId, scratchPrefix: Self.artifactScratchPrefix)
+            let resolved = try await Task.detached { try store.resolveRef(WorkRef(kind: .artifact, id: String(number)), for: .owner, companyId: companyId) }.value
+            body = try await RefBodies.body(for: resolved, store: store, companyId: companyId, context: ctx, via: nil)
+        } catch {
+            body = unavailable(RefBodies.unavailableText)
+        }
+        // A later request (another artifact, a new gate) wins; this one's copy is left for the next clean.
+        guard generation == artifactBodyGeneration else { return body }
+        if let old = artifactBodyMemo?.body, case .file(let fb, _) = old.content, fb.root.path.hasPrefix(renderScratch.path) {
+            try? FileManager.default.removeItem(at: fb.root)
+        }
+        artifactBodyMemo = (key, body)
+        return body
+    }
+
+    /// Where the tab's copies go under `renderScratch` (removed with the rest at launch).
+    nonisolated static let artifactScratchPrefix = "open-artifact"
 
     /// Shows this artifact in the ARTIFACTS tab. An owner's pick supersedes any lookup still running (`openArtifact`).
     public func selectArtifact(_ a: Artifact) {
@@ -37,10 +72,7 @@ extension AppModel {
         let store = self.store
         do {
             let found = try await Task.detached { () -> PinnedArtifact? in
-                guard let company = try store.company(id: companyId),
-                      let a = try store.artifact(companyId: companyId, number: number) else { return nil }
-                let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
-                return PinnedArtifact(artifact: a, body: PreviewBodies.fileBody(a, workspace: workspace))
+                try store.artifact(companyId: companyId, number: number).map { PinnedArtifact(artifact: $0) }
             }.value
             applyLookup(found, number: number, companyId: companyId, generation: generation)
         } catch {
@@ -89,6 +121,11 @@ extension AppModel {
         guard deleted == true else { return }
         if selectedArtifactId == a.id { selectedArtifactId = nil }
         if pinnedArtifact?.artifact.id == a.id { pinnedArtifact = nil }
+        // Plan G4: the tab's confined copy of it goes too.
+        if let memo = artifactBodyMemo, memo.key.artifactId == a.id {
+            if case .file(let fb, _) = memo.body.content, fb.root.path.hasPrefix(renderScratch.path) { try? FileManager.default.removeItem(at: fb.root) }
+            artifactBodyMemo = nil
+        }
         artifactNotice = nil
         phoneFrameOverride[a.id] = nil
         scriptEnabledArtifacts.remove(a.id)
@@ -172,10 +209,17 @@ extension AppModel {
     }
 }
 
-/// An artifact older than the snapshot's newest ones, looked up by number, with its body stat'd off-main.
+/// An artifact older than the snapshot's newest ones, looked up by number (its body is `AppModel.artifactBody`'s, Plan G4).
 struct PinnedArtifact: Equatable, Sendable {
     var artifact: Artifact
-    var body: FileBody
+}
+
+/// Plan G4: the ARTIFACTS tab body's memo key (`AppModel.artifactBodyKey`).
+public struct ArtifactBodyKey: Hashable, Sendable {
+    public var artifactId: String // not drawn
+    public var bytes: Int64
+    /// The company's `DisplayGate.fingerprint` (an opaque token).
+    public var gate: String // not drawn
 }
 
 struct OpenAPIKey: Hashable, Sendable {

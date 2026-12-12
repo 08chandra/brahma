@@ -58,12 +58,6 @@ extension PreviewBodies {
         }
     }
 
-    /// An artifact's body: its stored path is relative to the workspace, so both the entry URL and the navigation root are
-    /// joined with it. Stats the entry file; parses nothing.
-    public static func fileBody(_ a: Artifact, workspace: URL) -> FileBody {
-        FileBody.make(url: a.entryURL(workspace: workspace), kind: a.kind, root: a.directory(workspace: workspace))
-    }
-
     /// A ran CLI demo: its sealed output (agent-controlled; the view runs it through `AnsiText`) under "exit <n> · <sha7>".
     static func terminal(state: PreviewState?, tail: (String?, Int) -> [String], gate: DisplayGate) -> PreviewBody {
         let footer = [state?.message, state?.commit.map { String($0.prefix(7)) }].compactMap { $0 }.joined(separator: " · ")

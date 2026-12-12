@@ -42,13 +42,10 @@ import GRDB
         #expect(w.model.snapshot.preview.artifacts.map(\.id) == [a.id])
         #expect(w.model.previewTabs.map(\.title) == ["ARTIFACTS"])
         #expect(w.model.previewBody == .artifact(a, all: [a]))
-        // The stored path is relative to the workspace: the file body is rooted in the workspace's copy.
-        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
-        let body = try #require(w.model.fileBody(for: a))
-        #expect(a.storedPath == ".brahma/artifacts/1-thing")
-        #expect(body.root == ws.appending(path: a.storedPath, directoryHint: .isDirectory))
-        #expect(a.entryFile == "thing.html")
-        #expect(body.url == body.root.appending(path: a.entryFile, directoryHint: .notDirectory))
+        // Plan G4: the body is the AR-1 render, a confined copy under the render scratch (never the workspace's copy).
+        #expect(a.storedPath == ".brahma/artifacts/1-thing" && a.entryFile == "thing.html")
+        guard case .file(let body, _) = await w.model.artifactBody(a).content else { Issue.record("no file body"); return }
+        #expect(body.root.path.hasPrefix(w.model.renderScratch.path) && body.url.lastPathComponent == a.entryFile)
         #expect(body.mode == .web && body.bytes == 11)
 
         w.model.selectArtifact(a)
@@ -57,6 +54,8 @@ import GRDB
         #expect(w.model.errorMessage == nil)
         #expect(w.model.snapshot.preview.artifacts.isEmpty && w.model.previewTabs.isEmpty)
         #expect(w.model.selectedArtifactId == nil)
+        // The workspace copy is gone, and so is the tab's confined copy of it.
+        #expect(!FileManager.default.fileExists(atPath: URL(fileURLWithPath: w.company.workspacePath).appending(path: a.storedPath).path))
         #expect(!FileManager.default.fileExists(atPath: body.root.path))
     }
 
@@ -206,9 +205,7 @@ import GRDB
         #expect(w.model.errorMessage == nil)
         #expect(w.model.selectedArtifactId == "ar3" && w.model.selectedPreviewTab == PreviewTabID.artifacts)
         #expect(w.model.previewBody == .artifact(all[2], all: newest + [all[2]]))
-        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
-        let body = try #require(w.model.fileBody(for: all[2]))
-        #expect(body.root == ws.appending(path: ".brahma/artifacts/3-thing", directoryHint: .isDirectory) && body.mode == .web && body.bytes == 0)
+        #expect(w.model.pinnedArtifact?.artifact == all[2])
         #expect(w.model.previewTabs.count == 1, "the pin adds no tab")
         // Only a number the company never used is "No artifact"; the pin stays.
         await w.model.openArtifact(number: 99)
@@ -314,7 +311,7 @@ import GRDB
         let notice = "This artifact was deleted"
         await w.model.openArtifact(number: 3)
         #expect(w.model.previewBody == .artifact(all[2], all: newest + [all[2]]))
-        #expect(w.model.fileBody(for: all[2]) != nil && w.model.artifactNotice == nil)
+        #expect(w.model.pinnedArtifact != nil && w.model.artifactNotice == nil)
         // The CLI (or anything but this app) removes the row: the next refresh unpins it and says so beside the list. The body
         // falls back to the newest artifact, so the list and the picker stay and the owner can reach every other artifact.
         try Self.deleteRow(w, id: "ar3")
@@ -322,7 +319,7 @@ import GRDB
         #expect(w.model.artifactNotice == notice)
         #expect(w.model.previewBody == .artifact(all[24], all: newest))
         #expect(w.model.previewBody(forTab: PreviewTabID.artifacts) == .artifact(all[24], all: newest))
-        #expect(w.model.pinnedArtifact == nil && w.model.selectedArtifactId == nil && w.model.fileBody(for: all[2]) == nil)
+        #expect(w.model.pinnedArtifact == nil && w.model.selectedArtifactId == nil)
         #expect(w.model.previewTabs.map(\.title) == ["ARTIFACTS"], "the tab is still there")
         // It is not sticky: another refresh keeps it only while nothing is selected …
         await w.refresh()
@@ -358,8 +355,7 @@ import GRDB
         let web = try w.store.upsertPreviewSurface(companyId: w.company.id, by: .owner,
                                                    PreviewDraft(name: "web", run: "npm start", url: "http://127.0.0.1:{port}/"))
         await w.refresh()
-        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
-        let stale = PinnedArtifact(artifact: all[2], body: PreviewBodies.fileBody(all[2], workspace: ws))
+        let stale = PinnedArtifact(artifact: all[2])
         // A lookup for AR-3 is running (its generation captured); the owner clicks the WEB chip meanwhile.
         let generation = w.model.artifactSelectionGeneration
         w.model.selectPreviewTab(PreviewTabID.surface(web.id))
@@ -378,8 +374,7 @@ import GRDB
         var all: [Artifact] = []
         for n in 1...25 { all.append(try Self.insertArtifact(w, number: n)) }
         await w.refresh()
-        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
-        let stale = PinnedArtifact(artifact: all[2], body: PreviewBodies.fileBody(all[2], workspace: ws))
+        let stale = PinnedArtifact(artifact: all[2])
         // The owner picked AR-25 while the lookup for AR-3 ran: the generation moved on, so the result is dropped (no pin, no
         // selection change, no error).
         let generation = w.model.artifactSelectionGeneration
@@ -400,7 +395,7 @@ import GRDB
         await w.model.openArtifact(number: 4)
         let fourth = w.model.artifactSelectionGeneration
         #expect(fourth > before && w.model.selectedArtifactId == "ar4")
-        let staleTwo = PinnedArtifact(artifact: all[1], body: PreviewBodies.fileBody(all[1], workspace: ws))
+        let staleTwo = PinnedArtifact(artifact: all[1])
         w.model.applyLookup(staleTwo, number: 2, companyId: w.company.id, generation: before)
         #expect(w.model.selectedArtifactId == "ar4" && w.model.pinnedArtifact?.artifact.id == "ar4", "the earlier request's late result loses")
         await w.model.openArtifact(number: 5)

@@ -161,6 +161,12 @@ public enum RefBodies {
                 // M10: the entry file's bytes through the gate (`renderRef` → `gatedBytes`), copied for 4a's `FileBody`; never the
                 // workspace folder itself.
                 let r = try render()
+                // Plan G4 (H4): a web artifact's page loads its folder's other files too, so each is staged through `gatedBytes`.
+                if let n = Int(ref.id), let a = try store.artifact(companyId: companyId, number: n),
+                   a.kind == .html || (a.kind == .image && ArtifactKind.ext(of: a.entryFile) == "svg"),
+                   !r.data.prefix(OpenRefLimits.binarySniffBytes).contains(0) {
+                    return try artifactWebBody(r, artifact: a, resolved: resolved, header: header, store: store, ctx: ctx)
+                }
                 return try fileBody(r, resolved: resolved, header: header, ctx: ctx, gate: gate)
             case .diff:
                 // C6b: in the OPENED tab a live item diff is the changes model's (one stream, the read recorded here); the inspector
@@ -306,6 +312,79 @@ public enum RefBodies {
         var actions: [RefAction]? = nil
         if resolved.ref.kind == .resource, resolved.state == .redacted { actions = defaultActions(for: resolved) + [.viewOriginal] }
         return RefBody(header: header([], false, false, actions), content: .file(body, provenance: renderProvenance(resolved)))
+    }
+
+    /// Plan G4 (H4): a web artifact (HTML, SVG) as a per-open confined copy of its whole folder: the entry from `renderRef` (already
+    /// through the gate), every other regular file read through `SafeFS` (no link followed) and passed through `Store.gatedBytes`,
+    /// within `ArtifactPolicy`'s caps. Dot files, links and anything not a regular file are left out. Any refusal (a stored value, a
+    /// pattern that can't be redacted here, an unscannable PDF, a cap) refuses the whole artifact with the gate's words.
+    static func artifactWebBody(_ r: RefRender, artifact a: Artifact, resolved: ResolvedRef, header: ([RefChip], Bool, Bool, [RefAction]?) -> RefHeader,
+                                store: Store, ctx: RefRenderContext) throws -> RefBody {
+        guard let company = try store.company(id: a.companyId) else { throw WorkError.notFound(unavailableText) }
+        let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
+        let folder = workspace.appending(path: a.storedPath, directoryHint: .isDirectory)
+        let entry = a.entryFile.split(separator: "/").map(String.init)
+        guard !entry.isEmpty, entry.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw WorkError.notFound(unavailableText) }
+        // The folder's regular files, by relative path (lstat: a link is never followed or listed).
+        var files: [[String]] = []
+        if let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
+            for case let url as URL in walker {
+                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
+                let rel = Array(url.standardizedFileURL.pathComponents.dropFirst(folder.standardizedFileURL.pathComponents.count))
+                guard !rel.isEmpty, rel.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }) else { continue }
+                files.append(rel)
+                if files.count > ArtifactPolicy.maxFiles {
+                    throw WorkError.forbidden("\(a.ref) has more than \(ArtifactPolicy.maxFiles) files, so it isn't shown here")
+                }
+            }
+        }
+        let dir = ctx.tempRoot.appending(path: "\(ctx.scratchPrefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        func place(_ rel: [String], _ data: Data) throws {
+            var url = dir
+            for part in rel.dropLast() { url = url.appending(path: part, directoryHint: .isDirectory) }
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let file = url.appending(path: rel[rel.count - 1], directoryHint: .notDirectory)
+            try data.write(to: file, options: [.withoutOverwriting])
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file.path)
+        }
+        do {
+            try place(entry, r.data)
+            let fs = try SafeFS(workspace: workspace, ownHandle: nil)
+            var total = Int64(r.data.count)
+            for rel in files where rel != entry {
+                let data: Data
+                do {
+                    data = try fs.open(workspacePath: "\(a.storedPath)/\(rel.joined(separator: "/"))", maxBytes: ArtifactPolicy.maxFileBytes).readAll()
+                } catch SafeFSError.tooLarge {
+                    throw WorkError.forbidden("a file in \(a.ref) is over the size an artifact file may be, so it isn't shown here")
+                }
+                total += Int64(data.count)
+                guard total <= Int64(ArtifactPolicy.maxFolderBytes) else {
+                    throw WorkError.forbidden("\(a.ref) is over the size an artifact may be, so it isn't shown here")
+                }
+                let ext = ArtifactKind.ext(of: rel[rel.count - 1])
+                let gated = try store.gatedBytes(data, ext: ext, canonical: a.ref, companyId: a.companyId, archives: ctx.archives,
+                                                 knownValues: ctx.knownValues, paths: ctx.paths)
+                // A pattern is redacted only in the entry (`renderRef`); in a file the page loads it refuses the artifact.
+                if case .pattern = gated.verdict {
+                    throw WorkError.forbidden("a file in \(a.ref) holds what looks like a secret, so it isn't shown here")
+                }
+                // A vouched PDF's flattened copy keeps the original's name (the page links to that name).
+                try place(rel, gated.data)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            if let e = error as? WorkError { throw e }
+            throw WorkError.forbidden("\(a.ref) couldn't be read safely, so it isn't shown here")
+        }
+        var url = dir
+        for part in entry.dropLast() { url = url.appending(path: part, directoryHint: .isDirectory) }
+        url = url.appending(path: entry[entry.count - 1], directoryHint: .notDirectory)
+        let body = FileBody.make(url: url, kind: a.kind, root: dir)
+        return RefBody(header: header([], false, false, nil), content: .file(body, provenance: renderProvenance(resolved)))
     }
 
     /// An engine-made file name for the copy: the path's last component for a file (its own characters are never trusted: only

@@ -4,9 +4,9 @@ import BrahmaCore
 import BrahmaAppModel
 
 /// The ARTIFACTS tab (Plan 4a Task 9a): a header with the picker (`AR-<n> <title>`, the ref in mono), the kind chip, the
-/// provenance chip (`BY @<handle>` or `BY YOU`) and "Reveal in Finder", then the artifact's `FileBodyView`. The body's URL
-/// and root come from the model (`AppModel.fileBody(for:)`, the stat'd entry under the company's workspace); never from a
-/// path built here. When the model says a pinned artifact was deleted (`artifactNotice`), that shows beside the picker,
+/// provenance chip (`BY @<handle>` or `BY YOU`) and "Reveal in Finder", then the artifact's body. Plan G4 (H4): the body is
+/// the model's `AR-<n>` render (`AppModel.artifactBody`: the bytes through `Store.gatedBytes` into a per-open confined copy),
+/// redone when the artifact or the company's gate changes; no workspace URL reaches this view. When the model says a pinned artifact was deleted (`artifactNotice`), that shows beside the picker,
 /// with the list and picker still usable. Titles are agent-controlled (`Text(verbatim:)`).
 ///
 /// "Reveal in Finder" (Task 9c fix round 1) reveals the vetted 0600 copy `OpenInHandoff` makes, through the same seam as the
@@ -24,9 +24,14 @@ struct ArtifactPreviewView: View {
     /// Why the entry cannot be revealed right now (engine-written), or nil; re-vetted when the entry changes.
     @State private var revealRefusal: String?
     @State private var revealing = false
+    /// The model's render of `AR-<n>`, and the key it was made for.
+    @State private var rendered: (key: ArtifactBodyKey, body: RefBody)?
+
+    private var key: ArtifactBodyKey { model.artifactBodyKey(artifact) }
 
     private var fileBody: FileBody? {
-        model.fileBody(for: artifact) ?? model.snapshot.preview.workspace.map { PreviewBodies.fileBody(artifact, workspace: $0) }
+        guard let rendered, rendered.key.artifactId == artifact.id, case .file(let fb, _) = rendered.body.content else { return nil }
+        return fb
     }
 
     /// "@eng-1" for an agent's artifact, "you" for the owner's.
@@ -45,18 +50,38 @@ struct ArtifactPreviewView: View {
         VStack(spacing: 0) {
             header
             Hairline()
-            if let fileBody {
-                FileBodyView(body: fileBody, provenance: artifact.provenance, builtBy: byHandle, publishedBy: byHandle,
+            content
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: key) {
+            let key = self.key
+            let body = await model.artifactBody(artifact)
+            if !Task.isCancelled { rendered = (key, body) }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let rendered, rendered.key.artifactId == artifact.id {
+            switch rendered.body.content {
+            case .file(let fb, _):
+                FileBodyView(body: fb, provenance: artifact.provenance, builtBy: byHandle, publishedBy: byHandle,
                              phoneFrameOverride: model.phoneFrameOverride[artifact.id],
                              onPhoneFrame: { model.setPhoneFrame($0, artifactId: artifact.id) },
                              scripts: model.artifactScriptsEnabled(artifact),
-                             renderMarkdown: { await model.renderGatedMarkdown($0) })
-                    .id(artifact.id)
-            } else {
-                MonoEmptyState("NO WORKSPACE", detail: "The company's workspace isn't known yet, so the artifact can't be opened.")
+                             renderMarkdown: { await model.renderGatedMarkdown($0) },
+                             gate: model.displayGate(for: artifact.companyId))
+                    .id(fb.url)
+            case .code(let lines, let firstLine, let highlight, let hasHidden):
+                CodeView(lines: lines, firstLine: firstLine, highlight: highlight, hasHidden: hasHidden)
+            case .unavailable(let text):
+                // The engine's words, already through the gate (`RefBodies`).
+                RefUnavailableView(text: text)
+            default:
+                RefUnavailableView(text: RefBodies.unavailableText)
             }
+        } else {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Header

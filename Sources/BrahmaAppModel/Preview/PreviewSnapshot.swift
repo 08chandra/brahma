@@ -21,8 +21,6 @@ public struct PreviewSnapshot: Equatable, Sendable {
     public var artifacts: [Artifact] = []
     /// The latest sprint demo's rows (the newest sprint that has any).
     public var demos: [PreviewDemo] = []
-    /// Artifact id → its entry file's body, stat'd here so no view reads a file.
-    public var fileBodies: [String: FileBody] = [:]
     /// Surface id → the engine's OpenAPI copy of a running backend (`EngineLayout.previewOpenAPI`), for the model to parse.
     public var openAPICopies: [String: OpenAPICopy] = [:]
     /// Surface id → that copy parsed (laid over by `AppModel.previewForBodies`; empty straight from `load`).

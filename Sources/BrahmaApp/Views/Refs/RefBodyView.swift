@@ -55,7 +55,7 @@ struct RefBodyView: View {
             LiveDiffBody(model: model, key: key, compare: compare, shownAt: opened?.ref.params["at"])
         case .file(let file, let provenance):
             FileBodyView(body: file, provenance: provenance, builtBy: Self.builtBy(provenance, handles: model.handles),
-                         renderMarkdown: { await model.renderGatedMarkdown($0) })
+                         renderMarkdown: { await model.renderGatedMarkdown($0) }, gate: model.displayGate(for: model.selectedCompanyId))
         case .item(let itemId):
             ItemRefBody(model: model, itemId: itemId)
         case .ask(let askId):

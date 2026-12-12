@@ -187,14 +187,7 @@ import BrahmaCore
         let missing = FileBody.make(url: root.appending(path: "missing.glb"), kind: .model3d, root: root)
         #expect(missing.bytes == 0 && missing.mode == .gltf)
 
-        // An artifact's stored path is relative to the workspace: the body's url and root are joined with it.
-        let ws = try tempDir()
-        let a = Self.artifact(1)
-        let body = PreviewBodies.fileBody(a, workspace: ws)
-        #expect(body.root == ws.appending(path: ".brahma/artifacts/1-thing", directoryHint: .isDirectory))
-        #expect(body.url == ws.appending(path: ".brahma/artifacts/1-thing", directoryHint: .isDirectory)
-            .appending(path: "index.html", directoryHint: .notDirectory))
-        #expect(body.mode == .web && body.kind == .html && body.bytes == 0)
+        // Plan G4: an artifact's body is no longer joined with the workspace here (`ArtifactTabGateTests`).
     }
 
     @Test func navigationPolicy() {

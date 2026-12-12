@@ -68,6 +68,9 @@ public final class AppModel {
     public internal(set) var scriptEnabledArtifacts: Set<String> = []
     /// An artifact older than the snapshot's newest ones, opened by `artifact:AR-n` (`openArtifact(number:)`); per company.
     var pinnedArtifact: PinnedArtifact?
+    /// Plan G4: the ARTIFACTS tab's one rendered body and its key (`artifactBody`), and the request counter that keeps the latest.
+    @ObservationIgnored var artifactBodyMemo: (key: ArtifactBodyKey, body: RefBody)?
+    @ObservationIgnored var artifactBodyGeneration = 0
     /// Shown in the ARTIFACTS tab beside the list (never in its place): the pinned artifact was deleted outside the app
     /// (`checkPinnedArtifact`). Cleared by the next artifact pick, tab pick or a refresh that has something selected.
     public internal(set) var artifactNotice: String?
