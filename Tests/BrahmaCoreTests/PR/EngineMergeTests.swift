@@ -806,10 +806,12 @@ import GRDB
     /// branch in a form GitHub acts on — the engine's merges are squashes under the engine's own title and message, whatever
     /// the repository also allows; only the PR's own `Fixes #n` closes an issue.
     @Test func agentClosingKeywordNeverReachesTheDefaultBranch() async throws {
-        for text in ["Fixes #3", "fixes: #3", "CLOSED acme/app#3", "Resolves https://github.com/acme/app/issues/3", "fix GH-3", "x\ncloses #3"] {
+        for text in ["Fixes #3", "fixes: #3", "CLOSED acme/app#3", "Resolves https://github.com/acme/app/issues/3", "fix GH-3", "x\ncloses #3",
+                     "Prefix #3 handling"] {
             #expect(GitHubClosing.mayClose(text), "\(text)")
         }
-        for text in ["Fix the login bug", "Add #hashtag support", "Prefix #3 handling", "Fixtures and closets"] {
+        // Ruling X8-49 (b): no word boundaries, so `Prefix #3 handling` now counts (it only costs the title).
+        for text in ["Fix the login bug", "Add #hashtag support", "Fixtures and closets"] {
             #expect(!GitHubClosing.mayClose(text), "\(text)")
         }
         #expect(MergePullRequest.engineText(key: "APP-1", title: "Fix the login bug", number: 7, tainted: false).title == "APP-1: Fix the login bug (PR 7)")

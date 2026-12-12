@@ -140,7 +140,9 @@ public protocol GitHubAPI: Sendable {
     ///   there (that comment included); no later page is read. With none accepted it reads every page from `since`.
     /// A conformer that cannot read a page it would read throws — it never returns part of the list as if it were all (a
     /// missing marker would post the comment twice).
-    func comments(_ repo: GitHubRepoRef, issue: Int, since: String?,
+    /// - `maxPages` (Ruling X8-49 (d)): a hard cap — a conformer that would read page `maxPages + 1` throws
+    ///   `GitHubAPIError.tooManyPages` instead; the engine then holds the comment and tells the owner.
+    func comments(_ repo: GitHubRepoRef, issue: Int, since: String?, maxPages: Int,
                   until found: @escaping @Sendable (GitHubIssueComment) -> Bool) async throws -> [GitHubIssueComment]
     /// `GET /user`: the login of the account the engine's own token authenticates as (Ruling X8-46). A marker in a comment is
     /// the engine's only when GitHub names this login as its author (anyone who can comment can copy a marker). Throws when it

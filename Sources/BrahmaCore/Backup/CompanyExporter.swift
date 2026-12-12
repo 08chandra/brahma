@@ -32,6 +32,8 @@ public enum CompanyExporter {
     nonisolated(unsafe) public static var globalTables = [
         "rateLimit", "usageState", "engineProbe", "engineHold", "turnCredential",
         "sandboxCanary", "engineStop", "pushLog", "restoreEvent",
+        // Ruling X8-49 (f): the retired repository-keyed engine login (no company column; never travels).
+        "githubLogin",
     ]
 
     /// Trees copied from the company's data directory (`<home>/companies/<companyId>/`). The company's transcripts

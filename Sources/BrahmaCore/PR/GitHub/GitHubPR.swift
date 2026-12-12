@@ -67,4 +67,7 @@ public enum GitHubAPIError: Error, Equatable, Sendable {
     /// GitHub answered with a client error (4xx: validation, not found, forbidden): the call had no effect. A 5xx is not this:
     /// the server may have acted before failing, so a conformer throws something else and the outcome is unknown.
     case rejected(status: Int, message: String)
+    /// Ruling X8-49 (d): a paged read would go past the `maxPages` its caller allowed; nothing of it is returned (a list cut
+    /// short could read as if the engine's own comment were missing).
+    case tooManyPages(cap: Int)
 }

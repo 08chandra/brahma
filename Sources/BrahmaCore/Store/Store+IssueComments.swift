@@ -76,21 +76,41 @@ extension Store {
         }
     }
 
-    /// Ruling X8-46: the login the engine's token posts as on `repo` (`owner/name` lowercased), as learned; nil when unknown.
-    func githubLogin(repo: String) throws -> String? {
-        try writer.read { db in try String.fetchOne(db, sql: "SELECT login FROM githubLogin WHERE repo = ?", arguments: [repo]) }
+    /// Ruling X8-46: the login the company's token posts as on `repo` (`owner/name` lowercased), as learned; nil when unknown.
+    /// Ruling X8-49 (f): keyed by (company, repository) — `githubCompanyLogin`, `"vX5-pr-13"` — since each company has its own
+    /// token; the old repository-keyed `githubLogin` table is no longer read.
+    func githubLogin(companyId: String, repo: String) throws -> String? {
+        try writer.read { db in
+            try String.fetchOne(db, sql: "SELECT login FROM githubCompanyLogin WHERE companyId = ? AND repo = ?", arguments: [companyId, repo])
+        }
+    }
+
+    /// Ruling X8-49 (e): the company's credential generation — bumped by every forget (`forgetGitHubLogins`). A login learned
+    /// over the network is recorded only if the generation read before the call is still current.
+    func githubCredentialGeneration(companyId: String) throws -> Int {
+        try writer.read { db in try Self.githubCredentialGeneration(db, companyId: companyId) }
+    }
+
+    static func githubCredentialGeneration(_ db: Database, companyId: String) throws -> Int {
+        try Int.fetchOne(db, sql: "SELECT generation FROM githubCredentialGeneration WHERE companyId = ?", arguments: [companyId]) ?? 0
     }
 
     /// Ruling X8-46: records the login GitHub named for the engine's own POST, or that `GET /user` answered — never a login read
-    /// off anyone else's comment. The latest wins (a reconnect under another account).
-    func recordGitHubLogin(repo: String, login: String, now: Date) throws {
+    /// off anyone else's comment. The latest wins (a reconnect under another account). Ruling X8-49 (e): `generation` is the
+    /// company's credential generation read before the call that learned it; if the credential changed since (the login was
+    /// forgotten while the call was out), nothing is recorded and false is returned — the login may be the old token's. Nil
+    /// (tests, a fixture): the current generation.
+    @discardableResult
+    func recordGitHubLogin(companyId: String, repo: String, login: String, generation: Int? = nil, now: Date) throws -> Bool {
         let login = login.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !login.isEmpty else { return }
-        try writer.write { db in
+        guard !login.isEmpty else { return false }
+        return try writer.write { db in
+            if let generation, try Self.githubCredentialGeneration(db, companyId: companyId) != generation { return false }
             try db.execute(sql: """
-                INSERT INTO githubLogin (repo, login, learnedAt) VALUES (?, ?, ?)
-                ON CONFLICT(repo) DO UPDATE SET login = excluded.login, learnedAt = excluded.learnedAt
-                """, arguments: [repo, login, now])
+                INSERT INTO githubCompanyLogin (companyId, repo, login, learnedAt) VALUES (?, ?, ?, ?)
+                ON CONFLICT(companyId, repo) DO UPDATE SET login = excluded.login, learnedAt = excluded.learnedAt
+                """, arguments: [companyId, repo, login, now])
+            return true
         }
     }
 
@@ -116,6 +136,24 @@ extension Store {
                 + "item because one was closed; check with the owner whether the work is still wanted"
             try recordItemEvent(db: db, item: item, actor: "system", kind: .edited, text: text, alsoNotify: [owner], onlyAlsoNotify: true,
                                 taintedOverride: false, now: now)
+        }
+    }
+
+    /// Ruling X8-49 (d): one owner alert per comment record whose read-back hit `PRLandingMachine.commentPageCap` (an issue
+    /// flooded with comments since the record): the comment is held until the owner acts (deletes the flood, or posts the
+    /// status themselves and abandons nothing else).
+    func raiseCommentReadCapped(_ comment: IssueComment, repo: GitHubRepoRef, cap: Int, now: Date = Store.now()) throws {
+        try writer.write { db in
+            let reason = "issue-comment-read-capped:\(comment.requestId)"
+            let pending = try Ask.filter(Column("companyId") == comment.companyId && Column("kind") == AskKind.engineAlert
+                                         && Column("status") == AskStatus.pendingOwner.rawValue
+                                         && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
+            guard pending == 0 else { return }
+            let key = try WorkItem.fetchOne(db, key: comment.itemId)?.key ?? "an item"
+            let text = "Issue sync-back: \(repo.owner)/\(repo.name) issue #\(comment.issueNumber) has more than \(cap) pages of comments "
+                + "since Brahma's status comment for \(key) was recorded, so Brahma cannot tell whether it already posted it. The "
+                + "comment is held (never posted blind) until the issue's comments fit again."
+            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: comment.companyId)
         }
     }
 }

@@ -150,9 +150,12 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         lock.withLock { repos[repo]?.issues.first { $0.number == number && !$0.isPullRequest }?.state }
     }
 
-    /// The issue numbers GitHub's closing keywords name in one commit message (`Fixes #3`, `closes: #4`, any case).
+    /// The issue numbers GitHub's closing keywords name in one commit message, any case, as GitHub reads them (Ruling X8-49
+    /// (g): the fake is never weaker than GitHub): `Fixes #3`, `closes: #4`, `fixes acme/app#5` (any repository: the fake closes
+    /// that number here, stronger than GitHub), `Resolves https://github.com/acme/app/issues/6`, `fix GH-7`.
     static func closingReferences(_ message: String) -> [Int] {
-        let regex = try! NSRegularExpression(pattern: #"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#([0-9]+)"#)
+        let regex = try! NSRegularExpression(pattern: #"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"#
+            + #"(?:#|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#|https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/|gh-)([0-9]+)"#)
         return regex.matches(in: message, range: NSRange(message.startIndex..., in: message)).compactMap { match in
             Range(match.range(at: 1), in: message).flatMap { Int(message[$0]) }
         }
@@ -446,7 +449,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
 
     /// `GET /issues/{n}/comments?since=`, oldest first, page by page until the page holding a comment `found` accepts (Task 9
     /// follow-up). Page 1 is logged as `GET …/comments`, later ones as `GET …/comments page=<n>`.
-    func comments(_ repo: GitHubRepoRef, issue: Int, since: String?,
+    func comments(_ repo: GitHubRepoRef, issue: Int, since: String?, maxPages: Int,
                   until found: @escaping @Sendable (GitHubIssueComment) -> Bool) async throws -> [GitHubIssueComment] {
         let floor = since.flatMap { ISO8601DateFormatter().date(from: $0) }
         lock.withLock { commentSinces.append(since) }
@@ -464,6 +467,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
             }
             read += batch
             if !more || batch.contains(where: found) { return read }
+            if page >= maxPages { throw GitHubAPIError.tooManyPages(cap: maxPages) }
             page += 1
         }
     }

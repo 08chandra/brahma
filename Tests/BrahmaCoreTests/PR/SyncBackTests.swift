@@ -232,7 +232,7 @@ import GRDB
         var comments = s.comments(7)
         #expect(comments.count == 2 && s.posts().count == 1, "\(comments)")
         #expect(row.state == .posted && row.commentId == comments.last?.id && comments.last?.user == "brahma-bot", "\(row)")
-        #expect(try s.store.githubLogin(repo: "acme/app") == "brahma-bot", "learned from the engine's own POST")
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == "brahma-bot", "learned from the engine's own POST")
 
         // An unknown outcome with forged markers beside it (another login; no author named): neither is carried.
         let lost = try s.start(try s.imported(8, "Lost"))
@@ -252,7 +252,7 @@ import GRDB
         #expect(row.state == .posted && comments.count == 3 && row.commentId == comments.last?.id && comments.last?.user == "brahma-bot")
 
         // The marker in the engine's own comment (the login's case aside) is carried: no second POST.
-        try s.store.recordGitHubLogin(repo: "acme/app", login: "Brahma-Bot", now: Self.t0)
+        try s.store.recordGitHubLogin(companyId: s.company.id, repo: "acme/app", login: "Brahma-Bot", now: Self.t0)
         let mine = try s.start(try s.imported(9, "Mine"))
         s.github.failNextComment(.lostResponse)
         await s.sync()
@@ -277,7 +277,7 @@ import GRDB
         await s.sync()
         var row = try s.row(item, .pickedUp)
         #expect(row.state == .pending, "\(row)")
-        let learned = try s.store.githubLogin(repo: "acme/app")
+        let learned = try s.store.githubLogin(companyId: s.company.id, repo: "acme/app")
         #expect(s.github.requests.contains("GET /user") && learned == nil)
         await s.sync()
         row = try s.row(item, .pickedUp)
@@ -514,7 +514,7 @@ import GRDB
     @Test func commentReadIsBoundedAndStopsAtTheEnginesComment() async throws {
         let s = try World()
         s.github.setCommentPageSize(2)
-        try s.store.recordGitHubLogin(repo: "acme/app", login: "brahma-bot", now: Self.t0)   // the stop judges by the recorded login
+        try s.store.recordGitHubLogin(companyId: s.company.id, repo: "acme/app", login: "brahma-bot", now: Self.t0)   // the stop judges by the recorded login
         func reads(_ issue: Int) -> [String] { s.github.requests.filter { $0.hasPrefix("GET /repos/acme/app/issues/\(issue)/comments") } }
         let old = Date(timeIntervalSince1970: 1_000_000_000)
         let item = try s.start(try s.imported(7, "Flooded"))
@@ -547,6 +547,33 @@ import GRDB
                          "GET /repos/acme/app/issues/8/comments page=3"], "\(pass)")
     }
 
+    /// Ruling X8-49 (d): the read-back has a hard page cap. An issue flooded past it holds the comment — no POST, nothing read
+    /// as missing — and the owner is told once.
+    @Test func floodedIssueHoldsTheCommentAndTellsTheOwner() async throws {
+        let s = try World()
+        s.github.setCommentPageSize(2)
+        let item = try s.start(try s.imported(7, "Flooded"))
+        let flood = 2 * PRLandingMachine.commentPageCap + 1
+        for n in 0..<flood { s.github.addComment(Self.repo, issue: 7, user: "mallory", body: "flood \(n)") }
+        func reads() -> [String] { s.github.requests.filter { $0.hasPrefix("GET /repos/acme/app/issues/7/comments") } }
+        func alerts() throws -> Int {
+            try s.count("SELECT COUNT(*) FROM ask WHERE kind = 'engineAlert' AND subjectId LIKE '%issue-comment-read-capped%'")
+        }
+        await s.sync()
+        let row = try s.row(item, .pickedUp)
+        #expect(row.state == .pending && s.posts().isEmpty, "\(row)")
+        #expect(row.lastError?.contains("more than \(PRLandingMachine.commentPageCap) pages") == true, "\(row.lastError ?? "")")
+        #expect(reads().count == PRLandingMachine.commentPageCap, "never past the cap: \(reads())")
+        #expect(try alerts() == 1)
+        await s.sync()
+        #expect(try alerts() == 1, "told once")
+        #expect(s.posts().isEmpty)
+        // The flood gone (the owner deleted it): the comment goes out.
+        s.github.update(Self.repo) { $0.issueComments[7] = [] }
+        await s.sync()
+        #expect(try s.row(item, .pickedUp).state == .posted && s.posts().count == 1)
+    }
+
     /// Minor 1: a record a restore may have dropped and the engine made again (the item predates the latest restore, the record
     /// postdates it) reads back from the item's creation, so a comment posted before the restore is still found.
     @Test func readFloorReachesBackOverARestore() throws {
@@ -570,19 +597,19 @@ import GRDB
     @Test func credentialChangeForgetsTheLearnedLogin() throws {
         let s = try World()
         let vault = MemoryVault()
-        try s.store.recordGitHubLogin(repo: "acme/app", login: "brahma-bot", now: Self.t0)
+        try s.store.recordGitHubLogin(companyId: s.company.id, repo: "acme/app", login: "brahma-bot", now: Self.t0)
         try s.store.setSecret(companyId: s.company.id, name: "OTHER_API_KEY", value: "other-value-0123456789", isTest: false, vault: vault)
-        #expect(try s.store.githubLogin(repo: "acme/app") == "brahma-bot")
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == "brahma-bot")
         try s.store.setSecret(companyId: s.company.id, name: LandingSwitch.tokenSecretName, value: "token-one-0123456789", isTest: false, vault: vault)
-        #expect(try s.store.githubLogin(repo: "acme/app") == nil, "set")
-        try s.store.recordGitHubLogin(repo: "acme/app", login: "brahma-bot", now: Self.t0)
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == nil, "set")
+        try s.store.recordGitHubLogin(companyId: s.company.id, repo: "acme/app", login: "brahma-bot", now: Self.t0)
         try s.store.setSecret(companyId: s.company.id, name: LandingSwitch.tokenSecretName, value: "token-two-0123456789", isTest: false, vault: vault)
-        #expect(try s.store.githubLogin(repo: "acme/app") == nil, "replaced")
-        try s.store.recordGitHubLogin(repo: "acme/app", login: "brahma-bot", now: Self.t0)
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == nil, "replaced")
+        try s.store.recordGitHubLogin(companyId: s.company.id, repo: "acme/app", login: "brahma-bot", now: Self.t0)
         try s.store.deleteSecret(companyId: s.company.id, name: "OTHER_API_KEY", vault: vault)
-        #expect(try s.store.githubLogin(repo: "acme/app") == "brahma-bot")
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == "brahma-bot")
         try s.store.deleteSecret(companyId: s.company.id, name: LandingSwitch.tokenSecretName, vault: vault)
-        #expect(try s.store.githubLogin(repo: "acme/app") == nil, "removed")
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == nil, "removed")
     }
 
     /// Minor 4: the key and request id must be of the engine's shape to the very end — a trailing line break (which ICU's `$`
@@ -630,6 +657,44 @@ import GRDB
         #expect(!PRLandingMachine.carries(GitHubIssueComment(id: 1, body: other, userLogin: "brahma-bot"), comment, engineLogin: "brahma-bot"))
     }
 
+    /// Ruling X8-49 (e): a login learned by a call already out when the credential changed is never recorded — the generation
+    /// read before the call no longer matches — and the machine counts no marker that pass; (f) logins are per company.
+    @Test func staleLoginAfterACredentialChangeIsNotRecorded() async throws {
+        let s = try World()
+        let vault = MemoryVault()
+        let before = try s.store.githubCredentialGeneration(companyId: s.company.id)
+        try s.store.setSecret(companyId: s.company.id, name: LandingSwitch.tokenSecretName, value: "token-one-0123456789", isTest: false, vault: vault)
+        #expect(try s.store.githubCredentialGeneration(companyId: s.company.id) > before)
+        #expect(!(try s.store.recordGitHubLogin(companyId: s.company.id, repo: "acme/app", login: "old-bot", generation: before, now: Self.t0)))
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == nil)
+        let now = try s.store.githubCredentialGeneration(companyId: s.company.id)
+        #expect(try s.store.recordGitHubLogin(companyId: s.company.id, repo: "acme/app", login: "new-bot", generation: now, now: Self.t0))
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == "new-bot")
+
+        // (f) Another company's login for the same repository is its own; its credential change leaves this one alone.
+        let other = try s.store.createCompany(name: "Other", goal: "x", workspacesRoot: try tempDir())
+        try s.store.recordGitHubLogin(companyId: other.id, repo: "acme/app", login: "other-bot", now: Self.t0)
+        #expect(try s.store.githubLogin(companyId: other.id, repo: "acme/app") == "other-bot")
+        try s.store.setSecret(companyId: other.id, name: LandingSwitch.tokenSecretName, value: "token-other-0123456789", isTest: false, vault: vault)
+        #expect(try s.store.githubLogin(companyId: other.id, repo: "acme/app") == nil)
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == "new-bot")
+
+        // Through the machine: `GET /user` answers while the owner replaces the token — the answer is not recorded.
+        try s.sql("DELETE FROM githubCompanyLogin")
+        let item = try s.start(try s.imported(7, "Race"))
+        s.github.addComment(Self.repo, issue: 7, user: "brahma-bot", body: IssueComment.marker("\(item.id)-picked-up"))
+        s.github.setViewer("brahma-bot", shownOnPost: false)   // nothing is learned from the POST this pass
+        let store = s.store, companyId = s.company.id
+        s.github.onRequest { path in
+            guard path == "GET /user" else { return }
+            try? store.setSecret(companyId: companyId, name: LandingSwitch.tokenSecretName, value: "token-three-0123456789", isTest: false, vault: vault)
+        }
+        await s.sync()
+        s.github.onRequest(nil)
+        #expect(s.github.requests.contains("GET /user"))
+        #expect(try s.store.githubLogin(companyId: s.company.id, repo: "acme/app") == nil, "a login learned under the old token")
+    }
+
     /// Restore (Ruling 36: the persisted request ids): live wins, snapshot-only records are dropped.
     @Test func restoreKeepsTheLiveCommentRecords() throws {
         let env = try BackupEnv()
@@ -645,16 +710,17 @@ import GRDB
             return row
         }
         let posted = try record("posted later", .sending), gone = try record("gone", .pending)
-        try env.store.recordGitHubLogin(repo: "acme/app", login: "old-bot", now: Self.t0)
-        try env.store.recordGitHubLogin(repo: "acme/gone", login: "gone-bot", now: Self.t0)
+        try env.store.recordGitHubLogin(companyId: acme.id, repo: "acme/app", login: "old-bot", now: Self.t0)
+        try env.store.recordGitHubLogin(companyId: acme.id, repo: "acme/gone", login: "gone-bot", now: Self.t0)
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
         try env.store.writer.write { db in
             try db.execute(sql: "UPDATE issueComment SET state = 'posted', commentId = 5 WHERE requestId = ?", arguments: [posted.requestId])
             try db.execute(sql: "DELETE FROM issueComment WHERE requestId = ?", arguments: [gone.requestId])
-            try db.execute(sql: "DELETE FROM githubLogin WHERE repo = 'acme/gone'")
+            try db.execute(sql: "DELETE FROM githubCompanyLogin WHERE repo = 'acme/gone'")
         }
-        try env.store.recordGitHubLogin(repo: "acme/app", login: "new-bot", now: Self.t0)
+        try env.store.recordGitHubLogin(companyId: acme.id, repo: "acme/app", login: "new-bot", now: Self.t0)
+        let before = try env.store.githubCredentialGeneration(companyId: acme.id)
         try env.store.close()
         _ = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -662,7 +728,11 @@ import GRDB
         #expect(rows.map(\.requestId) == [posted.requestId], "\(rows)")
         #expect(rows.first?.state == .posted && rows.first?.commentId == 5)
         // Ruling X8-46: the engine's login per repository is the live one; one only the snapshot knew is not restored.
-        #expect(try restored.githubLogin(repo: "acme/app") == "new-bot")
-        #expect(try restored.githubLogin(repo: "acme/gone") == nil)
+        #expect(try restored.githubLogin(companyId: acme.id, repo: "acme/app") == "new-bot")
+        #expect(try restored.githubLogin(companyId: acme.id, repo: "acme/gone") == nil)
+        // Ruling X8-49 (e): a login learned by a call that went out before the restore is never recorded after it.
+        #expect(try restored.githubCredentialGeneration(companyId: acme.id) > before)
+        #expect(!(try restored.recordGitHubLogin(companyId: acme.id, repo: "acme/app", login: "stale-bot", generation: before, now: Self.t0)))
+        #expect(try restored.githubLogin(companyId: acme.id, repo: "acme/app") == "new-bot")
     }
 }

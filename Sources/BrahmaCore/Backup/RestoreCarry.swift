@@ -282,6 +282,8 @@ struct RestoreCarry {
             if try db.tableExists("issueComment") { try db.execute(sql: "DELETE FROM issueComment") }
             // Ruling X8-46: no engine login is known any more; the next read-back learns it again (`GET /user`).
             if try db.tableExists("githubLogin") { try db.execute(sql: "DELETE FROM githubLogin") }
+            // Ruling X8-49 (e, f): nor any company's; every credential generation moves on, so nothing learned before counts.
+            try forgetEveryGitHubLogin(db, live: nil)
             try markEveryOpenItemsCommits(db, now: now)
             try recordRestoreEpochs(db, now: now, gitTempRoot: gitTempRoot)
             notes.append("the current database could not be read (\(Store.flat(why, max: 160))): every grant was revoked and every "
@@ -472,10 +474,16 @@ struct RestoreCarry {
         try keepNarrowerPRActionApprovals(live, into: db)
         try keepLiveIssueComments(live, into: db)
         // Ruling X8-46: the engine's GitHub login per repository is the live database's (never one only the snapshot knew).
-        if try db.tableExists("githubLogin") {
-            try db.execute(sql: "DELETE FROM githubLogin")
-            for (repo, row) in live.githubLogins.sorted(by: { $0.key < $1.key }) {
-                try db.execute(sql: "INSERT INTO githubLogin (repo, login, learnedAt) VALUES (?, ?, ?)", arguments: [repo, row.login, row.learnedAt])
+        if try db.tableExists("githubLogin") { try db.execute(sql: "DELETE FROM githubLogin") }
+        // Ruling X8-49 (e, f): per company, the live database's logins (never one only the snapshot knew), for companies the
+        // restored database has; every generation moves past both databases' (a learning call out during the restore is void).
+        try forgetEveryGitHubLogin(db, live: live)
+        if try db.tableExists("githubCompanyLogin") {
+            for (key, row) in live.githubLogins.sorted(by: { $0.key < $1.key }) {
+                let (companyId, repo) = Settings.split(key)
+                guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM company WHERE id = ?)", arguments: [companyId]) == true else { continue }
+                try db.execute(sql: "INSERT INTO githubCompanyLogin (companyId, repo, login, learnedAt) VALUES (?, ?, ?, ?)",
+                               arguments: [companyId, repo, row.login, row.learnedAt])
             }
         }
         if try db.tableExists("trustedLogin") {
@@ -531,6 +539,25 @@ struct RestoreCarry {
     /// Plan X8 Task 9 (Ruling 36, `issueComment`): live wins, snapshot-only records are dropped; a record made after the snapshot
     /// is kept when the snapshot has its item. A comment owed again (its record gone) is made with the same request id and reads
     /// the issue for its marker before any POST, so a restore never posts a comment twice.
+    /// Ruling X8-49 (e, f): empties `githubCompanyLogin` and sets every company's credential generation past the restored
+    /// database's and the live one's (`live` nil: the live database could not be read), so a login being learned while the
+    /// restore ran is never recorded.
+    static func forgetEveryGitHubLogin(_ db: Database, live: Settings?) throws {
+        guard try db.tableExists("githubCompanyLogin"), try db.tableExists("githubCredentialGeneration") else { return }
+        try db.execute(sql: "DELETE FROM githubCompanyLogin")
+        var restored: [String: Int] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT companyId, generation FROM githubCredentialGeneration") {
+            restored[row["companyId"] as String] = row["generation"] as Int
+        }
+        for companyId in try String.fetchAll(db, sql: "SELECT id FROM company ORDER BY id") {
+            let next = max(restored[companyId] ?? 0, live?.githubGenerations[companyId] ?? 0) + 1
+            try db.execute(sql: """
+                INSERT INTO githubCredentialGeneration (companyId, generation) VALUES (?, ?)
+                ON CONFLICT(companyId) DO UPDATE SET generation = excluded.generation
+                """, arguments: [companyId, next])
+        }
+    }
+
     static func keepLiveIssueComments(_ live: Settings, into db: Database) throws {
         guard try db.tableExists("issueComment") else { return }
         for restored in try IssueComment.fetchAll(db) {
@@ -904,8 +931,10 @@ extension RestoreCarry {
         var prActionApprovals: [String: PRActionApproval] = [:]
         /// Plan X8 Task 9: request id → the status comment's record (`keepLiveIssueComments`: live wins).
         var issueComments: [String: IssueComment] = [:]
-        /// Ruling X8-46: repository → the engine's GitHub login there, as learned (live wins).
+        /// Ruling X8-46 / X8-49 (f): `<companyId>|<repo>` → the engine's GitHub login there, as learned (live wins).
         var githubLogins: [String: (login: String, learnedAt: Date)] = [:]
+        /// Ruling X8-49 (e): company → its credential generation.
+        var githubGenerations: [String: Int] = [:]
 
         /// What a restore compares of an issue link (`IssueLink` without its poll state).
         struct IssueLinkSetting: Equatable {
@@ -990,9 +1019,14 @@ extension RestoreCarry {
             if try db.tableExists("issueComment") {
                 s.issueComments = Dictionary(try IssueComment.fetchAll(db).map { ($0.requestId, $0) }, uniquingKeysWith: { a, _ in a })
             }
-            if try db.tableExists("githubLogin") {
-                for row in try Row.fetchAll(db, sql: "SELECT repo, login, learnedAt FROM githubLogin") {
-                    s.githubLogins[row["repo"] as String] = (row["login"] as String, row["learnedAt"] as Date)
+            if try db.tableExists("githubCompanyLogin") {
+                for row in try Row.fetchAll(db, sql: "SELECT companyId, repo, login, learnedAt FROM githubCompanyLogin") {
+                    s.githubLogins["\(row["companyId"] as String)|\(row["repo"] as String)"] = (row["login"] as String, row["learnedAt"] as Date)
+                }
+            }
+            if try db.tableExists("githubCredentialGeneration") {
+                for row in try Row.fetchAll(db, sql: "SELECT companyId, generation FROM githubCredentialGeneration") {
+                    s.githubGenerations[row["companyId"] as String] = row["generation"] as Int
                 }
             }
             if try db.tableExists("ownerSettings"), try db.columns(in: "ownerSettings").contains(where: { $0.name == "autoMerge" }) {

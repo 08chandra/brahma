@@ -44,11 +44,16 @@ public struct PRActionCard: Equatable, Sendable {
     /// The `merge-pr` card (Plan X8 Task 5): the PR, its title (agent-influenced), the head commit the merge pins, the base, the
     /// method, GitHub's `mergeable_state`, and — as GitHub reports them — the check runs on the head and the approvals (reviewer
     /// logins shown). Check names and logins are outside text: quoted as such, never instructions.
+    /// Ruling X8-49 (c): the card shows the whole commit title (`MergePullRequest.maxTitle`), never a cut of it.
+    static let commitTitleMax = MergePullRequest.maxTitle
+
     /// The commit text a merge sends (Rulings 47 and X8-47: always the engine's own).
     static func commitText(_ merge: PRActionDigest.Merge, tainted: Bool) -> String {
         guard let title = merge.commitTitle else { return "" }
-        if tainted, merge.commitMessage == title { return " · commit title and message: \(Store.flat(title, max: 120)) (the item carries outside content)" }
-        return " · commit title: \(Store.flat(title, max: 220)) · commit message: \(Store.flat(merge.commitMessage ?? "", max: 120)) (Brahma's own text)"
+        if tainted, merge.commitMessage == title {
+            return " · commit title and message: \(Store.flat(title, max: commitTitleMax)) (the item carries outside content)"
+        }
+        return " · commit title: \(Store.flat(title, max: commitTitleMax)) · commit message: \(Store.flat(merge.commitMessage ?? "", max: 120)) (Brahma's own text)"
     }
 
     public static func mergePR(item: WorkItem, repo: GitHubRepoRef, pr: GitHubPR, merge: PRActionDigest.Merge, checks: [GitHubCheckRun],

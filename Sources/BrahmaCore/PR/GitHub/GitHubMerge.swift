@@ -19,14 +19,17 @@ public enum MergeMethod: String, Codable, CaseIterable, Sendable {
 /// GitHub's closing keywords (Ruling X8-47): `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`,
 /// `resolved`, any case, followed by an issue reference (`#3`, `owner/repo#3`, an issue URL, `GH-3`).
 public enum GitHubClosing {
-    private static let keyword = #"(?i)(?<![A-Za-z0-9_])(close[sd]?|fix(e[sd])?|resolve[sd]?)(?![A-Za-z0-9_])"#
+    /// Ruling X8-49 (b): no word boundaries — `hotfixes #3` counts too; over-matching only costs the engine's title.
+    private static let keyword = #"(?i)(close|fix|resolve)"#
     private static let reference = #"(?i)(#|/|gh-[0-9])"#
 
-    /// Whether GitHub could read `text` as closing an issue. Deliberately broad: any closing keyword anywhere together with
-    /// anything that could be an issue reference anywhere (`#`, a `/`, `GH-<digit>`) counts, so no spelling GitHub accepts
-    /// (`Fixes: #3`, `fixes o/r#3`, a URL) slips through; `Fix the login bug` does not.
+    /// Whether GitHub could read `text` as closing an issue. Deliberately broad: any closing keyword anywhere (inside a word too)
+    /// together with anything that could be an issue reference anywhere (`#`, a `/`, `GH-<digit>`) counts, so no spelling GitHub
+    /// accepts (`Fixes: #3`, `fixes o/r#3`, a URL) slips through; `Fix the login bug` does not. Judged on the compatibility form
+    /// with format characters dropped (Ruling X8-49 (b)): `cloſes`, `ﬁxes`, `clo<ZWSP>ses` and a fullwidth `＃` are caught.
     public static func mayClose(_ text: String) -> Bool {
-        text.range(of: keyword, options: .regularExpression) != nil && text.range(of: reference, options: .regularExpression) != nil
+        let t = PRBody.dropFormat(text.precomposedStringWithCompatibilityMapping)
+        return t.range(of: keyword, options: .regularExpression) != nil && t.range(of: reference, options: .regularExpression) != nil
     }
 }
 
@@ -56,15 +59,46 @@ public struct MergePullRequest: Equatable, Sendable, Encodable {
     /// message the engine's fixed sentence. Each text is the first of its candidates `GitHubClosing.mayClose` finds nothing in
     /// (the title without the item's title, then without the key; the bare `(untrusted)`): neither can ever close an issue —
     /// only the PR's own `Fixes #n` (its body) does.
+    ///
+    /// Ruling X8-49 (a): the item's title is cleaned first — format characters (bidi controls, zero-width) dropped, every skip-CI
+    /// token removed (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, `skip-checks: true`: GitHub
+    /// would skip the default branch's workflows for the squash), white space one space — then flattened to 200 characters and
+    /// neutralised as the PR title is (`PRBody.neutralise`: `@`, `#`, `://`, `GH-<digit>`). The whole title is at most `maxTitle`.
     public static func engineText(key: String, title: String, number: Int, tainted: Bool) -> (title: String, message: String) {
-        func safe(_ candidates: [String]) -> String { candidates.first { !GitHubClosing.mayClose($0) } ?? candidates[candidates.count - 1] }
+        func safe(_ candidates: [String]) -> String {
+            let pick = candidates.first { !GitHubClosing.mayClose($0) && !hasSkipCI($0) } ?? candidates[candidates.count - 1]
+            return pick.count > maxTitle ? String(pick.prefix(maxTitle)) : pick
+        }
         if tainted {
             let text = safe([untrustedText(key: key), "(untrusted)"])
             return (text, text)
         }
-        let flat = Store.flat(title, max: 200)
+        let flat = PRBody.neutralise(Store.flat(cleanTitle(title), max: 200))
         return (safe((flat.isEmpty ? [] : ["\(key): \(flat) (PR \(number))"]) + ["\(key) (PR \(number))", "Pull request \(number)"]),
                 "Landed by Brahma from pull request \(number).")
+    }
+
+    /// The longest `commit_title` the engine sends (the card shows it whole: `PRActionCard.commitTitleMax`).
+    public static let maxTitle = 512
+
+    /// GitHub's skip-CI tokens in a commit message, any case and spacing.
+    static let skipCIPattern = #"(?i)\[\s*(skip\s+ci|ci\s+skip|no\s+ci|skip\s+actions|actions\s+skip)\s*\]|skip-checks\s*:\s*true"#
+
+    /// Whether `text` holds a skip-CI token (on its compatibility form, format characters dropped).
+    public static func hasSkipCI(_ text: String) -> Bool {
+        PRBody.dropFormat(text.precomposedStringWithCompatibilityMapping).range(of: skipCIPattern, options: .regularExpression) != nil
+    }
+
+    /// The item's title without format characters or skip-CI tokens, white space one space, trimmed.
+    static func cleanTitle(_ title: String) -> String {
+        var t = PRBody.dropFormat(title)
+        // Repeated: removing one token may join the halves of another (`[skip [skip ci]ci]`).
+        while let r = t.range(of: skipCIPattern, options: .regularExpression) { t.replaceSubrange(r, with: " ") }
+        while hasSkipCI(t) {
+            t = PRBody.dropFormat(t.precomposedStringWithCompatibilityMapping)
+            while let r = t.range(of: skipCIPattern, options: .regularExpression) { t.replaceSubrange(r, with: " ") }
+        }
+        return t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private enum CodingKeys: String, CodingKey {

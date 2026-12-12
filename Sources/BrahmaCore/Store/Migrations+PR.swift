@@ -152,6 +152,27 @@ extension Migrations {
         m.registerMigration("vX5-pr-12") { db in
             try db.execute(sql: "CREATE TABLE githubLogin (repo TEXT PRIMARY KEY NOT NULL, login TEXT NOT NULL, learnedAt DATETIME NOT NULL)")
         }
+        // Ruling X8-49 (e, f), additive: the engine's login keyed by (company, repository) — each company has its own token —
+        // and each company's credential generation, bumped whenever its GitHub credential changes. `githubLogin` stays (never
+        // edit an earlier migration) but is no longer read; its rows are not copied (a login is learned again, and a row could
+        // not say which company's token it was learned with).
+        m.registerMigration("vX5-pr-13") { db in
+            try db.execute(sql: """
+                CREATE TABLE githubCompanyLogin (
+                    companyId TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+                    repo TEXT NOT NULL,
+                    login TEXT NOT NULL,
+                    learnedAt DATETIME NOT NULL,
+                    PRIMARY KEY (companyId, repo)
+                )
+                """)
+            try db.execute(sql: """
+                CREATE TABLE githubCredentialGeneration (
+                    companyId TEXT PRIMARY KEY NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+                    generation INTEGER NOT NULL
+                )
+                """)
+        }
     }
 
     /// Ruling X8-44 (`"vX5-pr-9"`, raw SQL only: it must run against this schema whatever the models become). Every

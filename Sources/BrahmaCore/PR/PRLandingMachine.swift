@@ -737,17 +737,27 @@ public actor PRLandingMachine: PRLandingBeginning {
             if let found = try await ownComment(comment, repo) {
                 return commentPosted(comment, from: [.pending], found, consuming: card)
             }
+        } catch GitHubAPIError.tooManyPages(let cap) {
+            return commentHold(comment, flooded(comment, repo, cap: cap))
         } catch {
             return commentHold(comment, "could not read the comments of issue #\(comment.issueNumber): \(Store.flat("\(error)", max: 200))")
         }
         guard writeComment(comment, from: [.pending], { $0.state = .sending; $0.lastError = nil }) else { return }
         var sent = comment
         sent.state = .sending
+        // Ruling X8-49 (e): the credential generation the POST goes out under; a login it names is recorded only if still current.
+        let generation: Int?
+        do { generation = try store.githubCredentialGeneration(companyId: comment.companyId) } catch {
+            note("\(comment.itemId): the credential generation could not be read: \(error)")
+            generation = nil
+        }
         do {
             let posted = try await github.comment(repo, issue: comment.issueNumber, body: comment.body)
             // Ruling X8-46: the author GitHub names for the engine's own POST is the engine's login on this repository.
-            if let login = posted.userLogin {
-                do { try store.recordGitHubLogin(repo: comment.repo, login: login, now: clock()) } catch {
+            if let login = posted.userLogin, let generation {
+                do {
+                    try store.recordGitHubLogin(companyId: comment.companyId, repo: comment.repo, login: login, generation: generation, now: clock())
+                } catch {
                     note("\(comment.itemId): the engine's GitHub login could not be recorded: \(error)")
                 }
             }
@@ -773,6 +783,8 @@ public actor PRLandingMachine: PRLandingBeginning {
             if let found = try await ownComment(comment, repo) {
                 return commentPosted(comment, from: [.sending], found, consuming: card)
             }
+        } catch GitHubAPIError.tooManyPages(let cap) {
+            return commentHold(comment, "the comment may have been posted; " + flooded(comment, repo, cap: cap))
         } catch {
             return commentHold(comment, "the comment may have been posted; the comments of issue #\(comment.issueNumber) could not be "
                                + "read (\(Store.flat("\(error)", max: 160))); it is read again, never posted again blind")
@@ -798,7 +810,7 @@ public actor PRLandingMachine: PRLandingBeginning {
     /// recorded id), and only a marker found in it makes the engine learn its login (`GET /user`) to judge it.
     private func ownComment(_ comment: IssueComment, _ repo: GitHubRepoRef) async throws -> GitHubIssueComment? {
         let login: String?
-        do { login = try store.githubLogin(repo: comment.repo) } catch {
+        do { login = try store.githubLogin(companyId: comment.companyId, repo: comment.repo) } catch {
             note("the engine's GitHub login for \(comment.repo) could not be read: \(error)")
             login = nil
         }
@@ -809,17 +821,30 @@ public actor PRLandingMachine: PRLandingBeginning {
             return PRLandingMachine.carries(posted, comment, engineLogin: login)
         }
         let since = IssueImportStep.cursorText(try store.issueCommentReadFloor(comment).addingTimeInterval(-Self.commentReadSkew))
-        let read = try await github.comments(repo, issue: comment.issueNumber, since: since, until: isOwn)
+        let read = try await github.comments(repo, issue: comment.issueNumber, since: since, maxPages: Self.commentPageCap, until: isOwn)
         if let recordedId, let recorded = read.first(where: { $0.id == recordedId }) { return recorded }
         if login != nil { return read.first(where: isOwn) }
         let marked = read.filter { $0.body.contains(IssueComment.marker(comment.requestId)) }
-        guard !marked.isEmpty, let learned = await engineLogin(comment.repo) else { return nil }
+        guard !marked.isEmpty, let learned = await engineLogin(companyId: comment.companyId, comment.repo) else { return nil }
         return marked.first { Self.carries($0, comment, engineLogin: learned) }
     }
 
     /// How much earlier than its record the read-back of a comment starts (`ownComment`): the engine's clock may run ahead of
     /// GitHub's.
     static let commentReadSkew: TimeInterval = 3600
+
+    /// Ruling X8-49 (d): the most pages (of 100) the read-back of one comment reads. Past it the comment is held — never posted
+    /// blind — and the owner is told once per comment (`Store.raiseCommentReadCapped`).
+    static let commentPageCap = 10
+
+    /// The hold of a comment whose issue has more comments since its record than `commentPageCap` pages, after the owner's alert.
+    private func flooded(_ comment: IssueComment, _ repo: GitHubRepoRef, cap: Int) -> String {
+        do { try store.raiseCommentReadCapped(comment, repo: repo, cap: cap, now: clock()) } catch {
+            note("\(comment.itemId): the owner could not be told of the flooded issue: \(error)")
+        }
+        return "issue #\(comment.issueNumber) has more than \(cap) pages of comments since this one was recorded; it is held "
+            + "(never posted blind): the owner was told"
+    }
 
     /// Ruling X8-46: a comment is the engine's for `comment` only with the request's marker and the engine's login as author
     /// (case-insensitive, as GitHub's logins are).
@@ -830,8 +855,14 @@ public actor PRLandingMachine: PRLandingBeginning {
 
     /// The login the engine's token posts as on `repo`: recorded (its own POST, an earlier `GET /user`), else `GET /user` once
     /// and recorded. Nil when it cannot be learned.
-    private func engineLogin(_ repo: String) async -> String? {
-        do { if let known = try store.githubLogin(repo: repo) { return known } } catch {
+    /// Ruling X8-49 (e): the answer counts only if the company's credential did not change while `GET /user` was out (the
+    /// generation read before it is still current when it is recorded); otherwise no marker counts this pass.
+    private func engineLogin(companyId: String, _ repo: String) async -> String? {
+        let generation: Int
+        do {
+            if let known = try store.githubLogin(companyId: companyId, repo: repo) { return known }
+            generation = try store.githubCredentialGeneration(companyId: companyId)
+        } catch {
             note("the engine's GitHub login for \(repo) could not be read: \(error)")
             return nil
         }
@@ -840,8 +871,14 @@ public actor PRLandingMachine: PRLandingBeginning {
             note("the engine's GitHub login could not be read (GET /user): \(Store.flat("\(error)", max: 160)); no marker counts as its own")
             return nil
         }
-        do { try store.recordGitHubLogin(repo: repo, login: login, now: clock()) } catch {
+        do {
+            guard try store.recordGitHubLogin(companyId: companyId, repo: repo, login: login, generation: generation, now: clock()) else {
+                note("the GitHub credential of \(repo)'s company changed while its login was read; no marker counts as its own this pass")
+                return nil
+            }
+        } catch {
             note("the engine's GitHub login for \(repo) could not be recorded: \(error)")
+            return nil
         }
         return login.isEmpty ? nil : login
     }

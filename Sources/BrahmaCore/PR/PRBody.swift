@@ -121,8 +121,13 @@ public enum PRBody {
     /// The PR's title: `<KEY>: <title>`, one line. A PR title is plain text on GitHub (no markdown; closing keywords there close
     /// nothing), but GitHub still links `#n`, `GH-n`, URLs and mentions in it, so those are broken with `neutralizer`.
     public static func title(item: WorkItem) -> String {
-        var t = Store.flat(dropFormat("\(item.key): \(item.title)"), max: 200)
-        t = t.replacingOccurrences(of: "@", with: "@" + neutralizer).replacingOccurrences(of: "#", with: "#" + neutralizer)
+        neutralise(Store.flat(dropFormat("\(item.key): \(item.title)"), max: 200))
+    }
+
+    /// `@`, `#`, `://` and `GH-<digit>` broken by `neutralizer`, so GitHub links no mention, reference or URL in a title (the PR's
+    /// title, and the engine's squash title: Ruling X8-49).
+    static func neutralise(_ text: String) -> String {
+        var t = text.replacingOccurrences(of: "@", with: "@" + neutralizer).replacingOccurrences(of: "#", with: "#" + neutralizer)
         t = t.replacingOccurrences(of: "://", with: ":" + neutralizer + "//")
         return t.replacingOccurrences(of: "(?i)(gh)-(?=[0-9])", with: "$1" + neutralizer + "-", options: .regularExpression)
     }
