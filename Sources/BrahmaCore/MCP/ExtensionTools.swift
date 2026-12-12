@@ -27,21 +27,22 @@ extension CompanyTools {
     }
 
     /// Runs an extension tool, or returns nil when `name` is not one.
-    func dispatchExtension(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchExtension(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         guard name == "propose_extension" else { return nil }
         do { return try proposeExtension(args) } catch let e as ExtensionError {
-            throw ToolError(message: e.issues.isEmpty ? e.message : Self.lintRefusal(e.issues))
+            throw e.issues.isEmpty ? ToolError(engineText: e.message) : ToolError(output: Self.lintRefusal(e.issues))
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         }
     }
 
     /// The refusal of a package whose lint is not clean: the `--json` list, quoted line by line (agent-written paths and text).
-    static func lintRefusal(_ issues: [LintIssue]) -> String {
-        "lint is not clean, so nothing was proposed. Fix every entry (run `brahma ext lint --json <folder>` in your lab until it "
-            + "prints []), commit, and propose again:\n"
-            + ExtensionValidator.lintJSON(issues).split(separator: "\n", omittingEmptySubsequences: false)
-                .map { "    | " + Store.stripControls(String($0)) }.joined(separator: "\n")
+    static func lintRefusal(_ issues: [LintIssue]) -> RenderedPrompt {
+        var b = PromptBuilder()
+        b.line("lint is not clean, so nothing was proposed. Fix every entry (run `brahma ext lint --json <folder>` in your lab until it "
+            + "prints []), commit, and propose again:")
+        b.quoteLines(Untrusted(ExtensionValidator.lintJSON(issues), from: .engine, taint: .clean), whenTainted: .frame)
+        return b.build()
     }
 
     /// `path` as a folder of the lab, relative to it: a relative path, or an absolute one inside one of `labs` (the lab as the
@@ -49,24 +50,24 @@ extension CompanyTools {
     static func labRelative(_ raw: String, labs: [String]) throws -> String {
         var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if path.hasPrefix("/") {
-            guard let lab = labs.first(where: { path == $0 || path.hasPrefix($0 + "/") }) else { throw ToolError(message: proposeOutsideLab) }
+            guard let lab = labs.first(where: { path == $0 || path.hasPrefix($0 + "/") }) else { throw ToolError(engineText: proposeOutsideLab) }
             path = String(path.dropFirst(lab.count))
             while path.hasPrefix("/") { path.removeFirst() }
         }
         while path.hasPrefix("./") { path.removeFirst(2) }
         while path.hasSuffix("/") { path.removeLast() }
-        guard GitWorkspace.isLabFolderPath(path) else { throw ToolError(message: proposeOutsideLab) }
+        guard GitWorkspace.isLabFolderPath(path) else { throw ToolError(engineText: proposeOutsideLab) }
         return path
     }
 
-    private func proposeExtension(_ args: [String: JSONValue]) throws -> String {
+    private func proposeExtension(_ args: [String: JSONValue]) throws -> ToolOutput {
         let raw = try string(args, "path")
         let summary = try string(args, "summary")
         let roles = try stringArray(args, "roles").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         var itemId: String?
         if let key = try optionalString(args, "item") {
             guard let item = try store.workItem(companyId: companyId, key: key.trimmingCharacters(in: .whitespaces).uppercased()) else {
-                throw ToolError(message: "no work item \(Store.flat(key, max: 40).uppercased())")
+                throw ToolError(message: "no work item \(engine: Store.flat(key, max: 40).uppercased())")
             }
             itemId = item.id
         }
@@ -91,7 +92,7 @@ extension CompanyTools {
         let now = Store.now()
         let refused: (String) -> ToolError = { why in
             LabProvenance.refused(store: store, companyId: companyId, agentId: agentId, handle: me.name, why: why, now: now)
-            return ToolError(message: "your lab could not be read for provenance (\(Store.flat(why, max: 200))); nothing was proposed")
+            return ToolError(message: "your lab could not be read for provenance (\(engine: Store.flat(why, max: 200))); nothing was proposed")
         }
         switch LabProvenance.inspect(workspace: workspace, handle: me.name) {
         case .missing: throw ToolError(message: "your lab has no repository yet; nothing was proposed")
@@ -105,7 +106,7 @@ extension CompanyTools {
         do { all = try git.labCommits() } catch { throw refused("\(error)") }
         let suspect = Set(all.filter { states[$0] != false } + (states[head] == false ? [] : [head]))
         let touching = try git.labPathCommits(commit: head, path: relative)
-        guard !touching.isEmpty else { throw ToolError(message: "\(relative) is not in your lab's last commit: commit it first") }
+        guard !touching.isEmpty else { throw ToolError(message: "\(engine: relative) is not in your lab's last commit: commit it first") }
         let folder = try git.labFolderObjects(commit: head, path: relative)
         let introduced = try git.labIntroducedObjects(commits: suspect.sorted())
         let byContent = introduced.filter { !$0.value.isDisjoint(with: folder) }.map(\.key)
@@ -140,16 +141,16 @@ extension CompanyTools {
             throw error
         }
         if mark != nil {
-            return "Proposed \(ask.ref) (\(staged.id)). A session that read outside content has worked in your lab, so everything "
-                + "proposed from it goes straight to the owner until the owner clears that. Drafts are never mounted before approval."
+            return out("Proposed \(engine: ask.ref) (\(engine: staged.id)). A session that read outside content has worked in your lab, so everything "
+                + "proposed from it goes straight to the owner until the owner clears that. Drafts are never mounted before approval.")
         }
         if !taintedCommits.isEmpty {
-            return "Proposed \(ask.ref) (\(staged.id)). Its content comes in part from lab commits made by a session that read outside "
+            return out("Proposed \(engine: ask.ref) (\(engine: staged.id)). Its content comes in part from lab commits made by a session that read outside "
                 + "content, or not yet recorded (a commit is recorded when the turn that made it ends), so it goes straight to the owner. "
-                + "Drafts are never mounted before approval."
+                + "Drafts are never mounted before approval.")
         }
         let reviewer = try ask.internalApproverId.flatMap { try store.agent(id: $0) }?.name
         let who = reviewer.map { "@\($0) reviews it, then the owner decides." } ?? "No internal reviewer is available, so the owner decides."
-        return "Proposed \(ask.ref) (\(staged.id)). \(who) Drafts are never mounted before approval."
+        return out("Proposed \(engine: ask.ref) (\(engine: staged.id)). \(engine: who) Drafts are never mounted before approval.")
     }
 }

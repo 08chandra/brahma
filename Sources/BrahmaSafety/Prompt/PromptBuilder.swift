@@ -64,6 +64,8 @@ public struct FieldLine: ExpressibleByStringLiteral, ExpressibleByStringInterpol
         public mutating func appendInterpolation(_ n: Int) { pieces.append(.text(String(n))) }
         public mutating func appendInterpolation(_ t: some TrustedToken) { pieces.append(.text(t.trustedText)) }
         public mutating func appendInterpolation(_ t: Trusted) { pieces.append(.text(t.text)) }
+        /// Another typed line, as it renders (its fields stay fields).
+        public mutating func appendInterpolation(_ l: FieldLine) { pieces += l.pieces }
         /// A flattened field. `lead` is engine text shown before the value only when the value is shown (not withheld).
         public mutating func appendInterpolation(_ u: Untrusted, max: Int, whenTainted: TaintRendering, style: FieldStyle = .plain,
                                                  lead: Trusted = "") {

@@ -42,22 +42,22 @@ extension CompanyTools {
     }
 
     /// Runs a human-task tool, or returns nil when `name` is not one.
-    func dispatchHumanTask(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchHumanTask(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         do {
             switch name {
             case "request_human_task": return try requestHumanTask(args)
             default: return nil
             }
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         }
     }
 
-    private func requestHumanTask(_ args: [String: JSONValue]) throws -> String {
+    private func requestHumanTask(_ args: [String: JSONValue]) throws -> ToolOutput {
         let templateName = try optionalString(args, "template")
         let template = try templateName.map { raw -> HumanTaskTemplate in
             guard let t = HumanTaskTemplate(rawValue: raw.trimmingCharacters(in: .whitespaces).lowercased()) else {
-                throw ToolError(message: "unknown template \(Store.flat(raw, max: 40)); use hosting-account, domain, stripe-test-keys or launch-post")
+                throw ToolError(message: "unknown template \(engine: Store.flat(raw, max: 40)); use hosting-account, domain, stripe-test-keys or launch-post")
             }
             return t
         }
@@ -73,7 +73,7 @@ extension CompanyTools {
                 do { try store.requestFreshSession(agentId: agentId) } catch {
                     diagnostics("brahma mcp: could not request a fresh session for \(agentId): \(error)")
                 }
-                throw ToolError(message: HumanTaskPolicy.taintedRefusal)
+                throw ToolError(engineText: HumanTaskPolicy.taintedRefusal)
             }
         }
         let agentReason = try string(args, "reason")
@@ -103,7 +103,7 @@ extension CompanyTools {
         let (ask, deduped) = try store.requestHumanTask(companyId: companyId, by: agentId, template: template, args: templateArgs,
                                                         title: try optionalString(args, "title"), steps: steps, links: links,
                                                         fields: fields, itemId: item?.id, reason: reason)
-        return deduped ? Store.alreadyRequestedText(ask) : Store.requestedHumanTaskText(ask)
+        return engineLines(deduped ? Store.alreadyRequestedText(ask) : Store.requestedHumanTaskText(ask))
     }
 
     /// The agent's session is tainted: its row, or the fail-closed flag file. An unreadable row counts as tainted.
@@ -115,9 +115,9 @@ extension CompanyTools {
     /// An optional object of string values.
     private func stringMap(_ args: [String: JSONValue], _ key: String) throws -> [String: String] {
         guard let v = args[key], v != .null else { return [:] }
-        guard case .object(let o) = v else { throw ToolError(message: "argument \(key) must be an object of strings") }
+        guard case .object(let o) = v else { throw ToolError(message: "argument \(engine: key) must be an object of strings") }
         return try o.mapValues {
-            guard let s = $0.stringValue else { throw ToolError(message: "argument \(key) must be an object of strings") }
+            guard let s = $0.stringValue else { throw ToolError(message: "argument \(engine: key) must be an object of strings") }
             return s
         }
     }
@@ -125,9 +125,9 @@ extension CompanyTools {
     /// An optional array of objects.
     private func objects(_ args: [String: JSONValue], _ key: String) throws -> [[String: JSONValue]] {
         guard let v = args[key], v != .null else { return [] }
-        guard let a = v.arrayValue else { throw ToolError(message: "argument \(key) must be an array of objects") }
+        guard let a = v.arrayValue else { throw ToolError(message: "argument \(engine: key) must be an array of objects") }
         return try a.map {
-            guard case .object(let o) = $0 else { throw ToolError(message: "argument \(key) must be an array of objects") }
+            guard case .object(let o) = $0 else { throw ToolError(message: "argument \(engine: key) must be an array of objects") }
             return o
         }
     }

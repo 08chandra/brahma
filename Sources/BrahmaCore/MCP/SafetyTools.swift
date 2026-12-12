@@ -36,7 +36,7 @@ extension CompanyTools {
     }
 
     /// Runs a safety tool, or returns nil when `name` is not one.
-    func dispatchSafety(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchSafety(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         do {
             switch name {
             case "request_access": return try requestAccess(args)
@@ -45,29 +45,29 @@ extension CompanyTools {
             default: return nil
             }
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         } catch let e as SandboxError {
-            throw ToolError(message: e.description)
+            throw ToolError(engineText: e.description)
         }
     }
 
     // MARK: Tools
 
-    private func requestAccess(_ args: [String: JSONValue]) throws -> String {
+    private func requestAccess(_ args: [String: JSONValue]) throws -> ToolOutput {
         let kindName = try string(args, "kind").trimmingCharacters(in: .whitespaces).lowercased()
         guard let kind = GrantKind(rawValue: kindName) else {
-            throw ToolError(message: "kind must be one of: \(GrantKind.allCases.map(\.rawValue).joined(separator: ", "))")
+            throw ToolError(engineText: "kind must be one of: \(GrantKind.allCases.map(\.rawValue).joined(separator: ", "))")
         }
         let value = try string(args, "value"), reason = try string(args, "reason")
         let scope = try optionalString(args, "scope").map { s -> GrantScope in
             guard let v = GrantScope(rawValue: s.trimmingCharacters(in: .whitespaces).lowercased()) else {
-                throw ToolError(message: "scope must be one of: \(GrantScope.allCases.map(\.rawValue).joined(separator: ", "))")
+                throw ToolError(engineText: "scope must be one of: \(GrantScope.allCases.map(\.rawValue).joined(separator: ", "))")
             }
             return v
         }
         let duration = try optionalString(args, "duration").map { s -> GrantDuration in
             guard let v = GrantDuration(rawValue: s.trimmingCharacters(in: .whitespaces).lowercased()) else {
-                throw ToolError(message: "duration must be one of: \(GrantDuration.allCases.map(\.rawValue).joined(separator: ", "))")
+                throw ToolError(engineText: "duration must be one of: \(GrantDuration.allCases.map(\.rawValue).joined(separator: ", "))")
             }
             return v
         }
@@ -75,22 +75,22 @@ extension CompanyTools {
         var itemId: String?
         if let key = try optionalString(args, "item") {
             guard let item = try store.workItem(companyId: companyId, key: key.trimmingCharacters(in: .whitespaces).uppercased()) else {
-                throw ToolError(message: "no work item \(Store.flat(key, max: 40).uppercased())")
+                throw ToolError(message: "no work item \(engine: Store.flat(key, max: 40).uppercased())")
             }
             itemId = item.id
         }
         let result = try store.requestAccess(companyId: companyId, agentId: agentId, kind: kind, value: value, reason: reason,
                                              itemId: itemId, scope: scope, duration: duration)
-        if result.deduped { return "Already requested as \(result.ask.ref)." }
+        if result.deduped { return out("Already requested as \(engine: result.ask.ref).") }
         let what = "\(result.ask.ref) (\(Store.flat(result.ask.title, max: 300)))"
         if let grant = result.grant {
-            return "Requested \(what). Approved as \(grant.ref) under an access preset the owner turned on; it takes effect from your next turn."
+            return out("Requested \(engine: what). Approved as \(engine: grant.ref) under an access preset the owner turned on; it takes effect from your next turn.")
         }
-        return "Requested \(what). The owner will decide; you'll get a notice. Grants take effect from your next turn."
+        return out("Requested \(engine: what). The owner will decide; you'll get a notice. Grants take effect from your next turn.")
     }
 
     /// `request_secret {name, reason, test?}`: a `request` ask for the owner (`Store.requestSecret`; the quota applies there).
-    private func requestSecret(_ args: [String: JSONValue]) throws -> String {
+    private func requestSecret(_ args: [String: JSONValue]) throws -> ToolOutput {
         let name = try string(args, "name").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let reason = try string(args, "reason")
         var test = false
@@ -99,15 +99,15 @@ extension CompanyTools {
             test = b
         }
         let result = try store.requestSecret(companyId: companyId, agentId: agentId, name: name, reason: reason, test: test)
-        if result.deduped { return "Already requested as \(result.ask.ref)." }
-        return "Requested \(result.ask.ref) (\(name)). The owner provides secrets in the app."
+        if result.deduped { return out("Already requested as \(engine: result.ask.ref).") }
+        return out("Requested \(engine: result.ask.ref) (\(engine: name)). The owner provides secrets in the app.")
     }
 
     /// `use_secret {name}`: opens a use of a test key for the item the agent holds (`Store.openSecretUse`). The value is
     /// never in the reply; it reaches the agent's next turn through its environment.
-    private func useSecret(_ args: [String: JSONValue]) throws -> String {
+    private func useSecret(_ args: [String: JSONValue]) throws -> ToolOutput {
         let name = try string(args, "name").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let opened = try store.openSecretUse(companyId: companyId, agentId: agentId, name: name)
-        return "\(name) will be in your environment from your next turn while you work on \(opened.key)"
+        return out("\(engine: name) will be in your environment from your next turn while you work on \(engine: opened.key)")
     }
 }

@@ -100,14 +100,14 @@ extension CompanyTools {
             diagnostics("brahma mcp: could not check the concierge's run: \(error)")
             live = false
         }
-        guard live else { throw ToolError(message: Self.turnEndedMessage) }
+        guard live else { throw ToolError(engineText: Self.turnEndedMessage) }
         do {
             return try collabGeneric {
                 switch name {
                 // Fix round 1 (I-1, Ruling 60 (1)): what the run reads from a tainted source is recorded on the run (before any
                 // byte of it is read), and the run's answer carries it. A record that can't be written refuses the read.
                 case "find_refs":
-                    return .legacy(try findRefsTool(args, onResult: { try noteTaintedHits($0, request: request) }), tool: name)
+                    return try findRefsTool(args, onResult: { try noteTaintedHits($0, request: request) })
                 case "search":
                     return try searchTool(args, reader: .concierge, onResult: { try noteTaintedHits($0, request: request) })
                 case "open_ref":
@@ -130,13 +130,13 @@ extension CompanyTools {
                     if opened.tainted { try markRunTainted(request, "ref:\(opened.canonical)") }
                     return opened.prompt
                 case "show":
-                    return .legacy(try showTool(args, caller: .concierge, request: request), tool: name)
+                    return try showTool(args, caller: .concierge, request: request)
                 default:
-                    throw ToolError(message: "unknown tool: \(name)")
+                    throw ToolError(message: "unknown tool: \(engine: name)")
                 }
             }
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         } catch let e as RouterError {
             throw ToolError(message: Self.describe(e))
         }
@@ -159,7 +159,7 @@ extension CompanyTools {
 
     /// `show {request?, refs, notes?, note}` for `caller`. An agent's `request` defaults to the open request its running
     /// `.show` turn took; the concierge's is always its run's.
-    func showTool(_ args: [String: JSONValue], caller: Reader, request: String?) throws -> String {
+    func showTool(_ args: [String: JSONValue], caller: Reader, request: String?) throws -> ToolOutput {
         let refs = try stringArray(args, "refs")
         var notes: [String]?
         if let v = args["notes"], v != .null { notes = try stringArray(args, "notes") }
@@ -169,12 +169,12 @@ extension CompanyTools {
             diagnostics("brahma mcp: could not read the stored secrets to check a show note: \(error)")
             throw ToolError(message: "the note could not be checked for secrets right now, so nothing was shown; try again next turn")
         }
-        return try store.answerShow(companyId: companyId, caller: caller, request: request, refs: refs, notes: notes, note: note,
-                                    knownValues: known, now: Store.now())
+        return engineLines(try store.answerShow(companyId: companyId, caller: caller, request: request, refs: refs, notes: notes,
+                                                note: note, knownValues: known, now: Store.now()))
     }
 
     /// `find_refs {query}`: the Show bar's resolver for the concierge, printed as `search` prints.
-    func findRefsTool(_ args: [String: JSONValue], onResult: (ShowResult) throws -> Void = { _ in }) throws -> String {
+    func findRefsTool(_ args: [String: JSONValue], onResult: (ShowResult) throws -> Void = { _ in }) throws -> ToolOutput {
         let query = try string(args, "query")
         let known: [(name: String, value: String)]
         do { known = try store.allKnownSecretValues(companyId: companyId, vault: vault ?? UnavailableVault()) } catch {
@@ -186,16 +186,16 @@ extension CompanyTools {
         let resolver = ShowResolver(store: store, files: Self.searchFiles, commits: Self.searchCommits)
         let result = try resolver.resolveNow(query, companyId: companyId, reader: .concierge, gate: gate, now: now)
         try onResult(result)
-        return Self.searchLines(result, limit: Self.searchDefaultLimit, now: now, tz: store.ownerTimeZone(), gate: gate).text
+        return Self.searchLines(result, limit: Self.searchDefaultLimit, now: now, tz: store.ownerTimeZone(), gate: gate)
     }
 
     /// What the concierge's refs resolve against: the company's key prefix, no acting agent.
     func conciergeContext() throws -> RefContext {
-        guard let company = try store.company(id: companyId) else { throw ToolError(message: Store.refUnavailable) }
+        guard let company = try store.company(id: companyId) else { throw ToolError(engineText: Store.refUnavailable) }
         return RefContext(companyId: companyId, keyPrefixes: [Store.keyPrefix(slug: company.slug)])
     }
 
-    func dispatchCollab(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchCollab(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         try collabGeneric { try dispatchCollabTool(name, args) }
     }
 
@@ -206,7 +206,7 @@ extension CompanyTools {
             throw e
         } catch let e as ThreadError { throw e } catch {
             diagnostics("brahma mcp: a collab tool failed: \(error)")
-            throw ToolError(message: Store.refUnavailable)
+            throw ToolError(engineText: Store.refUnavailable)
         }
     }
 
@@ -225,14 +225,15 @@ extension CompanyTools {
                                  paths: env.paths, now: Store.now(), archives: env.archives).prompt
     }
 
-    private func dispatchCollabTool(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    private func dispatchCollabTool(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         switch name {
         case "share":
             let refs = try stringArray(args, "refs")
             let env = try collabEnvironment()
-            return try store.share(companyId: companyId, by: agentId, refs: refs, to: try string(args, "to"), note: try optionalString(args, "note"),
-                                   replyTo: try optionalString(args, "reply_to"), context: try refContext(), knownValues: env.known,
-                                   paths: env.paths, now: Store.now(), archives: env.archives)
+            return engineLines(try store.share(companyId: companyId, by: agentId, refs: refs, to: try string(args, "to"),
+                                               note: try optionalString(args, "note"), replyTo: try optionalString(args, "reply_to"),
+                                               context: try refContext(), knownValues: env.known, paths: env.paths, now: Store.now(),
+                                               archives: env.archives))
         case "show":
             let bound = try optionalString(args, "request") ?? (try store.boundShowRequest(agentId: agentId, turnId: try runningTurnId()))
             return try showTool(args, caller: .agent(agentId), request: bound)
@@ -259,7 +260,7 @@ extension CompanyTools {
         let now = Store.now()
         if let k = try optionalString(args, "kind") {
             guard let kind = SearchKind.parse(k.trimmingCharacters(in: .whitespaces)) else {
-                throw ToolError(message: "kind must be one of: " + SearchKind.allCases.map(\.rawValue).joined(separator: ", "))
+                throw ToolError(engineText: "kind must be one of: " + SearchKind.allCases.map(\.rawValue).joined(separator: ", "))
             }
             forced.kinds = [kind]
         }
@@ -386,7 +387,7 @@ extension CompanyTools {
         guard let v = args["attachments"], v != .null else { return nil }
         let list = try stringArray(args, "attachments")
         guard !list.isEmpty else { return nil }
-        guard list.count <= ShareLimits.maxRefs else { throw ToolError(message: "attachments takes at most \(ShareLimits.maxRefs) refs") }
+        guard list.count <= ShareLimits.maxRefs else { throw ToolError(message: "attachments takes at most \(engine: ShareLimits.maxRefs) refs") }
         return list
     }
 

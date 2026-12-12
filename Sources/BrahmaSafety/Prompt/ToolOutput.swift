@@ -3,19 +3,6 @@ import Foundation
 /// Plan S Task S14a (spec §6.6.5): what every company tool returns. Built only by `PromptBuilder` (or `PromptJSON`).
 public typealias ToolOutput = RenderedPrompt
 
-/// Plan S Task S14a, temporary: the tools whose output is not built from `Trusted`/`Untrusted` parts yet. The set only shrinks
-/// (S14b deletes it); none of the relaying tools of spec §6.6.5 is in it.
-public enum ToolOutputLegacy {
-    public static let allowed: Set<String> = [
-        "post_message", "send_dm", "create_channel", "set_blocked", "review", "audit", "create_work_item", "update_work_item",
-        "link_dependency", "comment_work_item", "claim_lease", "release_lease", "submit_for_review", "write_handoff",
-        "propose_decision", "request_from_owner", "escalate_decision", "request_mode", "request_access", "request_secret",
-        "use_secret", "propose_extension", "request_human_task", "plan_sprint", "close_sprint", "confirm_spec", "readopt_branch",
-        "decide", "set_preview_command", "set_smoke_check", "set_deploy_config", "propose_deploy", "set_main_check",
-        "publish_artifact", "remember", "kb_write", "share", "show", "find_refs",
-    ]
-}
-
 /// An engine redactor (`Redactor`): replaces stored secret values with `[redacted NAME]`.
 public protocol PromptRedacting {
     func apply(_ s: String) -> String
@@ -39,16 +26,6 @@ extension RenderedPrompt {
             used += n
         }
         return (RenderedPrompt(text: out), true)
-    }
-
-    /// Plan S Task S14a, temporary: a tool's text as it is, for a tool in `ToolOutputLegacy.allowed` only. Any other tool gets
-    /// `internal error: tool output not typed` (and a DEBUG assertion).
-    public static func legacy(_ s: String, tool: String) -> RenderedPrompt {
-        guard ToolOutputLegacy.allowed.contains(tool) else {
-            assertionFailure("tool output not typed: \(tool)")
-            return RenderedPrompt(text: "internal error: tool output not typed")
-        }
-        return RenderedPrompt(text: s)
     }
 }
 

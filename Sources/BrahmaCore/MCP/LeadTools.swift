@@ -91,7 +91,7 @@ extension CompanyTools {
     }
 
     /// Runs an Inbox tool, or returns nil when `name` is not one.
-    func dispatchInbox(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchInbox(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         do {
             switch name {
             case "propose_decision": return try proposeDecision(args)
@@ -105,7 +105,7 @@ extension CompanyTools {
             default: return nil
             }
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         } catch StoreError.notFound {
             throw ToolError(message: "not found")
         }
@@ -116,27 +116,27 @@ extension CompanyTools {
     /// `readopt_branch {key}` (the holder's direct manager or an executive, never the holder itself): an item branch flagged
     /// as moved outside its holder's turns is taken as it is, so the holder can submit again (`Store.readoptBranch`; the
     /// current head comes from the engine's git). High risk: quota-counted, out of plan turns, denied under taint.
-    private func readoptBranch(_ args: [String: JSONValue]) throws -> String {
+    private func readoptBranch(_ args: [String: JSONValue]) throws -> ToolOutput {
         let key = try text(args, "key").uppercased()
-        guard let item = try store.workItem(companyId: companyId, key: key) else { throw ToolError(message: "no work item \(Store.flat(key, max: 40))") }
+        guard let item = try store.workItem(companyId: companyId, key: key) else { throw ToolError(message: "no work item \(engine: Store.flat(key, max: 40))") }
         guard let company = try store.company(id: companyId) else { throw ToolError(message: "no such company") }
         let git = store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: companyId)
         let head = try git.head(of: git.branchRef(key: item.key))
         let adopted = try store.readoptBranch(itemId: item.id, by: .agent(agentId), head: head)
-        return "Re-adopted item/\(adopted.key) at \(adopted.leaseHeadCommit?.prefix(7) ?? "?"); its holder can submit again."
+        return out("Re-adopted item/\(engine: adopted.key) at \(engine: adopted.leaseHeadCommit.map { String($0.prefix(7)) } ?? "?"); its holder can submit again.")
     }
 
-    private func proposeDecision(_ args: [String: JSONValue]) throws -> String {
+    private func proposeDecision(_ args: [String: JSONValue]) throws -> ToolOutput {
         let kindName = try text(args, "kind")
         if kindName.lowercased() == AskKind.sprintPlan.rawValue.lowercased() {
             throw ToolError(message: "sprint plans are filed with plan_sprint")
         }
         if kindName.lowercased() == AskKind.release.rawValue.lowercased() {
-            throw ToolError(message: ReleasePolicy.releaseKindRedirect)
+            throw ToolError(engineText: ReleasePolicy.releaseKindRedirect)
         }
         let allowed: [AskKind] = [.prd, .architecture, .release, .other]
         guard let kind = allowed.first(where: { $0.rawValue.lowercased() == kindName.lowercased() }) else {
-            throw ToolError(message: "kind must be one of: \(allowed.map(\.rawValue).joined(separator: ", "))")
+            throw ToolError(engineText: "kind must be one of: \(allowed.map(\.rawValue).joined(separator: ", "))")
         }
         let title = try text(args, "title"), summary = try text(args, "summary")
         let risk = try optionalText(args, "risk").map { r -> AskRisk in
@@ -151,17 +151,17 @@ extension CompanyTools {
         } ?? .taste
         var itemId: String?
         if let key = try optionalText(args, "item") {
-            guard let item = try store.workItem(companyId: companyId, key: key) else { throw ToolError(message: "no work item \(key.uppercased())") }
+            guard let item = try store.workItem(companyId: companyId, key: key) else { throw ToolError(message: "no work item \(engine: key.uppercased())") }
             itemId = item.id
         }
         if cls == .mechanical {
             try store.recordMechanicalDecision(companyId: companyId, by: .agent(agentId), kind: kind, category: try optionalText(args, "category"), title: title,
                                                 summary: summary, itemId: itemId)
-            return "Recorded as a mechanical decision; no approval needed."
+            return out("Recorded as a mechanical decision; no approval needed.")
         }
         var supersedes: String?
         if let ref = try optionalText(args, "supersedes") {
-            guard let old = try store.ask(companyId: companyId, ref: ref) else { throw ToolError(message: "no ask \(ref)") }
+            guard let old = try store.ask(companyId: companyId, ref: ref) else { throw ToolError(message: "no ask \(engine: ref)") }
             supersedes = old.id
         }
         var reversible: Reversibility?
@@ -182,7 +182,7 @@ extension CompanyTools {
         return try describe(ask, expecting: kind, deduped: deduped)
     }
 
-    private func requestFromOwner(_ args: [String: JSONValue]) throws -> String {
+    private func requestFromOwner(_ args: [String: JSONValue]) throws -> ToolOutput {
         var hours: Double?
         if let v = args["expires_in_hours"], v != .null {
             guard let n = v.numberValue, n.isFinite else { throw ToolError(message: "argument expires_in_hours must be a number") }
@@ -206,7 +206,7 @@ extension CompanyTools {
             if deduped || !FileRequests.isFileRequest(ask) || ask.status != .pendingOwner {
                 return try describe(ask, expecting: .request, deduped: deduped)
             }
-            return "Asked the owner for a file (\(ask.ref)). It arrives as a DM from the owner naming F-<n>; read it with open_ref."
+            return out("Asked the owner for a file (\(engine: ask.ref)). It arrives as a DM from the owner naming F-<n>; read it with open_ref.")
         default:
             throw ToolError(message: "argument wants_file must be true or false")
         }
@@ -214,12 +214,12 @@ extension CompanyTools {
                                              question: try text(args, "question"), details: try optionalText(args, "details"),
                                              expiresInHours: hours, requestId: try optionalText(args, "request_id"))
         if deduped || ask.kind != .info || ask.status != .pendingOwner { return try describe(ask, expecting: .info, deduped: deduped) }
-        return "Asked the owner (\(ask.ref)). You will get the answer as a DM from the owner."
+        return out("Asked the owner (\(engine: ask.ref)). You will get the answer as a DM from the owner.")
     }
 
-    private func decide(_ args: [String: JSONValue]) throws -> String {
+    private func decide(_ args: [String: JSONValue]) throws -> ToolOutput {
         let ref = try text(args, "ask")
-        guard let ask = try store.ask(companyId: companyId, ref: ref) else { throw ToolError(message: "no ask \(ref)") }
+        guard let ask = try store.ask(companyId: companyId, ref: ref) else { throw ToolError(message: "no ask \(engine: ref)") }
         guard case .bool(let approve)? = args["approve"] else { throw ToolError(message: "argument approve must be true or false") }
         let risk = try optionalText(args, "risk").map { r -> AskRisk in
             guard let v = AskRisk(rawValue: r.lowercased()) else { throw ToolError(message: "risk must be low, medium or high") }
@@ -228,24 +228,24 @@ extension CompanyTools {
         let done = try store.internalDecide(askId: ask.id, by: .agent(agentId), approve: approve, note: try optionalText(args, "note") ?? "",
                                             category: try optionalText(args, "category"), risk: risk)
         switch done.status {
-        case .pendingOwner: return "\(done.ref) approved by you; it now waits for the owner's decision."
-        case .approved: return "\(done.ref) approved under the company's autonomy setting; the owner is only informed."
-        case .rejected: return "\(done.ref) rejected; the requester has been told."
-        default: return "\(done.ref) is now \(done.status.rawValue)."
+        case .pendingOwner: return out("\(engine: done.ref) approved by you; it now waits for the owner's decision.")
+        case .approved: return out("\(engine: done.ref) approved under the company's autonomy setting; the owner is only informed.")
+        case .rejected: return out("\(engine: done.ref) rejected; the requester has been told.")
+        default: return out("\(engine: done.ref) is now \(engine: done.status.rawValue).")
         }
     }
 
-    private func escalateDecision(_ args: [String: JSONValue]) throws -> String {
+    private func escalateDecision(_ args: [String: JSONValue]) throws -> ToolOutput {
         let ref = try text(args, "ask")
-        guard let ask = try store.ask(companyId: companyId, ref: ref) else { throw ToolError(message: "no ask \(ref)") }
+        guard let ask = try store.ask(companyId: companyId, ref: ref) else { throw ToolError(message: "no ask \(engine: ref)") }
         let done = try store.escalate(askId: ask.id, by: .agent(agentId), reason: try text(args, "reason"))
         if done.status == .pendingInternal, let id = done.internalApproverId, let target = try store.agent(id: id) {
-            return "Escalated \(done.ref) to @\(target.name)."
+            return out("Escalated \(engine: done.ref) to @\(engine: target.name).")
         }
-        return "Escalated \(done.ref); no one else can decide it, so it waits for the owner."
+        return out("Escalated \(engine: done.ref); no one else can decide it, so it waits for the owner.")
     }
 
-    private func planSprint(_ args: [String: JSONValue]) throws -> String {
+    private func planSprint(_ args: [String: JSONValue]) throws -> ToolOutput {
         let cadence = try optionalText(args, "cadence").map { c -> CadenceKind in
             guard let v = CadenceKind(rawValue: c.lowercased()) else { throw ToolError(message: "cadence must be sprint or milestone") }
             return v
@@ -255,45 +255,45 @@ extension CompanyTools {
                                                  cadence: cadence, milestoneKey: try optionalText(args, "milestone_key"))
         var waitingOn = "owner"
         if ask.status == .pendingInternal, let id = ask.internalApproverId, let approver = try store.agent(id: id) { waitingOn = approver.name }
-        return "Planned \(sprint.name) (\(ask.ref)); waiting on @\(waitingOn)."
+        return out("Planned \(engine: sprint.name) (\(engine: ask.ref)); waiting on @\(engine: waitingOn).")
     }
 
-    private func closeSprint(_ args: [String: JSONValue]) throws -> String {
+    private func closeSprint(_ args: [String: JSONValue]) throws -> ToolOutput {
         let ref = try text(args, "sprint")
-        guard let sprint = try store.sprint(companyId: companyId, ref: ref) else { throw ToolError(message: "no sprint \(Store.flat(ref, max: 40))") }
+        guard let sprint = try store.sprint(companyId: companyId, ref: ref) else { throw ToolError(message: "no sprint \(engine: Store.flat(ref, max: 40))") }
         let closed = try store.closeSprint(sprintId: sprint.id, by: .agent(agentId), summary: try text(args, "summary"),
                                            lessons: try optionalText(args, "lessons") ?? "")
         let head = closed.sprint.summary?.components(separatedBy: "\n").first ?? closed.sprint.name
         if let problem = closed.notesProblem {
-            return head + " Posted to #general. The lessons could not be added to the team's notes (\(problem)); they are kept in the activity log."
+            return out("\(engine: head) Posted to #general. The lessons could not be added to the team's notes (\(engine: problem)); they are kept in the activity log.")
         }
-        return head + " Posted to #general; lessons added to the team's notes."
+        return out("\(engine: head) Posted to #general; lessons added to the team's notes.")
     }
 
-    private func requestMode(_ args: [String: JSONValue]) throws -> String {
-        try store.requestMode(companyId: companyId, by: agentId, itemKey: try text(args, "key"), mode: try text(args, "mode"),
-                              reason: try text(args, "reason"), requestId: try optionalText(args, "request_id")).message
+    private func requestMode(_ args: [String: JSONValue]) throws -> ToolOutput {
+        engineLines(try store.requestMode(companyId: companyId, by: agentId, itemKey: try text(args, "key"), mode: try text(args, "mode"),
+                                          reason: try text(args, "reason"), requestId: try optionalText(args, "request_id")).message)
     }
 
     // MARK: Helpers
 
     /// Says what the ask is now. A repeated `request_id` returns the existing ask, which may be of another kind or already
     /// decided, so the text follows its actual kind and status.
-    private func describe(_ ask: Ask, expecting kind: AskKind, deduped: Bool) throws -> String {
+    private func describe(_ ask: Ask, expecting kind: AskKind, deduped: Bool) throws -> ToolOutput {
         let title = try store.displayTitle(ask)
         if ask.kind != kind {
-            return "That request_id already belongs to \(ask.ref) (\(title), \(ask.status.rawValue)); nothing new was filed."
+            return out("That request_id already belongs to \(engine: ask.ref) (\(echo(title, max: 400)), \(engine: ask.status.rawValue)); nothing new was filed.")
         }
         if !ask.status.isPending {
-            return "\(ask.ref) (\(title)) was already filed with that request_id and is \(ask.status.rawValue); nothing new was filed."
+            return out("\(engine: ask.ref) (\(echo(title, max: 400))) was already filed with that request_id and is \(engine: ask.status.rawValue); nothing new was filed.")
         }
         if deduped {
-            return "\(ask.ref) (\(title)) already filed (\(ask.status.rawValue)); nothing new was filed."
+            return out("\(engine: ask.ref) (\(echo(title, max: 400))) already filed (\(engine: ask.status.rawValue)); nothing new was filed.")
         }
         if ask.status == .pendingInternal, let id = ask.internalApproverId, let approver = try store.agent(id: id) {
-            return "Filed \(ask.ref) (\(title)) for @\(approver.name) to decide; if it matters to the owner it goes on to them."
+            return out("Filed \(engine: ask.ref) (\(echo(title, max: 400))) for @\(engine: approver.name) to decide; if it matters to the owner it goes on to them.")
         }
-        return "Filed \(ask.ref) (\(title)); it waits for the owner. You will get a DM with the outcome."
+        return out("Filed \(engine: ask.ref) (\(echo(title, max: 400))); it waits for the owner. You will get a DM with the outcome.")
     }
 
     /// True when this requester already filed an ask under `requestId`, so the store will return it instead of filing a new one.
@@ -317,15 +317,15 @@ extension CompanyTools {
     }
 
     private func text(_ args: [String: JSONValue], _ key: String) throws -> String {
-        guard let v = args[key], v != .null else { throw ToolError(message: "missing required argument: \(key)") }
-        guard let s = v.stringValue else { throw ToolError(message: "argument \(key) must be a string") }
-        guard !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ToolError(message: "argument \(key) must not be empty") }
+        guard let v = args[key], v != .null else { throw ToolError(message: "missing required argument: \(engine: key)") }
+        guard let s = v.stringValue else { throw ToolError(message: "argument \(engine: key) must be a string") }
+        guard !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ToolError(message: "argument \(engine: key) must not be empty") }
         return s
     }
 
     private func optionalText(_ args: [String: JSONValue], _ key: String) throws -> String? {
         guard let v = args[key], v != .null else { return nil }
-        guard let s = v.stringValue else { throw ToolError(message: "argument \(key) must be a string") }
+        guard let s = v.stringValue else { throw ToolError(message: "argument \(engine: key) must be a string") }
         return s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : s
     }
 }

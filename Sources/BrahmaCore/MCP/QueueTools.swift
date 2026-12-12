@@ -30,7 +30,7 @@ extension CompanyTools {
     }
 
     /// Runs a queue tool, or returns nil when `name` is not one.
-    func dispatchQueue(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchQueue(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         do {
             switch name {
             case "set_main_check": return try setMainCheck(args)
@@ -38,13 +38,13 @@ extension CompanyTools {
             default: return nil
             }
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         }
     }
 
     /// `publish_artifact {path, title, item?}`: the path is taken from the agent's own leased worktree, else the workspace.
     /// Every check is the store's (`Store.publishArtifact`); there is no URL argument.
-    private func publishArtifact(_ args: [String: JSONValue]) throws -> String {
+    private func publishArtifact(_ args: [String: JSONValue]) throws -> ToolOutput {
         let path = try string(args, "path"), title = try string(args, "title"), item = try optionalString(args, "item")
         guard let company = try store.company(id: companyId) else { throw ToolError(message: "no such company") }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
@@ -55,14 +55,14 @@ extension CompanyTools {
         }
         let artifact = try store.publishArtifact(companyId: companyId, by: .agent(agentId), sourcePath: path, title: title,
                                                  itemKey: item, baseDirectory: base)
-        return artifact.publishedLine
+        return engineLines(artifact.publishedLine)
     }
 
-    private func setMainCheck(_ args: [String: JSONValue]) throws -> String {
+    private func setMainCheck(_ args: [String: JSONValue]) throws -> ToolOutput {
         let command = try string(args, "command").trimmingCharacters(in: .whitespacesAndNewlines)
         if command.lowercased() == "none" {
             try store.setMainCheck(companyId: companyId, by: agentId, check: nil)
-            return "Main check cleared."
+            return out("Main check cleared.")
         }
         var timeout = 600
         if let value = args["timeout"], value != .null {
@@ -72,7 +72,7 @@ extension CompanyTools {
             timeout = Int(n)
         }
         let spec = CheckSpec(command: command, timeoutSeconds: timeout)
-        guard let set = try store.setMainCheck(companyId: companyId, by: agentId, check: spec) else { return "Main check cleared." }
-        return "Main check set: \(Store.flat(set.command, max: 200))."
+        guard let set = try store.setMainCheck(companyId: companyId, by: agentId, check: spec) else { return out("Main check cleared.") }
+        return out("Main check set: \(engine: Store.flat(set.command, max: 200)).")
     }
 }

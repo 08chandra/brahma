@@ -44,9 +44,9 @@ extension CompanyTools {
     }
 
     /// Runs a memory tool, or returns nil when `name` is not one.
-    func dispatchMemory(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchMemory(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         switch name {
-        case "remember": return store.redactor.apply(try remember(args))
+        case "remember": return try remember(args).redacted(by: store.redactor)
         default: return nil
         }
     }
@@ -275,7 +275,7 @@ extension CompanyTools {
 
     // MARK: remember
 
-    private func remember(_ args: [String: JSONValue]) throws -> String {
+    private func remember(_ args: [String: JSONValue]) throws -> ToolOutput {
         let fact = try rawString(args, "fact") ?? ""
         let key = try optionalString(args, "key")
         var type = MemoryEntryType.fact
@@ -312,13 +312,13 @@ extension CompanyTools {
         let result = try store.remember(companyId: companyId, by: agentId, fact: fact, key: key, type: type, scope: scope,
                                         confidence: confidence, ttlDays: ttlDays, knownValues: known, paths: paths)
         switch result {
-        case .created(let e): return "Remembered \(e.ref) (\(scope.rawValue))."
-        case .confirmed(let e): return "Already remembered as \(e.ref); confirmed."
+        case .created(let e): return out("Remembered \(engine: e.ref) (\(engine: scope.rawValue)).")
+        case .confirmed(let e): return out("Already remembered as \(engine: e.ref); confirmed.")
         case .contradicts(let new, let old):
             // A trusted session is not shown what a tainted one wrote: the old fact stays one recall (that taints) away.
             let quoted = old.tainted && !new.tainted
                 ? "untrusted: read it with recall(ref: \"\(old.ref)\")" : "\"\(Store.flat(old.fact, max: 80))\""
-            return "Remembered \(new.ref). It contradicts \(old.ref) (\(quoted)); both are kept and the newer ranks first."
+            return out("Remembered \(engine: new.ref). It contradicts \(engine: old.ref) (\(engine: quoted)); both are kept and the newer ranks first.")
         }
     }
 
@@ -327,7 +327,7 @@ extension CompanyTools {
     /// A string argument as given (absent or null: nil); blank is allowed so the store's own refusal answers.
     func rawString(_ args: [String: JSONValue], _ key: String) throws -> String? {
         guard let v = args[key], v != .null else { return nil }
-        guard let s = v.stringValue else { throw ToolError(message: "argument \(key) must be a string") }
+        guard let s = v.stringValue else { throw ToolError(message: "argument \(engine: key) must be a string") }
         return s
     }
 

@@ -38,9 +38,9 @@ extension CompanyTools {
     }
 
     /// Runs a handbook tool, or returns nil when `name` is not one.
-    func dispatchHandbook(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchHandbook(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         switch name {
-        case "kb_write": return store.redactor.apply(try kbWrite(args))
+        case "kb_write": return try kbWrite(args).redacted(by: store.redactor)
         default: return nil
         }
     }
@@ -184,7 +184,7 @@ extension CompanyTools {
 
     // MARK: kb_write
 
-    private func kbWrite(_ args: [String: JSONValue]) throws -> String {
+    private func kbWrite(_ args: [String: JSONValue]) throws -> ToolOutput {
         let path = try string(args, "path")
         guard let body = try rawString(args, "body") else { throw ToolError(message: "missing required argument: body") }
         // An unknown key stays unresolvable, so the store answers in its own order (a page the agent cannot read first).
@@ -217,18 +217,18 @@ extension CompanyTools {
                                        section: try optionalString(args, "section"), title: try optionalString(args, "title"),
                                        itemId: itemId, baseRevision: base, summary: try optionalString(args, "summary"),
                                        sources: sources, status: status, release: release, knownValues: known, paths: paths)
-        let saved = "Saved kb:\(result.page.path) rev \(result.revision)."
+        let saved: FieldLine = "Saved kb:\(echo(result.page.path)) rev \(result.revision)."
         guard !release, let lease = try store.kbLeaseDescription(companyId: companyId, pageId: result.page.id) else {
-            return saved + " Lease released."
+            return out(saved + " Lease released.")
         }
-        return saved + " You hold its edit lease for \(lease.itemKey) until \(lease.until); pass release: true when done."
+        return out(saved + " You hold its edit lease for \(engine: lease.itemKey) until \(engine: lease.until); pass release: true when done.")
     }
 
     /// An optional whole number of at least 1 (absent or null: nil).
     private func positiveInteger(_ args: [String: JSONValue], _ key: String) throws -> Int? {
         guard let v = args[key], v != .null else { return nil }
         guard let n = v.numberValue, n.isFinite, n.rounded() == n, n >= 1, let i = Int(exactly: n) else {
-            throw ToolError(message: "argument \(key) must be a whole number of at least 1")
+            throw ToolError(message: "argument \(engine: key) must be a whole number of at least 1")
         }
         return i
     }

@@ -56,6 +56,12 @@ extension FieldLine.StringInterpolation {
         appendInterpolation(Untrusted.engine(s), max: Int.max, whenTainted: .frame, style: FieldStyle(trim: false))
     }
 
+    /// Plan S Task S14b: any engine value as `String(describing:)` shows it (a count, a key, a status, a path, a date the engine
+    /// formatted), flattened.
+    mutating func appendInterpolation<T>(engine v: T) {
+        appendInterpolation(engine: String(describing: v))
+    }
+
     /// A value a gate has cut and checked already (`GlobalSearch.TextGate.final`): flattened, uncut, framed when tainted.
     mutating func appendInterpolation(shown s: String, from: Provenance, taint: TaintState = .clean) {
         appendInterpolation(Untrusted(s, from: from, taint: taint), max: Int.max, whenTainted: .frame, style: FieldStyle(trim: false))

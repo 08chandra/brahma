@@ -145,7 +145,7 @@
     "Sources/BrahmaCore/MCP/JSONValue.swift" : 5,
     "Sources/BrahmaCore/MCP/MCPServer.swift" : 4,
     "Sources/BrahmaCore/MCP/ReviewTools.swift" : 2,
-    "Sources/BrahmaCore/MCP/WorkTools.swift" : 5,
+    "Sources/BrahmaCore/MCP/WorkTools.swift" : 4,
     "Sources/BrahmaCore/Memory/EpisodeRecorder.swift" : 1,
     "Sources/BrahmaCore/Memory/MemoryIndex.swift" : 4,
     "Sources/BrahmaCore/Memory/MemoryIngest.swift" : 3,
