@@ -51,7 +51,7 @@ struct MCP: ParsableCommand {
             FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
             throw ExitCode.failure
         }
-        let store = try Store(path: db, catalog: catalog)
+        let store = try Store(path: db, catalog: catalog, migrations: .refuseIfPending)
         // Plan C Task C4c: the concierge's server. Its process runs as `BRAHMA_AGENT_ID=concierge` (so no owner command runs from
         // it), its token must name the live run of exactly this request in this company, and it serves only the concierge's
         // four tools, read as `.concierge`. Archives and PDFs in its `open_ref` go through the engine gate (final wave B1 item 11:

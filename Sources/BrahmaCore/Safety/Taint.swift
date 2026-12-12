@@ -540,7 +540,7 @@ public enum PostToolHook {
 
     public static func handle(stdin: Data, database: String, agentId: String, environment: [String: String],
                               now: Date = Store.now(),
-                              open: (String) throws -> Store = { try Store(path: $0) },
+                              open: (String) throws -> Store = { try Store(path: $0, migrations: .refuseIfPending) },
                               pause: (Double) -> Void = PostToolHook.awakePause) -> Outcome {
         guard TaintFlag.isSafeId(agentId) else { return .refused("--agent is not an agent id") }
         if let turnAgent = environment["BRAHMA_AGENT_ID"], turnAgent != agentId {
