@@ -165,8 +165,12 @@ public final class BillingModel {
 
     private struct Choice: Sendable { var id: String; var label: String }
 
+    /// A write's refusals until the read that gates them lands (private, raw): a reload started meanwhile (the tick's) gates
+    /// these, so it never puts back the panels' older refusals over a newer one.
+    @ObservationIgnored private var pendingErrors: [Pane: String]?
+
     /// Rereads everything shown; each panel keeps its last refusal, gated again with the read's values.
-    public func reload() async { await reload(errors: errors) }
+    public func reload() async { await reload(errors: pendingErrors ?? errors) }
 
     /// Rereads, showing `errors` (each panel's refusal, one perhaps just made), gated with the same read's values.
     private func reload(errors raw: [Pane: String]) async {
@@ -192,8 +196,10 @@ public final class BillingModel {
             agentChoices = read.agents.map { (id: $0.id, label: $0.label) }
             errors = read.errors
             readError = nil
+            pendingErrors = nil
         } catch {
             guard gen == generation else { return }
+            pendingErrors = nil
             readError = Self.unreadable
             errors = raw.mapValues { _ in Self.withheld }   // not gated: never shown as written
         }
@@ -202,7 +208,7 @@ public final class BillingModel {
     private func clear() {
         mode = .subscription; rawRoutes = []
         modeLine = ""; policyLine = ""; capRows = []; routeRows = []; probeRows = []; agentRoutes = [:]; spendRows = []
-        presets = []; roleChoices = []; agentChoices = []; errors = [:]; readError = nil
+        presets = []; roleChoices = []; agentChoices = []; errors = [:]; readError = nil; pendingErrors = nil
     }
 
     private nonisolated static func read(store: Store, vault: any SecretVault, companyId: String, now: Date, errors: [Pane: String]) throws -> Read {
@@ -363,8 +369,9 @@ public final class BillingModel {
         } catch {
             refusal = "\(error)"
         }
-        var shown = errors
+        var shown = pendingErrors ?? errors
         shown[pane] = refusal   // a good write clears its panel's refusal; the others keep theirs
+        pendingErrors = shown
         await reload(errors: shown)
         if refusal == nil { await afterChange?() }
     }

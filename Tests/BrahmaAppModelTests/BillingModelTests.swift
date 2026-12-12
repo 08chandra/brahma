@@ -259,7 +259,8 @@ import Foundation
         #expect(!dump.isEmpty && dump.contains("claude-opus-5-5"), "the dump reads the model")
         #expect(!dump.contains(key) && !dump.contains(String(key.suffix(24))), "no form of the key is on the public surface")
         // Every stored property is a projection above or a known private one: a new one must be classified here.
-        let internals: Set<String> = ["store", "vault", "clock", "owner", "afterChange", "generation", "viewers", "$observationRegistrar", "rawRoutes"]
+        let internals: Set<String> = ["store", "vault", "clock", "owner", "afterChange", "generation", "viewers", "$observationRegistrar", "rawRoutes",
+                                     "pendingErrors"]
         let stored = Set(Mirror(reflecting: b).children.compactMap { $0.label.map { $0.hasPrefix("_") ? String($0.dropFirst()) : $0 } })
         #expect(stored.subtracting(internals) == Set(surface.keys), "\(stored.subtracting(internals).symmetricDifference(Set(surface.keys)))")
         // The rows carry no raw record.
