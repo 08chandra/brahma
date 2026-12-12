@@ -107,10 +107,16 @@ public struct GlobalSearch: Sendable {
     /// value's characters.
     public struct TextGate: Sendable {
         let expanded: [(name: String, value: String)]
-        /// Identifies the value set (memos keyed by it never hold a value).
+        /// Identifies the value set within this process (memos keyed by it never hold a value). Ruling FW-B6-11 (2): a hash
+        /// of the values salted with `processSalt`, a random key made once per process and never stored, so it is no
+        /// offline oracle for a value; it stays internal, and callers compare gates with `sameValues(as:)`.
         let fingerprint: String
-        /// `fingerprint`, for a caller that redraws when the values change (Ruling FW-B6-10 (M1)).
-        public var identity: String { fingerprint }
+        static let processSalt: String = (0..<4).map { _ in String(UInt64.random(in: .min ... .max), radix: 16) }.joined()
+
+        /// Whether `other` gates the same values (a caller that redraws when the values change, Ruling FW-B6-10 (M1)).
+        public func sameValues(as other: TextGate) -> Bool {
+            fingerprint == other.fingerprint
+        }
         /// Every literal `ContentScan.redact` could find (each value form's `Redactor.forms`) plus a literal every secret
         /// pattern starts with: a text holding none of them, in any spelling the gate checks, holds no secret, so the regexes
         /// are skipped. Nil (always scan) if the patterns are not the ones these literals were written for.
@@ -165,7 +171,8 @@ public struct GlobalSearch: Sendable {
             }
             slugNeedles = slugs
             shortSlugNeedles = shortSlugs
-            fingerprint = StableHash.fnv1a64(expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}"))
+            fingerprint = StableHash.fnv1a64(Self.processSalt + "\u{2}"
+                + expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}"))
             if SecretScan.patterns.map(\.ere) == Self.patternTriggers.patterns {
                 needles = Self.patternTriggers.triggers
                     + expanded.filter { Redactor.gates($0.value) }.flatMap { Redactor.forms(of: $0.value) }.filter { !$0.isEmpty }
