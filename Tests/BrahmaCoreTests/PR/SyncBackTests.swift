@@ -25,7 +25,7 @@ import GRDB
             let id = w.env.company.id
             try w.store.writer.write { db in try db.execute(sql: "UPDATE company SET status = 'running' WHERE id = ?", arguments: [id]) }
             if linked {
-                try w.store.setIssueLink(IssueLink(companyId: id, provider: .github, target: "acme/app", label: "brahma"), by: .owner)
+                try w.store.setIssueLink(IssueLink(companyId: id, provider: .github, target: "acme/app", label: "brahma"), owner: OwnerPrincipal.test)
             }
         }
 
@@ -635,7 +635,7 @@ import GRDB
         #expect(s.posts().count == 1 && s.comments(7).count == 1)
 
         let l = try World(linked: false)
-        try l.store.setIssueLink(IssueLink(companyId: l.company.id, provider: .linear, target: "ENG"), by: .owner)
+        try l.store.setIssueLink(IssueLink(companyId: l.company.id, provider: .linear, target: "ENG"), owner: OwnerPrincipal.test)
         let linear = try l.start(try l.imported(7, "Linear-linked"))
         await l.sync()
         #expect(l.posts().isEmpty && !l.github.requests.contains { $0.contains("/comments") })

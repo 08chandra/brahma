@@ -111,7 +111,7 @@ final class Upstream {
     func rewoundMainHoldsAndMarks() async throws {
         let env = try Env()
         defer { env.server.stop() }
-        try env.store.addTrustedLogin("alice", companyId: env.company.id, by: .owner)
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
         let rm = try env.remoteMain()
         // A trusted commit first: main follows, nothing marked.
         let good = try env.upstream.commit(["a.txt": "1\n"])
@@ -135,7 +135,7 @@ final class Upstream {
         _ = try await rm.fetch(companyId: env.company.id)
         #expect(try env.alerts().count == 1 && env.main == good)
         // The owner's trust-import resets main to the rewritten tip, then ends the mark.
-        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, by: .owner)
+        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, owner: OwnerPrincipal.test)
         let source = try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id, owner: .test)
         #expect(source == "import: github (main rewritten at \(other) from \(good))")
         #expect(try env.main == other && env.mark == nil)
@@ -149,7 +149,7 @@ final class Upstream {
     func trustImportResetsOnlyFromTheHeldHead() async throws {
         let env = try Env()
         defer { env.server.stop() }
-        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, by: .owner)
+        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, owner: OwnerPrincipal.test)
         let rm = try env.remoteMain()
         try env.upstream.git(["reset", "-q", "--hard", env.base])
         try env.upstream.git(["commit", "-q", "--allow-empty", "--amend", "-m", "rewritten base"])
@@ -186,7 +186,7 @@ final class Upstream {
     func untrustedCommitUnderARewrittenHoldAlertsOncePerCommit() async throws {
         let env = try Env()
         defer { env.server.stop() }
-        try env.store.addTrustedLogin("alice", companyId: env.company.id, by: .owner)
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
         let rm = try env.remoteMain()
         // Held: a rewritten remote main.
         try env.upstream.git(["commit", "-q", "--allow-empty", "--amend", "-m", "rewritten"])
@@ -212,14 +212,14 @@ final class Upstream {
         _ = try await rm.fetch(companyId: env.company.id)
         #expect(try env.alerts().count == 3 && env.mark == "import: github")
         // trust-import now simply ends the plain mark (nothing to reset).
-        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, by: .owner)
+        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, owner: OwnerPrincipal.test)
         #expect(try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id, owner: .test) == "import: github")
         #expect(try env.mark == nil && env.main == good)
 
         // A hold followed by only trusted commits: the hold ends into the plain mark, no commit alerts.
         let quiet = try Env("Quiet")
         defer { quiet.server.stop() }
-        try quiet.store.addTrustedLogin("alice", companyId: quiet.company.id, by: .owner)
+        try quiet.store.addTrustedLogin("alice", companyId: quiet.company.id, owner: OwnerPrincipal.test)
         let qrm = try quiet.remoteMain()
         try quiet.upstream.git(["commit", "-q", "--allow-empty", "--amend", "-m", "rewritten"])
         try quiet.upstream.push(force: true)
@@ -403,7 +403,7 @@ final class Upstream {
     func judgedParentsFirstNotByDate() async throws {
         let env = try Env()
         defer { env.server.stop() }
-        try env.store.addTrustedLogin("alice", companyId: env.company.id, by: .owner)
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
         try env.upstream.git(["checkout", "-q", "-b", "side"])
         let signed = try env.upstream.commit(["s.txt": "s\n"], date: "2040-01-01T00:00:00Z")
         env.says(signed, author: "alice", verified: true)
@@ -425,7 +425,7 @@ final class Upstream {
     func prRouteReadsOnlyItsPRAndFailsClosed() async throws {
         let env = try Env()
         defer { env.server.stop() }
-        try env.store.addTrustedLogin("alice", companyId: env.company.id, by: .owner)
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
         // A PR branch from the trusted tip, approved by alice at its head, merged with a merge commit.
         try env.upstream.git(["checkout", "-q", "-b", "feature"])
         let c1 = try env.upstream.commit(["f.txt": "1\n"], message: "mallory 1")
@@ -526,7 +526,7 @@ final class Upstream {
     func unknownEventHoldsARouteASignedCommitAndLeavesTheRef() async throws {
         let env = try Env()
         defer { env.server.stop() }
-        try env.store.addTrustedLogin("alice", companyId: env.company.id, by: .owner)
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
         let rm = try env.remoteMain()
         // A first judged fetch so the remote ref has a value to keep.
         let first = try env.upstream.commit(["a.txt": "a\n"])
@@ -617,7 +617,7 @@ extension TrustListTests {
     func untrustedCommitMarksImport() async throws {
         let env = try RemoteMainTests.Env()
         defer { env.server.stop() }
-        try env.store.addTrustedLogin("alice", companyId: env.company.id, by: .owner)
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
         let rm = try env.remoteMain()
         let signed = try env.upstream.commit(["a.txt": "a\n"])
         env.says(signed, author: "alice", verified: true)

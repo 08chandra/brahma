@@ -21,10 +21,10 @@ import GRDB
     @Test func restoreNeverWidensTheTrustList() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme"), beta = try env.company("Beta")
-        try env.store.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
-        try env.store.addTrustedLogin("bob", companyId: acme.id, by: .owner, now: Self.now)
+        try env.store.addTrustedLogin("alice", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
+        try env.store.addTrustedLogin("bob", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         // The same login trusted in another company is that company's decision.
-        try env.store.addTrustedLogin("alice", companyId: beta.id, by: .owner, now: Self.now)
+        try env.store.addTrustedLogin("alice", companyId: beta.id, owner: OwnerPrincipal.test, now: Self.now)
         let fromAlice = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "from alice"))
         try Self.setOrigin(env.store, fromAlice, url: "https://github.com/acme/app/issues/7", author: "alice", trusted: true)
         let fromBob = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "from bob"))
@@ -34,8 +34,8 @@ import GRDB
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
         // After the snapshot: the owner removes alice from Acme and trusts carol.
-        try env.store.removeTrustedLogin("alice", companyId: acme.id, by: .owner)
-        try env.store.addTrustedLogin("carol", companyId: acme.id, by: .owner, now: Self.now)
+        try env.store.removeTrustedLogin("alice", companyId: acme.id, owner: OwnerPrincipal.test)
+        try env.store.addTrustedLogin("carol", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -56,7 +56,7 @@ import GRDB
     @Test func restoreComparesLoginsCaseInsensitively() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
-        try env.store.addTrustedLogin("Alice", companyId: acme.id, by: .owner, now: Self.now)
+        try env.store.addTrustedLogin("Alice", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         try env.store.writer.write { db in
             try TrustedLogin(companyId: acme.id, login: "Bob", addedBy: "owner", addedAt: Self.now).insert(db)
         }
@@ -67,9 +67,9 @@ import GRDB
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
         // After the snapshot: alice removed (typed in another case); Bob's row rewritten lowercase, as an add now stores it.
-        try env.store.removeTrustedLogin("aLiCe", companyId: acme.id, by: .owner)
-        try env.store.removeTrustedLogin("BOB", companyId: acme.id, by: .owner)
-        try env.store.addTrustedLogin("Bob", companyId: acme.id, by: .owner, now: Self.now)
+        try env.store.removeTrustedLogin("aLiCe", companyId: acme.id, owner: OwnerPrincipal.test)
+        try env.store.removeTrustedLogin("BOB", companyId: acme.id, owner: OwnerPrincipal.test)
+        try env.store.addTrustedLogin("Bob", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -84,15 +84,15 @@ import GRDB
     @Test func restoreKeepsTheStricterIssueLink() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme"), beta = try env.company("Beta"), gamma = try env.company("Gamma")
-        try env.store.setIssueLink(IssueLink(companyId: acme.id, provider: .github, target: "acme/app", label: nil, cursor: "c1"), by: .owner)
-        try env.store.setIssueLink(IssueLink(companyId: beta.id, provider: .github, target: "beta/app", label: nil, cursor: "c2"), by: .owner)
-        try env.store.setIssueLink(IssueLink(companyId: gamma.id, provider: .linear, target: "ENG", label: "brahma", cursor: "c3"), by: .owner)
+        try env.store.setIssueLink(IssueLink(companyId: acme.id, provider: .github, target: "acme/app", label: nil, cursor: "c1"), owner: OwnerPrincipal.test)
+        try env.store.setIssueLink(IssueLink(companyId: beta.id, provider: .github, target: "beta/app", label: nil, cursor: "c2"), owner: OwnerPrincipal.test)
+        try env.store.setIssueLink(IssueLink(companyId: gamma.id, provider: .linear, target: "ENG", label: "brahma", cursor: "c3"), owner: OwnerPrincipal.test)
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
         // After the snapshot: Acme's link is cleared, Beta's gets a label, Gamma's is re-pointed and loses its label.
-        try env.store.clearIssueLink(companyId: acme.id, provider: .github, by: .owner)
-        try env.store.setIssueLink(IssueLink(companyId: beta.id, provider: .github, target: "beta/app", label: "brahma", cursor: "c9"), by: .owner)
-        try env.store.setIssueLink(IssueLink(companyId: gamma.id, provider: .linear, target: "OPS", label: nil, cursor: "c4"), by: .owner)
+        try env.store.clearIssueLink(companyId: acme.id, provider: .github, owner: OwnerPrincipal.test)
+        try env.store.setIssueLink(IssueLink(companyId: beta.id, provider: .github, target: "beta/app", label: "brahma", cursor: "c9"), owner: OwnerPrincipal.test)
+        try env.store.setIssueLink(IssueLink(companyId: gamma.id, provider: .linear, target: "OPS", label: nil, cursor: "c4"), owner: OwnerPrincipal.test)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -122,7 +122,7 @@ import GRDB
     @Test func restoreKeepsALiveDowngrade() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
-        try env.store.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        try env.store.addTrustedLogin("alice", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         let downgraded = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "edited later"))
         try Self.setOrigin(env.store, downgraded, url: "https://github.com/acme/app/issues/7", author: "alice", trusted: true)
         let kept = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "still fine"))
@@ -150,13 +150,13 @@ import GRDB
     @Test func restoreNarrowedItemStaysUntrustedAfterTheLoginIsReTrusted() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
-        try env.store.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        try env.store.addTrustedLogin("alice", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         let item = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "from alice"))
         try Self.setOrigin(env.store, item, url: "https://github.com/acme/app/issues/7", author: "alice", trusted: true)
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
         // 1. alice removed live; the snapshot restored: the item is narrowed (Ruling X8-20).
-        try env.store.removeTrustedLogin("alice", companyId: acme.id, by: .owner)
+        try env.store.removeTrustedLogin("alice", companyId: acme.id, owner: OwnerPrincipal.test)
         try env.store.close()
         _ = try service.restore(try service.planRestore(snapshot: snapshot))
         let once = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -165,7 +165,7 @@ import GRDB
         #expect(try once.trustedLogins(companyId: acme.id).isEmpty)
         // 2. The owner re-trusts alice; the same snapshot is restored again: the trust list agrees on both sides now, and the
         //    snapshot has the item trusted — the live downgrade must still win.
-        try once.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        try once.addTrustedLogin("alice", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         try once.close()
         _ = try env.service(start: Date(timeIntervalSince1970: 1_781_200_000)).restore(try service.planRestore(snapshot: snapshot))
         let twice = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -180,7 +180,7 @@ import GRDB
     @Test func narrowingRestoreTaintsTheItemsMemoryDoc() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
-        try env.store.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        try env.store.addTrustedLogin("alice", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         var draft = WorkItemDraft(type: .task, title: "Quokka budget")
         draft.description = "The quokka budget plan for the spring launch."
         let item = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: draft)
@@ -234,7 +234,7 @@ import GRDB
     @Test func unreadableLiveDatabaseEmptiesTheTrustList() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
-        try env.store.addTrustedLogin("alice", companyId: acme.id, by: .owner, now: Self.now)
+        try env.store.addTrustedLogin("alice", companyId: acme.id, owner: OwnerPrincipal.test, now: Self.now)
         let item = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "from alice"))
         try Self.setOrigin(env.store, item, url: "https://github.com/acme/app/issues/7", author: "alice", trusted: true)
         let service = env.service()

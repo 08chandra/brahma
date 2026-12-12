@@ -41,7 +41,7 @@ import GRDB
     func company(_ m: MergeFixture) throws -> Company { try #require(try m.store.company(id: m.company.id)) }
     func main(_ m: MergeFixture) throws -> String { try #require(try m.ws.head(of: GitWorkspace.mainRef)) }
     func request(_ m: MergeFixture, _ i: WorkItem) throws -> MergeRequest { try #require(try m.store.latestMergeRequest(itemId: i.id)) }
-    func setPR(_ m: MergeFixture) throws { try m.store.setLanding(.pr, engineMerge: false, companyId: m.company.id, by: .owner) }
+    func setPR(_ m: MergeFixture) throws { try m.store.setLanding(.pr, engineMerge: false, companyId: m.company.id, owner: OwnerPrincipal.test) }
 
     /// Two items verified and approved, the company's batch size 2 and in PR mode; no merge tick has run since.
     func twoApproved(_ m: MergeFixture) async throws -> [WorkItem] {

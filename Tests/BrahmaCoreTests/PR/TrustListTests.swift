@@ -83,7 +83,7 @@ import GRDB
         #expect(!TrustList(logins: ["Web-Flow"]).isTrusted(login: "WEB-FLOW"))
         let store = try Store(path: try tempDir().appending(path: "db.sqlite").path)
         let co = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
-        #expect(throws: WorkError.self) { try store.addTrustedLogin(" Web-Flow ", companyId: co.id, by: .owner) }
+        #expect(throws: WorkError.self) { try store.addTrustedLogin(" Web-Flow ", companyId: co.id, owner: OwnerPrincipal.test) }
         #expect(try store.trustedLogins(companyId: co.id).isEmpty)
     }
 

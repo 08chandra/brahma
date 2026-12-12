@@ -72,24 +72,24 @@ private struct ThrowingGrantChecker: LandingGrantChecking {
                                                                   tokenPresent: true))
         // Everything the plan requires but the merge grant: `--engine-merge` is refused and nothing changes.
         #expect(throws: WorkError.forbidden(LandingMode.needsMergeGrantText)) {
-            try LandingSwitch.apply(.pr, engineMerge: true, companyId: c.id, store: store, checker: granted)
+            try LandingSwitch.apply(.pr, engineMerge: true, companyId: c.id, store: store, checker: granted, owner: OwnerPrincipal.test)
         }
         #expect(try store.landing(companyId: c.id) == (.local, engineMerge: false))
         // Without `--engine-merge` the same grants are enough.
-        let status = try LandingSwitch.apply(.pr, engineMerge: false, companyId: c.id, store: store, checker: granted)
+        let status = try LandingSwitch.apply(.pr, engineMerge: false, companyId: c.id, store: store, checker: granted, owner: OwnerPrincipal.test)
         #expect(status == granted.status)
         #expect(try store.landing(companyId: c.id) == (.pr, engineMerge: false))
         // With `merge-pr` granted the engine may merge.
         var all = granted
         all.status.grantedActions.insert(LandingMode.engineMergeActionType)
-        try LandingSwitch.apply(.pr, engineMerge: true, companyId: c.id, store: store, checker: all)
+        try LandingSwitch.apply(.pr, engineMerge: true, companyId: c.id, store: store, checker: all, owner: OwnerPrincipal.test)
         #expect(try store.landing(companyId: c.id) == (.pr, engineMerge: true))
         // Each requirement on its own is fatal.
         for broken in [LandingGrantStatus(channelConnected: false, grantedActions: all.status.grantedActions, tokenPresent: true),
                        LandingGrantStatus(channelConnected: true, grantedActions: ["push-branch", "open-pr"], tokenPresent: true),
                        LandingGrantStatus(channelConnected: true, grantedActions: all.status.grantedActions, tokenPresent: false)] {
             #expect(throws: WorkError.forbidden(LandingMode.needsChannelText)) {
-                try LandingSwitch.apply(.pr, engineMerge: false, companyId: c.id, store: store, checker: StubGrantChecker(status: broken))
+                try LandingSwitch.apply(.pr, engineMerge: false, companyId: c.id, store: store, checker: StubGrantChecker(status: broken), owner: OwnerPrincipal.test)
             }
         }
         // `local` never consults the checker (a throwing one cannot stop it), resets engine-merge, and abandons nothing: the
@@ -98,7 +98,7 @@ private struct ThrowingGrantChecker: LandingGrantChecking {
         let landing = PRLanding(itemId: item.id, companyId: c.id, branch: "brahma/ACME-1", pushedSHA: String(repeating: "a", count: 40),
                                 state: .open, updatedAt: Date(timeIntervalSince1970: 1_800_000_000))
         try store.upsertPRLanding(landing)
-        #expect(try LandingSwitch.apply(.local, engineMerge: true, companyId: c.id, store: store, checker: ThrowingGrantChecker()) == nil)
+        #expect(try LandingSwitch.apply(.local, engineMerge: true, companyId: c.id, store: store, checker: ThrowingGrantChecker(), owner: OwnerPrincipal.test) == nil)
         #expect(try store.landing(companyId: c.id) == (.local, engineMerge: false))
         #expect(try store.openPRLandings(companyId: c.id) == [landing])
         // The production checker on this tree: no channel, no grants; the token is read from the secret's metadata only.
@@ -132,7 +132,7 @@ private struct ThrowingGrantChecker: LandingGrantChecking {
         let flagged = try NoChannelGrantChecker(store: store).status(companyId: c.id)
         #expect(flagged.tokenPresent && !flagged.tokenEngineOnly)
         #expect(throws: WorkError.forbidden(LandingMode.tokenNotEngineOnlyText)) {
-            try LandingSwitch.apply(.pr, engineMerge: false, companyId: c.id, store: store, checker: StubGrantChecker(status: granted))
+            try LandingSwitch.apply(.pr, engineMerge: false, companyId: c.id, store: store, checker: StubGrantChecker(status: granted), owner: OwnerPrincipal.test)
         }
         #expect(try store.landing(companyId: c.id) == (.local, engineMerge: false))
         // The token handle refuses it too.

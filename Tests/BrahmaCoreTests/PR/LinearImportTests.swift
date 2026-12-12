@@ -34,7 +34,7 @@ import GRDB
         }
 
         func link(team: String = "ENG") throws {
-            try store.setIssueLink(IssueLink(companyId: company.id, provider: .linear, target: team), by: .owner)
+            try store.setIssueLink(IssueLink(companyId: company.id, provider: .linear, target: team), owner: OwnerPrincipal.test)
         }
 
         /// An open issue in Linear.
@@ -127,7 +127,7 @@ import GRDB
     /// tainted with `linear <IDENT> by <email>`, and a listing shows `(untrusted)`.
     @Test func itemsExternalUnlessListedEmail() async throws {
         let w = try World()
-        try w.store.addTrustedLogin("Alice@Example.COM", companyId: w.company.id, by: .owner)
+        try w.store.addTrustedLogin("Alice@Example.COM", companyId: w.company.id, owner: OwnerPrincipal.test)
         let listed = try w.store.trustedLogins(companyId: w.company.id).map(\.login)
         #expect(listed == ["alice@example.com"])
         let trust = TrustList(logins: listed)
@@ -330,7 +330,7 @@ import GRDB
         _ = try w.store.resumeAfterStop(now: Self.t0)
         // Relinked to another team while Linear is read: nothing written to either.
         w.linear.onRequest { _ in
-            do { try store.setIssueLink(IssueLink(companyId: companyId, provider: .linear, target: "OPS"), by: .owner) } catch { Issue.record("\(error)") }
+            do { try store.setIssueLink(IssueLink(companyId: companyId, provider: .linear, target: "OPS"), owner: OwnerPrincipal.test) } catch { Issue.record("\(error)") }
         }
         await w.tick(Self.t0.addingTimeInterval(IssueImportStep.interval))
         #expect(try w.imported().isEmpty)
@@ -359,7 +359,7 @@ import GRDB
         #expect(afterHostile.map(\.originId) == ["ENG-1", "ENG-2"], "\(afterHostile.map(\.originURL))")
         // Unlinked: no call at all; the items stay.
         let calls = w.linear.requests.count
-        try IssueLinkSwitch.unlink(companyId: companyId, provider: .linear, store: w.store)
+        try IssueLinkSwitch.unlink(companyId: companyId, provider: .linear, store: w.store, owner: OwnerPrincipal.test)
         await w.tick(Self.t0.addingTimeInterval(10 * IssueImportStep.maxBackoff))
         #expect(try w.linear.requests.count == calls && w.imported().count == 2)
     }

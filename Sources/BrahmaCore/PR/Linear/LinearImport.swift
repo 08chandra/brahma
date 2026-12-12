@@ -165,13 +165,15 @@ extension IssueLinkSwitch {
     /// `link linear <team>`: the team key validated (`LinearImport.validTeam`), then the channel (fail closed:
     /// `LinearImport.needsChannelText`), then the owner-only `Store.setIssueLink` with a fresh cursor and no label.
     @discardableResult
-    public static func linkLinear(companyId: String, team raw: String, store: Store, checker: any LinearChannelChecking) throws -> IssueLink {
+    public static func linkLinear(companyId: String, team raw: String, store: Store, checker: any LinearChannelChecking,
+                                  owner: OwnerPrincipal) throws -> IssueLink {
+        try ProcessRole.refuseInAgentProcess()  // Task 10 fix round 1 (X8-50)
         guard let team = LinearImport.validTeam(raw) else {
             throw WorkError.invalid("a Linear team key is a letter, then letters and digits (1 to 10), such as ENG")
         }
         guard try checker.linearConnected(companyId: companyId) else { throw WorkError.forbidden(LinearImport.needsChannelText(team: team)) }
         let link = IssueLink(companyId: companyId, provider: .linear, target: team)
-        try store.setIssueLink(link, by: .owner)
+        try store.setIssueLink(link, owner: owner)
         return link
     }
 }

@@ -68,23 +68,25 @@ public enum IssueLinkSwitch {
 
     @discardableResult
     public static func link(companyId: String, repo: GitHubRepoRef, label: String, store: Store,
-                            checker: any IssueReadGrantChecking) throws -> IssueLink {
+                            checker: any IssueReadGrantChecking, owner: OwnerPrincipal) throws -> IssueLink {
+        try ProcessRole.refuseInAgentProcess()  // Task 10 fix round 1 (X8-50)
         guard let label = validLabel(label) else { throw WorkError.invalid("a label is 1 to 50 characters on one line, without a comma") }
         guard try checker.issuesReadable(companyId: companyId, repo: repo) else {
             throw WorkError.forbidden(IssueImport.needsChannelText(repo: repo))
         }
         let link = IssueLink(companyId: companyId, provider: .github, target: "\(repo.owner)/\(repo.name)", label: label)
-        try store.setIssueLink(link, by: .owner)
+        try store.setIssueLink(link, owner: owner)
         return link
     }
 
     /// Removes the link; the items it imported stay. Throws `notFound` when there is none.
     @discardableResult
-    public static func unlink(companyId: String, provider: IssueProvider, store: Store) throws -> IssueLink {
+    public static func unlink(companyId: String, provider: IssueProvider, store: Store, owner: OwnerPrincipal) throws -> IssueLink {
+        try ProcessRole.refuseInAgentProcess()  // X8-50: before the lookup
         guard let link = try store.issueLink(companyId: companyId, provider: provider) else {
             throw WorkError.notFound("\(provider.rawValue) is not linked")
         }
-        try store.clearIssueLink(companyId: companyId, provider: provider, by: .owner)
+        try store.clearIssueLink(companyId: companyId, provider: provider, owner: owner)
         return link
     }
 }

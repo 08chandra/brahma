@@ -24,11 +24,12 @@ extension CompanyGroup {
 
         func run() throws {
             guard let mode else { try show(); return }
-            try requireOwnerShell()
+            let owner = try requireOwnerShell()
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             do {
-                try LandingSwitch.apply(mode, engineMerge: engineMerge, companyId: c.id, store: store, checker: NoChannelGrantChecker(store: store))
+                try LandingSwitch.apply(mode, engineMerge: engineMerge, companyId: c.id, store: store, checker: NoChannelGrantChecker(store: store),
+                                        owner: owner)
             } catch let e as WorkError { throw fail(e.message) }
             print(safe(LandingSwitch.appliedText(company: c.name, mode: mode, engineMerge: engineMerge)))
         }

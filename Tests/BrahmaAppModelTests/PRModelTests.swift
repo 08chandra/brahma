@@ -104,7 +104,7 @@ import Foundation
         #expect(try s.w.store.trustedLogins(companyId: s.w.company.id).map(\.login) == ["dev@example.com"])
 
         // Links: shown gated, the default label for a GitHub link.
-        try s.w.store.setIssueLink(IssueLink(companyId: s.w.company.id, provider: .github, target: "acme/app"), by: .owner)
+        try s.w.store.setIssueLink(IssueLink(companyId: s.w.company.id, provider: .github, target: "acme/app"), owner: OwnerPrincipal.test)
         await s.model.reload()
         #expect(s.model.linkRows == [IssueLinkRow(id: "github", provider: "github", target: "acme/app", label: IssueImport.defaultLabel)])
 

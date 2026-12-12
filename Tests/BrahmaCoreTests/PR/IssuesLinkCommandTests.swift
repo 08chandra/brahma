@@ -53,22 +53,22 @@ private struct StubLinearChecker: LinearChannelChecking {
         #expect(try NoChannelIssueReadChecker(store: store).issuesReadable(companyId: company.id, repo: Self.repo) == false)
         // The seam a channel core fills in: the scope reported → stored via the owner-only setter; not reported → refused.
         #expect(throws: WorkError.forbidden(IssueImport.needsChannelText(repo: Self.repo))) {
-            try IssueLinkSwitch.link(companyId: company.id, repo: Self.repo, label: "brahma", store: store, checker: StubIssueReadChecker(readable: ["acme/other"]))
+            try IssueLinkSwitch.link(companyId: company.id, repo: Self.repo, label: "brahma", store: store, checker: StubIssueReadChecker(readable: ["acme/other"]), owner: OwnerPrincipal.test)
         }
         #expect(try store.issueLink(companyId: company.id, provider: .github) == nil)
-        let linked = try IssueLinkSwitch.link(companyId: company.id, repo: Self.repo, label: "brahma", store: store, checker: StubIssueReadChecker(readable: ["acme/app"]))
+        let linked = try IssueLinkSwitch.link(companyId: company.id, repo: Self.repo, label: "brahma", store: store, checker: StubIssueReadChecker(readable: ["acme/app"]), owner: OwnerPrincipal.test)
         #expect(linked == IssueLink(companyId: company.id, provider: .github, target: "acme/app", label: "brahma"))
         #expect(try store.issueLink(companyId: company.id, provider: .github) == linked)
         // Re-linking another repository replaces the link and clears the cursor; the label is validated.
         try store.recordIssuePoll(companyId: company.id, provider: .github, target: "acme/app", label: "brahma", cursor: "2026-01-01T00:00:00Z#1",
                                   lastPolled: Date(), by: .system)
         let relinked = try IssueLinkSwitch.link(companyId: company.id, repo: GitHubRepoRef(owner: "acme", name: "web"), label: "needs-brahma", store: store,
-                                                checker: StubIssueReadChecker(readable: ["acme/web"]))
+                                                checker: StubIssueReadChecker(readable: ["acme/web"]), owner: OwnerPrincipal.test)
         #expect(relinked.target == "acme/web" && relinked.label == "needs-brahma" && relinked.cursor == nil)
         // Fix round 1: a `,` would make GitHub's `labels=` filter a list of labels.
         for bad in ["", " ", "a\nb", String(repeating: "l", count: 51), "brahma,bug", ","] {
             #expect(throws: WorkError.self, "label \(bad.debugDescription)") {
-                try IssueLinkSwitch.link(companyId: company.id, repo: Self.repo, label: bad, store: store, checker: StubIssueReadChecker(readable: ["acme/app"]))
+                try IssueLinkSwitch.link(companyId: company.id, repo: Self.repo, label: bad, store: store, checker: StubIssueReadChecker(readable: ["acme/app"]), owner: OwnerPrincipal.test)
             }
         }
         // Targets: exactly `owner/repo` in GitHub's charset.
@@ -122,10 +122,10 @@ private struct StubLinearChecker: LinearChannelChecking {
         #expect(try NoChannelLinearChecker(store: store).linearConnected(companyId: company.id) == false)
         // The seam a channel core fills in.
         #expect(throws: WorkError.forbidden(LinearImport.needsChannelText(team: "ENG"))) {
-            try IssueLinkSwitch.linkLinear(companyId: company.id, team: "ENG", store: store, checker: StubLinearChecker(connected: false))
+            try IssueLinkSwitch.linkLinear(companyId: company.id, team: "ENG", store: store, checker: StubLinearChecker(connected: false), owner: OwnerPrincipal.test)
         }
         #expect(try store.issueLink(companyId: company.id, provider: .linear) == nil)
-        let linked = try IssueLinkSwitch.linkLinear(companyId: company.id, team: "eng", store: store, checker: StubLinearChecker(connected: true))
+        let linked = try IssueLinkSwitch.linkLinear(companyId: company.id, team: "eng", store: store, checker: StubLinearChecker(connected: true), owner: OwnerPrincipal.test)
         #expect(linked == IssueLink(companyId: company.id, provider: .linear, target: "ENG"))
         #expect(try store.issueLink(companyId: company.id, provider: .linear) == linked)
         #expect(try store.issueLink(companyId: company.id, provider: .github) == nil, "a linear link is no github link")
@@ -133,7 +133,7 @@ private struct StubLinearChecker: LinearChannelChecking {
         for bad in ["", "E NG", "ENG-1", "1ENG", "ENGINEERING1", "../x", "eng\n", "ÉNG"] {
             #expect(LinearImport.validTeam(bad) == nil, "\(bad.debugDescription)")
             #expect(throws: WorkError.self, "\(bad.debugDescription)") {
-                try IssueLinkSwitch.linkLinear(companyId: company.id, team: bad, store: store, checker: StubLinearChecker(connected: true))
+                try IssueLinkSwitch.linkLinear(companyId: company.id, team: bad, store: store, checker: StubLinearChecker(connected: true), owner: OwnerPrincipal.test)
             }
         }
         let badTeam = try linkCLI(["issues", "Acme", "link", "linear", "E/NG"], home: owner.url)
@@ -175,7 +175,7 @@ private struct StubLinearChecker: LinearChannelChecking {
     /// From an agent's shell every `link`/`unlink` is refused before any read or write.
     @Test(.tags(.process)) func refusedInsideAgentTurn() throws {
         let (owner, store, company) = try IssuesTrustCommandTests.home()
-        try store.setIssueLink(IssueLink(companyId: company.id, provider: .github, target: "acme/app", label: "brahma"), by: .owner)
+        try store.setIssueLink(IssueLink(companyId: company.id, provider: .github, target: "acme/app", label: "brahma"), owner: OwnerPrincipal.test)
         for args in [["issues", "Acme", "link", "github", "acme/evil"], ["issues", "Acme", "link", "github", "acme/evil", "--label", "x"],
                      ["issues", "Acme", "unlink", "github"]] {
             let r = try linkCLI(args, home: owner.url, env: ["BRAHMA_AGENT_ID": "eng-1"])

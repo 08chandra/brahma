@@ -85,15 +85,17 @@ public enum LandingSwitch {
     /// and resets `engineMerge` to false. Returns the status it decided on (`nil` for `local`).
     @discardableResult
     public static func apply(_ mode: LandingMode, engineMerge: Bool, companyId: String, store: Store,
-                             checker: any LandingGrantChecking) throws -> LandingGrantStatus? {
+                             checker: any LandingGrantChecking, owner: OwnerPrincipal) throws -> LandingGrantStatus? {
+        // Task 10 fix round 1 (X8-50): refused in an agent process before the checker is read.
+        try ProcessRole.refuseInAgentProcess()
         switch mode {
         case .local:
-            try store.setLanding(.local, engineMerge: false, companyId: companyId, by: .owner)
+            try store.setLanding(.local, engineMerge: false, companyId: companyId, owner: owner)
             return nil
         case .pr:
             let status = try checker.status(companyId: companyId)
             if let why = refusal(mode: .pr, engineMerge: engineMerge, status: status) { throw WorkError.forbidden(why) }
-            try store.setLanding(.pr, engineMerge: engineMerge, companyId: companyId, by: .owner)
+            try store.setLanding(.pr, engineMerge: engineMerge, companyId: companyId, owner: owner)
             return status
         }
     }

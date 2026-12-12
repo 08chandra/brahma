@@ -73,7 +73,7 @@ import GRDB
     /// A world whose company is in PR mode, `engineMerge` as given.
     static func world(engineMerge: Bool, gate: any PRActionGate = grantedAll, fetcher: FakeRemoteMain? = FakeRemoteMain()) throws -> World {
         let w = try World(gate: gate, remoteMain: fetcher)
-        try w.store.setLanding(.pr, engineMerge: engineMerge, companyId: w.env.company.id, by: .owner)
+        try w.store.setLanding(.pr, engineMerge: engineMerge, companyId: w.env.company.id, owner: OwnerPrincipal.test)
         return w
     }
 
@@ -637,7 +637,7 @@ import GRDB
         let (item, _) = try await Self.mergeable(w, step, ticks, "Turned off")
         await step.tick(now: ticks.next())
         let card = try #require(try Self.mergeCards(w).first)
-        try w.store.setLanding(.pr, engineMerge: false, companyId: w.env.company.id, by: .owner)
+        try w.store.setLanding(.pr, engineMerge: false, companyId: w.env.company.id, owner: OwnerPrincipal.test)
         let voided = try #require(try w.store.ask(id: card.id))
         #expect(voided.status == .superseded && voided.internalNote == "voided: engine merge turned off")
         do {
@@ -649,14 +649,14 @@ import GRDB
         for _ in 0..<2 { await step.tick(now: ticks.next()) }
         #expect(try Self.puts(w).isEmpty && w.landing(item).state == .mergeable)
         // On again: a fresh card; approved; off again before it ran: the approval is gone, nothing merges.
-        try w.store.setLanding(.pr, engineMerge: true, companyId: w.env.company.id, by: .owner)
+        try w.store.setLanding(.pr, engineMerge: true, companyId: w.env.company.id, owner: OwnerPrincipal.test)
         await step.tick(now: ticks.next())
         let fresh = try #require(try Self.mergeCards(w).last)
         #expect(fresh.id != card.id && fresh.status == .pendingOwner)
         _ = try w.store.ownerDecide(askId: fresh.id, approve: true, owner: .test)
-        try w.store.setLanding(.pr, engineMerge: false, companyId: w.env.company.id, by: .owner)
+        try w.store.setLanding(.pr, engineMerge: false, companyId: w.env.company.id, owner: OwnerPrincipal.test)
         #expect(try w.approvals().filter { $0.action == "merge-pr" }.isEmpty)
-        try w.store.setLanding(.pr, engineMerge: true, companyId: w.env.company.id, by: .owner)
+        try w.store.setLanding(.pr, engineMerge: true, companyId: w.env.company.id, owner: OwnerPrincipal.test)
         await step.tick(now: ticks.next())
         #expect(Self.puts(w).isEmpty)
         #expect(try Self.mergeCards(w).last?.status == .pendingOwner && Self.mergeCards(w).count == 3)

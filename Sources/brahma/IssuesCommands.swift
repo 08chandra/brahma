@@ -7,7 +7,7 @@ import BrahmaCore
 /// approvals and issues the company trusts — and the trackers the company imports issues from. The company comes first (the
 /// brief's shape), so the action is an argument, not an ArgumentParser subcommand. Owner only, every action
 /// (`requireOwnerShell`: refused from an agent's shell, `BRAHMA_AGENT_ID`, and without the owner key — the list is the owner's
-/// to see too); the Store setters take `by: .owner`. No agent tool reads or edits the list
+/// to see too); the Store setters take the principal `requireOwnerShell` minted (Task 10 fix round 1, X8-50). No agent tool reads or edits the list
 /// (`IssuesTrustCommandTests.ownerOnlyAndNoAgentTool` scans the catalogue). `link github` needs the channel's read scope on the
 /// repository and fails closed on this tree (`NoChannelIssueReadChecker`); `link linear <team>` needs a connected Linear
 /// channel (a read-only, non-admin key) and fails closed too (`NoChannelLinearChecker`). A trusted login may be an email
@@ -50,7 +50,7 @@ struct IssuesGroup: ParsableCommand {
     }
 
     func run() throws {
-        try requireOwnerShell()
+        let owner = try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
         switch action {
@@ -60,7 +60,7 @@ struct IssuesGroup: ParsableCommand {
             // Every login is checked before any is written: `trust a web-flow b` adds nothing (Task 10: the app's check too).
             if let why = TrustList.trustRefusal(arguments) { throw fail(safe(why)) }
             for login in arguments {
-                do { try store.addTrustedLogin(login, companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
+                do { try store.addTrustedLogin(login, companyId: c.id, owner: owner) } catch let e as WorkError { throw fail(e.message) }
             }
             print(safe(TrustList.trustedText(company: c.name, logins: arguments, now: try store.trustedLogins(companyId: c.id))))
             if TrustList.listsEmail(arguments) { print(TrustList.emailNote) }
@@ -68,15 +68,15 @@ struct IssuesGroup: ParsableCommand {
             // Every login must be listed before any is removed.
             if let why = TrustList.untrustRefusal(arguments, listed: try store.trustedLogins(companyId: c.id)) { throw fail(safe(why)) }
             for login in arguments {
-                do { try store.removeTrustedLogin(login, companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
+                do { try store.removeTrustedLogin(login, companyId: c.id, owner: owner) } catch let e as WorkError { throw fail(e.message) }
             }
             print(safe(TrustList.untrustedText(company: c.name, logins: arguments, now: try store.trustedLogins(companyId: c.id))))
         case .link:
-            try link(store, c, provider: arguments[0], target: arguments[1])
+            try link(store, c, provider: arguments[0], target: arguments[1], owner: owner)
         case .unlink:
             guard let provider = IssueProvider(rawValue: arguments[0]) else { throw fail("the provider is github or linear") }
             let link: IssueLink
-            do { link = try IssueLinkSwitch.unlink(companyId: c.id, provider: provider, store: store) } catch let e as WorkError { throw fail(e.message) }
+            do { link = try IssueLinkSwitch.unlink(companyId: c.id, provider: provider, store: store, owner: owner) } catch let e as WorkError { throw fail(e.message) }
             let kept = try store.workItems(companyId: c.id, filter: WorkItemFilter()).filter { $0.originURL != nil }.count
             print(safe("\(c.name): unlinked \(provider.rawValue) (\(link.target)); \(kept) imported item\(kept == 1 ? "" : "s") kept"))
         }
@@ -85,7 +85,7 @@ struct IssuesGroup: ParsableCommand {
     /// `link github <owner/repo>`: the target is validated first (exactly GitHub's `owner/repo`), then the channel's read scope
     /// on it — none on this tree — then the owner-only write with a fresh cursor. `link linear <team>`: the team key, then a
     /// connected Linear channel — none on this tree — then the same write, with no label.
-    private func link(_ store: Store, _ c: Company, provider: String, target: String) throws {
+    private func link(_ store: Store, _ c: Company, provider: String, target: String, owner: OwnerPrincipal) throws {
         guard let provider = IssueProvider(rawValue: provider) else { throw fail("the provider is github or linear") }
         if provider == .linear {
             guard label == nil else { throw fail("--label is for link github; a linear link imports the team's open issues") }
@@ -94,7 +94,7 @@ struct IssuesGroup: ParsableCommand {
             }
             let link: IssueLink
             do {
-                link = try IssueLinkSwitch.linkLinear(companyId: c.id, team: target, store: store, checker: NoChannelLinearChecker(store: store))
+                link = try IssueLinkSwitch.linkLinear(companyId: c.id, team: target, store: store, checker: NoChannelLinearChecker(store: store), owner: owner)
             } catch let e as WorkError { throw fail(e.message) }
             print(safe("\(c.name): linked linear team \(link.target); its open issues import as backlog items (outside content)"))
             return
@@ -106,7 +106,7 @@ struct IssuesGroup: ParsableCommand {
         guard IssueLinkSwitch.validLabel(label) != nil else { throw fail("--label is 1 to 50 characters on one line, without a comma") }
         let link: IssueLink
         do {
-            link = try IssueLinkSwitch.link(companyId: c.id, repo: repo, label: label, store: store, checker: NoChannelIssueReadChecker(store: store))
+            link = try IssueLinkSwitch.link(companyId: c.id, repo: repo, label: label, store: store, checker: NoChannelIssueReadChecker(store: store), owner: owner)
         } catch let e as WorkError { throw fail(e.message) }
         print(safe("\(c.name): linked github \(link.target) · label \(link.label ?? IssueImport.defaultLabel); open issues with that label import as backlog items"))
     }

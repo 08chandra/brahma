@@ -49,7 +49,7 @@ private func issuesCLI(_ args: [String], home: URL, env: [String: String] = [:])
         let byDefault = try issuesCLI(["issues", "Acme"], home: owner.url)
         #expect(byDefault.status == 0 && byDefault.stdout == listed.stdout, "\(byDefault.stdout)")
         // A linked tracker shows up in the list.
-        try store.setIssueLink(IssueLink(companyId: company.id, provider: .github, target: "acme/app", label: "brahma"), by: .owner)
+        try store.setIssueLink(IssueLink(companyId: company.id, provider: .github, target: "acme/app", label: "brahma"), owner: OwnerPrincipal.test)
         let withLink = try issuesCLI(["issues", "Acme", "list"], home: owner.url)
         #expect(withLink.stdout.contains("  github: acme/app · label brahma"), "\(withLink.stdout)")
         // Untrust in any case.
@@ -106,7 +106,7 @@ private func issuesCLI(_ args: [String], home: URL, env: [String: String] = [:])
     /// read or write — the list is neither shown nor changed.
     @Test(.tags(.process)) func refusedInsideAgentTurn() throws {
         let (owner, store, company) = try Self.home()
-        try store.addTrustedLogin("alice", companyId: company.id, by: .owner)
+        try store.addTrustedLogin("alice", companyId: company.id, owner: OwnerPrincipal.test)
         for args in [["issues", "Acme", "trust", "mallory"], ["issues", "Acme", "untrust", "alice"], ["issues", "Acme", "list"], ["issues", "Acme"]] {
             let r = try issuesCLI(args, home: owner.url, env: ["BRAHMA_AGENT_ID": "eng-1"])
             #expect(r.status == 1, "\(args): \(r.stdout)")

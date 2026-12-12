@@ -17,14 +17,15 @@ extension Store {
         }
     }
 
-    /// What every PR-mode setter says to a non-owner sender (Ruling 21): the landing mode, the trust list and the issue links
-    /// are the owner's alone; no agent tool reaches them.
+    /// What the engine's own issue-link setter (`recordIssuePoll`) says to an agent sender (Ruling 21): the landing mode, the
+    /// trust list and the issue links are the owner's alone; no agent tool reaches them.
     static let prOwnerOnly = "only the owner can change the landing mode, the trusted logins and the issue links"
 
-    /// Owner only. Records the landing mode; the grant checks are `LandingSwitch.apply`'s, the one caller that should switch to
-    /// `pr`. Switching to `local` abandons no open PR landing. `updateCompany` never overwrites either column.
-    public func setLanding(_ mode: LandingMode, engineMerge: Bool, companyId: String, by sender: Sender) throws {
-        guard sender == .owner else { throw WorkError.forbidden(Self.prOwnerOnly) }
+    /// Owner only (Task 10 fix round 1, X8-50: the minted `OwnerPrincipal`, refused in an agent process before any lookup).
+    /// Records the landing mode; the grant checks are `LandingSwitch.apply`'s, the one caller that should switch to `pr`.
+    /// Switching to `local` abandons no open PR landing. `updateCompany` never overwrites either column.
+    public func setLanding(_ mode: LandingMode, engineMerge: Bool, companyId: String, owner: OwnerPrincipal) throws {
+        try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
             _ = try Company.filter(key: companyId)
@@ -84,10 +85,10 @@ extension Store {
         }
     }
 
-    /// Owner only. Stored normalized (Ruling 25: `TrustList.normalize`, logins compare case-insensitively); adding a login
-    /// already listed, in any case, keeps the first record.
-    public func addTrustedLogin(_ login: String, companyId: String, by sender: Sender, now: Date = Store.now()) throws {
-        guard sender == .owner else { throw WorkError.forbidden(Self.prOwnerOnly) }
+    /// Owner only (X8-50: the principal). Stored normalized (Ruling 25: `TrustList.normalize`, logins compare
+    /// case-insensitively); adding a login already listed, in any case, keeps the first record.
+    public func addTrustedLogin(_ login: String, companyId: String, owner: OwnerPrincipal, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()
         // Fix round 1: a non-ASCII login could fold onto an ASCII one (U+212A KELVIN SIGN lowercases to `k`); checked as typed.
         guard TrustList.isASCII(login) else { throw WorkError.invalid("a login is ASCII letters, digits and punctuation") }
         let login = TrustList.normalize(login)
@@ -100,14 +101,14 @@ extension Store {
         try writer.write { db in
             guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
             guard try Self.trustedLoginRows(db, companyId: companyId, login: login).isEmpty else { return }
-            try TrustedLogin(companyId: companyId, login: login, addedBy: sender.id, addedAt: now).insert(db, onConflict: .ignore)
+            try TrustedLogin(companyId: companyId, login: login, addedBy: Sender.owner.id, addedAt: now).insert(db, onConflict: .ignore)
         }
     }
 
-    /// Owner only. Removes the login in any case (a row stored before Ruling 25 kept its typed case). Items already imported
-    /// keep the trust they were imported with.
-    public func removeTrustedLogin(_ login: String, companyId: String, by sender: Sender) throws {
-        guard sender == .owner else { throw WorkError.forbidden(Self.prOwnerOnly) }
+    /// Owner only (X8-50: the principal). Removes the login in any case (a row stored before Ruling 25 kept its typed case).
+    /// Items already imported keep the trust they were imported with.
+    public func removeTrustedLogin(_ login: String, companyId: String, owner: OwnerPrincipal) throws {
+        try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             let rows = try Self.trustedLoginRows(db, companyId: companyId, login: login)
             guard !rows.isEmpty else { throw WorkError.notFound("no trusted login '\(login)'") }
@@ -127,18 +128,19 @@ extension Store {
         try writer.read { db in try IssueLink.fetchOne(db, key: ["companyId": companyId, "provider": provider.rawValue]) }
     }
 
-    /// Owner only. Writes the company's link for the provider (one per provider: the cursor and poll time move with it).
-    public func setIssueLink(_ link: IssueLink, by sender: Sender) throws {
-        guard sender == .owner else { throw WorkError.forbidden(Self.prOwnerOnly) }
+    /// Owner only (X8-50: the principal). Writes the company's link for the provider (one per provider: the cursor and poll
+    /// time move with it).
+    public func setIssueLink(_ link: IssueLink, owner: OwnerPrincipal) throws {
+        try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             guard try Company.fetchOne(db, key: link.companyId) != nil else { throw WorkError.notFound("no such company") }
             try link.save(db)
         }
     }
 
-    /// Owner only.
-    public func clearIssueLink(companyId: String, provider: IssueProvider, by sender: Sender) throws {
-        guard sender == .owner else { throw WorkError.forbidden(Self.prOwnerOnly) }
+    /// Owner only (X8-50: the principal).
+    public func clearIssueLink(companyId: String, provider: IssueProvider, owner: OwnerPrincipal) throws {
+        try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             _ = try IssueLink.filter(Column("companyId") == companyId && Column("provider") == provider.rawValue).deleteAll(db)
         }

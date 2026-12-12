@@ -136,23 +136,23 @@ import GRDB
         #expect(!TrustList(logins: ["alice"]).isTrusted(login: "alice2"))
         let env = try GitPushTests.Env()
         let c = env.company
-        try env.store.addTrustedLogin("Alice", companyId: c.id, by: .owner)
-        try env.store.addTrustedLogin("ALICE", companyId: c.id, by: .owner)
+        try env.store.addTrustedLogin("Alice", companyId: c.id, owner: OwnerPrincipal.test)
+        try env.store.addTrustedLogin("ALICE", companyId: c.id, owner: OwnerPrincipal.test)
         #expect(try env.store.trustedLogins(companyId: c.id).map(\.login) == ["alice"])
         let trust = TrustList(logins: try env.store.trustedLogins(companyId: c.id).map(\.login))
         #expect(trust.isTrusted(login: "aLiCe"))
-        try env.store.removeTrustedLogin("aLICE", companyId: c.id, by: .owner)
+        try env.store.removeTrustedLogin("aLICE", companyId: c.id, owner: OwnerPrincipal.test)
         #expect(try env.store.trustedLogins(companyId: c.id).isEmpty)
         // A row written before Ruling 25 with its typed case is still matched and removable.
         try env.store.writer.write { db in
             try TrustedLogin(companyId: c.id, login: "Hubot", addedBy: "owner", addedAt: Date(timeIntervalSince1970: 1_800_000_000)).insert(db)
         }
         #expect(TrustList(logins: try env.store.trustedLogins(companyId: c.id).map(\.login)).isTrusted(login: "hubot"))
-        try env.store.removeTrustedLogin("hubot", companyId: c.id, by: .owner)
+        try env.store.removeTrustedLogin("hubot", companyId: c.id, owner: OwnerPrincipal.test)
         #expect(try env.store.trustedLogins(companyId: c.id).isEmpty)
         // Fix round 1: non-ASCII never folds onto a trusted login (U+212A KELVIN SIGN lowercases to `k`), and is refused at add.
         #expect(!TrustList(logins: ["kelvin"]).isTrusted(login: "\u{212A}elvin"))
         #expect(!TrustList(logins: ["\u{212A}elvin"]).isTrusted(login: "kelvin"))
-        #expect(throws: WorkError.self) { try env.store.addTrustedLogin("\u{212A}elvin", companyId: c.id, by: .owner) }
+        #expect(throws: WorkError.self) { try env.store.addTrustedLogin("\u{212A}elvin", companyId: c.id, owner: OwnerPrincipal.test) }
     }
 }

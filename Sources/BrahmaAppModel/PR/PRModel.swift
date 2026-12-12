@@ -115,8 +115,8 @@ public final class PRModel {
         if engineMerge, mode != .pr { errorMessage = "--engine-merge goes with pr"; message = nil; return }
         let (store, checker, owner) = (self.store, self.grantChecker, self.owner)
         await write {
-            _ = try store.requireOwner(owner)
-            try LandingSwitch.apply(mode, engineMerge: engineMerge, companyId: companyId, store: store, checker: checker)
+            let principal = try store.requireOwner(owner)
+            try LandingSwitch.apply(mode, engineMerge: engineMerge, companyId: companyId, store: store, checker: checker, owner: principal)
             let name = try store.company(id: companyId)?.name ?? ""
             return LandingSwitch.appliedText(company: name, mode: mode, engineMerge: engineMerge)
         }
@@ -128,9 +128,9 @@ public final class PRModel {
         let list = logins.split(whereSeparator: { $0 == " " || $0 == "," || $0.isNewline }).map(String.init)
         let (store, owner) = (self.store, self.owner)
         await write {
-            _ = try store.requireOwner(owner)
+            let principal = try store.requireOwner(owner)
             if let why = TrustList.trustRefusal(list) { throw WorkError.invalid(why) }
-            for login in list { try store.addTrustedLogin(login, companyId: companyId, by: .owner) }
+            for login in list { try store.addTrustedLogin(login, companyId: companyId, owner: principal) }
             let name = try store.company(id: companyId)?.name ?? ""
             let text = TrustList.trustedText(company: name, logins: list, now: try store.trustedLogins(companyId: companyId))
             return TrustList.listsEmail(list) ? text + "\n" + TrustList.emailNote : text
@@ -142,9 +142,9 @@ public final class PRModel {
         guard let companyId else { return }
         let (store, owner) = (self.store, self.owner)
         await write {
-            _ = try store.requireOwner(owner)
+            let principal = try store.requireOwner(owner)
             if let why = TrustList.untrustRefusal([login], listed: try store.trustedLogins(companyId: companyId)) { throw WorkError.notFound(why) }
-            try store.removeTrustedLogin(login, companyId: companyId, by: .owner)
+            try store.removeTrustedLogin(login, companyId: companyId, owner: principal)
             let name = try store.company(id: companyId)?.name ?? ""
             return TrustList.untrustedText(company: name, logins: [login], now: try store.trustedLogins(companyId: companyId))
         }

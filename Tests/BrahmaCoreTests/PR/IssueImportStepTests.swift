@@ -107,12 +107,12 @@ import GRDB
         _ = try w.store.emergencyStop(note: nil, by: "owner", now: Self.t0)
         try await expectHeld("owner stop", at: Self.t0.addingTimeInterval(IssueImportStep.interval))
         _ = try w.store.resumeAfterStop(now: Self.t0)
-        try w.store.clearIssueLink(companyId: company, provider: .github, by: .owner)
+        try w.store.clearIssueLink(companyId: company, provider: .github, owner: OwnerPrincipal.test)
         let calls = w.github.requests.count
         await w.tick(Self.t0.addingTimeInterval(2 * IssueImportStep.interval))
         #expect(try w.github.requests.count == calls && w.imported().isEmpty, "unlinked: GitHub was called")
         // A link to a repository name GitHub cannot have: no call.
-        try w.store.setIssueLink(IssueLink(companyId: company, provider: .github, target: "not a repo", label: "brahma"), by: .owner)
+        try w.store.setIssueLink(IssueLink(companyId: company, provider: .github, target: "not a repo", label: "brahma"), owner: OwnerPrincipal.test)
         await w.tick(Self.t0.addingTimeInterval(3 * IssueImportStep.interval))
         #expect(w.github.requests.count == calls, "a bad target reached GitHub")
         // Linked again, running, not stopped: polled.
@@ -157,10 +157,7 @@ import GRDB
         }
         link = try #require(try w.store.issueLink(companyId: company, provider: .github))
         #expect(link.cursor == nil && link.lastPolled == Self.t0.addingTimeInterval(1))
-        // The engine never reaches `setIssueLink`.
-        #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) {
-            try w.store.setIssueLink(IssueLink(companyId: company, provider: .github, target: "evil/repo", label: nil), by: .system)
-        }
+        // The engine never reaches `setIssueLink`: it takes the owner's minted principal (Task 10 fix round 1, X8-50).
         #expect(try w.store.issueLink(companyId: company, provider: .github)?.target == "acme/app")
     }
 }

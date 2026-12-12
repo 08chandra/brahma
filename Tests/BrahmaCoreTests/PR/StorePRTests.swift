@@ -17,7 +17,7 @@ import GRDB
         #expect(fresh.0 == .local); #expect(fresh.engineMerge == false)
         #expect(c.landing == .local); #expect(c.engineMerge == false)
 
-        try store.setLanding(.pr, engineMerge: true, companyId: c.id, by: .owner)
+        try store.setLanding(.pr, engineMerge: true, companyId: c.id, owner: OwnerPrincipal.test)
         let switched = try store.landing(companyId: c.id)
         #expect(switched.0 == .pr); #expect(switched.engineMerge == true)
         #expect(try #require(try store.company(id: c.id)).landing == .pr)
@@ -30,13 +30,11 @@ import GRDB
         #expect(after.goal == "renamed"); #expect(after.landing == .pr); #expect(after.engineMerge == true)
 
         // Back to local, and nothing but the mode changes.
-        try store.setLanding(.local, engineMerge: false, companyId: c.id, by: .owner)
+        try store.setLanding(.local, engineMerge: false, companyId: c.id, owner: OwnerPrincipal.test)
         #expect(try store.landing(companyId: c.id) == (.local, engineMerge: false))
-        #expect(throws: WorkError.notFound("no such company")) { try store.setLanding(.pr, engineMerge: false, companyId: "nope", by: .owner) }
-        // Ruling 21: the setters are the owner's; an agent or the engine cannot flip the mode past the grant gate.
-        for sender in [Sender.agent("a1"), .system] {
-            #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) { try store.setLanding(.pr, engineMerge: false, companyId: c.id, by: sender) }
-        }
+        #expect(throws: WorkError.notFound("no such company")) { try store.setLanding(.pr, engineMerge: false, companyId: "nope", owner: OwnerPrincipal.test) }
+        // Ruling 21: the setters are the owner's — they take the minted `OwnerPrincipal` (X8-50), so an agent or the engine
+        // cannot call them at all (`ownerWritesTakeThePrincipalAndRefuseInAnAgentProcess`).
         #expect(try store.landing(companyId: c.id) == (.local, engineMerge: false))
     }
 
@@ -131,33 +129,54 @@ import GRDB
         #expect(try store.openPRLandings(companyId: c.id).isEmpty)
         #expect(try store.prLanding(itemId: "missing") == nil)
 
-        try store.addTrustedLogin("octocat", companyId: c.id, by: .owner, now: now)
-        try store.addTrustedLogin("Hubot", companyId: c.id, by: .owner, now: now)
+        try store.addTrustedLogin("octocat", companyId: c.id, owner: OwnerPrincipal.test, now: now)
+        try store.addTrustedLogin("Hubot", companyId: c.id, owner: OwnerPrincipal.test, now: now)
         // Ruling 25: stored lowercase (logins compare case-insensitively).
         #expect(try store.trustedLogins(companyId: c.id) == [TrustedLogin(companyId: c.id, login: "hubot", addedBy: "owner", addedAt: now),
                                                              TrustedLogin(companyId: c.id, login: "octocat", addedBy: "owner", addedAt: now)])
-        #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) { try store.addTrustedLogin("x", companyId: c.id, by: .agent("a1")) }
-        #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) { try store.removeTrustedLogin("Hubot", companyId: c.id, by: .system) }
-        #expect(throws: WorkError.self) { try store.addTrustedLogin(" ", companyId: c.id, by: .owner) }
+        #expect(throws: WorkError.self) { try store.addTrustedLogin(" ", companyId: c.id, owner: OwnerPrincipal.test) }
         // Fix round 1: the same syntax `TrustList.seed` admits.
         for bad in ["a_b", "a.b", String(repeating: "a", count: 40)] {
-            #expect(throws: WorkError.self, "\(bad)") { try store.addTrustedLogin(bad, companyId: c.id, by: .owner) }
+            #expect(throws: WorkError.self, "\(bad)") { try store.addTrustedLogin(bad, companyId: c.id, owner: OwnerPrincipal.test) }
         }
-        try store.removeTrustedLogin("octocat", companyId: c.id, by: .owner)
+        try store.removeTrustedLogin("octocat", companyId: c.id, owner: OwnerPrincipal.test)
         #expect(try store.trustedLogins(companyId: c.id).map(\.login) == ["hubot"])
-        #expect(throws: WorkError.notFound("no trusted login 'ghost'")) { try store.removeTrustedLogin("ghost", companyId: c.id, by: .owner) }
+        #expect(throws: WorkError.notFound("no trusted login 'ghost'")) { try store.removeTrustedLogin("ghost", companyId: c.id, owner: OwnerPrincipal.test) }
 
         let link = IssueLink(companyId: c.id, provider: .github, target: "acme/app", label: "brahma", cursor: nil, lastPolled: nil)
-        #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) { try store.setIssueLink(link, by: .agent("a1")) }
-        try store.setIssueLink(link, by: .owner)
+        try store.setIssueLink(link, owner: OwnerPrincipal.test)
         #expect(try store.issueLink(companyId: c.id, provider: .github) == link)
         #expect(try store.issueLink(companyId: c.id, provider: .linear) == nil)
         var moved = link; moved.cursor = "2026-01-01T00:00:00Z"; moved.lastPolled = now
-        try store.setIssueLink(moved, by: .owner)
+        try store.setIssueLink(moved, owner: OwnerPrincipal.test)
         #expect(try store.issueLink(companyId: c.id, provider: .github) == moved)
-        #expect(throws: WorkError.forbidden(Store.prOwnerOnly)) { try store.clearIssueLink(companyId: c.id, provider: .github, by: .system) }
-        #expect(try store.issueLink(companyId: c.id, provider: .github) == moved)
-        try store.clearIssueLink(companyId: c.id, provider: .github, by: .owner)
+        try store.clearIssueLink(companyId: c.id, provider: .github, owner: OwnerPrincipal.test)
         #expect(try store.issueLink(companyId: c.id, provider: .github) == nil)
+    }
+
+    /// Task 10 fix round 1 (X8-50): the PR-mode owner writes take the minted `OwnerPrincipal`, and refuse in an agent process
+    /// (`ProcessRole.refuseInAgentProcess`) before any lookup, even holding a principal minted earlier.
+    @Test func ownerWritesTakeThePrincipalAndRefuseInAnAgentProcess() throws {
+        let store = try Store.inMemory()
+        let c = try Self.company(store)
+        let owner = try OwnerPrincipal.mint()
+        let link = IssueLink(companyId: c.id, provider: .github, target: "acme/app", label: "brahma", cursor: nil, lastPolled: nil)
+        try store.addTrustedLogin("octocat", companyId: c.id, owner: owner)
+        try store.setIssueLink(link, owner: owner)
+        try OwnerPrincipal.simulatingAgentProcess {
+            let refused = WorkError.forbidden(OwnerPrincipal.refusal)
+            #expect(throws: refused) { try store.setLanding(.pr, engineMerge: true, companyId: c.id, owner: owner) }
+            #expect(throws: refused) { try store.addTrustedLogin("hubot", companyId: c.id, owner: owner) }
+            #expect(throws: refused) { try store.removeTrustedLogin("octocat", companyId: c.id, owner: owner) }
+            #expect(throws: refused) { try store.setIssueLink(link, owner: owner) }
+            #expect(throws: refused) { try store.clearIssueLink(companyId: c.id, provider: .github, owner: owner) }
+            #expect(throws: refused) {
+                try LandingSwitch.apply(.local, engineMerge: false, companyId: c.id, store: store, checker: NoChannelGrantChecker(store: store), owner: owner)
+            }
+            #expect(throws: refused) { try IssueLinkSwitch.unlink(companyId: c.id, provider: .github, store: store, owner: owner) }
+        }
+        #expect(try store.landing(companyId: c.id) == (.local, engineMerge: false))
+        #expect(try store.trustedLogins(companyId: c.id).map(\.login) == ["octocat"])
+        #expect(try store.issueLink(companyId: c.id, provider: .github) == link)
     }
 }

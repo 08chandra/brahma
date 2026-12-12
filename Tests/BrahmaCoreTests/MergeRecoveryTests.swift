@@ -148,7 +148,7 @@ import GRDB
     /// PR mode (Plan X8): stopped right after `handedToPR`; a restarted queue finishes the hand-off (once), never a landing:
     /// `main` and the recorded head stay at `base`, the item is not done, the batch is `done`.
     func resumesFromHandedToPR(_ m: MergeFixture, items: [WorkItem], base: String) async throws {
-        try m.store.setLanding(.pr, engineMerge: false, companyId: m.company.id, by: .owner)
+        try m.store.setLanding(.pr, engineMerge: false, companyId: m.company.id, owner: OwnerPrincipal.test)
         let q = queue(m)
         await q.wirePR(landing: PRModeQueueTests.FakeLanding(), remoteMain: PRModeQueueTests.FakeRemoteMain(tip: base))
         m.store.journalProbe.set { $0 == MergeStep.handedToPR.rawValue }
