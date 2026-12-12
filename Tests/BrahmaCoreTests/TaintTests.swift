@@ -248,6 +248,45 @@ import GRDB
         #expect(why == TaintPolicy.refusal(tool: "request_from_owner", source: TaintPolicy.hookErrorSource))
     }
 
+    /// DB1-R5: a binary swapped under a running older engine (the database needs a migration this hook may not run) or a
+    /// database a newer build wrote: the turn stops (fail closed), the owner hears of it once, and no sticky hook-error flag.
+    @Test func hookOnSchemaMismatchStopsTurnAndNotifiesOnce() throws {
+        let pending = try StoreOpenGuardTests.oldDatabase()
+        let home = URL(fileURLWithPath: pending).deletingLastPathComponent()
+        var opens = 0
+        func run(_ db: String) -> PostToolHook.Outcome {
+            PostToolHook.handle(stdin: Self.hookInput("WebFetch", ["url": .string("https://x")]), database: db, agentId: "a1",
+                                environment: [:], open: { opens += 1; return try Store(path: $0, migrations: .refuseIfPending) },
+                                pause: { _ in })
+        }
+        func notices(_ db: String) throws -> [String] {
+            let queue = try DatabaseQueue(path: db)
+            defer { try? queue.close() }
+            return try queue.read { db in try String.fetchAll(db, sql: "SELECT title || ': ' || body FROM ownerNotice WHERE kind = 'system'") }
+        }
+        let first = run(pending)
+        guard case .stoppedTurn = first else { Issue.record("expected stoppedTurn, got \(first)"); return }
+        #expect(opens == 1, "a schema mismatch is not retried")
+        #expect(!TaintFlag.exists(TaintFlag.url(home: home, agentId: "a1")!), "no sticky hook-error flag")
+        _ = run(pending)
+        let raised = try notices(pending)
+        #expect(raised.count == 1, "\(raised)")
+        #expect(raised.first?.contains("Relaunch Brahma") == true, "\(raised)")
+        // The turn stops: the hook prints Claude Code's stop object.
+        let out = try #require(PostToolHook.output(first))
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: Data(out.utf8)).objectValue
+        #expect(decoded?["continue"] == .bool(false))
+        #expect(PostToolHook.output(.clean) == nil)
+
+        // A newer build's database: the same.
+        let h = try Home()
+        try h.store.writer.writeWithoutTransaction { db in try db.execute(sql: "INSERT INTO grdb_migrations VALUES ('vZZ-future')") }
+        let newer = run(h.db)
+        guard case .stoppedTurn = newer else { Issue.record("expected stoppedTurn, got \(newer)"); return }
+        #expect(!TaintFlag.exists(TaintFlag.url(home: h.dir, agentId: "a1")!))
+        #expect(try notices(h.db).count == 1)
+    }
+
     @Test func hookRefusesForeignAgent() throws {
         let h = try Home()
         let out = PostToolHook.handle(stdin: Self.hookInput("WebFetch", [:]), database: h.db, agentId: h.eng.id,

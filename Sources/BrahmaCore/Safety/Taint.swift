@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 #if canImport(Darwin)
 import Darwin
 #else
@@ -518,7 +519,8 @@ public enum TaintFlag {
 
 /// `brahma hook post-tool` (Task 10): the PostToolUse hook. It reads the hook input on stdin and records the taint its tool
 /// call carries (`TaintPolicy.source`). It refuses a foreign `--agent`. Any error (unreadable input, the database not reachable)
-/// fails closed: the flag file is written, then `markTainted(source: "hook-error")` is tried. The command always exits 0.
+/// fails closed: the flag file is written, then `markTainted(source: "hook-error")` is tried; but a schema that is not this
+/// build's stops the turn instead (`Outcome.stoppedTurn`). The command always exits 0.
 public enum PostToolHook {
     public enum Outcome: Equatable, Sendable {
         case clean
@@ -527,6 +529,49 @@ public enum PostToolHook {
         case refused(String)
         /// The flag file was written (and the database mark tried).
         case failedClosed(String)
+        /// DB1-R5: the database's schema is not this build's (a migration is pending that a hook may not run, or a newer build
+        /// wrote it): Brahma was updated under a running engine. Transient, not tampering: no flag file (it would taint the
+        /// agent's lab for good), but the turn stops (`output`) and the owner is told once (`schemaNotice`).
+        case stoppedTurn(String)
+    }
+
+    /// The hook's stdout for `outcome`: Claude Code's stop object for `.stoppedTurn` (the turn ends after this tool call,
+    /// before the model acts on what it read), nothing otherwise.
+    public static func output(_ outcome: Outcome) -> String? {
+        guard case .stoppedTurn(let why) = outcome else { return nil }
+        let value: JSONValue = .object(["continue": .bool(false), "stopReason": .string("Brahma: " + why)])
+        return (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The owner notice's title; one is raised per day at most while the mismatch lasts.
+    static let schemaNoticeTitle = "Relaunch Brahma: agent turns are being stopped"
+
+    /// The engine-written notice for a schema mismatch. Never more than one undelivered, or one a day.
+    static func schemaNotice(database: String, error: StoreError, now: Date) {
+        let cause: String
+        switch error {
+        case .migrationPending(let count):
+            cause = "Brahma was updated while its engine was running: the database still needs \(count) migration(s) that only "
+                + "the new Brahma makes"
+        case .newerSchema:
+            cause = "the database was written by a newer Brahma than the one running agent turns"
+        default: return
+        }
+        let body = cause + ", so the taint hook cannot record what agents' tool calls read. Each such turn is stopped after "
+            + "that call (nothing is marked tainted for good). Quit Brahma and open it again."
+        var config = Configuration()
+        config.busyMode = .timeout(2)
+        guard let queue = try? DatabaseQueue(path: database, configuration: config) else { return }
+        defer { try? queue.close() }
+        try? queue.write { db in
+            let recent = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM ownerNotice WHERE kind = 'system' AND title = ? AND (deliveredAt IS NULL OR createdAt >= ?)
+                """, arguments: [schemaNoticeTitle, now.addingTimeInterval(-86_400)]) ?? 0
+            guard recent == 0 else { return }
+            var notice = OwnerNotice(companyId: nil, kind: .system, urgency: .urgent, title: schemaNoticeTitle, body: body,
+                                     createdAt: now)
+            try notice.insert(db)
+        }
     }
 
     /// Attempts at the database before failing closed (a busy or locked database is retried, M3), and the backoff between them.
@@ -575,6 +620,13 @@ public enum PostToolHook {
                 guard let source else { return .clean }
                 try store.markTainted(agentId: agentId, source: source, now: now)
                 return .tainted(source)
+            } catch let error as StoreError {
+                switch error {
+                case .migrationPending, .newerSchema:
+                    schemaNotice(database: database, error: error, now: now)
+                    return .stoppedTurn("\(error)")
+                default: lastError = error
+                }
             } catch { lastError = error }
         }
         return failClosed("the taint could not be recorded: \(lastError.map { "\($0)" } ?? "unknown")", nil)
