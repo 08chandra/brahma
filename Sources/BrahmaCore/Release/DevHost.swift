@@ -107,6 +107,25 @@ struct DevHostSandbox: SandboxedRunner {
     }
 }
 
+/// The loopback ports a dev host the engine started listens on now (Plan S Task S9b): the only `http://127.0.0.1:<port>`
+/// base a release smoke goes to (`SmokeTransport.route`). A subset of `EngineListeners`, which also holds the egress
+/// proxies no smoke may reach. Lock-protected; a port registered twice stays until both dropped it.
+enum DevHosts {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var counts: [UInt16: Int] = [:]
+
+    static func register(_ port: UInt16) { lock.withLock { counts[port, default: 0] += 1 } }
+
+    static func unregister(_ port: UInt16) {
+        lock.withLock {
+            guard let n = counts[port] else { return }
+            if n <= 1 { counts.removeValue(forKey: port) } else { counts[port] = n - 1 }
+        }
+    }
+
+    static func holds(_ port: UInt16) -> Bool { lock.withLock { counts[port] != nil } }
+}
+
 /// A loopback static file server for the dev host (`http://127.0.0.1:<port>/`), in-process, read-only: `GET` and `HEAD` of
 /// regular files under `base/<folder>` for the folder `serve(folder:)` names (nothing before it; `<path>/` serves
 /// `<path>/index.html`), read with `EngineFiles.readNoFollow` (no link is
@@ -149,6 +168,7 @@ final class DevHostServer: @unchecked Sendable {
         fd = s
         port = Int(UInt16(bigEndian: addr.sin_port))
         EngineListeners.register(UInt16(port))   // S9-R1: no preview may name or reach it
+        DevHosts.register(UInt16(port))          // S9b: a release smoke may (`SmokeTransport.devHost`)
         let thread = Thread { [self] in serve() }
         thread.name = "brahma dev host"
         thread.start()
@@ -171,6 +191,7 @@ final class DevHostServer: @unchecked Sendable {
         done.wait()
         close(fd)
         EngineListeners.unregister(UInt16(port))
+        DevHosts.unregister(UInt16(port))
     }
 
     private var isStopped: Bool { lock.withLock { stopped } }

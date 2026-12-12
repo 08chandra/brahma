@@ -402,8 +402,9 @@ struct LiveSmokeTests {
         let fakeBin = layout.deployTools(cli: adapter.cli).appending(path: "node_modules/.bin/fake", directoryHint: .notDirectory)
         let proxies = EgressProxyPool()
         let platform = SandboxRunners.platformDefault(baseline: { Orchestrator.checkBaseline(store: store, paths: paths) }, proxies: proxies)
+        // Plan S Task S9b: the site's smoke goes through the engine's helper (`helper` nil).
         let releaseDeps = ReleaseDependencies(sandbox: FakeHostGrant(base: platform, hostDir: hostDir, deployBin: fakeBin),
-                                              http: URLSessionHTTPProbe(), adapters: { _ in adapter })
+                                              adapters: { _ in adapter })
 
         // 4. SMOKE-1, ready for eng with lead as reviewer; 5. the DM with 3a's live-test instruction.
         let item = try store.createWorkItem(companyId: companyId, by: .owner, draft: WorkItemDraft(
@@ -839,8 +840,7 @@ struct LiveSmokeTests {
 
         let proxies = EgressProxyPool()
         let platform = SandboxRunners.platformDefault(baseline: { Orchestrator.checkBaseline(store: store, paths: paths) }, proxies: proxies)
-        let releaseDeps = ReleaseDependencies(sandbox: DevHostSandbox(base: platform, hostDir: hostDir), http: URLSessionHTTPProbe(),
-                                              adapters: { _ in adapter })
+        let releaseDeps = ReleaseDependencies(sandbox: DevHostSandbox(base: platform, hostDir: hostDir), adapters: { _ in adapter })
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp, vault: vault, releaseDeps: releaseDeps,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
         monitor.set(phase: "engine start")

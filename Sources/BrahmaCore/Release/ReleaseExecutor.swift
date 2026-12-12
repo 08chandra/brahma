@@ -6,22 +6,23 @@ import Glibc
 #endif
 
 /// What the release executor runs through (`Orchestrator.init(releaseDeps:)`): the platform sandbox (every tools and deploy
-/// step, always: PR-5), the runner a Full company's build uses (as its checks run), the HTTP probe of the deployed site, the
-/// adapter lookup (PR-25), the wait between smoke rounds, and the environment every step's is built from.
+/// step, always: PR-5), the runner a Full company's build uses (as its checks run), the helper the deployed site's smoke goes
+/// through (Plan S Task S9b; nil: the engine's own), the adapter lookup (PR-25), the wait between smoke rounds, and the
+/// environment every step's is built from.
 public struct ReleaseDependencies: Sendable {
     public var sandbox: any SandboxedRunner
     public var unsandboxed: any UnsandboxedRunning
-    public var http: any HTTPProbing
+    public var helper: HelperClient?
     public var adapters: HostingAdapters.Lookup
     public var sleep: @Sendable (Duration) async -> Void
     /// Nil: the engine's check environment (`Orchestrator.checkBaseEnvironment`).
     public var environment: [String: String]?
 
     public init(sandbox: any SandboxedRunner, unsandboxed: any UnsandboxedRunning = UnsandboxedPreviewRunner(),
-                http: any HTTPProbing = URLSessionHTTPProbe(), adapters: @escaping HostingAdapters.Lookup = HostingAdapters.production,
+                helper: HelperClient? = nil, adapters: @escaping HostingAdapters.Lookup = HostingAdapters.production,
                 sleep: @escaping @Sendable (Duration) async -> Void = { try? await AwakeTime.sleep(for: $0) },
                 environment: [String: String]? = nil) {
-        self.sandbox = sandbox; self.unsandboxed = unsandboxed; self.http = http; self.adapters = adapters; self.sleep = sleep
+        self.sandbox = sandbox; self.unsandboxed = unsandboxed; self.helper = helper; self.adapters = adapters; self.sleep = sleep
         self.environment = environment
     }
 }
@@ -69,7 +70,8 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     let sandbox: any SandboxedRunner
     let unsandboxed: any UnsandboxedRunning
     let vault: any SecretVault
-    let http: any HTTPProbing
+    /// Plan S Task S9b: the deployed site's smoke rounds go through it (`DeploySmoke`, `httpsProbe` or `loopbackHTTP`).
+    let helper: HelperClient
     let smoke: Smoke
     let adapters: HostingAdapters.Lookup
     let sleep: @Sendable (Duration) async -> Void
@@ -97,26 +99,28 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     private var tails: [String: String] = [:]
     /// Release id → the process of its running step.
     private var running: [String: any SandboxedProcess] = [:]
+    /// Release id → the sandbox sweep its last step's run reported (Plan S Task S9b: the build's gates the stage).
+    private var sweeps: [String: StragglerReport?] = [:]
     /// Release id → how to cancel its smoke in flight (the smoke on main, the deployed site's `DeploySmoke`): what the
     /// owner's stop ends at once (Task 7 M5, L-5lite-A).
     private var smokes: [String: @Sendable () -> Void] = [:]
 
     public init(store: Store, paths: BrahmaPaths, sandbox: any SandboxedRunner, unsandboxed: any UnsandboxedRunning = UnsandboxedPreviewRunner(),
-                vault: any SecretVault, http: any HTTPProbing, smoke: @escaping Smoke,
+                vault: any SecretVault, helper: HelperClient, smoke: @escaping Smoke,
                 adapters: @escaping HostingAdapters.Lookup = HostingAdapters.adapter,
                 sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
                 clock: @escaping @Sendable () -> Date = Store.now,
                 environment: [String: String] = ProcessInfo.processInfo.environment, ceiling: PermissionProfile? = nil) {
-        self.init(store: store, paths: paths, sandbox: sandbox, unsandboxed: unsandboxed, vault: vault, http: http, smoke: smoke,
+        self.init(store: store, paths: paths, sandbox: sandbox, unsandboxed: unsandboxed, vault: vault, helper: helper, smoke: smoke,
                   adapters: adapters, sleep: sleep, clock: clock, blocking: Blocking(), environment: environment, ceiling: ceiling)
     }
 
     init(store: Store, paths: BrahmaPaths, sandbox: any SandboxedRunner, unsandboxed: any UnsandboxedRunning, vault: any SecretVault,
-         http: any HTTPProbing, smoke: @escaping Smoke, adapters: @escaping HostingAdapters.Lookup,
+         helper: HelperClient, smoke: @escaping Smoke, adapters: @escaping HostingAdapters.Lookup,
          sleep: @escaping @Sendable (Duration) async -> Void, clock: @escaping @Sendable () -> Date, blocking: Blocking,
          environment: [String: String], ceiling: PermissionProfile?, stepPoll: Duration = .milliseconds(200)) {
         self.store = store; self.paths = paths; self.sandbox = sandbox; self.unsandboxed = unsandboxed
-        self.vault = vault.nonInteractive(); self.http = http; self.smoke = smoke; self.adapters = adapters; self.sleep = sleep
+        self.vault = vault.nonInteractive(); self.helper = helper; self.smoke = smoke; self.adapters = adapters; self.sleep = sleep
         self.clock = clock; self.blocking = blocking; self.environment = environment; self.ceiling = ceiling; self.stepPoll = stepPoll
     }
 
@@ -388,13 +392,15 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             }
         }
 
-        // 5. Stage the upload.
+        // 5. Stage the upload, only after the build's sweep was clean (Plan S Task S9b).
         at(r, "stage")
+        let buildSweep = r.build == nil ? nil : sweeps[r.id] ?? nil
+        sweeps[r.id] = nil
         do {
             let dirs = plan.stageFrom
             try await blocking.tryRun {
                 defer { EngineExport.remove(store: store, company: company, runId: runId) }
-                try UploadStager.stage(from: export, dirs: dirs, into: upload)
+                try UploadStager.stage(from: export, dirs: dirs, into: upload, buildSweep: buildSweep)
             }
         } catch let e as ReleaseError {
             throw Failure(stage: "stage", detail: e.message, reason: e.message, bug: true)
@@ -470,15 +476,18 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             throw Failure(stage: "smoke", detail: "no deploy URL", reason: Self.noSmokeBase("deploy"))
         }
         try checkStop(r)
-        let (http, sleep, requests, expectText) = (self.http, self.sleep, r.siteSmoke, r.siteExpectText)
+        // Plan S Task S9b: through the helper, routed by the base (an https host through the egress proxy, or the dev host),
+        // as the release's subjects resolved once from the release record (B12).
+        let (transport, via) = try smokeRoute(r, base: base, stage: "smoke")
+        let (sleep, requests, expectText) = (self.sleep, r.siteSmoke, r.siteExpectText)
         let smoked = try await stoppable(r) {
-            await DeploySmoke.run(base: base, requests: requests, expectText: expectText, http: http, sleep: sleep)
+            await DeploySmoke.run(base: base, requests: requests, expectText: expectText, transport: transport, via: via, sleep: sleep)
         }
         try checkStop(r)
         var results = smoked.results
         // The custom domain is recorded, never gating: DNS may still be on its way.
         if let domain = settings.customDomain, let custom = URL(string: "https://\(domain)") {
-            results.append(await DeploySmoke.probe(base: custom, request: SmokeRequest(method: "GET", path: "/"), expectText: nil, http: http))
+            results.append(await DeploySmoke.probe(base: custom, request: SmokeRequest(method: "GET", path: "/"), expectText: nil, via: via))
         }
         guard smoked.ok else {
             let first = smoked.results.first { !$0.ok }
@@ -488,6 +497,27 @@ public actor ReleaseExecutor: EmergencyStopObserver {
                           reason: "the deployed site failed its smoke check (\(Store.flat(detail, max: 120)))", results: results, bug: true)
         }
         return .deployed(productionURL: settings.productionURL ?? base.absoluteString, results: results)
+    }
+
+    /// Plan S Task S9b: a deployed-site smoke's route (`SmokeTransport.route`: any base but an https host or the engine's
+    /// dev host fails the stage before a helper starts) and its helper subjects, resolved once from the release record
+    /// (`resolve(holding: .release(r))`: the proposer, while the stored release still matches; else the integrity refusal).
+    private func smokeRoute(_ r: Release, base: URL, stage: String) throws -> (SmokeTransport, SmokeHelper) {
+        let transport: SmokeTransport
+        switch SmokeTransport.route(base: base) {
+        case .allow(let routed, _): transport = routed
+        case .deny(let why): throw Failure(stage: stage, detail: "smoke base", reason: why)
+        }
+        let principals: PrincipalSet
+        switch PrincipalResolver(store: store, ceiling: ceiling).resolve(holding: .release(r)) {
+        case .allow(let resolved, _): principals = resolved.principals
+        case .deny: throw Self.mismatch
+        }
+        let subjects: HelperSubjects
+        do { subjects = try HelperSubjects.forPlacelessCall(principals, store: store) } catch {
+            throw Failure(stage: stage, detail: "helper subjects", reason: "the release's smoke subjects could not be resolved (\(Self.text(error)))")
+        }
+        return (transport, SmokeHelper(helper: helper, subjects: subjects))
     }
 
     private static let mismatch = Failure(stage: "integrity", detail: "the hosting settings or the stored plan changed since approval",
@@ -729,8 +759,11 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             throw Failure(stage: "rollback", detail: "no URL", reason: Self.noSmokeBase("rollback"))
         }
         try checkStop(r)
-        let (http, sleep, requests) = (self.http, self.sleep, settings.smoke)
-        let smoked = try await stoppable(r) { await DeploySmoke.run(base: base, requests: requests, expectText: nil, http: http, sleep: sleep) }
+        let (transport, via) = try smokeRoute(r, base: base, stage: "rollback")
+        let (sleep, requests) = (self.sleep, settings.smoke)
+        let smoked = try await stoppable(r) {
+            await DeploySmoke.run(base: base, requests: requests, expectText: nil, transport: transport, via: via, sleep: sleep)
+        }
         try checkStop(r)
         guard smoked.ok else {
             let first = smoked.results.first { !$0.ok }
@@ -848,6 +881,7 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             try? await AwakeTime.sleep(for: stepPoll)
         }
         await process.terminate(grace: .seconds(EmergencyStop.grace))
+        sweeps[r.id] = process.stragglers
         groups.forget(record, pid: process.pid)
         processes.remove(process.pid)
         running[r.id] = nil

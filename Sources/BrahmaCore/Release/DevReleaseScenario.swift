@@ -8,7 +8,8 @@ import Foundation
 ///    redactor, and the no-op tool marker;
 /// 3. R-1 proposed (`Store.proposeDeploy`), approved by the owner (`Store.ownerDecide`) and carried out by
 ///    `ReleaseExecutor.advance` — smoke on main, integrity, backup refs, build, stage, tools, deploy, smoke of the copy on
-///    the in-process loopback `DevHostServer` — which leaves it `deployed`; the server is stopped afterwards;
+///    the in-process loopback `DevHostServer` through the helper (`loopbackHTTP`, Plan S Task S9b) — which leaves it
+///    `deployed`; the server is stopped afterwards;
 /// 4. R-2 proposed and left `proposed` with its deploy ask pending;
 /// 5. a `stripe-test-keys` human task (linked to `itemKey` when given) and a custom task with one url field.
 /// The scenario holds the engine lock (`OrchestratorLock`) throughout: it refuses while an engine runs on the data home.
@@ -36,7 +37,8 @@ public enum DevReleaseScenario {
     /// check environment built from it (`ChildEnvironment`, which never passes `BRAHMA_DEV` on).
     public static func run(store: Store, paths: BrahmaPaths, companyId: String, vault: any SecretVault, itemKey: String? = nil,
                            expectText: String? = nil,
-                           environment: [String: String] = ProcessInfo.processInfo.environment, owner: OwnerPrincipal) async throws -> Summary {
+                           environment: [String: String] = ProcessInfo.processInfo.environment, owner: OwnerPrincipal,
+                           helper: HelperClient? = nil) async throws -> Summary {
         guard environment["BRAHMA_DEV"] == "1", environment["BRAHMA_AGENT_ID"] == nil else { throw WorkError.forbidden(refusal) }
         let lock: OrchestratorLock
         do { lock = try OrchestratorLock.acquire(paths: paths) } catch OrchestratorLockError.alreadyRunning {
@@ -44,11 +46,25 @@ public enum DevReleaseScenario {
         }
         defer { withExtendedLifetime(lock) {} }
         return try await carryOut(store: store, paths: paths, companyId: companyId, vault: vault, itemKey: itemKey,
-                                  expectText: expectText, environment: environment, owner: owner)
+                                  expectText: expectText, environment: environment, owner: owner,
+                                  helper: try helper ?? liveHelper(store: store, paths: paths))
+    }
+
+    /// Plan S Task S9b: the helper the deploy's smoke of the dev host goes through (`loopbackHTTP` to its port): the
+    /// verified `brahma-helper` beside this executable, as the engine finds it; the scenario holds the engine lock, so no
+    /// emergency stop of a running engine applies.
+    static func liveHelper(store: Store, paths: BrahmaPaths) throws -> HelperClient {
+        let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        let workspaces = try store.companies().map { URL(fileURLWithPath: $0.workspacePath, isDirectory: true) }
+        let binary = HelperBinary.verifySibling(of: executable, forbiddenRoots: [paths.home, paths.workspaces] + workspaces)
+        return HelperClient.live(binary: binary, tools: nil, home: paths.home,
+                                 baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths), groups: nil,
+                                 gate: { _ in .allow((), because: "the dev release scenario holds the engine lock") })
     }
 
     private static func carryOut(store: Store, paths: BrahmaPaths, companyId: String, vault: any SecretVault, itemKey: String?,
-                                 expectText: String?, environment: [String: String], owner: OwnerPrincipal) async throws -> Summary {
+                                 expectText: String?, environment: [String: String], owner: OwnerPrincipal,
+                                 helper: HelperClient) async throws -> Summary {
         guard let company = try store.company(id: companyId) else { throw WorkError.notFound("no such company") }
         guard let hosting = try store.hosting(companyId: companyId), hosting.accountId != nil else {
             throw WorkError.invalid("set the company's hosting first: brahma hosting set \(company.name) --provider … --project … --account-id …")
@@ -110,7 +126,7 @@ public enum DevReleaseScenario {
         _ = try store.ownerDecide(askId: ask.id, approve: true, note: "dev release scenario", owner: owner)
         let executor = ReleaseExecutor(
             store: store, paths: paths, sandbox: DevHostSandbox(base: sandbox, hostDir: hostDir), vault: vault,
-            http: URLSessionHTTPProbe(),
+            helper: helper,
             smoke: { companyId, commit, reason, releaseId, acceptedMain in
                 try await store.runSmoke(companyId: companyId, commit: commit, reason: reason, releaseId: releaseId,
                                          acceptedMain: acceptedMain, checks: checks, blocking: blocking, clock: Store.now)

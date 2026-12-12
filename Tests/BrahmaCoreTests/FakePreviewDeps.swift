@@ -38,6 +38,25 @@ final class FakeHTTPProbe: HTTPProbing, @unchecked Sendable {
         }
     }
 
+    /// Plan S Task S9b: the in-process helper's `httpsProbe` curl (`InProcessHelperTransport.curl`): reads the method, the
+    /// body file, the header and body out files and the URL from curl's fixed argv, answers from this script as curl would
+    /// (`-D` head, `-o` body of at most 64 KiB, `-w` line), and records the request (its URL as curl was given it). No answer
+    /// is curl's exit 7 (could not connect).
+    var curl: HTTPSProbeOp.Runner {
+        { [self] _, arguments, _, _ in
+            func value(_ flag: String) -> String? { arguments.firstIndex(of: flag).flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } }
+            guard let method = value("-X"), let headers = value("-D"), let bodyOut = value("-o"), let last = arguments.last,
+                  let url = URL(string: last) else { return HTTPSProbeOp.Ran(status: 2, stdout: "") }
+            let body = value("--data-binary").flatMap { FileManager.default.contents(atPath: String($0.dropFirst())) }
+            let answer = respond(method: method, url: url, body: body)
+            guard let status = answer.status else { return HTTPSProbeOp.Ran(status: 7, stdout: "000 0.001") }
+            let head = "HTTP/1.1 \(status) X\r\n" + (answer.contentType.map { "Content-Type: \($0)\r\n" } ?? "") + "\r\n"
+            FileManager.default.createFile(atPath: headers, contents: Data(head.utf8))
+            FileManager.default.createFile(atPath: bodyOut, contents: answer.body.prefix(HTTPSProbeOp.bodyBytes))
+            return HTTPSProbeOp.Ran(status: 0, stdout: "\(status) 0.010")
+        }
+    }
+
     /// Plan S Task S9: the in-process helper's `loopbackHTTP` sender (`InProcessHelperTransport.loopback`), answering from this
     /// script as the helper's `LoopbackHTTP.send` would: the request recorded with its URL on `127.0.0.1:<port>`, at most
     /// `bodyKept` bytes of the body kept (`LoopbackHTTP.kept`).
@@ -56,12 +75,18 @@ final class TestCompanyWorkspaces: @unchecked Sendable {
     static let shared = TestCompanyWorkspaces()
     private let lock = NSLock()
     private var urls: [URL] = []
+    private var ids: [String: URL] = [:]
 
-    func add(_ url: URL) {
+    /// `url`, and (S9b: a reach-checked op such as `httpsProbe` needs the company's own) the company it is `id`'s.
+    func add(_ url: URL, id: String? = nil) {
         let resolved = URL(fileURLWithPath: SandboxPath.resolve(url.path), isDirectory: false)
-        lock.withLock { if !urls.contains(resolved) { urls.append(resolved) } }
+        lock.withLock {
+            if !urls.contains(resolved) { urls.append(resolved) }
+            if let id { ids[id] = resolved }
+        }
     }
     var all: [URL] { lock.withLock { urls } }
+    var byId: [String: URL] { lock.withLock { ids } }
 }
 
 /// Where the fake previews' in-process helper makes its call dirs (removed with the test run's scratch root).
@@ -83,9 +108,45 @@ extension HelperClient {
         transport.baselineProvider = {
             var b = base
             b.companyWorkspaces = TestCompanyWorkspaces.shared.all
+            b.companyWorkspaceById = TestCompanyWorkspaces.shared.byId
             return b
         }
         return HelperClient(transport: transport, home: fakePreviewHelperHome, pool: HelperPool(), gate: { _ in .allow((), because: "test") })
+    }
+
+    /// Plan S Task S9b: the fake deployed-site smoke's helper: `httpsProbe`'s curl and `loopbackHTTP` (the dev host) both
+    /// answered by `http`, the real op code in process, the egress proxy a fixed port; `onHTTPS` sees each round's args.
+    static func fakeSmoke(http: FakeHTTPProbe, onHTTPS: (@Sendable (HTTPSProbeArgs) -> Void)? = nil,
+                          onLoopback: (@Sendable (LoopbackHTTPArgs) -> Void)? = nil) -> HelperClient {
+        var transport = InProcessHelperTransport(helperDirectory: URL(fileURLWithPath: "/usr/bin", isDirectory: false))
+        transport.loopback = { request, port in http.loopback(request, port: port) }
+        transport.curl = http.curl
+        transport.onHTTPS = onHTTPS
+        transport.onLoopback = onLoopback
+        let base = transport.baseline
+        transport.baselineProvider = {
+            var b = base
+            b.companyWorkspaces = TestCompanyWorkspaces.shared.all
+            b.companyWorkspaceById = TestCompanyWorkspaces.shared.byId
+            return b
+        }
+        return HelperClient(transport: transport, home: fakePreviewHelperHome, pool: HelperPool(), gate: { _ in .allow((), because: "test") })
+    }
+}
+
+extension SmokeHelper {
+    /// Plan S Task S9b: a smoke helper for unit tests: `fakeSmoke(http:)` with the owner of a test company (its workspace a
+    /// fresh temp dir the fake baseline maps to it) as the subjects. A fresh company id per call, so parallel tests never remap
+    /// each other's workspace.
+    static func test(http: FakeHTTPProbe, companyId: String = "c-smoke-" + UUID().uuidString, onHTTPS: (@Sendable (HTTPSProbeArgs) -> Void)? = nil,
+                     onLoopback: (@Sendable (LoopbackHTTPArgs) -> Void)? = nil) throws -> SmokeHelper {
+        let ws = URL(fileURLWithPath: SandboxPath.resolve(try tempDir().path), isDirectory: false)
+        TestCompanyWorkspaces.shared.add(ws, id: companyId)
+        let principals = PrincipalSet(companyId: companyId, members: [.owner(companyId: companyId)], ownerProfile: .workspace)
+        let place = try Place.verify(ws, kind: .directory, under: ws)
+        let reach = HelperReach.of(principals, workspace: CompanyWorkspace(companyId: companyId, place: place)) { _ in nil }
+        return SmokeHelper(helper: .fakeSmoke(http: http, onHTTPS: onHTTPS, onLoopback: onLoopback),
+                           subjects: HelperSubjects(principals: principals, reach: reach))
     }
 }
 
@@ -95,7 +156,7 @@ extension PreviewContext {
     func withTestSubjects() throws -> PreviewContext {
         try FileManager.default.createDirectory(at: layout.workspace, withIntermediateDirectories: true)
         let resolved = URL(fileURLWithPath: SandboxPath.resolve(layout.workspace.path), isDirectory: false)
-        TestCompanyWorkspaces.shared.add(resolved)
+        TestCompanyWorkspaces.shared.add(resolved, id: company.id)
         let principals = PrincipalSet(companyId: company.id, members: [.owner(companyId: company.id)], ownerProfile: .workspace)
         let place = try Place.verify(resolved, kind: .directory, under: resolved)
         var c = self

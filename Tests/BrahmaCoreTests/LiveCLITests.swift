@@ -144,7 +144,8 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     /// `brahma dev release-scenario` (Task 12): with BRAHMA_DEV=1 against a seeded home, the real deploy path (proposeDeploy,
     /// ownerDecide, ReleaseExecutor.advance under the platform sandbox) deploys R-1 to the loopback dev host and leaves R-2
     /// proposed with its deploy ask pending, plus two pending human tasks. Without the flag it is refused and changes nothing.
-    @Test func devReleaseScenario() throws {
+    /// Plan S Task S9b: the smoke goes through the built helper, so it runs where the live helper tests run.
+    @Test(.enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip)) func devReleaseScenario() throws {
         let owner = try OwnerTestHome()
         let home = owner.url
         func run(_ args: [String], env: [String: String] = [:]) throws -> String {

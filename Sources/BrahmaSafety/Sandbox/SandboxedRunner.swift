@@ -116,11 +116,16 @@ public protocol SandboxedProcess: Sendable {
     /// Whether `pid` holds this run's own sandbox (its per-run marker, `SandboxProbe`): a process the run started, even one
     /// that left its group (S9 fix round 2: a daemonized preview server). False when it cannot be told.
     func sharesRun(_ pid: Int32) -> Bool
+    /// Plan S Task S9b: what the sweep after the leader ended found (every process still holding the run's sandbox, killed
+    /// or not), once it has run (after `terminate` returns); nil while it runs, and for a runner that sweeps nothing (a Full
+    /// run's plain group).
+    var stragglers: StragglerReport? { get }
 }
 
 extension SandboxedProcess {
     public var leaderStart: Double? { nil }
     public func sharesRun(_ pid: Int32) -> Bool { false }
+    public var stragglers: StragglerReport? { nil }
 }
 
 /// What every sandboxed command is kept from, whatever its policy: the owner's home (except what the policy reads or writes

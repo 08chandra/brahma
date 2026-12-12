@@ -4,9 +4,6 @@ import Darwin
 #else
 import Glibc
 #endif
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 // The helpers that supervise preview servers: their logs, their ports, the probes that tell whether one is up and where it
 // listens, and the table of processes the engine started.
@@ -187,60 +184,6 @@ public enum PortAllocator {
         }
         if bound == 0 { return true }
         return errno == EADDRNOTAVAIL ? nil : false
-    }
-}
-
-/// One HTTP request to a preview (or, Task 7, a deployed site). Never throws: what went wrong is `error`.
-public protocol HTTPProbing: Sendable {
-    func send(method: String, url: URL, body: Data?, timeout: Duration) async -> (status: Int?, contentType: String?, body: Data, error: String?)
-}
-
-/// `HTTPProbing` over an ephemeral `URLSession` per request: no cookies, no cache, **no redirect followed** (a 3xx is the
-/// answer, so a probe never leaves the URL it was given), at most `maxBody` bytes of the body kept.
-public struct URLSessionHTTPProbe: HTTPProbing {
-    public static let maxBody = 65_536
-
-    public init() {}
-
-    final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
-    public func send(method: String, url: URL, body: Data?, timeout: Duration) async -> (status: Int?, contentType: String?, body: Data, error: String?) {
-        let seconds = max(0.1, Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18)
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = seconds
-        config.timeoutIntervalForResource = seconds
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: seconds)
-        request.httpMethod = method
-        request.httpBody = body
-        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        do {
-            #if canImport(Darwin)
-            let (bytes, response) = try await session.bytes(for: request)
-            var data = Data()
-            for try await byte in bytes {
-                if data.count >= Self.maxBody { break }
-                data.append(byte)
-            }
-            #else
-            let (whole, response) = try await session.data(for: request)
-            let data = whole.prefix(Self.maxBody)
-            #endif
-            let http = response as? HTTPURLResponse
-            return (http?.statusCode, http?.value(forHTTPHeaderField: "Content-Type"), Data(data), http == nil ? "not an HTTP response" : nil)
-        } catch {
-            return (nil, nil, Data(), (error as? URLError).map { "\($0.code.rawValue): \($0.localizedDescription)" } ?? "\(error)")
-        }
     }
 }
 

@@ -96,7 +96,7 @@ public enum SandboxPolicyFactory {
             var p = SandboxPolicy(writable: [call.url], readable: targets.map(\.url) + [helperDir.url] + engine.map(\.url),
                                   network: decidedNetwork, toolchain: false)
             p.confined = SandboxConfinement(executables: [URL(fileURLWithPath: helperDir.resolvedPath + "/" + HelperBinary.name, isDirectory: false)],
-                                            readableFiles: [], listableDirectories: [], writableFiles: [], writableTrees: [call.url],
+                                            readableFiles: helperFiles(op), listableDirectories: [], writableFiles: [], writableTrees: [call.url],
                                             childExecutables: helperTools(op))
             policy = p
         case (.pdfReader(let memoryLimit), .pdfReader(let helper, let held, let out)):
@@ -145,16 +145,38 @@ public enum SandboxPolicyFactory {
     /// resolved `ToolPaths`, never agent-named. Until then no helper op forks.
     static func helperTools(_ op: HelperOp) -> [URL] {
         switch op {
-        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .loopbackHTTP, .httpsProbe, .stageCopy, .extractText, .selftest: []
+        // S9b: the system curl (`ToolPaths.preferredCurl`, LibreSSL with a file CA bundle: no keychain or trustd service);
+        // `HTTPSProbeArgs` refuses any other.
+        case .httpsProbe: [URL(fileURLWithPath: ToolPaths.preferredCurl, isDirectory: false)]
+        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .loopbackHTTP, .stageCopy, .extractText, .selftest: []
         }
     }
 
-    /// A helper call's network (spec §6.4.4): `httpsProbe` its base host through the egress proxy; `loopbackHTTP` exactly its
+    /// Single system files a helper op's tool reads besides the confined system reads: `httpsProbe`'s curl reads LibreSSL's
+    /// CA bundle and its configuration (S9b); every other op none.
+    static func helperFiles(_ op: HelperOp) -> [URL] {
+        switch op {
+        case .httpsProbe: ["/private/etc/ssl/cert.pem", "/private/etc/ssl/openssl.cnf"].map { URL(fileURLWithPath: $0, isDirectory: false) }
+        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .loopbackHTTP, .stageCopy, .extractText, .selftest: []
+        }
+    }
+
+    /// A helper call's network (spec §6.4.4): `httpsProbe` its base host through the egress proxy (S9b: exactly one host name); `loopbackHTTP` exactly its
     /// one loopback port (`.loopbackConnect`, no proxy), which it needs; `selftest` its test port when given, else none; every
     /// other op none, and a loopback port given to one of them (or to `httpsProbe`) is refused.
     private static func helperNetwork(_ op: HelperOp, _ network: NetworkScope) -> Decision<SandboxNetwork> {
+        // S9b: only `httpsProbe` reaches a domain (exactly one, its site's host name, through the egress proxy); no helper
+        // call has WebFetch domains or local binding.
+        guard network.webDomains.isEmpty, !network.allowLocalBinding else { return .deny("a helper call has no web domains and binds nothing") }
+        if op != .httpsProbe, !network.allowedDomains.isEmpty {
+            return .deny("a helper (\(op.rawValue)) call reaches no domain; only httpsProbe does, through the egress proxy")
+        }
         switch (op, network.loopbackPort) {
-        case (.httpsProbe, nil): return .allow(.outbound(allow: network.allowedDomains), because: "the probe's base host")
+        case (.httpsProbe, nil):
+            guard network.allowedDomains.count == 1, let host = network.allowedDomains.first, HTTPSProbeOp.isSiteHost(host) else {
+                return .deny("an httpsProbe call reaches exactly one site host name")
+            }
+            return .allow(.outbound(allow: [host]), because: "the probe's base host")
         case (.loopbackHTTP, let port?), (.selftest, let port?): return .allow(.loopbackConnect(port: port), because: "its one loopback port")
         case (.loopbackHTTP, nil): return .deny("a loopback request names its loopback port")
         case (.selftest, nil): return .allow(.none, because: "no test port")

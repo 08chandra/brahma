@@ -22,6 +22,12 @@ struct InProcessHelperTransport: HelperTransport {
     var onLoopback: (@Sendable (LoopbackHTTPArgs) -> Void)?
     /// The baseline, when it is not the fixed `baseline` (the fake previews' lists the test companies' workspaces).
     var baselineProvider: (@Sendable () -> SandboxBaseline)?
+    /// Plan S Task S9b: runs `httpsProbe`'s curl in place of the real one (nil: the real `HTTPSProbeOp.live`).
+    var curl: HTTPSProbeOp.Runner?
+    /// Sees each `httpsProbe` call's args (one call per smoke round).
+    var onHTTPS: (@Sendable (HTTPSProbeArgs) -> Void)?
+    /// The egress proxy port it reports for any allow-list (nil: none, `.unavailable`).
+    var proxyPort: UInt16? = 47_998
 
     init(helperDirectory: URL) {
         self.helperDirectory = URL(fileURLWithPath: SandboxPath.resolve(helperDirectory.path), isDirectory: false)
@@ -38,8 +44,15 @@ struct InProcessHelperTransport: HelperTransport {
             do { try await Task.sleep(for: delay) } catch { throw .failed("cancelled") }
         }
         if let loopbackArgs = args as? LoopbackHTTPArgs { onLoopback?(loopbackArgs) }
+        if let httpsArgs = args as? HTTPSProbeArgs { onHTTPS?(httpsArgs) }
         let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
-        let response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send)
+        let response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,
+                                           curl: curl ?? HTTPSProbeOp.live)
         return try HelperWire.reply(response)
+    }
+
+    func egressProxyPort(for allow: [String]) throws(HelperError) -> UInt16 {
+        guard let proxyPort else { throw .unavailable("no egress proxy in this test") }
+        return proxyPort
     }
 }

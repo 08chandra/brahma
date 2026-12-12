@@ -7,7 +7,7 @@ import Glibc
 
 /// The live helper transport (Plan S Task S8, spec §6.4.5 steps 6–8): `sandbox-exec -p <profile> <helper> <op>`, the profile
 /// rendered from the call's `ValidatedPolicy` (re-checked against this run's baseline first, rendered without resolving
-/// anything) with a per-run mach marker and no egress proxy.
+/// anything) with a per-run mach marker; an `httpsProbe` call (S9b) with the egress proxy of its one host, no other.
 /// - The child leads its own process group, is recorded in `groups` (the emergency stop kills it), gets exactly
 ///   `HelperEnv.make(callDir:)` and runs in the call dir; it sets its own rlimits before reading its request.
 /// - The request goes to stdin; stdout is read up to `HelperLimits.responseBytes` (one byte more: SIGKILL, failed), stderr up
@@ -30,10 +30,21 @@ public struct SeatbeltHelperTransport: HelperTransport {
     /// reaped here), for the budget tests and the bench (spec §9.2).
     var onReap: (@Sendable (_ peakRSSBytes: Int?) -> Void)?
 
+    /// Plan S Task S9b: the egress proxies an `httpsProbe` call connects through (the proxy for its policy's one host; the
+    /// profile lets out that proxy's port only). Nil: a policy with domains does not run.
+    let proxies: EgressProxyPool?
+
     /// `executable` must be the URL `HelperBinary.verify` allowed (`HelperClient.live` is the engine's way in).
     package init(executable: URL, tools: ToolPaths?, baseline: @escaping @Sendable () -> SandboxBaseline, groups: ChildGroups?,
-                 log: @escaping @Sendable (String) -> Void = { _ in }) {
-        self.executable = executable; self.tools = tools; self.baseline = baseline; self.groups = groups; self.log = log
+                 proxies: EgressProxyPool? = nil, log: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.executable = executable; self.tools = tools; self.baseline = baseline; self.groups = groups; self.proxies = proxies
+        self.log = log
+    }
+
+    /// S9b: the port of the egress proxy for `allow` (started when it is not running yet).
+    public func egressProxyPort(for allow: [String]) throws(HelperError) -> UInt16 {
+        guard let proxies else { throw .unavailable("the helper has no egress proxy") }
+        do { return try proxies.proxyNow(for: allow).port } catch { throw .unavailable("the egress proxy could not start: \(error)") }
     }
 
     var sandboxExec: String { tools?.sandboxExec ?? ToolPaths.fixedSandboxExec }
@@ -69,8 +80,11 @@ public struct SeatbeltHelperTransport: HelperTransport {
     /// One run, start to end, on the current thread. The response bytes, or why there are none.
     func runBlocking(_ op: HelperOp, request: Data, policy: ValidatedPolicy, callDir: URL, limits: HelperLimits.Op,
                      cancel: GroupRun.CancelFlag) -> Result<Data, HelperError> {
-        // `httpsProbe` (S9b) brings the egress proxy; until then a policy with domains does not run.
-        guard policy.allowedDomains == nil else { return .failure(.unavailable("the helper's egress proxy is not available yet")) }
+        // S9b: a policy with domains (`httpsProbe`'s one host) connects only through the egress proxy for exactly them.
+        var proxyPort: UInt16?
+        if let domains = policy.allowedDomains {
+            do { proxyPort = try egressProxyPort(for: domains) } catch { return .failure(error) }
+        }
         let base = baseline()
         do { try SandboxPolicyCheck.recheck(policy, baseline: base) } catch {
             return .failure(.refused(HelperRefusal(code: HelperRefusal.policy, detail: "\(error)")))
@@ -78,7 +92,7 @@ public struct SeatbeltHelperTransport: HelperTransport {
         let marker = SeatbeltRunner.runMarker()
         // Everything the run starts is newer than this: the sweep never kills a recycled pid.
         let since = ProcessTable.startStamp(slack: 1)
-        let profile = SeatbeltProfile.render(policy, baseline: base, proxyPort: nil, marker: marker)
+        let profile = SeatbeltProfile.render(policy, baseline: base, proxyPort: proxyPort, marker: marker)
         let argv = [sandboxExec, "-p", profile, executable.path, op.rawValue]
         let input: (read: Int32, write: Int32), output: (read: Int32, write: Int32), errors: (read: Int32, write: Int32)
         do {

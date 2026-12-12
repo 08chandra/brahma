@@ -75,7 +75,15 @@ import Foundation
     /// A reach given is bound as `HelperReach.of` binds it: to the call's set, and (Ruling S8-R4) to its workspace (its first
     /// allowed entry), which the baseline then lists as a company workspace, the set's company's own (Ruling S9-R3).
     static func decide(_ purpose: Purpose, _ places: PurposePlaces, principals: PrincipalSet = sandboxedSet,
-                       network: NetworkScope = .fixed(domains), reach: Reach? = nil) -> PolicyDecision {
+                       network given: NetworkScope? = nil, reach: Reach? = nil) -> PolicyDecision {
+        // The company's domains by default; S9b: a helper call has none (`httpsProbe`: its one site host).
+        let network: NetworkScope
+        switch purpose {
+        case _ where given != nil: network = given ?? .none
+        case .helper(.httpsProbe): network = .fixed(["site.example"])
+        case .helper: network = .none
+        default: network = .fixed(domains)
+        }
         let workspace = reach?.allowed.first
         var b = baseline
         if let workspace {
@@ -210,7 +218,39 @@ import Foundation
         let probe = Self.sandboxed(Self.decide(.helper(.httpsProbe), .helper(op: .httpsProbe, targets: [], call: try t.place(t.call),
                                                                              helperDir: try t.place(t.helperDir)),
                                                network: .fixed(["site.example"]), reach: .owner(workspace: ws)))
-        #expect(probe == (try Self.legacy([t.call], [t.helperDir], .outbound(allow: ["site.example"]), toolchain: false, Self.helperShape(t))))
+        // S9b: the probe's own tool (the system curl) and its CA bundle and LibreSSL configuration.
+        #expect(probe == (try Self.legacy([t.call], [t.helperDir], .outbound(allow: ["site.example"]), toolchain: false) { p in
+            p.confined = SandboxConfinement(executables: [t.helper],
+                                            readableFiles: [URL(fileURLWithPath: "/private/etc/ssl/cert.pem"), URL(fileURLWithPath: "/private/etc/ssl/openssl.cnf")],
+                                            listableDirectories: [], writableFiles: [], writableTrees: [t.call],
+                                            childExecutables: [URL(fileURLWithPath: "/usr/bin/curl")])
+        }))
+    }
+
+    /// S9b (plan: `.helper(.httpsProbe)` may carry `.outbound(allow: [host])` with exactly one domain, and no other helper op
+    /// may have network except `loopbackConnect`): two domains, an IP literal, a wildcard, WebFetch domains or local binding
+    /// are refused for the probe; any domain for every other op.
+    @Test func helperNetworkIsOneHostForTheProbeOnly() throws {
+        let t = try Tree()
+        func places(_ op: HelperOp) throws -> PurposePlaces {
+            .helper(op: op, targets: [], call: try t.place(t.call), helperDir: try t.place(t.helperDir))
+        }
+        let one = Self.sandboxed(Self.decide(.helper(.httpsProbe), try places(.httpsProbe), principals: Self.engineSet, network: .fixed(["site.example"])))
+        #expect(one?.network == .outbound(allow: ["site.example"]))
+        var web = NetworkScope.fixed(["site.example"]); web.webDomains = ["site.example"]
+        var binding = NetworkScope.fixed(["site.example"]); binding.allowLocalBinding = true
+        for scope in [NetworkScope.fixed(["a.example", "b.example"]), .fixed(["10.0.0.1"]), .fixed(["*.site.example"]), .fixed([]), web, binding] {
+            guard case .refused = Self.decide(.helper(.httpsProbe), try places(.httpsProbe), principals: Self.engineSet, network: scope) else {
+                Issue.record("httpsProbe took \(scope)"); continue
+            }
+        }
+        var loopbackAndDomain = NetworkScope.loopback(4100); loopbackAndDomain.allowedDomains = ["site.example"]
+        for op in HelperOp.allCases where op != .httpsProbe {
+            let scope = op == .loopbackHTTP || op == .selftest ? loopbackAndDomain : NetworkScope.fixed(["site.example"])
+            guard case .refused = Self.decide(.helper(op), try places(op), principals: Self.engineSet, network: scope) else {
+                Issue.record("\(op) took a domain"); continue
+            }
+        }
     }
 
     /// `Refs/SandboxedPDFReader.swift` (spec §14.1's added site): the deny-default profile running only the helper, reading
@@ -578,7 +618,8 @@ import Foundation
             #expect(!profile.contains("(allow default)"), "\(op)")
             let mach = profile.split(separator: "\n").filter { $0.contains("mach-lookup") }
             #expect(mach == [#"(allow mach-lookup (global-name "brahma.run.test-marker"))"#], "\(op): \(mach)")
-            #expect(!profile.contains("process-fork"), "\(op) may fork")
+            // S9b: only `httpsProbe` starts a tool of its own (curl), so only it may fork.
+            #expect(profile.contains("process-fork") == (op == .httpsProbe), "\(op) fork")
         }
     }
 

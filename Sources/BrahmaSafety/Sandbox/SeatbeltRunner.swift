@@ -262,16 +262,20 @@ public final class SeatbeltProcess: SandboxedProcess, @unchecked Sendable {
     private let since: Double
     private let onStraggler: (@Sendable (StragglerReport) -> Void)?
     private let reaped = DispatchSemaphore(value: 0)
+    private let sweepLock = NSLock()
+    private var swept: StragglerReport?
 
     init(child: ProcessGroupChild, marker: String, since: Double, onStraggler: (@Sendable (StragglerReport) -> Void)?, capture: OutputCapture) {
         self.child = child; self.marker = marker; self.since = since; self.onStraggler = onStraggler; self.capture = capture
-        let thread = Thread { [child, capture, reaped, marker, since, onStraggler] in
+        let thread = Thread { [self, child, capture, reaped, marker, since, onStraggler] in
             child.finish()
             _ = capture.finish(drain: 2)
             // B-I4: once the leader is gone — whether it was terminated or exited on its own — kill anything the preview
             // left behind, recognized by the run's marker.
-            let swept = SandboxSweep.run(probe: SandboxProbe(machMarker: marker), since: since)
-            if !swept.clean { onStraggler?(StragglerReport(checkout: nil, result: swept)) }
+            let result = SandboxSweep.run(probe: SandboxProbe(machMarker: marker), since: since)
+            let report = StragglerReport(checkout: nil, result: result)
+            sweepLock.withLock { swept = report }
+            if !result.clean { onStraggler?(report) }
             reaped.signal()
         }
         thread.name = "brahma-sandboxed-reaper"
@@ -280,6 +284,9 @@ public final class SeatbeltProcess: SandboxedProcess, @unchecked Sendable {
 
     public var pid: Int32 { child.pid }
     public var leaderStart: Double? { child.leaderStart }
+
+    /// Plan S Task S9b: the sweep's report once the reaper ran it.
+    public var stragglers: StragglerReport? { sweepLock.withLock { swept } }
 
     public func sharesRun(_ pid: Int32) -> Bool { pid > 1 && pid != getpid() && SandboxProbe(machMarker: marker).classify(pid) == .mine }
 

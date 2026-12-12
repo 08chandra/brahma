@@ -37,7 +37,7 @@ import Glibc
              deploySandbox: (any SandboxedRunner)? = nil,
              http: FakeHTTPProbe = FakeHTTPProbe([FakeHTTPProbe.ok(200, body: "<html><title>Lumen</title></html>")]),
              files: [String: String] = ["README.md": "Lumen\n"], sleep: (@Sendable (Duration) async -> Void)? = nil,
-             configure: (inout FakeHostingAdapter) -> Void = { _ in }) throws {
+             helper: HelperClient? = nil, configure: (inout FakeHostingAdapter) -> Void = { _ in }) throws {
             root = try tempDir()
             let data = root.appending(path: "data", directoryHint: .isDirectory)
             hostRoot = root.appending(path: "host", directoryHint: .isDirectory)
@@ -52,6 +52,7 @@ import Glibc
             var deps = ReleaseDependencies.fake(sandbox: sandbox, unsandboxed: unsandboxed, http: http, adapter: fake)
             if let deploySandbox { deps.sandbox = deploySandbox }
             if let sleep { deps.sleep = sleep }
+            if let helper { deps.helper = helper }
             w = try World(store: store, vault: vault, smokeSandbox: smokeSandbox, releaseDeps: deps)
             company = try w.company("Lumen", profile: profile)
             devops = try w.hire(company, "devops-1", role: "devops")
@@ -352,7 +353,7 @@ import Glibc
             try Data(text.utf8).write(to: url)
         }
         let upload = base.appending(path: "upload", directoryHint: .isDirectory)
-        try UploadStager.stage(from: export, dirs: ["dist"], into: upload)
+        try UploadStager.stage(from: export, dirs: ["dist"], into: upload, buildSweep: nil)
         let staged = (FileManager.default.subpaths(atPath: upload.path) ?? []).filter {
             var isDir: ObjCBool = false
             return FileManager.default.fileExists(atPath: upload.appending(path: $0).path, isDirectory: &isDir) && !isDir.boolValue
@@ -361,7 +362,7 @@ import Glibc
         #expect(try String(contentsOf: upload.appending(path: "dist/a/b.txt"), encoding: .utf8) == "b")
         // The whole export (Vercel's "."): the same rules from the root.
         let whole = base.appending(path: "whole", directoryHint: .isDirectory)
-        try UploadStager.stage(from: export, dirs: ["."], into: whole)
+        try UploadStager.stage(from: export, dirs: ["."], into: whole, buildSweep: nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: whole.path).sorted() == ["dist", "other"])
 
         func refusal(_ dirs: [String] = ["dist"], maxFiles: Int = UploadStager.maxFiles, maxBytes: Int = UploadStager.maxBytes) -> String? {
@@ -462,19 +463,19 @@ import Glibc
         try FileManager.default.createDirectory(at: export.appending(path: "node_modules/.bin"), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: export.appending(path: "node_modules/.bin/pkg").path, withDestinationPath: "../pkg/index.js")
         let upload = base.appending(path: "upload", directoryHint: .isDirectory)
-        try UploadStager.stage(from: export, dirs: ["."], into: upload)
+        try UploadStager.stage(from: export, dirs: ["."], into: upload, buildSweep: nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: upload.path) == ["dist"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: upload.appending(path: "dist").path) == ["index.html"])
         // A link outside node_modules still refuses the stage.
         try FileManager.default.createSymbolicLink(atPath: export.appending(path: "dist/key").path, withDestinationPath: "/nonexistent/.ssh/x")
         #expect(throws: ReleaseError.stage("output contains a symlink: dist/key")) {
-            try UploadStager.stage(from: export, dirs: ["."], into: base.appending(path: "upload-2", directoryHint: .isDirectory))
+            try UploadStager.stage(from: export, dirs: ["."], into: base.appending(path: "upload-2", directoryHint: .isDirectory), buildSweep: nil)
         }
         // The env-file refusal comes first: `.env` beside node_modules is still refused.
         try FileManager.default.removeItem(at: export.appending(path: "dist/key"))
         try Data("A=1".utf8).write(to: export.appending(path: ".env"))
         #expect(throws: ReleaseError.stage("output contains .env; env files are never deployed")) {
-            try UploadStager.stage(from: export, dirs: ["."], into: base.appending(path: "upload-3", directoryHint: .isDirectory))
+            try UploadStager.stage(from: export, dirs: ["."], into: base.appending(path: "upload-3", directoryHint: .isDirectory), buildSweep: nil)
         }
     }
 

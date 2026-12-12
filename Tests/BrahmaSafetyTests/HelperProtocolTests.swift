@@ -73,8 +73,8 @@ import Foundation
     }
 
     /// Every op round-trips: its request is decoded and answered with exactly one response the engine's side decodes. Only
-    /// `selftest` is implemented in S8 and `loopbackHTTP` in S9; the others refuse `notImplemented` (S10–S12, S9b, S10b
-    /// implement them).
+    /// `selftest` is implemented in S8, `loopbackHTTP` in S9 and `httpsProbe` in S9b; the others refuse `notImplemented` (S10–S12,
+    /// S10b implement them).
     @Test func roundTripsEveryOp() throws {
         let dir = try tempDir().resolvedForSandbox
         for op in HelperOp.allCases {
@@ -87,8 +87,8 @@ import Foundation
                 guard case .ok(let result) = decoded.result else { Issue.record("selftest refused: \(decoded.result)"); continue }
                 #expect(result.verdicts == ["write:x": SelftestResult.allowed])
                 #expect(decoded.files.isEmpty)
-            case .loopbackHTTP:
-                // S9: implemented; these args are no loopbackHTTP request.
+            case .loopbackHTTP, .httpsProbe:
+                // S9, S9b: implemented; these args are no request of theirs.
                 #expect(try Self.refusal(response)?.code == HelperRefusal.badRequest, "\(op)")
             default:
                 #expect(try Self.refusal(response)?.code == HelperRefusal.notImplemented, "\(op)")

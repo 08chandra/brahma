@@ -39,9 +39,11 @@ public enum HelperServer {
         handle(input, op: name, callDir: expected, loopback: LoopbackHTTP.send)
     }
 
-    /// `handle`, with `loopbackHTTP`'s sender given (the in-process test transport answers from a script; the helper sends).
+    /// `handle`, with `loopbackHTTP`'s sender and `httpsProbe`'s curl runner given (the in-process test transport answers
+    /// from a script; the helper sends and runs curl).
     static func handle(_ input: Data, op name: String, callDir expected: String?,
-                       loopback: (LoopbackRequest, UInt16) -> LoopbackResponse) -> Data {
+                       loopback: (LoopbackRequest, UInt16) -> LoopbackResponse,
+                       curl: HTTPSProbeOp.Runner = HTTPSProbeOp.live) -> Data {
         guard input.count <= HelperLimits.requestBytes else {
             return refusal(HelperRefusal.tooLarge, "the request is over \(HelperLimits.requestBytes) bytes")
         }
@@ -79,7 +81,14 @@ public enum HelperServer {
                 return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
             }
             return respond(LoopbackHTTPOp.run(request.args, send: loopback))
-        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .httpsProbe, .stageCopy, .extractText:
+        case .httpsProbe:
+            let request: HelperRequest<HTTPSProbeArgs>
+            do { request = try JSONDecoder().decode(HelperRequest<HTTPSProbeArgs>.self, from: input) } catch {
+                return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
+            }
+            let (result, files) = HTTPSProbeOp.run(request.args, callDir: request.callDir, runner: curl)
+            return respond(result, files: files)
+        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .stageCopy, .extractText:
             return refusal(HelperRefusal.notImplemented, "\(op.rawValue) is not implemented by this helper yet")
         }
     }

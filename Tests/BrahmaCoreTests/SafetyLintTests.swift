@@ -87,8 +87,11 @@ enum SafetyLint {
                 return ["Sources/BrahmaCore/", "Sources/brahma/", "Sources/BrahmaSafety/Path/", "Sources/BrahmaSafety/Process/",
                         "Sources/BrahmaSafety/Prompt/", "Sources/BrahmaSafety/Sandbox/"] + Self.appAndHelpers.map { $0 + "/" }
             // S9: every loopback request of a preview goes through the helper (`PreviewLoopback`); the engine sends none
-            // from `Preview/` (spec §6.8.2).
-            case .loopbackHTTP: return ["Sources/BrahmaCore/Preview/"]
+            // from `Preview/` (spec §6.8.2). S9b: nor does the deployed-site smoke (`DeploySmoke`, through `httpsProbe` or
+            // `loopbackHTTP`) or the dev release scenario; `HTTPProbing` moved to `Hosting/HTTPProbe.swift` (the provider
+            // probe's owner-configured endpoints), so `Preview/` needs no exemption.
+            case .loopbackHTTP: return ["Sources/BrahmaCore/Preview/", "Sources/BrahmaCore/Release/DeploySmoke.swift",
+                                        "Sources/BrahmaCore/Release/DevReleaseScenario.swift"]
             // S9 fix round 1 (Ruling S9-R4): every scanned source, the app and helper modules included.
             case .companyWorkspace: return SafetyLint.scanned.map { $0 + "/" } + Self.appAndHelpers.map { $0 + "/" }
             case .descriptor, .fileAPI, .dirWalk, .turnScope:
@@ -119,15 +122,12 @@ enum SafetyLint {
             case .sandboxPolicy:
                 return ["Sources/BrahmaCore/Refs/TextExtract.swift":
                             "removed in S12: `SandboxedUnzipReader`'s policy is `SandboxPolicyFactory.legacyExtract`, the one policy not yet decided by purpose, until text extraction moves into the helper (`.helper(.extractText)`)"]
-            case .loopbackHTTP:
-                return ["Sources/BrahmaCore/Preview/Supervision.swift":
-                            "defines `HTTPProbing` and `URLSessionHTTPProbe` for the engine's non-loopback users (the deployed-site smoke until S9b, the release executor's and provider probe's owner-configured endpoints); no preview sends through them since S9"]
             case .companyWorkspace:
                 return ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift":
                             "the one mint (Ruling S8-R4): `Store.companyWorkspace(id:)` makes a company's workspace from its own row (`WHERE id = ?`), resolved and verified",
                         "Sources/BrahmaSafety/Policy/CompanyWorkspace.swift":
                             "the type's own `package init(companyId:place:)` declaration (Ruling S9-R5: the label signature is matched), not a call"]
-            case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
+            case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .loopbackHTTP:
                 return [:]
             }
         }
@@ -204,10 +204,11 @@ enum SafetyLint {
 
     /// The hits inside a rule's `zero` directories, less those in an exempted file. A prefix names a directory:
     /// `Sources/BrahmaCore/Refs` (with or without the trailing `/`) covers `Sources/BrahmaCore/Refs/…` and not
-    /// `Sources/BrahmaCore/RefsX/…`.
+    /// `Sources/BrahmaCore/RefsX/…`. An entry ending in `.swift` names that one file (S9b: `Release/DeploySmoke.swift`).
     static func zeroOffenders(_ hits: [Hit], zero: [String], exempt: [String: String] = [:]) -> [Hit] {
-        let dirs = zero.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
-        return hits.filter { hit in dirs.contains { hit.path.hasPrefix($0) } && exempt[hit.path] == nil }
+        let files = Set(zero.filter { $0.hasSuffix(".swift") })
+        let dirs = zero.filter { !$0.hasSuffix(".swift") }.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        return hits.filter { hit in (files.contains(hit.path) || dirs.contains { hit.path.hasPrefix($0) }) && exempt[hit.path] == nil }
     }
 
     /// The prefixes of `zero` that lie under none of `roots` (a zero scope outside the scan would pass vacuously). A prefix
@@ -416,6 +417,22 @@ enum SafetyLint {
         #expect(SafetyLint.zeroOffenders(synthetic, zero: []).isEmpty)
         #expect(SafetyLint.zeroOffenders(synthetic, zero: ["Sources/BrahmaCore/Refs/"], exempt: ["Sources/BrahmaCore/Refs/A.swift": "why"]).isEmpty)
         #expect(SafetyLint.zeroOffenders(synthetic, zero: ["Sources/BrahmaCore/Git", "Sources/brahma"]).map(\.path) == ["Sources/BrahmaCore/Git/C.swift"])
+        // A `.swift` entry is that file alone (S9b).
+        #expect(SafetyLint.zeroOffenders(synthetic, zero: ["Sources/BrahmaCore/Refs.swift"]).map(\.path) == ["Sources/BrahmaCore/Refs.swift"])
+        #expect(SafetyLint.zeroOffenders(synthetic, zero: ["Sources/BrahmaCore/Refs/A.swift"]).map(\.path) == ["Sources/BrahmaCore/Refs/A.swift"])
+
+        // S9b: the deployed-site smoke and the dev release scenario send no HTTP of their own, and `Preview/` has no
+        // exemption (the probe moved to `Hosting/`).
+        let loopback = SafetyLint.Rule.loopbackHTTP
+        #expect(loopback.zeroExempt.isEmpty)
+        let smokeHits = ["Sources/BrahmaCore/Release/DeploySmoke.swift", "Sources/BrahmaCore/Release/DevReleaseScenario.swift",
+                         "Sources/BrahmaCore/Preview/Supervision.swift", "Sources/BrahmaCore/Release/ReleaseExecutor.swift",
+                         "Sources/BrahmaCore/Hosting/HTTPProbe.swift"].map { SafetyLint.Hit(path: $0, line: 1, text: "") }
+        #expect(SafetyLint.zeroOffenders(smokeHits, zero: loopback.zero, exempt: loopback.zeroExempt).map(\.path)
+                == ["Sources/BrahmaCore/Release/DeploySmoke.swift", "Sources/BrahmaCore/Release/DevReleaseScenario.swift",
+                    "Sources/BrahmaCore/Preview/Supervision.swift"])
+        #expect((try SafetyLint.baseline(root: Self.root))?[loopback]?["Sources/BrahmaCore/Hosting/HTTPProbe.swift"] == 8,
+                "the moved probe's count is pinned at 8")
     }
 
     /// S9 fix round 1 (Ruling S9-R4): `CompanyWorkspace(` is the store's mint alone. The rule finds a mint anywhere in the

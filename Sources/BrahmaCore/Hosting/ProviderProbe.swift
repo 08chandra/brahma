@@ -290,12 +290,27 @@ public enum ProviderProbe {
             // 3. The smoke of the site at the probe's own deploy URL (it records no production URL), for the marker.
             if deployed {
                 if let base = adapter.smokeBase(settings, deployURL: deployURL) {
-                    let smoked = await DeploySmoke.run(base: base, requests: [], expectText: marker, http: http, sleep: sleep)
-                    if smoked.ok {
-                        pass("smoke", "GET \(base.absoluteString) answered \(smoked.results.first?.status ?? 0) with the marker")
-                    } else {
-                        let first = smoked.results.first { !$0.ok }
-                        fail("smoke", "GET \(base.absoluteString): \(first?.error ?? "no result") (status \(first?.status.map(String.init) ?? "none"))")
+                    // Plan S Task S9b: the owner's probe GETs its own deploy over its owner-configured probe (`http`), on
+                    // the release smoke's schedule; a release's smoke goes through the helper (`DeploySmoke`).
+                    var last: (status: Int?, error: String) = (nil, "no result")
+                    var found = false
+                    for attempt in 1...DeploySmoke.attempts where !Task.isCancelled {
+                        let answer = await http.send(method: "GET", url: base, body: nil, timeout: DeploySmoke.requestTimeout)
+                        let text = String(decoding: answer.body.prefix(DeploySmoke.textWindow), as: UTF8.self)
+                        if let status = answer.status, (200..<300).contains(status), text.contains(marker) {
+                            pass("smoke", "GET \(base.absoluteString) answered \(status) with the marker")
+                            found = true
+                            break
+                        }
+                        let why: String
+                        if let error = answer.error { why = error }
+                        else if let status = answer.status { why = (200..<300).contains(status) ? "the page does not contain the expected text" : "expected a 2xx status, got \(status)" }
+                        else { why = "no response" }
+                        last = (answer.status, why)
+                        if attempt < DeploySmoke.attempts { await sleep(DeploySmoke.interval) }
+                    }
+                    if !found {
+                        fail("smoke", "GET \(base.absoluteString): \(last.error) (status \(last.status.map(String.init) ?? "none"))")
                     }
                 } else {
                     fail("smoke", "no smoke base")

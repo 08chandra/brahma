@@ -3,7 +3,8 @@ import Testing
 @testable import BrahmaCore
 
 /// The deployed site's smoke check (Plan L Task 7): rounds of the hosting's smoke requests until all pass or 6 rounds ran,
-/// 10 s apart (the wait is injected: these tests never sleep), no redirect followed, the expected text on `/`.
+/// 10 s apart (the wait is injected: these tests never sleep), no redirect followed, the expected text on `/`. Plan S Task
+/// S9b: every case through the in-process helper (`InProcessHelperTransport`, the real `httpsProbe` op with a scripted curl).
 @Suite(.scratch) struct DeploySmokeTests {
     /// Records each wait instead of sleeping.
     final class Sleeps: @unchecked Sendable {
@@ -15,9 +16,15 @@ import Testing
 
     static let base = URL(string: "https://lumen.pages.dev")!
 
+    /// Plan S Task S9b: through the in-process helper (`httpsProbe`, its curl answered by `http`), routed as the base is.
     static func run(_ http: FakeHTTPProbe, _ requests: [SmokeRequest] = [], expectText: String? = nil, sleeps: Sleeps = Sleeps(),
                     base: URL = base) async -> (ok: Bool, results: [SmokeResult]) {
-        await DeploySmoke.run(base: base, requests: requests, expectText: expectText, http: http, sleep: { await sleeps.sleep($0) })
+        guard let via = try? SmokeHelper.test(http: http), case .allow(let transport, _) = SmokeTransport.route(base: base) else {
+            Issue.record("no smoke helper or route for \(base)")
+            return (false, [])
+        }
+        return await DeploySmoke.run(base: base, requests: requests, expectText: expectText, transport: transport, via: via,
+                                     sleep: { await sleeps.sleep($0) })
     }
 
     @Test func retriesUntilPropagated() async {
@@ -62,7 +69,7 @@ import Testing
     }
 
     @Test func redirectIsNotFollowed() async {
-        // A 301 is the answer (the probe never follows it): not a 2xx, so it fails every round.
+        // A 301 is the answer (curl's `--max-redirs 0`: never followed): not a 2xx, so it fails every round.
         let http = FakeHTTPProbe([FakeHTTPProbe.ok(301)])
         let (ok, results) = await Self.run(http, [SmokeRequest(method: "GET", path: "/")])
         #expect(!ok)
@@ -96,7 +103,7 @@ import Testing
         // A refused connection is the request's error.
         let down = FakeHTTPProbe([FakeHTTPProbe.refused])
         let (downOK, downResults) = await Self.run(down)
-        #expect(!downOK); #expect(downResults.first?.error == "connection refused"); #expect(downResults.first?.status == nil)
+        #expect(!downOK); #expect(downResults.first?.error == "could not connect"); #expect(downResults.first?.status == nil)
     }
 
     @Test func pathsStayOnTheSite() async {
@@ -109,5 +116,16 @@ import Testing
         let (ok, results) = await Self.run(http, [SmokeRequest(method: "GET", path: "//evil.com/")])
         #expect(!ok); #expect(http.requests.isEmpty)
         #expect(results.first?.error == "the smoke path does not stay on lumen.pages.dev")
+    }
+
+    /// Cancellation (the owner's stop): no further round, request or wait, and not ok.
+    @Test func cancellationEndsTheSmoke() async throws {
+        let http = FakeHTTPProbe([FakeHTTPProbe.ok(404)])
+        let sleeps = Sleeps()
+        let task = Task { await Self.run(http, sleeps: sleeps) }
+        task.cancel()
+        let (ok, _) = await task.value
+        #expect(!ok)
+        #expect(http.requests.count <= 1 && sleeps.all.isEmpty, "\(http.requests.count) requests, \(sleeps.all.count) waits")
     }
 }

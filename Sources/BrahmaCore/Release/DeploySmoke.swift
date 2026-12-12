@@ -1,15 +1,58 @@
 import Foundation
 
+/// Where a deployed-site smoke goes (Plan S Task S9b, spec §6.4.4; B12): an https site's host, reached by `httpsProbe` through
+/// the egress proxy for exactly that host, or the engine's own dev host (`DevHostServer`, L's local dev release), reached by
+/// `loopbackHTTP` on its one loopback port. Any other base is refused before a helper starts.
+public enum SmokeTransport: Equatable, Sendable {
+    case https(host: String)
+    case devHost(port: UInt16)
+
+    public static let refusal = "the smoke base must be an https host or Brahma's dev host"
+
+    /// - `https` with a host name (no IP literal), no user, no port but 443 → `.https(host:)`;
+    /// - `http://127.0.0.1:<port>` or `http://localhost:<port>` where a dev host the engine started listens now
+    ///   (`DevHosts`) → `.devHost(port:)`;
+    /// - anything else → `.deny(refusal)`.
+    public static func route(base: URL) -> Decision<SmokeTransport> {
+        guard let parts = URLComponents(url: base, resolvingAgainstBaseURL: false), parts.user == nil, parts.password == nil,
+              let scheme = parts.scheme?.lowercased(), let rawHost = parts.host, !rawHost.isEmpty else { return .deny(refusal) }
+        let host = rawHost.lowercased()
+        switch scheme {
+        case "https":
+            guard parts.port == nil || parts.port == 443, HTTPSProbeOp.isSiteHost(host) else { return .deny(refusal) }
+            return .allow(.https(host: host), because: "an https site's host name")
+        case "http":
+            guard host == "127.0.0.1" || host == "localhost", let port = parts.port.flatMap({ UInt16(exactly: $0) }),
+                  DevHosts.holds(port) else { return .deny(refusal) }
+            return .allow(.devHost(port: port), because: "the engine's dev host")
+        default:
+            return .deny(refusal)
+        }
+    }
+}
+
+/// What a deployed-site smoke's helper calls run as (Plan S Task S9b): the client and the subjects resolved once for the
+/// release (`PrincipalResolver.resolve(holding: .release(…))`), with their reach in the company's workspace.
+public struct SmokeHelper: Sendable {
+    public let helper: HelperClient
+    public let subjects: HelperSubjects
+
+    public init(helper: HelperClient, subjects: HelperSubjects) { self.helper = helper; self.subjects = subjects }
+}
+
 /// The smoke check of a deployed site (Plan L Task 7): the hosting's smoke requests against the adapter's smoke base, in
 /// rounds until every request passes in the same round or `attempts` rounds have run, `interval` apart (CDN propagation).
 ///
 /// - No requests means `GET /` (as the deploy proposal says).
 /// - A request passes when its status is its `expectStatus`, or any 2xx when it has none. A redirect is never followed
-///   (`HTTPProbing` answers the 3xx itself), so `GET / ` answered 301 fails unless it expects 301.
+///   (the helper answers the 3xx itself), so `GET / ` answered 301 fails unless it expects 301.
 /// - `expectText`, when set, must be in the first 64 KB of the body of the `/` request (a `GET /` is added for it when the
-///   list has no `/` request, so the text is never silently unchecked).
+///   list has no `/` request, so the text is never silently unchecked). A dev host round keeps 4 KiB of a body
+///   (`loopbackHTTP`'s `bodyKept`), so its text is looked for there.
 /// - Every URL is the base with the request's path appended, and must stay on the base's host.
 /// - Cancellation (the owner's stop, the engine's shutdown) ends it at once: no further request or wait, and not `ok`.
+/// Plan S Task S9b: each round is ONE helper call (`httpsProbe` through the egress proxy, or `loopbackHTTP` to the dev host,
+/// per `SmokeTransport`); a helper error fails every request of the round ("unavailable (helper: …)"), never an ok.
 /// The results are the last round's. Response bodies and errors are agent-controlled text (`SmokeResult`).
 public enum DeploySmoke {
     public static let attempts = 6
@@ -19,7 +62,7 @@ public enum DeploySmoke {
     /// How much of a body `expectText` is looked for in.
     public static let textWindow = 65_536
 
-    public static func run(base: URL, requests: [SmokeRequest], expectText: String?, http: any HTTPProbing,
+    public static func run(base: URL, requests: [SmokeRequest], expectText: String?, transport: SmokeTransport, via: SmokeHelper,
                            sleep: @Sendable (Duration) async -> Void) async -> (ok: Bool, results: [SmokeResult]) {
         var list = requests.isEmpty ? [SmokeRequest(method: "GET", path: "/")] : requests
         if let text = expectText, !text.isEmpty, !list.contains(where: { $0.path == "/" }) {
@@ -29,28 +72,107 @@ public enum DeploySmoke {
         for attempt in 1...attempts {
             // Cancelled (the owner's stop, the engine's shutdown: `ReleaseExecutor.stoppable`): no further request or wait.
             if Task.isCancelled { break }
-            results = []
-            for request in list {
-                if Task.isCancelled { break }
-                results.append(await probe(base: base, request: request, expectText: request.path == "/" ? expectText : nil, http: http))
-            }
-            if !Task.isCancelled, results.count == list.count, results.allSatisfy(\.ok) { return (true, results) }
+            results = await round(base: base, list: list, expectText: expectText, transport: transport, via: via)
+            if Task.isCancelled { break }
+            if results.count == list.count, results.allSatisfy(\.ok) { return (true, results) }
             if attempt < attempts, !Task.isCancelled { await sleep(interval) }
         }
         return (false, results)
     }
 
-    /// One request, once.
-    public static func probe(base: URL, request: SmokeRequest, expectText: String?, http: any HTTPProbing) async -> SmokeResult {
-        guard let url = url(base: base, path: request.path) else {
+    /// One request, once (the custom domain's check, recorded and never gating): routed as `base` is; a base no transport
+    /// takes is a result with the refusal.
+    public static func probe(base: URL, request: SmokeRequest, expectText: String?, via: SmokeHelper) async -> SmokeResult {
+        switch SmokeTransport.route(base: base) {
+        case .deny(let why):
             return SmokeResult(url: base.absoluteString + request.path, method: request.method, status: nil, millis: 0, bodyPrefix: "",
-                               ok: false, error: "the smoke path does not stay on \(base.host ?? "the site")")
+                               ok: false, error: why)
+        case .allow(let transport, _):
+            let results = await round(base: base, list: [request], expectText: expectText, transport: transport, via: via)
+            return results.first ?? SmokeResult(url: base.absoluteString + request.path, method: request.method, status: nil, millis: 0,
+                                                bodyPrefix: "", ok: false, error: "no response")
         }
-        let started = AwakeTime.now
-        let answer = await http.send(method: request.method, url: url, body: request.body.map { Data($0.utf8) }, timeout: requestTimeout)
-        let elapsed = started.duration(to: AwakeTime.now)
-        let millis = Int(elapsed.components.seconds) * 1000 + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
-        let body = String(decoding: answer.body.prefix(textWindow), as: UTF8.self)
+    }
+
+    /// One round: every request whose URL stays on the site in ONE helper call; the others fail without being sent. Cancelled
+    /// before the call: nothing is sent (no results).
+    static func round(base: URL, list: [SmokeRequest], expectText: String?, transport: SmokeTransport, via: SmokeHelper) async -> [SmokeResult] {
+        if Task.isCancelled { return [] }
+        let urls = list.map { url(base: base, path: $0.path) }
+        var sent: [(index: Int, url: URL)] = []
+        for (i, u) in urls.enumerated() { if let u { sent.append((i, u)) } }
+        let timeoutMs = PreviewLoopback.millis(requestTimeout)
+        let requests = sent.map { LoopbackRequest(method: list[$0.index].method, path: PreviewLoopback.target($0.url), body: list[$0.index].body,
+                                                  timeoutMs: timeoutMs) }
+        var answers: [Int: (response: LoopbackResponse, body: String)] = [:]
+        var failure: String?
+        if !requests.isEmpty {
+            switch await send(requests, transport: transport, via: via) {
+            case .success(let got):
+                for (k, item) in sent.enumerated() where k < got.count { answers[item.index] = got[k] }
+            case .failure(let error):
+                failure = error.description
+            }
+        }
+        return list.enumerated().map { i, request in
+            guard let target = urls[i] else {
+                return SmokeResult(url: base.absoluteString + request.path, method: request.method, status: nil, millis: 0, bodyPrefix: "",
+                                   ok: false, error: "the smoke path does not stay on \(base.host ?? "the site")")
+            }
+            guard let answer = answers[i] else {
+                return SmokeResult(url: target.absoluteString, method: request.method, status: nil, millis: 0, bodyPrefix: "", ok: false,
+                                   error: failure ?? "no response")
+            }
+            return judge(request, url: target, answer.response, body: answer.body, expectText: request.path == "/" ? expectText : nil)
+        }
+    }
+
+    /// The round's helper call: `httpsProbe` (the egress proxy's port for the host; each answered body read back from its out
+    /// file, at most `textWindow` bytes) or `loopbackHTTP` (the body kept in the response). One response per request.
+    static func send(_ requests: [LoopbackRequest], transport: SmokeTransport,
+                     via: SmokeHelper) async -> Result<[(response: LoopbackResponse, body: String)], HelperError> {
+        let subjects = via.subjects
+        do throws(HelperError) {
+            switch transport {
+            case .https(let host):
+                let args = HTTPSProbeArgs(curl: ToolPaths.preferredCurl, proxyPort: try via.helper.egressProxyPort(for: host), host: host,
+                                          requests: requests)
+                let reply: HelperReply<HTTPSProbeResult> = try await via.helper.run(.httpsProbe, args: args, principals: subjects.principals,
+                                                                                     places: HelperTargets(reach: subjects.reach),
+                                                                                     network: .fixed([host]))
+                defer { reply.finish() }
+                guard reply.result.responses.count == requests.count else {
+                    throw HelperError.failed("the helper answered \(reply.result.responses.count) of \(requests.count) requests")
+                }
+                var out: [(response: LoopbackResponse, body: String)] = []
+                for (n, response) in reply.result.responses.enumerated() {
+                    var body = response.bodyPrefix
+                    if let file = reply.files.first(where: { $0.name == HTTPSProbeOp.bodyFile(n) }) {
+                        body = String(decoding: try reply.read(file, limit: textWindow).prefix(textWindow), as: UTF8.self)
+                    }
+                    out.append((response, body))
+                }
+                return .success(out)
+            case .devHost(let port):
+                guard DevHosts.holds(port) else { throw HelperError.unavailable("the dev host on port \(port) is not running") }
+                let reply: HelperReply<LoopbackHTTPResult> = try await via.helper.run(.loopbackHTTP, args: LoopbackHTTPArgs(port: port, requests: requests),
+                                                                                       principals: subjects.principals,
+                                                                                       places: HelperTargets(reach: subjects.reach),
+                                                                                       network: .loopback(port))
+                reply.finish()
+                guard reply.result.responses.count == requests.count else {
+                    throw HelperError.failed("the helper answered \(reply.result.responses.count) of \(requests.count) requests")
+                }
+                return .success(reply.result.responses.map { ($0, $0.bodyPrefix) })
+            }
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// A request's result from its answer: ok on its `expectStatus` (any 2xx without one), and, for `/` with `expectText`,
+    /// only when the text is in `body`.
+    static func judge(_ request: SmokeRequest, url: URL, _ answer: LoopbackResponse, body: String, expectText: String?) -> SmokeResult {
         var error = answer.error
         var ok = false
         if let status = answer.status, error == nil {
@@ -63,8 +185,8 @@ public enum DeploySmoke {
         } else if error == nil {
             error = "no response"
         }
-        return SmokeResult(url: url.absoluteString, method: request.method, status: answer.status, millis: millis,
-                           bodyPrefix: String(body.prefix(SmokeRequest.bodyKept)), ok: ok, error: error)
+        return SmokeResult(url: url.absoluteString, method: request.method, status: answer.status, millis: answer.millis,
+                           bodyPrefix: String(answer.bodyPrefix.prefix(SmokeRequest.bodyKept)), ok: ok, error: error)
     }
 
     /// `base` with `path` appended (a trailing `/` of the base is dropped first), only when the result keeps the base's

@@ -22,6 +22,15 @@ public protocol HelperTransport: Sendable {
     /// it travels in the request envelope (`HelperRequest.git`).
     func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy, callDir: URL,
                                                             limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R>
+    /// Plan S Task S9b: the port of the egress proxy whose allow-list is `allow` (an `httpsProbe` call's one host), the one the
+    /// call's profile lets out. A transport with no proxies is `.unavailable`.
+    func egressProxyPort(for allow: [String]) throws(HelperError) -> UInt16
+}
+
+extension HelperTransport {
+    public func egressProxyPort(for allow: [String]) throws(HelperError) -> UInt16 {
+        throw .unavailable("this helper transport has no egress proxy")
+    }
 }
 
 extension HelperTransport {
@@ -129,11 +138,13 @@ public final class HelperClient: Sendable {
     /// The engine's client: the live Seatbelt transport over `binary` when it verified (`HelperBinary.verify`), else one that
     /// refuses every call `.unavailable(why)`.
     public static func live(binary: Decision<URL>, tools: ToolPaths?, home: URL, baseline: @escaping @Sendable () -> SandboxBaseline,
-                            groups: ChildGroups?, pool: HelperPool = HelperPool(), gate: @escaping @Sendable (HelperOp) -> Decision<Void>,
+                            groups: ChildGroups?, pool: HelperPool = HelperPool(), proxies: EgressProxyPool = EgressProxyPool(),
+                            gate: @escaping @Sendable (HelperOp) -> Decision<Void>,
                             log: @escaping @Sendable (String) -> Void = { _ in }) -> HelperClient {
         let transport: any HelperTransport
         switch binary {
-        case .allow(let url, _): transport = SeatbeltHelperTransport(executable: url, tools: tools, baseline: baseline, groups: groups, log: log)
+        case .allow(let url, _):
+            transport = SeatbeltHelperTransport(executable: url, tools: tools, baseline: baseline, groups: groups, proxies: proxies, log: log)
         case .deny(let why): transport = UnavailableHelperTransport(reason: why)
         }
         return HelperClient(transport: transport, home: home, pool: pool, gate: gate, limits: { HelperLimits.forOp($0) }, log: log)
@@ -148,6 +159,10 @@ public final class HelperClient: Sendable {
 
     /// Whether calls can run (the doctor; the gate's emergency stop aside).
     public var availability: Decision<Void> { transport.available() }
+
+    /// Plan S Task S9b: the port of the egress proxy for exactly `host`, which an `httpsProbe` call's args name
+    /// (`HTTPSProbeArgs.proxyPort`) and its profile lets out.
+    public func egressProxyPort(for host: String) throws(HelperError) -> UInt16 { try transport.egressProxyPort(for: [host]) }
 
     public func run<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, principals: PrincipalSet, places: HelperTargets,
                                                                   network: NetworkScope) async throws(HelperError) -> HelperReply<R> {

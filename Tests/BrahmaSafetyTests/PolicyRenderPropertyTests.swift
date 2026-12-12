@@ -222,13 +222,15 @@ import Foundation
                 #expect(!spoiled, "seed \(FuzzConfig.seed) case \(n): Full with \(set.members)")
                 if case .helper = purpose { Issue.record("seed \(FuzzConfig.seed) case \(n): a helper call ran Full") }
             }
-            if case .helper = purpose, case .sandboxed(let v) = decided {
+            if case .helper(let op) = purpose, case .sandboxed(let v) = decided {
                 #expect(!v.toolchain, "seed \(FuzzConfig.seed) case \(n): a helper call got the toolchain")
-                // Ruling S8-R1: always deny-default, running only the helper, writing only the call dir, no tool (S8).
+                // Ruling S8-R1: always deny-default, running only the helper, writing only the call dir, no tool (S8) but curl (S9b).
                 let confined = v.confined
                 #expect(confined?.executables.map(\.path) == [helperDir.path + "/" + HelperBinary.name], "seed \(FuzzConfig.seed) case \(n)")
                 #expect(confined?.writableTrees.map(\.path) == [call.path] && v.writable == [call.path], "seed \(FuzzConfig.seed) case \(n)")
-                #expect(confined?.childExecutables.isEmpty == true && confined?.writableFiles.isEmpty == true, "seed \(FuzzConfig.seed) case \(n)")
+                // S9b: `httpsProbe` alone runs a tool of its own, the system curl.
+                #expect(confined?.childExecutables.map(\.path) == (op == .httpsProbe ? ["/usr/bin/curl"] : []) && confined?.writableFiles.isEmpty == true,
+                        "seed \(FuzzConfig.seed) case \(n)")
                 for path in v.readable + v.writable where path != call.path && path != helperDir.path {
                     if given != nil {
                         for member in set.members where !subtreeInReach(path, of: member) {
