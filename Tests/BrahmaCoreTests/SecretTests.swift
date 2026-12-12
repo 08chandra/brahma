@@ -870,7 +870,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         }
         // The owner provides one an agent asked for, engine-held, the same way.
         let ask = try w.store.requestSecret(companyId: w.company.id, agentId: w.eng.id, name: "BRAHMA_KEY_GROQ", reason: "r", test: false).ask
-        try w.store.provideSecret(askId: ask.id, value: "groq-value-1234", isTest: false, vault: w.vault)
+        try w.store.provideSecret(askId: ask.id, value: "groq-value-1234", isTest: false, vault: w.vault, owner: try OwnerPrincipal.test)
         #expect(try w.store.secrets(companyId: w.company.id).first { $0.name == "BRAHMA_KEY_GROQ" }?.isTest == false)
     }
 
