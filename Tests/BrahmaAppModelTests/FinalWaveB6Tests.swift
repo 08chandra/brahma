@@ -591,6 +591,11 @@ import GRDB
             #expect(String(DigestModel.shown(md, gate: Self.splitGate).characters) == DigestModel.withheld, Comment(rawValue: md))
         }
         #expect(HandbookPresentation.blocks("all clean", gate: Self.splitGate).map(\.markdown) == ["all clean"])
+        // Ruling FW-B6-8 (1): a Handbook section heading (drawn as plain text) is gated too, and withheld while values aren't read.
+        let headed = HandbookPresentation.blocks("## Deploy with \(Self.splitValue)\n\nclean body", gate: Self.splitGate)
+        #expect(headed.map(\.heading) == [RefBodies.withheldText] && headed.map(\.markdown) == ["clean body"])
+        #expect(HandbookPresentation.blocks("## Deploy\n\nclean body", gate: nil).map(\.heading) == [RefBodies.withheldText])
+        #expect(HandbookPresentation.blocks("## Deploy\n\nclean body", gate: Self.splitGate).map(\.heading) == ["Deploy"])
         // An ask's proposal document, through the app.
         let w = try await WorkWorld.make()
         try w.store.setSecret(companyId: w.company.id, name: "SPLIT_KEY", value: Self.splitValue, isTest: false, vault: w.model.secretVault)
@@ -648,6 +653,9 @@ import GRDB
         #expect(file.hasPrefix("brahma answer acme A-3") && !file.contains("secret provide"), Comment(rawValue: file))
         #expect(hint(.info).hasPrefix("brahma answer acme A-3"))
         #expect(hint(.engineAlert).hasPrefix("brahma approve acme A-3") && hint(.engineAlert).contains("acknowledge"))
+        // Ruling FW-B6-8 (3): the CLI never approves an extension install; it can only reject it.
+        let ext = hint(.extension)
+        #expect(ext.hasPrefix("brahma approve acme A-3 --reject") && ext.contains("approved only in the app"), Comment(rawValue: ext))
         for kind in [AskKind.prd, .other] { #expect(hint(kind).hasPrefix("brahma approve acme A-3"), Comment(rawValue: "\(kind)")) }
     }
 

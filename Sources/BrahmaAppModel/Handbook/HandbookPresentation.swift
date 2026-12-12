@@ -93,7 +93,7 @@ public enum HandbookTree {
 /// chip when any heading above it (or its own) restricts it, and its own Markdown text (rendered through `SafeMarkdown`).
 public struct KBBlock: Equatable, Identifiable, Sendable {
     public var id: String
-    /// Nil for the text before the first heading.
+    /// Nil for the text before the first heading. From `blocks(_:gate:)`, gated and with hidden characters as markers.
     public var heading: String?
     public var level: Int
     public var restrictedChip: String?
@@ -111,10 +111,14 @@ public enum HandbookPresentation {
     }
 
     /// Ruling FW-B6-6: the sections as the Handbook view renders them: a section whose text, raw or rendered, holds a stored
-    /// value (or any, while the values aren't read: `gate` nil) is withheld whole.
+    /// value (or any, while the values aren't read: `gate` nil) is withheld whole. Ruling FW-B6-8 (1): so is a heading (drawn
+    /// as plain text) that holds one; a heading shown has every hidden or bidi character as its `⟦U+XXXX⟧` marker.
     public static func blocks(_ text: String, gate: GlobalSearch.TextGate?) -> [KBBlock] {
         blocks(text).map { b in
             var b = b
+            if let heading = b.heading {
+                if let gate, !gate.holdsSecret(heading) { b.heading = InvisibleMarkers.marked(heading) } else { b.heading = RefBodies.withheldText }
+            }
             if let gate, !SafeMarkdown.holdsSecret(b.markdown, gate: gate) { return b }
             b.markdown = RefBodies.withheldText
             return b

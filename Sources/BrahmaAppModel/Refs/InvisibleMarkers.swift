@@ -19,6 +19,9 @@ public enum InvisibleMarkers {
         "\u{27E6}U+" + String(format: "%04X", scalar.value) + "\u{27E7}"
     }
 
+    /// `line` as plain text, every hidden character its marker (Ruling FW-B6-8 (1): a Handbook section heading).
+    public static func marked(_ line: String) -> String { split(line, kind: .plain).map(\.text).joined() }
+
     /// `line` as spans: runs of visible text (`hidden = false`, kind `.plain`) and one marker span per hidden character.
     public static func mark(_ line: String) -> (spans: [CodeSpan], hasHidden: Bool) {
         var spans: [CodeSpan] = []
