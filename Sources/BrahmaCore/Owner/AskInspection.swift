@@ -83,7 +83,8 @@ public enum AskInspection {
     public static func showCommand(companySlug: String, ref: String) -> String { "brahma inbox show \(companySlug) \(ref)" }
 
     /// Ruling FW-B6-7 (2): a file request (`FileRequests.isFileRequest`) is answered, not provided: a reply with `brahma
-    /// answer` (the file itself is sent from the app's Inbox); a question is answered; an engine alert is acknowledged.
+    /// answer` (the file itself is sent from the app's Inbox); a question is answered; an engine alert is acknowledged. Ruling
+    /// FW-B6-8 (3): an extension install is approved only in the app (`ExtensionLibrary.cliApproveRefusal`); the CLI rejects.
     public static func decideCommand(kind: AskKind, isFileRequest: Bool = false, companySlug: String, ref: String) -> String {
         switch kind {
         case .grant: "brahma access approve \(companySlug) \(ref) --scope … --duration …  (or brahma approve \(companySlug) \(ref) --reject)"
@@ -93,6 +94,7 @@ public enum AskInspection {
         case .request: "brahma secret provide \(companySlug) \(ref)  (or brahma approve \(companySlug) \(ref) --reject)"
         case .info: "brahma answer \(companySlug) \(ref) <answer>"
         case .engineAlert: "brahma approve \(companySlug) \(ref)  (to acknowledge it)"
+        case .extension: "brahma approve \(companySlug) \(ref) --reject  (to reject it; an extension install is approved only in the app)"
         default: "brahma approve \(companySlug) \(ref)  (--reject to reject)"
         }
     }

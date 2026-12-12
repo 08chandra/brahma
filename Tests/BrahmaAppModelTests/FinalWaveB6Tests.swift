@@ -646,6 +646,9 @@ import GRDB
             let order = ["pay", "abc", "def", "and", "qx", "zw", "next"].compactMap { text.range(of: $0)?.lowerBound }
             #expect(order == order.sorted() && order.count == 7, Comment(rawValue: text))
         }
+        // Ruling FW-B6-8 (1): a Handbook section heading (drawn verbatim) marks them too.
+        let heading = HandbookPresentation.blocks("## abc\u{202E}def qx\u{200B}zw\n\nbody", gate: Self.gate).first?.heading
+        #expect(heading == "abc⟦U+202E⟧def qx⟦U+200B⟧zw", Comment(rawValue: heading ?? "nil"))
     }
 
     // MARK: Ruling FW-B6-7 (2): the decide hint names the right command for every ask kind
