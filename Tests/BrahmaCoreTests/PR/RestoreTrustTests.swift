@@ -322,13 +322,13 @@ import GRDB
                             String(repeating: "d", count: 40))
         let (gone, goneAsk) = try card("gone", a), (_, usedAsk) = try card("used", b), (later, laterAsk) = try card("later", c)
         let (_, keptAsk) = try card("kept", d)
-        for ask in [goneAsk, usedAsk, keptAsk] { try env.store.ownerDecide(askId: ask.id, approve: true) }
+        for ask in [goneAsk, usedAsk, keptAsk] { try env.store.ownerDecide(askId: ask.id, approve: true, owner: .test) }
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
         // After the snapshot: gone's cards are voided (its landing abandoned), used's approval runs, later's card is approved.
         try env.store.writer.write { db in try env.store.voidPRActionCards(db, itemId: gone.id, keepingSHA: nil, now: Self.now) }
         try env.store.consumePRActionApproval(askId: usedAsk.id)
-        try env.store.ownerDecide(askId: laterAsk.id, approve: true)
+        try env.store.ownerDecide(askId: laterAsk.id, approve: true, owner: .test)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -354,7 +354,7 @@ import GRDB
         let ask = try env.store.filePRActionCard(companyId: acme.id, itemId: item.id, action: .openPR, sha: String(repeating: "e", count: 40),
                                                  reason: "tainted", digest: "d", card: PRActionCard(title: "open-pr t", summary: "tainted",
                                                                                        payload: AskPayload(details: "Action: open-pr")), now: Self.now)
-        try env.store.ownerDecide(askId: ask.id, approve: true)
+        try env.store.ownerDecide(askId: ask.id, approve: true, owner: .test)
         let waiting = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(type: .task, title: "w"))
         let pendingCard = PRActionCard(title: "push-branch w", summary: "first push", payload: AskPayload(details: "Action: push-branch"))
         let pending = try env.store.filePRActionCard(companyId: acme.id, itemId: waiting.id, action: .pushBranch, sha: String(repeating: "f", count: 40),
@@ -424,10 +424,10 @@ import GRDB
             #expect(fresh.id != old.id && fresh.status == .pendingOwner, "unreadable \(unreadable)")
             #expect(fresh.payload?.details?.contains("\(item.key): New title") == true)
             #expect(try restored.ask(id: old.id)?.status == .superseded)
-            #expect(throws: WorkError.self) { try restored.ownerDecide(askId: old.id, approve: true) }
+            #expect(throws: WorkError.self) { try restored.ownerDecide(askId: old.id, approve: true, owner: .test) }
             let rows = try restored.writer.read { db in try PRActionApproval.fetchAll(db) }
             #expect(rows.map(\.askId) == [fresh.id] && rows.map(\.digest) == ["digest-new"] && rows.allSatisfy { $0.approvedAt == nil })
-            try restored.ownerDecide(askId: fresh.id, approve: true)
+            try restored.ownerDecide(askId: fresh.id, approve: true, owner: .test)
             #expect(try restored.prActionCardState(companyId: acme.id, itemId: item.id, action: .openPR, sha: sha)
                     == .approved(askId: fresh.id, digest: "digest-new"))
         }

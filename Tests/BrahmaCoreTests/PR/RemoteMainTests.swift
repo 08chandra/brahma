@@ -136,7 +136,7 @@ final class Upstream {
         #expect(try env.alerts().count == 1 && env.main == good)
         // The owner's trust-import resets main to the rewritten tip, then ends the mark.
         try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, by: .owner)
-        let source = try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id)
+        let source = try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id, owner: .test)
         #expect(source == "import: github (main rewritten at \(other) from \(good))")
         #expect(try env.main == other && env.mark == nil)
         let after = try await rm.fetch(companyId: env.company.id)
@@ -164,7 +164,7 @@ final class Upstream {
         try env.store.recordMainCommit(companyId: env.company.id, commit: moved)
         #expect(moved != env.base)
         do {
-            _ = try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id)
+            _ = try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id, owner: .test)
             Issue.record("trust-import reset a main that had moved")
         } catch let refused as LabProvenance.ClearRefused {
             #expect(refused.message.contains("main moved since this import was held") && refused.message.contains("fetch again"), "\(refused.message)")
@@ -173,8 +173,8 @@ final class Upstream {
         #expect(try env.mark == "import: github (main rewritten at \(rewritten) from \(env.base))", "the mark stands")
         #expect(try env.store.company(id: env.company.id)?.mainCommit == moved)
         // Main put back where the hold was taken (the owner's own adopt-main): the reset happens as before.
-        _ = try env.store.adoptMain(companyId: env.company.id, by: .owner, commit: env.base)
-        #expect(try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id)
+        _ = try env.store.adoptMain(companyId: env.company.id, commit: env.base, owner: .test)
+        #expect(try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id, owner: .test)
                 == "import: github (main rewritten at \(rewritten) from \(env.base))")
         #expect(try env.main == rewritten && env.mark == nil)
     }
@@ -213,7 +213,7 @@ final class Upstream {
         #expect(try env.alerts().count == 3 && env.mark == "import: github")
         // trust-import now simply ends the plain mark (nothing to reset).
         try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, by: .owner)
-        #expect(try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id) == "import: github")
+        #expect(try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id, owner: .test) == "import: github")
         #expect(try env.mark == nil && env.main == good)
 
         // A hold followed by only trusted commits: the hold ends into the plain mark, no commit alerts.
@@ -334,7 +334,7 @@ final class Upstream {
         #expect(env.server.counts.authorized == 0, "no request reached the server")
         // Fix round 1: once the owner has settled the card, a recurrence alerts again.
         let settled = try #require(try env.alerts().first)
-        _ = try env.store.acknowledge(askId: settled.id)
+        _ = try env.store.acknowledge(askId: settled.id, owner: .test)
         do { _ = try await rm.fetch(companyId: env.company.id); Issue.record("fetched past the absolute cap") } catch is RemoteMain.Held {}
         #expect(try env.alerts().count == 2, "told again after the owner settled the first")
     }

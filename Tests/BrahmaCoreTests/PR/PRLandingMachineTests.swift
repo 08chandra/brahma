@@ -331,16 +331,16 @@ import GRDB
         let landing = try w.landing(item)
         #expect(landing.state == .closedUpstream && landing.lastError == "PR #1 was closed on GitHub without merging", "\(landing)")
         // The item's owner agent gets a work notice, and only it.
-        let notices = try w.store.writer.read { db in
+        let notices = try await w.store.writer.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT n.agentId, n.wakes, e.kind, e.text FROM workNotice n JOIN workItemEvent e ON e.id = n.eventId
                 WHERE e.itemId = ? AND e.kind = 'mergeFailed'
-                """, arguments: [item.id])
+                """, arguments: [item.id]).map { (agentId: $0["agentId"] as String?, wakes: $0["wakes"] as Bool?, text: $0["text"] as String?) }
         }
         #expect(notices.count == 1, "\(notices)")
-        #expect(notices.first?["agentId"] as String? == w.eng.id)
-        #expect(notices.first?["wakes"] as Bool? == true)
-        #expect((notices.first?["text"] as String?)?.contains("PR #1 was closed on GitHub without merging") == true)
+        #expect(notices.first?.agentId == w.eng.id)
+        #expect(notices.first?.wakes == true)
+        #expect(notices.first?.text?.contains("PR #1 was closed on GitHub without merging") == true)
         // Closed is final: later passes read nothing and change nothing.
         let calls = w.github.requests.count
         await w.machine.advance(itemId: item.id)
@@ -382,7 +382,7 @@ import GRDB
         #expect(try w.cards().count == 1)
         #expect(w.runner.pushes.isEmpty)
         // The owner approves it: exactly one push, then the PR (open-pr is within the grant).
-        try w.store.ownerDecide(askId: card.id, approve: true)
+        try w.store.ownerDecide(askId: card.id, approve: true, owner: .test)
         #expect(try w.approvals().map { $0.isUsable } == [true])
         await w.machine.advance(itemId: item.id)
         landing = try w.landing(item)
@@ -408,7 +408,7 @@ import GRDB
         cards = try w.cards()
         #expect(cards.map(\.status) == [.approved, .superseded, .pendingOwner])
         // The owner declines: nothing runs, and the landing says so.
-        try w.store.ownerDecide(askId: cards[2].id, approve: false, note: "not this one")
+        try w.store.ownerDecide(askId: cards[2].id, approve: false, note: "not this one", owner: .test)
         await w.machine.advance(itemId: item.id)
         #expect(try w.landing(item).lastError == "the owner declined: the repository is public, not private")
         #expect(w.runner.pushes.count == 1)
@@ -422,7 +422,7 @@ import GRDB
         let (item, sha) = try w.handedOff("Approved then refused", ["k.txt": "k\n"])
         await w.machine.begin(item: item, verifiedSHA: sha)
         let card = try #require(try w.cards().first)
-        try w.store.ownerDecide(askId: card.id, approve: true)
+        try w.store.ownerDecide(askId: card.id, approve: true, owner: .test)
         w.gate.inner = RulesGate(killSwitch: true, granted: Self.granted.granted)
         await w.machine.advance(itemId: item.id)
         let landing = try w.landing(item)
@@ -608,7 +608,7 @@ import GRDB
         try #require(cards.count == 1)
         #expect(cards[0].requestId == "pr-open-pr-\(item.id)-\(sha)", "\(cards.map(\.requestId))")
         #expect(cards[0].payload?.details?.contains("Title (from the item: agent-influenced, untrusted): \(item.key): Original title") == true)
-        try w.store.ownerDecide(askId: cards[0].id, approve: true)
+        try w.store.ownerDecide(askId: cards[0].id, approve: true, owner: .test)
         _ = try w.store.updateWorkItem(id: item.id, by: .owner, patch: WorkItemPatch(title: "Renamed title"))
         await w.machine.advance(itemId: item.id)
         #expect(w.github.openRequests.isEmpty, "the approved title is not what would be sent")
@@ -617,7 +617,7 @@ import GRDB
         #expect(cards[1].status == .pendingOwner && cards[1].requestId == "pr-open-pr-\(item.id)-\(sha)-2")
         #expect(try w.approvals().map(\.askId) == [cards[1].id], "the old card answers nothing")
         #expect(try w.landing(item).lastError == "waiting for the owner: open-pr asks the owner")
-        try w.store.ownerDecide(askId: cards[1].id, approve: true)
+        try w.store.ownerDecide(askId: cards[1].id, approve: true, owner: .test)
         await w.machine.advance(itemId: item.id)
         #expect(w.github.openRequests.map(\.title) == ["\(item.key): Renamed title"])
         #expect(try w.landing(item).state == .open)
@@ -627,7 +627,7 @@ import GRDB
         let (other, o1) = try w.handedOff("Other", ["p.txt": "1\n"])
         await w.machine.begin(item: other, verifiedSHA: o1)
         let first = try #require(try w.cards().last)
-        try w.store.ownerDecide(askId: first.id, approve: true)
+        try w.store.ownerDecide(askId: first.id, approve: true, owner: .test)
         let o2 = try w.env.commit(["p.txt": "2\n"])
         try w.handOff(other, o2)
         let posts = w.github.openRequests.count
@@ -640,7 +640,7 @@ import GRDB
         let (pushed, pushSHA) = try v.handedOff("Visibility", ["v.txt": "v\n"])
         await v.machine.begin(item: pushed, verifiedSHA: pushSHA)
         let approved = try #require(try v.cards().first)
-        try v.store.ownerDecide(askId: approved.id, approve: true)
+        try v.store.ownerDecide(askId: approved.id, approve: true, owner: .test)
         v.github.update(Self.repo) { $0.visibility = "public" }
         await v.machine.advance(itemId: pushed.id)
         #expect(v.runner.pushes.isEmpty)
@@ -648,7 +648,7 @@ import GRDB
         try #require(fresh.count == 2)
         #expect(fresh[1].status == .pendingOwner && fresh[0].status == .approved)
         #expect(try v.approvals().map(\.askId) == [fresh[1].id])
-        try v.store.ownerDecide(askId: fresh[1].id, approve: true)
+        try v.store.ownerDecide(askId: fresh[1].id, approve: true, owner: .test)
         await v.machine.advance(itemId: pushed.id)
         #expect(v.runner.pushes.count == 1)
 
@@ -658,7 +658,7 @@ import GRDB
         let (moved, movedSHA) = try r.handedOff("Relinked", ["r.txt": "r\n"])
         await r.machine.begin(item: moved, verifiedSHA: movedSHA)
         let approvedCard = try #require(try r.cards().first)
-        try r.store.ownerDecide(askId: approvedCard.id, approve: true)
+        try r.store.ownerDecide(askId: approvedCard.id, approve: true, owner: .test)
         let otherRepo = GitHubRepoRef(owner: "acme", name: "other")
         let otherGitHub = FakeGitHub(otherRepo)
         let relinked = PRLandingMachine(store: r.store, github: otherGitHub, gate: r.gate,

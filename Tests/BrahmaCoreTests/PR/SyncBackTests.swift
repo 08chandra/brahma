@@ -312,7 +312,7 @@ import GRDB
         try s.w.handOff(tainted, sha2)
         await s.machine.begin(item: tainted, verifiedSHA: sha2)
         for _ in 0..<3 {
-            for card in try s.w.cards() where card.status == .pendingOwner { try s.store.ownerDecide(askId: card.id, approve: true) }
+            for card in try s.w.cards() where card.status == .pendingOwner { try s.store.ownerDecide(askId: card.id, approve: true, owner: .test) }
             await s.machine.advance(itemId: tainted.id)
         }
         #expect(try s.w.landing(tainted).state == .open)
@@ -457,7 +457,7 @@ import GRDB
         await s.sync()
         await s.sync()
         #expect(try s.w.cards().count == 1 && s.posts().isEmpty)
-        try s.store.ownerDecide(askId: card.id, approve: true)
+        try s.store.ownerDecide(askId: card.id, approve: true, owner: .test)
         await s.sync()
         #expect(s.posts().count == 1 && s.comments(8).count == 1)
         #expect(try s.w.approvals().filter { $0.askId == card.id }.allSatisfy { $0.consumedAt != nil })
@@ -469,7 +469,7 @@ import GRDB
         await s.sync()
         cards = try s.w.cards()
         let second = try #require(cards.first { $0.itemId == declined.id })
-        try s.store.ownerDecide(askId: second.id, approve: false)
+        try s.store.ownerDecide(askId: second.id, approve: false, owner: .test)
         await s.sync()
         let declinedRow = try s.row(declined, .pickedUp)
         #expect(s.comments(9).isEmpty && declinedRow.lastError?.hasPrefix("the owner declined") == true, "\(declinedRow)")
@@ -478,7 +478,7 @@ import GRDB
         let killed = try s.start(try s.imported(10, "Killed", trusted: false))
         await s.sync()
         let third = try #require(try s.w.cards().first { $0.itemId == killed.id })
-        try s.store.ownerDecide(askId: third.id, approve: true)
+        try s.store.ownerDecide(askId: third.id, approve: true, owner: .test)
         s.w.gate.inner = RulesGate(killSwitch: true)
         await s.sync()
         let killedRow = try s.row(killed, .pickedUp)

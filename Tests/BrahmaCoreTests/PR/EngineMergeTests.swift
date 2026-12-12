@@ -219,7 +219,7 @@ import GRDB
         await step.tick(now: ticks.next())
         let card = try #require(try Self.mergeCards(w).first)
         #expect(card.payload?.details?.contains("Merge method: squash") == true)
-        _ = try w.store.ownerDecide(askId: card.id, approve: true)
+        _ = try w.store.ownerDecide(askId: card.id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
         #expect(Self.puts(w) == ["PUT /repos/acme/app/pulls/1/merge"])
         #expect(w.github.mergeBodies == ["{\"merge_method\":\"squash\",\"sha\":\"\(sha)\"}"], "\(w.github.mergeBodies)")
@@ -235,7 +235,7 @@ import GRDB
         let ticks = Ticks()
         let (item, sha) = try await Self.mergeable(w, step, ticks, "Moved branch")
         await step.tick(now: ticks.next())
-        _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true)
+        _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true, owner: .test)
         // Someone pushes to the branch right after the engine read the PR, before its merge reaches GitHub.
         let moved = "beef" + String(sha.dropFirst(4))
         let github = w.github
@@ -265,7 +265,7 @@ import GRDB
         let ticks = Ticks()
         let (item, sha) = try await Self.mergeable(w, step, ticks, "Not mergeable")
         await step.tick(now: ticks.next())
-        _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true)
+        _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true, owner: .test)
         w.github.failNextMerge(.rejected(405, "Pull Request is not mergeable"))
         await step.tick(now: ticks.next())
         let landing = try w.landing(item)
@@ -302,7 +302,7 @@ import GRDB
             let ticks = Ticks()
             let (item, _) = try await Self.mergeable(w, step, ticks, "Flow")
             await step.tick(now: ticks.next())
-            _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true)
+            _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true, owner: .test)
             w.github.failNextMerge(failure)
             for _ in 0..<4 { await step.tick(now: ticks.next()) }
             #expect(Self.puts(w).count == 1, "\(String(describing: failure))")
@@ -322,7 +322,7 @@ import GRDB
             let ticks = Ticks()
             let (item, _) = try await Self.mergeable(w, step, ticks, "Lost request")
             await step.tick(now: ticks.next())
-            _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true)
+            _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true, owner: .test)
             w.github.failNextMerge(.lostRequest)
             await step.tick(now: ticks.next())
             let landing = try w.landing(item)
@@ -340,7 +340,7 @@ import GRDB
             let ticks = Ticks()
             let (item, _) = try await Self.mergeable(w, step, ticks, "Lost response")
             await step.tick(now: ticks.next())
-            _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true)
+            _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true, owner: .test)
             w.github.failNextMerge(.lostResponse)
             await step.tick(now: ticks.next())
             let landing = try w.landing(item)
@@ -356,7 +356,7 @@ import GRDB
             let ticks = Ticks()
             let (item, _) = try await Self.mergeable(w, step, ticks, "Down after merge")
             await step.tick(now: ticks.next())
-            _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true)
+            _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true, owner: .test)
             let github = w.github
             github.onRequest { line in
                 guard line.hasPrefix("PUT ") else { return }
@@ -388,7 +388,7 @@ import GRDB
         let mainBefore = try w.store.company(id: w.env.company.id)?.mainCommit
         let (item, _) = try await Self.mergeable(w, step, ticks, "Lands")
         await step.tick(now: ticks.next())
-        _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true)
+        _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
         let landing = try w.landing(item)
         let pr = try #require(w.github.snapshot(Self.repo)?.pulls.first)
@@ -420,7 +420,7 @@ import GRDB
         await step.tick(now: ticks.next())
         #expect(Self.puts(w).isEmpty)
         let card = try #require(try Self.mergeCards(w).first)
-        _ = try w.store.ownerDecide(askId: card.id, approve: true)
+        _ = try w.store.ownerDecide(askId: card.id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
         #expect(Self.puts(w).count == 1)
         #expect(try w.approvals().filter { $0.action == "merge-pr" }.map { $0.consumedAt != nil } == [true])
@@ -439,14 +439,14 @@ import GRDB
         let (item, sha) = try await Self.mergeable(w, step, ticks, "Moves after approval")
         await step.tick(now: ticks.next())
         let first = try #require(try Self.mergeCards(w).first)
-        _ = try w.store.ownerDecide(askId: first.id, approve: true)
+        _ = try w.store.ownerDecide(askId: first.id, approve: true, owner: .test)
         // The method changes after the approval: what would run is not what the owner saw.
         w.github.update(Self.repo) { $0.allowMergeCommit = false }
         await step.tick(now: ticks.next())
         #expect(Self.puts(w).isEmpty)
         var cards = try Self.mergeCards(w)
         #expect(cards.count == 2 && cards[1].payload?.details?.contains("Merge method: squash") == true && cards[1].status == .pendingOwner)
-        _ = try w.store.ownerDecide(askId: cards[1].id, approve: true)
+        _ = try w.store.ownerDecide(askId: cards[1].id, approve: true, owner: .test)
         // The head moves on GitHub after that approval: nothing merges; the landing goes back to open and holds.
         w.github.update(Self.repo) { $0.pulls[0].headSHA = "f00d" + String(sha.dropFirst(4)) }
         await step.tick(now: ticks.next())
@@ -467,7 +467,7 @@ import GRDB
         cards = try Self.mergeCards(w)
         let fresh = try #require(cards.last)
         #expect(fresh.requestId == "pr-merge-pr-\(item.id)-\(sha2)" && fresh.status == .pendingOwner, "\(cards.map { $0.requestId ?? "-" })")
-        _ = try w.store.ownerDecide(askId: fresh.id, approve: true)
+        _ = try w.store.ownerDecide(askId: fresh.id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
         #expect(w.github.mergeBodies == ["{\"merge_method\":\"squash\",\"sha\":\"\(sha2)\"}"], "\(w.github.mergeBodies)")
         #expect(try w.landing(item).state == .merged)
@@ -608,7 +608,7 @@ import GRDB
         let cards = try Self.mergeCards(w)
         #expect(cards.count == 1 && cards.first?.status == .pendingOwner && cards.first?.summary.contains(GitHubRules.irreversibleMergeText) == true)
         #expect(try w.landing(item).lastError == "waiting for the owner: \(GitHubRules.irreversibleMergeText)")
-        _ = try w.store.ownerDecide(askId: try #require(cards.first).id, approve: true)
+        _ = try w.store.ownerDecide(askId: try #require(cards.first).id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
         #expect(w.github.mergeBodies == ["{\"merge_method\":\"merge\",\"sha\":\"\(sha)\"}"])
         #expect(try w.landing(item).state == .merged)
@@ -629,7 +629,7 @@ import GRDB
         let voided = try #require(try w.store.ask(id: card.id))
         #expect(voided.status == .superseded && voided.internalNote == "voided: engine merge turned off")
         do {
-            _ = try w.store.ownerDecide(askId: card.id, approve: true)
+            _ = try w.store.ownerDecide(askId: card.id, approve: true, owner: .test)
             Issue.record("a voided card was approved")
         } catch let error as WorkError {
             #expect(error.message.contains("voided: engine merge turned off"), "\(error.message)")
@@ -641,7 +641,7 @@ import GRDB
         await step.tick(now: ticks.next())
         let fresh = try #require(try Self.mergeCards(w).last)
         #expect(fresh.id != card.id && fresh.status == .pendingOwner)
-        _ = try w.store.ownerDecide(askId: fresh.id, approve: true)
+        _ = try w.store.ownerDecide(askId: fresh.id, approve: true, owner: .test)
         try w.store.setLanding(.pr, engineMerge: false, companyId: w.env.company.id, by: .owner)
         #expect(try w.approvals().filter { $0.action == "merge-pr" }.isEmpty)
         try w.store.setLanding(.pr, engineMerge: true, companyId: w.env.company.id, by: .owner)
@@ -678,7 +678,7 @@ import GRDB
         let ticks = Ticks()
         let (item, _) = try await Self.mergeable(w, step, ticks, "Forbidden")
         await step.tick(now: ticks.next())
-        _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true)
+        _ = try w.store.ownerDecide(askId: try #require(try Self.mergeCards(w).first).id, approve: true, owner: .test)
         w.github.failNextMerge(.rejected(403, "Resource not accessible by personal access token"))
         await step.tick(now: ticks.next())
         #expect(try w.landing(item).state == .mergeable && w.landing(item).lastError?.contains("GitHub refused the merge (403)") == true)
@@ -711,7 +711,7 @@ import GRDB
         await step.tick(now: ticks.next())
         let card = try #require(try Self.mergeCards(w).first)
         #expect(card.payload?.details?.contains("commit title and message: \(item.key): (untrusted)") == true, "\(card.payload?.details ?? "")")
-        _ = try w.store.ownerDecide(askId: card.id, approve: true)
+        _ = try w.store.ownerDecide(askId: card.id, approve: true, owner: .test)
         await step.tick(now: ticks.next())
         let expected = "{\"commit_message\":\"\(item.key): (untrusted)\",\"commit_title\":\"\(item.key): (untrusted)\",\"merge_method\":\"squash\",\"sha\":\"\(sha)\"}"
         #expect(w.github.mergeBodies == [expected], "\(w.github.mergeBodies)")
@@ -773,7 +773,7 @@ import GRDB
         await mStep.tick(now: mTicks.next())
         let card = try #require(try Self.mergeCards(m).first)
         #expect(card.payload?.details?.contains("Merge method: squash") == true)
-        _ = try m.store.ownerDecide(askId: card.id, approve: true)
+        _ = try m.store.ownerDecide(askId: card.id, approve: true, owner: .test)
         await mStep.tick(now: mTicks.next())
         let keyed = "\(mItem.key): (untrusted)"
         #expect(m.github.mergeBodies == ["{\"commit_message\":\"\(keyed)\",\"commit_title\":\"\(keyed)\",\"merge_method\":\"squash\",\"sha\":\"\(mSha)\"}"],
@@ -786,7 +786,7 @@ import GRDB
         c.github.update(Self.repo) { $0.allowMergeCommit = false; $0.allowSquashMerge = false; $0.allowRebaseMerge = true }
         let (_, cSha) = try await Self.mergeable(c, cStep, cTicks, "Clean rebase")
         await cStep.tick(now: cTicks.next())
-        _ = try c.store.ownerDecide(askId: try #require(try Self.mergeCards(c).first).id, approve: true)
+        _ = try c.store.ownerDecide(askId: try #require(try Self.mergeCards(c).first).id, approve: true, owner: .test)
         await cStep.tick(now: cTicks.next())
         #expect(c.github.mergeBodies == ["{\"merge_method\":\"rebase\",\"sha\":\"\(cSha)\"}"], "\(c.github.mergeBodies)")
     }
