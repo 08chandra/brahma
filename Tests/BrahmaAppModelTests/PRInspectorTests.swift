@@ -60,4 +60,40 @@ import Foundation
         landing.holdOrigin = .engine
         #expect(ItemPRLines.make(item: own, landing: landing, gate: gate).holdExternalNote == nil)
     }
+
+    /// Task 10 fix round 1 (X8-54): the inspector lists the item's held status comments (why, gated) and the owner's Skip drops
+    /// one for good, with the principal; without one it is refused and nothing changes.
+    @Test func heldCommentsShowAndTheOwnerSkipsOne() async throws {
+        let s = try await World.make()
+        let w = s.w
+        try w.store.setSecret(companyId: w.company.id, name: "STRIPE_KEY", value: Self.secret, isTest: false, vault: w.model.secretVault)
+        let item = try w.item("Flooded")
+        let now = Store.now()
+        func record(_ kind: IssueComment.Kind, _ pr: Int?, _ why: String?, _ state: IssueComment.State) throws {
+            let id = try #require(IssueComment.requestId(itemId: item.id, kind: kind, prNumber: pr))
+            try w.store.writer.write { db in
+                try IssueComment(requestId: id, companyId: w.company.id, itemId: item.id, kind: kind, prNumber: pr, repo: "acme/app",
+                                 issueNumber: 7, body: "b", state: state, lastError: why, createdAt: now, updatedAt: now).insert(db)
+            }
+        }
+        try record(.pickedUp, nil, "issue #7 has more than 10 pages of comments", .pending)
+        try record(.prOpened, 3, "GitHub said \(Self.secret)", .sending)
+        try record(.prOpened, 4, nil, .posted)
+        await w.refresh()
+        let lines = try #require(await w.model.itemPRLines(itemKey: item.key))
+        #expect(lines.heldComments.map(\.id) == ["\(item.id)-picked-up", "\(item.id)-pr-3"])
+        #expect(lines.heldComments.first?.note == "Issue comment held: issue #7 has more than 10 pages of comments")
+        #expect(lines.heldComments.last?.note == RefBodies.withheldLine, "a stored value is withheld")
+        #expect(!lines.isEmpty)
+
+        let owner = w.model.owner
+        w.model.owner = nil
+        #expect(await w.model.skipIssueComment(requestId: "\(item.id)-picked-up") == false)
+        #expect(w.model.errorMessage != nil)
+        #expect(try w.store.issueComments(itemId: item.id).first { $0.kind == .pickedUp }?.state == .pending)
+        w.model.owner = owner
+        #expect(await w.model.skipIssueComment(requestId: "\(item.id)-picked-up"))
+        #expect(try w.store.issueComments(itemId: item.id).first { $0.kind == .pickedUp }?.state == .skipped)
+        #expect(try #require(await w.model.itemPRLines(itemKey: item.key)).heldComments.map(\.id) == ["\(item.id)-pr-3"])
+    }
 }

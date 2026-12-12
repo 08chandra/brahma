@@ -738,11 +738,11 @@ public actor PRLandingMachine: PRLandingBeginning {
                 return commentPosted(comment, from: [.pending], found, consuming: card)
             }
         } catch GitHubAPIError.tooManyPages(let cap) {
-            return commentHold(comment, flooded(comment, repo, cap: cap))
+            return floodHold(comment, repo, cap: cap, prefix: "")
         } catch {
             return commentHold(comment, "could not read the comments of issue #\(comment.issueNumber): \(Store.flat("\(error)", max: 200))")
         }
-        guard writeComment(comment, from: [.pending], { $0.state = .sending; $0.lastError = nil }) else { return }
+        guard writeComment(comment, from: [.pending], { $0.state = .sending; $0.lastError = nil; $0.floodCount = 0; $0.notBefore = nil }) else { return }
         var sent = comment
         sent.state = .sending
         // Ruling X8-49 (e): the credential generation the POST goes out under; a login it names is recorded only if still current.
@@ -784,7 +784,7 @@ public actor PRLandingMachine: PRLandingBeginning {
                 return commentPosted(comment, from: [.sending], found, consuming: card)
             }
         } catch GitHubAPIError.tooManyPages(let cap) {
-            return commentHold(comment, "the comment may have been posted; " + flooded(comment, repo, cap: cap))
+            return floodHold(comment, repo, cap: cap, prefix: "the comment may have been posted; ")
         } catch {
             return commentHold(comment, "the comment may have been posted; the comments of issue #\(comment.issueNumber) could not be "
                                + "read (\(Store.flat("\(error)", max: 160))); it is read again, never posted again blind")
@@ -792,6 +792,7 @@ public actor PRLandingMachine: PRLandingBeginning {
         writeComment(comment, from: [.sending]) {
             $0.state = .pending
             $0.lastError = "the comment was not found on GitHub after an unknown outcome; it is sent on a later pass"
+            $0.floodCount = 0; $0.notBefore = nil
         }
     }
 
@@ -837,13 +838,33 @@ public actor PRLandingMachine: PRLandingBeginning {
     /// blind — and the owner is told once per comment (`Store.raiseCommentReadCapped`).
     static let commentPageCap = 10
 
-    /// The hold of a comment whose issue has more comments since its record than `commentPageCap` pages, after the owner's alert.
-    private func flooded(_ comment: IssueComment, _ repo: GitHubRepoRef, cap: Int) -> String {
-        do { try store.raiseCommentReadCapped(comment, repo: repo, cap: cap, now: clock()) } catch {
+    /// Task 10 fix round 1 (X8-54): the first wait after a flooded read; each flooded read in a row doubles it, up to
+    /// `commentFloodMaxBackoff`.
+    static let commentFloodBackoff: TimeInterval = 600
+    static let commentFloodMaxBackoff: TimeInterval = 6 * 3600
+
+    /// The wait after the `attempt`-th flooded read in a row (1-based).
+    static func commentFloodDelay(attempt: Int) -> TimeInterval {
+        let doublings = max(0, min(attempt - 1, 16))
+        return min(commentFloodBackoff * Double(1 << doublings), commentFloodMaxBackoff)
+    }
+
+    /// The hold of a comment whose issue has more comments since its record than `commentPageCap` pages: the owner's alert
+    /// (once per comment), then — X8-54 — no read again before the backoff (`floodCount`, `notBefore`).
+    private func floodHold(_ comment: IssueComment, _ repo: GitHubRepoRef, cap: Int, prefix: String) {
+        let now = clock()
+        do { try store.raiseCommentReadCapped(comment, repo: repo, cap: cap, now: now) } catch {
             note("\(comment.itemId): the owner could not be told of the flooded issue: \(error)")
         }
-        return "issue #\(comment.issueNumber) has more than \(cap) pages of comments since this one was recorded; it is held "
-            + "(never posted blind): the owner was told"
+        let attempt = comment.floodCount == Int.max ? Int.max : comment.floodCount + 1
+        let delay = Self.commentFloodDelay(attempt: attempt)
+        let why = prefix + "issue #\(comment.issueNumber) has more than \(cap) pages of comments since this one was recorded; it is held "
+            + "(never posted blind) and read again in \(Int(delay / 60)) minutes: the owner was told"
+        writeComment(comment, from: [comment.state]) {
+            $0.lastError = why
+            $0.floodCount = attempt
+            $0.notBefore = now.addingTimeInterval(delay)
+        }
     }
 
     /// Ruling X8-46: a comment is the engine's for `comment` only with the request's marker and the engine's login as author
@@ -885,7 +906,9 @@ public actor PRLandingMachine: PRLandingBeginning {
 
     private func commentPosted(_ comment: IssueComment, from states: Set<IssueComment.State>, _ posted: GitHubIssueComment,
                                consuming card: PRActionCardState) {
-        if writeComment(comment, from: states, { $0.state = .posted; $0.commentId = posted.id; $0.lastError = nil }) { consume(card) }
+        if writeComment(comment, from: states, { $0.state = .posted; $0.commentId = posted.id; $0.lastError = nil; $0.floodCount = 0; $0.notBefore = nil }) {
+            consume(card)
+        }
     }
 
     /// The record stays where it is; `lastError` says why (only while it is still where this pass read it).

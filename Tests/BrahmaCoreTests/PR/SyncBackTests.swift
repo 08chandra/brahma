@@ -568,8 +568,9 @@ import GRDB
         await s.sync()
         #expect(try alerts() == 1, "told once")
         #expect(s.posts().isEmpty)
-        // The flood gone (the owner deleted it): the comment goes out.
+        // The flood gone (the owner deleted it): past the backoff (X8-54, `CommentFloodTests` times it) the comment goes out.
         s.github.update(Self.repo) { $0.issueComments[7] = [] }
+        try s.sql("UPDATE issueComment SET notBefore = NULL")
         await s.sync()
         #expect(try s.row(item, .pickedUp).state == .posted && s.posts().count == 1)
     }

@@ -173,6 +173,14 @@ extension Migrations {
                 )
                 """)
         }
+        // Task 10 fix round 1 (X8-54), additive: a comment held by an issue flooded past the read cap is read again on a
+        // doubling backoff (`floodCount`, `notBefore`), not on every pass; `state` may now also be `skipped` (the owner's).
+        m.registerMigration("vX5-pr-14") { db in
+            try db.alter(table: "issueComment") { t in
+                t.add(column: "floodCount", .integer).notNull().defaults(to: 0)
+                t.add(column: "notBefore", .datetime)
+            }
+        }
     }
 
     /// Ruling X8-44 (`"vX5-pr-9"`, raw SQL only: it must run against this schema whatever the models become). Every

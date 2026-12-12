@@ -309,10 +309,23 @@ public struct ItemPRLines: Equatable, Sendable {
     /// Why (`WorkItem.untrustedMarker`), gated.
     public var externalNote: String?
 
-    public var isEmpty: Bool { prLine == nil && originURLText == nil && !external }
+    /// Task 10 fix round 1 (X8-54): one held status comment of the item's origin issue: its request id (what Skip names) and
+    /// why it waits, gated.
+    public struct HeldComment: Equatable, Sendable, Identifiable {
+        public var id: String
+        public var note: String
+    }
 
-    public static func make(item: WorkItem, landing: PRLanding?, gate: GlobalSearch.TextGate?) -> ItemPRLines {
+    /// X8-54: the item's status comments that wait with a reason (pending or sending, `lastError` set); each may be skipped.
+    public var heldComments: [HeldComment] = []
+
+    public var isEmpty: Bool { prLine == nil && originURLText == nil && !external && heldComments.isEmpty }
+
+    public static func make(item: WorkItem, landing: PRLanding?, gate: GlobalSearch.TextGate?, comments: [IssueComment] = []) -> ItemPRLines {
         var l = ItemPRLines()
+        l.heldComments = comments.filter { ($0.state == .pending || $0.state == .sending) && $0.lastError != nil }.map {
+            HeldComment(id: $0.requestId, note: PRText.shown("Issue comment held: " + ($0.lastError ?? ""), gate: gate, max: 600))
+        }
         if let landing {
             l.prLine = landing.prNumber.map { "PR #\($0)" } ?? "no PR yet"
             l.state = PRText.stateTitle(landing.state)
@@ -342,8 +355,20 @@ extension AppModel {
     public func itemPRLines(itemKey: String) async -> ItemPRLines? {
         guard let item = item(key: itemKey) else { return nil }
         let store = self.store
-        let landing: PRLanding?
-        do { landing = try await Task.detached { try store.prLanding(itemId: item.id) }.value } catch { report(error); return nil }
-        return ItemPRLines.make(item: item, landing: landing, gate: await cardGate())
+        let landing: PRLanding?, comments: [IssueComment]
+        do {
+            (landing, comments) = try await Task.detached { (try store.prLanding(itemId: item.id), try store.issueComments(itemId: item.id)) }.value
+        } catch { report(error); return nil }
+        return ItemPRLines.make(item: item, landing: landing, gate: await cardGate(), comments: comments)
+    }
+
+    /// Task 10 fix round 1 (X8-54): the owner's Skip on a held status comment (`brahma issues <co> skip-comment <requestId>`):
+    /// never sent. True when skipped; a refusal (no principal, not waiting) lands in `errorMessage`.
+    @discardableResult
+    public func skipIssueComment(requestId: String) async -> Bool {
+        guard let companyId = selectedCompanyId else { return false }
+        return await ownerAct("skip the issue comment") { store, owner in
+            try store.skipIssueComment(companyId: companyId, requestId: requestId, owner: owner)
+        } != nil
     }
 }

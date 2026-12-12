@@ -197,7 +197,11 @@ private struct ItemInspector: View {
                 // Final wave B6 (item 18): the read view is shared with an item ref's body (which draws a gated copy).
                 // X8-51: the header title is the gated one (nothing until it is read).
                 ItemReadView(row: gatedRow(row), status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
-                             merge: merge?.lines, pr: prLines)
+                             merge: merge?.lines, pr: prLines, onSkipComment: { requestId in
+                                 Task {
+                                     if await model.skipIssueComment(requestId: requestId) { prLines = await model.itemPRLines(itemKey: item.key) }
+                                 }
+                             })
                 Hairline()
                 moves
                 ItemFormFields(form: $form, handles: model.snapshot.agents.filter { $0.state != .killed }.map(\.name).sorted(),
@@ -260,6 +264,8 @@ struct ItemReadView: View {
     let merge: ItemMergeLines?
     /// Plan X8 Task 10: PR state and origin, gated (nil or empty: no section).
     var pr: ItemPRLines? = nil
+    /// X8-54: the owner's Skip on a held status comment (the inspector's only).
+    var onSkipComment: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
@@ -272,7 +278,7 @@ struct ItemReadView: View {
             ItemMergeSection(lines: merge)
             if let pr, !pr.isEmpty {
                 Hairline()
-                ItemPRSection(lines: pr)
+                ItemPRSection(lines: pr, onSkipComment: onSkipComment)
             }
             if let detail, !detail.dependencies.isEmpty {
                 Hairline()

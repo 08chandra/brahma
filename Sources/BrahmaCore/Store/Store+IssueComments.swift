@@ -40,7 +40,39 @@ extension Store {
             var owed = IssueComment.filter(Column("companyId") == companyId
                                            && [IssueComment.State.pending.rawValue, IssueComment.State.sending.rawValue].contains(Column("state")))
             if let itemId { owed = owed.filter(Column("itemId") == itemId) }
+            // X8-54: a comment backing off a flooded issue waits for its time.
+            owed = owed.filter(Column("notBefore") == nil || Column("notBefore") <= now)
             return try owed.order(Column("createdAt"), Column("requestId")).fetchAll(db)
+        }
+    }
+
+    /// X8-54: the company's comments that wait with a reason (pending or sending, `lastError` set), oldest first: what
+    /// `brahma issues <co> list` shows and the owner may skip.
+    public func heldIssueComments(companyId: String) throws -> [IssueComment] {
+        try writer.read { db in
+            try IssueComment.filter(Column("companyId") == companyId && Column("lastError") != nil
+                                    && [IssueComment.State.pending.rawValue, IssueComment.State.sending.rawValue].contains(Column("state")))
+                .order(Column("createdAt"), Column("requestId")).fetchAll(db)
+        }
+    }
+
+    /// Task 10 fix round 1 (X8-54): the owner skips a comment that waits (pending, or sending with its outcome unknown): it is
+    /// never sent and never read back again, and the request is not made again (the record stays, `skipped`). Owner only: the
+    /// minted principal, refused in an agent process before any lookup. `notFound` for another company's or a settled one.
+    public func skipIssueComment(companyId: String, requestId: String, owner: OwnerPrincipal, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()
+        try writer.write { db in
+            guard var row = try IssueComment.fetchOne(db, key: requestId), row.companyId == companyId,
+                  row.state == .pending || row.state == .sending else {
+                throw WorkError.notFound("no comment \(requestId) waiting to be sent")
+            }
+            row.state = .skipped
+            row.lastError = IssueComment.skippedText
+            row.notBefore = nil
+            row.updatedAt = now
+            try row.update(db)
+            try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .work,
+                              text: "issue comment \(requestId) skipped by the owner (never sent)", createdAt: now).insert(db)
         }
     }
 
@@ -140,19 +172,21 @@ extension Store {
     }
 
     /// Ruling X8-49 (d): one owner alert per comment record whose read-back hit `PRLandingMachine.commentPageCap` (an issue
-    /// flooded with comments since the record): the comment is held until the owner acts (deletes the flood, or posts the
-    /// status themselves and abandons nothing else).
+    /// flooded with comments since the record): the comment is held until the owner acts (deletes the flood, posts the status
+    /// themselves, or skips it). Task 10 fix round 1 (X8-54): once per comment for good — an alert the owner already answered
+    /// or dismissed is not raised again while the comment backs off.
     func raiseCommentReadCapped(_ comment: IssueComment, repo: GitHubRepoRef, cap: Int, now: Date = Store.now()) throws {
         try writer.write { db in
             let reason = "issue-comment-read-capped:\(comment.requestId)"
-            let pending = try Ask.filter(Column("companyId") == comment.companyId && Column("kind") == AskKind.engineAlert
-                                         && Column("status") == AskStatus.pendingOwner.rawValue
-                                         && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
-            guard pending == 0 else { return }
+            let raised = try Ask.filter(Column("companyId") == comment.companyId && Column("kind") == AskKind.engineAlert
+                                        && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
+            guard raised == 0 else { return }
             let key = try WorkItem.fetchOne(db, key: comment.itemId)?.key ?? "an item"
+            let slug = try Company.fetchOne(db, key: comment.companyId)?.slug ?? "<company>"
             let text = "Issue sync-back: \(repo.owner)/\(repo.name) issue #\(comment.issueNumber) has more than \(cap) pages of comments "
                 + "since Brahma's status comment for \(key) was recorded, so Brahma cannot tell whether it already posted it. The "
-                + "comment is held (never posted blind) until the issue's comments fit again."
+                + "comment is held (never posted blind) and read again on a backoff of up to 6 hours until the issue's comments fit "
+                + "again. To drop it: `brahma issues \(slug) skip-comment \(comment.requestId)`, or Skip on the item's inspector."
             try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: comment.companyId)
         }
     }

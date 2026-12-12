@@ -133,6 +133,8 @@ struct PRStatusLines: View {
 /// the origin URL and author; the EXTERNAL chip of an untrusted import with why. Every string is `ItemPRLines`' gated text.
 struct ItemPRSection: View {
     let lines: ItemPRLines
+    /// X8-54: the owner's Skip on a held status comment (the inspector's; a ref body passes none).
+    var onSkipComment: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
@@ -166,6 +168,18 @@ struct ItemPRSection: View {
                 }
                 if let note = lines.externalNote {
                     Text(verbatim: note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            // Task 10 fix round 1 (X8-54): a status comment held (a flooded issue, a card, GitHub's refusal to read): why, and Skip.
+            ForEach(lines.heldComments) { held in
+                HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
+                    Text(verbatim: held.note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if let onSkipComment {
+                        Button("Skip comment") { onSkipComment(held.id) }.buttonStyle(.brahma).fixedSize()
+                            .help(Text(verbatim: "Never send this status comment"))
+                    }
                 }
             }
         }

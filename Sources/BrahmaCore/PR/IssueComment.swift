@@ -28,6 +28,8 @@ public struct IssueComment: Codable, Equatable, Sendable, FetchableRecord, Persi
         case posted
         /// GitHub refused it for good (4xx): never sent again.
         case failed
+        /// Task 10 fix round 1 (X8-54): the owner skipped it (`Store.skipIssueComment`): never sent, never read back again.
+        case skipped
     }
 
     /// `<itemId>-picked-up` or `<itemId>-pr-<n>`: the request's idempotency key, and the marker's id.
@@ -48,12 +50,21 @@ public struct IssueComment: Codable, Equatable, Sendable, FetchableRecord, Persi
     public var lastError: String? = nil
     public var createdAt: Date
     public var updatedAt: Date
+    /// X8-54 (`"vX5-pr-14"`): how many passes in a row found the issue flooded past the read cap; 0 otherwise.
+    public var floodCount: Int = 0
+    /// X8-54: no pass reads the comment back before this time (the flood backoff); nil when due.
+    public var notBefore: Date? = nil
+
+    /// What a skipped comment records as why.
+    public static let skippedText = "skipped by the owner: never sent"
 
     public init(requestId: String, companyId: String, itemId: String, kind: Kind, prNumber: Int?, repo: String, issueNumber: Int, body: String,
-                state: State, commentId: Int? = nil, lastError: String? = nil, createdAt: Date, updatedAt: Date) {
+                state: State, commentId: Int? = nil, lastError: String? = nil, createdAt: Date, updatedAt: Date,
+                floodCount: Int = 0, notBefore: Date? = nil) {
         self.requestId = requestId; self.companyId = companyId; self.itemId = itemId; self.kind = kind; self.prNumber = prNumber
         self.repo = repo; self.issueNumber = issueNumber; self.body = body; self.state = state; self.commentId = commentId
         self.lastError = lastError; self.createdAt = createdAt; self.updatedAt = updatedAt
+        self.floodCount = floodCount; self.notBefore = notBefore
     }
 
     /// The card's slot for this comment in `prActionApproval.sha` (one card per comment): `picked-up` or `pr-<n>`.

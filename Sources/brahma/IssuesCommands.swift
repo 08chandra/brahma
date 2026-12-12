@@ -3,7 +3,7 @@ import Foundation
 import BrahmaCore
 
 /// `brahma issues <company> [list | trust <login>… | untrust <login>… | link github <owner/repo> [--label <l>] | link linear <team> |
-/// unlink github|linear]` (Plan X8 Tasks 6–8, owner decision 18, spec §8.5.2): the owner's trust list — the GitHub logins whose verified commits,
+/// unlink github|linear | skip-comment <requestId>]` (Plan X8 Tasks 6–8, owner decision 18, spec §8.5.2): the owner's trust list — the GitHub logins whose verified commits,
 /// approvals and issues the company trusts — and the trackers the company imports issues from. The company comes first (the
 /// brief's shape), so the action is an argument, not an ArgumentParser subcommand. Owner only, every action
 /// (`requireOwnerShell`: refused from an agent's shell, `BRAHMA_AGENT_ID`, and without the owner key — the list is the owner's
@@ -16,7 +16,7 @@ struct IssuesGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "issues",
         abstract: "A company's trusted logins and linked issue trackers (owner only): list, trust <login>…, untrust <login>…, "
-            + "link github <owner/repo> [--label <l>], link linear <team>, unlink github|linear.",
+            + "link github <owner/repo> [--label <l>], link linear <team>, unlink github|linear, skip-comment <requestId>.",
         discussion: """
             brahma issues <company>                                  the trusted logins and the linked trackers (same as `list`)
             brahma issues <company> trust <login>…                   trust one or more GitHub logins or email addresses (compared case-insensitively; web-flow refused)
@@ -26,12 +26,13 @@ struct IssuesGroup: ParsableCommand {
             brahma issues <company> link linear <team>               import that Linear team's open issues as backlog items (always outside
                                                                      content); needs a linear channel with a read-only, non-admin key
             brahma issues <company> unlink github|linear             stop importing; the items already imported stay
+            brahma issues <company> skip-comment <requestId>         never send a held status comment (`list` shows the held ones)
             """)
 
-    enum Action: String, ExpressibleByArgument, CaseIterable { case list, trust, untrust, link, unlink }
+    enum Action: String, ExpressibleByArgument, CaseIterable { case list, trust, untrust, link, unlink, skipComment = "skip-comment" }
 
     @Argument(help: "Company name or slug.") var company: String
-    @Argument(help: "list (the default), trust, untrust, link or unlink.") var action: Action = .list
+    @Argument(help: "list (the default), trust, untrust, link, unlink or skip-comment.") var action: Action = .list
     @Argument(help: "GitHub logins or email addresses for trust and untrust; the provider (and for link its target) for link and unlink.")
     var arguments: [String] = []
     @Option(help: "With link github: only issues carrying this label are imported (default \(IssueImport.defaultLabel)).")
@@ -46,6 +47,8 @@ struct IssuesGroup: ParsableCommand {
             guard IssueProvider(rawValue: arguments[0]) != nil else { throw ValidationError("the provider is github or linear") }
         case .unlink:
             guard arguments.count == 1, IssueProvider(rawValue: arguments[0]) != nil else { throw ValidationError("unlink takes one provider: github or linear") }
+        case .skipComment:
+            guard arguments.count == 1 else { throw ValidationError("skip-comment takes one request id (`list` shows the held comments)") }
         }
     }
 
@@ -79,6 +82,10 @@ struct IssuesGroup: ParsableCommand {
             do { link = try IssueLinkSwitch.unlink(companyId: c.id, provider: provider, store: store, owner: owner) } catch let e as WorkError { throw fail(e.message) }
             let kept = try store.workItems(companyId: c.id, filter: WorkItemFilter()).filter { $0.originURL != nil }.count
             print(safe("\(c.name): unlinked \(provider.rawValue) (\(link.target)); \(kept) imported item\(kept == 1 ? "" : "s") kept"))
+        case .skipComment:
+            // Task 10 fix round 1 (X8-54): the owner drops a held status comment; it is never sent.
+            do { try store.skipIssueComment(companyId: c.id, requestId: arguments[0], owner: owner) } catch let e as WorkError { throw fail(safe(e.message)) }
+            print(safe("\(c.name): skipped issue comment \(arguments[0]); it is never sent"))
         }
     }
 
@@ -124,5 +131,11 @@ struct IssuesGroup: ParsableCommand {
         }
         print(links.isEmpty ? "linked trackers: none" : "linked trackers:")
         for line in links { print(safe(line)) }
+        // X8-54: the status comments that wait, with why (skip one with `skip-comment <requestId>`).
+        let held = try store.heldIssueComments(companyId: c.id)
+        if !held.isEmpty {
+            print("held issue comments:")
+            for comment in held { print(safe("  \(comment.requestId)  \(comment.repo)#\(comment.issueNumber): \(comment.lastError ?? "")")) }
+        }
     }
 }
