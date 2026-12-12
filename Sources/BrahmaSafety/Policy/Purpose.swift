@@ -84,8 +84,6 @@ public enum Purpose: Hashable, Sendable {
     case releaseSmoke
     /// The owner's provider probe (`Hosting/ProviderProbe`), the release tool steps as the executor runs them.
     case providerProbe
-    /// 5-lite: unzipping an imported extension.
-    case extensionUnzip
     /// 5-lite: `claude plugin validate`/`details` on a staged extension.
     case extensionValidate
     /// `brahma doctor`'s `plugin-details-inert` item.
@@ -103,7 +101,7 @@ public enum Purpose: Hashable, Sendable {
     var runsAgentCommands: Bool {
         switch self {
         case .check, .previewServer, .previewOneShot, .appleBuild, .guiApp, .releaseTool, .releaseSmoke: true
-        case .providerProbe, .extensionUnzip, .extensionValidate, .doctorExtensions, .canary, .helper, .pdfReader: false
+        case .providerProbe, .extensionValidate, .doctorExtensions, .canary, .helper, .pdfReader: false
         }
     }
 
@@ -118,7 +116,6 @@ public enum Purpose: Hashable, Sendable {
         case .releaseTool: "release tool"
         case .releaseSmoke: "release smoke"
         case .providerProbe: "provider probe"
-        case .extensionUnzip: "extension unzip"
         case .extensionValidate: "extension validation"
         case .doctorExtensions: "doctor extension check"
         case .canary(let run): "canary (\(run.rawValue))"
@@ -139,7 +136,6 @@ public enum PurposePlaces: Hashable, Sendable {
     case releaseTool(writable: [Place], readable: [Place])
     case releaseSmoke(dir: Place)
     case providerProbe(writable: [Place], readable: [Place])
-    case extensionUnzip(unzipped: Place, held: Place)
     case extensionValidate(scratch: Place, readable: [Place])
     case doctorExtensions(scratch: Place, readable: [Place])
     /// `denyRead` (S7b fix round 2, B19): the places inside the run's re-allowed `.brahma` that the turn it mirrors may not
@@ -165,7 +161,6 @@ public enum PurposePlaces: Hashable, Sendable {
         case .releaseTool: "releaseTool"
         case .releaseSmoke: "releaseSmoke"
         case .providerProbe: "providerProbe"
-        case .extensionUnzip: "extensionUnzip"
         case .extensionValidate: "extensionValidate"
         case .doctorExtensions: "doctorExtensions"
         case .canary: "canary"

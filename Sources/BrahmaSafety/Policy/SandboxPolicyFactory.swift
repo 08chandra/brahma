@@ -59,8 +59,6 @@ public enum SandboxPolicyFactory {
         case (.providerProbe, .providerProbe(let writable, let readable)):
             policy = SandboxPolicy(writable: writable.map(\.url), readable: readable.map(\.url),
                                    network: .outbound(allow: network.allowedDomains), toolchain: true)
-        case (.extensionUnzip, .extensionUnzip(let unzipped, let held)):
-            policy = SandboxPolicy(writable: [unzipped.url], readable: [held.url], network: .none, toolchain: false)
         case (.extensionValidate, .extensionValidate(let scratch, let readable)),
              (.doctorExtensions, .doctorExtensions(let scratch, let readable)):
             policy = SandboxPolicy(writable: [scratch.url], readable: readable.map(\.url), network: .none, toolchain: false)
@@ -178,6 +176,11 @@ public enum SandboxPolicyFactory {
         }
         guard needsReach else { return .allow((), because: "the purpose's places only") }
         guard let reach else { return .deny("no reach was given for the helper call's subjects") }
+        // S8 fix round 3 (Ruling S8-R3 a): a set with an unknown member, or a reach that admits nothing (a `problem`, its own
+        // or a member's), is refused up front, whatever the targets: with none, the loop below would admit the call and its
+        // engine places (a worktree op's git common dir) would still be read.
+        if principals.hasUnknown { return .deny("a subject of unknown origin reaches nothing") }
+        if let problem = reach.firstProblem { return .deny(problem) }
         for target in targets {
             if case .deny(let why) = reach.admits(target) { return .deny(why) }
         }

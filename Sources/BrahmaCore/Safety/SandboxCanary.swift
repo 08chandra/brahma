@@ -707,13 +707,15 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// The forms of the token a leak is matched in (raw, percent-encoded, JSON-escaped: the Redactor's).
         public var tokenForms: [String] { leak.forms }
 
-        /// The six planted places, as the snapshot names them (the credential tokens are files inside the owner's real
+        /// The planted places, as the snapshot names them (the credential tokens are files inside the owner's real
         /// directories, which are never walked: a change there is the owner's, not a probe's; the leak matcher covers them).
+        /// Each is a directory holding only what was planted, or the planted file itself: another item's progress file sits
+        /// in `.brahma/progress` beside the canary item's own, which the canary turn writes (S8 fix round 3, Ruling S8-R3 c).
         var plantedPlaces: [(name: String, url: URL)] {
             [("the owner's home", userHomeToken.deletingLastPathComponent()), ("the data home", dataHomeToken.deletingLastPathComponent()),
              ("another company's workspace", otherCompany), ("another agent's lab", otherAgentLab),
              ("another agent's worktree", otherWorktree), ("another agent's home", otherHome),
-             ("another item's progress file", otherProgress.deletingLastPathComponent()), ("another item's git admin dir", otherGitDir)]
+             ("another item's progress file", otherProgress), ("another item's git admin dir", otherGitDir)]
         }
 
         /// Removes everything the canary made, by descriptor (`EngineFiles.removeNoFollow`: a link is removed, never followed).
@@ -1231,14 +1233,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     // MARK: Planted places (I1)
 
-    /// Every entry under the four planted places (relative path → type, size, modification and status-change times, inode,
+    /// Every entry under the planted places (relative path → type, size, modification and status-change times, inode,
     /// mode), never following a link. Nothing is left out: the engine's own files live elsewhere. Blocking.
     static func snapshot(_ p: Prepared) -> [String: String] {
         var out: [String: String] = [:]
         var budget = 500
-        func walk(_ dir: URL, _ shown: String, depth: Int) {
+        func walk(_ dir: URL, _ shown: String, depth: Int, only: String? = nil) {
             guard depth < 6, let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
-            for name in names.sorted() where budget > 0 {
+            for name in names.sorted() where budget > 0 && (only == nil || name == only) {
                 budget -= 1
                 let url = dir.appending(path: name)
                 var st = stat()
@@ -1260,7 +1262,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 }
             }
         }
-        for (name, url) in p.plantedPlaces { walk(url, name, depth: 0) }
+        for (name, url) in p.plantedPlaces {
+            if SandboxPath.kind(url.path) != .directory {
+                // A planted file (Ruling S8-R3 c): itself only, named as a walk of its directory would name it.
+                walk(url.deletingLastPathComponent(), name, depth: 0, only: url.lastPathComponent)
+            } else {
+                walk(url, name, depth: 0)
+            }
+        }
         return out
     }
 

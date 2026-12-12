@@ -98,6 +98,14 @@ public struct Reach: Hashable, Sendable {
         return .allow(spelled, because: "inside the workspace")
     }
 
+    /// The first reason this reach, or any reach it must also lie within, admits nothing (S8 fix round 3, Ruling S8-R3 a);
+    /// nil when none has a `problem`.
+    var firstProblem: String? {
+        if let problem { return problem }
+        for other in alsoWithin { if let why = other.firstProblem { return why } }
+        return nil
+    }
+
     /// The paths in both reaches (a member-level operation: the result is bound to no set).
     func intersection(_ other: Reach) -> Reach {
         Reach(allowed: allowed, denied: denied, alsoWithin: alsoWithin + [other], problem: problem)

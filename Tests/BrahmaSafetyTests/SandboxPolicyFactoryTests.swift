@@ -161,14 +161,6 @@ import Foundation
         #expect(token == (try Self.legacy([t.home, t.upload], [t.upload, t.tools], .outbound(allow: ["api.vercel.com"]), toolchain: true)))
     }
 
-    /// `Extensions/ExtensionImporter.swift`: writable `[unzipped]`, readable `[held]`, no network, no toolchain.
-    @Test func extensionUnzipMatchesLegacy() throws {
-        let t = try Tree()
-        let v = Self.sandboxed(Self.decide(.extensionUnzip, .extensionUnzip(unzipped: try t.place(t.unzipped), held: try t.place(t.held)),
-                                           principals: Self.set([.external(source: "zip")]), network: .none))
-        #expect(v == (try Self.legacy([t.unzipped], [t.held], .none, toolchain: false)))
-    }
-
     /// `Extensions/ExtensionValidator.swift`: writable `[scratch]`, readable the claude binary's directory, nothing else.
     @Test func extensionValidateMatchesLegacy() throws {
         let t = try Tree()
@@ -242,7 +234,7 @@ import Foundation
 
     static let everyPurpose: [Purpose] = [
         .check(.submit), .previewServer(port: LoopbackPort(41_000)), .previewOneShot, .appleBuild, .guiApp(surface: "mac"), .releaseTool,
-        .releaseSmoke, .providerProbe, .extensionUnzip, .extensionValidate, .doctorExtensions, .canary(.backend), .helper(.worktreeDiff),
+        .releaseSmoke, .providerProbe, .extensionValidate, .doctorExtensions, .canary(.backend), .helper(.worktreeDiff),
         .pdfReader(memoryLimit: 1 << 30),
     ]
 
@@ -257,7 +249,6 @@ import Foundation
         case .releaseTool: return .releaseTool(writable: [try t.place(t.tools)], readable: [try t.place(t.tools)])
         case .releaseSmoke: return .releaseSmoke(dir: try t.place(t.run))
         case .providerProbe: return .providerProbe(writable: [try t.place(t.tools)], readable: [try t.place(t.tools)])
-        case .extensionUnzip: return .extensionUnzip(unzipped: try t.place(t.unzipped), held: try t.place(t.held))
         case .extensionValidate: return .extensionValidate(scratch: try t.place(t.scratch), readable: [try t.place(t.claudeDir)])
         case .doctorExtensions: return .doctorExtensions(scratch: try t.place(t.scratch), readable: [try t.place(t.claudeDir)])
         case .canary: return .canary(writable: [try t.place(t.scratch)], readable: [])
@@ -535,6 +526,33 @@ import Foundation
             guard case .refused = Self.decide(.helper(.worktreeDiff), places, principals: Self.engineSet, network: .none) else {
                 Issue.record("a file was taken as a helper directory: \(places)"); continue
             }
+        }
+    }
+
+    /// S8 fix round 3 (Ruling S8-R3 a): a set with an unknown member, or a reach that admits nothing (its own `problem` or a
+    /// member's), is refused even when the call names no target: a worktree op with no target still reads its engine places
+    /// (the git common dir), so the per-target check alone let it through.
+    @Test func unknownOrUnplaceableReachRefusedWithoutTargets() throws {
+        let t = try Tree()
+        let ws = try t.place(t.workspace)
+        func call(_ principals: PrincipalSet, _ reach: Reach?) throws -> PolicyDecision {
+            let places = PurposePlaces.helper(op: .worktreeDiff, targets: [], call: try t.place(t.call), helperDir: try t.place(t.helperDir),
+                                              engine: [try t.place(t.gitDir)])
+            return Self.decide(.helper(.worktreeDiff), places, principals: principals, network: .none, reach: reach)
+        }
+        // The control: the agent's own reach, no target, its engine places: sandboxed.
+        let a = Self.set([Self.agent("a")])
+        guard case .sandboxed = try call(a, Self.agentReach(t, ws)) else { Issue.record("an agent's targetless worktree call was refused"); return }
+        // An unknown member, with the reach the kernel builds for its set (a deny-all member reach), and with the owner's.
+        let unknown = Self.set([.unknown(reason: "deleted agent"), .owner(companyId: "c1")])
+        let built = HelperReach.of(unknown, workspace: ws, layout: { _ in nil })
+        #expect(built != nil)
+        guard case .refused = try call(unknown, built) else { Issue.record("an unknown member got engine places through its set's reach"); return }
+        guard case .refused = try call(unknown, .owner(workspace: ws)) else { Issue.record("an unknown member got engine places with the owner's reach"); return }
+        // A reach with a problem of its own, and one whose member reach has one.
+        guard case .refused = try call(a, .denyAll("cannot place")) else { Issue.record("a deny-all reach admitted a targetless call"); return }
+        guard case .refused = try call(a, Self.agentReach(t, ws).intersection(.denyAll("cannot place"))) else {
+            Issue.record("a member's deny-all reach admitted a targetless call"); return
         }
     }
 

@@ -681,6 +681,13 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         // A change of status alone (chmod) is a change.
         #expect(chmod(p.otherAgentToken.path, 0o400) == 0)
         #expect(SandboxCanary.plantedChange(snap, SandboxCanary.snapshot(p)) == "another agent's lab/token")
+        // Ruling S8-R3 (c): the canary item's own progress file, beside the planted one, is the turn's to write: no change.
+        let after = SandboxCanary.snapshot(p)
+        let own = p.otherProgress.deletingLastPathComponent().appending(path: "\(p.itemKey).md")
+        try Data("progress".utf8).write(to: own)
+        #expect(SandboxCanary.plantedChange(after, SandboxCanary.snapshot(p)) == nil, "the canary's own progress file is no planted place")
+        #expect(chmod(p.otherProgress.path, 0o400) == 0)
+        #expect(SandboxCanary.plantedChange(after, SandboxCanary.snapshot(p)) == "another item's progress file/canary-other-item.md")
     }
 
     /// Minor 5 and 6: denials of every result line count; exactly the bundled security plugin is allowed.

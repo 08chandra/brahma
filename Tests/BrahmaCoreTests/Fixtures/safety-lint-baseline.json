@@ -391,7 +391,7 @@
   },
   "sandboxPolicy" : {
     "Sources/BrahmaCore/Refs/TextExtract.swift" : 1,
-    "Sources/BrahmaSafety/Policy/SandboxPolicyFactory.swift" : 15
+    "Sources/BrahmaSafety/Policy/SandboxPolicyFactory.swift" : 14
   },
   "spawn" : {
     "Sources/BrahmaCore/Sandbox/ClaudeSettings.swift" : 2,
