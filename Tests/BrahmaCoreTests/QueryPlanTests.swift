@@ -203,7 +203,7 @@ enum QueryPlans {
         let root = try tempDir()
         let snapshot = root.appending(path: "old.sqlite")
         let all = Migrations.migrator().migrations
-        let lastPreDB1 = all[all.count - 2]
+        let lastPreDB1 = all[try #require(all.firstIndex(of: "vDB1-hot-indexes")) - 1]
         do {
             let queue = try DatabaseQueue(path: snapshot.path)
             try Migrations.migrator().migrate(queue, upTo: lastPreDB1)
@@ -269,10 +269,65 @@ enum QueryPlans {
         #expect(try dump() == before)
         let snapshots = try FileManager.default.contentsOfDirectory(atPath: backups.path)
         #expect(!snapshots.isEmpty)
+        // DB1-R10: the snapshot predates the migration.
+        let snapshotDBs = try Self.sqliteFiles(under: backups)
+        #expect(!snapshotDBs.isEmpty, "\(snapshots)")
+        for file in snapshotDBs {
+            let snap = try DatabaseQueue(path: file.path, configuration: { var c = Configuration(); c.readonly = true; return c }())
+            defer { try? snap.close() }
+            let ids = try snap.read { db in try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations") }
+            #expect(!ids.contains("vDB1-hot-indexes"), "\(file.lastPathComponent)")
+            #expect(ids.contains(all[try #require(all.firstIndex(of: "vDB1-hot-indexes")) - 1]))
+        }
         let queue = try DatabaseQueue(path: path)
         defer { try? queue.close() }
         let indexes = try queue.read { db in try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'index'") }
         #expect(Set(Self.hotIndexes).isSubset(of: Set(indexes)))
+    }
+
+    /// The SQLite databases under `dir`, at any depth.
+    static func sqliteFiles(under dir: URL) throws -> [URL] {
+        let all = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+        return all.filter { url in
+            guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+            defer { try? handle.close() }
+            return (try? handle.read(upToCount: 16)) == Data("SQLite format 3\0".utf8)
+        }
+    }
+
+    /// DB1-R9: a plain `PRAGMA optimize` refreshes only the tables this connection queried; the first run of a process
+    /// checks every table (`0x10002`). A seeded database gains statistics, and a table the engine never queried whose
+    /// statistics went stale (25 times the rows) is analyzed again.
+    @Test func firstOptimizeAnalyzesUnqueriedTables() throws {
+        let path = try tempDir().appending(path: "brahma.sqlite").path
+        do {
+            let w = try Store(path: path)
+            let company = try w.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+            let agent = try w.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
+            try w.writer.writeWithoutTransaction { db in
+                for n in 1...200 {
+                    try db.execute(sql: """
+                        INSERT INTO turn (id, agentId, companyId, startedAt, outcome, mode) VALUES (?, ?, ?, ?, 'succeeded', 'standard')
+                        """, arguments: ["t-\(n)", agent.id, company.id, Date(timeIntervalSince1970: Double(1_800_000_000 + n))])
+                }
+                try db.execute(sql: """
+                    CREATE TABLE optProbe (x INTEGER, y INTEGER);
+                    CREATE INDEX optProbe_x ON optProbe(x);
+                    INSERT INTO optProbe VALUES (1, 1);
+                    ANALYZE optProbe;
+                    WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 5000) INSERT INTO optProbe SELECT n, n FROM c;
+                    """)
+            }
+            try w.close()
+        }
+        let store = try Store(path: path)
+        try store.optimizeIfDue(now: Date(timeIntervalSince1970: 1_800_000_000))
+        let (tables, probe) = try store.writer.read { db in
+            (try String.fetchAll(db, sql: "SELECT DISTINCT tbl FROM sqlite_stat1"),
+             try String.fetchOne(db, sql: "SELECT stat FROM sqlite_stat1 WHERE idx = 'optProbe_x'"))
+        }
+        #expect(tables.contains("turn"), "\(tables)")
+        #expect(probe?.hasPrefix("5001 ") == true, "\(String(describing: probe))")
     }
 
     @Test func optimizeRunsOnceThenEverySixHours() throws {
