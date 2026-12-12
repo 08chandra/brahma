@@ -808,7 +808,7 @@ struct SeatbeltRunnerTests {
     }
 
     /// Swift 6.4's build system makes a `TemporaryDirectory.<random>` (holding `.keep-directory`) in the per-user temp dir at
-    /// every link step, whatever TMPDIR says (Foundation's `NSTemporaryDirectory()`); denied, `swift build` failed its link
+    /// every link step, whatever TMPDIR says (Foundation's `NSTemporaryDirectory()`); denied, `swift build` failed its link   // raw-temp-api: doc comment only
     /// with a bare `permissionDenied` under CLT and Xcode alike. The toolchain policy lets a check create a new one and its
     /// `.keep-directory`, and nothing else: an owner's existing dir of that name (the owner's builds leave thousands, some
     /// holding link file lists) cannot be listed, read, renamed out, planted in, truncated, replaced, chmod'ed or deleted
@@ -828,8 +828,8 @@ struct SeatbeltRunnerTests {
         let owner = "\(temp)/TemporaryDirectory.brahmaOwn\(tag)", empty = "\(temp)/TemporaryDirectory.brahmaEmp\(tag)"
         let fm = FileManager.default
         defer { for p in [made, other, link, moved, owner, empty, fifo, sock] { try? fm.removeItem(atPath: p) } }
-        try fm.createDirectory(atPath: owner, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        try fm.createDirectory(atPath: empty, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try fm.createDirectory(atPath: owner, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: an owner build dir mode
+        try fm.createDirectory(atPath: empty, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: an owner build dir mode
         try "keep".write(toFile: owner + "/.keep-directory", atomically: false, encoding: .utf8)
         try "owner-objects".write(toFile: owner + "/inputs-1.LinkFileList", atomically: false, encoding: .utf8)
         let list = owner + "/inputs-1.LinkFileList", keep = owner + "/.keep-directory"
@@ -912,7 +912,7 @@ struct SeatbeltRunnerTests {
         let keepless = (1...3).map { "\(temp)/TemporaryDirectory.brahmaKl\($0)x\(tag)" }
         defer { for p in keepless { try? fm.removeItem(atPath: p) } }
         for dir in keepless {
-            try fm.createDirectory(atPath: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: an owner build dir mode
             try "owner".write(toFile: dir + "/inputs-1.LinkFileList", atomically: false, encoding: .utf8)
         }
         let kept = try await Self.run("echo agent > '\(keepless[0])/.keep-directory' && echo FILE; mkdir '\(keepless[1])/.keep-directory' && echo DIR; "
