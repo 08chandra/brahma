@@ -26,7 +26,8 @@ enum SafetyLint {
         /// root, the resolver's own file included: it switches over those rows (`case .preview(let surfaceId)`) but never
         /// calls `resolve(` on one, so it needs no exemption. `companyWorkspace` (S9 fix round 1, Ruling S9-R4): a
         /// `CompanyWorkspace` is minted only by `Store.companyWorkspace(id:)` from the company row, so `CompanyWorkspace(`
-        /// appears in no source but `Helper/HelperEnginePlaces.swift` (its `package init` is open package-wide).
+        /// appears in no source but `Helper/HelperEnginePlaces.swift` (its `package init` is open package-wide); S9 fix
+        /// round 2 (Ruling S9-R5) closes the spellings that name no `CompanyWorkspace(`, and the declaration itself is exempt.
         var pattern: String {
             switch self {
             case .spawn: return #"\bProcess\(\)|\bposix_spawn\(|"/usr/bin/env"|\[\s*"git""#
@@ -42,7 +43,11 @@ enum SafetyLint {
             case .turnScope: return #"\bSandboxScope\.forTurn\("#
             case .publicBool:
                 return #"\bpublic\s+(?:(?:static|class|final|nonisolated|override|mutating|@\w+)\s+)*func\b[^{]*?->\s*Bool\b"#
-            case .companyWorkspace: return #"\bCompanyWorkspace\("#
+            // S9 fix round 2 (Ruling S9-R5): the type's call in any spelling (`CompanyWorkspace(`, `CompanyWorkspace (`,
+            // `CompanyWorkspace.init(`), its label signature with no type name (`.init(companyId:place:)`, a typealias'
+            // call; the first label's value may hold calls two deep), and any typealias of the type.
+            case .companyWorkspace:
+                return #"\bCompanyWorkspace\s*(?:\.\s*init\s*)?\(|\(\s*companyId\s*:(?:[^()]|\((?:[^()]|\([^()]*\))*\))*?,\s*place\s*:|\btypealias\s+\w+\s*=\s*(?:\w+\s*\.\s*)*CompanyWorkspace\b"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -102,7 +107,7 @@ enum SafetyLint {
         }
 
         static let appAndHelpers = ["Sources/BrahmaApp", "Sources/BrahmaAppModel", "Sources/BrahmaKeychain", "Sources/BrahmaMapKit",
-                                    "Sources/brahma-pdf"]
+                                    "Sources/brahma-pdf", "Sources/brahma-helper"]
 
         /// Files inside a `zero` directory whose hits are not what the rule hunts, each with its reason (spec §6.8.2: "ClaudeSettings'
         /// script-text line allowlisted with a reason"). Exempt from the zero check only; the baseline still bounds their count.
@@ -119,7 +124,9 @@ enum SafetyLint {
                             "defines `HTTPProbing` and `URLSessionHTTPProbe` for the engine's non-loopback users (the deployed-site smoke until S9b, the release executor's and provider probe's owner-configured endpoints); no preview sends through them since S9"]
             case .companyWorkspace:
                 return ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift":
-                            "the one mint (Ruling S8-R4): `Store.companyWorkspace(id:)` makes a company's workspace from its own row (`WHERE id = ?`), resolved and verified"]
+                            "the one mint (Ruling S8-R4): `Store.companyWorkspace(id:)` makes a company's workspace from its own row (`WHERE id = ?`), resolved and verified",
+                        "Sources/BrahmaSafety/Policy/CompanyWorkspace.swift":
+                            "the type's own `package init(companyId:place:)` declaration (Ruling S9-R5: the label signature is matched), not a call"]
             case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject:
                 return [:]
             }
@@ -412,20 +419,39 @@ enum SafetyLint {
     }
 
     /// S9 fix round 1 (Ruling S9-R4): `CompanyWorkspace(` is the store's mint alone. The rule finds a mint anywhere in the
-    /// scanned sources (a synthetic one in another file is an offender), and the only exemption is `HelperEnginePlaces.swift`.
+    /// scanned sources (a synthetic one in another file is an offender), and the only exemptions are `HelperEnginePlaces.swift`
+    /// and the type's own declaration. S9 fix round 2 (Ruling S9-R5): each evasion of the first pattern is a hit.
     @Test func companyWorkspaceIsMintedOnlyByTheStore() throws {
         let rule = SafetyLint.Rule.companyWorkspace
-        #expect(SafetyLint.regexHits(in: "let w = CompanyWorkspace(companyId: id, place: p)", pattern: rule.pattern).count == 1)
-        #expect(SafetyLint.regexHits(in: "public struct CompanyWorkspace: Hashable {}\nlet x: CompanyWorkspace? = nil", pattern: rule.pattern).isEmpty)
+        func hits(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: rule.pattern).count }
+        #expect(hits("let w = CompanyWorkspace(companyId: id, place: p)") == 1)
+        #expect(hits("public struct CompanyWorkspace: Hashable {}\nlet x: CompanyWorkspace? = nil") == 0)
+        // The evasions (Ruling S9-R5), one each.
+        #expect(hits("let w: CompanyWorkspace = .init(companyId: id, place: p)") == 1, "`.init` with no type name")
+        #expect(hits("let w = CompanyWorkspace.init(companyId: id, place: p)") == 1, "`CompanyWorkspace.init(`")
+        #expect(hits("let w = CompanyWorkspace . init (companyId: id, place: p)") == 1, "spaced `.init`")
+        #expect(hits("let w = CompanyWorkspace (companyId: id, place: p)") == 1, "`CompanyWorkspace (`")
+        #expect(hits("let w = CompanyWorkspace\n    (companyId: id, place: p)") == 1, "a call opened on the next line")
+        #expect(hits("typealias W = CompanyWorkspace") == 1, "a typealias")
+        #expect(hits("public typealias W = BrahmaSafety.CompanyWorkspace") == 1, "a qualified typealias")
+        #expect(hits("typealias W = CompanyWorkspace\nlet w = W(companyId: id, place: p)") == 2, "the alias and its call")
+        #expect(hits("let w: CompanyWorkspace = .init(companyId: String(id.prefix(9)), place: p)") == 1, "calls inside the first label's value")
+        #expect(hits("let w = W(companyId: id,\n    place: try Place.verify(u))") == 1, "labels across lines")
+        #expect(hits("let r = HelperReach.of(s, workspace: w) { _ in nil }\nlet id = w.companyId; let p = w.place") == 0)
+        // brahma-helper is scanned (Ruling S9-R5).
+        #expect(rule.zero.contains("Sources/brahma-helper/") && rule.alsoScanned.contains("Sources/brahma-helper"))
         let stray = [SafetyLint.Hit(path: "Sources/BrahmaCore/Preview/PreviewRunner.swift", line: 1, text: ""),
                      SafetyLint.Hit(path: "Sources/BrahmaSafety/Policy/HelperReach.swift", line: 1, text: ""),
                      SafetyLint.Hit(path: "Sources/BrahmaApp/X.swift", line: 1, text: ""),
+                     SafetyLint.Hit(path: "Sources/brahma-helper/main.swift", line: 1, text: ""),
                      SafetyLint.Hit(path: "Sources/BrahmaCore/Helper/HelperEnginePlaces.swift", line: 1, text: "")]
         #expect(SafetyLint.zeroOffenders(stray, zero: rule.zero, exempt: rule.zeroExempt).map(\.path)
-                == ["Sources/BrahmaCore/Preview/PreviewRunner.swift", "Sources/BrahmaSafety/Policy/HelperReach.swift", "Sources/BrahmaApp/X.swift"])
-        #expect(Array(rule.zeroExempt.keys) == ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift"])
+                == ["Sources/BrahmaCore/Preview/PreviewRunner.swift", "Sources/BrahmaSafety/Policy/HelperReach.swift", "Sources/BrahmaApp/X.swift",
+                    "Sources/brahma-helper/main.swift"])
+        #expect(Set(rule.zeroExempt.keys) == ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift", "Sources/BrahmaSafety/Policy/CompanyWorkspace.swift"])
         let found = try SafetyLint.hits(root: Self.root)[rule] ?? []
-        #expect(found.map(\.path) == ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift"], "\(found)")
+        #expect(found.map(\.path).sorted() == ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift", "Sources/BrahmaSafety/Policy/CompanyWorkspace.swift"],
+                "\(found)")
     }
 
     /// Ruling S3-2: a zero scope (or an exemption) outside the scanned roots would pass whatever its directory holds.

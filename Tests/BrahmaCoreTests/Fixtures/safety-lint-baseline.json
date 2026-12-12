@@ -3,7 +3,8 @@
 
   },
   "companyWorkspace" : {
-    "Sources/BrahmaCore/Helper/HelperEnginePlaces.swift" : 1
+    "Sources/BrahmaCore/Helper/HelperEnginePlaces.swift" : 1,
+    "Sources/BrahmaSafety/Policy/CompanyWorkspace.swift" : 1
   },
   "descriptor" : {
     "Sources/BrahmaCore/Backup/Compressor.swift" : 4,
