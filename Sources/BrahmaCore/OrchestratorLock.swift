@@ -27,6 +27,21 @@ public final class OrchestratorLock: @unchecked Sendable {
         return OrchestratorLock(fd: fd)
     }
 
+    /// X1-51: how long an engine's start waits before its one retry of a held lock.
+    public static let engineRetryDelay: Duration = .milliseconds(300)
+
+    /// The lock for an engine's start (the app's `EngineHost`, `brahma run`): held, it is asked once more after `delay`, so a
+    /// probe of the lock taken in the same instant (the doctor's `engineRunning`, a restore's plan) can't make the start fail.
+    /// Still held after the retry: `alreadyRunning`.
+    public static func acquireForEngine(paths: BrahmaPaths, retryAfter delay: Duration = engineRetryDelay) async throws -> OrchestratorLock {
+        do {
+            return try acquire(paths: paths)
+        } catch OrchestratorLockError.alreadyRunning {
+            try? await Task.sleep(for: delay)
+            return try acquire(paths: paths)
+        }
+    }
+
     /// Unlocked before it is closed. `close` alone frees the lock only once every copy of the descriptor is gone, and a
     /// child that another thread is spawning holds a copy of each one (`O_CLOEXEC` included) until its exec closes them:
     /// the lock would outlive this object by that long, and an orchestrator started right after would be refused.

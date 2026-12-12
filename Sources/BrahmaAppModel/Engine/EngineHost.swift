@@ -135,7 +135,7 @@ public final class EngineHost {
         }
         let acquired: OrchestratorLock
         do {
-            acquired = try OrchestratorLock.acquire(paths: paths)
+            acquired = try await OrchestratorLock.acquireForEngine(paths: paths)   // X1-51: one short retry
         } catch OrchestratorLockError.alreadyRunning {
             status = .external
             return

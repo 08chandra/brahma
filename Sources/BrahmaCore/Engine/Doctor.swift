@@ -504,11 +504,7 @@ extension Doctor {
     /// companies holding its key (engine-held: a test-flagged value does not count); `fail` when the engine runs without its
     /// gateway (API and routed turns then wait; subscription turns are unaffected).
     public static func gatewayItem(status: GatewayStatus?, providers: [(id: String, keyCompanies: Int?)]) -> DoctorItem {
-        let listed = providers.map { p -> String in
-            guard let n = p.keyCompanies else { return "\(p.id) (no key secret)" }
-            return n == 0 ? "\(p.id) (no key)" : "\(p.id) (key set in \(n) compan\(n == 1 ? "y" : "ies"))"
-        }
-        let names = "providers: " + (listed.isEmpty ? "none" : listed.joined(separator: ", "))
+        let names = providerNames(providers)
         switch status {
         case .listening(let port)?:
             return DoctorItem(name: "gateway", status: .pass, detail: "listening on 127.0.0.1:\(port); \(names)")
@@ -518,6 +514,15 @@ extension Doctor {
         case nil:
             return DoctorItem(name: "gateway", status: .pass, detail: "no engine running (the gateway starts with it); \(names)")
         }
+    }
+
+    /// `providers: anthropic (key set in 2 companies), groq (no key), lan (no key secret)`.
+    static func providerNames(_ providers: [(id: String, keyCompanies: Int?)]) -> String {
+        let listed = providers.map { p -> String in
+            guard let n = p.keyCompanies else { return "\(p.id) (no key secret)" }
+            return n == 0 ? "\(p.id) (no key)" : "\(p.id) (key set in \(n) compan\(n == 1 ? "y" : "ies"))"
+        }
+        return "providers: " + (listed.isEmpty ? "none" : listed.joined(separator: ", "))
     }
 
     /// `gateway` from the store: the engine's recorded status and every provider's key count. X1-46: the record is trusted only
@@ -530,8 +535,15 @@ extension Doctor {
             let held = Set(try store.secrets(companyId: c.id).filter { !$0.isTest }.map(\.name))
             for p in providers { if let k = p.keySecret, held.contains(k) { counts[p.id, default: 0] += 1 } }
         }
-        return gatewayItem(status: engineRunning(paths: paths) ? try store.gatewayStatus() : nil,
-                           providers: providers.map { (id: $0.id, keyCompanies: $0.keySecret == nil ? nil : counts[$0.id] ?? 0) })
+        let listed = providers.map { (id: $0.id, keyCompanies: $0.keySecret == nil ? nil : counts[$0.id] ?? 0) }
+        guard engineRunning(paths: paths) else { return gatewayItem(status: nil, providers: listed) }
+        guard let status = try store.gatewayStatus() else {
+            // X1-51: held with nothing recorded: an engine records its gateway as it starts, so this is one starting or another
+            // operation that takes the lock (a restore, a provider probe, a dev scenario).
+            return DoctorItem(name: "gateway", status: .pass,
+                              detail: "the engine or another Brahma operation holds the data home (no gateway recorded); \(providerNames(listed))")
+        }
+        return gatewayItem(status: status, providers: listed)
     }
 
     /// Whether an engine holds the data home's lock (as `BackupService.planRestore` checks it; nothing is held after this). A

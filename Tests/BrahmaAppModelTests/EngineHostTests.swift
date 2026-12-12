@@ -100,6 +100,28 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
         #expect(h1.status == .stopped && h2.status == .stopped)
     }
 
+    /// X1-51: a lock held only for an instant at the engine's start (the doctor's probe of it, a restore's plan) is asked once
+    /// more after a short wait, so the app's engine still starts; a lock still held after the retry leaves it external.
+    @Test func startRetriesABrieflyHeldLock() async throws {
+        let (store, paths) = try makeHome()
+        final class Held: @unchecked Sendable { var lock: OrchestratorLock? }
+        let probe = Held()
+        probe.lock = try OrchestratorLock.acquire(paths: paths)
+        let release = Task.detached { try? await Task.sleep(for: .milliseconds(80)); probe.lock = nil }
+        let h = host(paths, store)
+        await h.start(tools: tools)
+        #expect(h.status == .embedded, "\(h.status)")
+        await release.value
+        await h.stop()
+        // The shared helper: a lock held throughout is still refused after the retry.
+        let (_, other) = try makeHome()
+        let holder = try OrchestratorLock.acquire(paths: other)
+        await #expect(throws: OrchestratorLockError.alreadyRunning) {
+            _ = try await OrchestratorLock.acquireForEngine(paths: other, retryAfter: .milliseconds(20))
+        }
+        withExtendedLifetime(holder) {}
+    }
+
     @Test func externalTakesOverWhenLockFrees() async throws {
         let (store, paths) = try makeHome()
         let h1 = host(paths, store), h2 = host(paths, store)

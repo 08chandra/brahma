@@ -24,6 +24,9 @@ import GRDB
         #expect(idle.detail == "no engine running (the gateway starts with it); " + providers, "\(idle.detail)")
         // The record is read while an engine holds the data home's lock.
         var engine: OrchestratorLock? = try OrchestratorLock.acquire(paths: paths)
+        // X1-51: held with nothing recorded (an engine starting, or a restore or probe holding the lock): named as either.
+        #expect(try item() == DoctorItem(name: "gateway", status: .pass,
+                                         detail: "the engine or another Brahma operation holds the data home (no gateway recorded); " + providers))
         try store.setGatewayStatus(.listening(port: 51234))
         #expect(try item() == DoctorItem(name: "gateway", status: .pass, detail: "listening on 127.0.0.1:51234; " + providers))
         try store.setGatewayStatus(.notRunning("the model gateway did not start: bind refused"))

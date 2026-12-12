@@ -44,7 +44,7 @@ struct Run: AsyncParsableCommand {
         }
         let lock: OrchestratorLock
         do {
-            lock = try OrchestratorLock.acquire(paths: paths)
+            lock = try await OrchestratorLock.acquireForEngine(paths: paths)   // X1-51: one short retry
         } catch OrchestratorLockError.alreadyRunning {
             throw fail("another Brahma engine (the Brahma app or 'brahma run') is already using \(paths.home.path)")
         }
