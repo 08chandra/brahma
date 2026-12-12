@@ -212,7 +212,35 @@ import Darwin
     }
 
 
+    /// S9b fix round 1 (Ruling S9b-R1): the smoke's route and subjects are resolved before the deploy step, so a base no
+    /// transport takes fails the release before anything goes live (no deploy step runs, nothing is smoked).
+    @Test func smokeRouteRefusedBeforeDeploy() async throws {
+        let fx = try ReleaseExecutorTests.Fx(configure: { $0.server = URL(string: "https://10.0.0.1") })
+        let approved = try fx.proposeAndApprove()
+        await fx.advance()
+        let r = try fx.reload(approved)
+        #expect(r.status == .failed && r.failedReason == SmokeTransport.refusal, "\(r.status) \(String(describing: r.failedReason))")
+        #expect(r.deployStartedAt == nil, "the site was never touched")
+        #expect(!fx.sandbox.calls.contains { $0.command.contains("/node_modules/.bin/fake deploy ") })
+        #expect(fx.http.requests.isEmpty)
+    }
 
+    /// S9b fix round 1 (Ruling S9b-R1): a rollback whose smoke base no transport takes is refused before its steps run, so
+    /// the rollback never deploys and then fails at its smoke.
+    @Test func rollbackSmokeRouteRefusedBeforeSteps() async throws {
+        let fx = try ReleaseExecutorTests.Fx(configure: { $0.smokesDeployURL = true })
+        let r1 = try fx.proposeAndApprove()
+        await fx.advance()
+        #expect(try fx.reload(r1).status == .deployed)
+        _ = try fx.store.setHosting(companyId: fx.company.id, by: .owner, productionURL: "https://10.0.0.1", now: fx.w.clock.now)
+        _ = try fx.store.requestRollback(companyId: fx.company.id, releaseRef: r1.ref, by: .owner, now: fx.w.clock.now)
+        let smoked = fx.http.requests.count
+        await fx.advance()
+        let back = try fx.reload(r1)
+        #expect(back.rollbackStatus == .failed, "\(String(describing: back.rollbackStatus)) \(back.rollbackOutputTail ?? "")")
+        #expect(!fx.sandbox.calls.contains { $0.command.contains("/node_modules/.bin/fake deploy rollback-") }, "no rollback step ran")
+        #expect(fx.http.requests.count == smoked)
+    }
 
     /// The stage runs only after the build's sweep was clean: none left, or every one killed.
     @Test func uploadStagerRequiresCleanSweep() throws {

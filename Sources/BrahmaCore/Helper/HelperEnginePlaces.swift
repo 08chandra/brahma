@@ -24,7 +24,7 @@ extension Store {
     }
 }
 
-/// The subjects of a helper call that names no place of theirs (Plan S Task S9: `loopbackHTTP`), with the reach
+/// The subjects of a helper call that names no place of theirs (Plan S Task S9: `loopbackHTTP`; S9b-R1: `httpsProbe`), with the reach
 /// `HelperReach.of` built for them in their company's workspace (`Store.companyWorkspace`, Ruling S8-R4). A placeless op
 /// (`HelperOp.placelessOps`) needs no reach, so the factory only checks that the one given is the set's own. No item is looked up for an agent (`itemKeys` empty): a call made with
 /// these subjects names no target, so its reach admits no item place it would need. A company the store does not know gives

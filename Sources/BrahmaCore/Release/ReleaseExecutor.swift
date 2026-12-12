@@ -414,6 +414,12 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         let tools = try await ensureTools(r, adapter: adapter, layout: layout, home: home, logs: logs, environment: toolEnvironment)
         try checkStop(r)
 
+        // S9b fix round 1 (Ruling S9b-R1): the smoke's subjects are resolved, and its base routed when it is known without
+        // the deploy URL (the owner's production URL; a fixed server), before anything goes live: a refusal here leaves the
+        // site untouched.
+        let via = try smokeHelper(r, stage: "smoke")
+        if let known = adapter.smokeBase(settings, deployURL: nil) { _ = try smokeTransport(base: known, stage: "smoke") }
+
         // 7. Deploy. The token is read, and shown to be redactable, before `deploying` is committed (fix I1): nothing a
         // token step prints reaches a log or the database unless the redactor demonstrably replaces this exact value (no
         // secrets reload pending, none failed, the value long enough to be redacted). Otherwise nothing is deployed.
@@ -477,8 +483,8 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         }
         try checkStop(r)
         // Plan S Task S9b: through the helper, routed by the base (an https host through the egress proxy, or the dev host),
-        // as the release's subjects resolved once from the release record (B12).
-        let (transport, via) = try smokeRoute(r, base: base, stage: "smoke")
+        // as the release's subjects resolved once from the release record (B12), before the deploy.
+        let transport = try smokeTransport(base: base, stage: "smoke")
         let (sleep, requests, expectText) = (self.sleep, r.siteSmoke, r.siteExpectText)
         let smoked = try await stoppable(r) {
             await DeploySmoke.run(base: base, requests: requests, expectText: expectText, transport: transport, via: via, sleep: sleep)
@@ -500,14 +506,18 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     }
 
     /// Plan S Task S9b: a deployed-site smoke's route (`SmokeTransport.route`: any base but an https host or the engine's
-    /// dev host fails the stage before a helper starts) and its helper subjects, resolved once from the release record
-    /// (`resolve(holding: .release(r))`: the proposer, while the stored release still matches; else the integrity refusal).
-    private func smokeRoute(_ r: Release, base: URL, stage: String) throws -> (SmokeTransport, SmokeHelper) {
-        let transport: SmokeTransport
+    /// dev host fails the stage before a helper starts).
+    private func smokeTransport(base: URL, stage: String) throws -> SmokeTransport {
         switch SmokeTransport.route(base: base) {
-        case .allow(let routed, _): transport = routed
+        case .allow(let routed, _): return routed
         case .deny(let why): throw Failure(stage: stage, detail: "smoke base", reason: why)
         }
+    }
+
+    /// Plan S Task S9b: a deployed-site smoke's helper subjects, resolved once from the release record
+    /// (`resolve(holding: .release(r))`: the proposer, while the stored release still matches; else the integrity refusal),
+    /// before the deploy or rollback steps run (S9b fix round 1).
+    private func smokeHelper(_ r: Release, stage: String) throws -> SmokeHelper {
         let principals: PrincipalSet
         switch PrincipalResolver(store: store, ceiling: ceiling).resolve(holding: .release(r)) {
         case .allow(let resolved, _): principals = resolved.principals
@@ -517,7 +527,7 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         do { subjects = try HelperSubjects.forPlacelessCall(principals, store: store) } catch {
             throw Failure(stage: stage, detail: "helper subjects", reason: "the release's smoke subjects could not be resolved (\(Self.text(error)))")
         }
-        return (transport, SmokeHelper(helper: helper, subjects: subjects))
+        return SmokeHelper(helper: helper, subjects: subjects)
     }
 
     private static let mismatch = Failure(stage: "integrity", detail: "the hosting settings or the stored plan changed since approval",
@@ -715,6 +725,10 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         let toolEnvironment = ChildEnvironment.make(base: environment, extra: ["BRAHMA_AGENT_ID": "release"], purpose: .check)
         let tools = try await ensureTools(r, adapter: adapter, layout: layout, home: home, logs: logs, environment: toolEnvironment)
         try checkStop(r)
+        // S9b fix round 1 (Ruling S9b-R1): the smoke's subjects, and its base when known without a deploy URL, before any
+        // rollback step: a refusal here rolls nothing back.
+        let via = try smokeHelper(r, stage: "rollback")
+        if let known = adapter.smokeBase(settings, deployURL: nil) { _ = try smokeTransport(base: known, stage: "rollback") }
         let token = try await readToken(r, plan: plan, stage: "rollback", again: "request the rollback again")
 
         var tail = ""
@@ -759,7 +773,7 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             throw Failure(stage: "rollback", detail: "no URL", reason: Self.noSmokeBase("rollback"))
         }
         try checkStop(r)
-        let (transport, via) = try smokeRoute(r, base: base, stage: "rollback")
+        let transport = try smokeTransport(base: base, stage: "rollback")
         let (sleep, requests) = (self.sleep, settings.smoke)
         let smoked = try await stoppable(r) {
             await DeploySmoke.run(base: base, requests: requests, expectText: nil, transport: transport, via: via, sleep: sleep)

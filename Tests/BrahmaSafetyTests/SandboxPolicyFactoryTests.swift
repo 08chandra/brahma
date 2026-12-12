@@ -244,6 +244,19 @@ import Foundation
                 Issue.record("httpsProbe took \(scope)"); continue
             }
         }
+        // S9b fix round 1 (Ruling S9b-R1): `httpsProbe` is placeless, as `loopbackHTTP` is: it reads no place of its
+        // subjects (its target is bound by the one-host policy, the egress proxy and the owner-approved release record),
+        // so any subjects (an unknown member included) get the same policy with no reach, and a target named is refused.
+        #expect(HelperOp.placelessOps == [.loopbackHTTP, .httpsProbe])
+        for subjects in [Self.set([.unknown(reason: "ghost-agent")]), Self.sandboxedSet, Self.set([.owner(companyId: "c1")])] {
+            #expect(Self.sandboxed(Self.decide(.helper(.httpsProbe), try places(.httpsProbe), principals: subjects,
+                                               network: .fixed(["site.example"]))) == one, "\(subjects)")
+            let named = PurposePlaces.helper(op: .httpsProbe, targets: [try t.place(t.ownLab)], call: try t.place(t.call), helperDir: try t.place(t.helperDir))
+            guard case .refused = Self.decide(.helper(.httpsProbe), named, principals: subjects, network: .fixed(["site.example"]),
+                                              reach: Self.agentReach(t, try t.place(t.workspace))) else {
+                Issue.record("an httpsProbe call named a target"); continue
+            }
+        }
         var loopbackAndDomain = NetworkScope.loopback(4100); loopbackAndDomain.allowedDomains = ["site.example"]
         for op in HelperOp.allCases where op != .httpsProbe {
             let scope = op == .loopbackHTTP || op == .selftest ? loopbackAndDomain : NetworkScope.fixed(["site.example"])
