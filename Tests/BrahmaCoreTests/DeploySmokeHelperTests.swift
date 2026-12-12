@@ -246,6 +246,14 @@ import Darwin
         #expect(ok, "\(results)")
     }
 
+    /// S9b fix round 2: curl's exit 56 says only that receiving failed: the connection failed or the proxy refused it.
+    @Test func exit56SaysConnectionOrProxy() {
+        let (response, body) = HTTPSProbeOp.answer(HTTPSProbeOp.Ran(status: 56, body: Data()), headers: nil)
+        #expect(body == nil && response.status == nil)
+        #expect(response.error == HTTPSProbeOp.privateHostText)
+        #expect(HTTPSProbeOp.privateHostText.hasPrefix("the connection failed or the egress proxy refused it"))
+    }
+
     /// S9b fix round 1: a build whose runner sweeps its run (Seatbelt) but reported no sweep is not staged (fail closed):
     /// nothing is uploaded or deployed.
     @Test func sweepingBuildWithNoReportIsNotStaged() async throws {

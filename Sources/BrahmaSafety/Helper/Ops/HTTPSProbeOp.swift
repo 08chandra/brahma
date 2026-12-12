@@ -86,9 +86,10 @@ public enum HTTPSProbeOp {
     /// `maxRequests` of these).
     public static let requestWorstCase: Duration = HelperLimits.LoopbackHTTP.requestTimeout + .seconds(4)
 
-    /// The error of a request the proxy refused (curl exit 56 on the `CONNECT`: the host is not the allowed one, or it
-    /// resolves to a private, loopback or link-local address).
-    public static let privateHostText = "the egress proxy refused the site (its name is not the allowed host, or it resolves to a private, loopback or link-local address)"
+    /// The error of curl's exit 56 (S9b fix round 2: it says no more than that receiving failed): the connection failed, or
+    /// the proxy refused the `CONNECT` (the host is not the allowed one, or it resolves to a private, loopback or link-local
+    /// address).
+    public static let privateHostText = "the connection failed or the egress proxy refused it (the name may not be the allowed host, or may resolve to a private, loopback or link-local address)"
 
     /// One curl run as the op sees it: its exit status, the start of its standard output (the body), whether the body went
     /// past `bodyBytes` (then curl was stopped there and its exit status says nothing), and how long it took.
