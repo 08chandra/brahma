@@ -1116,6 +1116,17 @@ import Observation
         let error = try #require(hb.error)
         #expect(!error.contains(Self.searchValue), Comment(rawValue: error))
     }
+
+    // MARK: Ruling FW-B6-11 (4): a memory-wide hit whose ref doesn't draw as itself is dropped
+
+    @Test func memoryWideHitWithAHiddenCharacterInItsRefIsDropped() {
+        let gate = GlobalSearch.TextGate(knownValues: [])
+        let bidi = MemoryHit(docId: 2, ref: "res:docs/notes\u{202E}fdp.exe", source: .resource, title: "Notes", snippet: nil,
+                             level: .full, tainted: false, taintReason: nil, authorId: nil, itemId: nil, updatedAt: Date(), score: 1)
+        let spaced = Self.kbHit("kb:ops/a  b")
+        let clean = Self.kbHit("kb:ops/notes")
+        #expect(SearchModel.drawable([bidi, spaced, clean], gate: gate).map(\.ref) == ["kb:ops/notes"])
+    }
 }
 
 /// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.

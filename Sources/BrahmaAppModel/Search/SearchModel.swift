@@ -97,10 +97,8 @@ public final class SearchModel {
         let index = MemoryIndex(store: store)
         let now = Store.now()
         return try groupSources.compactMap { group in
-            let hits = try index.gatedSearch(companyId: companyId, scope: .owner, query: query, sources: group.sources,
-                                             limit: groupLimit, now: now, gate: gate)
-                // The ref is drawn verbatim and is what opens the hit: one holding a value drops the hit.
-                .filter { !gate.holdsSecret($0.ref) && gate.final($0.ref, max: Int.max) != nil }
+            let hits = drawable(try index.gatedSearch(companyId: companyId, scope: .owner, query: query, sources: group.sources,
+                                                      limit: groupLimit, now: now, gate: gate), gate: gate)
                 .map { hit in
                 var h = hit
                 h.title = HandbookPresentation.shown(hit.title, gate: gate)
@@ -110,6 +108,13 @@ public final class SearchModel {
             }
             return hits.isEmpty ? nil : SearchGroup(title: group.title, hits: Array(hits.prefix(groupLimit)))
         }
+    }
+
+    /// The hits whose ref the view may draw verbatim (it is also what opens the hit): one holding a value is dropped, and
+    /// (Ruling FW-B6-11 (4)) so is one whose display form differs from it (a hidden or bidi character, odd white space),
+    /// so the drawn ref is always exactly the gated final string.
+    nonisolated static func drawable(_ hits: [MemoryHit], gate: GlobalSearch.TextGate) -> [MemoryHit] {
+        hits.filter { !gate.holdsSecret($0.ref) && gate.final($0.ref, max: Int.max) == $0.ref && !InvisibleMarkers.holdsHidden($0.ref) }
     }
 
     private nonisolated static func search(store: Store, companyId: String, query: String) throws -> [SearchHit] {
