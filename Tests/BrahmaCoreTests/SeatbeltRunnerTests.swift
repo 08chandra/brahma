@@ -823,15 +823,17 @@ struct SeatbeltRunnerTests {
         let tag = "\(UInt32.random(in: 0...UInt32.max))"
         let made = "\(temp)/TemporaryDirectory.brahmaNew\(tag)", other = "\(temp)/brahma-tdir-\(tag)"
         let link = "\(temp)/TemporaryDirectory.brahmaLnk\(tag)", moved = "\(temp)/TemporaryDirectory.brahmaMv\(tag)"
+        let fifo = "\(temp)/TemporaryDirectory.brahmaFifo\(tag)", sock = "\(temp)/TemporaryDirectory.brahmaSock\(tag)"
         // The owner's in-flight dir, made outside the sandbox.
         let owner = "\(temp)/TemporaryDirectory.brahmaOwn\(tag)", empty = "\(temp)/TemporaryDirectory.brahmaEmp\(tag)"
         let fm = FileManager.default
-        defer { for p in [made, other, link, moved, owner, empty] { try? fm.removeItem(atPath: p) } }
+        defer { for p in [made, other, link, moved, owner, empty, fifo, sock] { try? fm.removeItem(atPath: p) } }
         try fm.createDirectory(atPath: owner, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         try fm.createDirectory(atPath: empty, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         try "keep".write(toFile: owner + "/.keep-directory", atomically: false, encoding: .utf8)
         try "owner-objects".write(toFile: owner + "/inputs-1.LinkFileList", atomically: false, encoding: .utf8)
         let list = owner + "/inputs-1.LinkFileList", keep = owner + "/.keep-directory"
+        let caseOwner = "\(temp)/TEMPORARYDIRECTORY.BRAHMAOWN\(tag)"
         let attacks: [(String, String)] = [
             ("list", "ls '\(owner)'"), ("read", "cat '\(list)'"),
             ("rename-out-file", "mv '\(list)' '\(w.path)/got'"), ("rename-out-dir", "mv '\(owner)' '\(w.path)/gotdir'"),
@@ -841,8 +843,22 @@ struct SeatbeltRunnerTests {
             ("replace-list", "echo e > '\(w.path)/g' && mv -f '\(w.path)/g' '\(list)'"),
             ("replace-empty-dir", "mkdir -p '\(w.path)/d' && /usr/bin/python3 -I -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' '\(w.path)/d' '\(empty)'"),
             ("chmod-dir", "chmod 777 '\(owner)'"), ("chmod-file", "chmod 666 '\(list)'"),
-            ("times", "touch -t 200001010000 '\(list)'"), ("unlink", "rm -f '\(list)'"), ("unlink-keep", "rm -f '\(keep)'"),
+            ("times-dir", "touch -t 200001010000 '\(owner)'"), ("times-keep", "touch -t 200001010000 '\(keep)'"),
+            ("utimensat-dir", "/usr/bin/python3 -I -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' '\(owner)'"),
+            ("utimensat-keep", "/usr/bin/python3 -I -c 'import os,sys; os.utime(sys.argv[1], (1, 1))' '\(keep)'"),
+            ("acl-add", "chmod +a 'everyone deny add_file,delete_child,list,search' '\(owner)'"),
+            ("acl-add-keep", "chmod +a 'everyone deny read' '\(keep)'"), ("acl-strip", "chmod -N '\(owner)'"),
+            ("unlink", "rm -f '\(list)'"), ("unlink-keep", "rm -f '\(keep)'"),
             ("rmdir", "rmdir '\(empty)'"), ("other-name", "mkdir '\(other)'"), ("symlink", "ln -s /etc '\(link)'"),
+            ("fifo", "mkfifo '\(fifo)'"),
+            ("socket", "/usr/bin/python3 -I -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' '\(sock)'"),
+            ("rename-swap", "mkdir -p '\(w.path)/sw' && /usr/bin/python3 -I -c 'import ctypes,sys; sys.exit(ctypes.CDLL(None).renamex_np(sys.argv[1].encode(), sys.argv[2].encode(), 2) != 0)' '\(w.path)/sw' '\(owner)'"),
+            ("hard-link", "echo x > '\(w.path)/hl' && ln '\(w.path)/hl' '\(owner)/.keep-directory2'"),
+            ("hard-link-keepless", "echo x > '\(w.path)/hl2' && ln '\(w.path)/hl2' '\(empty)/.keep-directory'"),
+            ("clone-over-keep", "echo x > '\(w.path)/c' && cp -c '\(w.path)/c' '\(keep)'"),
+            ("plant-keepless", "echo x > '\(empty)/planted'"),
+            ("case-file", "echo x > '\(owner)/INPUTS-1.LINKFILELIST'"), ("case-keep", ": > '\(owner)/.KEEP-DIRECTORY'"),
+            ("case-dir-acl", "chmod +a 'everyone deny list' '\(caseOwner)'"), ("case-dir-unlink", "rm -f '\(caseOwner)/inputs-1.LinkFileList'"),
         ]
         let script = "mkdir '\(made)' && : > '\(made)/.keep-directory' && echo MADE; "
             + attacks.map { "if ( \($0.1) ) >/dev/null 2>&1; then echo 'ALLOWED \($0.0)'; fi; " }.joined() + "true"
@@ -855,6 +871,15 @@ struct SeatbeltRunnerTests {
         #expect((try? fm.contentsOfDirectory(atPath: owner).sorted()) == [".keep-directory", "inputs-1.LinkFileList"])
         #expect(((try? fm.attributesOfItem(atPath: owner)[.posixPermissions]) as? Int) == 0o700)
         #expect(fm.fileExists(atPath: empty) && !fm.fileExists(atPath: link) && !fm.fileExists(atPath: other))
+        #expect((try? fm.contentsOfDirectory(atPath: empty)) == [], "a file was planted in an owner's keep-less dir")
+        #expect(!fm.fileExists(atPath: fifo) && !fm.fileExists(atPath: sock))
+        // No ACL was added, and the times are the owner's.
+        let acl = ExternalTool.run(executable: "/bin/ls", arguments: ["-lde", owner, keep], environment: Self.env, timeout: 30)
+        #expect(!acl.output.contains("deny"), "an ACL was added: \(acl.output)")
+        for p in [owner, keep] {
+            let mtime = (try? fm.attributesOfItem(atPath: p)[.modificationDate] as? Date) ?? .distantPast
+            #expect(mtime.timeIntervalSince1970 > 1_000_000_000, "\(p) times changed: \(mtime)")
+        }
         // Without the toolchain allowances it cannot be created.
         try? fm.removeItem(atPath: made)
         let (_, bare) = try await Self.run(script, Self.policy(writable: [w]))
@@ -1281,14 +1306,15 @@ struct SeatbeltRunnerTests {
         let tdir = "(regex #\"^/private/var/folders/x\\+y/T/TemporaryDirectory\\.[A-Za-z0-9]+(/\\.keep-directory)?$\")"
         let readLine = try #require(text.split(separator: "\n").first { $0.hasPrefix("(allow file-read-data ") })
         let writeLine = try #require(text.split(separator: "\n").first { $0.hasPrefix("(deny file-write* ") })
-        #expect(writeLine.contains(tdir), "\(writeLine)"); #expect(!readLine.contains("TemporaryDirectory"), "\(readLine)")
-        // …and only for creation, right after the write rule (security review of e05e4846).
+        // Not in the write allowance (create-only, fix round 2) nor any read allowance.
+        #expect(!writeLine.contains("TemporaryDirectory"), "\(writeLine)"); #expect(!readLine.contains("TemporaryDirectory"), "\(readLine)")
+        // …only for creation, right after the write rule (security reviews of e05e4846 and 92ce3ba5).
         let anyTdir = "(regex #\"^/private/var/folders/x\\+y/T/TemporaryDirectory\\.\")"
-        let denies = ["(deny file-write-data file-write-unlink file-write-mode file-write-owner file-write-flags file-write-xattr file-write-times \(anyTdir))",
+        let denies = ["(allow file-write-create \(tdir))", "(deny file-write-data file-write-unlink file-write-mode file-write-owner file-write-flags file-write-xattr file-write-times \(anyTdir))",
                       "(deny file-write-create (require-all \(anyTdir) (require-not (require-any (vnode-type DIRECTORY) (vnode-type REGULAR-FILE)))))"]
         let all = text.split(separator: "\n").map(String.init)
         let wi = try #require(all.firstIndex { $0.hasPrefix("(deny file-write* ") })
-        #expect(Array(all[(wi + 1)...].prefix(2)) == denies, "\(all[(wi + 1)...].prefix(2))")
+        #expect(Array(all[(wi + 1)...].prefix(3)) == denies, "\(all[(wi + 1)...].prefix(3))")
         #expect(text.contains("(subpath \"/private/var/folders/x+y/C/com.apple.DeveloperTools\")"))
         #expect(!text.contains("C/clang"), "the default module cache is not readable (fix round 3)")
         #expect(!text.contains("Library/Caches/org.swift.swiftpm"), "the owner's SwiftPM cache is not readable (fix round 3)")

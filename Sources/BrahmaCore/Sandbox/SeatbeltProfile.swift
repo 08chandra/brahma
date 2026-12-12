@@ -14,6 +14,7 @@ import Foundation
 /// (deny file-read* file-read-data (subpath "<each protected>") (subpath "<each other company workspace>"))
 /// (deny file-write* (require-not (require-any (subpath "<each writable>") <toolchain writes>
 ///     (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))))
+/// (allow file-write-create (regex #"^<T>/TemporaryDirectory\.[A-Za-z0-9]+(/\.keep-directory)?$"))         ; toolchain only
 /// (deny file-write-data file-write-unlink … (regex #"^<T>/TemporaryDirectory\."))                            ; toolchain only
 /// (deny file-write-create (require-all (regex #"^<T>/TemporaryDirectory\.") <not a directory or regular file>)) ; toolchain only
 /// (deny file-link (require-not (require-any (subpath "<each writable>"))))                              ; fix round 5
@@ -96,30 +97,34 @@ public enum SeatbeltProfile {
     /// save its PIF cache. Residual: the owner's own builds by the same tools stage there too.
     static let toolchainTempEntries = ["xcrun_db", "TemporaryItems/NSIRD_(swift-(build|package|test|run)|xcodebuild|SWBBuildService)_"]
 
-    /// SwiftBuild's per-link scratch directory (fix round 1 of the Xcode toolchain fix, security review of e05e4846). Swift
-    /// 6.4's build system (behind the SwiftPM front ends and xcodebuild, under CLT and Xcode alike) runs
+    /// SwiftBuild's per-link scratch directory (fix rounds 1 and 2 of the Xcode toolchain fix, security reviews of e05e4846
+    /// and 92ce3ba5). Swift 6.4's build system (behind the SwiftPM front ends and xcodebuild, under CLT and Xcode alike) runs
     /// `mkdtemp("<T>/TemporaryDirectory.XXXXXX")` and creates an empty `.keep-directory` in it at every link step, in `<T>`
     /// whatever TMPDIR says (Foundation's `NSTemporaryDirectory()` ignores TMPDIR on Darwin, and no environment variable moves
     /// it, probed). If that is denied the link fails with a bare `error: permissionDenied`.
     ///
     /// Many tools share this name pattern: the owner's builds leave thousands of these dirs in `<T>`, some holding
-    /// `*.LinkFileList` and sources. Their names can be guessed by `stat` (APFS is case-insensitive). So the check gets
-    /// only what SwiftBuild needs, and nothing that touches an existing entry:
-    /// - creating a new `<T>/TemporaryDirectory.<name>` and a `.keep-directory` directly in one (`toolchainTempCreateEntries`,
-    ///   in the write allowance; never in a read allowance, so no such dir can be listed or read);
-    /// - `toolchainTempCreateDenies`: no write-data (no truncate, append or overwrite of an existing `.keep-directory`),
-    ///   unlink (no rename-out of an owner file or dir, no rename-in replacing one), mode, owner, flags, xattr or times
-    ///   under any `<T>/TemporaryDirectory.*`, and no creation there of anything but a directory or a regular file (no
-    ///   symlinks).
-    /// Remaining residual: a check can create new, empty, agent-named `TemporaryDirectory.*` dirs, or move one of its own
-    /// trees into `<T>` under a fresh name. It cannot change either afterwards. No owner tool opens a name it did not mkdtemp
-    /// itself (mkdtemp fails on an existing name). Probed live: a real `swift build` still links under these rules.
+    /// `*.LinkFileList` and sources. Their names can be guessed by `stat`. So the check may only CREATE these names, and
+    /// nothing touches an existing entry (`toolchainTempCreateRules`, after the write rule; these names are not in the write
+    /// allowance or any read allowance):
+    /// - `(allow file-write-create …)` for a new `<T>/TemporaryDirectory.<name>` and a `.keep-directory` directly in one.
+    ///   Every other write operation on them (data, unlink, rename, mode, ACL, owner, flags, xattr, times) stays denied by
+    ///   the write rule. The explicit deny of the common ones is a second layer;
+    /// - nothing but a directory or a regular file may be created there (no symlink, fifo or socket).
+    /// Case-insensitive matching (APFS) is harmless: `TEMPORARYDIRECTORY.x` matches the regexes no differently from the
+    /// spelling the owner's tools use, and the denies cover every spelling the allowance does.
+    /// Residual: a check can create new `TemporaryDirectory.*` entries, or move or clone its own files and trees in under
+    /// a fresh name (and write into a file through the descriptor that created it). It cannot read, change or delete
+    /// them afterwards, so they pile up in `<T>` as litter, like the owner's own builds' leftovers. No owner tool opens a
+    /// name it did not mkdtemp itself (mkdtemp fails on an existing name). Follow-up (not done): an engine sweep of
+    /// check-created entries. Probed live: a real `swift build` and xcodebuild still link under these rules.
     static let toolchainTempCreateEntries = ["TemporaryDirectory\\.[A-Za-z0-9]+(/\\.keep-directory)?$"]
 
-    /// The rules after the write allowance that keep `toolchainTempCreateEntries` to creation only (`t` is `<T>`, escaped).
-    static func toolchainTempCreateDenies(_ t: String) -> [String] {
+    /// The rules after the write rule that allow `toolchainTempCreateEntries` for creation only (`t` is `<T>`, escaped).
+    static func toolchainTempCreateRules(_ t: String) -> [String] {
         let any = "(regex #\"^\(t)/TemporaryDirectory\\.\")"
-        return ["(deny file-write-data file-write-unlink file-write-mode file-write-owner file-write-flags file-write-xattr "
+        return ["(allow file-write-create " + toolchainTempCreateEntries.map { "(regex #\"^\(t)/\($0)\")" }.joined(separator: " ") + ")",
+                "(deny file-write-data file-write-unlink file-write-mode file-write-owner file-write-flags file-write-xattr "
                     + "file-write-times \(any))",
                 "(deny file-write-create (require-all \(any) (require-not (require-any (vnode-type DIRECTORY) (vnode-type REGULAR-FILE)))))"]
     }
@@ -163,7 +168,7 @@ public enum SeatbeltProfile {
 
         var reads = (readable + writable).map(subpath)
         var writes: [String] = []
-        var tempCreateDenies: [String] = []
+        var tempCreateRules: [String] = []
         if policy.toolchain {
             reads += toolchainHomeReads.map { subpath(home + "/" + $0) }
             reads.append(subpath(r(URL(fileURLWithPath: "/Applications/Xcode.app"))))
@@ -179,9 +184,8 @@ public enum SeatbeltProfile {
                 writes.insert(contentsOf: temps, at: 0)
                 reads += temps
                 // SwiftBuild's per-link `TemporaryDirectory.<random>`: created only, never read, never changed (the
-                // denies after the write rule).
-                writes += toolchainTempCreateEntries.map { "(regex #\"^\(regexEscape(temp))/\($0)\")" }
-                tempCreateDenies = toolchainTempCreateDenies(regexEscape(temp))
+                // rules after the write rule).
+                tempCreateRules = toolchainTempCreateRules(regexEscape(temp))
             }
         }
         if !reads.isEmpty { lines.append("(allow file-read-data " + unique(reads).joined(separator: " ") + ")") }
@@ -225,7 +229,7 @@ public enum SeatbeltProfile {
         let allowedWrites = writable.map(subpath) + writes + ["(literal \"/dev/null\")", "(literal \"/dev/tty\")",
                                                              "(literal \"/dev/dtracehelper\")", "(regex #\"^/dev/fd/\")"]
         lines.append("(deny file-write* (require-not (require-any " + allowedWrites.joined(separator: " ") + ")))")
-        lines += tempCreateDenies
+        lines += tempCreateRules
         // A hard link would give a file the command cannot read a readable name inside a writable entry, and a clone
         // (`clonefile`, `cp -c`) a single-link copy of it that passes the engine's `EngineFiles.copyProblem`. Seatbelt already
         // refuses both for a source the command may not read (probed, fix round 5); this says so explicitly. A hard link is
