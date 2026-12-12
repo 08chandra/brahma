@@ -211,6 +211,19 @@ import Darwin
         #expect(fx.http.requests.isEmpty)
     }
 
+    /// S9b fix round 1: a build whose runner sweeps its run (Seatbelt) but reported no sweep is not staged (fail closed):
+    /// nothing is uploaded or deployed.
+    @Test func sweepingBuildWithNoReportIsNotStaged() async throws {
+        let fx = try ReleaseExecutorTests.Fx()
+        fx.sandbox.sweepsWithoutReport = true
+        let approved = try fx.proposeAndApprove()
+        await fx.advance()
+        let r = try fx.reload(approved)
+        #expect(r.status == .failed && r.failedReason == UploadStager.uncleanBuild, "\(r.status) \(String(describing: r.failedReason))")
+        #expect(r.deployStartedAt == nil)
+        #expect(!fx.sandbox.calls.contains { $0.command.contains("/node_modules/.bin/fake deploy ") })
+        #expect(!FileManager.default.fileExists(atPath: try fx.upload().appending(path: "dist/index.html").path))
+    }
 
     /// S9b fix round 1 (Ruling S9b-R1): the smoke's route and subjects are resolved before the deploy step, so a base no
     /// transport takes fails the release before anything goes live (no deploy step runs, nothing is smoked).

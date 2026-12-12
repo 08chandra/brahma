@@ -120,12 +120,16 @@ public protocol SandboxedProcess: Sendable {
     /// or not), once it has run (after `terminate` returns); nil while it runs, and for a runner that sweeps nothing (a Full
     /// run's plain group).
     var stragglers: StragglerReport? { get }
+    /// S9b fix round 1: whether its runner sweeps its run (Seatbelt's does), so a nil `stragglers` after `terminate` is a
+    /// sweep that never reported, never a clean one (the release's stage then fails closed).
+    var sweepsItsRun: Bool { get }
 }
 
 extension SandboxedProcess {
     public var leaderStart: Double? { nil }
     public func sharesRun(_ pid: Int32) -> Bool { false }
     public var stragglers: StragglerReport? { nil }
+    public var sweepsItsRun: Bool { false }
 }
 
 /// What every sandboxed command is kept from, whatever its policy: the owner's home (except what the policy reads or writes

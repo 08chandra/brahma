@@ -32,6 +32,8 @@ final class FakeSandbox: SandboxedRunner, UnsandboxedRunning, @unchecked Sendabl
     private var recorded: [Call] = []
     /// When set, `spawn` throws it (after recording the call).
     var spawnError: (any Error)?
+    /// S9b fix round 1: the processes `spawn` starts say they sweep their run (as Seatbelt's do) yet report no sweep.
+    var sweepsWithoutReport = false
 
     private var spawned: [Int32] = []
 
@@ -143,7 +145,7 @@ final class FakeSandbox: SandboxedRunner, UnsandboxedRunning, @unchecked Sendabl
         let child = try ProcessGroupChild.spawn(executable: "/bin/sh", arguments: ["/bin/sh", "-c", command], environment: environment,
                                                 workingDirectory: cwd, output: file)
         lock.withLock { spawned.append(child.pid) }
-        let process = FakeSandboxProcess(child: child)
+        let process = FakeSandboxProcess(child: child, sweepsItsRun: sweepsWithoutReport)
         started(call)
         return process
     }
@@ -153,11 +155,14 @@ final class FakeSandbox: SandboxedRunner, UnsandboxedRunning, @unchecked Sendabl
 /// reaps it (`ProcessGroupChild.finish`), so no signal is ever sent after the reap.
 final class FakeSandboxProcess: SandboxedProcess, @unchecked Sendable {
     let child: ProcessGroupChild
+    /// S9b fix round 1: it says it sweeps its run (with no report: `stragglers` stays nil).
+    let sweepsItsRun: Bool
     private let lock = NSLock()
     private var reaped = false
 
-    init(child: ProcessGroupChild) {
+    init(child: ProcessGroupChild, sweepsItsRun: Bool = false) {
         self.child = child
+        self.sweepsItsRun = sweepsItsRun
         Thread.detachNewThread { [self] in   // scope-escape: the reaper only waits on the child; no scratch dirs
             child.finish()
             lock.withLock { reaped = true }

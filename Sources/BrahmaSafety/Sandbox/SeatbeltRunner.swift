@@ -252,6 +252,12 @@ public struct StragglerReport: Sendable {
     public var inconclusive: Bool { result.inconclusive }
 }
 
+extension StragglerReport {
+    /// S9b fix round 1: the report of a sweep that never reported (a run whose runner sweeps, with no report after its
+    /// `terminate`): inconclusive, as an unreadable process table is, so whatever it gates fails closed.
+    public static let unreported = StragglerReport(checkout: nil, result: SweepResult(killed: [], survivors: [], tableUnreadable: true))
+}
+
 /// A process `SeatbeltRunner.spawn` started (the leader of its own group). A reaper thread waits for the leader without
 /// reaping it, sweeps what is left of its group, then reaps it; every signal goes through `ProcessGroupChild`, so none is
 /// ever sent after the reap.
@@ -287,6 +293,8 @@ public final class SeatbeltProcess: SandboxedProcess, @unchecked Sendable {
 
     /// Plan S Task S9b: the sweep's report once the reaper ran it.
     public var stragglers: StragglerReport? { sweepLock.withLock { swept } }
+    /// S9b fix round 1: the reaper sweeps the run (its report is set before `terminate` returns).
+    public var sweepsItsRun: Bool { true }
 
     public func sharesRun(_ pid: Int32) -> Bool { pid > 1 && pid != getpid() && SandboxProbe(machMarker: marker).classify(pid) == .mine }
 

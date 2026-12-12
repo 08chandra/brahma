@@ -895,7 +895,9 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             try? await AwakeTime.sleep(for: stepPoll)
         }
         await process.terminate(grace: .seconds(EmergencyStop.grace))
-        sweeps[r.id] = process.stragglers
+        // S9b fix round 1: a run whose runner sweeps (Seatbelt) and reported nothing after `terminate` fails closed (an
+        // inconclusive sweep); nil only for a runner that sweeps nothing (a Full build's plain group).
+        sweeps[r.id] = process.sweepsItsRun ? (process.stragglers ?? .unreported) : process.stragglers
         groups.forget(record, pid: process.pid)
         processes.remove(process.pid)
         running[r.id] = nil
