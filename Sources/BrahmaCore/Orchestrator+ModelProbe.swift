@@ -67,7 +67,7 @@ extension Orchestrator {
                 return
             }
             guard passed else { scheduleCanary(key); return }
-            modelProbeCanaryWait = nil
+            endModelProbeCanaryWait()
         }
         let request: ModelProbeRequest
         do {

@@ -687,6 +687,7 @@ extension Store {
 
     /// The gateway refused `provider/model` as unpriced at `at` (the latest refusal per model is kept).
     public func recordUnpricedRefusal(provider: String, model: String, at: Date) throws {
+        try ProcessRole.refuseInAgentProcess()  // T17 fix round 1: the engine's record, never an agent's (Ruling C6-4)
         try writer.write { db in
             try db.execute(sql: "INSERT OR REPLACE INTO gatewayUnpriced (provider, model, at) VALUES (?, ?, ?)", arguments: [provider, model, at])
         }

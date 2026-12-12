@@ -179,6 +179,9 @@ extension Orchestrator {
                 return
             }
             if modelProbeCanaryBlockLogged != nil { clearModelProbeBlock() }
+        } else if key == modelProbeCanaryWait, modelProbeCanaryBlockLogged != nil {
+            // X1-47: agents wait on the same key, so its canary runs whatever the block: the recorded hold is moot.
+            clearModelProbeBlock()
         }
         if let failed = canaryFailedAt[key.text],
            AwakeTime.uptime() - failed < Self.canaryRetryDelay(retryAfter: gate.retryAfter, failures: canaryFailures[key.text] ?? 1) { return }
@@ -208,6 +211,13 @@ extension Orchestrator {
     func clearModelProbeBlock() {
         modelProbeCanaryBlockLogged = nil
         do { try store.setModelProbeBlocked(nil) } catch { log("model probe: the smoke canary's hold could not be cleared (\(error))") }
+    }
+
+    /// X1-47: the model probes stop waiting on a canary key; a recorded hold (Ruling 85) explained that wait, so it goes with it
+    /// (otherwise `brahma providers probe --wait` would keep stopping on it until the engine restarted).
+    func endModelProbeCanaryWait() {
+        modelProbeCanaryWait = nil
+        clearModelProbeBlock()
     }
 
     func canaryStopped(_ key: SandboxCanaryKey) {
@@ -258,7 +268,7 @@ extension Orchestrator {
             canaryWaiting = canaryWaiting.filter { $0.value != key }
             canarySettings[key.text] = nil
             canaryGatewayRoutes[key.text] = nil
-            if modelProbeCanaryWait == key { modelProbeCanaryWait = nil }  // the next probe asks for the current key
+            if modelProbeCanaryWait == key { endModelProbeCanaryWait() }  // the next probe asks for the current key
             pruneCanaryFailures()
         }
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }

@@ -101,6 +101,24 @@ import GRDB
         #expect(why.stdout.contains("@eng-6 waits: model openrouter/evil ]0;pwned  is textOnly (tools 3/20, needs 19)\n"), "\(why.stdout)")
         for line in expected where !line.hasPrefix("@eng-6") { #expect(why.stdout.contains(line + "\n"), "\(why.stdout)") }
     }
+
+    /// T17 fix round 1: `brahma status` prints the first reason, so the gateway lines come after every reason that existed before
+    /// (here an approved Ultra run that waits): a state that had a first line keeps it.
+    @Test func gatewayLinesComeAfterTheExistingReasons() throws {
+        let store = try Store.inMemory()
+        let c = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+        let now = Date()
+        let eng = try store.hire(companyId: c.id, name: "eng-1", role: "eng", model: "sonnet")
+        _ = try store.transition(agentId: eng.id, to: .ready, now: now)
+        try Self.route(store, c, eng, "groq", "llama-x")
+        let item = try store.createWorkItem(companyId: c.id, by: .owner,
+                                            draft: WorkItemDraft(type: .task, title: "Big one", priority: 2, parentId: nil, status: .ready))
+        try store.writer.write { db in try db.execute(sql: "UPDATE workItem SET intensity = 'ultra' WHERE id = ?", arguments: [item.id]) }
+        let reasons = try store.stallReport(companyId: c.id, now: now).reasons
+        try #require(reasons.contains { $0.hasPrefix("Ultra for ") } && reasons.contains { $0.hasPrefix("@eng-1 waits: ") }, "\(reasons)")
+        #expect(reasons.first?.hasPrefix("Ultra for ") == true, "\(reasons)")
+        #expect(reasons.last?.hasPrefix("@eng-1 waits: ") == true, "\(reasons)")
+    }
 }
 
 private extension Calendar {

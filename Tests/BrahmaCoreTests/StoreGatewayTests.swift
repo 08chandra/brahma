@@ -504,6 +504,19 @@ import GRDB
         #expect(outcome.warnings.contains { $0.contains("Acme: unattended subscription runs kept at off") }, "\(outcome.warnings)")
     }
 
+    /// X1-46 (T17 fix round 1): a snapshot taken while an engine ran holds that engine's gateway record; the restore clears it,
+    /// so the doctor never reports a gateway that is not there.
+    @Test func restoreClearsTheGatewayRecord() throws {
+        let env = try BackupEnv()
+        try env.store.setGatewayStatus(.listening(port: 51234))
+        let service = env.service()
+        let snapshot = try service.snapshot(reason: .manual)
+        try env.store.close()
+        _ = try service.restore(try service.planRestore(snapshot: snapshot))
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        #expect(try restored.gatewayStatus() == nil)
+    }
+
     /// Ruling 35: the billing mode has no stricter direction, so a restore keeps the live mode either way, and says so.
     @Test func restoreKeepsTheLiveBillingMode() throws {
         let env = try BackupEnv()

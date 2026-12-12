@@ -520,16 +520,29 @@ extension Doctor {
         }
     }
 
-    /// `gateway` from the store: the engine's recorded status and every provider's key count.
-    public static func gatewayItem(store: Store) throws -> DoctorItem {
+    /// `gateway` from the store: the engine's recorded status and every provider's key count. X1-46: the record is trusted only
+    /// while an engine holds the data home's `OrchestratorLock` (`paths`); when the lock can be taken no engine runs, whatever
+    /// a crashed, killed or failed-to-start engine (or a restored snapshot) left recorded, and the item says so.
+    public static func gatewayItem(store: Store, paths: BrahmaPaths) throws -> DoctorItem {
         let providers = try store.providers()
         var counts: [String: Int] = [:]
         for c in try store.companies() {
             let held = Set(try store.secrets(companyId: c.id).filter { !$0.isTest }.map(\.name))
             for p in providers { if let k = p.keySecret, held.contains(k) { counts[p.id, default: 0] += 1 } }
         }
-        return gatewayItem(status: try store.gatewayStatus(),
+        return gatewayItem(status: engineRunning(paths: paths) ? try store.gatewayStatus() : nil,
                            providers: providers.map { (id: $0.id, keyCompanies: $0.keySecret == nil ? nil : counts[$0.id] ?? 0) })
+    }
+
+    /// Whether an engine holds the data home's lock (as `BackupService.planRestore` checks it; nothing is held after this). A
+    /// lock that cannot be checked counts as held: the engine's own record is then shown, as before X1-46.
+    static func engineRunning(paths: BrahmaPaths) -> Bool {
+        do {
+            _ = try OrchestratorLock.acquire(paths: paths)
+            return false
+        } catch {
+            return true
+        }
     }
 
     /// `model-prices`: `warn` naming every model still unpriced that the gateway refused (`refused`) or a gateway turn's `claude`

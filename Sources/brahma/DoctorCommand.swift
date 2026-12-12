@@ -41,7 +41,12 @@ struct Doctor: AsyncParsableCommand {
         }
         // Plan X1 Task 17: the running engine's gateway and the models it lacks prices for. Printed, not saved with the probe: a
         // gateway that did not start holds only API and routed turns, never the subscription's (no engine hold, no re-probe).
-        let gatewayItems = [try BrahmaCore.Doctor.gatewayItem(store: store), try BrahmaCore.Doctor.modelPricesItem(store: store, now: Date())]
+        // T17 fix round 1: a read error here is a `warn` item, never an abort before the passing doctor clears the hold.
+        func readItem(_ name: String, _ read: () throws -> DoctorItem) -> DoctorItem {
+            do { return try read() } catch { return DoctorItem(name: name, status: .warn, detail: "could not be read: \(error)") }
+        }
+        let gatewayItems = [readItem("gateway") { try BrahmaCore.Doctor.gatewayItem(store: store, paths: paths) },
+                            readItem("model-prices") { try BrahmaCore.Doctor.modelPricesItem(store: store, now: Date()) }]
         for item in gatewayItems {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }

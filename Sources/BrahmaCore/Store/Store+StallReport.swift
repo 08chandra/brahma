@@ -94,14 +94,15 @@ extension Store {
         // Plan X1 Task 14: billing — the provider policy, and every reached cap (`<provider> daily cap reached ($x of $y); resets
         // <time>`), a usage closure of the company's gateway turns.
         report.reasons.append(contentsOf: try billingReasons(companyId: companyId, now: now))
-        // Plan X1 Task 17: each waiting agent's gateway reason (its route's model, the route's caps, api-key's anthropic caps).
-        report.reasons.append(contentsOf: try gatewayWaitReasons(companyId: companyId, now: now))
         // Task 14u (F9): an approved Ultra run that has not started says why.
         let waiting = (try? writer.read { db in try itemsWaitingForUltra(db: db, companyId: companyId) }) ?? []
         if !waiting.isEmpty {
             let why = ultraStatus(companyId: companyId, fingerprint: nil, now: now)
             if !why.isEmpty { report.reasons.append("Ultra for \(waiting.joined(separator: ", ")) waits: \(why.joined(separator: "; "))") }
         }
+        // Plan X1 Task 17: each waiting agent's gateway reason (its route's model, the route's caps, api-key's anthropic caps). Last
+        // (T17 fix round 1): `brahma status` prints the first reason, so every state that had one before keeps it first.
+        report.reasons.append(contentsOf: try gatewayWaitReasons(companyId: companyId, now: now))
         return report
     }
 

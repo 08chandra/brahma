@@ -432,6 +432,11 @@ struct RestoreCarry {
             try Store.ensureOwnerSettings(db)
             try db.execute(sql: "UPDATE ownerSettings SET subscriptionAllowed = 0 WHERE id = 1")
         }
+        // X1-46 (T17 fix round 1): a snapshot taken while an engine ran recorded that engine's gateway; no engine runs during a
+        // restore (it holds the lock), so the record is cleared and the doctor never reports a gateway that is not there.
+        if try db.tableExists("ownerSettings"), try db.columns(in: "ownerSettings").contains(where: { $0.name == "gatewayPort" }) {
+            try db.execute(sql: "UPDATE ownerSettings SET gatewayPort = NULL, gatewayProblem = NULL WHERE id = 1")
+        }
         // Plan X1 (Ruling 35): owner-added providers follow the live set (built-ins are untouched).
         for change in Settings.providerChanges(live: live, restored: try Settings.read(db)) {
             switch change {
@@ -831,8 +836,12 @@ extension RestoreCarry {
             "dayStartDate": "spend pacing (the daily share's baseline)",
             "ownerAwaySince": "the engine's presence reading, taken again every tick",
             "modelProbeBlocked": "the engine's reading of why model probes wait, taken again while they wait",
-            "gatewayPort": "the running engine's gateway, recorded at its start", "gatewayProblem": "the running engine's gateway, recorded at its start",
+            "gatewayPort": "the running engine's gateway, recorded at its start; cleared by a restore (X1-46)",
+            "gatewayProblem": "the running engine's gateway, recorded at its start; cleared by a restore (X1-46)",
         ]
+        // Plan X1 Task 17 (T17 fix round 1, classified): the table `gatewayUnpriced` (the gateway's unpriced-model refusals) and
+        // the column `turn.initModel` (the model a gateway turn's `claude` reported at init) are not security-relevant: they feed
+        // only the doctor's 7-day `model-prices` warning, so they roll back with the snapshot and nothing is carried.
 
         /// Plan X1 (Ruling 35): what a restore changes so the owner-added providers follow the live set — a restored one absent
         /// live is removed (with the routes and caps naming it); one whose endpoint, key name or adapter differs takes the live

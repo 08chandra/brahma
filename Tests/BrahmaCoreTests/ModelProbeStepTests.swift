@@ -614,6 +614,28 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(try rig.store.modelProbeBlocked() == nil)
     }
 
+    /// X1-47 (T17 fix round 1): the recorded hold goes when the wait it explains ends any other way — here the held key passes
+    /// through another canary run (an agent's of the same shape) while the block still stands. Before the fix the record stayed,
+    /// and every `brahma providers probe --wait` stopped with it until the engine restarted.
+    @Test func smokeCanaryHoldClearedWhenTheWaitEndsElsewhere() async throws {
+        let canary = ProbeStepCanary()
+        let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
+        let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
+        let rig = try Rig(canaryGate: gate)
+        canary.environment = rig.environment
+        try rig.store.setSubscriptionAllowed(false)
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
+        _ = try rig.queue()
+        for _ in 0..<3 { try await rig.cycle() }
+        #expect(try rig.store.modelProbeBlocked() != nil, "the hold is recorded")
+        let key = try #require(await rig.world.orchestrator.modelProbeCanaryWait)
+        try rig.store.recordCanary(key, detail: "passed for an agent of the same shape")
+        try await rig.cycle()
+        #expect(await rig.world.orchestrator.modelProbeCanaryWait == nil)
+        #expect(try rig.store.modelProbeBlocked() == nil, "the wait ended, so its recorded reason is cleared")
+        #expect(canary.runs == 0, "no smoke canary ran while subscription turns are off")
+    }
+
     /// Ruling 85: the taint holds are read again right before the smoke turn (as its canary is): a company held while steps 1–3
     /// ran starts no smoke turn — the request goes back to the queue with no record, and runs once the hold is cleared.
     @Test func taintHoldCheckedAgainRightBeforeTheSmoke() async throws {

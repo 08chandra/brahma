@@ -16,16 +16,27 @@ import GRDB
             if name != "Gamma" { try store.setSecret(companyId: c.id, name: "ANTHROPIC_API_KEY", value: "sk-ant-\(name)-0123456789abcdef", isTest: false, vault: vault) }
         }
         let providers = "providers: anthropic (key set in 2 companies), groq (no key), openai (no key), openrouter (no key)"
-        func item() throws -> DoctorItem { try Doctor.gatewayItem(store: store) }
+        let paths = BrahmaPaths(home: try tempDir(), workspaces: root)
+        func item() throws -> DoctorItem { try Doctor.gatewayItem(store: store, paths: paths) }
         // No engine: nothing recorded.
         let idle = try item()
         #expect(idle.name == "gateway" && idle.status == .pass)
         #expect(idle.detail == "no engine running (the gateway starts with it); " + providers, "\(idle.detail)")
+        // The record is read while an engine holds the data home's lock.
+        var engine: OrchestratorLock? = try OrchestratorLock.acquire(paths: paths)
         try store.setGatewayStatus(.listening(port: 51234))
         #expect(try item() == DoctorItem(name: "gateway", status: .pass, detail: "listening on 127.0.0.1:51234; " + providers))
         try store.setGatewayStatus(.notRunning("the model gateway did not start: bind refused"))
         #expect(try item() == DoctorItem(name: "gateway", status: .fail,
                                          detail: "the model gateway did not start: bind refused; API and routed turns wait, subscription turns are unaffected; " + providers))
+        // X1-46: an engine that died without its shutdown (SIGKILL, a crash, the second ^C's exit, a failed start) left its record;
+        // with no engine holding the lock the record is stale and ignored.
+        withExtendedLifetime(engine) {}
+        engine = nil
+        #expect(try store.gatewayStatus() != nil, "the stale record is still there")
+        #expect(try item() == idle, "no engine holds the lock: no engine running")
+        try store.setGatewayStatus(.listening(port: 51234))
+        #expect(try item() == idle)
         // A key in one company and a provider with no key secret.
         #expect(Doctor.gatewayItem(status: .listening(port: 1), providers: [("openrouter", 1), ("lan", nil)]).detail
                 == "listening on 127.0.0.1:1; providers: openrouter (key set in 1 company), lan (no key secret)")
