@@ -57,37 +57,20 @@ struct IssuesGroup: ParsableCommand {
         case .list:
             try list(store, c)
         case .trust:
-            // Every login is checked before any is written: `trust a web-flow b` adds nothing.
-            for login in arguments {
-                let key = TrustList.normalize(login)
-                guard TrustList.isASCII(login), TrustList.isListable(key) else {
-                    throw fail("\(safe(String(login.prefix(60)))) is not a GitHub login (1 to 39 ASCII letters, digits and hyphens) "
-                               + "or an email address (ASCII name@domain); nothing was trusted")
-                }
-                guard !TrustList.isReserved(key) else {
-                    throw fail("\(TrustList.webFlowLogin) is GitHub's own committer, never a login to trust; nothing was trusted")
-                }
-            }
+            // Every login is checked before any is written: `trust a web-flow b` adds nothing (Task 10: the app's check too).
+            if let why = TrustList.trustRefusal(arguments) { throw fail(safe(why)) }
             for login in arguments {
                 do { try store.addTrustedLogin(login, companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
             }
-            let now = try store.trustedLogins(companyId: c.id)
-            print(safe("\(c.name): trusted \(arguments.map { TrustList.normalize($0) }.joined(separator: ", ")); now \(Self.count(now))"))
-            // Fix round 1 (M6): an email is listed for Linear, whose issues the import still keeps as outside content.
-            if arguments.contains(where: { TrustList.isValidEmail(TrustList.normalize($0)) }) {
-                print("note: email addresses are Linear creators; Linear imports stay outside content in v1 whatever the list says")
-            }
+            print(safe(TrustList.trustedText(company: c.name, logins: arguments, now: try store.trustedLogins(companyId: c.id))))
+            if TrustList.listsEmail(arguments) { print(TrustList.emailNote) }
         case .untrust:
             // Every login must be listed before any is removed.
-            let listed = Set(try store.trustedLogins(companyId: c.id).map { TrustList.normalize($0.login) })
-            if let missing = arguments.first(where: { !listed.contains(TrustList.normalize($0)) }) {
-                throw fail("no trusted login '\(safe(String(missing.prefix(60))))'; nothing was changed")
-            }
+            if let why = TrustList.untrustRefusal(arguments, listed: try store.trustedLogins(companyId: c.id)) { throw fail(safe(why)) }
             for login in arguments {
                 do { try store.removeTrustedLogin(login, companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
             }
-            let now = try store.trustedLogins(companyId: c.id)
-            print(safe("\(c.name): no longer trusts \(arguments.map { TrustList.normalize($0) }.joined(separator: ", ")); now \(Self.count(now))"))
+            print(safe(TrustList.untrustedText(company: c.name, logins: arguments, now: try store.trustedLogins(companyId: c.id))))
         case .link:
             try link(store, c, provider: arguments[0], target: arguments[1])
         case .unlink:
@@ -131,7 +114,7 @@ struct IssuesGroup: ParsableCommand {
     /// The trusted logins (one per line, who added each) and the linked trackers.
     private func list(_ store: Store, _ c: Company) throws {
         let logins = try store.trustedLogins(companyId: c.id)
-        print(safe("\(c.name): \(Self.count(logins))"))
+        print(safe("\(c.name): \(TrustList.countText(logins))"))
         for login in logins { print(safe("  \(login.login)  (added by \(login.addedBy))")) }
         var links: [String] = []
         for provider in IssueProvider.allCases {
@@ -142,6 +125,4 @@ struct IssuesGroup: ParsableCommand {
         print(links.isEmpty ? "linked trackers: none" : "linked trackers:")
         for line in links { print(safe(line)) }
     }
-
-    static func count(_ logins: [TrustedLogin]) -> String { "\(logins.count) trusted login\(logins.count == 1 ? "" : "s")" }
 }

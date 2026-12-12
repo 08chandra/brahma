@@ -54,6 +54,13 @@ extension Store {
         }
     }
 
+    /// Every landing of the company, newest update first, at most `limit` (the app's LANDING panel, Task 10).
+    public func prLandings(companyId: String, limit: Int = 200) throws -> [PRLanding] {
+        try writer.read { db in
+            try PRLanding.filter(Column("companyId") == companyId).order(Column("updatedAt").desc, Column("itemId")).limit(limit).fetchAll(db)
+        }
+    }
+
     /// The landing states that prove the branch reached GitHub. Not `pushing` (it may have failed), and not `abandoned` or
     /// `closedUpstream` (an owner may abandon a landing whose push never landed).
     static let pushedEvidence: [PRLandingState] = [.pushed, .opening, .open, .checksFailed, .changesRequested, .mergeable, .merging, .merged]

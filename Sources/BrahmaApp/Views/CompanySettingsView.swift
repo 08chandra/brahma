@@ -4,7 +4,8 @@ import BrahmaAppModel
 
 /// Company › SETTINGS: PERMISSIONS (the profile chooser with the Full confirmation and role overrides), NETWORK (Bash egress
 /// and WebFetch domains, local binding, toolchain read paths), SECRETS (names and flags; values go to the vault through the
-/// secret sheet), HOSTING (Plan L: provider, project, account, production URL) and NOTIFICATIONS (banners, quiet hours,
+/// secret sheet), HOSTING (Plan L: provider, project, account, production URL), LANDING and ISSUES (Plan X8: landing mode,
+/// engine merge, grant status, PR landings; linked trackers and the trust list) and NOTIFICATIONS (banners, quiet hours,
 /// digest time, phone alerts with `Send test`).
 struct CompanySettingsView: View {
     let model: AppModel
@@ -18,12 +19,14 @@ struct CompanySettingsView: View {
                 NetworkPanel(settings: settings)
                 SecretsPanel(settings: settings)
                 HostingPanel(model: model).id(model.selectedCompanyId)
+                LandingPanel(pr: model.pr).id(model.selectedCompanyId)
+                IssuesPanel(pr: model.pr).id(model.selectedCompanyId)
                 NotificationsPanel(settings: settings)
             }
             .padding(BrahmaTheme.spaceS)
         }
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) { await settings.reload() }
+        .task(id: model.selectedCompanyId) { await settings.reload(); await model.pr.reload() }
         // The pending value is handed to the actions: the binding's reset on dismissal never changes what is confirmed.
         .alert(Text(verbatim: "Switch to Full?"), isPresented: Binding(get: { settings.pendingFull != nil }, set: { if !$0 { settings.pendingFull = nil } }),
                presenting: settings.pendingFull) { pending in

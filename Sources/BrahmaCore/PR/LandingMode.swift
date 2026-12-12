@@ -98,3 +98,24 @@ public enum LandingSwitch {
         }
     }
 }
+
+// MARK: - What the switch says (Plan X8 Task 10): one set of lines for `brahma company landing` and the app's LANDING panel
+
+extension LandingSwitch {
+    /// What a successful switch says: `<company>: landing pr (engine-merge on)`.
+    public static func appliedText(company: String, mode: LandingMode, engineMerge: Bool) -> String {
+        "\(company): landing \(mode.rawValue)\(mode == .pr && engineMerge ? " (engine-merge on)" : "")"
+    }
+
+    /// The read `brahma company landing <co>` prints: the mode, the engine-merge flag and what the grant checker reports (never
+    /// a secret's value), then — while local — why `pr` would be refused.
+    public static func statusLines(mode: LandingMode, engineMerge: Bool, status: LandingGrantStatus) -> [String] {
+        let grants = status.grantedActions.isEmpty ? "none" : status.grantedActions.sorted().joined(separator: ", ")
+        let token = status.tokenPresent ? (status.tokenEngineOnly ? "present" : "present but a test key, not usable") : "missing"
+        var lines = ["landing: \(mode.rawValue)", "engine-merge: \(engineMerge ? "on" : "off")",
+                     "github channel: \(status.channelConnected ? "connected" : "not connected")", "grants: \(grants)",
+                     "token: \(token) (\(tokenSecretName))"]
+        if mode == .local, let why = refusal(mode: .pr, engineMerge: false, status: status) { lines.append("pr: \(why)") }
+        return lines
+    }
+}

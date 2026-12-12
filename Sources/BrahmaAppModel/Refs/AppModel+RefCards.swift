@@ -40,11 +40,13 @@ public struct RefItemCard: Equatable, Sendable {
     public var detail: ItemDetail?
     /// The MERGE section's lines, gated.
     public var merge: ItemMergeLines
+    /// Plan X8 Task 10: the PR and ORIGIN lines, gated (nil when the landing could not be read).
+    public var pr: ItemPRLines? = nil
 }
 
 extension AppModel {
     /// The stored values for a card, or nil (no principal, or the vault can't be read).
-    private func cardGate() async -> GlobalSearch.TextGate? {
+    func cardGate() async -> GlobalSearch.TextGate? {
         guard let companyId = selectedCompanyId, owner != nil else { return nil }
         let store = self.store, vault = self.secretVault
         let task = Task.detached { () throws -> [(name: String, value: String)] in try store.knownSecretValues(companyId: companyId, vault: vault) }
@@ -58,7 +60,12 @@ extension AppModel {
         let row = ItemRows.row(item, handles: handles, run: work.latestRuns[item.id])
         let detail = await itemDetail(key: item.key)
         let merge = await itemMergeDetail(itemKey: item.key)
-        return Self.gatedItemCard(item: item, row: row, detail: detail, merge: merge, gate: gate)
+        let store = self.store
+        let landing = try? await Task.detached { try store.prLanding(itemId: item.id) }.value
+        var card = Self.gatedItemCard(item: item, row: row, detail: detail, merge: merge, gate: gate)
+        // A landing that can't be read shows the origin alone (its marker included).
+        card.pr = ItemPRLines.make(item: item, landing: landing, gate: gate)
+        return card
     }
 
     nonisolated static func gatedItemCard(item: WorkItem, row: ItemRow, detail: ItemDetail?, merge: ItemMergeDetail?,

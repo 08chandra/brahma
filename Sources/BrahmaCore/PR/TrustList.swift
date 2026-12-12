@@ -236,3 +236,53 @@ public struct RemoteCommit: Equatable, Sendable {
     /// 40 lowercase hex (or 64, a SHA-256 repository).
     public static func isSHA(_ s: String) -> Bool { s.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil }
 }
+
+// MARK: - The owner's edit of the list: one validation and one set of messages for the CLI and the app (Plan X8 Task 10)
+
+extension TrustList {
+    /// Why `brahma issues <co> trust <login>…` (and the app's ISSUES panel) refuses `logins`, checked for every login before any
+    /// is written (`trust a web-flow b` adds nothing); nil when every one may be listed. The login is quoted as typed, cut at 60
+    /// characters: the caller sanitizes the line for its surface.
+    public static func trustRefusal(_ logins: [String]) -> String? {
+        guard !logins.isEmpty else { return "name at least one login to trust" }
+        for login in logins {
+            let key = normalize(login)
+            guard isASCII(login), isListable(key) else {
+                return "\(String(login.prefix(60))) is not a GitHub login (1 to 39 ASCII letters, digits and hyphens) "
+                    + "or an email address (ASCII name@domain); nothing was trusted"
+            }
+            guard !isReserved(key) else { return "\(webFlowLogin) is GitHub's own committer, never a login to trust; nothing was trusted" }
+        }
+        return nil
+    }
+
+    /// Why `untrust <login>…` refuses `logins` against the company's `listed` rows: every login must be listed before any is
+    /// removed; nil when all are.
+    public static func untrustRefusal(_ logins: [String], listed: [TrustedLogin]) -> String? {
+        guard !logins.isEmpty else { return "name at least one login to untrust" }
+        let keys = Set(listed.map { normalize($0.login) })
+        if let missing = logins.first(where: { !keys.contains(normalize($0)) }) {
+            return "no trusted login '\(String(missing.prefix(60)))'; nothing was changed"
+        }
+        return nil
+    }
+
+    /// `N trusted login(s)`.
+    public static func countText(_ logins: [TrustedLogin]) -> String { "\(logins.count) trusted login\(logins.count == 1 ? "" : "s")" }
+
+    /// What a successful `trust` says: `<company>: trusted a, b; now N trusted logins`.
+    public static func trustedText(company: String, logins: [String], now: [TrustedLogin]) -> String {
+        "\(company): trusted \(logins.map { normalize($0) }.joined(separator: ", ")); now \(countText(now))"
+    }
+
+    /// What a successful `untrust` says.
+    public static func untrustedText(company: String, logins: [String], now: [TrustedLogin]) -> String {
+        "\(company): no longer trusts \(logins.map { normalize($0) }.joined(separator: ", ")); now \(countText(now))"
+    }
+
+    /// Fix round 1 (M6): an email is listed for Linear, whose issues the import still keeps as outside content.
+    public static let emailNote = "note: email addresses are Linear creators; Linear imports stay outside content in v1 whatever the list says"
+
+    /// Whether `logins` lists an email address (`emailNote` applies).
+    public static func listsEmail(_ logins: [String]) -> Bool { logins.contains { isValidEmail(normalize($0)) } }
+}

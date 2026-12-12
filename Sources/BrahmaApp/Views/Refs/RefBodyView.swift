@@ -288,7 +288,7 @@ private struct ItemRefBody: View {
             if let card {
                 ScrollView {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                        ItemReadView(row: card.row, status: card.status, checkCommand: card.checkCommand, detail: card.detail, merge: card.merge)
+                        ItemReadView(row: card.row, status: card.status, checkCommand: card.checkCommand, detail: card.detail, merge: card.merge, pr: card.pr)
                         if let events = card.detail?.events, !events.isEmpty {
                             Hairline()
                             ItemEventsView(events: events, timeZone: model.ownerTimeZone)

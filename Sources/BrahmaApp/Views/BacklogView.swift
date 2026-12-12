@@ -146,6 +146,7 @@ private struct ItemInspector: View {
     @State private var form = ItemForm()
     @State private var detail: ItemDetail?
     @State private var merge: ItemMergeDetail?
+    @State private var prLines: ItemPRLines?
     @State private var saving = false
 
     var body: some View {
@@ -174,13 +175,14 @@ private struct ItemInspector: View {
             form = fresh
             detail = await model.itemDetail(key: item.key)
             merge = await model.itemMergeDetail(itemKey: item.key)
+            prLines = await model.itemPRLines(itemKey: item.key)
         }
         .onChange(of: model.work.latestRuns[item.id]?.status) {
             Task { detail = await model.itemDetail(key: item.key) }
         }
         // The queue moves without touching the item until it lands or bounces: follow the snapshot's merge state too.
         .onChange(of: model.snapshot.merge) {
-            Task { merge = await model.itemMergeDetail(itemKey: item.key) }
+            Task { merge = await model.itemMergeDetail(itemKey: item.key); prLines = await model.itemPRLines(itemKey: item.key) }
         }
     }
 
@@ -189,7 +191,7 @@ private struct ItemInspector: View {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 // Final wave B6 (item 18): the read view is shared with an item ref's body (which draws a gated copy).
                 ItemReadView(row: row, status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
-                             merge: merge?.lines)
+                             merge: merge?.lines, pr: prLines)
                 Hairline()
                 moves
                 ItemFormFields(form: $form, handles: model.snapshot.agents.filter { $0.state != .killed }.map(\.name).sorted(),
@@ -243,6 +245,8 @@ struct ItemReadView: View {
     let checkCommand: String?
     let detail: ItemDetail?
     let merge: ItemMergeLines?
+    /// Plan X8 Task 10: PR state and origin, gated (nil or empty: no section).
+    var pr: ItemPRLines? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
@@ -253,6 +257,10 @@ struct ItemReadView: View {
             where_
             Hairline()
             ItemMergeSection(lines: merge)
+            if let pr, !pr.isEmpty {
+                Hairline()
+                ItemPRSection(lines: pr)
+            }
             if let detail, !detail.dependencies.isEmpty {
                 Hairline()
                 CapsLabel("Waits for")

@@ -30,8 +30,7 @@ extension CompanyGroup {
             do {
                 try LandingSwitch.apply(mode, engineMerge: engineMerge, companyId: c.id, store: store, checker: NoChannelGrantChecker(store: store))
             } catch let e as WorkError { throw fail(e.message) }
-            let flag = mode == .pr && engineMerge ? " (engine-merge on)" : ""
-            print(safe("\(c.name): landing \(mode.rawValue)\(flag)"))
+            print(safe(LandingSwitch.appliedText(company: c.name, mode: mode, engineMerge: engineMerge)))
         }
 
         /// A read: the mode, the engine-merge flag and what the grant checker reports (never a secret's value).
@@ -40,13 +39,7 @@ extension CompanyGroup {
             let c = try resolveCompany(store, company)
             let (mode, engineMerge) = try store.landing(companyId: c.id)
             let status = try NoChannelGrantChecker(store: store).status(companyId: c.id)
-            let grants = status.grantedActions.isEmpty ? "none" : status.grantedActions.sorted().joined(separator: ", ")
-            for line in ["landing: \(mode.rawValue)", "engine-merge: \(engineMerge ? "on" : "off")",
-                         "github channel: \(status.channelConnected ? "connected" : "not connected")", "grants: \(grants)",
-                         "token: \(status.tokenPresent ? (status.tokenEngineOnly ? "present" : "present but a test key, not usable") : "missing") (\(LandingSwitch.tokenSecretName))"] {
-                print(safe(line))
-            }
-            if mode == .local, let why = LandingSwitch.refusal(mode: .pr, engineMerge: false, status: status) { print(safe("pr: \(why)")) }
+            for line in LandingSwitch.statusLines(mode: mode, engineMerge: engineMerge, status: status) { print(safe(line)) }
         }
     }
 }
