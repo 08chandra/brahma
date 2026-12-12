@@ -74,6 +74,10 @@ public final class HandbookModel {
     /// read, or when unreadable.
     @ObservationIgnored private var gate: GlobalSearch.TextGate?
 
+    /// Ruling FW-B6-10 (N2): the Handbook search's words when the stored values can't be read (no result can be checked).
+    public nonisolated static let searchNeedsValues =
+        "Search shows nothing: the company's stored secrets couldn't be read, so no result could be checked."
+
     public var blocks: [KBBlock] { view.map { HandbookPresentation.blocks($0.text, gate: gate) } ?? [] }
 
     /// Ruling FW-B6-9 (1): what the views draw as plain text, each gated and marked (`HandbookPresentation.shown`).
@@ -220,15 +224,19 @@ public final class HandbookModel {
         defer { if gen == searchGeneration { isSearching = false } }
         let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
         do {
-            let (hits, known) = try await Task.detached {
-                (try MemoryIndex(store: store).search(companyId: companyId, scope: .owner, query: q, sources: [.kb],
-                                                      limit: MemoryPolicy.maxHits, now: Store.now()),
-                 try? store.knownSecretValues(companyId: companyId, vault: vault))
+            // Ruling FW-B6-10 (N2): matched on the vault-blanked text and cut by the gate (`MemoryIndex.gatedSearch`); no
+            // values read, no hits.
+            let (hits, known) = try await Task.detached { () -> ([MemoryHit], [(name: String, value: String)]?) in
+                let known = try? store.knownSecretValues(companyId: companyId, vault: vault)
+                let gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
+                return (try MemoryIndex(store: store).gatedSearch(companyId: companyId, scope: .owner, query: q, sources: [.kb],
+                                                                  limit: MemoryPolicy.maxHits, now: Store.now(), gate: gate), known)
             }.value
             guard gen == searchGeneration else { return }
             // Ruling FW-B6-9 (1): the hits are drawn against the values read with them (`hitRows`).
             gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
             searchHits = hits
+            if known == nil { self.error = Self.searchNeedsValues }
         } catch {
             guard gen == searchGeneration else { return }
             self.error = "Search failed: \(error)"

@@ -872,4 +872,86 @@ import GRDB
         #expect(GlobalSearch.TextGate(knownValues: known).holdsSecret(doc.hit.ref))
         #expect(HandbookPresentation.shown(doc.hit.ref, gate: GlobalSearch.TextGate(knownValues: known)) == RefBodies.withheldText)
     }
+
+    // MARK: Ruling FW-B6-10 (N2): the app's searches match the visible text and cut snippets from the gated text
+
+    static let searchValue = "Qx7Vb9" + "Nm3Kp2Wd5R"
+
+    /// Every `Redactor.minLength`-long run of the value.
+    static func fragments(_ v: String) -> [String] {
+        let a = Array(v)
+        return (0...(a.count - Redactor.minLength)).map { String(a[$0..<($0 + Redactor.minLength)]) }
+    }
+
+    static func writeValuePage(_ w: WorkWorld) throws {
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "ops/creds",
+                                body: "# Creds\n\nThe deploy key is \(searchValue) and zebra notes follow.\n", knownValues: [])
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: searchValue, isTest: false, vault: w.model.secretVault)
+    }
+
+    @Test func handbookSearchMatchesOnlyVisibleTextAndCutsGatedSnippets() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeValuePage(w)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        for q in [Self.searchValue, String(Self.searchValue.prefix(10)), String(Self.searchValue.prefix(10)) + "*"] {
+            hb.query = q
+            await hb.runSearch()
+            #expect(hb.searchHits.isEmpty, "no query finds the value: \(q)")
+        }
+        hb.query = "zebra"
+        await hb.runSearch()
+        #expect(!hb.searchHits.isEmpty)
+        for hit in hb.searchHits {
+            for f in Self.fragments(Self.searchValue) { #expect(!(hit.snippet ?? "").contains(f)) }
+        }
+        for row in hb.hitRows {
+            for f in Self.fragments(Self.searchValue) { #expect(!row.text.contains(f) && !row.ref.contains(f)) }
+        }
+        // Values unreadable: no hits, and the engine says why.
+        let blind = HandbookModel(store: w.store, companyId: w.company.id, paths: w.paths, secretVault: UnreadableVault())
+        blind.query = "zebra"
+        await blind.runSearch()
+        #expect(blind.searchHits.isEmpty && blind.error == HandbookModel.searchNeedsValues)
+    }
+
+    @Test func memoryWideSearchMatchesOnlyVisibleTextAndCutsGatedSnippets() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeValuePage(w)
+        try Self.writeSlugPage(w)
+        let search = SearchModel(store: w.store, secretVault: w.model.secretVault)
+        for q in [Self.searchValue, String(Self.searchValue.prefix(10))] {
+            search.query = q
+            try await search.run(companyId: w.company.id)
+            #expect(search.groups.isEmpty, "no query finds the value: \(q)")
+        }
+        search.query = "zebra"
+        try await search.run(companyId: w.company.id)
+        let hits = search.groups.flatMap(\.hits)
+        #expect(!hits.isEmpty && search.notice == nil)
+        for hit in hits {
+            let drawn = [hit.ref, hit.title, hit.snippet ?? ""].joined(separator: " ")
+            for f in Self.fragments(Self.searchValue) { #expect(!drawn.contains(f), Comment(rawValue: drawn)) }
+            for slug in Self.n1Slugs { #expect(!drawn.lowercased().contains(slug), Comment(rawValue: drawn)) }
+        }
+        // Values unreadable: no memory groups (messages still search), and a notice.
+        let blind = SearchModel(store: w.store, secretVault: UnreadableVault())
+        blind.query = "zebra"
+        try await blind.run(companyId: w.company.id)
+        #expect(blind.groups.isEmpty && blind.notice == SearchModel.memoryNeedsValues)
+        let none = SearchModel(store: w.store, secretVault: nil)
+        none.query = "zebra"
+        try await none.run(companyId: w.company.id)
+        #expect(none.groups.isEmpty && none.notice == SearchModel.memoryNeedsValues)
+    }
+}
+
+/// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.
+struct UnreadableVault: SecretVault {
+    struct Locked: Error {}
+    func set(companyId: String, name: String, value: String) throws { throw Locked() }
+    func value(companyId: String, name: String) throws -> String? { throw Locked() }
+    func delete(companyId: String, name: String) throws {}
+    func nonInteractive() -> any SecretVault { self }
 }

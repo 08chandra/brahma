@@ -246,7 +246,7 @@ public struct GlobalSearch: Sendable {
         /// A snippet of `raw`: the whole display text is gated first (any value in it: no snippet at all, so no part of a value
         /// is ever cut out and shown), then a window of at most `max` characters starting a little before the query's first
         /// word, gated again.
-        func snippet(_ raw: String, around query: String, max: Int) -> String? {
+        public func snippet(_ raw: String, around query: String, max: Int) -> String? {
             let full = Self.display(raw, inert: false)
             guard !full.isEmpty, !holdsSecret(full) else { return nil }
             var start = full.startIndex

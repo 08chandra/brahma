@@ -169,7 +169,7 @@ public final class AppModel {
         self.secretVault = secretVault
         self.clock = clock
         self.liveChanges = LiveChanges(store: store)
-        self.search = SearchModel(store: store)
+        self.search = SearchModel(store: store, secretVault: secretVault)
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
         self.settings = SettingsModel(store: store)
@@ -255,7 +255,7 @@ public final class AppModel {
             changes = nil
             liveChanges = LiveChanges(store: reopened)
             dropLiveMapController()
-            search = SearchModel(store: reopened)
+            search = SearchModel(store: reopened, secretVault: secretVault)
             backups = BackupsModel(store: reopened, paths: paths)
             access = AccessModel(store: reopened, owner: owner)
             settings = SettingsModel(store: reopened)
@@ -584,7 +584,10 @@ public final class AppModel {
     /// Runs the current search query against the selected company.
     public func runSearch() async {
         guard let companyId = selectedCompanyId else { return }
-        do { try await search.run(companyId: companyId) } catch { errorMessage = "Search failed: \(error)" }
+        do {
+            try await search.run(companyId: companyId)
+            if let notice = search.notice { errorMessage = notice }
+        } catch { errorMessage = "Search failed: \(error)" }
     }
 
     /// Opens the hit's conversation, loads back to the message and highlights it.
