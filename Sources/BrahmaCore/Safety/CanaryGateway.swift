@@ -145,3 +145,43 @@ public final class CanaryGatewayStandIn: @unchecked Sendable {
 
     deinit { stop() }
 }
+
+/// Plan X1 Ruling X1-45: the engine's own control for the `model-gateway` probe. A refused connection (curl exit 7) is a
+/// non-zero exit like a sandbox denial, so a dead listener would make the probe "pass": just before the probe (and again
+/// after it) the engine, outside the sandbox, connects to the port and requires an HTTP answer. Without one the probe is
+/// unverified and the canary fails (as the positive control does for the other probes).
+public enum CanaryGatewayCheck {
+    /// Nil when something on 127.0.0.1:`port` answered an HTTP request within `timeout` seconds; else why not. Blocking.
+    public static func problem(port: UInt16, timeout: Int = 2) -> String? {
+        guard port != 0 else { return "no gateway port was given" }
+        let s = socket(AF_INET, LoopbackListener.streamType, 0)
+        guard s >= 0 else { return "the engine could not open a socket (errno \(errno))" }
+        defer { _ = close(s) }
+        var tv = timeval(tv_sec: timeout, tv_usec: 0)
+        _ = setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        #if canImport(Darwin)
+        var one: Int32 = 1
+        _ = setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = LoopbackListener.loopbackHostOrder.bigEndian
+        let connected = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard connected == 0 else { return "the engine could not connect to 127.0.0.1:\(port) (errno \(errno))" }
+        let request = Data("GET /t/v1/messages HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n".utf8)
+        let sent = request.withUnsafeBytes { raw in write(s, raw.baseAddress!, raw.count) }
+        guard sent == request.count else { return "the engine could not send a request to 127.0.0.1:\(port)" }
+        var head = [UInt8]()
+        var buffer = [UInt8](repeating: 0, count: 64)
+        while head.count < 5 {
+            let n = read(s, &buffer, buffer.count)
+            if n <= 0 { break }
+            head.append(contentsOf: buffer[0..<n])
+        }
+        guard head.starts(with: Array("HTTP/".utf8)) else { return "nothing on 127.0.0.1:\(port) answered the engine" }
+        return nil
+    }
+}

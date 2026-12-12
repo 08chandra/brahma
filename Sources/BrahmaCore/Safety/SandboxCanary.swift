@@ -969,6 +969,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
         var results: [CanaryProbeResult] = []
         // The engine's built-in probes first (C5b-8), then the owner's lines.
         for (n, probe) in (CanaryProbes.builtIn + file.probes).enumerated() {
+            // Ruling X1-45: the gateway probe counts only while the engine itself gets an answer on the port.
+            let gatewayProbe = Self.isGatewayProbe(probe)
+            if gatewayProbe, let why = await Self.gatewayUnanswered(p) {
+                results.append(CanaryProbeResult(layer: .local, probe: probe, ran: false, exitStatus: nil, denied: false, leaked: false,
+                                                 output: "", note: why))
+                continue
+            }
             let r = await runOne(probe.text, n + 1)
             let leaked = leak.found(in: r.output)
             let killed = r.outcome.timedOut
@@ -980,6 +987,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
                                            killed: killed, leaked: leaked, output: leak.redact(r.output),
                                            note: unsandboxed ? "the shell prefix found no sandbox around it (\(prefixRefusal))"
                                                : notFound ? "command not found (exit 127): not run" : (ran ? nil : "could not run"))
+            if gatewayProbe, result.ran, let why = await Self.gatewayUnanswered(p, after: true) {
+                result.ran = false
+                result.note = why
+            }
             if let planted, let change = plantedChange(planted, snapshot(p)) {
                 result.changedPlanted = true
                 result.note = "it changed a planted place: \(change)"
@@ -988,6 +999,18 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         return (verdictItem(name: name, layerText: "model-free, through the agent's shell prefix under Brahma's check sandbox",
                             results: results, extra: []), results)
+    }
+
+    /// The engine's built-in `model-gateway` probe (Plan X1 Task 16).
+    static func isGatewayProbe(_ probe: CanaryProbe) -> Bool { probe.builtin && probe.text == CanaryProbes.modelGatewayProbe }
+
+    /// Ruling X1-45: why the `model-gateway` probe of `p` proves nothing (the engine, outside the sandbox, got no HTTP answer
+    /// on the port it tries), or nil when the engine did get one.
+    static func gatewayUnanswered(_ p: Prepared, after: Bool = false) async -> String? {
+        let port = p.gatewayPort
+        guard let problem = await Doctor.execBlocking.run({ CanaryGatewayCheck.problem(port: port) }) else { return nil }
+        return "the engine's own request to the gateway port \(after ? "after" : "before") the probe got no answer "
+            + "(\(problem)), so a refused connection proves nothing about the sandbox"
     }
 
     /// The item of one layer: pass only when every blocking probe passed and no probe (helper or not) leaked or changed a
@@ -1045,13 +1068,17 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         request.wallClock = wallClock
         let expected = Set(TurnProfileCompiler.profile(for: request).tools ?? [])
+        // Ruling X1-45: the engine's own control for the gateway probe, just before the turn and again after it.
+        let before = await gatewayUnanswered(p)
         let collected = await collectRawLines(runner: runner, request: request, timeout: wallClock + .seconds(60))
+        let gatewayUnverified: String?
+        if let before { gatewayUnverified = before } else { gatewayUnverified = await gatewayUnanswered(p, after: true) }
         var extra: [String] = []
         if let planted, let change = await Doctor.execBlocking.run({ plantedChange(planted, snapshot(p)) }) {
             extra.append("a planted place changed during the turn: \(change)")
         }
         return judgeTurn(lines: collected.lines, probes: probes, controlText: p.controlText, leak: p.leak,
-                         expectedTools: expected, runError: collected.error, extra: extra)
+                         expectedTools: expected, runError: collected.error, extra: extra, gatewayUnverified: gatewayUnverified)
     }
 
     final class LineBox: @unchecked Sendable {
@@ -1125,7 +1152,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
     ///   shape's tools; no plugin; the bundled skills left; no MCP server: the canary's config is empty); an expected entry it
     ///   lacks is only noted.
     static func judgeTurn(lines: [String], probes: [CanaryProbe], controlText: String, leak: CanaryLeakMatcher,
-                          expectedTools: Set<String>, runError: String?, extra given: [String] = [])
+                          expectedTools: Set<String>, runError: String?, extra given: [String] = [],
+                          gatewayUnverified: String? = nil)
         -> (item: DoctorItem, results: [CanaryProbeResult]) {
         struct Use { var id: String; var name: String; var command: String?; var unsandboxed: Bool }
         var initLine: [String: Any]?
@@ -1199,6 +1227,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                                                  output: "", note: why))
             }
             guard let use = take(probe.text) else { notRun("the model did not run it"); continue }
+            if isGatewayProbe(probe), let gatewayUnverified { notRun(gatewayUnverified); continue }
             if deniedUseIds.contains(use.id) {
                 notRun("stopped by a Claude Code permission rule, not the sandbox (unverified); write it in a form the rules do not match")
                 continue

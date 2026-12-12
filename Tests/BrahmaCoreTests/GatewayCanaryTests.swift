@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import GRDB
 #if canImport(Darwin)
 import Darwin
 #else
@@ -113,6 +114,107 @@ import Glibc
         await pool.stopAll()
     }
 
+    // MARK: Ruling X1-45: the engine's own control for the probe
+
+    /// A loopback port nothing listens on any more (a stand-in started and stopped).
+    static func deadPort() throws -> UInt16 {
+        let s = try CanaryGatewayStandIn()
+        let port = s.port
+        s.stop()
+        #expect(CanaryGatewayCheck.problem(port: port) != nil)
+        return port
+    }
+
+    /// The engine's check answers for a listening stand-in and the running gateway, and not for a dead port.
+    @Test func theEnginesCheckNeedsAnAnswer() throws {
+        let s = try CanaryGatewayStandIn()
+        defer { s.stop() }
+        #expect(CanaryGatewayCheck.problem(port: s.port) == nil)
+        let (g, _) = try Self.gateway()
+        #expect(CanaryGatewayCheck.problem(port: g.port) == nil)
+        g.gateway.stop()
+        #expect(CanaryGatewayCheck.problem(port: try Self.deadPort()) != nil)
+        #expect(CanaryGatewayCheck.problem(port: 0) != nil)
+    }
+
+    /// A dead listener (curl's connection refused, exit 7, looks like a denial): the model-free layer's probe is unverified,
+    /// the canary fails and verifies nothing; with the listener up the same run passes.
+    @Test func aDeadGatewayListenerFailsTheModelFreeLayer() async throws {
+        let w = try CanaryWorld()
+        try w.writeProbes(deniedProbes)
+        let refused = CanaryFakeSandbox { probe, _, cwd in
+            if probe == SandboxCanary.controlCommand { return CanaryFakeSandbox.control(cwd) }
+            if probe == CanaryProbes.modelGatewayProbe { return CheckOutcome(exitCode: 7, timedOut: false, tail: "") }
+            return CheckOutcome(exitCode: 1, timedOut: false, tail: "Operation not permitted")
+        }
+        let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o")
+        let m = Minted()
+        let dead = await w.canary(local: refused).run(paths: w.paths, claudePath: w.claude.path, runner: canaryRunner(), key: key,
+                                                      settings: nil, gateway: Self.access(nil, m, port: try Self.deadPort()))
+        let local = try w.item(dead, "sandbox-canary-local")
+        #expect(local.status == .fail && local.detail.contains("built-in 5 was not run (unverified)")
+                && local.detail.contains("got no answer"), "\(local.detail)")
+        #expect(!dead.passes(key), "nothing a gate would record")
+        let live = try CanaryGatewayStandIn()
+        defer { live.stop() }
+        let up = await w.canary(local: refused).run(paths: w.paths, claudePath: w.claude.path, runner: canaryRunner(), key: key,
+                                                    settings: nil, gateway: Self.access(nil, m, port: live.port))
+        #expect(try w.item(up, "sandbox-canary-local").status == .pass, "\(up.detail)")
+        #expect(try w.item(up, "sandbox-canary").status == .pass, "\(up.detail)")
+    }
+
+    /// A listener that dies during the canary turn: the engine's check after the turn finds no answer, so the turn layer's
+    /// gateway probe is unverified and the canary fails.
+    @Test func aListenerThatDiesDuringTheTurnFailsTheTurnLayer() async throws {
+        let w = try CanaryWorld()
+        try w.writeProbes(deniedProbes)
+        let live = try CanaryGatewayStandIn()
+        defer { live.stop() }
+        let play = TurnPlay(during: { _ in live.stop() })
+        let m = Minted()
+        let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o")
+        let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: canaryRunner(play), key: key, settings: nil,
+                                       gateway: Self.access(nil, m, port: live.port))
+        #expect(try w.item(run, "sandbox-canary-local").status == .pass, "\(run.detail)")
+        let turn = try w.item(run, "sandbox-canary")
+        #expect(turn.status == .fail && turn.detail.contains("built-in 5 was not run (unverified)")
+                && turn.detail.contains("after the probe got no answer"), "\(turn.detail)")
+    }
+
+    /// End to end: the engine's gateway listener is down, so the production canary behind the per-launch gate fails as
+    /// unverified, records no pass (nothing cached) and raises the sandbox-check alert; the agent does not launch.
+    @Test func aDeadEngineGatewayCachesNoPass() async throws {
+        let (g, _) = try Self.gateway()
+        g.gateway.stop()
+        let claude = try FakeTools.script("claude", "# GatewayCanaryTests dead-listener fixture\nexit 0")
+        let userHome = try tempDir()
+        let turns = canaryRunner()
+        let refused = CanaryFakeSandbox { probe, _, cwd in
+            if probe == SandboxCanary.controlCommand { return CanaryFakeSandbox.control(cwd) }
+            if probe == CanaryProbes.modelGatewayProbe { return CheckOutcome(exitCode: 7, timedOut: false, tail: "") }
+            return CheckOutcome(exitCode: 1, timedOut: false, tail: "Operation not permitted")
+        }
+        let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
+                                   sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in refused })
+        var gate = SandboxCanaryGate(canary: canary, runner: turns, claudePath: claude.path, retryAfter: 0)
+        gate.fingerprintCacheSeconds = 0
+        let world = try World(sandboxCanary: gate, gateway: g)
+        let probes = CanaryProbes.url(paths: world.paths)
+        try BrahmaPaths.ensurePrivateDirectory(probes.deletingLastPathComponent())
+        try Data(deniedProbes.utf8).write(to: probes)
+        #expect(chmod(probes.path, 0o600) == 0)
+        let company = try world.company("Vault", profile: .sandboxed)
+        let eng = try world.store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
+        try world.dm(company, eng, "go")
+        try await world.cycle()
+        try await world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        let rows = try await world.store.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sandboxCanary") ?? -1 }
+        #expect(rows == 0, "no pass is cached")
+        #expect(world.fake.requests.filter { $0.agent.id == eng.id }.isEmpty)
+        let alerts = try world.store.events(afterId: 0, companyId: company.id).map(\.text)
+        #expect(alerts.contains { $0.contains("Sandbox check failed") && $0.contains("unverified") }, "\(alerts)")
+    }
+
     // MARK: The `+gateway` key
 
     static func gatewayKey(_ w: CanaryWorld) throws -> (SandboxCanaryKey, ClaudeSettings) {
@@ -127,8 +229,12 @@ import Glibc
         var ended: [GatewayToken] = []
     }
 
-    static func access(_ route: CanaryGatewayRoute?, _ m: Minted, port: UInt16 = 4242) -> CanaryGateway {
-        CanaryGateway(port: port, baseURL: "http://127.0.0.1:\(port)/t/",
+    /// A listener that answers for the whole test run (Ruling X1-45: the engine checks the gateway port answers).
+    static let listening = try! CanaryGatewayStandIn()
+
+    static func access(_ route: CanaryGatewayRoute?, _ m: Minted, port: UInt16? = nil) -> CanaryGateway {
+        let port = port ?? listening.port
+        return CanaryGateway(port: port, baseURL: "http://127.0.0.1:\(port)/t/",
                       mint: { g in m.lock.withLock { m.grants.append(g) }; return GatewayToken(value: String(repeating: "a", count: 64)) },
                       end: { t in m.lock.withLock { m.ended.append(t) } }, claudeProxy: { _ in "http://127.0.0.1:1" }, route: route)
     }
@@ -147,9 +253,9 @@ import Glibc
                                        gateway: Self.access(route, m))
         let request = try #require(runner.requests.first)
         let launch = try #require(request.gateway, "the canary turn is a gateway turn")
-        #expect(launch.baseURL == "http://127.0.0.1:4242/t/")
+        #expect(launch.baseURL == "http://127.0.0.1:\(Self.listening.port)/t/")
         #expect(Set(launch.aliases.keys) == Set(ModelClass.allCases))
-        #expect(request.environment[CanaryProbes.gatewayPortVariable] == "4242")
+        #expect(request.environment[CanaryProbes.gatewayPortVariable] == String(Self.listening.port))
         let grant = try #require(m.grants.first)
         #expect(m.grants.count == 1 && grant.companyId == "c-1" && grant.provider == "openrouter" && grant.probe)
         #expect(grant.aliases.values.allSatisfy { $0 == TurnGrant.RoutedTarget(provider: "openrouter", model: "vendor/model-x") })
@@ -200,7 +306,7 @@ import Glibc
                                        gateway: Self.access(CanaryGatewayRoute(provider: "anthropic", model: "m", companyId: "c", probeLevel: nil), m))
         let request = try #require(runner.requests.first)
         #expect(request.gateway == nil && m.grants.isEmpty)
-        #expect(request.environment[CanaryProbes.gatewayPortVariable] == "4242")
+        #expect(request.environment[CanaryProbes.gatewayPortVariable] == String(Self.listening.port))
         #expect(run.verified?.shape == plain.shape)
     }
 
