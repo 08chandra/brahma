@@ -121,8 +121,27 @@ public actor Orchestrator {
     var loggedPaceClosed = Set<String>()
     /// Timer jobs in flight, by timer id (a job never overlaps itself).
     var timerTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    /// Plan C Task C4c: the owner lane's concierge runs in flight (by request id), and the lane that admits them.
+    var conciergeTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    nonisolated let ownerLane = OwnerLane()
     /// The background reload of the store's redactor (vault reads never run on the actor: `reloadSecretsIfDue`).
     var secretsTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    /// C3b Ruling 48: the pass answering turns' gate requests (`Store.serveGateRequests`), off the actor; never overlaps itself.
+    var gateTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    /// When the tick last swept what failed shares left (`gateTick`).
+    var lastShareSweep: Date?
+    /// Final wave B1, controller Ruling 23: turns whose end could not record their taint, by turn id (`TaintHold`), and whether
+    /// the hold's row is written. Their companies are held (no turn, dispatch or merge starts) until the retry succeeds or the
+    /// owner clears the hold; kept here too so a hold whose row could not be written still holds while the engine runs.
+    /// `alerted`: the owner's alert for it went out (fix round 1 (3): a hold whose row can't be written alerts on its own).
+    var taintHoldMemory: [String: (hold: TaintHold, persisted: Bool, alerted: Bool)] = [:]
+    /// FW-B1 re-review M-2: the holds a turn's end latched the instant its taint record failed, from off the actor, before any
+    /// `await` (the actor drains them into `taintHoldMemory` at the top of every tick). Nonisolated and lock-guarded.
+    nonisolated let taintHoldLatch = TaintHoldLatch()
+    /// M-1: whether the "holds unreadable" alert is raised (once per outage; resolved when the holds read again).
+    var taintHoldsUnreadableAlerted = false
+    /// The retry pass of the held turns' taint records (`taintHoldTick`), off the actor; never overlaps itself.
+    var taintRetryTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
     /// The companies whose system timers have been ensured; a change re-runs `SystemTimers.ensure`.
     var ensuredTimerCompanies: Set<String>?
     /// Phone alerts (Task 7b): one dispatcher for the engine's life, and its pass in flight (a pass never overlaps itself).
@@ -252,7 +271,7 @@ public actor Orchestrator {
         let blocking = self.blocking
         restoreHooks.register(afterRestore: { event in
             guard let head = event.mainHead, try store.company(id: event.companyId)?.mainCommit == head else { return }
-            _ = try await blocking.tryRun { try store.adoptMain(companyId: event.companyId, by: .system) }
+            _ = try await blocking.tryRun { try store.adoptMainAsEngine(companyId: event.companyId) }
         })
     }
 
@@ -267,6 +286,9 @@ public actor Orchestrator {
                 do { try store.reloadRedactorIfNeeded(vault: vault); return nil } catch { return "\(error)" }
             }
             if let failure { log("could not load secrets: \(failure)") }
+            // Plan C Task C4c: concierge runs an earlier engine left open end now (their credentials with them); their requests
+            // stay open until they expire.
+            attempt { try store.endOrphanConciergeRuns(now: clock()) }
             // The data home lies outside every workspace and its private directories are 0700 (Task 3).
             let paths = self.paths
             let workspaces = try store.companies().map(\.workspacePath)
@@ -419,7 +441,7 @@ public actor Orchestrator {
     private var isIdle: Bool {
         tasks.isEmpty && healthTasks.isEmpty && gitTasks.isEmpty && checkTasks.isEmpty && mergeTasks.isEmpty && timerTasks.isEmpty
             && secretsTask == nil && pushTask == nil && stopObserverTask == nil && previewTask == nil && smokeTasks.isEmpty
-            && releaseTasks.isEmpty
+            && releaseTasks.isEmpty && gateTask == nil && conciergeTasks.isEmpty && taintRetryTask == nil
     }
 
     private func resumeIdleWaitersIfIdle() {
@@ -506,6 +528,7 @@ public actor Orchestrator {
         for (timerId, t) in timerTasks { add("timer \(timerId)", t) }
         for (companyId, t) in smokeTasks { add("smoke \(companyId)", t) }
         for (companyId, t) in releaseTasks { add("release \(companyId)", t) }
+        for (requestId, t) in conciergeTasks { add("concierge \(requestId)", t) }
         add("secrets reload", secretsTask)
         add("push", pushTask)
         add("stop observers", stopObserverTask)
@@ -552,6 +575,12 @@ public actor Orchestrator {
         cfg.planTier = store.planTier()
         cfg.ownerReserve = 1 - store.weeklyShare()
         let companies = try store.companies()
+        // Ruling 23 + controller Ruling FW-1: the taint holds first, before any step below starts work. `taintHeld` is every
+        // company a hold holds (memory and a fresh read of the store); when the store's holds can't be read, nothing that
+        // ships or starts work (turns, dispatch, merges, releases) starts this tick (fail closed).
+        let taintHolds = taintHoldTick(now: now)
+        let taintHeld = taintHolds.held
+        let taintUnknown = !taintHolds.readable
         // Turns, checks and merges in flight keep the Mac awake (and for a minute after the last one), if the owner allows it.
         sleepGuard.update(running: awakeWork, enabled: (try? store.ownerPrefs().preventSleep) ?? false, now: now)
         let calibration = try store.usageCalibration()
@@ -581,6 +610,9 @@ public actor Orchestrator {
         // Open asks: expiry, owner reminders, internal aging and paused-approver rerouting (company-active time).
         attempt { _ = try store.sweepAsks(now: now) }
 
+        // Plan C Task C4c: open show requests past an active hour expire.
+        for c in companies { attempt { _ = try store.sweepShowRequests(companyId: c.id, now: now) } }
+
         // Sprints (company-active time): timeboxes, then engine standups (system posts, no LLM turns, nobody wakes).
         attempt { _ = try store.enforceTimeboxes(now: now) }
         attempt { _ = try store.postStandups(now: now) }
@@ -598,6 +630,10 @@ public actor Orchestrator {
         if stopped == nil, !store.secretsHeld {
             for c in companies { attempt { try MemoryIngest.run(store: store, companyId: c.id, paths: paths, now: now) } }
         }
+        // C3b: turns' gate requests (Ruling 48), answered outside every turn's sandbox, and every `shareSweepInterval` the
+        // sweep of what a share made and never posted (Rulings 43 and 49: copies, snapshots, share refs); both run git, so
+        // off the actor.
+        gateTick(companies: companies.map(\.id), now: now)
         // The pack's handbook sections, once per company per engine start (companies made before Plan ML get theirs here).
         for c in companies where !handbookSkeletons.contains(c.id) {
             do {
@@ -712,15 +748,21 @@ public actor Orchestrator {
         startChecks(now: now, config: cfg, held: held, pressure: pressure, companies: companies)
         // 5a. The main guard (Plan 4a Task 3): for every company, `main` is where the queue left it, before the merge step.
         mainGuardTick(now: now, held: held, companies: companies)
-        startMerges(now: now, config: cfg, held: held, pressure: pressure, companies: companies)
+        // Ruling 23 / FW-1: no merge of a company held for an unrecorded taint (its commits may read clean until the record is
+        // written), and none at all while the holds can't be read.
+        startMerges(now: now, config: cfg, held: held, pressure: pressure,
+                    companies: taintUnknown ? [] : companies.filter { !taintHeld.contains($0.id) })
         // 5b. Previews (Plan L): one reconcile pass at a time, after the merge step.
         previewTick(held: held)
         // 5c. The smoke check on main (Plan L): queue a run for a new main, run queued ones one at a time per company.
         smokeTick(now: now, config: cfg, held: held, pressure: pressure, companies: companies)
         // 5d. Releases (Plan L): an approved deploy is carried out once, after the main smoke step.
-        releaseTick(now: now, config: cfg, held: held, pressure: pressure, companies: companies)
+        releaseTick(now: now, config: cfg, held: held, pressure: pressure,
+                    companies: taintUnknown ? [] : companies.filter { !taintHeld.contains($0.id) })
 
         infraCooldown = infraCooldown.filter { $0.value > now }
+        // Ruling 23: companies held because a turn's taint could not be recorded start no turn, dispatch or merge (`taintHeld`,
+        // read at the top of the tick).
         let byId = Dictionary(uniqueKeysWithValues: companies.map { ($0.id, $0) })
         let ready = try store.agents(states: [.ready])
         // The holder of an item whose merge is running gets no work turn until the merge ends.
@@ -730,22 +772,29 @@ public actor Orchestrator {
         let canaryHeldIds = canaryTick(ready: ready, companies: byId)
         let candidates = ready.compactMap { a -> Candidate? in
             guard !a.paused, tasks[a.id] == nil, !dispatching.contains(a.id), infraCooldown[a.id] == nil, !mergingHolders.contains(a.id),
-                  !canaryHeldIds.contains(a.id), let c = byId[a.companyId] else { return nil }
+                  !canaryHeldIds.contains(a.id), !taintUnknown, !taintHeld.contains(a.companyId), let c = byId[a.companyId] else { return nil }
             return Candidate(agent: a, company: c, blockingCount: blocking[a.id] ?? 0)
         }
         let selected = Scheduler.select(candidates: candidates, runningByCompany: runningByCompany, config: cfg,
                                         usage: { decisions[$0.id] ?? .open }, otherChildren: otherChildren,
-                                        safetyOnly: previewChildren, pressure: pressure,
-                                        held: held, paceClosed: paceClosed, paceStrict: paceStrict)
+                                        safetyOnly: previewChildren + conciergeTasks.count, pressure: pressure,
+                                        held: held, paceClosed: paceClosed, paceStrict: paceStrict,
+                                        ownerRequestAgentIds: (try? store.ownerRequestAgentIds()) ?? [])
         for agent in selected { launch(agent, now: now) }
+
+        // 5e. Plan C Task C4c: the owner lane (the concierge), outside mode concurrency, under the gate, the hold, the stop and
+        //     the safety cap.
+        conciergeTick(cfg: cfg, decisions: decisions, paceStrict: paceStrict, held: held, pressure: pressure)
 
         // 6. Engine dispatch, after admission: only into the slots admission left over, and only for companies whose gate,
         //    pace and concurrency cap would let a new agent run. Leases are never reserved for agents admission would refuse.
-        if !held {
-            let free = Scheduler.freeSlots(config: cfg, running: runningCount(), otherChildren: otherChildren, safetyOnly: previewChildren,
+        if !held, !taintUnknown {
+            let free = Scheduler.freeSlots(config: cfg, running: runningCount(), otherChildren: otherChildren,
+                                           safetyOnly: previewChildren + conciergeTasks.count,
                                            pressure: pressure, held: held)
             var companyFree: [String: Int] = [:]
-            for c in companies where c.status == .running && (decisions[c.id] ?? .open) == .open && !paceClosed.contains(c.id) {
+            for c in companies where c.status == .running && (decisions[c.id] ?? .open) == .open && !paceClosed.contains(c.id)
+                && !taintHeld.contains(c.id) {
                 companyFree[c.id] = max(cfg.modeCap(c.usageMode) - (runningByCompany[c.id] ?? 0), 0)
             }
             dispatchTick(now: now, companies: companies, skipping: Set(reaped.map(\.itemId)), freeSlots: free, companyFree: companyFree)
@@ -771,6 +820,56 @@ public actor Orchestrator {
     }
 
     private func secretsReloadDone() { secretsTask = nil }
+
+    /// Starts the pass that answers turns' gate requests when one is pending and none runs (Ruling 48). The helpers run under
+    /// the owner's sandbox runner (`Orchestrator.gateArchives`), in this engine's process tree, never a turn's.
+    private func gateTick(companies: [String], now: Date) {
+        guard gateTask == nil else { return }
+        let pending = (try? store.writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM gateRequest WHERE status = 'pending')") ?? false
+        }) ?? false
+        let sweep = lastShareSweep.map { now.timeIntervalSince($0) >= Self.shareSweepInterval || now < $0 } ?? true
+        guard pending || sweep else { return }
+        if sweep { lastShareSweep = now }
+        let (store, paths, vault, blocking) = (self.store, self.paths, self.vault.nonInteractive(), self.blocking)
+        gateTask = Task.detached { [self] in   // scope-escape: the engine's gate pass and share sweep
+            let failures: [String] = await blocking.run {
+                var failures: [String] = []
+                if pending {
+                    do {
+                        try store.serveGateRequests(archives: { Orchestrator.gateArchives(store: store, paths: paths, companyId: $0) },
+                                                    knownValues: { try store.knownSecretValues(companyId: $0, vault: vault) },
+                                                    paths: paths, now: Store.now())
+                    } catch { failures.append("gate requests failed: \(error)") }
+                }
+                if sweep {
+                    for c in companies {
+                        do { try store.sweepShareOrphans(companyId: c, paths: paths, now: now) } catch {
+                            failures.append("share sweep of \(c) failed: \(error)")
+                        }
+                    }
+                }
+                return failures
+            }
+            for f in failures { log(f) }
+            await gateDone()
+        }
+    }
+
+    /// How often the tick sweeps what failed shares left (wall-clock seconds between passes).
+    static let shareSweepInterval: TimeInterval = 60
+
+    private func gateDone() { gateTask = nil }
+
+    /// The engine's archive reader for gate requests: `unzip` and the PDF helper (`brahma-pdf` beside the engine's binary)
+    /// under the owner's sandbox runner, each read in a fresh private vault temp directory. Where no sandbox or helper
+    /// exists it refuses what it can't read (fail closed).
+    public nonisolated static func gateArchives(store: Store, paths: BrahmaPaths, companyId: String) -> any ArchiveReader {
+        let vault = Vault(paths: paths, companyId: companyId, content: ContentVault(paths: paths))
+        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        return SandboxedUnzipReader(runner: Orchestrator.ownerSandboxRunner(store: store, paths: paths), scratch: { try vault.makeTempDir() },
+                                    pdfHelper: SandboxedPDFReader.locate(executable: executable))
+    }
 
     private func logPressure(_ level: MemoryPressure, now: Date) {
         guard level != lastPressure else { return }
@@ -864,6 +963,11 @@ public actor Orchestrator {
         // A leaseholder's work turn: continuity of its item's branch is checked at the start (the head must be the recorded one)
         // and the head is recorded again at the end (scan (a), Task 4-wire). `held`: continuity held at the start.
         var leaseHead: (git: GitWorkspace, item: WorkItem, held: Bool)?
+        // Plan C2a: the head of every item branch the agent holds as the turn starts (where its turn-end taint record starts).
+        var heldAtStart: [String: String] = [:]
+        // P2 R4-3: every item the agent holds as the turn starts, from its leases (not git: an item whose branch head can't
+        // be read then is held all the same) and the turn's own lease; the turn-end mark and record take each of them.
+        var heldItemsAtStart: Set<String> = []
         // Task 10: the turn's taint (marked once, from the stream's backup path) and the workspace whose lab is recorded at the end.
         var taintMarked = false
         var recordedSources: Set<String> = []
@@ -876,6 +980,10 @@ public actor Orchestrator {
         // agent-count kill, and the turn's leader (for its SIGINT).
         var ultraPlan: UltraPlan?
         var ultraReserved = false
+        // Plan C Task C4c: a show turn's requests were taken, its session's earlier total, and its soft-cap stop.
+        var showBound = false
+        var showCostBefore = 0.0
+        var showCapped = false
         var agentCapped = false
         var leaderPid: Int32?
         do {
@@ -885,11 +993,15 @@ public actor Orchestrator {
             // and kills what they (or an earlier engine's) left before any of its own work.
             try await settleEarlierTurns(agent: agent, company: company, turnId: turn.id)
             let template = store.catalog.template(role: agent.role, pack: company.packId)
-            // A pending review is its own clean-context turn: no inbox, no notices, a fresh session.
             let store = self.store
-            let review = try await blocking.tryRun { try Self.prepareReview(store: store, agent: agent, company: company) }
+            // Plan C Task C4c: an owner's show request comes first: an itemless `.show` turn that handles only the request(s).
+            let showRequests = try store.showRequestsAwaitingTurn(agentId: agent.id)
+            let showTurn = !showRequests.isEmpty
+            // A pending review is its own clean-context turn: no inbox, no notices, a fresh session.
+            let review = showTurn ? nil : try await blocking.tryRun { try Self.prepareReview(store: store, agent: agent, company: company) }
             // Otherwise a batched audit of auto-merges (9c) is the same kind of clean-context turn.
-            let audit = review == nil ? try await blocking.tryRun { try Self.prepareAudit(store: store, agent: agent, company: company) } : nil
+            let audit = review == nil && !showTurn
+                ? try await blocking.tryRun { try Self.prepareAudit(store: store, agent: agent, company: company) } : nil
             isReview = review != nil || audit != nil
             var turnPrompt = ""
             var sent = agent
@@ -947,6 +1059,15 @@ public actor Orchestrator {
                 // Reads the item's recent commits (git): off the cooperative pool.
                 let paths = self.paths
                 var c = try await blocking.tryRun { try TurnContext.load(store: store, paths: paths, agent: agent, company: company) }
+                if showTurn {
+                    // Plan C Task C4c: the request is the turn's only inbox content. No item, lease, notice or message is shown,
+                    // and nothing is delivered (the rest waits for the next ordinary turn); the turn reads no relayed text.
+                    c.item = nil; c.lease = nil; c.playbook = nil
+                    c.inbox = []; c.inboxOverflow = 0; c.channelCounts = []; c.threadRoots = [:]; c.attachments = [:]
+                    c.notices = []; c.collapsedNotices = 0; c.inboxItemIds = []; c.quietItemIds = []; c.noticeIds = []
+                    c.pendingReviewCount = 0; c.newResources = []
+                    c.relayedTaint = try store.importTaint(companyId: company.id)
+                }
                 let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
                 var checkout: URL?
                 var git: GitWorkspace?
@@ -979,9 +1100,16 @@ public actor Orchestrator {
                         leaseHead = (g, leased, held)
                     }
                 }
+                heldAtStart = await blocking.run { store.leaseHeads(agentId: agent.id, workspace: workspace) }
+                heldItemsAtStart = Set(heldAtStart.keys)
+                if let lease = c.lease, lease.agentId == agent.id { heldItemsAtStart.insert(lease.itemId) }
+                do { heldItemsAtStart.formUnion(try store.leases(agentId: agent.id).map(\.itemId)) } catch {
+                    self.log("could not read the leases \(agent.name) holds at turn start: \(error)")
+                }
                 // Only work updates to read and nothing to answer: a notice-only turn (cheapest model for `auto` agents). A
                 // leaseholder's updates are its work, so its turns stay work turns.
                 if c.onlyNotices, c.lease == nil { kind = .notice }
+                if showTurn { kind = .show }
                 scope = kind == .notice ? .base : c.scope
                 if scope != c.scope {
                     c.recentSummaries = (try? store.recentTurnSummaries(agentId: agent.id, scope: scope)) ?? []
@@ -1077,7 +1205,14 @@ public actor Orchestrator {
                     slotModel = nil
                     slotTools = nil
                 }
-                turnPrompt = TurnDigest.render(c, agent: agent, company: company)
+                if showTurn {
+                    // The request's text is gated against the stored values (fail closed: an unreadable vault fails the turn).
+                    let (companyId, vault) = (company.id, self.vault)
+                    let known = try await blocking.tryRun { try store.allKnownSecretValues(companyId: companyId, vault: vault) }
+                    turnPrompt = TurnDigest.renderShow(c, requests: showRequests, gate: GlobalSearch.TextGate(knownValues: known))
+                } else {
+                    turnPrompt = TurnDigest.render(c, agent: agent, company: company)
+                }
                 ctx = c
             }
 
@@ -1090,6 +1225,7 @@ public actor Orchestrator {
             let ultra = await ultraPreflight(kind: review != nil ? .review : audit != nil ? .audit : kind, itemBudget: review == nil && itemBudget,
                                              facts: facts, inputs: inputs, agent: agent, company: company, profile: profile,
                                              relayedTaint: ctx?.relayedTaint != nil)
+            if showTurn { inputs.showDirectRefsOnly = showRequests.allSatisfy { store.showCandidatesAreDirect($0, company: company) } }
             inputs.ultraTrigger = ultra.trigger
             inputs.ultra = ultra.plan?.admission
             inputs.ultraRefusal = ultra.refusal
@@ -1336,6 +1472,14 @@ public actor Orchestrator {
                     LabProvenance.commitSet(store: store, workspace: labWorkspace, handle: handle, companyId: companyId)
                 }
             }
+            // Plan C Task C4c: the show turn takes its requests (and their DMs) as it starts; its session's cost so far is what
+            // its soft cap is measured past (the CLI's total is cumulative over `--resume`).
+            if showTurn {
+                try store.bindShowTurn(turnId: turn.id, agentId: agent.id, requestIds: showRequests.map(\.id))
+                showBound = true
+                showCostBefore = wasResume ? store.sessionCostBefore(sessionId: sent.sessionId, turnId: turn.id) : 0
+            }
+            let showCalibration = showTurn ? ((try? store.usageCalibration()) ?? UsageCalibration()) : UsageCalibration()
             // Leaving the loop early (`break`) drops the stream, which terminates the child process.
             do {
                 events: for try await event in runner.run(request) {
@@ -1374,6 +1518,13 @@ public actor Orchestrator {
                     case .sandboxNote(let text):
                         try store.appendEvent(ActivityEvent(companyId: agent.companyId, agentId: agent.id, turnId: turn.id,
                                                             kind: .error, text: text, createdAt: clock()))
+                    case .result(let r) where showTurn:
+                        // Plan C Task C4c: a show turn past its soft cap (`ShowTurnCaps.softCap5h` of 5H) is stopped.
+                        if let total = r.costUSD,
+                           ShowCost.share5h(max(0, total - showCostBefore), calibration: showCalibration) > ShowTurnCaps.softCap5h {
+                            showCapped = true
+                            break events
+                        }
                     case .toolCall(let name, let input):
                         // The backup taint path (Task 10): every tool call, the sub-agents' and workflow agents' included. Every
                         // source is recorded, not only the first (2d): a verdict's exemption depends on all of them.
@@ -1496,7 +1647,7 @@ public actor Orchestrator {
             end = .interrupted(partial: result)
         } else if abortReason != nil {
             end = .interrupted()
-        } else if agentCapped {
+        } else if agentCapped || showCapped {
             end = .interrupted(partial: result)
         } else if unrecorded {
             // Nothing ran: the runner killed the child it had just spawned because no exact record could name it (Task 9c fix
@@ -1567,6 +1718,44 @@ public actor Orchestrator {
             }
         }
 
+        // Plan C2a: a turn of a session that read outside content records the commits it made on every item branch it touched
+        // (rulings 4 and 6: what it held as it started, everything it claimed during the turn, even released since, and what it
+        // holds now; `recordTurnTaints`). The taint is the session's now (ML's `currentTaint`, so a resumed turn that read
+        // nothing itself still counts; unreadable: tainted), read before any fresh-session reset below. Git, off the
+        // cooperative pool.
+        // Ruling 23 (final wave B1): a record that could not be written holds the company (`holdForTaint`, below).
+        var taintSource: String?
+        var taintRecorded = true
+        if launched {
+            let (store, paths, turnId, started, leasedItem) = (self.store, self.paths, turn.id, heldAtStart, leaseHead?.item.id)
+            let held = Array(heldItemsAtStart)
+            let (latch, markItems) = (taintHoldLatch, !isReview)
+            (taintSource, taintRecorded) = await blocking.run { () -> (String?, Bool) in
+                let source: String?
+                do { source = try store.currentTaint(agentId: agent.id, paths: paths) } catch { source = "session" }
+                guard let source else { return (nil, true) }
+                let complete = store.recordTurnTaints(companyId: agent.companyId, agentId: agent.id, turnId: turnId, heldAtStart: started,
+                                                      heldItemsAtStart: held, leasedItemId: leasedItem, source: source, now: now)
+                // M-2: held the instant the record failed, before any `await` could let the actor start another turn.
+                if !complete {
+                    latch.insert(TaintHold(turnId: turnId, companyId: agent.companyId, agentId: agent.id, heldAtStart: started,
+                                           heldItemsAtStart: held, leasedItemId: leasedItem, source: source, markItems: markItems,
+                                           createdAt: now))
+                }
+                return (source, complete)
+            }
+            store.refHooks.afterTurnTaintRecord?()
+        }
+
+        // Plan C4b (controller ruling): every launched turn records the commits it made on the item branches it held or claimed
+        // (`recordTurnCommits`), the only source of commit authorship. Git, off the cooperative pool.
+        if launched {
+            let (store, turnId, started) = (self.store, turn.id, heldAtStart)
+            await blocking.run {
+                store.recordTurnCommits(companyId: agent.companyId, agentId: agent.id, turnId: turnId, heldAtStart: started, now: now)
+            }
+        }
+
         // A resumed session that no longer exists: it is reset and the agent is ready again at once (no penalty). The next
         // turn starts a fresh session. A fresh session that is "not found" again is an ordinary failure.
         var sessionLost: SessionScope?
@@ -1598,10 +1787,39 @@ public actor Orchestrator {
                                       deliveredNoticeIds: ctx?.noticeIds ?? [], sessionReset: sessionLost, sessionUse: use,
                                       telemetry: telemetry, taintHome: paths.home, now: now)
         }
+        // Plan C Task C4c: the show turn's cost lands on its requests; one it left open is answered by its DM to the owner, or
+        // expires (a soft-cap stop says so).
+        if showBound {
+            let ownCost = ((try? store.turn(id: turn.id)) ?? nil)?.costUSD ?? result?.costUSD.map { max(0, $0 - showCostBefore) }
+            attempt {
+                if showCapped { try store.expireShowTurn(turnId: turn.id, agentId: agent.id, reason: "stopped past its soft cap of \(Int(ShowTurnCaps.softCap5h))% of 5H", now: now) }
+                try store.finishShowTurn(turnId: turn.id, agentId: agent.id, startedAt: turn.startedAt, costUSD: ownCost, now: now)
+            }
+        }
         // Task 10: the lab's new commits are recorded with the session's taint state, then a fresh session a refused high-risk
         // call asked for is applied (both flags and the flag file cleared). Git, off the cooperative pool.
-        // A tainted session marks every item it holds at turn end, leases taken mid-turn included (S21).
-        if launched, !isReview { attempt { try store.markHeldItemsIfTainted(agentId: agent.id) } }
+        // A tainted session marks every item it holds at turn end, leases taken mid-turn included (S21), and (Plan C Ruling 20)
+        // every item the turn touched and released: held as it started (R4-3: from its leases, whether or not git could read
+        // the branch head then, and its own lease), or in its claim log. The hook flag is read under `paths`.
+        var itemsMarked = true
+        if launched, !isReview {
+            do {
+                try store.markHeldItemsIfTainted(agentId: agent.id, turnId: turn.id, heldAtStart: Array(heldItemsAtStart), home: paths.home)
+            } catch {
+                itemsMarked = false
+                // M-2: latched at once (no `await` before it).
+                taintHoldLatch.insert(TaintHold(turnId: turn.id, companyId: agent.companyId, agentId: agent.id, heldAtStart: heldAtStart,
+                                                heldItemsAtStart: Array(heldItemsAtStart), leasedItemId: leaseHead?.item.id,
+                                                source: taintRecorded ? nil : (taintSource ?? "session"), markItems: true, createdAt: now))
+                log("@\(agent.name)'s held items could not be marked after its turn (\(error)); the company is held")
+            }
+        }
+        if !taintRecorded || !itemsMarked {
+            await holdForTaint(TaintHold(turnId: turn.id, companyId: agent.companyId, agentId: agent.id, heldAtStart: heldAtStart,
+                                   heldItemsAtStart: Array(heldItemsAtStart), leasedItemId: leaseHead?.item.id,
+                                   source: taintRecorded ? nil : (taintSource ?? "session"), markItems: launched && !isReview,
+                                   createdAt: now), now: now)
+        }
         if launched, let labWorkspace {
             let (store, handle, turnId, ended, start) = (self.store, agent.name, turn.id, now, labAtStart)
             // The row OR the flag file (10b, I2); a tainted turn's lab is marked here, before the flag can be cleared below. S30: when
@@ -1756,6 +1974,104 @@ public actor Orchestrator {
         return now.addingTimeInterval(usageRetry)
     }
 
+    /// Ruling 23: holds the turn's company for an unrecorded taint: in memory at once, and its row and the company's alert
+    /// (de-duplicated) when the database takes them (else the next tick tries again).
+    func holdForTaint(_ hold: TaintHold, now: Date) {
+        log("the taint of turn \(hold.turnId) could not be recorded; company \(hold.companyId) is held until it is")
+        var persisted = false, alerted = false
+        do {
+            try store.holdForTaint(hold, now: now)
+            (persisted, alerted) = (true, true)
+        } catch {
+            log("the taint hold of turn \(hold.turnId) could not be written (\(error)); it holds in memory and is written again every tick")
+            alerted = alertUnwrittenHold(hold, now: now)
+        }
+        taintHoldMemory[hold.turnId] = (hold, persisted, alerted)
+    }
+
+    /// FW-B1 fix round 1 (3): the owner's alert for a hold whose row could not be written (the alert is its own write: it may
+    /// land when the row did not). Keyed like the hold's own alert, so the Inbox shows one. Returns whether it was raised.
+    func alertUnwrittenHold(_ hold: TaintHold, now: Date) -> Bool {
+        do {
+            try EngineAlerts.raise(store: store, text: Store.taintHoldText + " " + Self.taintHoldUnwrittenNote, now: now,
+                                   reason: Store.taintHoldReason(hold.companyId), companyId: hold.companyId)
+            return true
+        } catch {
+            log("the alert for the taint hold of turn \(hold.turnId) could not be raised either (\(error)); retried next tick")
+            return false
+        }
+    }
+
+    static let taintHoldUnwrittenNote = "Its hold record could not be written yet; Brahma holds the company in memory and writes the record again every tick."
+
+    /// Ruling 23, at the top of every tick (controller Ruling FW-1: before any step that starts work): reconciles the in-memory
+    /// holds with the database (a row the owner cleared, or a retry deleted, lifts its hold; a row this engine did not know,
+    /// e.g. after a restart, holds at once), writes the rows not yet written, and starts the retry pass when none runs. Returns
+    /// the held companies, and whether the database's holds could be read (unreadable: the caller starts nothing that ships,
+    /// and the owner is alerted once).
+    func taintHoldTick(now: Date) -> (held: Set<String>, readable: Bool) {
+        // M-2: what turn ends latched off the actor joins the in-memory holds first (not yet written, not yet alerted).
+        for hold in taintHoldLatch.drain() where taintHoldMemory[hold.turnId] == nil {
+            taintHoldMemory[hold.turnId] = (hold, false, false)
+        }
+        var readable = true
+        do {
+            let rows = try store.taintHolds()
+            let ids = Set(rows.map(\.turnId))
+            taintHoldMemory = taintHoldMemory.filter { !$0.value.persisted || ids.contains($0.key) }
+            for row in rows { taintHoldMemory[row.turnId] = (row, true, taintHoldMemory[row.turnId]?.alerted ?? true) }
+            // M-1: the outage is over: its alert answers itself "resolved".
+            if taintHoldsUnreadableAlerted {
+                do {
+                    try store.writer.write { db in try store.resolveEngineAlerts(db, reasons: [Self.taintHoldsUnreadableReason], now: now) }
+                    taintHoldsUnreadableAlerted = false
+                } catch { log("the taint-holds alert could not be resolved (\(error)); retried next tick") }
+            }
+        } catch {
+            readable = false
+            log("the taint holds could not be read (\(error)); no turn, merge or release starts this tick")
+            // M-1: one alert per outage (its DMs and activity lines once), not one per tick.
+            if !taintHoldsUnreadableAlerted,
+               (try? EngineAlerts.raise(store: store, text: Self.taintHoldsUnreadableText, now: now, reason: Self.taintHoldsUnreadableReason)) != nil {
+                taintHoldsUnreadableAlerted = true
+            }
+        }
+        // Fix round 1 (3): every tick, a hold whose row isn't written is written again (and alerted, if that failed too).
+        for (turnId, entry) in taintHoldMemory where !entry.persisted {
+            do {
+                try store.holdForTaint(entry.hold, now: now, alert: !entry.alerted)
+                taintHoldMemory[turnId]?.persisted = true
+                taintHoldMemory[turnId]?.alerted = true
+            } catch {
+                log("the taint hold of turn \(turnId) still could not be written (\(error))")
+                if !entry.alerted, alertUnwrittenHold(entry.hold, now: now) { taintHoldMemory[turnId]?.alerted = true }
+            }
+        }
+        if taintRetryTask == nil, !taintHoldMemory.isEmpty {
+            let (store, home, blocking, holds) = (self.store, self.paths.home, self.blocking, taintHoldMemory.values.map(\.hold))
+            taintRetryTask = Task.detached { [self] in   // scope-escape: the engine's taint-record retry (git, off the actor)
+                let lifted: [String] = await blocking.run {
+                    holds.filter { store.retryTaintHold($0, home: home, now: Store.now()) }.map(\.turnId)
+                }
+                await taintRetryDone(lifted)
+            }
+        }
+        return (Set(taintHoldMemory.values.map(\.hold.companyId)), readable)
+    }
+
+    /// FW-1: the alert when the taint holds can't be read (keyed once; nothing that ships starts until they can).
+    static let taintHoldsUnreadableReason = "taint-holds-unreadable"
+    static let taintHoldsUnreadableText = "Brahma couldn't read whether any company is held for an unrecorded taint, so no turn, merge or "
+        + "release starts until it can. Check the database (brahma doctor)."
+
+    private func taintRetryDone(_ lifted: [String]) {
+        taintHoldLatch.remove(lifted)
+        for turnId in lifted {
+            if taintHoldMemory.removeValue(forKey: turnId) != nil { log("the taint of turn \(turnId) was recorded; its hold is lifted") }
+        }
+        taintRetryTask = nil
+    }
+
     nonisolated func attempt(_ body: () throws -> Void) {
         do { try body() } catch { log("\(error)") }
     }
@@ -1835,8 +2151,20 @@ extension Store {
     }
 
     /// ready → running, a new in-progress turn and a `turnStarted` event, atomically. Nil if the agent is no
-    /// longer ready (or was paused) by the time the write runs.
+    /// longer ready (or was paused) by the time the write runs, or while the owner's purge holds the company's
+    /// `PurgeFence` (C2b fix round 1: the turn is recorded under the fence held shared, so a purge's running-turn check
+    /// and its git prune never race a turn start; the agent stays ready and starts on a later tick).
     func beginTurn(agentId: String, now: Date) throws -> (Agent, Turn)? {
+        guard let home = dataHome ?? refHooks.fenceHome else { return try beginTurnRecord(agentId: agentId, now: now) }
+        guard let companyId = try writer.read({ db in
+            try String.fetchOne(db, sql: "SELECT companyId FROM agent WHERE id = ?", arguments: [agentId])
+        }) else { return nil }
+        return try PurgeFence.withShared(home: home, companyId: companyId, wait: .zero) {
+            try beginTurnRecord(agentId: agentId, now: now)
+        } ?? nil
+    }
+
+    private func beginTurnRecord(agentId: String, now: Date) throws -> (Agent, Turn)? {
         try writer.write { db in
             guard let a = try Agent.fetchOne(db, key: agentId), a.state == .ready, !a.paused else { return nil }
             let agent = try Store.transition(db: db, agentId: agentId, to: .running, now: now)

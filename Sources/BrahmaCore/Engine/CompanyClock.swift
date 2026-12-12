@@ -163,6 +163,7 @@ extension Store {
     }
 
     public func setPlanTier(_ tier: PlanTier) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): an owner setting; never from an agent process
         try writer.write { db in
             try Store.ensureOwnerSettings(db)
             try db.execute(sql: "UPDATE ownerSettings SET planTier = ? WHERE id = 1", arguments: [tier.rawValue])
@@ -179,6 +180,7 @@ extension Store {
     }
 
     public func setWeeklyShare(_ share: Double) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): an owner setting; never from an agent process
         guard share >= 0.1, share <= 1.0 else { throw SettingsError.invalid("share \(share)") }
         try writer.write { db in
             try Store.ensureOwnerSettings(db)
@@ -188,6 +190,7 @@ extension Store {
 
     /// Per-company override of the owner reserve (0.0...0.9); nil goes back to `1 - weeklyShare`.
     public func setOwnerReserve(companyId: String, _ reserve: Double?) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): an owner setting; never from an agent process
         if let reserve, !(0.0...0.9).contains(reserve) { throw SettingsError.invalid("reserve \(reserve)") }
         try writer.write { db in
             guard try Company.fetchOne(db, key: companyId) != nil else { throw StoreError.notFound }

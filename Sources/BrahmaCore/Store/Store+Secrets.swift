@@ -13,6 +13,9 @@ public struct SecretMeta: Codable, Equatable, Sendable, FetchableRecord, Persist
     public var createdAt: Date
     public var updatedAt: Date
     public var lastUsedAt: Date?
+    /// Final wave B4 item 7 (owner decision 11/22): the owner opted in to protect a value shorter than `Redactor.minLength`; every
+    /// gate then matches it as an exact whole token (not a letter, digit or `_` on either side). Off by default.
+    public var protectShort: Bool = false
 }
 
 /// One agent's use of a test key while it works on one item (`use_secret`). The key is put in the environment of that
@@ -93,7 +96,9 @@ extension Store {
     /// chose, whatever the request proposed) and the ask is approved through `ownerDecide` with the note "provided". The
     /// value never touches the ask or any other row.
     @discardableResult
-    public func provideSecret(askId: String, value: String, isTest: Bool, vault: any SecretVault, now: Date = Store.now()) throws -> Ask {
+    public func provideSecret(askId: String, value: String, isTest: Bool, vault: any SecretVault, now: Date = Store.now(),
+                              owner: OwnerPrincipal) throws -> Ask {
+        try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process; final wave B1: the owner principal too
         guard let ask = try ask(id: askId) else { throw WorkError.notFound("no such ask") }
         guard ask.kind == .request, let request = SecretRequests.requested(ask) else {
             throw WorkError.invalid("\(ask.ref) is not a secret request")
@@ -114,9 +119,12 @@ extension Store {
                 guard let current = try Ask.fetchOne(db, key: askId), current.status.isPending else {
                     throw WorkError.conflict("\(ask.ref) is already \((try Ask.fetchOne(db, key: askId))?.status.rawValue ?? "gone")")
                 }
-                try upsertSecretMeta(db, companyId: ask.companyId, name: request.name, isTest: isTest, now: now)
+                // Fix round 1, I-1: no protectShort choice here, so the owner's flag on the row is kept; a protected short value is
+                // registered for this process's gates.
+                let meta = try upsertSecretMeta(db, companyId: ask.companyId, name: request.name, isTest: isTest, now: now)
+                if meta.protectShort, value.count < Redactor.minLength { Redactor.protectShortValues([value]) }
                 let decided = try ownerDecide(db: db, askId: askId, approve: true, note: "provided", acknowledgeChange: false, currentHash: nil,
-                                              grant: nil, providingSecret: true, now: now)
+                                              grant: nil, by: .owner(owner), providingSecret: true, now: now)
                 prior = try vault.value(companyId: ask.companyId, name: request.name)
                 try vault.set(companyId: ask.companyId, name: request.name, value: value)
                 wroteVault = true
@@ -176,10 +184,79 @@ extension Store {
     }
 
     func recordEngineAutoCommit(companyId: String, key: String, _ made: GitWorkspace.AutoCommit) throws {
+        do {
+            try recordEngineAutoCommitOrThrow(companyId: companyId, key: key, made)
+        } catch {
+            // The write rolled back, and the auto-commit is already on the branch: fail closed (C2a fix round 4, R4-2) —
+            // the commit is recorded tainted and the item marked in a write of their own, and the owner is alerted. The
+            // error still reaches the caller (the recorded head was not updated either).
+            recordEngineAutoCommitFailClosed(companyId: companyId, key: key, made, error: error)
+            throw error
+        }
+    }
+
+    private func recordEngineAutoCommitOrThrow(companyId: String, key: String, _ made: GitWorkspace.AutoCommit) throws {
         try writer.write { db in
             try db.execute(sql: """
                 UPDATE workItem SET leaseHeadCommit = ? WHERE companyId = ? AND key = ? AND leaseHeadCommit = ? AND branchMoved = 0
                 """, arguments: [made.commit, companyId, key, made.parent])
+            // Plan C2a: the leftover edits are its last holder's work. Recorded tainted when that session is tainted now, when a
+            // tainted session held the item (5-lite's sticky mark), or when nobody can say who wrote them (fail closed).
+            guard let item = try WorkItem.fetchOne(db, sql: "SELECT * FROM workItem WHERE companyId = ? AND key = ?",
+                                                   arguments: [companyId, key]) else { return }
+            let writer = try String.fetchOne(db, sql: "SELECT agentId FROM leaseClaim WHERE itemId = ? ORDER BY id DESC LIMIT 1",
+                                             arguments: [item.id])
+            var source: String?
+            if let writer { source = try Self.currentTaint(db: db, agentId: writer, home: dataHome) } else { source = "an unknown session" }
+            if source == nil, item.taintedOrigin { source = "outside content" }
+            guard let source else { return }
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO taintedCommit (companyId, sha, itemId, agentId, turnId, source, createdAt)
+                VALUES (?, ?, ?, ?, NULL, ?, ?)
+                """, arguments: [companyId, made.commit, item.id, writer, Store.flat(source, max: 200), Store.now()])
+        }
+    }
+
+    /// The reason that keys the owner's alert about an engine auto-commit whose taint record failed (its own, so it never merges
+    /// with or is suppressed by a turn's `taint-record:<itemId>` alert).
+    static func autoCommitTaintAlertReason(companyId: String, key: String) -> String { "taint-autocommit:\(companyId):\(key)" }
+
+    /// `recordEngineAutoCommit` failed: who wrote the leftover work can't be told, so its commit is recorded tainted — the
+    /// sha-keyed row first, written even when the item can't be looked up (it taints by sha alone) — and the item gets 5-lite's
+    /// sticky mark in a write of its own; the owner gets an engine alert either way (stderr when even that fails). Never throws.
+    private func recordEngineAutoCommitFailClosed(companyId: String, key: String, _ made: GitWorkspace.AutoCommit, error: any Error) {
+        let now = Store.now()
+        var failures: [String] = []
+        do {
+            try writer.write { db in
+                let itemId = (try? String.fetchOne(db, sql: "SELECT id FROM workItem WHERE companyId = ? AND key = ?",
+                                                   arguments: [companyId, key])) ?? nil
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO taintedCommit (companyId, sha, itemId, agentId, turnId, source, createdAt)
+                    VALUES (?, ?, ?, NULL, NULL, ?, ?)
+                    """, arguments: [companyId, made.commit, itemId, Self.taintCheckFailedSource, now])
+            }
+        } catch let rowError {
+            failures.append("the commit could not be recorded (\(rowError))")
+        }
+        do {
+            try writer.write { db in
+                try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE companyId = ? AND key = ?", arguments: [companyId, key])
+            }
+        } catch let markError {
+            failures.append("the item could not be marked (\(markError))")
+        }
+        let sha = made.commit.prefix(7)
+        let text = "Brahma could not record the taint of its own commit \(sha) of \(key)'s leftover work (\(Store.flat("\(error)", max: 300))). "
+            + (failures.isEmpty
+                ? "It recorded that commit as tainted instead: \(key) is treated as tainted until it is merged or you vouch for it."
+                : "Recording it as tainted failed too: \(failures.joined(separator: "; ")). Treat \(key)'s changes as tainted until it "
+                  + "is merged or you vouch for it.")
+        do {
+            try EngineAlerts.raise(store: self, text: text, now: now, reason: Self.autoCommitTaintAlertReason(companyId: companyId, key: key),
+                                   companyId: companyId)
+        } catch let alertError {
+            FileHandle.standardError.write(Data("brahma: \(text) (the alert failed too: \(alertError))\n".utf8))
         }
     }
 
@@ -189,6 +266,16 @@ extension Store {
     func recordClaimHead(itemId: String, head: String, now: Date) throws {
         try writer.write { db in
             guard let item = try WorkItem.fetchOne(db, key: itemId) else { return }
+            // Plan C2a: where a tainted turn that claimed it starts recording. Only a head the engine recorded and the branch still
+            // is (an agent may have moved an unheld branch) is trusted, once per lease and claim; else the record starts at the
+            // merge base with `main`.
+            if !item.branchMoved, item.leaseHeadCommit == head {
+                try db.execute(sql: "UPDATE workLease SET claimHead = ? WHERE itemId = ? AND claimHead IS NULL", arguments: [head, itemId])
+                try db.execute(sql: """
+                    UPDATE leaseClaim SET claimHead = ? WHERE id = (SELECT id FROM leaseClaim WHERE itemId = ? ORDER BY id DESC LIMIT 1)
+                      AND claimHead IS NULL
+                    """, arguments: [head, itemId])
+            }
             if !item.branchMoved, let recorded = item.leaseHeadCommit, recorded != head,
                let claimantId = try Self.leaseHolderId(db: db, itemId: itemId), let claimant = try Agent.fetchOne(db, key: claimantId) {
                 try flagBranchMoved(db: db, item: item, agent: claimant, holderId: nil,
@@ -246,7 +333,8 @@ extension Store {
     /// FLAGGED holder — a reassignment (which any lead can make) changes neither. The item events record who re-adopted it.
     @discardableResult
     public func readoptBranch(itemId: String, by sender: Sender, head: String?, now: Date = Store.now()) throws -> WorkItem {
-        try writer.write { db in
+        try ProcessRole.refuseForgedOwner(sender)  // final wave B3 (item 28): leads re-adopt through their tool; a `.owner` sender never comes from an agent process
+        return try writer.write { db in
             guard let item = try WorkItem.fetchOne(db, key: itemId) else { throw WorkError.notFound("no such work item") }
             let actor = try resolveActor(db, sender, companyId: item.companyId)
             guard try WorkLease.fetchOne(db, key: itemId) != nil, let holderId = try Self.leaseHolderId(db: db, itemId: itemId) else {
@@ -521,7 +609,7 @@ extension Store {
                 var permission = false
                 do {
                     if let value = try vault.value(companyId: meta.companyId, name: meta.name) {
-                        loaded[key] = Redactor.Loaded(name: meta.name, updatedAt: meta.updatedAt, value: value)
+                        loaded[key] = Redactor.Loaded(name: meta.name, updatedAt: meta.updatedAt, value: value, protectShort: meta.protectShort)
                         continue
                     }
                     reason = "the vault has no value for it"
@@ -649,12 +737,17 @@ extension Store {
 
     /// Stores the value in the vault and its metadata in the database. The value never goes to the database. The
     /// redactor of a running engine picks the new value up on its next tick.
-    public func setSecret(companyId: String, name: String, value: String, isTest: Bool, vault: any SecretVault,
+    /// `protectShort` (final wave B4 item 7): the owner's opt-in for a value shorter than `Redactor.minLength` to be gated as an
+    /// exact whole token; recorded on the row, so every loader protects it (an explicit true is kept false for a longer value).
+    /// Nil (fix round 1, I-1): no choice is made — an existing row keeps its flag, a new row is unprotected.
+    public func setSecret(companyId: String, name: String, value: String, isTest: Bool, protectShort: Bool? = nil, vault: any SecretVault,
                           now: Date = Store.now()) throws {
         try validateSecret(companyId: companyId, name: name, value: value, isTest: isTest)
         // Vault first: a vault that cannot store leaves no metadata row for a value that is not there.
         try vault.set(companyId: companyId, name: name, value: value)
-        try writer.write { db in try upsertSecretMeta(db, companyId: companyId, name: name, isTest: isTest, now: now) }
+        let choice = protectShort.map { $0 && value.count < Redactor.minLength }
+        let meta = try writer.write { db in try upsertSecretMeta(db, companyId: companyId, name: name, isTest: isTest, protectShort: choice, now: now) }
+        if meta.protectShort, value.count < Redactor.minLength { Redactor.protectShortValues([value]) }
     }
 
     func validateSecret(companyId: String, name: String, value: String, isTest: Bool) throws {
@@ -669,15 +762,21 @@ extension Store {
         guard try company(id: companyId) != nil else { throw SecretError.unknownCompany }
     }
 
-    func upsertSecretMeta(_ db: Database, companyId: String, name: String, isTest: Bool, now: Date) throws {
+    /// The row as written. `protectShort` nil (fix round 1, I-1: `provideSecret`, `completeHumanTask`, a drop stored as a secret)
+    /// preserves an existing row's flag — the owner's protection is never reset by a path that takes no choice.
+    @discardableResult
+    func upsertSecretMeta(_ db: Database, companyId: String, name: String, isTest: Bool, protectShort: Bool? = nil, now: Date) throws -> SecretMeta {
         if var row = try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).fetchOne(db) {
             row.isTest = isTest
+            row.protectShort = protectShort ?? row.protectShort
             row.updatedAt = now
             try row.update(db)
-        } else {
-            try SecretMeta(id: UUID().uuidString, companyId: companyId, name: name, isTest: isTest, createdAt: now,
-                           updatedAt: now, lastUsedAt: nil).insert(db)
+            return row
         }
+        let row = SecretMeta(id: UUID().uuidString, companyId: companyId, name: name, isTest: isTest, createdAt: now,
+                             updatedAt: now, lastUsedAt: nil, protectShort: protectShort ?? false)
+        try row.insert(db)
+        return row
     }
 
     /// Removes the vault value, then the metadata: a vault that cannot delete (a denied prompt) leaves the row, so the owner

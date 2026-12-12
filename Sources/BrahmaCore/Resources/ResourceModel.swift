@@ -214,7 +214,7 @@ public struct Resource: Equatable, Sendable, FetchableRecord, PersistableRecord 
     public var quarantined: Bool
     public var secretScan: SecretScanState
     public var vouchedAt: Date?
-    /// The drop context: `library`, `dm`, `channel`, `inbox`, `item` or `cli`.
+    /// The drop context: `library`, `dm`, `channel`, `inbox`, `item`, `cli` or (Plan C) `thread`.
     public var addedVia: String
     public var channelId: String?
     public var messageId: String?
@@ -302,8 +302,22 @@ public struct PurgeReport: Codable, Equatable, Sendable {
     public var backups: [String]
     /// Turn ids.
     public var transcripts: [String]
+    /// Plan C Task C5 fix round 1: the files the owner exported it to (`refRead` rows `via = export`): copies outside Brahma
+    /// it can't delete. Absent from reports stored before (decoded as none).
+    public var exports: [String] = []
 
-    public init(backups: [String] = [], transcripts: [String] = []) { self.backups = backups; self.transcripts = transcripts }
+    public init(backups: [String] = [], transcripts: [String] = [], exports: [String] = []) {
+        self.backups = backups; self.transcripts = transcripts; self.exports = exports
+    }
+
+    private enum CodingKeys: String, CodingKey { case backups, transcripts, exports }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        backups = try c.decode([String].self, forKey: .backups)
+        transcripts = try c.decode([String].self, forKey: .transcripts)
+        exports = try c.decodeIfPresent([String].self, forKey: .exports) ?? []
+    }
 }
 
 /// Where the owner dropped: the Resources library, a DM with an agent (by handle), a channel (by name), an agent's question in
@@ -315,6 +329,10 @@ public enum DropContext: Equatable, Sendable {
     case inbox(askId: String)
     case item(id: String)
     case cli
+    /// Plan C Task C5: a reply in the thread of `rootId` (`msg:<id>` or the bare id; a reply's id joins its root), in a channel
+    /// or in the owner's DM with an agent. Its default scope is that conversation's agent members at drop time, like
+    /// `.channel` (a DM: `.dm(handle:)`'s), and its announcement is posted as a reply in that thread.
+    case thread(rootId: String)
 
     /// The stored `resource.addedVia`.
     public var via: String {
@@ -325,6 +343,7 @@ public enum DropContext: Equatable, Sendable {
         case .inbox: "inbox"
         case .item: "item"
         case .cli: "cli"
+        case .thread: "thread"
         }
     }
 }

@@ -4,11 +4,12 @@ import BrahmaCore
 
 /// Hidden test hooks that act as an agent. They need `BRAHMA_DEV=1` and the owner key, and never run in an agent turn
 /// (the engine sets `BRAHMA_AGENT_ID` and never `BRAHMA_DEV` there).
-private func requireDev() throws {
+@discardableResult
+private func requireDev() throws -> OwnerPrincipal {
     guard ProcessInfo.processInfo.environment["BRAHMA_DEV"] == "1" else {
         throw fail("dev commands need BRAHMA_DEV=1")
     }
-    try requireOwnerShell()
+    return try requireOwnerShell()
 }
 
 private func refusing<T>(_ body: () throws -> T) throws -> T {
@@ -19,7 +20,7 @@ struct DevGroup: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "dev", abstract: "Developer test hooks (BRAHMA_DEV=1).", shouldDisplay: false,
         subcommands: [Propose.self, Decide.self, Request.self, Access.self, DigestNow.self, ReleaseScenario.self, MergeScenario.self, Claim.self,
-                      Tool.self, SeedTurn.self, Drop.self, AutoPagesNow.self])
+                      Tool.self, SeedTurn.self, Drop.self, FileAsk.self, AutoPagesNow.self])
 
     /// `request_access` as an agent would call it (the seed's pending access ask). Owner-side approval stays `brahma access approve`.
     struct Access: ParsableCommand {
@@ -62,19 +63,19 @@ struct DevGroup: AsyncParsableCommand {
         @Option(name: .customLong("expect-text"), help: "Text the deployed page's / must contain.") var expectText: String?
 
         func run() async throws {
-            try requireDev()
+            let owner = try requireDev()
             let (store, paths) = try openStore()
             let c = try resolveCompany(store, company)
             let summary: DevReleaseScenario.Summary
             do {
                 summary = try await DevReleaseScenario.run(store: store, paths: paths, companyId: c.id,
                                                            vault: try cliSecretVault(interactive: false), itemKey: item,
-                                                           expectText: expectText)
+                                                           expectText: expectText, owner: owner)
             } catch let e as WorkError { throw fail(e.message) }
             print(safe("smoke \(summary.smoke.status.rawValue) at \(summary.smoke.commit.prefix(7))"))
             print(safe("\(summary.deployed.ref) \(summary.deployed.status.rawValue) \(summary.deployed.productionURL ?? "-")"))
             print(safe("\(summary.proposed.ref) \(summary.proposed.status.rawValue) (\(summary.deployAsk.ref) waits on the owner)"))
-            for ask in summary.humanTasks { print(safe("\(ask.ref) human task: \(ask.title)")) }
+            for ask in summary.humanTasks { print(safe("\(ask.ref) human task: \(cliShownTitle(store, ask))")) }
         }
     }
 
@@ -260,7 +261,7 @@ struct DevGroup: AsyncParsableCommand {
         @Argument(help: "Files to drop.") var files: [String]
 
         func run() throws {
-            try requireDev()
+            let owner = try requireDev()
             let (store, paths) = try openStore()
             let c = try resolveCompany(store, company)
             let agent = try resolveAgent(store, company: c, handle: dm)
@@ -276,13 +277,31 @@ struct DevGroup: AsyncParsableCommand {
                 let (scope, readers) = try store.defaultScope(for: context, companyId: c.id)
                 let drop = ResourceDrop(context: context, scope: scope, readerSet: readers, message: message)
                 let rows = try store.addResources(companyId: c.id, plan: plan, drop: drop, contentVault: ContentVault(paths: paths),
-                                                  secretVault: secretVault, knownValues: known, paths: paths)
+                                                  secretVault: secretVault, knownValues: known, paths: paths, owner: owner)
                 for r in rows { print("F-\(r.number)") }
             } catch let e as ResourceError {
                 throw fail(e.message)
             } catch let e as WorkError {
                 throw fail(e.message)
             }
+        }
+    }
+
+    /// Plan C Task C7b (the seed): the owner asks an agent for a file, as the app's "Ask for a file" does (`Store.sendFileAsk`:
+    /// a `kind = fileAsk` DM from the owner). The app has no CLI for it, hence this hook. Prints the ask's `msg:<id>`.
+    struct FileAsk: ParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "file-ask", abstract: "Ask an agent for a file as the owner.")
+        @Argument var company: String
+        @Option(help: "Handle of the agent asked.") var to: String
+        @Option(help: "Work item key the file is for.") var item: String?
+        @Argument(help: "What file the owner needs.") var description: String
+
+        func run() throws {
+            let owner = try requireDev()
+            let (store, _) = try openStore()
+            let c = try resolveCompany(store, company)
+            let message = try refusing { try store.sendFileAsk(companyId: c.id, toHandle: to, description: description, itemKey: item, owner: owner) }
+            print("msg:\(message.id)")
         }
     }
 

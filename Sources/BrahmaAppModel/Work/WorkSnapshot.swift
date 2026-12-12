@@ -37,6 +37,10 @@ public struct WorkSnapshot: Equatable, Sendable {
     public var truncated = false
     /// Ask id → kind title as shown to the owner ("Brief & architecture" for a PRD in a small company).
     public var displayTitles: [String: String] = [:]
+    /// Final wave B4, item 6: ask id → the ask's title as the owner is shown it (`Store.ownerShownTitles`: one line, gated
+    /// against the stored values this process has loaded, `Store.titleHeldText` while they aren't). Inbox rows and cards show
+    /// this, never `Ask.title`.
+    public var shownTitles: [String: String] = [:]
     /// Pending asks whose document changed since it was proposed.
     public var changedDocuments: Set<String> = []
     /// The pack's extra reserved categories.
@@ -53,6 +57,14 @@ public struct WorkSnapshot: Equatable, Sendable {
     public var timeZone: TimeZone = .current
     /// The company's workspace, where documents named by asks live.
     public var workspace: String = ""
+    /// The company has a restore epoch the owner has not cleared (Plan C P2, Ruling 26): its restore alert offers the vouch.
+    public var restoreVouchOpen = false
+    /// Final wave B1, Ruling 28: the open restore epochs as this snapshot read them (oldest first): the ones the Inbox shows,
+    /// and the only ones its vouch clears.
+    public var restoreEpochIds: [String] = []
+    /// C2b-carry (b): for each pending alert about a file refused for its structure whose name collides with another refused
+    /// file's, that file and every file it could be taken for (`Store.fileVouchChoice`), shown side by side in the Inbox.
+    public var fileVouchChoices: [String: [FileVouch]] = [:]
 
     public static let empty = WorkSnapshot()
 
@@ -79,6 +91,7 @@ public struct WorkSnapshot: Equatable, Sendable {
         for ask in w.inbox + w.fyi + w.recentDecided {
             w.displayTitles[ask.id] = try store.displayTitle(ask)
         }
+        w.shownTitles = store.ownerShownTitles(companyId: companyId, asks: w.inbox + w.fyi + w.recentDecided)
         for ask in w.inbox where try store.documentChanged(ask) { w.changedDocuments.insert(ask.id) }
 
         w.stall = try store.stallReport(companyId: companyId)
@@ -89,6 +102,13 @@ public struct WorkSnapshot: Equatable, Sendable {
         w.reservedCategories = store.catalog.pack(company.packId)?.reservedCategories ?? []
         w.timeZone = store.ownerTimeZone()
         w.workspace = company.workspacePath
+        w.restoreEpochIds = try store.openRestoreEpochList(companyId: companyId).map(\.id)
+        w.restoreVouchOpen = !w.restoreEpochIds.isEmpty
+        for ask in w.inbox where Store.isFileVouchAlert(ask) {
+            if let choice = try store.fileVouchChoice(alertAskId: ask.id), !choice.colliding.isEmpty {
+                w.fileVouchChoices[ask.id] = [choice.file] + choice.colliding
+            }
+        }
         let info = try store.latestRateLimit()
         w.pace = UsageGate.pace(info, reserve: company.ownerReserve ?? (1 - store.weeklyShare()), now: now)
         w.costByMode = try store.costByMode(companyId: companyId, since: now.addingTimeInterval(-7 * 86_400))

@@ -247,9 +247,10 @@ import GRDB
     @Test func factsObserverIsFirst() throws {
         struct Other: WorkItemObserver { func itemCompleted(_ item: WorkItem, db: Database) throws {} }
         let store = try Store.inMemory(observers: [Other()])
-        // Plan ML: the episode recorder is the second default observer.
-        #expect(store.observers.count == 3); #expect(store.observers.first is OutcomeFactsObserver)
-        #expect(store.observers[1] is EpisodeObserver); #expect(store.observers.last is Other)
+        // Plan ML: the episode recorder is the second default observer; Plan C's tainted-commit clearing the third.
+        try #require(store.observers.count == 4); #expect(store.observers.first is OutcomeFactsObserver)
+        #expect(store.observers[1] is EpisodeObserver); #expect(store.observers[2] is TaintedCommitObserver)
+        #expect(store.observers.last is Other)
     }
 
     // MARK: CLI
@@ -295,7 +296,7 @@ import GRDB
         let out = try brahma(["perf", "facts", "Acme"], home: home)
         #expect(out.status == 0, "\(out.stderr)")
         let lines = out.stdout.split(separator: "\n").map(String.init)
-        #expect(lines.count == 2)
+        try #require(lines.count == 2)
         #expect(lines[0].hasPrefix("ACME-2  task  M  reworked  runs 0 (0 failed, 0 flaky, 0 inconclusive)"), "newest first: \(lines[0])")
         #expect(lines[0].contains("turns 4/15, tokens 0k/1000k, $1.25/$10.00 + review $0.00"))
         #expect(lines[0].contains("check by @owner (owner)")); #expect(lines[0].contains("owner @eng-1"))

@@ -97,6 +97,7 @@ import GRDB
         try w.ingest(w.doc("new", body: "quarterly invoice reconciliation"), at: w.now)
         let hits = try w.search(.owner, "invoice reconciliation")
         #expect(hits.map(\.ref) == ["msg:new", "msg:old"])
+        try #require(hits.count > 1)
         #expect(hits[0].score > hits[1].score)
         #expect(MemoryPolicy.recency(0) == 1)
         #expect(abs(MemoryPolicy.recency(14 * 86400) - 0.65) < 1e-9)
@@ -232,7 +233,8 @@ import GRDB
 
     @Test func refsResolveByImpliedSource() throws {
         let w = try W(name: "F")
-        #expect(Store.keyPrefix(slug: w.company.slug) == "F")
+        // New items of company "F" are FX-<n> (Plan C C1b); an item stored before that rule keeps its colliding key F-<n>.
+        #expect(Store.keyPrefix(slug: w.company.slug) == "FX")
         // A colliding item is stored (as Task 2 stores it) under its canonical `item:<KEY>` ref; others under the bare key.
         let item = try w.ingest(w.doc("item-1", title: "Item F-1", body: "an item", source: .item, ref: "item:F-1"))
         let eng = try w.ingest(w.doc("item-7", title: "Item ENG-7", body: "another item", source: .item, ref: "ENG-7"))

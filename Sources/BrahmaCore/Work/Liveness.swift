@@ -190,3 +190,43 @@ public enum StallExplainer {
         return StallReport(running: input.running, reasons: reasons)
     }
 }
+
+extension StallExplainer {
+    /// What one blocked agent waits on, as the stall report groups it (`StallInput.blockerGroups`): `@<handle>` (`@?` when
+    /// unknown), the item key, `ownerWord` (`you` in the owner's report) or `usage limit`; nil for a blocker the report
+    /// doesn't group (a turn budget, a retry, none).
+    public static func blockerTarget(_ blocker: Blocker?, ownerWord: String, handle: (String) throws -> String?) rethrows -> String? {
+        switch blocker {
+        case .agent(let id)?: "@" + (try handle(id) ?? "?")
+        case .workItem(_, let key)?: key
+        case .owner?: ownerWord
+        case .usageLimit?: "usage limit"
+        default: nil
+        }
+    }
+
+    /// Plan C Task C4b: one blocked agent's reason in the stall report's words: `blocked on <target>` (`blockerTarget`), with
+    /// the time a usage limit lifts; a turn budget or a retry with its time; `blocked` when nothing is recorded. A time is
+    /// `HH:mm` on `now`'s day and `yyyy-MM-dd` otherwise (owner time zone). Engine text only: an owner-wait's own reason
+    /// (agent text) is the caller's to add, for the readers allowed it.
+    public static func agentReason(_ blocker: Blocker?, ownerWord: String, handle: (String) throws -> String?, timeZone: TimeZone,
+                                   now: Date) rethrows -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        func stamp(_ d: Date) -> String {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = timeZone
+            f.dateFormat = cal.isDate(d, inSameDayAs: now) ? "HH:mm" : "yyyy-MM-dd"
+            return f.string(from: d)
+        }
+        switch blocker {
+        case .usageLimit(let until)?: return "blocked on usage limit until \(stamp(until))"
+        case .turnBudget(let until)?: return "blocked on turn budget until \(stamp(until))"
+        case .retry(let until, let failures)?:
+            return "blocked: retrying at \(stamp(until)) after \(failures) \(failures == 1 ? "failure" : "failures")"
+        default:
+            return try blockerTarget(blocker, ownerWord: ownerWord, handle: handle).map { "blocked on \($0)" } ?? "blocked"
+        }
+    }
+}

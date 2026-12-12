@@ -142,6 +142,19 @@ struct GitCommand: Sendable {
     /// recorded there until it is reaped, so the owner's stop can signal it even when the engine is wedged.
     var childGroups: ChildGroups?
 
+    /// Variables added to the child's environment after `ChildEnvironment`'s allowlist and before the pinned ones (`GIT_DIR`,
+    /// the config and prompt switches), which win: a caller may add (`SafeGit`: `GIT_LITERAL_PATHSPECS=1`), never override.
+    var extraEnvironment: [String: String] = [:]
+    /// `-c key=value` pairs added BEFORE `configFlags`, so a later hardened flag always wins (add, never override; `SafeGit`:
+    /// `core.untrackedCache=false`, `core.excludesFile=/dev/null`).
+    var extraConfig: [String] = []
+    /// When set, git is started inside this open directory (`fchdir` in the child, `ProcessGroupChild.spawn`) and told
+    /// `-C .` / `GIT_WORK_TREE=.`: the work tree is the directory the descriptor holds, never `workTree`'s path, which an
+    /// agent could retarget between a check and git's own `chdir` (`SafeGit.worktreeDiff`). The caller keeps it open.
+    var workTreeDescriptor: Int32? = nil
+    /// Tests only: handed the executable and argv of every git this command starts.
+    var spawnObserver: (@Sendable (_ executable: String, _ argv: [String]) -> Void)? = nil
+
     static let timeout: TimeInterval = 60
     static let lockRetries = 3
     static let lockRetryDelay: TimeInterval = 0.2
@@ -179,13 +192,24 @@ struct GitCommand: Sendable {
         return numbers[0] > 2 || numbers[0] == 2 && numbers[1] >= 43
     }
 
+    /// A `git --version` process, not yet run: the executable resolved in the engine from the ABSOLUTE entries of the
+    /// child's PATH (`resolveGit`) and exec'd by absolute path, the child's PATH stripped of empty and relative entries, as
+    /// every other git the engine starts (never `/usr/bin/env git`). Nil when no git is found.
+    static func versionProbe(base: [String: String] = ProcessInfo.processInfo.environment) -> (Process, executable: String)? {
+        var environment = ChildEnvironment.make(base: base, purpose: .general)
+        environment["PATH"] = GitCommand.absoluteEntries(of: environment["PATH"])
+        guard let executable = GitCommand.resolveGit(path: environment["PATH"]) else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["--version"]
+        process.environment = environment
+        return (process, executable)
+    }
+
     /// Asked once per process.
     static let installedSupportsAttrSource: Bool = {
         EngineGitGuard.willRunGit("git --version (attr-source probe)")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git", "--version"]
-        process.environment = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
+        guard let (process, _) = versionProbe() else { return false }
         let out = Pipe()
         process.standardOutput = out; process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return false }
@@ -197,10 +221,7 @@ struct GitCommand: Sendable {
     /// The installed git's version as `git --version` prints it (`2.52.0`), read once; nil when it cannot be read.
     static let gitVersionText: String? = {
         EngineGitGuard.willRunGit("git --version")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git", "--version"]
-        process.environment = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
+        guard let (process, _) = versionProbe() else { return nil }
         let pipe = Pipe()
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
@@ -247,8 +268,11 @@ struct GitCommand: Sendable {
 
     func environment() -> [String: String] {
         var env = ChildEnvironment.make(base: baseEnvironment ?? ProcessInfo.processInfo.environment, purpose: .general)
+        for (name, value) in extraEnvironment { env[name] = value }
+        // Only absolute entries: an empty or relative one names the child's working directory, which may be an agent's.
+        env["PATH"] = Self.absoluteEntries(of: env["PATH"])
         env["GIT_DIR"] = gitDir.path
-        env["GIT_WORK_TREE"] = workTree.path
+        env["GIT_WORK_TREE"] = workTreeDescriptor == nil ? workTree.path : "."
         // Always pinned: without it git follows a `commondir` file in the git dir (the workspace's own `.git` included) to
         // a config, attributes and refs the engine never checked.
         env["GIT_COMMON_DIR"] = (commonDir ?? gitDir).path
@@ -274,9 +298,22 @@ struct GitCommand: Sendable {
 
     /// `attrSource`: the tree attributes are read from (the empty tree of the repository's hash), nil on an older git.
     func arguments(_ args: [String], attrSource: String?) -> [String] {
-        ["git", "-C", workTree.path] + (attrSource.map { ["--attr-source=\($0)"] } ?? []) + Self.configFlags
+        ["git", "-C", workTreeDescriptor == nil ? workTree.path : "."] + (attrSource.map { ["--attr-source=\($0)"] } ?? []) + extraConfig + Self.configFlags
             + (allowsLocalFetch ? ["-c", "protocol.file.allow=always"] : [])
             + (allowsHTTPSFetch ? ["-c", "protocol.https.allow=always"] : []) + args
+    }
+
+    /// One call's full command line (after `git`) and environment, exactly as `run` would start it, with the repository scanned
+    /// first as before every run (`prepare`: config allowlist, attributes override). For `SafeGit`'s runner seam: a test fake
+    /// records what git would have been given; `LiveGitRunner` hands it to `runPrepared`.
+    func commandLine(_ args: [String]) throws -> (args: [String], environment: [String: String]) {
+        let attrSource = try prepare(args)
+        return (Array(arguments(args, attrSource: attrSource).dropFirst()), environment())
+    }
+
+    /// Runs the command line `commandLine` built (one attempt, no `index.lock` retry; `SafeGit` never takes the index lock).
+    func runPrepared(args: [String], environment: [String: String], maxOutput: Int, stdin: Stdin) throws -> Output {
+        try runOnce(["git"] + args, environment: environment, label: args.joined(separator: " "), maxOutput: maxOutput, stdin: stdin)
     }
 
     /// Before each attempt: an older git may only run tree-free plumbing; the repository's config must hold only allowed
@@ -317,12 +354,18 @@ struct GitCommand: Sendable {
     /// `git config --file <file> --list` with nothing else read: no repository, no includes, no other config.
     fileprivate func listConfig(_ file: URL) throws -> Output {
         var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
+        env["PATH"] = Self.absoluteEntries(of: env["PATH"])
         env["GIT_CONFIG_GLOBAL"] = "/dev/null"
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_CEILING_DIRECTORIES"] = "/"
-        return try runOnce(["git", "-C", "/", "config", "--file", file.path, "--no-includes", "--null", "--list"],
-                           environment: env, label: "config --list", maxOutput: 1 << 20)
+        // The scan reads one config file for the engine; the caller's `sizeWatch` (a fetch's growth cap) is not its own — a
+        // repository already past that cap would otherwise get every scan killed and read as "cannot be read by git" (B5: once
+        // the cache stopped serving another caller's verdict, `sizeWatchStopsGit` showed it).
+        var scanner = self
+        scanner.sizeWatch = nil
+        return try scanner.runOnce(["git", "-C", "/", "config", "--file", file.path, "--no-includes", "--null", "--list"],
+                                   environment: env, label: "config --list", maxOutput: 1 << 20)
     }
 
     /// What git reads on its stdin: nothing (`/dev/null`, the default), the bytes given, or a stream `body` writes into a pipe
@@ -390,11 +433,35 @@ struct GitCommand: Sendable {
         var error: (any Error)?
     }
 
+    /// `path` with only its absolute entries (the engine's PATH comes through `ChildEnvironment`; an empty or relative entry
+    /// would be looked up in the child's working directory).
+    static func absoluteEntries(of path: String?) -> String {
+        (path ?? "").split(separator: ":", omittingEmptySubsequences: true).filter { $0.hasPrefix("/") }.joined(separator: ":")
+    }
+
+    /// `git` as an absolute path: the first `<dir>/git` that is a regular executable file in the ABSOLUTE entries of `path`.
+    /// Resolved in the engine, before the spawn, so the child never searches its working directory (an agent's worktree,
+    /// when anchored) for a planted `git`; nil when there is none.
+    static func resolveGit(path: String?) -> String? {
+        for dir in (path ?? "").split(separator: ":", omittingEmptySubsequences: true) where dir.hasPrefix("/") {
+            let candidate = String(dir) + "/git"
+            var st = stat()
+            if stat(candidate, &st) == 0, st.st_mode & S_IFMT == S_IFREG, access(candidate, X_OK) == 0 { return candidate }
+        }
+        return nil
+    }
+
     private func runOnce(_ argv: [String], environment: [String: String], label: String, maxOutput: Int, stdin: Stdin = .none) throws -> Output {
         EngineGitGuard.willRunGit("git \(label)")
+        // The executable is resolved here and exec'd directly: never `/usr/bin/env git` with the child's directory on PATH.
+        guard let executable = Self.resolveGit(path: environment["PATH"]) else {
+            throw GitError.failed(command: label, status: -1, stderr: "no git executable on an absolute PATH entry")
+        }
+        let argv = [executable] + argv.dropFirst()
+        spawnObserver?(executable, argv)
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = argv
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = Array(argv.dropFirst())
         process.environment = environment
         var feed: (pipe: Pipe, result: FeedResult)?
         switch stdin {
@@ -421,15 +488,16 @@ struct GitCommand: Sendable {
         }
         process.standardOutput = outHandle
         process.standardError = errHandle
-        // A merge's git leads its own group, recorded for the owner's stop until it is reaped (`childGroups`).
+        // A merge's git leads its own group, recorded for the owner's stop until it is reaped (`childGroups`); a git anchored
+        // to a work tree descriptor (`workTreeDescriptor`) is spawned the same way, `fchdir`ed into it before exec.
         let grouped: ProcessGroupChild?
         do {
-            if childGroups != nil {
+            if childGroups != nil || workTreeDescriptor != nil {
                 let input = feed.map { $0.pipe.fileHandleForReading.fileDescriptor } ?? -1
                 grouped = try ProcessGroupChild.spawn(
-                    executable: "/usr/bin/env", arguments: ["/usr/bin/env"] + argv, environment: environment,
+                    executable: executable, arguments: argv, environment: environment,
                     workingDirectory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
-                    output: outHandle.fileDescriptor, stdin: input, stderr: errHandle.fileDescriptor)
+                    output: outHandle.fileDescriptor, stdin: input, stderr: errHandle.fileDescriptor, workingDirectoryFD: workTreeDescriptor)
             } else {
                 try process.run()
                 grouped = nil
@@ -464,7 +532,7 @@ struct GitCommand: Sendable {
         if let sizeWatch {
             let stop = GitStopper(process: process, grouped: grouped)
             let outputCap = Int64(maxOutput) + Self.maxWatchedStderr
-            func bytes(_ url: URL) -> Int64 {
+            @Sendable func bytes(_ url: URL) -> Int64 {
                 var st = stat()
                 return lstat(url.path, &st) == 0 ? Int64(st.st_size) : 0
             }
@@ -521,7 +589,7 @@ struct GitCommand: Sendable {
     }
 }
 
-/// Reads a repository's config files for what the engine refuses to run git with. A scan is kept per file while the file's
+/// Reads a repository's config files for what the engine refuses to run git with. A scan is kept per file (and caller hooks path) while the file's
 /// `lstat` (device, inode, size, modification and change times) stays the same; the stamp is taken before the file is read,
 /// so a write during the read changes it and the file is read again next time.
 enum RepoConfigGuard {
@@ -536,18 +604,22 @@ enum RepoConfigGuard {
         var device: Int32, inode: UInt64, size: Int64, mtime: Int, mtimeNS: Int, ctime: Int, ctimeNS: Int
     }
 
+    /// A verdict depends on the file and on the caller's `engineHooksPath` (`core.hooksPath` is admitted only when it names
+    /// exactly that directory), so both key it: a scan for one caller is never served to another (final wave B5, C7b m-3).
+    private struct CacheKey: Hashable, Sendable { var path: String, hooksPath: String? }
+
     private final class Cache: @unchecked Sendable {
         private let lock = NSLock()
-        private var entries: [String: (Stamp, Scan)] = [:]
-        func get(_ path: String, _ stamp: Stamp) -> Scan? {
+        private var entries: [CacheKey: (Stamp, Scan)] = [:]
+        func get(_ key: CacheKey, _ stamp: Stamp) -> Scan? {
             lock.lock(); defer { lock.unlock() }
-            guard let (s, scan) = entries[path], s == stamp else { return nil }
+            guard let (s, scan) = entries[key], s == stamp else { return nil }
             return scan
         }
-        func set(_ path: String, _ stamp: Stamp, _ scan: Scan) {
+        func set(_ key: CacheKey, _ stamp: Stamp, _ scan: Scan) {
             lock.lock(); defer { lock.unlock() }
             if entries.count > 4096 { entries.removeAll() }
-            entries[path] = (stamp, scan)
+            entries[key] = (stamp, scan)
         }
     }
     private static let cache = Cache()
@@ -589,7 +661,8 @@ enum RepoConfigGuard {
         let stamp = Stamp(device: st.st_dev, inode: UInt64(st.st_ino), size: Int64(st.st_size),
                           mtime: st.st_mtimespec.tv_sec, mtimeNS: st.st_mtimespec.tv_nsec,
                           ctime: st.st_ctimespec.tv_sec, ctimeNS: st.st_ctimespec.tv_nsec)
-        if let known = cache.get(file.path, stamp) { return known }
+        let key = CacheKey(path: file.path, hooksPath: git.engineHooksPath)
+        if let known = cache.get(key, stamp) { return known }
         let result: Scan
         // A git that could not start or was cut off says nothing about the file: refused this time, asked again next time.
         guard let out = try? git.listConfig(file), !out.cut, !out.timedOut else { return Scan(refused: "cannot be read by git") }
@@ -609,7 +682,7 @@ enum RepoConfigGuard {
         } else {
             result = Scan(refused: "cannot be read by git")
         }
-        cache.set(file.path, stamp, result)
+        cache.set(key, stamp, result)
         return result
     }
 
@@ -751,7 +824,11 @@ public struct GitWorkspace: Sendable {
     var gitDir: URL { root.appending(path: ".git", directoryHint: .isDirectory) }
     private func adminDir(key: String) -> URL { gitDir.appending(path: "worktrees/\(key)", directoryHint: .isDirectory) }
     /// `<root>/.brahma/hooks` for a company workspace; nil when the root lies inside a `.brahma` directory (a lab).
-    private var engineHooksPath: String? {
+    private var engineHooksPath: String? { Self.engineHooksPath(root: root) }
+
+    /// The `core.hooksPath` the config allowlist admits for the repository at `root` (C7b: `SafeGit` scans with the same rule,
+    /// so Collab's reads work in a workspace whose hooks `CompanyHooks` installed).
+    static func engineHooksPath(root: URL) -> String? {
         root.pathComponents.contains(".brahma") ? nil : root.appending(path: ".brahma/hooks").path
     }
 
@@ -2340,7 +2417,7 @@ public struct GitWorkspace: Sendable {
         // `--no-deref`: should the item ref have become symbolic meanwhile, it is overwritten, never followed to its target.
         try git.run(["update-ref", "--no-deref", "-m", message, ref, commit, tip])
         // The worktree's own index follows the branch, so the checkout is clean afterwards.
-        try? git.run(["read-tree", commit])
+        _ = try? git.run(["read-tree", commit])
         try verifyAfter(key: key)
         return (tip, commit)
     }
@@ -3028,7 +3105,7 @@ public struct GitWorkspace: Sendable {
     private static func realPath(_ path: [UInt8]) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
         let real = (path + [0]).withUnsafeBytes { raw in realpath(raw.baseAddress!.assumingMemoryBound(to: CChar.self), &buffer) }
-        return real == nil ? nil : String(cString: buffer)
+        return real == nil ? nil : String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     /// Every directory on the way is opened from the checkout's own descriptor without following a link

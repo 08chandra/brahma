@@ -20,7 +20,7 @@ struct KBPageView: View {
     }
 
     var body: some View {
-        Panel(title: handbook.view?.page.title ?? "Page", padded: false, accessory: { exportButton }) {
+        Panel(title: handbook.pageTitle ?? "Page", padded: false, accessory: { exportButton }) {
             if let view = handbook.view {
                 VStack(alignment: .leading, spacing: 0) {
                     pageHeader(view)
@@ -73,8 +73,8 @@ struct KBPageView: View {
                 if let restricted { HandbookChip(label: restricted) }
                 if view.tainted {
                     HandbookChip(label: "TAINTED")
-                        .help(Text(verbatim: view.taintReason ?? "written by a session that read outside content"))
-                    Text(verbatim: view.taintReason ?? "outside content")
+                        .help(Text(verbatim: handbook.taintReason ?? "written by a session that read outside content"))
+                    Text(verbatim: handbook.taintReason ?? "outside content")
                         .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning).lineLimit(1)
                 }
             }
@@ -153,7 +153,7 @@ struct KBPageView: View {
                 HandbookChip(label: chip)
             }
             if !block.markdown.isEmpty {
-                Text(SafeMarkdown.render(block.markdown))
+                Text(SafeMarkdown.renderPrechecked(block.markdown))
                     .font(BrahmaTheme.body)
                     .foregroundStyle(BrahmaTheme.text0)
                     .textSelection(.enabled)

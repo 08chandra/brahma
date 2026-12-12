@@ -30,6 +30,13 @@ struct RestoreCarry {
     struct MachineMark { var source: String?; var markedAt: Date?; var clearedAt: Date? }
     struct TaintedCommit { var agentId: String; var sha: String; var turnId: String?; var recordedAt: Date }
     struct AgentTaint { var id: String; var sources: String; var fresh: Bool }
+    /// A row of Plan C's `taintedCommit` (P2 R4-4).
+    struct ItemCommitTaint {
+        var companyId: String, sha: String, itemId: String?, agentId: String?, turnId: String?, source: String, createdAt: Date
+        var clearedBy: String?, clearedAt: Date?, carriedTo: String?
+        /// The restore epoch that recorded it (P2 R5-1), or nil.
+        var restoreEpoch: String? = nil
+    }
 
     var grants: [GrantEnd] = []
     /// Grants not live in the live database at restore time for any reason `GrantResolver.isLive` knows (revoked, used up,
@@ -46,6 +53,38 @@ struct RestoreCarry {
     var taintedCommits: [TaintedCommit] = []
     var taintedAgents: [AgentTaint] = []
     var taintedItems: [String] = []
+    /// Plan C's tainted commits (P2 R4-4): git is not rolled back, so a commit recorded tainted after the snapshot is still on
+    /// its branch; without its row, refs to it (a commit ref, a key-less file at it, its item's diff) would read clean.
+    var itemCommitTaints: [ItemCommitTaint] = []
+    /// Ruling 22's restore epochs (P2 R5-1): an earlier restore over an unreadable database; an uncleared one must not be lost.
+    var restoreEpochs: [BrahmaCore.RestoreEpoch] = []
+    /// C4b fix round 1 (I-1): the engine's commit-author record (`turnCommit`). Git is not rolled back, so a commit whose turn
+    /// was recorded after the snapshot is still there; without its row it would read unverified, and a later turn reaching it
+    /// could become its first recorder.
+    var commitAuthors: [CommitAuthor] = []
+
+    /// Final wave B1 item 26 (final review m-1, Ruling 50): the live database's per-company ref counters (`refCounter`). A
+    /// number handed out after the snapshot is cited in git, notes, transcripts and exported copies whatever became of its
+    /// row; the restored counter is the greater of the two, so no number is ever handed out twice.
+    var refCounters: [(companyId: String, kind: String, last: Int)] = []
+
+    /// A row of C4b's `turnCommit`.
+    struct CommitAuthor { var companyId: String, sha: String, itemId: String?, agentId: String, turnId: String?, createdAt: Date }
+
+    /// Final wave B4 item 29 (DB audit §6): a purge made after the snapshot. The restored copy of the resource still holds its
+    /// text and bytes record, so the tombstone is carried and the content purged again before the store opens (`carryPurges`).
+    struct PurgedResource { var companyId: String; var id: String; var purgedAt: Date; var purgeReport: String? }
+    /// A `purgeLog` row (a ref purge): carried so the purged ref stays recorded and its message refs stay `purged`.
+    struct PurgeLogRow {
+        var id: String, companyId: String, canonical: String, vaultPaths: String, gitRefs: String, backupsFlagged: String, createdAt: Date
+    }
+    /// A `taintHold` row (Ruling 23): a company held because a turn's taint could not be recorded stays held after a restore.
+    struct TaintHoldRow { var turnId: String, companyId: String, agentId: String, payload: String, createdAt: Date }
+    var purgedResources: [PurgedResource] = []
+    var purgeLogs: [PurgeLogRow] = []
+    var taintHolds: [TaintHoldRow] = []
+    /// Agents marked for a full review of every change (`agent.fullReview`): the stricter value (true) wins.
+    var fullReviewAgents: [String] = []
 
     /// What the live database says, or why it could not be read.
     enum Live {
@@ -103,13 +142,75 @@ struct RestoreCarry {
         if try db.columns(in: "workItem").contains(where: { $0.name == "taintedOrigin" }) {
             c.taintedItems = try String.fetchAll(db, sql: "SELECT id FROM workItem WHERE taintedOrigin = 1")
         }
+        if try has("taintedCommit") {
+            let epoch = try db.columns(in: "taintedCommit").contains { $0.name == "restoreEpoch" } ? "restoreEpoch" : "NULL"
+            c.itemCommitTaints = try Row.fetchAll(db, sql: """
+                SELECT companyId, sha, itemId, agentId, turnId, source, createdAt, clearedBy, clearedAt, carriedTo,
+                  \(epoch) AS restoreEpoch FROM taintedCommit
+                """).map {
+                    ItemCommitTaint(companyId: $0["companyId"], sha: $0["sha"], itemId: $0["itemId"], agentId: $0["agentId"],
+                                    turnId: $0["turnId"], source: $0["source"], createdAt: $0["createdAt"], clearedBy: $0["clearedBy"],
+                                    clearedAt: $0["clearedAt"], carriedTo: $0["carriedTo"], restoreEpoch: $0["restoreEpoch"])
+                }
+        }
+        if try has("restoreEpoch") {
+            c.restoreEpochs = try BrahmaCore.RestoreEpoch.fetchAll(db, sql: "SELECT * FROM restoreEpoch")
+        }
+        if try has("refCounter") {
+            c.refCounters = try Row.fetchAll(db, sql: "SELECT companyId, kind, last FROM refCounter").map { ($0["companyId"], $0["kind"], $0["last"]) }
+        }
+        if try has("turnCommit") {
+            c.commitAuthors = try Row.fetchAll(db, sql: "SELECT companyId, sha, itemId, agentId, turnId, createdAt FROM turnCommit").map {
+                CommitAuthor(companyId: $0["companyId"], sha: $0["sha"], itemId: $0["itemId"], agentId: $0["agentId"], turnId: $0["turnId"],
+                             createdAt: $0["createdAt"])
+            }
+        }
+        // Final wave B4 item 29: purge tombstones, taint holds and full-review marks.
+        if try has("resource"), try db.columns(in: "resource").contains(where: { $0.name == "purgedAt" }) {
+            c.purgedResources = try Row.fetchAll(db, sql: "SELECT companyId, id, purgedAt, purgeReport FROM resource WHERE purgedAt IS NOT NULL").map {
+                PurgedResource(companyId: $0["companyId"], id: $0["id"], purgedAt: $0["purgedAt"], purgeReport: $0["purgeReport"])
+            }
+        }
+        if try has("purgeLog") {
+            c.purgeLogs = try Row.fetchAll(db, sql: "SELECT id, companyId, canonical, vaultPaths, gitRefs, backupsFlagged, createdAt FROM purgeLog").map {
+                PurgeLogRow(id: $0["id"], companyId: $0["companyId"], canonical: $0["canonical"], vaultPaths: $0["vaultPaths"], gitRefs: $0["gitRefs"],
+                            backupsFlagged: $0["backupsFlagged"], createdAt: $0["createdAt"])
+            }
+        }
+        if try has("taintHold") {
+            c.taintHolds = try Row.fetchAll(db, sql: "SELECT turnId, companyId, agentId, payload, createdAt FROM taintHold").map {
+                TaintHoldRow(turnId: $0["turnId"], companyId: $0["companyId"], agentId: $0["agentId"], payload: $0["payload"], createdAt: $0["createdAt"])
+            }
+        }
+        if agentColumns.contains("fullReview") {
+            c.fullReviewAgents = try String.fetchAll(db, sql: "SELECT id FROM agent WHERE fullReview = 1")
+        }
         return c
     }
 
     /// Writes into the staged (migrated) snapshot: the stop, the live database's grant ends and taint marks (or, when it could
     /// not be read, every grant revoked and every session and open item marked), and the machine-wide lab mark. Returns the
     /// notes the owner should see.
-    static func apply(_ live: Live, to db: Database, snapshot: String, now: Date) throws -> [String] {
+    /// Controller Ruling FW-29b follow-up (a): the files of a purge the carry redid, removed from the data home after the restore
+    /// (`removePurgedFiles`): the company's vault copies (`Vault` paths: resources, snapshots, flattened copies) and its workspace
+    /// mirror files (`Store.resourceMirrorDir`).
+    struct PurgedFiles: Equatable {
+        var companyId: String
+        var workspacePath: String
+        var vaultPaths: [String] = []
+        var mirrorNames: [String] = []
+    }
+
+    static func apply(_ live: Live, to db: Database, snapshot: String, now: Date, gitTempRoot: URL? = nil) throws -> [String] {
+        try apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot, redact: nil).notes
+    }
+
+    /// `apply`, returning the files the redone purges leave to remove (`removePurgedFiles`) as well. `redact`: a redactor built from
+    /// the data home's secrets (`BackupService.purgeRedactor`), so a purged name's redacted spelling is scrubbed too; nil scrubs the
+    /// raw spelling only and says so.
+    static func apply(_ live: Live, to db: Database, snapshot: String, now: Date, gitTempRoot: URL?,
+                      redact: ((String) throws -> String)?, redactorSkipped: [String] = []) throws -> (notes: [String], files: [PurgedFiles]) {
+        var files: [PurgedFiles] = []
         var notes: [String] = []
         // What the restore rolled back of what the owner had turned off (F2), read before anything is written.
         let rolledBack: [String]
@@ -137,6 +238,7 @@ struct RestoreCarry {
         case .read(let c):
             try carry(c, into: db, now: now)
             try keepStricterSettings(c.settings, into: db, now: now)
+            notes += try carryPurges(c.purgedResources, c.purgeLogs, into: db, now: now, redact: redact, redactorSkipped: redactorSkipped, files: &files)
         case .unreadable(let why):
             try db.execute(sql: #"UPDATE "grant" SET revokedAt = ?, revokedBy = 'restore' WHERE revokedAt IS NULL"#, arguments: [now])
             try db.execute(sql: """
@@ -144,9 +246,17 @@ struct RestoreCarry {
                   taintSources = CASE WHEN taintSources = '' THEN 'restore: the previous database could not be read' ELSE taintSources END
                 """)
             try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE status <> 'done'")
+            try markEveryOpenItemsCommits(db, now: now)
+            try recordRestoreEpochs(db, now: now, gitTempRoot: gitTempRoot)
             notes.append("the current database could not be read (\(Store.flat(why, max: 160))): every grant was revoked and every "
-                + "agent's session and open item marked as having read outside content")
+                + "agent's session and open item marked as having read outside content; every commit this database can't place "
+                + "(off main as the snapshot recorded it) reads as outside content until you vouch for it")
         }
+
+        // FW-B1 fix round 1 (2): whatever the live database said (or when it couldn't be read, and nothing was carried), every
+        // ref counter is raised to the highest number its kind ever used in the restored database, rows and mentions alike
+        // (`vC-ref-counter-seed`'s logic): a number the snapshot still names is never handed out again.
+        if try db.tableExists("refCounter") { try Migrations.seedRefCounters(db) }
 
         // The machine-wide lab mark, kept with an earlier source if one stands; the owner's last clear time is kept too.
         let source = Store.flat("restored from \(snapshot): lab commits made after the snapshot are not trusted", max: 200)
@@ -155,6 +265,33 @@ struct RestoreCarry {
             ON CONFLICT(id) DO UPDATE SET source = COALESCE(machineTaint.source, excluded.source),
               markedAt = COALESCE(machineTaint.markedAt, excluded.markedAt)
             """, arguments: [source, now])
+        return (notes, files)
+    }
+
+    /// Controller Ruling FW-29b follow-up (a): removes the vault copies and mirror files of every purge the carry redid, through the
+    /// live purge's own routines (`Vault.remove`, `EngineFiles.remove`: by descriptor, a missing file no error), after the data
+    /// home's files were put back and before the owner can resume. A file that would not go is named for the owner.
+    static func removePurgedFiles(_ files: [PurgedFiles], paths: BrahmaPaths) -> [String] {
+        var problems: [String] = []
+        var removed = 0
+        let content = ContentVault(paths: paths)
+        for f in files {
+            let vault = Vault(paths: paths, companyId: f.companyId, content: content)
+            for path in f.vaultPaths {
+                do { try vault.remove(path); removed += 1 } catch { problems.append("\(Store.flat(path, max: 120)) (\(Store.flat("\(error)", max: 120)))") }
+            }
+            let workspace = URL(fileURLWithPath: f.workspacePath, isDirectory: true)
+            for name in f.mirrorNames {
+                do { try EngineFiles.remove(workspace: workspace, dir: Store.resourceMirrorDir, name: name); removed += 1 } catch {
+                    problems.append("mirror \(Store.flat(name, max: 120)) (\(Store.flat("\(error)", max: 120)))")
+                }
+            }
+        }
+        guard removed > 0 || !problems.isEmpty else { return [] }
+        // Fix round 1 (I-2): the note states what the removal did, after it ran.
+        var notes: [String] = []
+        if removed > 0 { notes.append("the vault copies and mirror files of the redone purges were removed (\(removed) file(s), present or already gone)") }
+        if !problems.isEmpty { notes.append("after the restore, purged content could not remove its files: " + problems.joined(separator: "; ") + " — purge it again") }
         return notes
     }
 
@@ -334,10 +471,248 @@ struct RestoreCarry {
         for id in c.taintedItems {
             try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE id = ?", arguments: [id])
         }
+        try carryRestoreEpochs(c.restoreEpochs, into: db)
+        try carryItemCommitTaints(c.itemCommitTaints, into: db)
+        try carryCommitAuthors(c.commitAuthors, into: db)
+        try carryRefCounters(c.refCounters, into: db)
+        try carryTaintHolds(c.taintHolds, into: db)
+        try carryFullReview(c.fullReviewAgents, into: db)
+    }
+
+    /// Final wave B4 item 29 (Ruling 23): every hold the live database records is recorded in the restored one too (a hold the
+    /// snapshot has stays: the stricter state wins). The restored engine comes back stopped and re-reads the rows when it resumes;
+    /// the per-company alert is the restore's own alert here (`raiseRestoreAlert`), not a second one.
+    static func carryTaintHolds(_ rows: [TaintHoldRow], into db: Database) throws {
+        guard !rows.isEmpty, try db.tableExists("taintHold") else { return }
+        for h in rows {
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO taintHold (turnId, companyId, agentId, payload, createdAt) SELECT ?, ?, ?, ?, ?
+                WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
+                """, arguments: [h.turnId, h.companyId, h.agentId, h.payload, h.createdAt, h.companyId])
+        }
+    }
+
+    /// Final wave B4 item 29: an agent marked for a full review of every change in the live database is marked in the restored
+    /// one too (a mark the snapshot has stays).
+    static func carryFullReview(_ agentIds: [String], into db: Database) throws {
+        guard !agentIds.isEmpty, try db.columns(in: "agent").contains(where: { $0.name == "fullReview" }) else { return }
+        for id in agentIds { try db.execute(sql: "UPDATE agent SET fullReview = 1 WHERE id = ?", arguments: [id]) }
+    }
+
+    /// Final wave B4 item 29 (DB audit §6, "restoring a pre-purge snapshot resurrects purged text"), controller Ruling FW-29b: what
+    /// the live database purged after the snapshot is purged again in the restored database before it opens, by the REAL purge
+    /// routines (`Store.rePurgeResource`, `Store.rePurgeRef`: row tombstones, shown names scrubbed from the snapshot's own values,
+    /// folder recounts, doc tombstones, snapshot and cache `purgedAt`, vouches withdrawn), under `secure_delete`, the memory indexes
+    /// optimized once. Every `purgeLog` row is carried with its message refs set `purged`; one whose purge cannot be run again is
+    /// named in the owner's note and never counted. The vault bytes and mirror files are the live data home's (a restore with files
+    /// is noted for the owner). Returns the owner's notes.
+    static func carryPurges(_ resources: [PurgedResource], _ logs: [PurgeLogRow], into db: Database, now: Date,
+                            redact: ((String) throws -> String)?, redactorSkipped: [String] = [], files: inout [PurgedFiles]) throws -> [String] {
+        guard !resources.isEmpty || !logs.isEmpty else { return [] }
+        try db.execute(sql: "PRAGMA secure_delete = ON")
+        var rePurged = 0, redone = 0
+        var failed: [String] = []
+        var workspaces: [String: String] = [:]
+        func filesOf(_ companyId: String) throws -> Int? {
+            if workspaces[companyId] == nil {
+                guard let path = try String.fetchOne(db, sql: "SELECT workspacePath FROM company WHERE id = ?", arguments: [companyId]) else { return nil }
+                workspaces[companyId] = path
+                files.append(PurgedFiles(companyId: companyId, workspacePath: path))
+            }
+            return files.firstIndex { $0.companyId == companyId }
+        }
+        let scrub: (String) throws -> String = redact ?? { $0 }
+        if try db.tableExists("resource"), try db.columns(in: "resource").contains(where: { $0.name == "purgedAt" }) {
+            for r in resources {
+                guard let row = try Resource.fetchOne(db, sql: "SELECT * FROM resource WHERE companyId = ? AND id = ?", arguments: [r.companyId, r.id]),
+                      row.purgedAt == nil else { continue }
+                // The bytes the restored row names, read before the row is blanked (follow-up (a)).
+                if let i = try filesOf(r.companyId) {
+                    if let path = row.vaultPath { files[i].vaultPaths.append(path) }
+                    if row.mirrorPath != nil, let ext = row.ext { files[i].mirrorNames.append("\(row.ref).\(ext)") }
+                }
+                try Store.rePurgeResource(db: db, row, purgedAt: r.purgedAt, reportText: r.purgeReport, now: now, redact: scrub)
+                rePurged += 1
+            }
+        }
+        if try db.tableExists("purgeLog") {
+            for l in logs {
+                guard try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM company WHERE id = ?)", arguments: [l.companyId]) == true else { continue }
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO purgeLog (id, companyId, canonical, vaultPaths, gitRefs, backupsFlagged, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [l.id, l.companyId, l.canonical, l.vaultPaths, l.gitRefs, l.backupsFlagged, l.createdAt])
+                if try db.tableExists("messageRef") {
+                    try db.execute(sql: "UPDATE messageRef SET state = 'purged' WHERE companyId = ? AND canonical = ?", arguments: [l.companyId, l.canonical])
+                }
+                switch try Store.rePurgeRef(db: db, companyId: l.companyId, canonical: l.canonical, now: now, redact: scrub) {
+                case .redone(let vaultPaths):
+                    redone += 1
+                    // The files the live purge removed (its log), and the ones the restored rows name (follow-up (a)).
+                    let logged = (try? JSONDecoder().decode([String].self, from: Data(l.vaultPaths.utf8))) ?? []
+                    if let i = try filesOf(l.companyId) { for p in Set(logged + vaultPaths).sorted() where !files[i].vaultPaths.contains(p) { files[i].vaultPaths.append(p) } }
+                case .cannot(let why): failed.append("\(Store.flat(l.canonical, max: 120)) (\(why))")
+                }
+            }
+        }
+        if (rePurged > 0 || redone > 0), try db.tableExists("memoryFts") { try Store.optimizeMemoryFts(db: db) }
+        var notes: [String] = []
+        if rePurged > 0 || redone > 0 {
+            // (What became of their files is said by `removePurgedFiles`, after it ran: fix round 1, I-2.)
+            notes.append("\(rePurged) resource(s) and \(redone) ref purge(s) made after the snapshot were purged again in the restored database")
+        }
+        if !failed.isEmpty {
+            notes.append("\(failed.count) purge(s) made after the snapshot could not be run again in the restored database and are NOT purged there: "
+                + failed.joined(separator: "; ") + " — purge them again")
+        }
+        if redact == nil, rePurged > 0 || redone > 0 {
+            notes.append("no secrets vault was at hand for the restore, so purged names were scrubbed in their raw spelling only: a redacted spelling "
+                + "of a purged name may remain in engine-built lines (restore from the CLI or the app to scrub it)")
+        }
+        // Fix round 1 (I-4): the secrets the restore's redactor could not load are named — a spelling redacted with them is not scrubbed.
+        if !redactorSkipped.isEmpty, rePurged > 0 || redone > 0 {
+            notes.append("the restore's redactor could not load \(redactorSkipped.count) secret(s): " + redactorSkipped.joined(separator: ", ")
+                + " — a purged name's spelling redacted with them was not scrubbed (load the secrets and purge again)")
+        }
+        return notes
+    }
+
+    /// Final wave B1 item 26: each live counter comes back as the greater of the live and the restored value (a counter only
+    /// moves forward; a restore never lowers one), for a company the snapshot has.
+    static func carryRefCounters(_ rows: [(companyId: String, kind: String, last: Int)], into db: Database) throws {
+        guard !rows.isEmpty, try db.tableExists("refCounter") else { return }
+        for r in rows {
+            try db.execute(sql: """
+                INSERT INTO refCounter (companyId, kind, last) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
+                ON CONFLICT(companyId, kind) DO UPDATE SET last = MAX(last, excluded.last)
+                """, arguments: [r.companyId, r.kind, r.last, r.companyId])
+        }
+    }
+
+    /// C4b fix round 1 (I-1): the live database's commit-author rows come back (when their company is in the snapshot). The
+    /// first record of a sha wins, as at recording: a row the snapshot already has stays as it is there (`INSERT OR IGNORE`).
+    /// A row naming an agent the snapshot lacks is kept too: it attributes to nobody visible, but still holds the sha against
+    /// a later turn.
+    static func carryCommitAuthors(_ rows: [CommitAuthor], into db: Database) throws {
+        guard !rows.isEmpty, try db.tableExists("turnCommit") else { return }
+        for r in rows {
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO turnCommit (companyId, sha, itemId, agentId, turnId, createdAt)
+                SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
+                """, arguments: [r.companyId, r.sha, r.itemId, r.agentId, r.turnId, r.createdAt, r.companyId])
+        }
+    }
+
+    /// P2 R5-1: the live database's restore epochs come back like its tainted commits (`carryItemCommitTaints`): one only it
+    /// has is inserted as it is there (when its company is in the snapshot); one uncleared in either database stays uncleared.
+    /// A clearing carried in has no `taintOrder` sequence here, so it counts as uncleared at every publish (fail closed).
+    static func carryRestoreEpochs(_ epochs: [BrahmaCore.RestoreEpoch], into db: Database) throws {
+        guard !epochs.isEmpty, try db.tableExists("restoreEpoch") else { return }
+        for e in epochs {
+            try db.execute(sql: """
+                INSERT INTO restoreEpoch (id, companyId, mainCommit, listed, source, createdAt, clearedBy, clearedAt)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  clearedBy = CASE WHEN excluded.clearedBy IS NULL THEN NULL ELSE restoreEpoch.clearedBy END,
+                  clearedAt = CASE WHEN excluded.clearedBy IS NULL THEN NULL ELSE restoreEpoch.clearedAt END
+                """, arguments: [e.id, e.companyId, e.mainCommit, e.listed, e.source, e.createdAt, e.clearedBy, e.clearedAt, e.companyId])
+        }
+    }
+
+    /// P2 R4-4: the live database's tainted commits come back, so a restore never loses one (git is not rolled back). A row
+    /// only the live database has is inserted as it is there (when its company is in the snapshot); a row uncleared in either
+    /// database stays uncleared (an uncleared live row undoes the snapshot's clearing of it); everything else of a row the
+    /// snapshot has stays as the snapshot has it. Ruling 19's sequences are not carried: the two databases' sequences are not
+    /// comparable, so a clearing carried in has none in the restored database and counts as uncleared at every publish
+    /// (fail closed). A merged row keeps a restore epoch only when both rows carry one (P2 breaker B-4): a row a turn (or a
+    /// marker, or a rebase carry) wrote in either database is never epoch-only, so the owner's restore vouch
+    /// (`vouchRestoredCommits`, which clears only epoch rows) can't clear it.
+    static func carryItemCommitTaints(_ rows: [ItemCommitTaint], into db: Database) throws {
+        guard !rows.isEmpty, try db.tableExists("taintedCommit") else { return }
+        for r in rows {
+            try db.execute(sql: """
+                INSERT INTO taintedCommit (companyId, sha, itemId, agentId, turnId, source, createdAt, clearedBy, clearedAt, carriedTo,
+                  restoreEpoch)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
+                ON CONFLICT(companyId, sha) DO UPDATE SET
+                  clearedBy = CASE WHEN excluded.clearedBy IS NULL THEN NULL ELSE taintedCommit.clearedBy END,
+                  clearedAt = CASE WHEN excluded.clearedBy IS NULL THEN NULL ELSE taintedCommit.clearedAt END,
+                  restoreEpoch = CASE WHEN taintedCommit.restoreEpoch IS NULL OR excluded.restoreEpoch IS NULL THEN NULL
+                                      ELSE taintedCommit.restoreEpoch END
+                """, arguments: [r.companyId, r.sha, r.itemId, r.agentId, r.turnId, r.source, r.createdAt, r.clearedBy, r.clearedAt,
+                                 r.carriedTo, r.restoreEpoch, r.companyId])
+        }
+    }
+
+    /// The source of the fail-closed markers when the live database's tainted commits can't be carried (P2 R4-4).
+    static let unreadableCommitTaintSource = "restore: the previous database could not be read"
+
+    /// P2 R4-4, when the live database can't be read: its tainted commits are unknown, so every open item of the restored
+    /// database gets an `unrecorded-…` marker, as a turn-end record that failed does: none of the item's commits is provably
+    /// clean, so its diff, its files and a commit ref to anything on its branch read tainted until it is merged through review
+    /// or the owner vouches for it.
+    static func markEveryOpenItemsCommits(_ db: Database, now: Date) throws {
+        guard try db.tableExists("taintedCommit") else { return }
+        for row in try Row.fetchAll(db, sql: "SELECT id, companyId FROM workItem WHERE status <> 'done'") {
+            let (itemId, companyId): (String, String) = (row["id"], row["companyId"])
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO taintedCommit (companyId, sha, itemId, agentId, turnId, source, createdAt)
+                VALUES (?, ?, ?, NULL, NULL, ?, ?)
+                """, arguments: [companyId, BrahmaCore.TaintedCommit.unrecordedPrefix + UUID().uuidString, itemId,
+                                 unreadableCommitTaintSource, now])
+        }
     }
 }
 
 extension RestoreCarry {
+    /// Ruling 22 (P2 R5-1), when the live database can't be read: its tainted commits are unknown, and git is not rolled back,
+    /// so a commit made after the snapshot (on the branch of an item the snapshot doesn't have, or of one it has as done) has
+    /// no row here and would read clean. Each company of the restored database gets a restore epoch:
+    /// - every commit not in the history of `main` as the snapshot recorded it (`company.mainCommit`; none recorded: every
+    ///   commit) reads tainted (`RefTaint`), and every file or diff whose range from that `main` holds one, listed or not
+    ///   (Rulings 24 and 25: a dangling or reflog-only commit the listing can't see may be made reachable later);
+    /// - its repository is listed now, to attribute what it holds: every commit any ref or worktree `HEAD` holds that is not
+    ///   in that `main`'s history is recorded as a tainted commit naming the epoch (an existing row is kept as it is), of the
+    ///   item whose `item/<KEY>` branch holds it when this database has that item, else of no item; the epoch is `listed`.
+    ///   When that listing fails (no repository, git fails, past git's output cap, no data-home temp folder), nothing is
+    ///   recorded and the epoch is not `listed`; either way the rule above applies, so the listing never makes a commit clean.
+    /// Either way it stands until the owner vouches (`Store.vouchRestoredCommits`). Never throws for git; a database error
+    /// throws (the restore then changes nothing).
+    static func recordRestoreEpochs(_ db: Database, now: Date, gitTempRoot: URL?) throws {
+        guard try db.tableExists("restoreEpoch"), try db.tableExists("taintedCommit") else { return }
+        let source = unreadableCommitTaintSource
+        for company in try Row.fetchAll(db, sql: "SELECT id, workspacePath, mainCommit FROM company") {
+            let (companyId, workspace, main): (String, String, String?) = (company["id"], company["workspacePath"], company["mainCommit"])
+            let epoch = UUID().uuidString
+            var listing: [(sha: String, itemId: String?)]?
+            if let gitTempRoot {
+                do {
+                    let git = SafeGit(workspace: URL(fileURLWithPath: workspace, isDirectory: true), runner: LiveGitRunner(tempRoot: gitTempRoot))
+                    var keys: [String: String] = [:]
+                    for row in try Row.fetchAll(db, sql: "SELECT id, key FROM workItem WHERE companyId = ?", arguments: [companyId]) {
+                        keys[row["key"]] = row["id"]
+                    }
+                    var found: [(sha: String, itemId: String?)] = []
+                    for (branch, head) in try git.branchHeads(prefix: "item/").sorted(by: { $0.key < $1.key }) {
+                        guard let itemId = keys[String(branch.dropFirst("item/".count))] else { continue }
+                        found += try git.commits(from: head, excluding: main).map { ($0, itemId) }
+                    }
+                    found += try git.commits(from: nil, excluding: main).map { ($0, nil) }
+                    listing = found
+                } catch {
+                    listing = nil
+                }
+            }
+            for c in listing ?? [] {
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO taintedCommit (companyId, sha, itemId, agentId, turnId, source, createdAt, restoreEpoch)
+                    VALUES (?, ?, ?, NULL, NULL, ?, ?, ?)
+                    """, arguments: [companyId, c.sha, c.itemId, source, now, epoch])
+            }
+            try BrahmaCore.RestoreEpoch(id: epoch, companyId: companyId, mainCommit: main, listed: listing != nil, source: source,
+                                        createdAt: now, clearedBy: nil, clearedAt: nil).insert(db)
+        }
+    }
+
     /// The settings the owner turns off to make Brahma safer (fix-wave F2), read from one database. Tables an older schema
     /// lacks read as empty.
     struct Settings {

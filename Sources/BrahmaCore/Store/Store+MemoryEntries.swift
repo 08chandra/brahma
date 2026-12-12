@@ -33,10 +33,27 @@ public struct MemoryEntryFilter: Sendable {
 extension Store {
     /// The company's stored secrets as `(name, value)`, read from `vault` (`SecretScan.textFindings` matches them). A vault that
     /// cannot be read throws: the caller refuses what it was about to check (fail closed).
-    public func knownSecretValues(companyId: String, vault: any SecretVault) throws -> [(name: String, value: String)] {
-        try secrets(companyId: companyId).compactMap { meta in
-            try vault.value(companyId: companyId, name: meta.name).map { (name: meta.name, value: $0) }
+    /// Plan C Task C4a (R-3): every stored secret's value, or a refusal when the vault can't give one of them (search never
+    /// checks its output against a partial list).
+    public func allKnownSecretValues(companyId: String, vault: any SecretVault) throws -> [(name: String, value: String)] {
+        try secrets(companyId: companyId).map { meta in
+            guard let value = try vault.value(companyId: companyId, name: meta.name) else {
+                throw WorkError.invalid("a stored secret's value can't be read")
+            }
+            return (name: meta.name, value: value)
         }
+    }
+
+    public func knownSecretValues(companyId: String, vault: any SecretVault) throws -> [(name: String, value: String)] {
+        var short = Set<String>()
+        let values: [(name: String, value: String)] = try secrets(companyId: companyId).compactMap { meta in
+            guard let value = try vault.value(companyId: companyId, name: meta.name) else { return nil }
+            if meta.protectShort { short.insert(value) }
+            return (name: meta.name, value: value)
+        }
+        // Final wave B4 item 7: the gates this process builds from these values protect the opted-in short ones as whole tokens.
+        Redactor.protectShortValues(short)
+        return values
     }
 
     // MARK: remember
@@ -230,25 +247,35 @@ extension Store {
     /// back. Returns false when it was already deleted; a number this company does not have is `WorkError.notFound`.
     @discardableResult
     public func ownerDeleteMemory(companyId: String, number: Int, now: Date = Store.now()) throws -> Bool {
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
         guard let id = try writer.read({ db in
             try String.fetchOne(db, sql: "SELECT id FROM memoryEntry WHERE companyId = ? AND number = ?", arguments: [companyId, number])
         }) else { throw WorkError.notFound("no memory mem:\(number)") }
         return try purgeMemoryDocs(companyId: companyId, source: .memory, sourceIds: [id], now: now) { db -> Bool in
-            guard var entry = try MemoryEntry.filter(Column("companyId") == companyId && Column("id") == id).fetchOne(db) else {
+            guard let entry = try MemoryEntry.filter(Column("companyId") == companyId && Column("id") == id).fetchOne(db) else {
                 throw WorkError.notFound("no memory mem:\(number)")
             }
             guard entry.purgedAt == nil else { return false }
-            entry.fact = ""
-            entry.factHash = ""
-            entry.key = nil
-            entry.purgedAt = now
-            entry.removedAt = entry.removedAt ?? now
-            try entry.update(db)
-            if let oldId = entry.contradictsId, let old = try MemoryEntry.fetchOne(db, key: oldId), old.companyId == companyId {
+            let contradicted = try Self.tombstoneMemoryEntry(db: db, entry, now: now)
+            if let oldId = contradicted, let old = try MemoryEntry.fetchOne(db, key: oldId), old.companyId == companyId {
                 try indexEntry(db: db, old, now: now)
             }
             return true
         }
+    }
+
+    /// The purge's row change for a memory entry: the fact, its hash and key go, `purgedAt` (and `removedAt`) are set. Returns the
+    /// id of the entry it contradicted, if any (the caller re-indexes it). Shared by `ownerDeleteMemory` and the restore carry
+    /// (`rePurgeRef`, Ruling FW-29b).
+    static func tombstoneMemoryEntry(db: Database, _ entry: MemoryEntry, now: Date) throws -> String? {
+        var entry = entry
+        entry.fact = ""
+        entry.factHash = ""
+        entry.key = nil
+        entry.purgedAt = now
+        entry.removedAt = entry.removedAt ?? now
+        try entry.update(db)
+        return entry.contradictsId
     }
 
     /// The owner hands `from`'s private semantic entries (agent scope, live, unexpired) to `to`. Copies keep the fact, key, type,
@@ -257,7 +284,8 @@ extension Store {
     /// already inherited is not copied again. Returns the number copied. Both agents must be in the company.
     @discardableResult
     public func inheritMemory(companyId: String, from: String, to: String, now: Date = Store.now()) throws -> Int {
-        try writer.write { db in
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
+        return try writer.write { db in
             for id in [from, to] {
                 guard let agent = try Agent.fetchOne(db, key: id), agent.companyId == companyId else {
                     throw WorkError.forbidden("not in your company")

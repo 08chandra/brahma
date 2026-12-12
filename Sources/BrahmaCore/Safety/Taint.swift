@@ -21,6 +21,15 @@ public enum TaintPolicy {
         "publish_artifact",
     ]).union(CompanyToolNames.memory)   // Plan ML: what a tainted session remembers is stored tainted; what it reads taints first.
         .union(CompanyToolNames.kb)     // Plan ML: a tainted session's page edit taints the page; reading a tainted revision taints first.
+        // Plan C Task C3b: a tainted session's share is stamped tainted (and can't send a private snapshot as a reply);
+        // `open_ref` taints the reader before any tainted byte is read.
+        .union(CompanyToolNames.collab)
+        // Plan C Task C4a: `search` only reads, with the agent's own access, and shows no snippet or agent-written title of a
+        // tainted source (reading one is `open_ref`'s, which taints first).
+        .union(["search"])
+        // Plan C Task C4c: `show` resolves every ref for the caller (`.full` only) and posts only to the owner, a tainted
+        // session's answer carrying its taint like any message; `find_refs` only reads (the concierge's, which has no write tool).
+        .union(["show"]).union(CompanyToolNames.concierge)
 
     /// The company tools reviewed as high risk (`everyToolClassified` pins `CompanyToolNames.all` against both sets). A task
     /// that adds a tool adds it to one of the two in the same commit (10b: `propose_extension`, refused while tainted).

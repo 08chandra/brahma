@@ -35,36 +35,36 @@ import BrahmaCore
         let a = Self.ask(.deploy, title: "Deploy 0.1.0 to Cloudflare Pages at 1111111", payload: AskPayload(proposal: proposal))
         let r = try ReleaseFixtures.release(1, .proposed)
         let health = MainHealth(title: "SMOKE PASSED @1111111", tone: .good)
-        let card = try #require(DeployCard.make(ask: a, release: r, health: health, handles: ["a1": "devops-1"]))
+        let card = try #require(DeployCard.make(ask: a, shownTitle: (a).title, release: r, health: health, handles: ["a1": "devops-1"]))
         #expect(card.commands == proposal)
         #expect(card.ref == "A-7" && card.askId == "ask1")
         #expect(card.version == "release 0.1.0" && card.commit == "1111111" && card.provider == "Cloudflare Pages")
         #expect(card.proposer == "@devops-1")
         #expect(card.mainHealth == health && card.smokeLine == "SMOKE PASSED @1111111")
-        #expect(DeployCard.make(ask: Self.ask(.other, payload: nil), release: r, health: health, handles: [:]) == nil)
+        #expect(DeployCard.make(ask: Self.ask(.other, payload: nil), shownTitle: "x", release: r, health: health, handles: [:]) == nil)
     }
 
     @Test func humanTaskCardLinksShowHost() throws {
-        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe, itemId: "i1"), handles: ["a1": "eng-1"],
+        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe, itemId: "i1"), shownTitle: (try Self.taskAsk(Self.stripe, itemId: "i1")).title, handles: ["a1": "eng-1"],
                                                   itemKeys: ["i1": "ACME-4"]))
         #expect(card.links.map(\.host) == ["dashboard.stripe.com"])
         #expect(card.requester == "@eng-1" && card.itemKey == "ACME-4" && card.ref == "A-7")
         #expect(card.caption == nil)
-        let system = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe, requester: "system"), handles: [:], itemKeys: [:]))
+        let system = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe, requester: "system"), shownTitle: (try Self.taskAsk(Self.stripe, requester: "system")).title, handles: [:], itemKeys: [:]))
         #expect(system.requester == "system")
-        #expect(HumanTaskCard.make(ask: Self.ask(.deploy, payload: nil), handles: [:], itemKeys: [:]) == nil)
+        #expect(HumanTaskCard.make(ask: Self.ask(.deploy, payload: nil), shownTitle: (Self.ask(.deploy, payload: nil)).title, handles: [:], itemKeys: [:]) == nil)
     }
 
     @Test func customTaskCardHasCaption() throws {
         let custom = HumanTask(template: nil, title: "Point the DNS", steps: ["Open the registrar"],
                                links: [HumanTaskLink(title: "Registrar", url: "https://registrar.example/dns")],
                                fields: [HumanTaskField(name: "dns_url", label: "Record URL", kind: .url, required: false)])
-        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(custom), handles: [:], itemKeys: [:]))
+        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(custom), shownTitle: (try Self.taskAsk(custom)).title, handles: [:], itemKeys: [:]))
         #expect(card.caption == HumanTaskPolicy.customFieldCaption)
     }
 
     @Test func formValidation() throws {
-        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe), handles: [:], itemKeys: [:]))
+        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe), shownTitle: (try Self.taskAsk(Self.stripe)).title, handles: [:], itemKeys: [:]))
         var form = HumanTaskForm(values: [:])
         #expect(form.validate(card) == "Test secret key is required")
         form.values["STRIPE_TEST_SECRET_KEY"] = "pk_test_1"
@@ -82,11 +82,11 @@ import BrahmaCore
         let custom = HumanTask(template: nil, title: Self.hostile, steps: [Self.hostile],
                                links: [HumanTaskLink(title: Self.hostile, url: "https://registrar.example/dns")], fields: [],
                                postText: Self.hostile)
-        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(custom, summary: Self.hostile), handles: [:], itemKeys: [:]))
+        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(custom, summary: Self.hostile), shownTitle: (try Self.taskAsk(custom, summary: Self.hostile)).title, handles: [:], itemKeys: [:]))
         #expect(card.title == Self.hostile && card.steps == [Self.hostile] && card.links[0].title == Self.hostile)
         #expect(card.reason == Self.hostile && card.postText == Self.hostile)
         let deploy = Self.ask(.deploy, title: Self.hostile, payload: AskPayload(proposal: Self.hostile))
-        let d = try #require(DeployCard.make(ask: deploy, release: try ReleaseFixtures.release(1, .proposed),
+        let d = try #require(DeployCard.make(ask: deploy, shownTitle: (deploy).title, release: try ReleaseFixtures.release(1, .proposed),
                                              health: MainHealth(title: "NO SMOKE CHECK", tone: .idle), handles: [:]))
         #expect(d.title == Self.hostile && d.commands == Self.hostile)
     }
@@ -102,7 +102,7 @@ import BrahmaCore
     @Test func deployWithoutReleaseRecordIsReadOnly() throws {
         let deploy = Self.ask(.deploy, title: "Deploy 0.1.0", payload: AskPayload(proposal: "wrangler pages deploy dist"))
         let row = try Self.pendingRow(deploy)
-        let card = try #require(DeployCard.make(ask: deploy, release: try ReleaseFixtures.release(1, .proposed),
+        let card = try #require(DeployCard.make(ask: deploy, shownTitle: (deploy).title, release: try ReleaseFixtures.release(1, .proposed),
                                                 health: MainHealth(title: "NO SMOKE CHECK", tone: .idle), handles: [:]))
         #expect(LiveCardFallback.for(row: row, deployCard: card, humanTaskCard: nil) == nil)
         let fallback = try #require(LiveCardFallback.for(row: row, deployCard: nil, humanTaskCard: nil))
@@ -113,20 +113,20 @@ import BrahmaCore
 
     @Test func unreadableHumanTaskCanStillBeDeclined() throws {
         let broken = Self.ask(.humanTask, payload: AskPayload(details: "{not json"))
-        #expect(HumanTaskCard.make(ask: broken, handles: [:], itemKeys: [:]) == nil)
+        #expect(HumanTaskCard.make(ask: broken, shownTitle: (broken).title, handles: [:], itemKeys: [:]) == nil)
         let row = try Self.pendingRow(broken)
         let fallback = try #require(LiveCardFallback.for(row: row, deployCard: nil, humanTaskCard: nil))
         #expect(fallback == .humanTaskUnreadable)
         #expect(fallback.title(ref: row.ref) == "HUMAN TASK · A-7: task details unreadable")
         #expect(fallback.canDecline && !fallback.canApprove && !fallback.canReject)
-        let good = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe), handles: [:], itemKeys: [:]))
+        let good = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe), shownTitle: (try Self.taskAsk(Self.stripe)).title, handles: [:], itemKeys: [:]))
         #expect(LiveCardFallback.for(row: try Self.pendingRow(try Self.taskAsk(Self.stripe)), deployCard: nil, humanTaskCard: good) == nil)
         // Other kinds keep the generic card.
         #expect(LiveCardFallback.for(row: try Self.pendingRow(Self.ask(.other, payload: nil)), deployCard: nil, humanTaskCard: nil) == nil)
     }
 
     @Test func formTakesSecretsOutOfViewState() throws {
-        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe), handles: [:], itemKeys: [:]))
+        let card = try #require(HumanTaskCard.make(ask: try Self.taskAsk(Self.stripe), shownTitle: (try Self.taskAsk(Self.stripe)).title, handles: [:], itemKeys: [:]))
         var values = ["STRIPE_TEST_SECRET_KEY": "sk_test_1", "account_id": "ab12", "blank": ""]
         let form = HumanTaskForm.make(card, values: &values, editedPost: "ignored")
         #expect(form.values == ["STRIPE_TEST_SECRET_KEY": "sk_test_1", "account_id": "ab12"])
@@ -139,7 +139,7 @@ import BrahmaCore
         #expect(rejected.validate(card) == "Test secret key must start with sk_test_")
         #expect(bad.isEmpty)
         let post = HumanTask(template: nil, title: "Post it", steps: ["Post"], links: [], fields: [], postText: "hello")
-        let postCard = try #require(HumanTaskCard.make(ask: try Self.taskAsk(post), handles: [:], itemKeys: [:]))
+        let postCard = try #require(HumanTaskCard.make(ask: try Self.taskAsk(post), shownTitle: (try Self.taskAsk(post)).title, handles: [:], itemKeys: [:]))
         var none: [String: String] = [:]
         #expect(HumanTaskForm.make(postCard, values: &none, editedPost: "hello, edited").editedPost == "hello, edited")
     }

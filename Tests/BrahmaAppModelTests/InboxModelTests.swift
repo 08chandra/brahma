@@ -28,10 +28,31 @@ import GRDB
         #expect(rows.map(\.ref) == [pending.ref, fyi.ref, recent.ref])
         #expect(rows.map(\.canRescind) == [false, true, true])
         #expect(rows.map(\.isFYI) == [false, true, false])
+        try #require(rows.count > 2)
         #expect(rows[0].canDecide && !rows[1].canDecide)
         #expect(rows[0].requester == "@eng-1")
         #expect(rows[2].decidedLine == "Approved by owner")
         #expect(w.model.inboxCount == 1)
+    }
+
+    /// Final wave B4, item 6: Inbox rows (and the deploy and human-task cards, which read the same map) show the owner-shown title
+    /// (`WorkSnapshot.shownTitles`): gated against the stored values the app has loaded, held back while they aren't.
+    @Test func inboxRowsShowTheGatedTitle() async throws {
+        let w = try await WorkWorld.make()
+        let value = "zq8-plain-" + "token-77"
+        let hot = try w.ask(title: "Pay with \(value) now")
+        let clean = try w.ask(title: "Pick a name")
+        let vault = MemoryVault()
+        try w.store.setSecret(companyId: w.company.id, name: "PAY_TOKEN", value: value, isTest: false, vault: vault)
+        await w.refresh()
+        let held = Dictionary(uniqueKeysWithValues: w.model.inboxRows.map { ($0.id, $0.title) })
+        #expect(held[hot.id] == Store.titleHeldText && held[clean.id] == Store.titleHeldText, "not loaded yet: \(held)")
+        _ = try w.store.reloadRedactorIfNeeded(vault: vault)
+        await w.refresh()
+        let rows = Dictionary(uniqueKeysWithValues: w.model.inboxRows.map { ($0.id, $0.title) })
+        #expect(rows[hot.id] == FileRequestCard.withheld && rows[clean.id] == "Pick a name", "\(rows)")
+        #expect(!rows.values.joined().contains(value))
+        #expect(w.model.work.shownTitles[hot.id] == FileRequestCard.withheld)
     }
 
     @Test func decideFromApp() async throws {
@@ -69,6 +90,146 @@ import GRDB
         #expect(head != before); #expect(try git.isAncestor(before, of: head))
         #expect(try w.store.company(id: w.company.id)?.mainCommit == head)
         #expect(try String(contentsOf: ws.appending(path: "scratch.txt"), encoding: .utf8) == "the owner was here\n")
+    }
+
+    /// Plan C P2 breaker fix B-3 (Ruling 26): the restore alert of a company with an uncleared restore epoch offers the owner's
+    /// vouch; it calls `Store.vouchRestoredCommits` (the epoch and its rows cleared, an owner activity line). No other alert
+    /// offers it, the action refuses any other ask, and once nothing is left to clear the restore alert no longer offers it.
+    @Test func restoreAlertOffersTheRestoreVouch() async throws {
+        let w = try await WorkWorld.make()
+        let sha = String(repeating: "f6", count: 20)
+        let company = w.company
+        try await w.store.writer.write { db in
+            try RestoreEpoch(id: "epoch-app", companyId: company.id, mainCommit: nil, listed: false,
+                             source: RestoreCarry.unreadableCommitTaintSource, createdAt: Date(), clearedBy: nil, clearedAt: nil).insert(db)
+            try db.execute(sql: "INSERT INTO taintedCommit (companyId, sha, source, createdAt, restoreEpoch) VALUES (?, ?, ?, ?, 'epoch-app')",
+                           arguments: [company.id, sha, RestoreCarry.unreadableCommitTaintSource, Date()])
+            try RestoreCarry.raiseRestoreAlert(db, snapshot: "snap.sqlite", summary: "nothing you had turned off was rolled back", now: Date())
+            try Store.fileEngineAlert(db, company: company, reason: "other-alert",
+                                      text: "something else", now: Date())
+        }
+        await w.refresh()
+        let alert = try #require(w.model.inboxRows.first { $0.kind == .engineAlert && $0.title.contains("was restored from") })
+        let other = try #require(w.model.inboxRows.first { $0.kind == .engineAlert && $0.title.contains("something else") })
+        #expect(alert.canVouchRestore, "the restore alert does not offer the vouch")
+        #expect(!other.canVouchRestore)
+        #expect(alert.restoreEpochIds == ["epoch-app"])
+        // Ruling 28: an epoch that opens after the row was read is not the row's: the row's vouch leaves it open.
+        try await w.store.writer.write { db in
+            try RestoreEpoch(id: "epoch-later", companyId: company.id, mainCommit: nil, listed: false,
+                             source: RestoreCarry.unreadableCommitTaintSource, createdAt: Date(), clearedBy: nil, clearedAt: nil).insert(db)
+        }
+        // Another ask: refused, nothing cleared.
+        await w.model.vouchRestoredCommits(askId: other.id, epochIds: alert.restoreEpochIds)
+        #expect(w.model.errorMessage != nil)
+        #expect(try w.store.refTaint(WorkRef(kind: .commit, id: sha), companyId: w.company.id).tainted)
+        w.model.errorMessage = nil
+        await w.model.vouchRestoredCommits(askId: alert.id, epochIds: alert.restoreEpochIds)
+        #expect(w.model.errorMessage == nil, "\(w.model.errorMessage ?? "")")
+        #expect(try await w.store.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT clearedBy FROM restoreEpoch WHERE id = 'epoch-later'")
+        } == nil, "the row's vouch cleared an epoch it never showed")
+        // The refreshed row shows the later epoch; its vouch clears that one.
+        await w.refresh()
+        let refreshed = try #require(w.model.inboxRows.first { $0.id == alert.id })
+        #expect(refreshed.restoreEpochIds == ["epoch-later"] && refreshed.canVouchRestore)
+        await w.model.vouchRestoredCommits(askId: alert.id, epochIds: refreshed.restoreEpochIds)
+        let (epoch, commit) = try await w.store.writer.read { db in
+            (try String.fetchOne(db, sql: "SELECT clearedBy FROM restoreEpoch WHERE id = 'epoch-app'"),
+             try String.fetchOne(db, sql: "SELECT clearedBy FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [company.id, sha]))
+        }
+        #expect(epoch == "owner" && commit == "owner")
+        #expect(try !w.store.refTaint(WorkRef(kind: .commit, id: sha), companyId: w.company.id).tainted)
+        let lines = try await w.store.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND kind = 'access'", arguments: [company.id])
+        }
+        #expect(lines.contains { $0.contains("Owner vouched for the commits a restore could not place") })
+        let after = try #require(w.model.inboxRows.first { $0.id == alert.id })
+        #expect(!after.canVouchRestore, "the vouch is still offered with nothing left to clear")
+    }
+
+    /// C2b fix round 5 (Ruling 38, R5-3): the alert the gate raises for a file it refused for its structure offers the
+    /// owner's vouch for that exact file (`AppModel.vouchFile`, the same path as `brahma vouch file`): the refused bytes are
+    /// vouched, an owner activity line is written, the alert is closed, and the gate then passes the same bytes. No other
+    /// alert offers it, and the action refuses any other ask.
+    @Test func fileRefusalAlertOffersTheFileVouch() async throws {
+        let w = try await WorkWorld.make()
+        let store = w.store, company = w.company
+        let pdf = Data("%PDF-1.7 flagged in the app".utf8)
+        func check() throws -> ScanVerdict {
+            try SecretGate.check(pdf, ext: "pdf", canonical: "docs/app.pdf", archives: FlaggedPDFReader(), knownValues: [], store: store,
+                                 companyId: company.id)
+        }
+        #expect(throws: WorkError.self) { try check() }
+        try await w.store.writer.write { db in
+            try Store.fileEngineAlert(db, company: company, reason: "other-alert", text: "something else", now: Date())
+        }
+        await w.refresh()
+        let alert = try #require(w.model.inboxRows.first { $0.kind == .engineAlert && $0.title.contains("docs/app.pdf") })
+        let other = try #require(w.model.inboxRows.first { $0.kind == .engineAlert && $0.title.contains("something else") })
+        #expect(alert.canVouchFile, "the structure refusal alert does not offer the vouch")
+        #expect(!other.canVouchFile)
+        await w.model.vouchFile(askId: other.id)
+        #expect(w.model.errorMessage != nil)
+        #expect(throws: WorkError.self) { try check() }
+        w.model.errorMessage = nil
+        await w.model.vouchFile(askId: alert.id)
+        #expect(w.model.errorMessage == nil, "\(w.model.errorMessage ?? "")")
+        // C2b-carry (c): the vouched PDF is served as its flattened copy (the original never passes as it is).
+        #expect(throws: WorkError.self) { try check() }
+        let served = try store.gatedBytes(pdf, ext: "pdf", canonical: "docs/app.pdf", companyId: company.id, archives: FlaggedPDFReader(),
+                                          knownValues: [], paths: w.paths)
+        #expect(served.isFlattenedCopy && served.verdict == .clean && served.data.starts(with: FlaggedPDFReader.copyMark))
+        let lines = try await w.store.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND kind = 'access'", arguments: [company.id])
+        }
+        #expect(lines.contains { $0.contains("Owner vouched for docs/app.pdf") }, "\(lines)")
+        #expect(!(w.model.inboxRows.first { $0.id == alert.id }?.canVouchFile ?? false), "the vouch is still offered once done")
+    }
+
+    /// C2b-carry (b): the Inbox action for a file whose shown name collides with another refused file's (here B is named
+    /// exactly as A's refusal shows A) vouches nothing without the owner's explicit confirmation.
+    @Test func collidingFileVouchNeedsConfirmation() async throws {
+        let w = try await WorkWorld.make()
+        let store = w.store, company = w.company
+        let nameA = "docs/" + String(repeating: "a", count: 260) + "-one.pdf"
+        let nameB = SecretGate.shown(nameA, knownValues: [])
+        let a = Data("%PDF-1.7 file A in the app".utf8), b = Data("%PDF-1.7 file B in the app".utf8)
+        for (name, data) in [(nameA, a), (nameB, b)] {
+            #expect(throws: WorkError.self) {
+                try SecretGate.check(data, ext: "pdf", canonical: name, archives: FlaggedPDFReader(), knownValues: [], store: store,
+                                     companyId: company.id)
+            }
+        }
+        await w.refresh()
+        let alertA = try #require(w.model.inboxRows.first { $0.kind == .engineAlert && $0.summary.contains(SHA256.hex(a)) })
+        func vouched() async throws -> [String] {
+            try await store.writer.read { db in
+                try String.fetchAll(db, sql: "SELECT sha256 FROM fileVouch WHERE companyId = ? AND vouchedAt IS NOT NULL", arguments: [company.id])
+            }
+        }
+        #expect(alertA.canVouchFile)
+        await w.model.vouchFile(askId: alertA.id)
+        #expect(w.model.errorMessage != nil, "a colliding file was vouched without confirmation")
+        #expect(try await vouched().isEmpty)
+        // The row shows both files side by side (this alert's first) and asks for confirmation; confirmed, it vouches A only.
+        #expect(alertA.fileVouchNeedsConfirmation)
+        #expect(alertA.fileVouchSides.map(\.sha256) == [SHA256.hex(a), SHA256.hex(b)], "\(alertA.fileVouchSides)")
+        #expect(alertA.fileVouchSides.map(\.id) == [Store.canonicalHash(nameA), Store.canonicalHash(nameB)])
+        #expect(alertA.fileVouchSides.first?.isThisAlert == true && alertA.fileVouchSides.last?.isThisAlert == false)
+        w.model.errorMessage = nil
+        await w.model.vouchFile(askId: alertA.id, acknowledgeAmbiguity: true)
+        #expect(w.model.errorMessage == nil, "\(w.model.errorMessage ?? "")")
+        #expect(try await vouched() == [SHA256.hex(a)])
+        // A file with no collision needs no confirmation.
+        let plain = Data("%PDF-1.7 a plain file".utf8)
+        #expect(throws: WorkError.self) {
+            try SecretGate.check(plain, ext: "pdf", canonical: "docs/plain.pdf", archives: FlaggedPDFReader(), knownValues: [], store: store,
+                                 companyId: company.id)
+        }
+        await w.refresh()
+        let plainAlert = try #require(w.model.inboxRows.first { $0.kind == .engineAlert && $0.summary.contains(SHA256.hex(plain)) })
+        #expect(plainAlert.canVouchFile && !plainAlert.fileVouchNeedsConfirmation)
     }
 
     @Test func changedDocumentRequiresAck() async throws {
@@ -204,4 +365,21 @@ import GRDB
         #expect(summary.inboxCount == 2)
         #expect(summary.badge == summary.unread + summary.waitingOnOwner + 2)
     }
+}
+
+/// A PDF reader whose helper found a structural anomaly and read nothing more (`UnverifiedPDF` with no parts).
+struct FlaggedPDFReader: ArchiveReader {
+    func members(of data: Data, wanted: @Sendable (String) -> Bool, limits: ArchiveLimits) throws -> [(name: String, data: Data)] {
+        throw ArchiveReadError.refused("no archives here")
+    }
+
+    static let copyMark = Data("%PDF-1.3 flattened in the app ".utf8)
+
+    func pdfParts(of data: Data, maxBytes: Int, timeout: Duration) throws -> [PDFPart] {
+        if data.starts(with: Self.copyMark) { return [PDFPart(kind: .pageText, data: Data("hello".utf8))] }
+        throw UnverifiedPDF(parts: [])
+    }
+
+    /// C2b-carry (c): a stand-in flattened copy, which it then reads as a verified PDF.
+    func flattenPDF(of data: Data, maxBytes: Int, timeout: Duration) throws -> Data { Self.copyMark + Data(SHA256.hex(data).utf8) }
 }

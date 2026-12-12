@@ -221,6 +221,38 @@ import GRDB
         #expect(try v.fresh(i).verifiedCommit == sha)
     }
 
+    /// R4-6 (c), ruling 35: an item check reads the company's repository outside any recorded turn, so it takes the
+    /// company's purge fence shared, as a turn start does: while a purge holds it the check does not run (recorded as not
+    /// run, so it is retried; never charged to the item), and a check that runs holds it until it ends, so no purge prunes
+    /// under it.
+    @Test func checkTakesThePurgeFence() async throws {
+        let v = try V()
+        let home = v.world.paths.home, companyId = v.company.id
+        v.store.refHooks.setFenceHome(home)
+        v.store.refHooks.setFenceWait(.milliseconds(100))
+        let held = try v.item("Held")
+        try v.claimAndSubmit(held, v.eng)
+        let purge = ExclusiveFence(home: home, companyId: companyId)
+        try await v.cycle()
+        purge.release()
+        #expect(v.checks.calls.isEmpty, "no check ran while the purge held the fence")
+        let refused = try #require(try v.runs(held).first)
+        #expect(refused.exitCode == nil && (refused.outputTail ?? "").contains("purging"), "\(refused.outputTail ?? "")")
+        // A check that runs holds the fence: the purge can't take it meanwhile.
+        final class Seen: @unchecked Sendable { var purgeGotIn: Bool? }
+        let seen = Seen()
+        v.checks.onRun { _ in
+            seen.purgeGotIn = (try? PurgeFence.withExclusive(home: home, companyId: companyId, wait: .milliseconds(50)) { true }) ?? false
+            return nil
+        }
+        let running = try v.item("Running")
+        try v.claimAndSubmit(running, v.eng2, file: "src/other.txt")
+        try await v.cycle()
+        #expect(seen.purgeGotIn == false)
+        #expect((try? PurgeFence.withExclusive(home: home, companyId: companyId, wait: .milliseconds(50)) { true }) == true, "released after the check")
+        v.store.refHooks.setFenceWait(nil)
+    }
+
     @Test func realRunnerEndToEnd() async throws {
         var env = ProcessInfo.processInfo.environment
         env["FAKE_SECRET_TOKEN"] = "s3cret"; env["BRAHMA_DEV"] = "1"; env["ANTHROPIC_API_KEY"] = "sk-test"
@@ -251,6 +283,7 @@ import GRDB
         // The first failure is only re-run.
         let first = try v.runs(i)
         #expect(first.map(\.status) == [.failed, .queued]); #expect(first.map(\.attempt) == [1, 2])
+        try #require(first.count > 1)
         #expect(first[1].commit == first[0].commit); #expect(first[1].notBeforeActive == nil)
         #expect(try v.fresh(i).status == .inReview)
         #expect(try v.dms(to: v.eng).isEmpty)
@@ -258,7 +291,7 @@ import GRDB
 
         try await v.cycle()
         let runs = try v.runs(i)
-        #expect(runs.map(\.status) == [.failed, .failed]); #expect(runs.count == 2)
+        #expect(runs.map(\.status) == [.failed, .failed]); try #require(runs.count == 2)
         #expect(runs[1].outputTail == tail); #expect(runs[1].exitCode == 1); #expect(runs[1].flaky == false)
         let item = try v.fresh(i)
         #expect(item.status == .inProgress); #expect(item.verifiedRevision == nil)
@@ -318,6 +351,7 @@ import GRDB
         #expect(runs.map(\.status) == [.failed, .passed]); #expect(runs[0].flaky == false); #expect(runs[1].flaky == true)
         let item = try v.fresh(i)
         #expect(item.reviewFlags == ["flaky check: failed, then passed on re-run"])
+        try #require(runs.count > 1)
         #expect(item.verifiedRevision == 0); #expect(item.verifiedCommit == runs[1].commit); #expect(item.status == .inReview)
         #expect(try v.kinds(i).contains(.verificationPassed))
         #expect(try v.dms(to: v.eng).isEmpty)
@@ -335,6 +369,7 @@ import GRDB
         try await v.cycle()
         var runs = try v.runs(i)
         #expect(runs.map(\.status) == [.inconclusive, .queued])
+        try #require(runs.count > 0)
         #expect(runs[0].outputTail?.contains("commondir") == true, "\(runs[0].outputTail ?? "")")
         #expect(v.checks.calls.isEmpty, "nothing ran: there was no checkout")
         var item = try v.fresh(i)
@@ -356,6 +391,7 @@ import GRDB
         #expect(runs.map(\.status) == [.inconclusive, .inconclusive, .passed])
         #expect(v.checks.calls.count == 1)
         item = try v.fresh(i)
+        try #require(runs.count > 2)
         #expect(item.verifiedCommit == runs[2].commit); #expect(item.reviewFlags.isEmpty)
         #expect(try worktreeSetupAlerts(v.store, v.company).filter { $0.status == .pendingOwner }.isEmpty, "the success cleared the alert")
     }
@@ -382,6 +418,7 @@ import GRDB
         try await v.cycle()
         var runs = try v.runs(i)
         #expect(runs.map(\.status) == [.inconclusive, .queued]); #expect(runs.map(\.attempt) == [1, 2])
+        try #require(runs.count > 1)
         #expect(runs[1].notBeforeActive == start + 300); #expect(Store.maxInconclusive == 3)
         #expect(try v.fresh(i).status == .inReview); #expect(try v.dms(to: v.eng).isEmpty)
         #expect(!(try v.kinds(i).contains(.verificationFailed)))
@@ -434,6 +471,7 @@ import GRDB
         try await v.cycle()
         runs = try v.runs(i)
         #expect(runs.map(\.status) == [.inconclusive, .passed])
+        try #require(runs.count > 1)
         #expect(runs[1].flaky == false, "an inconclusive run is not a failure, so the pass is not a flake")
         let item = try v.fresh(i)
         #expect(item.reviewFlags.isEmpty); #expect(item.verifiedRevision == 0)
@@ -761,7 +799,7 @@ import GRDB
         #expect(item.status == .inProgress); #expect(item.verifiedRevision == nil)
         #expect(try v.store.lease(itemId: i.id)?.agentId == v.eng.id)
         let dms = try v.dms(to: v.eng)
-        #expect(dms.count == 1); #expect(dms[0].contains(i.key)); #expect(dms[0].contains("scripts/check.sh"))
+        try #require(dms.count == 1); #expect(dms[0].contains(i.key)); #expect(dms[0].contains("scripts/check.sh"))
         #expect(try v.runs(i).count == 1, "no re-run of a refused check")
 
         // A deleted baseline file is tampering too.

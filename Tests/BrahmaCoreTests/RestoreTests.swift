@@ -173,6 +173,301 @@ import GRDB
     // `markerReadoptsRepos` planted a bare marker and expected main's current head adopted: that was the review bypass fixed in
     // Task 12 fix round 1. Its coverage lives in RestoreMarkerTests (happyPathAdoptsRecordedMain and the refusals).
 
+    // MARK: Final wave B4, item 29 (DB audit): purge tombstones, taint holds and full-review marks are carried
+
+    /// Final wave B4 item 29 + controller Ruling FW-29b: content purged after the snapshot stays purged in the restored database — the
+    /// real purge routines run again on the staged snapshot before the store opens. A file (its text, its FTS terms, its shown name in
+    /// engine-built lines), a memory entry (its fact and doc) and a worktree-diff snapshot (`purgedAt`) are purged live, then a
+    /// pre-purge backup is restored: nothing of them comes back. A purge-log row the restore can't redo (a live record) is named in
+    /// the owner's note and never counted as purged.
+    @Test func restoreRePurgesWhatWasPurgedAfterTheSnapshot() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_200)
+        let store = env.store, cId = acme.id
+        let eng = try store.hire(companyId: cId, name: "eng-1", role: "engineer", model: "sonnet")
+        let ctx = RefContext(companyId: cId, keyPrefixes: ["ENG"])
+        let content = ContentVault(paths: env.paths)
+        // 1. A file with indexed text, named in an engine-built activity line.
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 3, sha256: nil, vaultPath: nil, scopeKind: "company", scopeId: nil, readerSet: nil, provenance: Provenance.owner.raw,
+                         tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        try store.writer.write { db in
+            try r.insert(db)
+            _ = try store.ingestResource(db: db, r, text: "the pelican text", now: now)
+            try ActivityEvent(companyId: cId, agentId: nil, turnId: nil, kind: .resource, text: "Added F-1 \"notes.md\" to the library", createdAt: now).insert(db)
+        }
+        // 2. A memory entry.
+        guard case .created(let entry) = try store.remember(companyId: cId, by: eng.id, fact: "the heron budget is forty", knownValues: [], now: now) else {
+            Issue.record("the memory entry was not created"); return
+        }
+        // 3. A worktree-diff snapshot, carried by a message.
+        let diffRef = try #require(WorkRef.parse("ENG-1:diff@worktree", context: ctx))
+        var pinned = diffRef
+        let snapId = UUID().uuidString
+        pinned.params["snapshot"] = snapId
+        let companyVault = Vault(paths: env.paths, companyId: cId, content: content)
+        let vaultPath = "snapshots/\(snapId).patch"
+        try FileManager.default.createDirectory(at: companyVault.root.appending(path: "snapshots"), withIntermediateDirectories: true)
+        try Data("+the osprey line\n".utf8).write(to: companyVault.root.appending(path: vaultPath))
+        let message = try env.post(acme, "see the diff")
+        let canonical = Store.unpinned(pinned).canonical
+        try store.writer.write { db in
+            try RefSnapshot(id: snapId, companyId: cId, kind: RefSnapshot.worktreeDiff, cacheKey: "k", vaultPath: vaultPath, sha256: "00", bytes: 17, createdAt: now).insert(db)
+            try MessageRef(id: "mr-d", companyId: cId, messageId: message.id, position: 0, canonical: canonical, kind: pinned.kind.rawValue, refId: pinned.id,
+                           branch: pinned.branch, rev: pinned.rev, params: String(decoding: try JSONEncoder().encode(pinned.params), as: UTF8.self),
+                           accessKind: "company", createdAt: now).insert(db)
+        }
+        struct State: Equatable { var resourceBody: String?; var purged: Bool; var activity: String?; var fact: String?; var memBody: String?; var snapshotPurged: Bool; var hits: Int; var logs: Int }
+        func state(_ s: Store) throws -> State {
+            try s.writer.read { db in
+                State(resourceBody: try String.fetchOne(db, sql: "SELECT body FROM memoryDoc WHERE companyId = ? AND source = 'resource' AND sourceId = ?", arguments: [cId, r.id]),
+                      purged: try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL AND purgeReport IS NOT NULL FROM resource WHERE id = ?", arguments: [r.id]) ?? false,
+                      activity: try String.fetchOne(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND kind = 'resource' ORDER BY id LIMIT 1", arguments: [cId]),
+                      fact: try String.fetchOne(db, sql: "SELECT fact FROM memoryEntry WHERE id = ?", arguments: [entry.id]),
+                      memBody: try String.fetchOne(db, sql: "SELECT body FROM memoryDoc WHERE companyId = ? AND source = 'memory' AND sourceId = ?", arguments: [cId, entry.id]),
+                      snapshotPurged: try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM refSnapshot WHERE id = ?", arguments: [snapId]) ?? false,
+                      hits: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM memoryFts WHERE memoryFts MATCH 'pelican OR heron'") ?? 0,
+                      logs: try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM purgeLog WHERE companyId = ?", arguments: [cId]) ?? 0)
+            }
+        }
+        let before = try state(store)
+        #expect(before.resourceBody == "the pelican text" && !before.purged && before.activity?.contains("notes.md") == true && before.fact == "the heron budget is forty"
+                && before.memBody?.contains("heron") == true && !before.snapshotPurged && before.hits == 2 && before.logs == 0, "\(before)")
+        let snapshot = try service.snapshot(reason: .manual)
+        // The live purges, then a purge-log row no restore can redo (an artifact is a live record, not purgeable content).
+        let owner = try OwnerPrincipal.mint()
+        let later = now.addingTimeInterval(60)
+        _ = try store.purge(companyId: cId, ref: try #require(WorkRef.parse("F-1", context: ctx)), contentVault: content, paths: env.paths, now: later, owner: owner)
+        _ = try store.purge(companyId: cId, ref: try #require(WorkRef.parse("mem:\(entry.number)", context: ctx)), contentVault: content, paths: env.paths, now: later, owner: owner)
+        _ = try store.purge(companyId: cId, ref: pinned, contentVault: content, paths: env.paths, now: later, owner: owner)
+        try store.writer.write { try PurgeLog(companyId: cId, canonical: "AR-9", vaultPaths: "[]", gitRefs: "[]", backupsFlagged: "[]", createdAt: later).insert($0) }
+        let gone = State(resourceBody: "", purged: true, activity: "Added F-1 [purged F-1] to the library", fact: "", memBody: "", snapshotPurged: true, hits: 0, logs: 4)
+        let afterPurge = try state(store)
+        #expect(afterPurge == gone, "\(afterPurge)")
+        try store.close()
+        let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let afterRestore = try state(restored)
+        #expect(afterRestore == gone, "after the restore: \(afterRestore)")
+        // The purged resource reads as purged through the owner's own target lookup; the restore note counts what it redid and
+        // names what it could not.
+        #expect(throws: ResourceError.self) { try restored.writer.read { db in _ = try Store.ownerTarget(db: db, companyId: cId, number: 1, allowPurged: false, allowChild: false) } }
+        #expect(outcome.warnings.contains { $0.contains("purged again") && $0.contains("3 ref purge") }, "\(outcome.warnings)")
+        #expect(outcome.warnings.contains { $0.contains("AR-9") && $0.contains("could not") }, "\(outcome.warnings)")
+    }
+
+    /// Controller Ruling FW-29b follow-up (a): the purge guarantee covers bytes on disk. A file whose vault bytes were purged after
+    /// the snapshot comes back with a restore that puts the data home's files back; the restore removes those bytes again, through
+    /// the live purge's own deletion routine, before the owner can resume. Without a secrets vault at hand the restore says the
+    /// names' redacted spellings were not scrubbed (follow-up (b)).
+    @Test func restoreRemovesTheRestoredBytesOfPurgedFiles() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_000)
+        let store = env.store, cId = acme.id
+        let content = ContentVault(paths: env.paths)
+        let vault = Vault(paths: env.paths, companyId: cId, content: content)
+        let written = try vault.write(Data("the pelican bytes\n".utf8), area: .resources, name: "F-1.md")
+        let onDisk = vault.root.appending(path: written.path)
+        #expect(FileManager.default.fileExists(atPath: onDisk.path))
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 18, sha256: written.sha256, vaultPath: written.path, scopeKind: "company", scopeId: nil, readerSet: nil,
+                         provenance: Provenance.owner.raw, tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        try store.writer.write { db in try r.insert(db); _ = try store.ingestResource(db: db, r, text: "the pelican text", now: now) }
+        // The data home's files (the vault copy among them) and the database, snapshotted while the file is live.
+        let home = try HomeSnapshot.take(paths: env.paths, now: now.addingTimeInterval(60)).info
+        #expect(try HomeSnapshot.relativeFiles(under: home.treeURL).contains { $0.hasSuffix("F-1.md") }, "the home snapshot holds the vault copy")
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try store.purgeResource(companyId: cId, number: 1, backups: [], contentVault: content, paths: env.paths, now: now.addingTimeInterval(400), owner: .test)
+        #expect(!FileManager.default.fileExists(atPath: onDisk.path), "the live purge removed the bytes")
+        try store.close()
+        let plan = try service.planRestore(snapshot: snapshot)
+        #expect(plan.homeSnapshot != nil)
+        let outcome = try service.restore(plan, withFiles: true)
+        #expect(outcome.filesRestored > 0, "\(outcome)")
+        #expect(!FileManager.default.fileExists(atPath: onDisk.path), "the restore removed the restored bytes again")
+        #expect(!outcome.warnings.contains { $0.contains("could not remove") }, "\(outcome.warnings)")
+        #expect(outcome.warnings.contains { $0.contains("redacted spelling") }, "no vault at hand: the residual is named: \(outcome.warnings)")
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        #expect(try restored.writer.read { db in try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM resource WHERE id = ?", arguments: [r.id]) } == true)
+        // Fix round 1, I-2: the persisted restore note states what happened after the removal ran — the files were removed; no
+        // claim is made before the removal, and a failure or a skipped removal would be named there.
+        let notes = try #require(try restored.writer.read { db in try String.fetchOne(db, sql: "SELECT notes FROM restoreEvent ORDER BY restoredAt DESC LIMIT 1") })
+        #expect(notes.contains("were removed") && !notes.contains("could not remove") && !notes.contains("files removed\"") && !notes.contains("mirror files removed"),
+                Comment(rawValue: notes))
+        #expect(notes.contains("redacted spelling"))
+    }
+
+    /// Fix round 1, I-2: a vault copy that will not go is named in the owner's note (never silently); the note is built from what
+    /// the removal did. A damaged data-home snapshot is refused before anything changes (so no purged byte can come back from it);
+    /// the step-8 branch itself (a file restore that fails after the checks) is forced through the `homeRestore` seam in
+    /// `failedFilePutBackStillRecordsTheRestoreAndItsNotes` (B6 NB-1).
+    @Test func removalFailuresAndFileRestoreFailuresAreNamed() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        // A path the vault refuses (outside its areas): the note names it and says to purge again.
+        let notes = RestoreCarry.removePurgedFiles([RestoreCarry.PurgedFiles(companyId: acme.id, workspacePath: acme.workspacePath,
+                                                                               vaultPaths: ["nowhere/../x.bin"], mirrorNames: [])], paths: env.paths)
+        #expect(notes.count == 1 && notes[0].contains("could not remove") && notes[0].contains("x.bin") && notes[0].contains("purge it again"), "\(notes)")
+        #expect(RestoreCarry.removePurgedFiles([], paths: env.paths).isEmpty)
+        // A file restore that fails: the restore still removes the purged bytes and the error names the removal's outcome.
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_000)
+        let store = env.store, cId = acme.id
+        let content = ContentVault(paths: env.paths)
+        let vault = Vault(paths: env.paths, companyId: cId, content: content)
+        let written = try vault.write(Data("the pelican bytes\n".utf8), area: .resources, name: "F-1.md")
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 18, sha256: written.sha256, vaultPath: written.path, scopeKind: "company", scopeId: nil, readerSet: nil,
+                         provenance: Provenance.owner.raw, tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        try store.writer.write { db in try r.insert(db) }
+        let home = try HomeSnapshot.take(paths: env.paths, now: now.addingTimeInterval(60)).info
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try store.purgeResource(companyId: cId, number: 1, backups: [], contentVault: content, paths: env.paths, now: now.addingTimeInterval(400), owner: .test)
+        try store.close()
+        let plan = try service.planRestore(snapshot: snapshot)
+        #expect(plan.homeSnapshot?.url == home.url)
+        try FileManager.default.removeItem(at: home.treeURL)        // the files cannot be put back
+        do {
+            _ = try service.restore(plan, withFiles: true)
+            Issue.record("the damaged home snapshot was not refused")
+        } catch {
+            let text = "\(error)"
+            #expect(text.contains("damaged") && text.contains("nothing was changed"), Comment(rawValue: text))
+        }
+        #expect(!FileManager.default.fileExists(atPath: vault.root.appending(path: written.path).path), "the purged bytes did not come back")
+    }
+
+    /// B6 NB-1 (FW-B4 re-review 2): a `--with-files` restore whose put-back fails after the checks still records the restore (event,
+    /// `restoreMain`, marker), rebuilds the search index and persists every carry note, with the failure named in the note; only then
+    /// does it fail, naming the files and the removal's outcome.
+    @Test func failedFilePutBackStillRecordsTheRestoreAndItsNotes() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        var service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_000)
+        let store = env.store, cId = acme.id
+        let content = ContentVault(paths: env.paths)
+        let vault = Vault(paths: env.paths, companyId: cId, content: content)
+        let written = try vault.write(Data("the pelican bytes\n".utf8), area: .resources, name: "F-1.md")
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 18, sha256: written.sha256, vaultPath: written.path, scopeKind: "company", scopeId: nil, readerSet: nil,
+                         provenance: Provenance.owner.raw, tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        try store.writer.write { db in try r.insert(db) }
+        _ = try HomeSnapshot.take(paths: env.paths, now: now.addingTimeInterval(60))
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try store.purgeResource(companyId: cId, number: 1, backups: [], contentVault: content, paths: env.paths, now: now.addingTimeInterval(400), owner: .test)
+        try store.close()
+        let plan = try service.planRestore(snapshot: snapshot)
+        #expect(plan.homeSnapshot != nil)
+        // The put-back fails after the snapshot was verified (a full disk, say); the search rebuild is watched.
+        service.homeRestore = { _, _, _ in throw RestoreError.failed("disk full") }
+        let rebuilt = RebuildFlag()
+        service.searchRebuild = { db in rebuilt.hit = true; try BackupService.rebuildSearchIndexes(db, check: true) }
+        do {
+            _ = try service.restore(plan, withFiles: true)
+            Issue.record("a failed put-back was not reported")
+        } catch {
+            let text = "\(error)"
+            #expect(text.contains("could not be put back") && text.contains("disk full") && text.contains("--with-files"), Comment(rawValue: text))
+        }
+        #expect(rebuilt.hit, "step 7 ran")
+        let marker = BackupService.restoreMarker(paths: env.paths)
+        guard case .nonce(let nonce) = RestoreMarker.read(marker) else {
+            Issue.record("no restore marker: \(RestoreMarker.read(marker))"); return
+        }
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let row = try #require(try restored.writer.read { db in try Row.fetchOne(db, sql: "SELECT * FROM restoreEvent WHERE nonce = ?", arguments: [nonce]) })
+        #expect(row["consumedAt"] as Date? == nil)
+        #expect(try restored.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM restoreMain WHERE nonce = ?", arguments: [nonce]) } == 1)
+        let notes: String = row["notes"] ?? ""
+        #expect(notes.contains("could not be put back") && notes.contains("disk full"), Comment(rawValue: notes))
+        #expect(notes.contains("purged again") || notes.contains("were removed"), "the carry's notes are persisted: \(notes)")
+        #expect(notes.contains("redacted spelling"), Comment(rawValue: notes))
+        #expect(!FileManager.default.fileExists(atPath: vault.root.appending(path: written.path).path), "the purged bytes did not come back")
+    }
+
+    /// Controller Ruling FW-29b follow-up (b): with a redactor built from the data home's secrets (`BackupService.purgeRedactor`,
+    /// what the CLI and the app hand in), the restore scrubs a purged name's redacted spelling from the engine-built lines too.
+    @Test func restoreScrubsTheRedactedSpellingWithARedactor() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_000)
+        let store = env.store, cId = acme.id
+        let value = "zq8-plain-" + "token-77"
+        let secrets = MemoryVault()
+        try store.setSecret(companyId: cId, name: "PAY_TOKEN", value: value, isTest: false, vault: secrets)
+        _ = try store.reloadRedactorIfNeeded(vault: secrets)
+        let r = Resource(companyId: cId, number: 1, kind: .file, displayName: "notes-\(value).md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
+                         bytes: 3, sha256: nil, vaultPath: nil, scopeKind: "company", scopeId: nil, readerSet: nil, provenance: Provenance.owner.raw,
+                         tainted: false, taintReason: nil, secretScan: .none, addedVia: "library", createdAt: now, updatedAt: now)
+        let line = try store.redact("Added F-1 \"notes-\(value).md\" to the library")
+        #expect(line == "Added F-1 \"notes-[redacted PAY_TOKEN].md\" to the library")
+        try store.writer.write { db in
+            try r.insert(db)
+            try ActivityEvent(companyId: cId, agentId: nil, turnId: nil, kind: .resource, text: line, createdAt: now).insert(db)
+        }
+        let snapshot = try service.snapshot(reason: .manual)
+        _ = try store.purgeResource(companyId: cId, number: 1, backups: [], contentVault: ContentVault(paths: env.paths), paths: env.paths,
+                                    now: now.addingTimeInterval(400), owner: .test)
+        func activity(_ s: Store) throws -> String? {
+            try s.writer.read { db in try String.fetchOne(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND kind = 'resource' ORDER BY id LIMIT 1", arguments: [cId]) }
+        }
+        #expect(try activity(store) == "Added F-1 [purged F-1] to the library")
+        // Fix round 1, I-4: a secret the vault cannot give is named (by name) in the restore note.
+        try store.writer.write { db in
+            try SecretMeta(id: "ghost", companyId: cId, name: "GHOST_KEY", isTest: false, createdAt: now, updatedAt: now, lastUsedAt: nil).insert(db)
+        }
+        try store.close()
+        let redactor = try #require(BackupService.purgeRedactor(database: env.paths.database, vault: secrets))
+        #expect(try redactor.redact("x \(value) y") == "x [redacted PAY_TOKEN] y")
+        #expect(redactor.skipped == ["GHOST_KEY (Acme)"])
+        let outcome = try service.restore(try service.planRestore(snapshot: snapshot), redactor: redactor)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let after = try activity(restored)
+        #expect(after == "Added F-1 [purged F-1] to the library", "\(String(describing: after))")
+        #expect(!outcome.warnings.contains { $0.contains("redacted spelling") }, "\(outcome.warnings)")
+        let notes = try #require(try restored.writer.read { db in try String.fetchOne(db, sql: "SELECT notes FROM restoreEvent ORDER BY restoredAt DESC LIMIT 1") })
+        #expect(notes.contains("GHOST_KEY") && notes.contains("could not load") && !notes.contains(value), Comment(rawValue: notes))
+    }
+
+    /// A taint hold placed after the snapshot holds the restored company too, a hold the snapshot has stays although the live
+    /// database had it cleared (the stricter state wins, Ruling 23), and an agent's `fullReview` mark is kept.
+    @Test func restoreKeepsTaintHoldsAndFullReview() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let service = env.service()
+        let now = Date(timeIntervalSince1970: 1_781_107_200)
+        let eng = try env.store.hire(companyId: acme.id, name: "eng-1", role: "engineer", model: "sonnet")
+        let qa = try env.store.hire(companyId: acme.id, name: "qa-1", role: "qa", model: "sonnet")
+        func hold(_ turn: String, _ agent: Agent) -> TaintHold {
+            TaintHold(turnId: turn, companyId: acme.id, agentId: agent.id, heldAtStart: [:], heldItemsAtStart: [], leasedItemId: nil,
+                      source: "outside content", markItems: true, createdAt: now)
+        }
+        // In the snapshot: eng-1's hold and qa-1's full-review mark.
+        try env.store.holdForTaint(hold("t-old", eng), now: now)
+        try env.store.writer.write { try $0.execute(sql: "UPDATE agent SET fullReview = 1 WHERE id = ?", arguments: [qa.id]) }
+        let snapshot = try service.snapshot(reason: .manual)
+        // Live, after it: the owner cleared that hold; a new turn's hold; eng-1 marked for full review.
+        #expect(try env.store.clearTaintHolds(companyId: acme.id, now: now, owner: .test) == 1)
+        try env.store.holdForTaint(hold("t-new", qa), now: now.addingTimeInterval(60))
+        try env.store.writer.write { try $0.execute(sql: "UPDATE agent SET fullReview = 1 WHERE id = ?", arguments: [eng.id]) }
+        try env.store.writer.write { try $0.execute(sql: "UPDATE agent SET fullReview = 0 WHERE id = ?", arguments: [qa.id]) }
+        try env.store.close()
+        _ = try service.restore(try service.planRestore(snapshot: snapshot))
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        #expect(try restored.taintHeldCompanies() == [acme.id])
+        #expect(try restored.taintHolds().map(\.turnId).sorted() == ["t-new", "t-old"], "both holds stand: the live one is carried, the snapshot's stays")
+        let marks = try restored.writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT id, fullReview FROM agent WHERE companyId = ?", arguments: [acme.id]).map { ($0["id"] as String, $0["fullReview"] as Bool) }
+        }
+        #expect(Dictionary(uniqueKeysWithValues: marks) == [eng.id: true, qa.id: true], "full review is kept from either side: \(marks)")
+    }
+
     // MARK: Final review I3: what a restore must not roll back
 
     /// A data home with one company, two agents and two approved grants (one of them one-use), snapshotted.
@@ -203,7 +498,7 @@ import GRDB
                 "kind": .string("network_domain"), "value": .string(domain), "reason": .string("I need it")])
             let ask = try #require(try env.store.asks(companyId: acme.id).last { $0.kind == .grant })
             let grantEnv = SandboxEnvironment(userHome: try tempDir(), darwinUserTemp: nil, shell: "/bin/zsh")
-            return try env.store.approveAccess(askId: ask.id, scope: scope, duration: duration, note: "ok", environment: grantEnv)
+            return try env.store.approveAccess(askId: ask.id, scope: scope, duration: duration, note: "ok", environment: grantEnv, owner: .test)
         }
 
         /// Restores the snapshot (the live store closed first) and opens the restored database as the engine would.
@@ -380,7 +675,7 @@ import GRDB
         #expect(try restored.labCommitTainted(agentId: f.eng.id, sha: taintedAfter))
         #expect(try restored.labCommitTainted(agentId: f.eng.id, sha: unrecorded))
         // After the owner's machine-wide clear, a commit the engine did not see made in a clean turn still is not clean.
-        try restored.clearMachineLabTaint(now: Date())
+        try restored.clearMachineLabTaint(now: Date(), owner: .test)
         let later = String(repeating: "d", count: 40)
         _ = try restored.recordLabCommits(agentId: f.other.id, turnId: nil, shas: [later, taintedAfter], tainted: false)
         #expect(try restored.labCommitTainted(agentId: f.other.id, sha: later))
@@ -460,10 +755,10 @@ import GRDB
     @Test func restoreKeepsTheStricterAutonomy() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
-        try env.store.setAutonomy(companyId: acme.id, .auto)
+        try env.store.setAutonomy(companyId: acme.id, .auto, owner: .test)
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
-        try env.store.setAutonomy(companyId: acme.id, .important)
+        try env.store.setAutonomy(companyId: acme.id, .important, owner: .test)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -530,10 +825,10 @@ import GRDB
     @Test func restoreNeverLoosensASetting() throws {
         let env = try BackupEnv()
         let acme = try env.company("Acme")
-        try env.store.setAutonomy(companyId: acme.id, .everything)
+        try env.store.setAutonomy(companyId: acme.id, .everything, owner: .test)
         let service = env.service()
         let snapshot = try service.snapshot(reason: .manual)
-        try env.store.setAutonomy(companyId: acme.id, .auto)
+        try env.store.setAutonomy(companyId: acme.id, .auto, owner: .test)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
@@ -556,6 +851,713 @@ import GRDB
         #expect(try f.grant(restored, f.always).revokedBy == "restore")
         #expect(try restored.agent(id: f.eng.id)?.sessionTainted == true)
         #expect(try restored.machineLabTaint()?.source != nil)
+    }
+
+    // MARK: Plan C P2 fix round 4: C's taint data through a backup and restore (R4-1: Ruling 21; R4-4)
+
+    /// A file-backed data home with company Acme (a git workspace, one commit on `main`), for C's tainted-commit rows, Ruling
+    /// 19's `taintOrder` and 4a's worktree artifacts through a snapshot and a restore.
+    private struct TaintWorld {
+        let env: BackupEnv
+        let service: BackupService
+        let acme: Company
+        let git: GitFixture
+
+        init() throws {
+            env = try BackupEnv()
+            acme = try env.company("Acme")
+            git = GitFixture(existing: URL(fileURLWithPath: acme.workspacePath, isDirectory: true))
+            try env.commit(acme, file: "README.md", text: "hello\n")
+            service = env.service()
+        }
+
+        /// A ready item leased by a designer of its own (the lease row as `claimLease` writes it; 4a publishes only from the
+        /// publisher's own leased worktree), its branch at `main` and its worktree folder.
+        func item(_ title: String) throws -> (item: WorkItem, worktree: URL) {
+            let designer = try env.store.hire(companyId: acme.id, name: "design-\(title.lowercased())", role: "designer", model: "sonnet")
+            let item = try env.store.createWorkItem(companyId: acme.id, by: .owner, draft: WorkItemDraft(
+                type: .task, title: title, checkSpec: CheckSpec(command: "true", paths: ["src/\(UUID().uuidString.prefix(8))"]),
+                status: .ready))
+            let lease = WorkLease(itemId: item.id, companyId: acme.id, agentId: designer.id, acquiredAt: Date(), expiresActive: 1e9)
+            let designerId = designer.id
+            try env.store.writer.write { db in
+                try lease.insert(db)
+                try db.execute(sql: "UPDATE workItem SET status = 'inProgress', ownerId = ? WHERE id = ?", arguments: [designerId, item.id])
+            }
+            try git.git(["branch", "item/\(item.key)", "main"])
+            let wt = URL(fileURLWithPath: acme.workspacePath, isDirectory: true).appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: wt, withIntermediateDirectories: true)
+            return (item, wt)
+        }
+
+        /// A commit on the item's branch (`main` stays checked out); recorded as a tainted commit when `tainted`.
+        @discardableResult
+        func commit(on item: WorkItem, _ path: String, tainted: Bool) throws -> String {
+            let before = try git.git(["rev-parse", "refs/heads/item/\(item.key)"])
+            try git.git(["checkout", "-q", "item/\(item.key)"])
+            try git.write(path, "\(path) \(UUID().uuidString)\n")
+            try git.git(["add", "--", path])
+            try git.git(["commit", "-q", "-m", "work on \(path)"])
+            let sha = try git.git(["rev-parse", "HEAD"])
+            try git.git(["checkout", "-q", "main"])
+            if tainted {
+                try env.store.recordTaintedCommits(companyId: acme.id, itemId: item.id, agentId: try env.store.workItem(id: item.id)?.ownerId ?? "", turnId: nil,
+                                                   headBefore: before, headAfter: sha, source: "docs.swift.org",
+                                                   git: SafeGit(workspace: URL(fileURLWithPath: acme.workspacePath, isDirectory: true)),
+                                                   now: Date())
+            }
+            return sha
+        }
+
+        /// The item's designer publishes `mock.html` from its worktree (4a's publish: a clean session, so the row says clean).
+        func publish(from wt: URL, _ title: String) throws -> Artifact {
+            try Data("<p>\(title)</p>\n".utf8).write(to: wt.appending(path: "mock.html"))
+            let designer = try #require(try env.store.agents(companyId: acme.id).first { $0.name == "design-\(title.lowercased())" })
+            let a = try env.store.publishArtifact(companyId: acme.id, by: .agent(designer.id), sourcePath: "mock.html", title: title,
+                                                  itemKey: nil, baseDirectory: wt)
+            #expect(!a.tainted)
+            return a
+        }
+
+        func tainted(_ store: Store, _ ref: String) throws -> Bool {
+            let ctx = RefContext(companyId: acme.id, keyPrefixes: [Store.keyPrefix(slug: acme.slug)])
+            return try store.refTaint(try #require(WorkRef.parse(ref, context: ctx)), companyId: acme.id).tainted
+        }
+
+        /// A ref's taint as another company (`companyId`) reads it.
+        func tainted(_ store: Store, _ ref: String, companyId: String) throws -> Bool {
+            let company = try #require(try store.company(id: companyId))
+            let ctx = RefContext(companyId: companyId, keyPrefixes: [Store.keyPrefix(slug: company.slug)])
+            return try store.refTaint(try #require(WorkRef.parse(ref, context: ctx)), companyId: companyId).tainted
+        }
+
+        /// The engine records `main`'s head (as a merge does): `main`'s history up to it is what the snapshot knows is clean.
+        @discardableResult
+        func recordMain() throws -> String {
+            let head = try env.mainHead(acme)
+            try env.store.recordMainCommit(companyId: acme.id, commit: head)
+            return head
+        }
+
+        /// Restores the snapshot over a live database that can't be read (its file overwritten), and opens the restored one.
+        func restoreOverUnreadable(_ snapshot: URL) throws -> Store {
+            try env.store.close()
+            for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: env.paths.database.path + suffix) }
+            try Data(repeating: 0x5a, count: 8192).write(to: env.paths.database)
+            _ = try service.restore(try service.planRestore(snapshot: snapshot))
+            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        }
+
+        /// Edits the snapshot file itself (an older or damaged backup).
+        func editSnapshot(_ snapshot: URL, _ sql: String, _ arguments: StatementArguments = []) throws {
+            let queue = try DatabaseQueue(path: snapshot.path)
+            try queue.write { db in try db.execute(sql: sql, arguments: arguments) }
+            try queue.close()
+        }
+
+        /// Restores the snapshot (the live store closed first) and opens the restored database as the engine would.
+        func restore(_ snapshot: URL) throws -> Store {
+            try env.store.close()
+            _ = try service.restore(try service.planRestore(snapshot: snapshot))
+            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        }
+    }
+
+    /// R4-1 (Ruling 21) (a): a snapshot taken after `vC-taint-order` carries the publish and clearing sequences, so a worktree
+    /// artifact restored from it reads as it did: never tainted, or tainted and cleared before its publish (clean only while
+    /// the clearing's sequence is below the publish's), reads clean; tainted at its publish and cleared after it reads tainted.
+    @Test func restoreKeepsTaintOrderSequence() throws {
+        let w = try TaintWorld()
+        let (never, neverWt) = try w.item("Never")
+        let a = try w.publish(from: neverWt, "Never")
+        let (before, beforeWt) = try w.item("Before")
+        try w.commit(on: before, "src/before.html", tainted: true)
+        try w.env.store.clearTaintedCommits(itemId: before.id, by: "review", now: Date())
+        let b = try w.publish(from: beforeWt, "Before")
+        let (after, afterWt) = try w.item("After")
+        try w.commit(on: after, "src/after.html", tainted: true)
+        let c = try w.publish(from: afterWt, "After")
+        try w.env.store.clearTaintedCommits(itemId: after.id, by: "review", now: Date())
+        _ = never
+        for (artifact, expected) in [(a, false), (b, false), (c, true)] {
+            #expect(try w.tainted(w.env.store, artifact.ref) == expected, "\(artifact.ref) before the snapshot")
+        }
+        let snapshot = try w.service.snapshot(reason: .manual)
+        let restored = try w.restore(snapshot)
+        let sequences = try restored.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM taintOrder") } ?? 0
+        #expect(sequences >= 4, "the restored database lost the publish and clearing sequences")
+        for (artifact, expected) in [(a, false), (b, false), (c, true)] {
+            #expect(try w.tainted(restored, artifact.ref) == expected, "\(artifact.ref) after the restore")
+            #expect(try w.tainted(restored, artifact.storedPath + "/" + artifact.entryFile) == expected, "\(artifact.ref)'s file after the restore")
+        }
+    }
+
+    /// R4-1 (Ruling 21) (b): a snapshot without the sequences (taken before `vC-taint-order`, or with its rows gone) restores
+    /// with no publish sequence for any artifact: every worktree artifact reads tainted (fail closed), the live database's
+    /// sequences are not borrowed, and the restored database has the migration's triggers again.
+    @Test func restoreWithoutTaintOrderFailsClosed() throws {
+        for preMigration in [false, true] {
+            let w = try TaintWorld()
+            let (_, wt) = try w.item("Never")
+            let a = try w.publish(from: wt, "Never")
+            #expect(try !w.tainted(w.env.store, a.ref))
+            let snapshot = try w.service.snapshot(reason: .manual)
+            if preMigration {
+                try w.editSnapshot(snapshot, """
+                    DROP TRIGGER taintOrder_publish; DROP TRIGGER taintOrder_clear; DROP TRIGGER taintOrder_status;
+                    DROP TABLE taintOrder; DELETE FROM grdb_migrations WHERE identifier = 'vC-taint-order'
+                    """)
+            } else {
+                try w.editSnapshot(snapshot, "DELETE FROM taintOrder")
+            }
+            let restored = try w.restore(snapshot)
+            #expect(try restored.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM taintOrder") } == 0)
+            #expect(try w.tainted(restored, a.ref), "pre-migration \(preMigration): an artifact with no publish sequence read clean")
+            #expect(try w.tainted(restored, a.storedPath + "/" + a.entryFile))
+            let triggers = try restored.writer.read { db in
+                try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'taintOrder_%' ORDER BY name")
+            }
+            #expect(triggers == ["taintOrder_clear", "taintOrder_epochClear", "taintOrder_publish", "taintOrder_status"])
+        }
+    }
+
+    /// R4-4: a restore never loses C's tainted commits. A commit recorded tainted after the snapshot (git is not rolled back,
+    /// so it is still on the item's branch) reads tainted after restoring the older snapshot: its commit ref, abbreviated, a
+    /// key-less file at it, and the item's diff.
+    @Test func restoreKeepsTaintedCommitsRecordedAfterTheSnapshot() throws {
+        let w = try TaintWorld()
+        let (item, _) = try w.item("Work")
+        let snapshot = try w.service.snapshot(reason: .manual)
+        let sha = try w.commit(on: item, "src/late.ts", tainted: true)
+        #expect(try w.tainted(w.env.store, "commit:\(sha)"))
+        let restored = try w.restore(snapshot)
+        #expect(try w.tainted(restored, "commit:\(sha)"), "a tainted commit reads clean after the restore")
+        #expect(try w.tainted(restored, "commit:\(sha.prefix(7))"))
+        #expect(try w.tainted(restored, "src/late.ts@\(sha)"))
+        #expect(try w.tainted(restored, "\(item.key):diff"))
+    }
+
+    /// FW-B1 fix round 1 (2): a restore over a live database that can't be read has no counters to carry, so the restored
+    /// database's own counters are re-seeded from the highest number every kind used there, rows and mentions alike
+    /// (`Migrations.seedRefCounters`, the `vC-ref-counter-seed` logic): a number a read, a purge or a message still names is
+    /// never handed out again, even when the snapshot's counter rows are behind or gone.
+    @Test func unreadableRestoreReseedsRefCounters() throws {
+        let w = try TaintWorld()
+        let acme = w.acme.id
+        let snapshot = try w.service.snapshot(reason: .manual)
+        try w.editSnapshot(snapshot, """
+            DELETE FROM refCounter;
+            INSERT INTO refRead (id, companyId, readerKind, canonical, tainted, via, createdAt) VALUES ('rr-1', ?, 'owner', 'A-77', 0, 'tab', ?);
+            INSERT INTO refRead (id, companyId, readerKind, canonical, tainted, via, createdAt) VALUES ('rr-2', ?, 'owner', 'mem:12', 0, 'tab', ?)
+            """, [acme, Date(), acme, Date()])
+        let restored = try w.restoreOverUnreadable(snapshot)
+        func next(_ kind: RefCounterKind) throws -> Int {
+            try restored.writer.write { db in try Store.nextRefNumber(db: db, companyId: acme, kind: kind, floor: 0) }
+        }
+        #expect(try next(.ask) == 78, "an ask number a read still names was handed out again")
+        #expect(try next(.memory) == 13)
+    }
+
+    /// Final wave B1, controller Ruling 28: the restore vouch binds to the epochs the owner was shown. Epoch 1 is listed; then
+    /// epoch 2 opens; vouching for the listed epoch 1 clears it and its row only: epoch 2 and its row stay open and tainted. An
+    /// id that is no open epoch of the company clears nothing; the vouch needs the owner principal and refuses in agent mode.
+    @Test func restoreVouchBindsToTheEpochsShown() throws {
+        let w = try TaintWorld()
+        let s = w.env.store, cId = w.acme.id
+        let (a, b) = (String(repeating: "a1", count: 20), String(repeating: "b2", count: 20))
+        func open(_ id: String, _ sha: String) throws {
+            try s.writer.write { db in
+                try RestoreEpoch(id: id, companyId: cId, mainCommit: nil, listed: false, source: RestoreCarry.unreadableCommitTaintSource,
+                                 createdAt: Date(), clearedBy: nil, clearedAt: nil).insert(db)
+                try db.execute(sql: "INSERT INTO taintedCommit (companyId, sha, source, createdAt, restoreEpoch) VALUES (?, ?, ?, ?, ?)",
+                               arguments: [cId, sha, RestoreCarry.unreadableCommitTaintSource, Date(), id])
+            }
+        }
+        func cleared(_ epoch: String) throws -> String? {
+            try s.writer.read { db in try String.fetchOne(db, sql: "SELECT clearedBy FROM restoreEpoch WHERE id = ?", arguments: [epoch]) }
+        }
+        try open("epoch-1", a)
+        let shown = try s.openRestoreEpochList(companyId: cId).map(\.id)
+        #expect(shown == ["epoch-1"])
+        try open("epoch-2", b)
+        #if DEBUG
+        let owner = try OwnerPrincipal.test
+        OwnerPrincipal.simulatingAgentProcess {
+            #expect(throws: WorkError.self) { try s.vouchRestoredCommits(companyId: cId, epochIds: shown, now: Date(), owner: owner) }
+        }
+        #endif
+        #expect(try s.vouchRestoredCommits(companyId: cId, epochIds: ["epoch-9", "nope"], now: Date(), owner: .test) == (0, 0))
+        let done = try s.vouchRestoredCommits(companyId: cId, epochIds: shown, now: Date(), owner: .test)
+        #expect(done == (1, 1))
+        #expect(try cleared("epoch-1") == "owner" && cleared("epoch-2") == nil)
+        func rowCleared(_ sha: String) throws -> String? {
+            try s.writer.read { db in try String.fetchOne(db, sql: "SELECT clearedBy FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [cId, sha]) }
+        }
+        #expect(try rowCleared(a) == "owner" && rowCleared(b) == nil)
+        #expect(try w.tainted(s, "commit:\(b)"), "epoch 2 was cleared by a vouch for epoch 1")
+        // Vouching the cleared epoch again does nothing.
+        #expect(try s.vouchRestoredCommits(companyId: cId, epochIds: shown, now: Date(), owner: .test) == (0, 0))
+    }
+
+    /// Final wave B1 item 26 (final review m-1, Ruling 50 across a restore): the per-company ref counters only move forward. A
+    /// number handed out after the snapshot (an ask, an item key, a grant…) is never handed out again by the restored database:
+    /// each counter is the greater of the live and the restored value; a company only the live database has is not carried.
+    @Test func restoreNeverReissuesRefNumbers() throws {
+        let w = try TaintWorld()
+        let acme = w.acme.id
+        func next(_ store: Store, _ kind: RefCounterKind, count: Int = 1) throws -> Int {
+            try store.writer.write { db in try Store.nextRefNumber(db: db, companyId: acme, kind: kind, floor: 0, count: count) }
+        }
+        _ = try next(w.env.store, .sprint)
+        let snapshot = try w.service.snapshot(reason: .manual)
+        // After the snapshot: asks, items, grants and sprints numbered past the snapshot's counters (their rows are not needed:
+        // a number given out is cited in git, notes and transcripts whatever became of its row).
+        var issued: [RefCounterKind: Int] = [:]
+        for kind in [RefCounterKind.ask, .item, .grant, .sprint, .memory, .release] {
+            issued[kind] = try next(w.env.store, kind, count: 7) + 6
+        }
+        // The snapshot's counter ahead of the live one for one kind: the restored database keeps the snapshot's (higher) value.
+        try w.editSnapshot(snapshot, "INSERT INTO refCounter (companyId, kind, last) VALUES (?, 'mergeBatch', 500) "
+                           + "ON CONFLICT(companyId, kind) DO UPDATE SET last = 500", [acme])
+        let restored = try w.restore(snapshot)
+        for (kind, last) in issued {
+            #expect(try next(restored, kind) == last + 1, "\(kind): a number issued after the snapshot is issued again")
+        }
+        #expect(try next(restored, .mergeBatch) == 501)
+    }
+
+    /// C4b fix round 1 (I-1): a restore never loses the engine's commit-author record (git is not rolled back): a commit whose
+    /// turn was recorded after the snapshot keeps its author, so `by @agent` still finds it and no later turn can claim it; one
+    /// recorded before the snapshot is unchanged.
+    @Test func restoreKeepsCommitAuthorsRecordedAfterTheSnapshot() throws {
+        let w = try TaintWorld()
+        let (item, _) = try w.item("Work")
+        let designer = try #require(try w.env.store.workItem(id: item.id)?.ownerId)
+        let start = try w.git.git(["rev-parse", "refs/heads/item/\(item.key)"])
+        let early = try w.commit(on: item, "src/early.ts", tainted: false)
+        w.env.store.recordTurnCommits(companyId: w.acme.id, agentId: designer, turnId: "t-1", heldAtStart: [item.id: start], now: Date())
+        let snapshot = try w.service.snapshot(reason: .manual)
+        let late = try w.commit(on: item, "src/late.ts", tainted: false)
+        w.env.store.recordTurnCommits(companyId: w.acme.id, agentId: designer, turnId: "t-2", heldAtStart: [item.id: early], now: Date())
+        #expect(try w.env.store.recordedCommitAuthors(companyId: w.acme.id, shas: [early, late]) == [early: "design-work", late: "design-work"])
+        let restored = try w.restore(snapshot)
+        #expect(try restored.recordedCommitAuthors(companyId: w.acme.id, shas: [early, late]) == [early: "design-work", late: "design-work"])
+        // First record wins after the restore too: another agent's turn reaching the commit doesn't take it.
+        let other = try restored.hire(companyId: w.acme.id, name: "other", role: "engineer", model: "sonnet")
+        restored.recordTurnCommits(companyId: w.acme.id, agentId: other.id, turnId: "t-3", heldAtStart: [item.id: start], now: Date())
+        #expect(try restored.recordedCommitAuthors(companyId: w.acme.id, shas: [late]) == [late: "design-work"])
+    }
+
+    /// Final wave B4, item 10 (C4b controller ruling): a recorded turn start head is a full 40- or 64-hex sha. An abbreviated
+    /// or malformed start (from `heldAtStart` or a claim head) records nothing for that item: attribution fails closed rather
+    /// than resolving a short name through git.
+    @Test func abbreviatedStartHeadRecordsNothing() throws {
+        let w = try TaintWorld()
+        let (item, _) = try w.item("Work")
+        let designer = try #require(try w.env.store.workItem(id: item.id)?.ownerId)
+        let start = try w.git.git(["rev-parse", "refs/heads/item/\(item.key)"])
+        let made = try w.commit(on: item, "src/made.ts", tainted: false)
+        for bad in [String(start.prefix(7)), String(start.prefix(39)), start.uppercased(), start + "0", "HEAD", "refs/heads/item/\(item.key)"] {
+            w.env.store.recordTurnCommits(companyId: w.acme.id, agentId: designer, turnId: "t-\(bad.count)", heldAtStart: [item.id: bad], now: Date())
+            #expect(try w.env.store.recordedCommitAuthors(companyId: w.acme.id, shas: [made]).isEmpty, "start \(bad) was accepted")
+        }
+        // The full sha records as before.
+        w.env.store.recordTurnCommits(companyId: w.acme.id, agentId: designer, turnId: "t-full", heldAtStart: [item.id: start], now: Date())
+        #expect(try w.env.store.recordedCommitAuthors(companyId: w.acme.id, shas: [made]) == [made: "design-work"])
+        #expect(SafeGit.isFullSha(start) && !SafeGit.isFullSha(String(start.prefix(7))) && !SafeGit.isFullSha(start.uppercased()))
+        #expect(SafeGit.isFullSha(String(repeating: "a", count: 64)) && !SafeGit.isFullSha(String(repeating: "a", count: 63)))
+    }
+
+    /// R4-4: the clearing of a carried row: a row uncleared in either database stays uncleared; a row only the live database
+    /// has comes back as it is there (cleared there: cleared).
+    @Test func restoreKeepsTaintedCommitClearingStricter() throws {
+        let w = try TaintWorld()
+        let (one, _) = try w.item("One")
+        let (two, _) = try w.item("Two")
+        let x = try w.commit(on: one, "src/x.ts", tainted: true)     // uncleared live, cleared in the snapshot (below)
+        let y = try w.commit(on: two, "src/y.ts", tainted: true)     // uncleared in the snapshot, cleared live
+        let snapshot = try w.service.snapshot(reason: .manual)
+        try w.editSnapshot(snapshot, "UPDATE taintedCommit SET clearedBy = 'review', clearedAt = ? WHERE sha = ?", [Date(), x])
+        try w.env.store.clearTaintedCommits(itemId: two.id, by: "review", now: Date())
+        let (three, _) = try w.item("Three")
+        let z = try w.commit(on: three, "src/z.ts", tainted: true)   // only live, cleared there
+        try w.env.store.clearTaintedCommits(itemId: three.id, by: "owner", now: Date())
+        let restored = try w.restore(snapshot)
+        #expect(try w.tainted(restored, "commit:\(x)"), "a row uncleared live came back cleared")
+        #expect(try w.tainted(restored, "commit:\(y)"), "a row uncleared in the snapshot came back cleared")
+        let carried = try restored.writer.read { db in
+            try Row.fetchOne(db, sql: "SELECT clearedBy, itemId FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, z])
+        }
+        #expect(carried?["clearedBy"] as String? == "owner", "a live-only row was not carried as it is")
+        #expect(carried?["itemId"] as String? == three.id)
+    }
+
+    /// R4-4: when the live database can't be read its tainted commits can't be carried, so every open item of the restored
+    /// database reads tainted: a commit made and recorded tainted after the snapshot still reads tainted.
+    @Test func unreadableLiveDatabaseTaintsEveryItemsCommits() throws {
+        let w = try TaintWorld()
+        let (item, _) = try w.item("Work")
+        let snapshot = try w.service.snapshot(reason: .manual)
+        let sha = try w.commit(on: item, "src/late.ts", tainted: true)
+        try w.env.store.close()
+        for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: w.env.paths.database.path + suffix) }
+        try Data(repeating: 0x5a, count: 8192).write(to: w.env.paths.database)
+        _ = try w.service.restore(try w.service.planRestore(snapshot: snapshot))
+        let restored = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir)
+        #expect(try w.tainted(restored, "commit:\(sha)"), "a commit of an item reads clean though its taint record was lost")
+        #expect(try w.tainted(restored, "\(item.key):diff"))
+    }
+
+    // MARK: Plan C P2 fix round 5: the restore epoch (R5-1: Ruling 22; R5-2) and the carry across companies (R5-4)
+
+    /// R5-1 (Ruling 22): after a restore over an unreadable live database, a commit the restored database has no row for (on
+    /// the branch of an item created after the snapshot) reads tainted: its commit ref, abbreviated, and a key-less file at it;
+    /// a commit already on `main` in the snapshot does not. The owner's vouch clears it, each clearing with a `taintOrder`
+    /// sequence.
+    @Test func unreadableLiveRestoreTaintsCommitsTheSnapshotCannotPlace() throws {
+        let w = try TaintWorld()
+        let onMain = try w.recordMain()
+        let snapshot = try w.service.snapshot(reason: .manual)
+        let (late, _) = try w.item("Late")          // created after the snapshot: unknown to the restored database
+        let sha = try w.commit(on: late, "src/late.ts", tainted: true)
+        let restored = try w.restoreOverUnreadable(snapshot)
+        #expect(try restored.workItem(id: late.id) == nil)
+        #expect(try w.tainted(restored, "commit:\(sha)"), "a commit no snapshot row places reads clean")
+        #expect(try w.tainted(restored, "commit:\(sha.prefix(7))"))
+        #expect(try w.tainted(restored, "src/late.ts@\(sha)"), "a key-less file at it reads clean")
+        #expect(try !w.tainted(restored, "commit:\(onMain)"), "a commit on main in the snapshot reads tainted")
+        #expect(try !w.tainted(restored, "README.md@\(onMain)"))
+        let epochs = try restored.writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT id, listed, mainCommit, clearedBy FROM restoreEpoch WHERE companyId = ?", arguments: [w.acme.id])
+        }
+        #expect(epochs.count == 1)
+        #expect(epochs.first?["listed"] as Bool? == true)
+        #expect(epochs.first?["mainCommit"] as String? == onMain)
+        try restored.vouchRestoredCommits(companyId: w.acme.id, epochIds: try restored.openRestoreEpochList(companyId: w.acme.id).map(\.id), now: Date(), owner: .test)
+        #expect(try !w.tainted(restored, "commit:\(sha)"), "the owner's vouch did not clear it")
+        #expect(try !w.tainted(restored, "src/late.ts@\(sha)"))
+        let epochId = try #require(epochs.first?["id"] as String?)
+        let clears = try restored.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT subject FROM taintOrder WHERE companyId = ? AND kind = 'clear'", arguments: [w.acme.id])
+        }
+        #expect(clears.contains(sha), "the commit's clearing has no taintOrder sequence")
+        #expect(clears.contains("restore-epoch:\(epochId)"), "the epoch's clearing has no taintOrder sequence")
+    }
+
+    /// R5-1: when the restore can't list the repository's commits (here its `.git` is away during the restore), every commit
+    /// off the snapshot's recorded `main` reads tainted until the owner vouches; `main`'s own history stays clean.
+    @Test func unreadableLiveRestoreWithoutAListingTaintsEveryCommitOffMain() throws {
+        let w = try TaintWorld()
+        let onMain = try w.recordMain()
+        let snapshot = try w.service.snapshot(reason: .manual)
+        let (late, _) = try w.item("Late")
+        let sha = try w.commit(on: late, "src/late.ts", tainted: false)
+        let gitDir = URL(fileURLWithPath: w.acme.workspacePath, isDirectory: true).appending(path: ".git")
+        let away = URL(fileURLWithPath: w.acme.workspacePath, isDirectory: true).appending(path: ".git-away")
+        try FileManager.default.moveItem(at: gitDir, to: away)
+        let restored: Store
+        do {
+            defer { try? FileManager.default.moveItem(at: away, to: gitDir) }
+            restored = try w.restoreOverUnreadable(snapshot)
+        }
+        #expect(try w.tainted(restored, "commit:\(sha)"), "an unlisted restore let a commit off main read clean")
+        #expect(try w.tainted(restored, "src/late.ts@\(sha)"))
+        #expect(try !w.tainted(restored, "commit:\(onMain)"))
+        #expect(try !w.tainted(restored, "README.md@\(onMain)"))
+        let listed = try restored.writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT listed FROM restoreEpoch WHERE companyId = ?", arguments: [w.acme.id])
+        }
+        #expect(listed == false)
+        try restored.vouchRestoredCommits(companyId: w.acme.id, epochIds: try restored.openRestoreEpochList(companyId: w.acme.id).map(\.id), now: Date(), owner: .test)
+        #expect(try !w.tainted(restored, "commit:\(sha)"))
+        #expect(try !w.tainted(restored, "src/late.ts@\(sha)"))
+    }
+
+    /// R5-2: an item done in the snapshot, reopened and worked by a tainted session after it, with the live database unreadable
+    /// at the restore: the restored database has it done (no marker), yet its later commit reads tainted.
+    @Test func unreadableLiveRestoreTaintsADoneItemsLaterCommits() throws {
+        let w = try TaintWorld()
+        _ = try w.recordMain()
+        let (item, _) = try w.item("Reopened")
+        try w.env.store.writer.write { db in
+            try db.execute(sql: "DELETE FROM workLease WHERE itemId = ?", arguments: [item.id])
+            try db.execute(sql: "UPDATE workItem SET status = 'done' WHERE id = ?", arguments: [item.id])
+        }
+        let snapshot = try w.service.snapshot(reason: .manual)
+        try w.env.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET status = 'inProgress' WHERE id = ?", arguments: [item.id])
+        }
+        let sha = try w.commit(on: item, "src/reopened.ts", tainted: true)
+        let restored = try w.restoreOverUnreadable(snapshot)
+        #expect(try restored.workItem(id: item.id)?.status == .done)
+        #expect(try w.tainted(restored, "commit:\(sha)"), "a done item's later commit reads clean")
+        #expect(try w.tainted(restored, "src/reopened.ts@\(sha)"))
+        #expect(try w.tainted(restored, "\(item.key):diff"))
+    }
+
+    /// R5-4: the carry keeps each company's `taintedCommit` rows apart: the same sha in Acme and Beta, with different taint
+    /// and clearing states in the snapshot and the live database, comes back per company.
+    @Test func restoreCarriesTaintedCommitsPerCompany() throws {
+        let w = try TaintWorld()
+        let beta = try w.env.company("Beta")
+        let (a, b) = (w.acme.id, beta.id)
+        let (s, t, u) = (String(repeating: "a1", count: 20), String(repeating: "b2", count: 20), String(repeating: "c3", count: 20))
+        func put(_ company: String, _ sha: String, cleared: Bool) throws {
+            try w.env.store.writer.write { db in
+                try db.execute(sql: """
+                    INSERT INTO taintedCommit (companyId, sha, source, createdAt, clearedBy, clearedAt) VALUES (?, ?, ?, ?, ?, ?)
+                    """, arguments: [company, sha, "src-\(company == a ? "acme" : "beta")", Date(), cleared ? "owner" : nil, cleared ? Date() : nil])
+            }
+        }
+        // In the snapshot: s uncleared in Acme only; t uncleared in Acme, cleared in Beta.
+        try put(a, s, cleared: false)
+        try put(a, t, cleared: false)
+        try put(b, t, cleared: true)
+        let snapshot = try w.service.snapshot(reason: .manual)
+        // After it, live only: Acme clears s; Beta records s uncleared; u cleared in Acme, uncleared in Beta.
+        try w.env.store.writer.write { db in
+            try db.execute(sql: "UPDATE taintedCommit SET clearedBy = 'owner', clearedAt = ? WHERE companyId = ? AND sha = ?", arguments: [Date(), a, s])
+        }
+        try put(b, s, cleared: false)
+        try put(a, u, cleared: true)
+        try put(b, u, cleared: false)
+        let restored = try w.restore(snapshot)
+        func row(_ company: String, _ sha: String) throws -> Row? {
+            try restored.writer.read { db in
+                try Row.fetchOne(db, sql: "SELECT clearedBy, source FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [company, sha])
+            }
+        }
+        let expected: [(company: String, sha: String, clearedBy: String?, tainted: Bool)] = [
+            (a, s, nil, true), (b, s, nil, true),          // uncleared in the snapshot stays uncleared; Beta's live-only row arrives
+            (a, t, nil, true), (b, t, "owner", false),     // Acme's uncleared row does not un-clear Beta's
+            (a, u, "owner", false), (b, u, nil, true),     // live-only rows of both companies, each as it is
+        ]
+        for e in expected {
+            let r = try #require(try row(e.company, e.sha), "\(e.company == a ? "Acme" : "Beta")'s row for \(e.sha.prefix(4)) is missing")
+            #expect(r["clearedBy"] as String? == e.clearedBy, "\(e.company == a ? "Acme" : "Beta") \(e.sha.prefix(4))")
+            #expect(r["source"] as String == (e.company == a ? "src-acme" : "src-beta"))
+            #expect(try w.tainted(restored, "commit:\(e.sha)", companyId: e.company) == e.tainted,
+                    "\(e.company == a ? "Acme" : "Beta") commit:\(e.sha.prefix(4))")
+        }
+    }
+
+    // MARK: Plan C P2 breaker fix: every epoch counts (B-1: Ruling 24), its range starts at its own main (B-2: Ruling 25),
+    // the owner's vouch (B-3: Ruling 26), and the vouch launders no turn's row (B-4)
+
+    /// A new item in `store` (the restored database) whose branch is `item/<KEY>` at `start`.
+    private func restoredItem(_ w: TaintWorld, _ store: Store, _ title: String, at start: String) throws -> WorkItem {
+        let item = try store.createWorkItem(companyId: w.acme.id, by: .owner, draft: WorkItemDraft(
+            type: .task, title: title, checkSpec: CheckSpec(command: "true", paths: ["src/\(UUID().uuidString.prefix(8))"]), status: .ready))
+        try w.git.git(["branch", "item/\(item.key)", start])
+        return item
+    }
+
+    /// B-1 (Ruling 24): a listed epoch protects more than the commits it listed. A commit dangling at the restore (made on a
+    /// branch deleted before it, so the listing never saw it) and revived after it onto a new item's branch reads tainted: its
+    /// commit ref, a key-less file at it and the item's diff. `main`'s own history stays clean, and after the owner's vouch
+    /// the revived refs read by the usual rules (clean: no row names them).
+    @Test func listedRestoreTaintsADanglingCommitRevivedAfterIt() throws {
+        let w = try TaintWorld()
+        let onMain = try w.recordMain()
+        let snapshot = try w.service.snapshot(reason: .manual)
+        try w.git.git(["checkout", "-q", "-b", "scratch"])
+        try w.git.write("src/dangling.ts", "dangling \(UUID().uuidString)\n")
+        try w.git.git(["add", "--", "src/dangling.ts"])
+        try w.git.git(["commit", "-q", "-m", "dangling"])
+        let sha = try w.git.git(["rev-parse", "HEAD"])
+        try w.git.git(["checkout", "-q", "main"])
+        try w.git.git(["branch", "-q", "-D", "scratch"])
+        let restored = try w.restoreOverUnreadable(snapshot)
+        let listed = try restored.writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT listed FROM restoreEpoch WHERE companyId = ?", arguments: [w.acme.id])
+        }
+        #expect(listed == true, "the restore did not list")
+        #expect(try restored.writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, sha])
+        } == 0, "the dangling commit was listed after all")
+        let item = try restoredItem(w, restored, "Revive", at: sha)      // a clean session moves a branch onto it
+        for ref in ["commit:\(sha)", "commit:\(sha.prefix(7))", "src/dangling.ts@\(sha)", "\(item.key):diff"] {
+            #expect(try w.tainted(restored, ref), "\(ref) read clean under a listed epoch")
+        }
+        #expect(try !w.tainted(restored, "commit:\(onMain)"))
+        #expect(try !w.tainted(restored, "README.md@\(onMain)"))
+        try restored.vouchRestoredCommits(companyId: w.acme.id, epochIds: try restored.openRestoreEpochList(companyId: w.acme.id).map(\.id), now: Date(), owner: .test)
+        for ref in ["commit:\(sha)", "src/dangling.ts@\(sha)", "\(item.key):diff"] {
+            #expect(try !w.tainted(restored, ref), "\(ref) after the owner's vouch")
+        }
+    }
+
+    /// B-2 (Ruling 25): the epoch's range runs from the epoch's own `main`, never live `main`. After the restore a commit X is
+    /// merged into `main` (and recorded there), so live `main`'s merge base with X is X itself: `src/x.ts@X`, the merged item's
+    /// diff, the rev-less `src/x.ts` (main's head), and an artifact published from the main checkout whose bytes X wrote all
+    /// read tainted, under a listed and an unlisted epoch; a file X did not touch stays clean. After the owner's vouch they
+    /// read by the usual rules (clean).
+    @Test func restoreEpochRangeStartsAtTheEpochsOwnMain() throws {
+        for listed in [true, false] {
+            let w = try TaintWorld()
+            let onMain = try w.recordMain()
+            let snapshot = try w.service.snapshot(reason: .manual)
+            let restored: Store
+            if listed {
+                restored = try w.restoreOverUnreadable(snapshot)
+            } else {
+                let gitDir = URL(fileURLWithPath: w.acme.workspacePath, isDirectory: true).appending(path: ".git")
+                let away = URL(fileURLWithPath: w.acme.workspacePath, isDirectory: true).appending(path: ".git-away")
+                try FileManager.default.moveItem(at: gitDir, to: away)
+                defer { try? FileManager.default.moveItem(at: away, to: gitDir) }
+                restored = try w.restoreOverUnreadable(snapshot)
+            }
+            let epochListed = try restored.writer.read { db in
+                try Bool.fetchOne(db, sql: "SELECT listed FROM restoreEpoch WHERE companyId = ?", arguments: [w.acme.id])
+            }
+            #expect(epochListed == listed)
+            let item = try restoredItem(w, restored, "Merged", at: onMain)
+            try w.git.git(["checkout", "-q", "item/\(item.key)"])
+            try w.git.write("src/x.ts", "x \(UUID().uuidString)\n")
+            try w.git.write("page.html", "<p>from X</p>\n")
+            try w.git.git(["add", "--", "src/x.ts", "page.html"])
+            try w.git.git(["commit", "-q", "-m", "x"])
+            let x = try w.git.git(["rev-parse", "HEAD"])
+            try w.git.git(["checkout", "-q", "main"])
+            try w.git.git(["merge", "-q", "--ff-only", "item/\(item.key)"])
+            try restored.recordMainCommit(companyId: w.acme.id, commit: x)
+            let artifact = try restored.publishArtifact(companyId: w.acme.id, by: .owner, sourcePath: "page.html", title: "Page",
+                                                        itemKey: nil, baseDirectory: URL(fileURLWithPath: w.acme.workspacePath, isDirectory: true))
+            let refs = ["src/x.ts@\(x)", "page.html@\(x)", "\(item.key):diff", "src/x.ts", artifact.ref, "commit:\(x)"]
+            for ref in refs {
+                #expect(try w.tainted(restored, ref), "listed \(listed): \(ref) read clean once live main moved past X")
+            }
+            #expect(try !w.tainted(restored, "README.md"), "listed \(listed): a file X did not touch")
+            #expect(try !w.tainted(restored, "README.md@\(x)"), "listed \(listed)")
+            try restored.vouchRestoredCommits(companyId: w.acme.id, epochIds: try restored.openRestoreEpochList(companyId: w.acme.id).map(\.id), now: Date(), owner: .test)
+            for ref in refs {
+                #expect(try !w.tainted(restored, ref), "listed \(listed): \(ref) after the owner's vouch")
+            }
+        }
+    }
+
+    /// B-4: the carry never gives a turn's tainted row a restore epoch, so the owner's restore vouch can't clear it. An item is
+    /// done in S0, reopened and worked by a tainted session (row for X, no epoch), S1 taken; a restore of S0 over an unreadable
+    /// database lists X under its epoch; a readable restore of S1 then merges the two rows: X keeps no epoch, and after the
+    /// vouch it is still uncleared and tainted.
+    @Test func restoreVouchLeavesATurnTaintedCommitTainted() throws {
+        let w = try TaintWorld()
+        _ = try w.recordMain()
+        let (item, _) = try w.item("Turn")
+        try w.env.store.writer.write { db in
+            try db.execute(sql: "DELETE FROM workLease WHERE itemId = ?", arguments: [item.id])
+            try db.execute(sql: "UPDATE workItem SET status = 'done' WHERE id = ?", arguments: [item.id])
+        }
+        let s0 = try w.service.snapshot(reason: .manual)
+        try w.env.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET status = 'inProgress' WHERE id = ?", arguments: [item.id])
+        }
+        let x = try w.commit(on: item, "src/turn.ts", tainted: true)
+        let s1 = try w.service.snapshot(reason: .manual)
+        let first = try w.restoreOverUnreadable(s0)
+        #expect(try first.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT restoreEpoch FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, x])
+        } != nil, "the first restore did not list X under its epoch")
+        try first.close()
+        _ = try w.service.restore(try w.service.planRestore(snapshot: s1))
+        let second = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir)
+        let row = try #require(try second.writer.read { db in
+            try Row.fetchOne(db, sql: "SELECT restoreEpoch, source FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, x])
+        })
+        #expect(row["restoreEpoch"] as String? == nil, "a turn's row took the epoch of the earlier restore's listing")
+        #expect(row["source"] as String == "docs.swift.org")
+        try second.vouchRestoredCommits(companyId: w.acme.id, epochIds: try second.openRestoreEpochList(companyId: w.acme.id).map(\.id), now: Date(), owner: .test)
+        #expect(try second.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT clearedBy FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, x])
+        } == nil, "the restore vouch cleared a turn's tainted commit")
+        #expect(try w.tainted(second, "commit:\(x)"), "a turn-tainted commit read clean after the restore vouch")
+    }
+
+    /// B-3 (Ruling 26): a data home with Acme and an uncleared restore epoch (no recorded main: every commit tainted) holding
+    /// one listed commit row.
+    private func epochHome(initOwner: Bool) throws -> (home: OwnerTestHome, company: Company, sha: String) {
+        let home = try OwnerTestHome(initOwner: initOwner)
+        let paths = ownerPaths(home.url)
+        try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
+        let sha = String(repeating: "d4", count: 20)
+        try store.writer.write { db in
+            try RestoreEpoch(id: "epoch-1", companyId: company.id, mainCommit: nil, listed: true, source: RestoreCarry.unreadableCommitTaintSource,
+                             createdAt: Date(), clearedBy: nil, clearedAt: nil).insert(db)
+            try db.execute(sql: """
+                INSERT INTO taintedCommit (companyId, sha, source, createdAt, restoreEpoch) VALUES (?, ?, ?, ?, 'epoch-1')
+                """, arguments: [company.id, sha, RestoreCarry.unreadableCommitTaintSource, Date()])
+        }
+        try store.close()
+        return (home, company, sha)
+    }
+
+    private func epochState(_ home: OwnerTestHome, _ company: Company, _ sha: String) throws -> (epochCleared: String?, commitCleared: String?, commitTainted: Bool, otherTainted: Bool) {
+        let paths = ownerPaths(home.url)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        defer { try? store.close() }
+        let (epoch, commit) = try store.writer.read { db in
+            (try String.fetchOne(db, sql: "SELECT clearedBy FROM restoreEpoch WHERE id = 'epoch-1'"),
+             try String.fetchOne(db, sql: "SELECT clearedBy FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [company.id, sha]))
+        }
+        let other = String(repeating: "e5", count: 20)
+        return (epoch, commit, try store.refTaint(WorkRef(kind: .commit, id: sha), companyId: company.id).tainted,
+                try store.refTaint(WorkRef(kind: .commit, id: other), companyId: company.id).tainted)
+    }
+
+    /// B-3 (Ruling 26): `brahma vouch restore <company>` is the owner's way to clear a restore epoch: as the owner it clears
+    /// the epoch and its rows (each clearing sequenced, an owner activity line), and refs then read by the usual rules; from an
+    /// agent's shell (`BRAHMA_AGENT_ID`) or without the owner key it is refused and changes nothing.
+    @Test func cliVouchRestoreOwnerOnly() throws {
+        let noKey = try epochHome(initOwner: false)
+        let refusedNoKey = try runBrahma(["vouch", "restore", "acme"], home: noKey.home.url)
+        #expect(refusedNoKey.status != 0 && refusedNoKey.stderr.contains("owner key missing"), "\(refusedNoKey.stderr)")
+        let afterNoKey = try epochState(noKey.home, noKey.company, noKey.sha)
+        #expect(afterNoKey.epochCleared == nil && afterNoKey.commitCleared == nil && afterNoKey.commitTainted && afterNoKey.otherTainted)
+
+        let h = try epochHome(initOwner: true)
+        let before = try epochState(h.home, h.company, h.sha)
+        #expect(before.commitTainted && before.otherTainted)
+        let agent = try runBrahma(["vouch", "restore", "acme"], home: h.home.url, extra: ["BRAHMA_AGENT_ID": "agent-1"])
+        #expect(agent.status != 0 && agent.stderr.contains("owner commands can't run inside an agent turn"), "\(agent.stderr)")
+        let afterAgent = try epochState(h.home, h.company, h.sha)
+        #expect(afterAgent.epochCleared == nil && afterAgent.commitCleared == nil && afterAgent.commitTainted && afterAgent.otherTainted)
+        #expect(try runBrahma(["vouch", "restore", "nosuch"], home: h.home.url).status != 0)
+
+        let owner = try runBrahma(["vouch", "restore", "acme"], home: h.home.url)
+        #expect(owner.status == 0, "\(owner.stderr)")
+        #expect(owner.stdout.contains("Acme"), "\(owner.stdout)")
+        let after = try epochState(h.home, h.company, h.sha)
+        #expect(after.epochCleared == "owner" && after.commitCleared == "owner")
+        #expect(!after.commitTainted && !after.otherTainted, "refs still read tainted after the owner's vouch")
+        let paths = ownerPaths(h.home.url)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        defer { try? store.close() }
+        let (clears, lines) = try store.writer.read { db in
+            (try String.fetchAll(db, sql: "SELECT subject FROM taintOrder WHERE companyId = ? AND kind = 'clear'", arguments: [h.company.id]),
+             try String.fetchAll(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND kind = 'access' AND agentId IS NULL",
+                                 arguments: [h.company.id]))
+        }
+        #expect(clears.contains("restore-epoch:epoch-1") && clears.contains(h.sha), "\(clears)")
+        #expect(lines.contains { $0.contains("Owner vouched for the commits a restore could not place") }, "\(lines)")
+        // Nothing left to clear: a second run says so and succeeds.
+        let again = try runBrahma(["vouch", "restore", "acme"], home: h.home.url)
+        #expect(again.status == 0, "\(again.stderr)")
+    }
+
+    /// B-3: no agent tool reaches the restore vouch: no company tool is named for it, and no tool source calls it or writes a
+    /// restore epoch's clearing.
+    @Test func noAgentToolReachesTheRestoreVouch() throws {
+        #expect(!CompanyToolNames.all.contains { $0.contains("vouch") })
+        var reaches: [String] = []
+        for (path, text) in try EngineGitGuardTests.sources(under: "Sources/BrahmaCore/MCP") {
+            let code = EngineGitGuardTests.code(text)
+            if code.range(of: #"\bvouch(RestoredCommits|Item)\b|UPDATE\s+restoreEpoch"#, options: .regularExpression) != nil {
+                reaches.append(path)
+            }
+        }
+        #expect(reaches.isEmpty, "a tool path reaches the restore vouch: \(reaches)")
     }
 
     @Test func cliRestoreOwnerOnly() throws {
@@ -630,4 +1632,14 @@ func snapshotOfTree(_ root: URL) throws -> [String] {
         rows.append("\(rel) \(size) \(mtime)")
     }
     return rows.sorted()
+}
+
+/// B6 NB-1: whether a seam closure ran.
+private final class RebuildFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var hit: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
 }

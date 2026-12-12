@@ -249,6 +249,47 @@ public enum SecretInput {
     }
 }
 
+// MARK: Short secrets (final wave B4 item 7)
+
+/// The owner's warning when a short value they want protected is a common token (owner decision 11/22): a whole-token match on
+/// it would withhold ordinary text wherever that token appears.
+public enum ShortSecretAdvice {
+    nonisolated(unsafe) private static var dictionary: Set<String>?
+    private static let lock = NSLock()
+
+    /// Why protecting `value` as a whole token is unwise, or nil: all digits and at most 4 of them; a year (1900–2100); a
+    /// dictionary word (the system word list, when readable).
+    public static func warning(for value: String) -> String? {
+        guard !value.isEmpty, value.count < Redactor.minLength else { return nil }
+        if value.allSatisfy(\.isNumber) {
+            if value.count == 4, let year = Int(value), (1900...2100).contains(year) { return "it is a year" }
+            if value.count <= 4 { return "it is a short number" }
+            return nil
+        }
+        if value.allSatisfy(\.isLetter), words().contains(value.lowercased()) { return "it is a dictionary word" }
+        return nil
+    }
+
+    private static func words() -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        if let dictionary { return dictionary }
+        let text = (try? String(contentsOfFile: "/usr/share/dict/words", encoding: .utf8)) ?? ""
+        let set = Set(text.split(separator: "\n").filter { $0.count < Redactor.minLength }.map { $0.lowercased() })
+        dictionary = set
+        return set
+    }
+
+    /// What the owner is told when a value shorter than `Redactor.minLength` is stored with (or without) the opt-in.
+    public static func note(value: String, protected: Bool) -> String {
+        guard value.count < Redactor.minLength else { return "" }
+        if protected {
+            let why = warning(for: value).map { " Careful: \($0), so ordinary text with that word is withheld too." } ?? ""
+            return "short value: protected as an exact whole word in everything agents and you are shown.\(why)"
+        }
+        return "note: values shorter than \(Redactor.minLength) characters are not redacted from messages and logs (opt in with --protect-short)"
+    }
+}
+
 // MARK: Redactor
 
 /// Replaces secret values with `[redacted NAME]` in any text that is about to be stored. Values shorter than
@@ -257,8 +298,132 @@ public enum SecretInput {
 public final class Redactor: @unchecked Sendable {
     public static let minLength = 8
 
+    // MARK: Protected short values (final wave B4 item 7, owner decision 11/22)
+
+    private static let shortLock = NSLock()
+    nonisolated(unsafe) private static var protectedShort = Set<String>()
+
+    /// The values shorter than `minLength` the owner opted in to protect (`SecretMeta.protectShort`), as this process has loaded
+    /// them: every loader of stored values (`Store.reloadRedactorIfNeeded` through `install`, `Store.knownSecretValues(companyId:vault:)`,
+    /// `setSecret`) registers them, and every gate (`Redactor.apply`, `ContentScan.redact`, `SecretGate`, `GlobalSearch.TextGate`)
+    /// matches a known value that is registered here as an exact whole token. The set only grows while the process runs: a value
+    /// once protected stays protected (fail closed); nothing an agent does reaches it.
+    public static func protectShortValues(_ values: Set<String>) {
+        guard !values.isEmpty else { return }
+        shortLock.lock(); defer { shortLock.unlock() }
+        protectedShort.formUnion(values.filter { !$0.isEmpty })
+    }
+
+    public static func isProtectedShort(_ value: String) -> Bool {
+        shortLock.lock(); defer { shortLock.unlock() }
+        return protectedShort.contains(value)
+    }
+
+    /// Whether a known value is gated at all: long enough, or a protected short one.
+    public static func gates(_ value: String) -> Bool { value.count >= minLength || isProtectedShort(value) }
+
+    /// A character that continues a token: a letter, a digit, `_`, or a mark (a combining character never ends a token).
+    static func isWordScalar(_ s: Unicode.Scalar) -> Bool {
+        s.properties.isAlphabetic || s.properties.numericType != nil || s == "_" || s.properties.generalCategory == .nonspacingMark
+            || s.properties.generalCategory == .spacingMark || s.properties.generalCategory == .enclosingMark
+    }
+
+    /// Every range of `needle` in `text` that is a whole token (not a word character on either side), left to right.
+    static func wholeTokenRanges(of needle: String, in text: NSString) -> [NSRange] {
+        guard !needle.isEmpty else { return [] }
+        var out: [NSRange] = []
+        var search = NSRange(location: 0, length: text.length)
+        while search.length > 0 {
+            let r = text.range(of: needle, options: .literal, range: search)
+            guard r.location != NSNotFound else { break }
+            let before: Unicode.Scalar? = r.location > 0 ? scalar(text, before: r.location) : nil
+            let afterAt = NSMaxRange(r)
+            let after: Unicode.Scalar? = afterAt < text.length ? scalar(text, at: afterAt) : nil
+            let whole = !(before.map(isWordScalar) ?? false) && !(after.map(isWordScalar) ?? false)
+            if whole { out.append(r) }
+            // FW-7b (4): past a rejected occurrence by one character only, so an overlapping whole occurrence is still found.
+            let next = whole ? NSMaxRange(r) : r.location + 1
+            search = NSRange(location: next, length: text.length - next)
+        }
+        return out
+    }
+
+    private static func scalar(_ text: NSString, at i: Int) -> Unicode.Scalar? {
+        let c = text.character(at: i)
+        if UTF16.isLeadSurrogate(c), i + 1 < text.length, UTF16.isTrailSurrogate(text.character(at: i + 1)) {
+            return UTF16.decode(UTF16.EncodedScalar([c, text.character(at: i + 1)]))
+        }
+        return Unicode.Scalar(c)
+    }
+
+    private static func scalar(_ text: NSString, before i: Int) -> Unicode.Scalar? {
+        let c = text.character(at: i - 1)
+        if UTF16.isTrailSurrogate(c), i >= 2, UTF16.isLeadSurrogate(text.character(at: i - 2)) {
+            return UTF16.decode(UTF16.EncodedScalar([text.character(at: i - 2), c]))
+        }
+        return Unicode.Scalar(c)
+    }
+
+    /// Whether `text` holds `needle` as a whole token.
+    public static func holdsWholeToken(_ text: String, _ needle: String) -> Bool { !wholeTokenRanges(of: needle, in: text as NSString).isEmpty }
+
+    /// `text` with every whole-token occurrence of `needle` replaced.
+    static func replacingWholeTokens(in text: String, _ needle: String, with replacement: String) -> String {
+        let ns = text as NSString
+        let ranges = wholeTokenRanges(of: needle, in: ns)
+        guard !ranges.isEmpty else { return text }
+        let out = NSMutableString(string: text)
+        for r in ranges.reversed() { out.replaceCharacters(in: r, with: replacement) }
+        return out as String
+    }
+
+    /// Whether `bytes` hold `form` as a whole token. FW-7b (3): the neighbours are read as UTF-8 scalars under the one word rule
+    /// (`isWordScalar`); a neighbour that does not decode (a stray byte) is a boundary, so the hit is reported.
+    public static func holdsWholeToken(_ form: [UInt8], in bytes: ArraySlice<UInt8>) -> Bool {
+        guard !form.isEmpty, bytes.count >= form.count else { return false }
+        var i = bytes.startIndex
+        while i + form.count <= bytes.endIndex {
+            if bytes[i..<(i + form.count)].elementsEqual(form),
+               !(scalarBefore(bytes, i).map(isWordScalar) ?? false), !(scalarAt(bytes, i + form.count).map(isWordScalar) ?? false) { return true }
+            i += 1
+        }
+        return false
+    }
+
+    /// The scalar whose last byte is at `end - 1`, or nil at the start of the slice or when the bytes there do not decode.
+    static func scalarBefore(_ bytes: ArraySlice<UInt8>, _ end: Int) -> Unicode.Scalar? {
+        guard end > bytes.startIndex else { return nil }
+        var start = end - 1
+        // Back over continuation bytes (10xxxxxx) to the lead byte, at most 3 of them.
+        var steps = 0
+        while start > bytes.startIndex, bytes[start] & 0xC0 == 0x80, steps < 3 { start -= 1; steps += 1 }
+        return decodeOne(bytes[start..<end])
+    }
+
+    /// The scalar that starts at `start`, or nil at the end of the slice or when the bytes there do not decode.
+    static func scalarAt(_ bytes: ArraySlice<UInt8>, _ start: Int) -> Unicode.Scalar? {
+        guard start < bytes.endIndex else { return nil }
+        let lead = bytes[start]
+        let length = lead < 0x80 ? 1 : lead & 0xE0 == 0xC0 ? 2 : lead & 0xF0 == 0xE0 ? 3 : lead & 0xF8 == 0xF0 ? 4 : 1
+        return decodeOne(bytes[start..<min(start + length, bytes.endIndex)])
+    }
+
+    /// Exactly one scalar from `slice`, or nil (the replacement character means the bytes did not decode).
+    private static func decodeOne(_ slice: ArraySlice<UInt8>) -> Unicode.Scalar? {
+        let scalars = String(decoding: slice, as: UTF8.self).unicodeScalars
+        guard scalars.count == 1, let s = scalars.first, s != "\u{FFFD}" else { return nil }
+        return s
+    }
+
+    /// FW-7b (5): the forms a gate derives from a protected short value (its display spellings, its encodings) are protected
+    /// too, decided from the original: a short derived form joins the protected set (a long one is gated by its length).
+    public static func protectDerivedForms(of value: String, _ forms: [String]) {
+        guard isProtectedShort(value) else { return }
+        protectShortValues(Set(forms.filter { !$0.isEmpty && $0.count < minLength }))
+    }
+
     private let lock = NSLock()
-    private var entries: [(needle: String, replacement: String)] = []
+    private var entries: [(needle: String, replacement: String, whole: Bool)] = []
     private var currentVersion = ""
     private var loadedOnce = false
     private var failed: [String] = []
@@ -288,7 +453,11 @@ public final class Redactor: @unchecked Sendable {
         public var name: String
         public var updatedAt: Date
         public var value: String
-        public init(name: String, updatedAt: Date, value: String) { self.name = name; self.updatedAt = updatedAt; self.value = value }
+        /// Final wave B4 item 7: the owner opted in to protect this (short) value as a whole token.
+        public var protectShort: Bool
+        public init(name: String, updatedAt: Date, value: String, protectShort: Bool = false) {
+            self.name = name; self.updatedAt = updatedAt; self.value = value; self.protectShort = protectShort
+        }
     }
 
     public init() {}
@@ -355,6 +524,7 @@ public final class Redactor: @unchecked Sendable {
     @discardableResult
     public func install(loaded: [String: Loaded], failed failedNames: [String], version: String?, ticket: Int? = nil,
                         failures details: [Failure] = []) -> Bool {
+        Self.protectShortValues(Set(loaded.values.filter(\.protectShort).map(\.value)))
         let built = Self.build(loaded.values.sorted { $0.name < $1.name }.map { ($0.name, $0.value) })
         lock.lock(); defer { lock.unlock() }
         if let ticket {
@@ -444,26 +614,31 @@ public final class Redactor: @unchecked Sendable {
         return fresh
     }
 
-    private static func build(_ values: [(name: String, value: String)]) -> [(needle: String, replacement: String)] {
-        var built: [(needle: String, replacement: String)] = []
+    private static func build(_ values: [(name: String, value: String)]) -> [(needle: String, replacement: String, whole: Bool)] {
+        var built: [(needle: String, replacement: String, whole: Bool)] = []
         var seen = Set<String>()
-        for (name, value) in values where value.count >= Self.minLength {
+        for (name, value) in values where Self.gates(value) {
+            // Final wave B4 item 7: a protected short value is matched as a whole token, in every form.
+            let whole = value.count < Self.minLength
             for form in Self.forms(of: value) where seen.insert(form).inserted {
-                built.append((form, "[redacted \(name)]"))
+                built.append((form, "[redacted \(name)]", whole))
             }
         }
         built.sort { $0.needle.utf8.count > $1.needle.utf8.count }
         return built
     }
 
-    private func snapshot() -> [(needle: String, replacement: String)] {
+    private func snapshot() -> [(needle: String, replacement: String, whole: Bool)] {
         lock.lock(); defer { lock.unlock() }
         return entries
     }
 
     public func apply(_ s: String) -> String {
         var out = s
-        for e in snapshot() where out.contains(e.needle) { out = out.replacingOccurrences(of: e.needle, with: e.replacement, options: .literal) }
+        for e in snapshot() where out.contains(e.needle) {
+            out = e.whole ? Self.replacingWholeTokens(in: out, e.needle, with: e.replacement)
+                : out.replacingOccurrences(of: e.needle, with: e.replacement, options: .literal)
+        }
         return out
     }
 
@@ -579,10 +754,11 @@ public enum SecretScan {
         scan(diff: diff, known: knownForms(knownValues)).map(\.text)
     }
 
-    typealias KnownForms = [(name: String, forms: [[UInt8]])]
+    /// `whole` (final wave B4 item 7): a protected short value, matched as a whole token.
+    typealias KnownForms = [(name: String, forms: [[UInt8]], whole: Bool)]
 
     static func knownForms(_ knownValues: [(String, String)]) -> KnownForms {
-        knownValues.filter { $0.1.count >= Redactor.minLength }.map { ($0.0, Redactor.forms(of: $0.1).map { Array($0.utf8) }) }
+        knownValues.filter { Redactor.gates($0.1) }.map { ($0.0, Redactor.forms(of: $0.1).map { Array($0.utf8) }, $0.1.count < Redactor.minLength) }
     }
 
     static func scan(diff: String, known: KnownForms) -> [Finding] {
@@ -708,7 +884,9 @@ public enum SecretScan {
         let text = String(decoding: bytes, as: UTF8.self)
         var hits: [String] = []
         for p in compiled where p.regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil { hits.append(p.label) }
-        for k in known where k.forms.contains(where: { lastIndex(of: $0, in: bytes) != nil }) { hits.append("known secret \(k.name)") }
+        for k in known where k.forms.contains(where: { k.whole ? Redactor.holdsWholeToken($0, in: bytes) : lastIndex(of: $0, in: bytes) != nil }) {
+            hits.append("known secret \(k.name)")
+        }
         return hits
     }
 

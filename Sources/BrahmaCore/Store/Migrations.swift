@@ -1635,6 +1635,484 @@ enum Migrations {
             }
             try db.create(index: "previewDemo_sprint", on: "previewDemo", columns: ["sprintId"])
         }
+        m.registerMigration("vC-refs") { db in
+            // Plan C Task C2a: refs as data. A message's kind and the taint of the session that wrote it; the refs a message
+            // carries; every read of shared content; vault snapshots and the diff cache; commits made by a tainted session
+            // (keyed per company: the same commit in two companies' repositories is two rows, ruling P1); and purges (C2b).
+            try db.alter(table: "message") { t in
+                t.add(column: "kind", .text).notNull().defaults(to: "text")   // text|share|showRequest|showAnswer|fileAsk|system
+                t.add(column: "fromTaintedSession", .boolean).notNull().defaults(to: false)
+                t.add(column: "taintSource", .text)
+            }
+            try backfillMessageTaint(db)
+            try db.alter(table: "workLease") { t in t.add(column: "claimHead", .text) }   // the item branch's head at claim
+            try db.create(table: "messageRef") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("messageId", .text).notNull().references("message", onDelete: .cascade)
+                t.column("position", .integer).notNull()
+                t.column("canonical", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("refId", .text).notNull()
+                t.column("branch", .text)
+                t.column("rev", .text)
+                t.column("rangeStart", .integer)
+                t.column("rangeEnd", .integer)
+                t.column("params", .text).notNull().defaults(to: "{}")
+                t.column("accessKind", .text).notNull()          // ML's AccessClass.kind
+                t.column("accessId", .text)                      // and its id
+                t.column("sensitivity", .text).notNull().defaults(to: "normal")   // ML's Sensitivity
+                t.column("restrictions", .text).notNull().defaults(to: "[]")
+                t.column("readerSet", .text)
+                t.column("tainted", .boolean).notNull().defaults(to: false)
+                t.column("taintReason", .text)
+                t.column("state", .text).notNull().defaults(to: "ok")             // ok|redacted|purged
+                t.column("inline", .boolean).notNull().defaults(to: false)
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(index: "messageRef_backlinks", on: "messageRef", columns: ["companyId", "kind", "refId"])
+            try db.create(index: "messageRef_message", on: "messageRef", columns: ["messageId"])
+            try db.create(table: "refRead") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("readerKind", .text).notNull()          // owner|agent|concierge
+                t.column("readerId", .text)
+                t.column("canonical", .text).notNull()
+                t.column("rev", .text)
+                t.column("bytes", .integer)
+                t.column("tainted", .boolean).notNull()
+                t.column("via", .text).notNull()                 // open_ref|show|tab|export|viewOriginal|materialize
+                t.column("turnId", .text)
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(index: "refRead_canonical", on: "refRead", columns: ["companyId", "canonical"])
+            try db.create(table: "refSnapshot") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("kind", .text).notNull()                // worktreeDiff|diffCache
+                t.column("cacheKey", .text).notNull()
+                t.column("vaultPath", .text).notNull()
+                t.column("sha256", .text).notNull()
+                t.column("bytes", .integer).notNull()
+                t.column("tainted", .boolean).notNull().defaults(to: false)
+                t.column("taintReason", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.column("purgedAt", .datetime)
+                t.uniqueKey(["companyId", "kind", "cacheKey"])
+            }
+            try db.create(table: "taintedCommit") { t in
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("sha", .text).notNull()
+                t.column("itemId", .text)
+                t.column("agentId", .text)
+                t.column("turnId", .text)
+                t.column("source", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.column("clearedBy", .text)                     // review|owner
+                t.column("clearedAt", .datetime)
+                t.column("carriedTo", .text)                     // the engine's rebase recorded its replay
+                t.primaryKey(["companyId", "sha"])
+            }
+            // Every claim, with the turn it was made in and the branch head it trusted (nil: none could be): a tainted turn's
+            // record covers each item it claimed, even one it released before the turn ended.
+            try db.create(table: "leaseClaim") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("agentId", .text).notNull()
+                t.column("itemId", .text).notNull()
+                t.column("turnId", .text)
+                t.column("claimHead", .text)
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(index: "leaseClaim_turn", on: "leaseClaim", columns: ["agentId", "turnId"])
+            try db.create(index: "taintedCommit_item", on: "taintedCommit", columns: ["companyId", "itemId"])
+            try db.create(table: "purgeLog") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("canonical", .text).notNull()
+                t.column("vaultPaths", .text).notNull()
+                t.column("gitRefs", .text).notNull()
+                t.column("backupsFlagged", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+            }
+        }
+        m.registerMigration("vC-taint-order") { db in
+            // Plan C, P2 fix round 3 (Ruling 19): a monotonic order (SQLite AUTOINCREMENT, never reused or reordered) of the
+            // events whose sequence decides an artifact's taint at publish: its publish, the clearing of a tainted commit, and
+            // a status change or merge of an item. Written by triggers in the same transaction as each, so no code path (4a's
+            // publish included: its table gets a trigger, not a column) can skip it. Wall-clock times never order these.
+            try db.create(table: "taintOrder") { t in
+                t.autoIncrementedPrimaryKey("seq")
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("kind", .text).notNull()                // publish | clear | status
+                t.column("subject", .text).notNull()             // artifact id | taintedCommit sha | workItem id
+            }
+            try db.create(index: "taintOrder_subject", on: "taintOrder", columns: ["companyId", "kind", "subject"])
+            try db.execute(sql: """
+                CREATE TRIGGER taintOrder_publish AFTER INSERT ON artifact
+                BEGIN INSERT INTO taintOrder (companyId, kind, subject) VALUES (NEW.companyId, 'publish', NEW.id); END
+                """)
+            try db.execute(sql: """
+                CREATE TRIGGER taintOrder_clear AFTER UPDATE OF clearedBy ON taintedCommit
+                WHEN OLD.clearedBy IS NULL AND NEW.clearedBy IS NOT NULL
+                BEGIN INSERT INTO taintOrder (companyId, kind, subject) VALUES (NEW.companyId, 'clear', NEW.sha); END
+                """)
+            try db.execute(sql: """
+                CREATE TRIGGER taintOrder_status AFTER INSERT ON workItemEvent
+                WHEN NEW.kind IN ('statusChanged', 'merged')
+                BEGIN INSERT INTO taintOrder (companyId, kind, subject) VALUES (NEW.companyId, 'status', NEW.itemId); END
+                """)
+        }
+        m.registerMigration("vC-restore-epoch") { db in
+            // Plan C, P2 fix round 5 (Ruling 22): a restore over a live database that could not be read records, per company,
+            // an epoch: what the restored database can't place (commits it has no row for, off the snapshot's recorded main)
+            // reads tainted until the owner vouches for it. `listed`: the restore listed those commits as `taintedCommit` rows
+            // (`restoreEpoch` names the epoch); otherwise every commit off `mainCommit` (none: every commit) is tainted.
+            try db.create(table: "restoreEpoch") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("mainCommit", .text)                    // the restored database's recorded main at the restore
+                t.column("listed", .boolean).notNull()
+                t.column("source", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.column("clearedBy", .text)                     // owner
+                t.column("clearedAt", .datetime)
+            }
+            try db.alter(table: "taintedCommit") { t in t.add(column: "restoreEpoch", .text) }
+            // Ruling 19: the owner's clearing of an epoch is ordered like a commit's.
+            try db.execute(sql: """
+                CREATE TRIGGER taintOrder_epochClear AFTER UPDATE OF clearedBy ON restoreEpoch
+                WHEN OLD.clearedBy IS NULL AND NEW.clearedBy IS NOT NULL
+                BEGIN INSERT INTO taintOrder (companyId, kind, subject) VALUES (NEW.companyId, 'clear', 'restore-epoch:' || NEW.id); END
+                """)
+        }
+        m.registerMigration("vC-file-vouch") { db in
+            // Plan C Task C2b, fix round 5 (Ruling 38): the files the secret gate refused for their STRUCTURE (a PDF it couldn't
+            // verify, a format or archive method it can't open), per company, by the SHA-256 of the ref's name and of the
+            // bytes; the owner's vouch for exactly those bytes (`vouchedAt`). `shown` is the name as messages show it (stored
+            // values and secret patterns redacted); the name itself is never kept.
+            try db.create(table: "fileVouch") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("canonicalHash", .text).notNull()
+                t.column("shown", .text).notNull()
+                t.column("sha256", .text).notNull()
+                t.column("reason", .text).notNull()
+                t.column("refusedAt", .datetime).notNull()
+                t.column("vouchedBy", .text)                     // owner
+                t.column("vouchedAt", .datetime)
+                t.uniqueKey(["companyId", "canonicalHash", "sha256"])
+            }
+        }
+        m.registerMigration("vC-file-flatten") { db in
+            // C2b-carry (c), Ruling 42: a vouched PDF is served only as its flattened copy, kept in the company's vault
+            // (`flattened/<row id>.pdf`); the copy's own SHA-256, which every read of it must match.
+            try db.alter(table: "fileVouch") { t in t.add(column: "copySha256", .text) }
+        }
+        m.registerMigration("vC-threads") { db in
+            // Plan C Task C3a: threads. A reply's root (`parentId`; a reply to a reply joins the root); per root, its reply count
+            // and the thread cap's tumbling window of agent-only replies in company-active seconds, and when it capped.
+            try db.alter(table: "message") { t in t.add(column: "parentId", .text) }
+            try db.create(index: "message_parent", on: "message", columns: ["parentId", "createdAt"])
+            try db.create(table: "threadStat") { t in
+                t.primaryKey("rootId", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("replies", .integer).notNull().defaults(to: 0)
+                t.column("agentRepliesWindow", .integer).notNull().defaults(to: 0)
+                t.column("windowStartActive", .double)
+                t.column("cappedAt", .datetime)
+            }
+        }
+        m.registerMigration("vC-share") { db in
+            // Plan C Task C3b: an item event names the message it came from (`referenced`: a message named the item).
+            try db.alter(table: "workItemEvent") { t in t.add(column: "sourceMessageId", .text) }
+        }
+        m.registerMigration("vC-gate-requests") { db in
+            // C3b fix round 2, Ruling 48: a turn's MCP server asks the engine to gate a ref (it names only the ref; the engine
+            // reads and gates the bytes outside the turn's sandbox and writes back only the verdict and the gated bytes).
+            try db.create(table: "gateRequest") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("agentId", .text).notNull()
+                t.column("turnId", .text).notNull()
+                t.column("purpose", .text).notNull()
+                t.column("ref", .text).notNull()                 // the WorkRef, JSON
+                t.column("status", .text).notNull()              // pending|working|done|refused|unavailable|withdrawn
+                t.column("message", .text)
+                t.column("result", .blob)
+                t.column("resultExt", .text)
+                t.column("verdict", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.column("finishedAt", .datetime)
+            }
+            try db.create(index: "gateRequest_pending", on: "gateRequest", columns: ["status", "createdAt"])
+        }
+        m.registerMigration("vC-ref-numbers") { db in
+            // C3b fix round 3. Ruling 50: per-company counters every ref number comes from (never decremented, never reused).
+            // Ruling 51: a share in progress leases what it made, so no sweep takes it while the lease is live. Ruling 52: a
+            // gate request names the size and SHA-256 of the bytes its caller will use.
+            try db.create(table: "refCounter") { t in
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("kind", .text).notNull()
+                t.column("last", .integer).notNull()
+                t.primaryKey(["companyId", "kind"])
+            }
+            try db.create(table: "shareLease") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("expiresAt", .datetime).notNull()
+            }
+            try db.create(table: "shareLeaseItem") { t in
+                t.column("leaseId", .text).notNull().references("shareLease", onDelete: .cascade)
+                t.column("companyId", .text).notNull()
+                t.column("kind", .text).notNull()              // resource|snapshot|shareRef
+                t.column("ref", .text).notNull()
+            }
+            try db.create(index: "shareLeaseItem_ref", on: "shareLeaseItem", columns: ["companyId", "kind", "ref"])
+            try db.alter(table: "gateRequest") { t in
+                t.add(column: "expectedSize", .integer)
+                t.add(column: "expectedSha256", .text)
+            }
+        }
+        m.registerMigration("vC-ref-counter-seed") { db in
+            // C3b fix round 4 (N3-2, Ruling 50): every counter starts at the highest number its kind ever used in the company,
+            // so a number whose row goes before the kind's first allocation is never handed out again.
+            try seedRefCounters(db)
+        }
+        m.registerMigration("vC-memory-shadow") { db in
+            // C4a fix round 4 (Ruling 57): the vault-blanked shadow of company memory. Agent-facing search (global search, the
+            // `search_memory`, `recall` and `search_kb` tools) matches, ranks and counts only on it: each doc's title and body
+            // as the reader sees them, every stored value blanked (`MemoryShadow`). The values live in the vault, so the shadow
+            // is written by the search side, with the values it gates with: `memoryShadowPending` queues every doc whose text
+            // changed, and `memoryShadowState` names the set of stored secrets the company's shadow was blanked for (their
+            // names and change times, never a value or a hash of one). A doc whose text changes loses its shadow row in the
+            // same statement (its old text never outlives the doc's own), so it can't be found by its old text in between. The
+            // triggers never rely on `OR REPLACE` (an outer upsert's conflict policy would override it).
+            try db.create(table: "memoryShadow") { t in
+                t.primaryKey("docId", .integer)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("title", .text).notNull()
+                t.column("body", .text).notNull()
+            }
+            try db.create(index: "memoryShadow_company", on: "memoryShadow", columns: ["companyId"])
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE memoryShadowFts USING fts5(title, body, content='memoryShadow', content_rowid='docId',
+                    tokenize='unicode61 remove_diacritics 2')
+                """)
+            try db.create(table: "memoryShadowPending") { t in
+                t.primaryKey("docId", .integer)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+            }
+            try db.create(index: "memoryShadowPending_company", on: "memoryShadowPending", columns: ["companyId"])
+            try db.create(table: "memoryShadowState") { t in
+                t.primaryKey("companyId", .text).references("company", onDelete: .cascade)
+                t.column("valueKey", .text).notNull()
+            }
+            try db.execute(sql: """
+                CREATE TRIGGER memoryShadow_ai AFTER INSERT ON memoryShadow BEGIN INSERT INTO memoryShadowFts(rowid,title,body) VALUES(new.docId,new.title,new.body); END;
+                CREATE TRIGGER memoryShadow_ad AFTER DELETE ON memoryShadow BEGIN INSERT INTO memoryShadowFts(memoryShadowFts,rowid,title,body) VALUES('delete',old.docId,old.title,old.body); END;
+                CREATE TRIGGER memoryShadow_au AFTER UPDATE OF title, body ON memoryShadow BEGIN
+                  INSERT INTO memoryShadowFts(memoryShadowFts,rowid,title,body) VALUES('delete',old.docId,old.title,old.body);
+                  INSERT INTO memoryShadowFts(rowid,title,body) VALUES(new.docId,new.title,new.body); END;
+                CREATE TRIGGER memoryDoc_shadow_ai AFTER INSERT ON memoryDoc BEGIN
+                  INSERT INTO memoryShadowPending(docId, companyId) SELECT new.id, new.companyId
+                    WHERE NOT EXISTS (SELECT 1 FROM memoryShadowPending WHERE docId = new.id); END;
+                CREATE TRIGGER memoryDoc_shadow_au AFTER UPDATE OF title, body ON memoryDoc BEGIN
+                  DELETE FROM memoryShadow WHERE docId = old.id;
+                  INSERT INTO memoryShadowPending(docId, companyId) SELECT new.id, new.companyId
+                    WHERE NOT EXISTS (SELECT 1 FROM memoryShadowPending WHERE docId = new.id); END;
+                CREATE TRIGGER memoryDoc_shadow_ad AFTER DELETE ON memoryDoc BEGIN
+                  DELETE FROM memoryShadow WHERE docId = old.id;
+                  DELETE FROM memoryShadowPending WHERE docId = old.id; END;
+                """)
+            // Every doc indexed before this migration is queued; its company's first search blanks it.
+            try db.execute(sql: "INSERT INTO memoryShadowPending(docId, companyId) SELECT id, companyId FROM memoryDoc")
+        }
+        m.registerMigration("vC-turn-commits") { db in
+            // C4b (controller ruling, carried from C4a): who made a commit, from the engine's own record. At the end of every
+            // turn the engine lists the commits the turn added to each item branch it touched (`Store.recordTurnCommits`), and
+            // its own rebase carries a row to the commit it replays it as. The first record of a sha wins. A commit with no
+            // row has no verified author (`CommitIndex.unverified`): author emails are never read for attribution.
+            try db.create(table: "turnCommit") { t in
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("sha", .text).notNull()
+                t.column("itemId", .text)
+                t.column("agentId", .text).notNull()
+                t.column("turnId", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.primaryKey(["companyId", "sha"])
+            }
+        }
+        m.registerMigration("vC-show") { db in
+            // Plan C Task C4c: the owner's show and explain requests (who answers, why, the engine's candidates filtered for
+            // that target, the lifecycle and the cost), the Show bar's misses, and whether a show answer cites its sources.
+            try db.create(table: "showRequest") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("number", .integer).notNull()
+                t.column("kind", .text).notNull()                  // show|explain
+                t.column("query", .text).notNull()
+                t.column("attachedRef", .text)
+                t.column("target", .text).notNull()                // concierge|agent
+                t.column("targetAgentId", .text)
+                t.column("routedBy", .text).notNull()              // owner|rule
+                t.column("reason", .text).notNull()
+                t.column("candidates", .text).notNull()            // JSON, filtered for the target
+                t.column("status", .text).notNull()                // open|answered|expired|cancelled
+                t.column("answerMessageId", .text)
+                t.column("turnId", .text)
+                t.column("costUSD", .double)
+                t.column("costShare5h", .double)
+                t.column("autoOpenedAt", .datetime)
+                t.column("createdAt", .datetime).notNull()
+                t.column("createdActive", .double).notNull()
+            }
+            try db.create(index: "showRequest_status", on: "showRequest", columns: ["companyId", "status"])
+            try db.create(table: "showMiss") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("query", .text).notNull()
+                t.column("chosen", .text).notNull()                // ask|none
+                t.column("topScore", .double)
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.alter(table: "message") { t in t.add(column: "answerVerified", .boolean) }
+            // The concierge has no turn row (and so no `turnCredential`): its run of one request holds the credential its
+            // `brahma mcp --agent concierge --show-request <id>` server checks, live only while the run is.
+            try db.create(table: "conciergeRun") { t in
+                t.primaryKey("requestId", .text).references("showRequest", onDelete: .cascade)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("tokenHash", .text).notNull()
+                t.column("startedAt", .datetime).notNull()
+                t.column("endedAt", .datetime)
+            }
+        }
+        m.registerMigration("vC-show-fix") { db in
+            // C4c fix round 1. Ruling 60 (1): the taint of what a concierge run read (its answer carries it). M3: the owner's DM
+            // that carries an agent's request, whose thread is the only place a DM reply answers the request.
+            try db.alter(table: "conciergeRun") { t in t.add(column: "taintSource", .text) }
+            try db.alter(table: "showRequest") { t in t.add(column: "requestMessageId", .text) }
+        }
+        m.registerMigration("vC-export-path") { db in
+            // C5 fix round 1, ruling (1): where an owner export was saved, so a purge can list the copies outside Brahma.
+            try db.alter(table: "refRead") { t in t.add(column: "exportPath", .text) }
+        }
+        m.registerMigration("vC-changes") { db in
+            // Plan C Task C5b: the owner's inline review comments on an item's diff (owner-written; the app's path, never a tool).
+            try db.create(table: "diffComment") { t in
+                t.primaryKey("id", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("itemId", .text).notNull().references("workItem", onDelete: .cascade)
+                t.column("kind", .text).notNull()                  // comment|revertRequest
+                t.column("path", .text).notNull()
+                t.column("side", .text).notNull()                  // old|new
+                t.column("line", .integer).notNull()
+                t.column("lineHash", .text).notNull()
+                t.column("hunkHeader", .text).notNull()
+                t.column("compare", .text).notNull()               // canonical ref
+                t.column("baseSha", .text)
+                t.column("text", .text).notNull()
+                t.column("eventId", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.column("resolvedAt", .datetime)
+            }
+            try db.create(index: "diffComment_item", on: "diffComment", columns: ["companyId", "itemId"])
+        }
+        m.registerMigration("vC-changes-quote") { db in
+            // C5b fix round 1 (C5b-1, I-2): the quoted hunk lives only here (read under the live worktree rule) and in the owner's
+            // DM to the holder, never in an item event; the quote's taint; the DM it was sent in.
+            try db.alter(table: "diffComment") { t in
+                t.add(column: "quote", .text)
+                t.add(column: "tainted", .boolean).notNull().defaults(to: false)
+                t.add(column: "messageId", .text)
+            }
+        }
+        m.registerMigration("vC-taint-hold") { db in
+            // Final wave B1, controller Ruling 23: a turn whose end could not record its taint holds its company (no turn, no
+            // dispatch, no merge) until the record is retried successfully or the owner clears the hold. The row carries what
+            // the retry needs.
+            try db.create(table: "taintHold") { t in
+                t.primaryKey("turnId", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("agentId", .text).notNull()
+                t.column("payload", .text).notNull()            // the TaintHold, JSON
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(index: "taintHold_company", on: "taintHold", columns: ["companyId"])
+        }
+        m.registerMigration("vC-short-secret") { db in
+            // Final wave B4 item 7 (owner decision 11/22): a per-secret opt-in to gate a value shorter than `Redactor.minLength`
+            // as an exact whole token on every gate path (`SecretMeta.protectShort`). Off for every existing secret.
+            try db.alter(table: "secret") { t in t.add(column: "protectShort", .boolean).notNull().defaults(to: false) }
+        }
+    }
+}
+
+extension Migrations {
+    /// `vC-refs`: messages written before it get the taint of the session that wrote them at the time (ML's `taintAt`), and
+    /// the write-time mark (`taintedOrigin`) for any the history no longer explains.
+    static func backfillMessageTaint(_ db: Database) throws {
+        try db.execute(sql: "UPDATE message SET fromTaintedSession = taintedOrigin")
+        let senders = try String.fetchAll(db, sql: "SELECT DISTINCT senderId FROM message WHERE senderId NOT IN ('owner', 'system')")
+        for sender in senders {
+            let history = try TaintHistory.load(db: db, agentId: sender)
+            guard !history.marks.isEmpty else { continue }
+            for row in try Row.fetchAll(db, sql: "SELECT id, createdAt FROM message WHERE senderId = ?", arguments: [sender]) {
+                guard let source = history.taint(at: row["createdAt"]) else { continue }
+                try db.execute(sql: "UPDATE message SET fromTaintedSession = 1, taintSource = ? WHERE id = ?",
+                               arguments: [source, row["id"] as String])
+            }
+        }
+    }
+}
+
+extension Migrations {
+    /// `vC-ref-counter-seed`: raises each company's `refCounter` row of every kind to the highest number the kind ever used
+    /// there (never lowers one): the rows that hold the numbers, and, for a number whose row is already gone, the message refs,
+    /// reads, purges and index docs that still name it. Vault files (`F-`) are not visible here; every `F-` allocation keeps
+    /// the highest vault file as its floor. Self-contained (literal kinds and tables), as a migration must stay.
+    static func seedRefCounters(_ db: Database) throws {
+        var highest: [String: [String: Int]] = [:]          // companyId → kind → number
+        func note(_ companyId: String?, _ kind: String, _ number: Int?) {
+            guard let companyId, let number, number > 0 else { return }
+            highest[companyId, default: [:]][kind] = max(highest[companyId]?[kind] ?? 0, number)
+        }
+        // 1. The rows.
+        let tables = [("resource", "resource"), ("artifact", "artifact"), ("ask", "ask"), ("memory", "memoryEntry"),
+                      ("item", "workItem"), ("release", "release"), ("sprint", "sprint"), ("grant", "grant"),
+                      ("mergeRequest", "mergeRequest"), ("mergeBatch", "mergeBatch")]
+        for (kind, table) in tables {
+            for row in try Row.fetchAll(db, sql: "SELECT companyId, MAX(number) AS n FROM \"\(table)\" GROUP BY companyId") {
+                note(row["companyId"], kind, row["n"])
+            }
+        }
+        // 2. Numbers whose row is gone: a message's ref (its kind and id; an item's id is its key, `<PREFIX>-<n>`).
+        let refKinds: Set<String> = ["resource", "artifact", "ask", "memory", "item", "release", "sprint"]
+        for row in try Row.fetchAll(db, sql: "SELECT companyId, kind, refId FROM messageRef") {
+            let kind: String = row["kind"], id: String = row["refId"]
+            guard refKinds.contains(kind) else { continue }
+            let digits = kind == "item" ? id.split(separator: "-").last.map(String.init) ?? "" : id
+            note(row["companyId"], kind, Int(digits))
+        }
+        //    And the canonical text a ref, a read, a purge or an index doc keeps (`F-9`, `AR-2`, `A-4`, `mem:3`, `rel:1`).
+        let prefixes = [("AR-", "artifact"), ("A-", "ask"), ("F-", "resource"), ("mem:", "memory"), ("rel:", "release")]
+        for sql in ["SELECT companyId, canonical AS c FROM messageRef", "SELECT companyId, canonical AS c FROM refRead",
+                    "SELECT companyId, canonical AS c FROM purgeLog", "SELECT companyId, ref AS c FROM memoryDoc WHERE ref IS NOT NULL"] {
+            for row in try Row.fetchAll(db, sql: sql) {
+                guard let text: String = row["c"], let match = prefixes.first(where: { text.hasPrefix($0.0) }) else { continue }
+                note(row["companyId"], match.1, Int(String(text.dropFirst(match.0.count).prefix { $0.isASCII && $0.isNumber })))
+            }
+        }
+        // 3. Raised, never lowered (`vC-ref-numbers` may already have handed numbers out); only for companies that exist.
+        let companies = Set(try String.fetchAll(db, sql: "SELECT id FROM company"))
+        for (companyId, kinds) in highest where companies.contains(companyId) {
+            for (kind, number) in kinds {
+                try db.execute(sql: """
+                    INSERT INTO refCounter (companyId, kind, last) VALUES (?, ?, ?)
+                    ON CONFLICT(companyId, kind) DO UPDATE SET last = MAX(last, excluded.last)
+                    """, arguments: [companyId, kind, number])
+            }
+        }
     }
 }
 

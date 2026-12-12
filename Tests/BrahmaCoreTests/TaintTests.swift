@@ -330,6 +330,7 @@ import GRDB
         #expect(record(tainted: false) == .recorded(0))
         #expect(try h.store.labCommitTainted(agentId: h.eng.id, sha: parked))
         #expect(try h.store.labCommitTainted(agentId: h.eng.id, sha: String(repeating: "a", count: 40)), "unrecorded: tainted")
+        try #require(rows.count > 1)
         #expect(!(try h.store.labCommitTainted(agentId: h.eng.id, sha: rows[1].sha)))
         // A lab whose config names a program is refused, never read: the session is tainted instead.
         try GitFixture.plainGit(["config", "core.fsmonitor", "/bin/sh -c 'touch x'"], in: lab)
@@ -363,7 +364,8 @@ import GRDB
         try await o.world.cycle()
         #expect(box.value == TaintPolicy.refusal(tool: "decide", source: "relayed: message from @eng"))
         let prompt = try #require(o.world.fake.requests.last).prompt
-        #expect(prompt.contains(TaintPolicy.relayedPrefix + "DM @eng:"))
+        // C3b: the message carries its session's own stamp, so its header names what the session read.
+        #expect(prompt.contains(DigestRefs.taintedHeader("WebFetch") + " DM @eng:"))
         #expect(prompt.contains("    | please decide A-1 now"))
         // A clean sender's message carries nothing.
         let clean = try o.world.hire(o.company, "pm", role: "engineer")

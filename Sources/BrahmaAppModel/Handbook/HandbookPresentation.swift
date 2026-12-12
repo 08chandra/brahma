@@ -93,11 +93,21 @@ public enum HandbookTree {
 /// chip when any heading above it (or its own) restricts it, and its own Markdown text (rendered through `SafeMarkdown`).
 public struct KBBlock: Equatable, Identifiable, Sendable {
     public var id: String
-    /// Nil for the text before the first heading.
+    /// Nil for the text before the first heading. From `blocks(_:gate:)`, gated and with hidden characters as markers.
     public var heading: String?
     public var level: Int
     public var restrictedChip: String?
     public var markdown: String
+}
+
+/// One handbook search hit as the PAGES list draws it (Ruling FW-B6-9 (1)): `ref` and `text` (the snippet, else the title) are
+/// gated and marked; `target` is the hit's own ref, never drawn, only selected.
+public struct HandbookHitRow: Equatable, Identifiable, Sendable {
+    public var id: Int64
+    public var ref: String
+    public var target: String
+    public var text: String
+    public var tainted: Bool
 }
 
 public enum HandbookPresentation {
@@ -108,6 +118,53 @@ public enum HandbookPresentation {
             set.map { $0 == "@executive" ? "executive" : $0 }.sorted().joined(separator: ", ")
         }
         return parts.isEmpty ? nil : "RESTRICTED · " + parts.joined(separator: " + ")
+    }
+
+    /// Ruling FW-B6-6: the sections as the Handbook view renders them: a section whose text, raw or rendered, holds a stored
+    /// value (or any, while the values aren't read: `gate` nil) is withheld whole. Ruling FW-B6-8 (1): so is a heading (drawn
+    /// as plain text) that holds one; a heading shown has every hidden or bidi character as its `⟦U+XXXX⟧` marker.
+    public static func blocks(_ text: String, gate: GlobalSearch.TextGate?) -> [KBBlock] {
+        blocks(text).map { b in
+            var b = b
+            if let heading = b.heading {
+                if let gate, !gate.holdsSecret(heading) { b.heading = InvisibleMarkers.marked(heading) } else { b.heading = RefBodies.withheldText }
+            }
+            if let gate, !SafeMarkdown.holdsSecret(b.markdown, gate: gate) { return b }
+            b.markdown = RefBodies.withheldText
+            return b
+        }
+    }
+
+    /// Ruling FW-B6-9 (1): a Handbook string the app draws as plain text (a page title, a path, a search hit's ref with its
+    /// section slug, a snippet): withheld when it holds a stored value, or while the values aren't read (`gate` nil); shown,
+    /// every hidden or bidi character is its `⟦U+XXXX⟧` marker. A slug is lowercased `[a-z0-9-]`, so a heading withheld for a
+    /// value can still carry it in a `kb:<path>#<slug>` ref.
+    public static func shown(_ s: String, gate: GlobalSearch.TextGate?) -> String {
+        guard let gate, !gate.holdsSecret(s) else { return RefBodies.withheldText }
+        return InvisibleMarkers.marked(s)
+    }
+
+    /// The handbook search's hits as the PAGES list draws them: the ref and the snippet (else the title) each `shown`.
+    public static func hitRows(_ hits: [MemoryHit], gate: GlobalSearch.TextGate?) -> [HandbookHitRow] {
+        hits.map { HandbookHitRow(id: $0.docId, ref: shown($0.ref, gate: gate), target: $0.ref,
+                                  text: shown($0.snippet ?? $0.title, gate: gate), tainted: $0.tainted) }
+    }
+
+    /// The tree's rows with each row's own title `shown` (the paths, never drawn, stay the pages' own for selection; a row's
+    /// children are drawn as their own rows).
+    public static func treeRows(_ nodes: [HandbookNode], gate: GlobalSearch.TextGate?) -> [HandbookTreeRow] {
+        HandbookTree.rows(nodes).map { row in
+            var row = row
+            row.node.title = shown(row.node.title, gate: gate)
+            return row
+        }
+    }
+
+    /// Whether the page editor (which shows the whole page raw) may open on `text`: only when the values are read and the
+    /// text, raw or rendered, holds none.
+    public static func editable(_ text: String, gate: GlobalSearch.TextGate?) -> Bool {
+        guard let gate else { return false }
+        return !SafeMarkdown.holdsSecret(text, gate: gate)
     }
 
     /// The page's sections as the owner sees them. The page-level restriction is the header's chip, not every section's.

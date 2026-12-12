@@ -71,12 +71,6 @@ extension AppModel {
 
     public var selectedItem: WorkItem? { selectedItemKey.flatMap(item(key:)) }
 
-    /// The ask's document, rendered safely, or nil when the ask names none.
-    public func document(for row: InboxRow) -> Result<AttributedString, SafeMarkdownError>? {
-        guard let path = row.documentPath else { return nil }
-        return SafeMarkdown.load(documentPath: path, workspace: work.workspace)
-    }
-
     /// The org the new-company form would create, with the seat budget of the owner's plan tier.
     public func orgPreview(_ form: CompanyForm) -> OrgPreview? {
         form.preview(catalog: store.catalog, seatBudget: store.seatBudget())
@@ -171,31 +165,56 @@ extension AppModel {
 
     @discardableResult
     public func decide(askId: String, approve: Bool, note: String = "", acknowledgeChange: Bool = false) async -> Ask? {
-        await ownerWrite(approve ? "approve" : "reject") { store in
-            try store.ownerDecide(askId: askId, approve: approve, note: note, acknowledgeChange: acknowledgeChange)
+        await ownerAct(approve ? "approve" : "reject") { store, owner in
+            try store.ownerDecide(askId: askId, approve: approve, note: note, acknowledgeChange: acknowledgeChange, owner: owner)
         }
     }
 
     @discardableResult
     public func answer(askId: String, text: String) async -> Ask? {
-        await ownerWrite("send the answer") { store in try store.ownerAnswer(askId: askId, text: text) }
+        await ownerAct("send the answer") { store, owner in try store.ownerAnswer(askId: askId, text: text, owner: owner) }
     }
 
     /// Acknowledges an FYI or an engine alert.
     @discardableResult
     public func acknowledge(askId: String) async -> Ask? {
-        await ownerWrite("acknowledge") { store in try store.acknowledge(askId: askId) }
+        await ownerAct("acknowledge") { store, owner in try store.acknowledge(askId: askId, owner: owner) }
+    }
+
+    /// The restore alert's action (Plan C P2, Ruling 26): the owner vouches for the commits a restore over an unreadable
+    /// database could not place in the alert's company (`Store.vouchRestoredCommits`, the same path as
+    /// `brahma vouch restore`). Any other ask, or one no longer pending, is refused. Final wave B1, Ruling 28: only the epochs
+    /// the row showed (`InboxRow.restoreEpochIds`) are cleared, and only those still open.
+    public func vouchRestoredCommits(askId: String, epochIds: [String]) async {
+        _ = await ownerAct("vouch for the restored commits") { store, owner in
+            guard let ask = try store.ask(id: askId), ask.kind == .engineAlert, ask.subjectId == Store.restoreAlertSubject,
+                  ask.status == .pendingOwner else {
+                throw WorkError.invalid("only a pending restore alert can vouch for restored commits")
+            }
+            try store.vouchRestoredCommits(companyId: ask.companyId, epochIds: epochIds, now: Date(), owner: owner)
+        }
+    }
+
+    /// The action of the alert about a file the secret gate refused for its structure (C2b fix round 5, Ruling 38): the
+    /// owner vouches for exactly the bytes it refused (`Store.vouchFile(alertAskId:)`, the same path as `brahma vouch file`;
+    /// the alert is closed). Any other ask is refused. C2b-carry (b): a file whose name collides with another refused file's
+    /// (the row's `fileVouchSides`, shown side by side) vouches only with `acknowledgeAmbiguity`, the owner's explicit
+    /// confirmation; without it the vouch is refused and nothing is vouched.
+    public func vouchFile(askId: String, acknowledgeAmbiguity: Bool = false) async {
+        _ = await ownerAct("vouch for the file") { store, owner in
+            try store.vouchFile(alertAskId: askId, acknowledgeAmbiguity: acknowledgeAmbiguity, now: Date(), owner: owner)
+        }
     }
 
     @discardableResult
     public func rescind(askId: String, note: String = "") async -> Ask? {
-        await ownerWrite("take it back") { store in try store.ownerRescind(askId: askId, note: note) }
+        await ownerAct("take it back") { store, owner in try store.ownerRescind(askId: askId, note: note, owner: owner) }
     }
 
     /// Sends a decision back with a new direction.
     @discardableResult
     public func replan(askId: String, text: String) async -> Ask? {
-        await ownerWrite("send it back") { store in try store.ownerReplan(askId: askId, text: text) }
+        await ownerAct("send it back") { store, owner in try store.ownerReplan(askId: askId, text: text, owner: owner) }
     }
 
     // MARK: Company
@@ -203,7 +222,7 @@ extension AppModel {
     public func setAutonomy(_ preset: AutonomyPreset) async {
         guard let companyId = selectedCompanyId else { return }
         // Only the autonomy column is written, so a setting changed elsewhere since the last snapshot is not overwritten.
-        await ownerWrite("change autonomy") { store in try store.setAutonomy(companyId: companyId, preset) }
+        await ownerAct("change autonomy") { store, owner in try store.setAutonomy(companyId: companyId, preset, owner: owner) }
     }
 
     public func setManager(agentId: String, managerId: String?) async {
@@ -246,6 +265,14 @@ extension AppModel {
     }
 
     // MARK: Internals
+
+    /// `ownerWrite` for an owner-only Store call (controller Rulings C6-3/C6-4): the body gets this process's owner principal;
+    /// without one (a turn's process) it refuses with the generic text before any Store call.
+    @discardableResult
+    func ownerAct<T: Sendable>(_ what: String, _ body: @escaping @Sendable (Store, OwnerPrincipal) throws -> T) async -> T? {
+        let owner = self.owner
+        return await ownerWrite(what) { store in try body(store, try store.requireOwner(owner)) }
+    }
 
     /// Runs one owner write off the main actor, then refreshes. A refused write puts its reason in `errorMessage`.
     @discardableResult

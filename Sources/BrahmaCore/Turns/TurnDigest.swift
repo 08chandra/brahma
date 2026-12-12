@@ -36,6 +36,10 @@ public struct TurnContext: Sendable {
     /// The waking inbox items shown this turn (at most `TurnDigest.maxInbox`); the rest stay undelivered for the next turn.
     public var inbox: [(InboxItem, Message, Channel)]
     public var inboxOverflow: Int = 0
+    /// C3a: the roots of the thread replies in `inbox` the agent can read in full, by id (the digest's thread label).
+    public var threadRoots: [String: Message] = [:]
+    /// C3b: the agent's lines for each inbox message's refs, by message id (`Store.digestAttachments`).
+    public var attachments: [String: [String]] = [:]
     public var channelCounts: [(channel: String, count: Int)]
     public var handles: [String: String]
     public var timeZone: TimeZone
@@ -112,6 +116,8 @@ public struct TurnContext: Sendable {
                 .filter { $0.requesterId == agent.id }.prefix(TurnDigest.maxAsks).map { $0 },
             recentSummaries: [], inboxItemIds: inbox.compactMap(\.0.id), quietItemIds: quiet.map(\.id), noticeIds: batch.deliveredIds)
         c.inboxOverflow = allInbox.count - inbox.count
+        c.threadRoots = try store.threadRoots(agentId: agent.id, companyId: company.id, items: inbox)
+        c.attachments = try store.digestAttachments(agentId: agent.id, companyId: company.id, items: inbox)
         c.answeredTasks = try store.answeredHumanTasks(companyId: company.id, requesterId: agent.id, limit: TurnDigest.maxAnsweredTasks)
         c.recentSummaries = (try? store.recentTurnSummaries(agentId: agent.id, scope: c.scope)) ?? []
         c.summariesOmitted = (try? store.recentTurnSummariesTainted(agentId: agent.id, scope: c.scope)) ?? 0
@@ -239,6 +245,51 @@ public enum TurnDigest {
     }
 
     public static func render(_ c: TurnContext, agent: Agent, company: Company) -> String {
+        var out = orientation(c)
+        out += afterOrientation(c, agent: agent, company: company)
+        return out.joined(separator: "\n")
+    }
+
+    // MARK: Show turns (Plan C Task C4c)
+
+    public static let showAnswerLine = "    Answer with show(refs: [...], note: \"...\") or a DM reply. If you can't, say why in one line."
+    public static let showTurnLine = "Show turn: answer the owner's request below. Your item and your other messages wait for your next turn."
+
+    /// A `.show` turn's text: the orientation, then the show request block(s) as the only inbox content (design §2.3). Nothing
+    /// else of the inbox, no notices and no item are shown or delivered.
+    public static func renderShow(_ c: TurnContext, requests: [ShowRequest], gate: GlobalSearch.TextGate) -> String {
+        var out = orientation(c)
+        out.append("## Current work")
+        out.append(showTurnLine)
+        out.append("# Inbox")
+        out.append(requests.map { showRequestBlock($0, gate: gate) }.joined(separator: "\n"))
+        return out.joined(separator: "\n")
+    }
+
+    /// One request: `- @owner SHOW REQUEST: "<query>"` (one line, at most 300 characters, `"` shown as `'`), the engine
+    /// candidates already filtered for this agent, and how to answer. Fix round 1 (I-2, Ruling 60 (2)): the candidates carry
+    /// agent-written titles, so they are quoted one per line inside an `UntrustedBlock` (gated as rendered, as
+    /// `ConciergePrompt.input` does); the engine's own count line (`<n> more the owner can see`) follows outside it. Fix round 1
+    /// (M3): a DM answers the request only as a reply in its thread, so the block names that thread (`msg:<id>`, the engine's
+    /// id). Every line is gated as built against the stored values (Rulings 53–55): a query holding one reads `(withheld)`.
+    public static func showRequestBlock(_ r: ShowRequest, gate: GlobalSearch.TextGate = GlobalSearch.TextGate(knownValues: [])) -> String {
+        let query = ReviewDigest.flat(r.query, max: ShowQuery.maxQuery).replacingOccurrences(of: "\"", with: "'")
+        var head = "- @owner SHOW REQUEST: \"\(query)\""
+        if gate.holdsSecret(head) { head = "- @owner SHOW REQUEST: \"(withheld)\"" }
+        let all = r.candidateLines.map { ReviewDigest.flat($0, max: 400) }.filter { !$0.isEmpty }
+        let isCount: (String) -> Bool = { $0.range(of: #"^[0-9]+ more the owner can see$"#, options: .regularExpression) != nil }
+        let candidates = all.filter { !isCount($0) }
+        var out = [head, "    Engine candidates (pick, combine or find better):"]
+        out.append(candidates.isEmpty ? "      (none)"
+                   : ConciergePrompt.block(source: "engine candidates (titles written by agents)", lines: candidates, gate: gate))
+        out += all.filter(isCount).map { "      " + $0 }
+        if let root = r.requestMessageId { out.append("    A DM answer goes in this request's thread: send_dm to owner with reply_to msg:\(root).") }
+        out.append(showAnswerLine)
+        return out.joined(separator: "\n")
+    }
+
+    /// The orientation every turn opens with: role card, operating rules, org, previews, roster, sprint, notes, done tasks.
+    static func orientation(_ c: TurnContext) -> [String] {
         var out: [String] = ["# Orientation"]
         out.append("Role card (re-read from file every turn):")
         out.append(ReviewDigest.quote(c.roleCard, maxChars: maxRoleCard))
@@ -266,7 +317,11 @@ public enum TurnDigest {
         }
         if let path = c.notesPath { out.append("Your notes: \(path)") }
         if let done = answeredTasksBlock(c.answeredTasks) { out.append(done) }
+        return out
+    }
 
+    static func afterOrientation(_ c: TurnContext, agent: Agent, company: Company) -> [String] {
+        var out: [String] = []
         out.append("## Current work")
         if let item = c.item {
             if c.itemTainted {
@@ -291,7 +346,8 @@ public enum TurnDigest {
         // With only work updates there is no "nothing new" line.
         if !(c.inbox.isEmpty && c.channelCounts.isEmpty && !c.notices.isEmpty) {
             out.append("# Inbox")
-            var inbox = InboxDigest.render(agent: agent, company: company, items: c.inbox, handles: c.handles, unread: c.channelCounts)
+            var inbox = InboxDigest.render(agent: agent, company: company, items: c.inbox, handles: c.handles, unread: c.channelCounts,
+                                           threadRoots: c.threadRoots, timeZone: c.timeZone, attachments: c.attachments)
             if c.inboxOverflow > 0 {
                 // The rest stay pending and arrive with the next turn; the unread line (if any) stays last.
                 let line = "- … and \(c.inboxOverflow) more (they arrive in your next turn)"
@@ -299,7 +355,7 @@ public enum TurnDigest {
             }
             out.append(inbox)
         }
-        return out.joined(separator: "\n")
+        return out
     }
 
     /// `## New resources (<n>)`, at most `maxNewResources` engine-built lines (names flattened and quoted), then

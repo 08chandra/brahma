@@ -7,7 +7,7 @@ import Testing
 @MainActor @Suite(.scratch) struct ArtifactParsingTests {
     // MARK: CSV
 
-    @Test func csvQuotesAndCaps() {
+    @Test func csvQuotesAndCaps() throws {
         let csv = "name,qty,\"note, with comma\"\r\n\"Widget \"\"A\"\"\",3,\"multi\nline\"\r\nBolt,10,\n"
         let table = CSVTable.parse(csv)
         #expect(table.header == ["name", "qty", "note, with comma"])
@@ -35,7 +35,7 @@ import Testing
         // A physical line over 4 KB is cut: the row keeps its structure (later cells empty), and the next line parses.
         let longLine = (1...100).map { _ in String(repeating: "z", count: 60) }.joined(separator: ",")
         let cut = CSVTable.parse("h\n" + longLine + "\nnext")
-        #expect(cut.rows[0].count == 100)
+        try #require(cut.rows.count == 2 && cut.rows[0].count == 100)
         #expect(cut.rows[0][0] == String(repeating: "z", count: 60))
         #expect(cut.rows[0][99] == "")
         #expect(cut.rows[1] == ["next"])
@@ -44,14 +44,14 @@ import Testing
         // A quoted cell over 4 KB still closes, so the row keeps its shape and the rows after it parse (RFC 4180 kept).
         // The cell beside it sits past the 4 KB cut of the same physical line, so its text is not kept.
         let quoted = CSVTable.parse("h1,h2\n\"" + String(repeating: "x", count: 5000) + "\",b\nr2a,r2b\nr3a,r3b\n")
-        #expect(quoted.rows.count == 3)
+        try #require(quoted.rows.count == 3)
         #expect(quoted.rows[0].count == 2 && quoted.rows[0][0].count == CSVTable.maxCellChars && quoted.rows[0][1] == "")
         #expect(quoted.rows[1] == ["r2a", "r2b"] && quoted.rows[2] == ["r3a", "r3b"])
         #expect(quoted.truncated)
         // A field that starts past the cut and holds a stray `"` stays an unquoted field (as it does before the cut), so
         // the records after it still parse (fix round 2 regression: the reviewer's probe).
         let stray = CSVTable.parse("h1,h2\n" + String(repeating: "x", count: 4200) + ",ab\"cd\nr2a,r2b\nr3a,r3b\n")
-        #expect(stray.rows.count == 3)
+        try #require(stray.rows.count == 3)
         #expect(stray.rows[0] == [String(repeating: "x", count: CSVTable.maxCellChars), ""])
         #expect(stray.rows[1] == ["r2a", "r2b"] && stray.rows[2] == ["r3a", "r3b"])
         #expect(CSVTable.parse("h\nab\"cd,e\n").rows == [["ab\"cd", "e"]])   // the same field before the cut

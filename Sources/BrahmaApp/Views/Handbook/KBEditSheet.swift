@@ -25,7 +25,7 @@ struct KBEditSheet: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 CapsLabel("Edit page")
-                Text(verbatim: "kb:\(path) · REV \(baseRevision)").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                Text(verbatim: handbook.shown("kb:\(path)") + " · REV \(baseRevision)").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                     .lineLimit(1).truncationMode(.middle)
             }
             if handbook.editVouches {

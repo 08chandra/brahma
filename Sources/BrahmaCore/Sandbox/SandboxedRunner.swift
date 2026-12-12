@@ -27,6 +27,18 @@ public struct SandboxPolicy: Equatable, Sendable {
     public var readable: [URL]
     public var network: SandboxNetwork
     public var toolchain: Bool
+    /// C2b fix round 3: the most physical memory (summed footprint, bytes) the run may use (round 4: its own process,
+    /// whatever group it is in, and its process group); past it the runner kills the run (`GroupRun.memoryExceeded`). nil:
+    /// no limit.
+    public var memoryLimit: Int? = nil
+    /// C2b fix round 3 (m-C): a deny-default profile instead of the standard allow-default one (`SeatbeltProfile`
+    /// `renderConfined`). `readable` entries are then the only trees it may read beyond the system; `writable` entries are
+    /// the runner's own (its `TMPDIR`), never written by the command.
+    public var confined: SandboxConfinement? = nil
+    /// Ruling C5b-8 (FW-B2): places read-denied even inside a readable entry (a turn's `SandboxScope.hiddenReads`:
+    /// `<ws>/.git/worktrees`); the policy's own readable and writable entries inside one stay readable. Hidden like the
+    /// private parts of `.brahma` (`SeatbeltProfile`): stat-able, never listable or readable.
+    public var hiddenReads: [URL] = []
 
     public init(writable: [URL], readable: [URL], network: SandboxNetwork, toolchain: Bool) {
         self.writable = writable; self.readable = readable; self.network = network; self.toolchain = toolchain
@@ -47,13 +59,73 @@ public struct SandboxPolicy: Equatable, Sendable {
     }
 }
 
+/// What a confined run (`SandboxPolicy.confined`) may do besides read the system's own libraries and frameworks: run
+/// exactly these programs (round 4: no shell, no fork; such a run is one program, `SandboxedRunner.runProgramBlocking`),
+/// read these files and list these directories, and create and write exactly these files. No network, no mach service
+/// but the run's own marker, nothing else.
+public struct SandboxConfinement: Equatable, Sendable {
+    public var executables: [URL]
+    public var readableFiles: [URL]
+    public var listableDirectories: [URL]
+    public var writableFiles: [URL]
+
+    public init(executables: [URL], readableFiles: [URL], listableDirectories: [URL], writableFiles: [URL]) {
+        self.executables = executables; self.readableFiles = readableFiles
+        self.listableDirectories = listableDirectories; self.writableFiles = writableFiles
+    }
+
+    var all: [URL] { executables + readableFiles + listableDirectories + writableFiles }
+}
+
 /// Runs agent-written commands under a sandbox policy.
 public protocol SandboxedRunner: Sendable {
     /// Runs `command` (`/bin/sh -c`) to completion or `timeout`; never throws (whatever goes wrong is the outcome).
     func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
              policy: SandboxPolicy) async -> CheckOutcome
+    /// `run` for a synchronous caller (C2b fix round 2: the secret gate's archive and PDF readers): it never blocks waiting
+    /// on the cooperative pool, which callers blocked on it could exhaust. The default runs `run` on a detached task and
+    /// waits for it, at most `timeout` + 30 s (then an outcome that timed out); a runner whose work is blocking anyway does
+    /// it on the calling thread.
+    func runBlocking(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
+                     policy: SandboxPolicy) -> CheckOutcome
+    /// C2b fix round 4 (R4-4): runs one program as itself (`arguments`, argv with `arguments[0]` the program; no shell)
+    /// to completion or `timeout`, on the calling thread, as the leader of a new session. Its standard output goes to
+    /// `stdoutURL` (created anew), at most `stdoutCap` bytes: one byte more and the run is killed, its tail ending with
+    /// `GroupRun.outputExceeded`. Its standard error goes to `outputURL`. The outcome's exit code is the program's own (or
+    /// 128 + the signal that ended it). Never throws. A runner that can't run a program this way says it could not run.
+    func runProgramBlocking(arguments: [String], cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
+                            stdoutURL: URL, stdoutCap: Int, policy: SandboxPolicy) -> CheckOutcome
     /// Starts `command` as a long-running process (a preview); its output goes to `logURL`.
     func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: SandboxPolicy) throws -> any SandboxedProcess
+}
+
+extension SandboxedRunner {
+    public func runBlocking(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
+                            policy: SandboxPolicy) -> CheckOutcome {
+        let box = BlockingRunBox()
+        Task.detached {
+            box.value = await run(command: command, cwd: cwd, environment: environment, timeout: timeout, outputURL: outputURL, policy: policy)
+            box.done.signal()
+        }
+        guard box.done.wait(timeout: .now() + SafeGit.seconds(timeout) + 30) == .success, let value = box.value else {
+            return CheckOutcome(exitCode: nil, timedOut: true, tail: "the sandboxed run never reported back")
+        }
+        return value
+    }
+}
+
+extension SandboxedRunner {
+    /// Fails closed: only a runner that implements it runs a program directly.
+    public func runProgramBlocking(arguments: [String], cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
+                                   stdoutURL: URL, stdoutCap: Int, policy: SandboxPolicy) -> CheckOutcome {
+        GroupRun.fail("this sandbox can't run a program directly", outputURL: outputURL)
+    }
+}
+
+/// The default `runBlocking`'s hand-off between the detached run and the waiting caller.
+final class BlockingRunBox: @unchecked Sendable {
+    let done = DispatchSemaphore(value: 0)
+    var value: CheckOutcome?
 }
 
 /// A process `SandboxedRunner.spawn` started: the leader of its own process group.
@@ -179,6 +251,11 @@ public struct UnavailableSandboxRunner: SandboxedRunner {
         GroupRun.fail(Self.tail, outputURL: outputURL)
     }
 
+    public func runBlocking(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
+                            policy: SandboxPolicy) -> CheckOutcome {
+        GroupRun.fail(Self.tail, outputURL: outputURL)
+    }
+
     public func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: SandboxPolicy) throws -> any SandboxedProcess {
         throw SandboxError.unavailable
     }
@@ -201,9 +278,13 @@ enum SandboxPolicyCheck {
         guard !policy.writable.isEmpty else { throw SandboxError.invalidPath("a sandbox policy needs a writable directory") }
         let baselinePaths = [baseline.userHome] + baseline.protected + baseline.engineHomes + baseline.companyWorkspaces
             + [baseline.darwinUserTemp, baseline.darwinUserCache, baseline.darwinUserDir].compactMap { $0 }
-        for url in policy.writable + policy.readable + baselinePaths {
+        for url in policy.writable + policy.readable + policy.hiddenReads + baselinePaths + (policy.confined?.all ?? []) {
             if SandboxPath.isUnsafe(url.path) { throw SandboxError.unsafePathCharacter(url.path) }
             if !url.path.hasPrefix("/") { throw SandboxError.invalidPath(url.path) }
+        }
+        // A confined run's own paths are literals: each must already be resolved (no link on the way).
+        for url in policy.confined?.all ?? [] where SandboxPath.resolve(url.path) != url.path {
+            throw SandboxError.linkedPath(url.path)
         }
         let roots = [baseline.userHome] + baseline.engineHomes + [URL(fileURLWithPath: "/Volumes"), URL(fileURLWithPath: "/")]
         // The same alias/identity helper as turn scopes (`SandboxScope.checkAllowed`): no alias spelling, and overlaps judged by

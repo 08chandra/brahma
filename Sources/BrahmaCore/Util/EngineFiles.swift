@@ -444,6 +444,24 @@ public enum EngineFiles {
 
         enum Kind: Equatable { case missing, directory, link, other }
 
+        /// The `fstatat(AT_SYMLINK_NOFOLLOW)` of `name` in it (never following a link); nil when it is not there or the name is
+        /// not a valid entry name.
+        func status(of name: String) -> stat? {
+            guard (try? EngineFiles.checkName(name, shown.appending(path: name).path)) != nil else { return nil }
+            var st = stat()
+            guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+            return st
+        }
+
+        /// The target bytes of the symbolic link `name` in it (`readlinkat`, never followed); nil when it is not a link.
+        func linkTarget(of name: String) -> [UInt8]? {
+            guard (try? EngineFiles.checkName(name, shown.appending(path: name).path)) != nil else { return nil }
+            var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX) + 1)
+            let n = readlinkat(fd, name, &buffer, buffer.count - 1)
+            guard n > 0 else { return nil }
+            return Array(buffer[0..<Int(n)])
+        }
+
         /// Creates the directory `name` in it (which must not exist) and opens it.
         func makeDirectory(_ name: String, mode: mode_t = 0o755) throws -> OpenDirectory {
             let shownChild = shown.appending(path: name, directoryHint: .isDirectory)
@@ -466,8 +484,43 @@ public enum EngineFiles {
             return OpenDirectory(fd: child, real: path, shown: shownChild)
         }
 
+        /// The `(device, inode)` of the directory itself, from its open descriptor.
+        func identity() throws -> (dev: dev_t, ino: ino_t) {
+            var st = stat()
+            guard fstat(fd, &st) == 0 else { throw UnsafeEngineFile(path: shown.path, problem: "cannot be inspected") }
+            return (st.st_dev, st.st_ino)
+        }
+
+        /// The entry `name` directly in it, opened for reading without following a link (`O_RDONLY | O_NOFOLLOW`), with the
+        /// `fstat` of that open descriptor, for a caller that judges the descriptor itself and refuses by its own rules
+        /// (`SafeFS`: regular, one link, the workspace's device, a size cap). Nothing is read here. Throws `UnsafeEngineFile`
+        /// when the name is a link, does not exist or cannot be opened or inspected. The caller closes `fd`.
+        func openEntry(_ name: String) throws -> (fd: Int32, st: stat) {
+            let shownEntry = shown.appending(path: name).path
+            try EngineFiles.checkName(name, shownEntry)
+            let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else {
+                let err = errno
+                if err == ELOOP { throw UnsafeEngineFile(path: shownEntry, problem: "is a symbolic link") }
+                if err == ENOENT { throw UnsafeEngineFile(path: shownEntry, problem: "does not exist") }
+                throw UnsafeEngineFile(path: shownEntry, problem: "cannot be opened (\(String(cString: strerror(err))))")
+            }
+            var st = stat()
+            guard fstat(fd, &st) == 0 else { close(fd); throw UnsafeEngineFile(path: shownEntry, problem: "cannot be inspected") }
+            return (fd, st)
+        }
+
         /// The names in it (without `.` and `..`).
         func names() throws -> [String] { try EngineFiles.entryNames(fd: fd, shown: shown.path) }
+
+        /// The names in it, stopping right after `limit` names or right after the name that takes their summed UTF-8 bytes
+        /// past `byteLimit` (a caller bounding a walk sees the overflow and refuses).
+        func names(limit: Int, byteLimit: Int) throws -> [String] {
+            guard let names = DirectoryListing.names(fd: fd, limit: limit, byteLimit: byteLimit) else {
+                throw UnsafeEngineFile(path: shown.path, problem: "cannot be listed")
+            }
+            return names
+        }
 
         /// Removes `name` from it (`EngineFiles.removeEntry`).
         func remove(_ name: String) throws {
@@ -884,7 +937,7 @@ public enum EngineFiles {
         #if canImport(Darwin)
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
-        return String(cString: buffer)
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         #else
         return resolved("/proc/self/fd/\(fd)")
         #endif

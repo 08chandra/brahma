@@ -113,9 +113,18 @@ extension Store {
         }
     }
 
-    static func keyPrefix(slug: String) -> String {
+    /// The company's item key prefix: up to 5 letters and digits of its slug, uppercased (`ITEM` when none). A prefix that
+    /// is a bare ref form (`IndustryPack.reservedKeyPrefixes`: `A`, `AR`, `F`) gets an `X` (`AX`, `ARX`, `FX`), so `A-<n>`,
+    /// `AR-<n>` and `F-<n>` always mean an ask, an artifact and a resource. Items stored before keep their keys (ML's
+    /// `item:<KEY>` still reaches them).
+    public static func keyPrefix(slug: String) -> String {
         let letters = String(slug.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.uppercased().prefix(5))
-        return letters.isEmpty ? "ITEM" : letters
+        let derived = letters.isEmpty ? "ITEM" : letters
+        let prefix = IndustryPack.reservedKeyPrefixes.contains(derived) ? derived + "X" : derived
+        guard (try? IndustryPack.validateKeyPrefix(prefix, pack: "company")) != nil else {
+            preconditionFailure("derived a reserved item key prefix \(prefix)")
+        }
+        return prefix
     }
 
     /// The agent holding the item's lease, if any.
@@ -155,8 +164,9 @@ extension Store {
         if draft.intensity != .auto,
            let d = WorkPolicy.intensityDenial(draft.intensity, actor: actor.id, actorKind: actor.kind) { throw WorkError.forbidden(d) }
 
-        let number = (try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(number), 0) + 1 FROM workItem WHERE companyId = ?",
-                                       arguments: [companyId])) ?? 1
+        // Ruling 50: from the company's item counter, never a number a removed item had.
+        let number = try Store.nextRefNumber(db: db, companyId: companyId, kind: .item, floor: try Int.fetchOne(db, sql:
+            "SELECT COALESCE(MAX(number), 0) FROM workItem WHERE companyId = ?", arguments: [companyId]) ?? 0)
         var item = WorkItem(
             id: UUID().uuidString, companyId: companyId, number: number, key: "\(Self.keyPrefix(slug: company.slug))-\(number)",
             type: draft.type, title: title, description: description, acceptanceCriteria: criteria, checkSpec: checkSpec,
@@ -653,11 +663,14 @@ extension Store {
     @discardableResult
     func recordItemEvent(db: Database, item: WorkItem, actor: String, kind: WorkEventKind, text: String,
                          alsoNotify: [String] = [], alsoNotifyRole: NoticeRecipientRole = .other,
-                         assigneeRole: NoticeRecipientRole = .owner, onlyAlsoNotify: Bool = false, now: Date) throws -> WorkItemEvent {
+                         assigneeRole: NoticeRecipientRole = .owner, onlyAlsoNotify: Bool = false, sourceMessageId: String? = nil,
+                         taintedOverride: Bool? = nil, now: Date) throws -> WorkItemEvent {
         let text = try redact(text)
         let active = try Self.activeNow(db: db, companyId: item.companyId)
+        // Plan C Task C5b (I-2): an event that relays tainted content (an owner comment on a tainted live diff) carries that taint.
         var event = WorkItemEvent(id: nil, companyId: item.companyId, itemId: item.id, actorId: actor, kind: kind, text: text,
-                                  createdAt: now, createdActive: active, taintedOrigin: try writesTainted(db: db, actorId: actor))
+                                  createdAt: now, createdActive: active, taintedOrigin: try taintedOverride ?? writesTainted(db: db, actorId: actor),
+                                  sourceMessageId: sourceMessageId)
         try event.insert(db)
         guard let eventId = event.id else { throw StoreError.notFound }
         // S21: a claim or a submission by a tainted session marks the item (its worktree is the tainted session's work).

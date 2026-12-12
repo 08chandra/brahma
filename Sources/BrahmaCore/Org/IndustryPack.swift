@@ -7,8 +7,13 @@ public enum CompanyToolNames {
     public static let memory = ["search_memory", "recall", "remember"]
     /// Plan ML's handbook tools: every role gets them too.
     public static let kb = ["search_kb", "kb_read", "kb_write"]
+    /// Plan C Task C3b's collab tools: every role gets them (part of `base`). Plan C Task C4a adds `search`.
+    /// Plan C Task C4c adds `show` (refs to the owner's preview, cited).
+    public static let collab = ["share", "open_ref", "search", "show"]
+    /// Plan C Task C4c: served only to the concierge identity (`brahma mcp --agent concierge`), never in a role's list.
+    public static let concierge = ["find_refs"]
     public static let base = ["post_message", "send_dm", "read_channel", "list_channels", "list_agents", "create_channel", "set_blocked"]
-        + memory + kb
+        + memory + kb + collab
     public static let work = ["list_work", "show_work_item", "create_work_item", "update_work_item", "link_dependency",
                               "comment_work_item", "claim_lease", "release_lease", "submit_for_review", "write_handoff",
                               "propose_decision", "request_from_owner", "escalate_decision", "request_mode",
@@ -22,10 +27,11 @@ public enum CompanyToolNames {
     /// Plan 4a's design tool (registered by Task 6): the designer, the architect and every executive have it.
     public static let design = ["publish_artifact"]
     /// Review turns only, regardless of role. `create_work_item` files follow-ups instead of blocking on mechanical fixes.
-    public static let review = ["show_work_item", "comment_work_item", "create_work_item", "review"]
+    /// Plan C Task C5b adds `show`, so a reviewer can put the diff in front of the owner.
+    public static let review = ["show_work_item", "comment_work_item", "create_work_item", "review", "show"]
     /// Audit turns only (9c), regardless of role: the verdict on each auto-merge of the turn's batch.
     public static let audit = ["audit"]
-    public static var all: [String] { base + work + lead + executive + ops + design + ["review"] + audit }
+    public static var all: [String] { base + work + lead + executive + ops + design + ["review"] + audit + concierge }
 }
 
 public struct RoleTemplate: Codable, Equatable, Sendable {
@@ -246,6 +252,17 @@ public struct IndustryPack: Codable, Equatable, Sendable {
     public func itemType(_ id: String) -> ItemTypeDef? { itemTypes.first { $0.id == id } }
     public func rolesCovering(_ id: String) -> [String] {
         roles.filter { $0.id == id || $0.covers.contains(id) }.map(\.id)
+    }
+
+    /// Item key prefixes a team or company may not take: the bare ref forms `A-<n>` (ask), `AR-<n>` (artifact) and `F-<n>`
+    /// (resource) of ML's `MemoryRefs` and Collab's `RefGrammar` (Plan C Task C1b).
+    public static let reservedKeyPrefixes: Set<String> = ["A", "AR", "F"]
+
+    /// Refuses a reserved item key prefix (`reservedKeyPrefixes`) with `PackError.invalid(pack:, reason:)`.
+    public static func validateKeyPrefix(_ prefix: String, pack: String) throws {
+        if reservedKeyPrefixes.contains(prefix.uppercased()) {
+            throw PackError.invalid(pack: pack, reason: "key prefixes A, AR and F are reserved")
+        }
     }
 
     /// Warnings `validate()` never fails on: unknown or legacy extension refs (Task 5a).

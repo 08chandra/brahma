@@ -37,6 +37,11 @@ extension Store {
             return (.agent(requester.id), [requester.id])
         case .library, .cli:
             return (.company, nil)
+        case .thread(let rootId):
+            // Plan C Task C5: the conversation's agent members at drop time (a DM: its agent, as `.dm(handle:)`).
+            let (_, channel, dmAgent) = try threadDrop(db, companyId: companyId, rootId: rootId)
+            if let dmAgent { return (.agent(dmAgent.id), [dmAgent.id]) }
+            return (.channel(channel.id), try channelAgentIds(db, channelId: channel.id, companyId: companyId))
         }
     }
 
@@ -92,7 +97,8 @@ extension Store {
     @discardableResult
     public func addResources(companyId: String, plan: DropPlan, drop: ResourceDrop, contentVault: ContentVault,
                              secretVault: any SecretVault, knownValues: [(name: String, value: String)], paths: BrahmaPaths,
-                             now: Date = Store.now()) throws -> [Resource] {
+                             now: Date = Store.now(), owner: OwnerPrincipal) throws -> [Resource] {
+        try ProcessRole.refuseInAgentProcess()  // final wave B1: an owner drop (it may answer a file request)
         guard !plan.items.isEmpty else { throw ResourceError.invalid("there is nothing to add") }
         guard contentVault.paths == paths else { throw ResourceError.invalid("the vault belongs to another data home") }
         guard let company = try company(id: companyId) else { throw ResourceError.notFound("no such company") }
@@ -123,10 +129,16 @@ extension Store {
 
         // 4. The rows as planned (numbers, trust, kinds), and the announcement they make: everyone that exact text reaches
         //    (the context's recipients and every @handle in it) must read the drop in full, checked before anything is copied.
-        let dbMax = try writer.read { db in
-            try Int.fetchOne(db, sql: "SELECT MAX(number) FROM resource WHERE companyId = ?", arguments: [companyId]) ?? 0
+        // Ruling 50: the drop's numbers, previewed from the company's counter (never one a removed resource had); they are taken
+        // in the rows' transaction (step 6), which refuses if another add took them meanwhile.
+        let vaultHighest = try contentVault.highestNumber(companyId: companyId)
+        let numberFloor = try writer.read { db in
+            max(vaultHighest, try Int.fetchOne(db, sql: "SELECT MAX(number) FROM resource WHERE companyId = ?", arguments: [companyId]) ?? 0)
         }
-        var next = max(dbMax, try contentVault.highestNumber(companyId: companyId)) + 1
+        let firstNumber = try writer.read { db in
+            try Store.peekRefNumber(db: db, companyId: companyId, kind: .resource, floor: numberFloor)
+        }
+        var next = firstNumber
         func trust(_ provenance: Provenance, _ tainted: Bool, _ reason: String?) -> (String, Bool, String?, Date?) {
             switch drop.trust {
             case .vouched: (Provenance.owner.raw, false, nil, now)
@@ -229,6 +241,9 @@ extension Store {
         }
         do {
             try writer.write { db in
+                let taken = try Store.nextRefNumber(db: db, companyId: companyId, kind: .resource, floor: max(numberFloor, try Int.fetchOne(db, sql:
+                    "SELECT MAX(number) FROM resource WHERE companyId = ?", arguments: [companyId]) ?? 0), count: rows.count)
+                guard taken == firstNumber else { throw ResourceError.conflict("another add took these numbers meanwhile; add the files again") }
                 for r in rows { try r.insert(db) }
                 for r in rows { try ingestResource(db: db, r, text: texts[r.number], now: now) }
                 let label = try Self.scopeLabel(db: db, resolved.scope, companyId: companyId)
@@ -269,7 +284,8 @@ extension Store {
 
         // 8. Announcement, after commit.
         let text = Self.announcement(rows: rows, folder: folder, message: drop.message, refsOnly: refsOnly)
-        let posted = announce(text, drop: drop, resolved: resolved, companyId: companyId, refs: rows.map(\.ref), now: now)
+        let posted = announce(text, drop: drop, resolved: resolved, companyId: companyId, refs: rows.map(\.ref),
+                              top: rows.filter { $0.parentId == nil }.map(\.number), now: now, owner: owner)
         if let posted { for i in rows.indices { rows[i].messageId = posted.id; rows[i].channelId = posted.channelId } }
         recordAfterCommit(companyId: companyId, rows: rows, mirrored: mirrored, posted: posted, now: now)
         do {
@@ -290,7 +306,8 @@ extension Store {
     /// is stored, and its host and path are indexed as the title. Trust: owner, unless marked untrusted. Announced like files.
     @discardableResult
     public func addLink(companyId: String, url raw: String, drop: ResourceDrop, contentVault: ContentVault,
-                        now: Date = Store.now()) throws -> Resource {
+                        now: Date = Store.now(), owner: OwnerPrincipal) throws -> Resource {
+        try ProcessRole.refuseInAgentProcess()  // final wave B1: an owner drop (it may answer a file request)
         let url = try ResourceIntake.link(raw)
         guard try company(id: companyId) != nil else { throw ResourceError.notFound("no such company") }
         let shown = Self.linkShown(url)
@@ -312,12 +329,12 @@ extension Store {
         let refsOnly = Self.refsOnly(drop)
         // Everyone the announcement reaches must read the link: checked on that exact text before anything is written.
         try writer.read { db in
-            link.number = try highest(db) + 1
+            link.number = try Store.peekRefNumber(db: db, companyId: companyId, kind: .resource, floor: try highest(db))
             let preview = Self.announcement(rows: [link], folder: nil, message: drop.message, refsOnly: refsOnly)
             try checkRecipients(db: db, companyId: companyId, drop: drop, resolved: resolved, announcement: preview)
         }
         try writer.write { db in
-            link.number = try highest(db) + 1
+            link.number = try Store.nextRefNumber(db: db, companyId: companyId, kind: .resource, floor: try highest(db))
             try link.insert(db)
             try ingestResource(db: db, link, text: nil, now: now)
             let label = try Self.scopeLabel(db: db, resolved.scope, companyId: companyId)
@@ -326,7 +343,8 @@ extension Store {
                               text: try redact("You added \(Self.linkTag(link.ref)) (\(label))"), createdAt: now).insert(db)
         }
         let text = Self.announcement(rows: [link], folder: nil, message: drop.message, refsOnly: refsOnly)
-        let posted = announce(text, drop: drop, resolved: resolved, companyId: companyId, refs: [link.ref], now: now)
+        let posted = announce(text, drop: drop, resolved: resolved, companyId: companyId, refs: [link.ref], top: [link.number], now: now,
+                              owner: owner)
         if let posted { link.messageId = posted.id; link.channelId = posted.channelId }
         recordAfterCommit(companyId: companyId, rows: [link], mirrored: [:], posted: posted, now: now)
         do { return try resource(companyId: companyId, number: link.number) ?? link } catch {
@@ -389,7 +407,8 @@ extension Store {
     /// start and its orientation may be listed twice (a repeat is safer than a silent miss). The running turn, whose
     /// orientation this is, has no `endedAt` yet and is not the previous one. A tainted row (or a
     /// file of a tainted folder) shows no name: `- F-<n> · (untrusted) · <kind> — recall(ref: "F-<n>")`; a link never shows
-    /// its address: `- F-<n> · link — recall(ref: "F-<n>")`.
+    /// its address: `- F-<n> · link — recall(ref: "F-<n>")`. A copy an agent's share made (`addedVia = share`: a private
+    /// snapshot, a redacted copy) is never listed: it is not the owner's, and its share message delivers it (C3b fix round 1).
     func newResourceLines(agent: Agent) throws -> [String] {
         try writer.read { db in
             // Review and audit turns build no orientation, so they never start the window.
@@ -398,7 +417,7 @@ extension Store {
                 """, arguments: [agent.id]) ?? agent.createdAt
             let rows = try Resource.fetchAll(db, sql: """
                 SELECT * FROM resource WHERE companyId = ? AND createdAt > ? AND purgedAt IS NULL AND removedAt IS NULL
-                  AND secretScan != 'flagged' ORDER BY number
+                  AND secretScan != 'flagged' AND addedVia != 'share' ORDER BY number
                 """, arguments: [agent.companyId, since])
             guard !rows.isEmpty else { return [] }
             let ctx = try ReaderContext.load(db: db, catalog: catalog, companyId: agent.companyId, reader: .agent(agent.id))
@@ -451,6 +470,57 @@ extension Store {
     // MARK: Helpers
 
     static let inboxRefusal = "drop files on a question from an agent"
+    /// Plan C Task C5: a `.thread` drop whose root is missing, another company's, or in a conversation the owner can't post in.
+    static let threadRefusal = "drop files in a thread of a channel or of your DM with an agent"
+
+    /// Plan C Task C5: a `.thread` drop's root (a reply's id joins its root), its channel, and the agent of the owner's DM when
+    /// the thread is in one. Only a channel or the owner's own DM with an agent of this company (`ThreadError` → the refusal).
+    static func threadDrop(_ db: Database, companyId: String, rootId: String) throws -> (root: Message, channel: Channel, dmAgent: Agent?) {
+        guard let id = threadMessageId(rootId),
+              let target = try Message.fetchOne(db, sql: "SELECT * FROM message WHERE companyId = ? AND id = ?", arguments: [companyId, id])
+        else { throw ResourceError.invalid(threadRefusal) }
+        let root = try target.parentId.map {
+            try Message.fetchOne(db, sql: "SELECT * FROM message WHERE companyId = ? AND id = ?", arguments: [companyId, $0])
+        } ?? target
+        guard let root, let channel = try Channel.fetchOne(db, sql: "SELECT * FROM channel WHERE companyId = ? AND id = ?",
+                                                           arguments: [companyId, root.channelId]) else {
+            throw ResourceError.invalid(threadRefusal)
+        }
+        guard channel.kind == .dm else { return (root, channel, nil) }
+        let members = try String.fetchAll(db, sql: "SELECT member FROM channelMember WHERE channelId = ?", arguments: [channel.id])
+        let agents = members.filter { $0 != "owner" }
+        guard members.contains("owner"), members.count == 2, agents.count == 1,
+              let agent = try Agent.fetchOne(db, key: agents[0]), agent.companyId == companyId else {
+            throw ResourceError.invalid(threadRefusal)
+        }
+        return (root, channel, agent)
+    }
+
+    /// Plan C Task C5: posts an owner drop's announcement (`post`, in its transaction) as the drop's `kind = share` message, with
+    /// one `messageRef` row (`inline = 0`, resolved for the owner) per top-level ref, then the text's other chips. The rows are
+    /// built before the write; a ref that no longer resolves in full for the owner fails the post (nothing is half-written).
+    private func postShare(_ text: String, companyId: String, top: [Int], channelId: String?, now: Date,
+                           post: (Database, [MessageRef], Int) throws -> Message) throws -> Message {
+        var rows: [MessageRef] = []
+        for n in top {
+            let id = UUID().uuidString
+            let r = try resolveDetailed(WorkRef(kind: .resource, id: String(n)), reader: .owner, companyId: companyId, messageRefId: id)
+            guard r.resolved.visibility == .full, let subject = r.subject else { throw ResourceError.notFound("no resource F-\(n)") }
+            rows.append(try Self.refRow(id: id, companyId: companyId, pinned: r.pinned, subject: subject, resolved: r.resolved,
+                                        inline: false, now: now))
+        }
+        let shared = Set(rows.map(\.canonical))
+        let inline = try inlineRefs(companyId: companyId, sender: .owner, text: text, channelId: channelId).filter { !shared.contains($0.canonical) }
+        return try writer.write { db in
+            let message = try post(db, inline, rows.count)
+            for (i, var row) in rows.enumerated() {
+                row.messageId = message.id
+                row.position = i
+                try row.insert(db)
+            }
+            return message
+        }
+    }
 
     /// A drop's scope, reader set and context, checked against the company.
     struct ResolvedDrop {
@@ -460,6 +530,8 @@ extension Store {
         var channelId: String?
         var askId: String?
         var itemId: String?
+        /// Plan C Task C5: a `.thread` drop's root message.
+        var threadRootId: String? = nil
     }
 
     /// The drop's scope, reader set and context, checked against the company (who the announcement reaches is checked
@@ -496,6 +568,10 @@ extension Store {
             resolved.itemId = try Self.resourceItem(db, companyId: companyId, id: id).id
         case .inbox(let askId):
             resolved.askId = try Self.dropAsk(db, companyId: companyId, askId: askId).ask.id
+        case .thread(let rootId):
+            let (root, channel, _) = try Self.threadDrop(db, companyId: companyId, rootId: rootId)
+            resolved.channelId = channel.id
+            resolved.threadRootId = root.id
         }
         return resolved
     }
@@ -526,6 +602,10 @@ extension Store {
         case .inbox(let askId):
             recipients.insert(try Self.dropAsk(db, companyId: companyId, askId: askId).requester.id)
             refusal = ""
+        case .thread(let rootId):
+            let (_, channel, dmAgent) = try Self.threadDrop(db, companyId: companyId, rootId: rootId)
+            recipients.formUnion(try Self.channelAgentIds(db, channelId: channel.id, companyId: companyId))
+            refusal = dmAgent.map { "@\($0.name)" } ?? "#\(channel.name)"
         }
         for handle in MessageRouter.mentions(in: announcement) where handle != "owner" {
             if let id = try String.fetchOne(db, sql: "SELECT id FROM agent WHERE companyId = ? AND name = ?", arguments: [companyId, handle]) {
@@ -543,9 +623,10 @@ extension Store {
         }
     }
 
-    /// A pending `info` question from an agent of this company (the only thing an Inbox drop may answer), and its requester.
+    /// A pending `info` question from an agent of this company, or (Plan C Task C5) its pending file request
+    /// (`FileRequests.isFileRequest`): the only things an Inbox drop may answer; and its requester.
     private static func dropAsk(_ db: Database, companyId: String, askId: String) throws -> (ask: Ask, requester: Agent) {
-        guard let ask = try Ask.fetchOne(db, key: askId), ask.companyId == companyId, ask.kind == .info,
+        guard let ask = try Ask.fetchOne(db, key: askId), ask.companyId == companyId, ask.kind == .info || FileRequests.isFileRequest(ask),
               ask.status == .pendingOwner, let requester = try Agent.fetchOne(db, key: ask.requesterId),
               requester.companyId == companyId
         else { throw ResourceError.invalid(inboxRefusal) }
@@ -613,9 +694,15 @@ extension Store {
     }
 
     /// Delivers the announcement by context, each through its own transaction (after the rows committed). Returns the posted
-    /// message for a DM or a channel. A failure is traced, never thrown: the resources are already added.
+    /// message for a DM, a channel, a thread or a file request. A failure is traced, never thrown: the resources are already
+    /// added.
+    ///
+    /// Plan C Task C5: in a DM, a channel or a thread (a reply to its root), and as the answer to an agent's file request
+    /// (`ownerAnswer`, its text led by `provided F-<n>…`), the announcement is the drop's one `kind = share` message: posted
+    /// with a `messageRef` row (`inline = 0`) for each top-level ref (`top`, resolved for the owner) in the same transaction,
+    /// and the text's other chips after them. No second message is ever posted.
     private func announce(_ text: String, drop: ResourceDrop, resolved: ResolvedDrop, companyId: String, refs: [String],
-                          now: Date) -> Message? {
+                          top: [Int] = [], now: Date, owner: OwnerPrincipal) -> Message? {
         let router = MessageRouter(store: self)
         do {
             // The recipients again, on exactly the text delivered (its sizes and mirror paths are final only now).
@@ -624,11 +711,40 @@ extension Store {
             }
             switch drop.context {
             case .dm(let handle):
-                return try router.sendDM(companyId: companyId, from: .owner, to: handle, text: text, now: now)
+                return try postShare(text, companyId: companyId, top: top, channelId: nil, now: now) { db, inline, first in
+                    try router.sendDM(db: db, companyId: companyId, from: .owner, to: handle, text: text, now: now, kind: .share,
+                                      inline: inline, firstInlinePosition: first)
+                }
             case .channel(let name):
-                return try router.post(companyId: companyId, channel: name, from: .owner, text: text, now: now)
+                return try postShare(text, companyId: companyId, top: top, channelId: resolved.channelId, now: now) { db, inline, first in
+                    try router.post(db: db, companyId: companyId, channel: name, from: .owner, text: text, now: now, kind: .share,
+                                    inline: inline, firstInlinePosition: first).message
+                }
+            case .thread:
+                guard let rootId = resolved.threadRootId, let channelId = resolved.channelId else { throw ResourceError.invalid(Self.threadRefusal) }
+                return try postShare(text, companyId: companyId, top: top, channelId: channelId, now: now) { db, inline, first in
+                    let (_, channel, dmAgent) = try Self.threadDrop(db, companyId: companyId, rootId: rootId)
+                    guard channel.id == channelId else { throw ResourceError.invalid(Self.threadRefusal) }
+                    if let dmAgent {
+                        return try router.sendDM(db: db, companyId: companyId, from: .owner, to: dmAgent.name, text: text, now: now,
+                                                 replyTo: rootId, kind: .share, inline: inline, firstInlinePosition: first)
+                    }
+                    return try router.post(db: db, companyId: companyId, channel: channel.name, from: .owner, text: text, now: now,
+                                           replyTo: rootId, kind: .share, inline: inline, firstInlinePosition: first).message
+                }
             case .inbox(let askId):
-                _ = try ownerAnswer(askId: askId, text: text, now: now)
+                if let ask = try writer.read({ db in try Ask.fetchOne(db, key: askId) }), ask.companyId == companyId,
+                   FileRequests.isFileRequest(ask) {
+                    let answer = FileRequests.providedText(refs: top.map { "F-\($0)" }) + "\n" + text
+                    return try postShare(answer, companyId: companyId, top: top, channelId: nil, now: now) { db, inline, first in
+                        guard let message = try ownerAnswer(db: db, askId: askId, text: answer, kind: .share, inline: inline,
+                                                            firstInlinePosition: first, owner: owner, now: now).message else {
+                            throw ResourceError.invalid(Self.inboxRefusal)
+                        }
+                        return message
+                    }
+                }
+                _ = try ownerAnswer(askId: askId, text: text, now: now, owner: owner)
             case .item(let id):
                 _ = try commentWorkItem(id: id, by: .owner, text: text, now: now)
             case .library, .cli:

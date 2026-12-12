@@ -6,6 +6,9 @@ public enum TurnOutcome: String, Codable, Sendable { case inProgress, succeeded,
 /// What a turn is for. Stored on the turn (a notice-only turn is stored `notice`) and used by `ModelContext`.
 public enum TurnKind: String, Codable, CaseIterable, Sendable, Equatable, DatabaseValueConvertible {
     case work, review, audit, notice, plan
+    /// Plan C Task C4c: an itemless turn that answers the owner's show request(s) only (`ShowTurnCaps`); the rest of the
+    /// agent's inbox waits for its next ordinary turn.
+    case show
 
     /// Kinds that look at finished work: they run clean-context, with no `Task`/`Agent`/`Workflow` tools.
     public var isReview: Bool { self == .review || self == .audit }
@@ -76,6 +79,8 @@ public struct Turn: Codable, Equatable, Sendable, FetchableRecord, PersistableRe
 /// is Plan ML's (owner resources added, vouched, rescoped or purged); `merge` is Plan 4a's (the merge queue landed an item).
 public enum ActivityKind: String, Codable, Sendable {
     case stateChanged, message, toolUse, turnStarted, turnFinished, usage, error, work, approval, preview, release, resource, merge
+    /// Plan C: shares, access decisions and refusals (vouches, purges), exports and show requests.
+    case share, access, export, show
 }
 
 public struct ActivityEvent: Codable, Equatable, Sendable, FetchableRecord, PersistableRecord {

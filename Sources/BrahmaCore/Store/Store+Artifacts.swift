@@ -256,6 +256,7 @@ extension Store {
     /// Deletes an artifact (owner only): its row, its memory doc (`removeMemoryDoc`) and its copy, which is removed by
     /// descriptor, never through a link.
     public func deleteArtifact(id: String, by sender: Sender, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28)
         guard case .owner = sender else { throw WorkError.forbidden(ArtifactMessages.ownerDeletes) }
         let artifact: Artifact = try writer.write { db in
             guard let a = try Artifact.fetchOne(db, key: id) else { throw WorkError.notFound("no such artifact") }
@@ -321,7 +322,8 @@ extension Store {
         let rows = try Int.fetchOne(db, sql: "SELECT MAX(number) FROM artifact WHERE companyId = ?", arguments: [companyId]) ?? 0
         let refs = try String.fetchAll(db, sql: "SELECT ref FROM memoryDoc WHERE companyId = ? AND source = ?",
                                        arguments: [companyId, MemorySource.artifact.rawValue])
-        return max(rows, refs.compactMap(Artifact.parseRef).max() ?? 0) + 1
+        // Ruling 50: from the company's counter, with those as its floor.
+        return try Store.nextRefNumber(db: db, companyId: companyId, kind: .artifact, floor: max(rows, refs.compactMap(Artifact.parseRef).max() ?? 0))
     }
 
     /// The resolved source: the workspace's real path, the source's, and the parts between them.

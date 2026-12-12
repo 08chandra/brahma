@@ -10,6 +10,7 @@ import Foundation
 /// (deny file-read* file-read-data (subpath "<each read workspace>/.brahma"))                                   ; final I1
 /// (allow file-read-metadata (literal "<each read workspace>/.brahma"))                                         ; final I1
 /// (allow file-read* file-read-data (subpath "<.brahma/each readableDotBrahma>") <policy entries in .brahma>)    ; final I1
+///     (`hiddenReads`, C5b-8: each is hidden the same way, its policy entries re-allowed, in these three rules)
 /// (deny file-read* file-read-data (subpath "<each protected>") (subpath "<each other company workspace>"))
 /// (deny file-write* (require-not (require-any (subpath "<each writable>") <toolchain writes>
 ///     (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))))
@@ -109,6 +110,10 @@ public enum SeatbeltProfile {
     /// Baseline paths are always resolved (they are the engine's own).
     public static func render(policy: SandboxPolicy, baseline: SandboxBaseline, proxyPort: UInt16?, marker: String? = nil,
                               resolvePolicyPaths: Bool = true) -> String {
+        if let confinement = policy.confined {
+            return renderConfined(confinement, readable: policy.readable.map { resolvePolicyPaths ? SandboxPath.resolve($0.path) : $0.path },
+                                  marker: marker)
+        }
         func r(_ url: URL) -> String { SandboxPath.resolve(url.path) }
         func checked(_ url: URL) -> String { resolvePolicyPaths ? r(url) : url.path }
         func subpath(_ p: String) -> String { "(subpath \(quote(p)))" }
@@ -152,7 +157,8 @@ public enum SeatbeltProfile {
 
         // Final review I1: in a company workspace the policy does read, its `.brahma` is read like a sandboxed turn reads it
         // (`SandboxScope.readableDotBrahma`): every other part (other agents' homes, labs and notes, extension review pages,
-        // `ext-try` copies, trash, plans, the engine's own places) is unreadable, whatever exists there now or later. A policy
+        // `ext-try` copies, trash, plans, the engine's own places, and since C5b-8 every item's worktree and progress file) is
+        // unreadable, whatever exists there now or later. A policy
         // entry inside `.brahma` keeps its own reads. `.brahma` itself stays stat-able (path walks), never listable. The
         // protected denies below still win over these re-allowances.
         var hidden: [String] = [], reallowed: [String] = [], statOnly: [String] = []
@@ -164,10 +170,19 @@ public enum SeatbeltProfile {
             reallowed += SandboxScope.readableDotBrahma.map { dot + "/" + $0 }
             reallowed += mine.filter { SandboxPath.isInside($0, dot) }
         }
+        // C5b-8 (FW-B2): what the policy hides inside trees it reads (a turn's `.git/worktrees`), the same way: the policy's
+        // own entries inside it stay readable.
+        for place in unique(policy.hiddenReads.map(checked)) {
+            hidden += [place, SandboxPath.resolve(place)]
+            statOnly.append(place)
+            reallowed += mine.filter { SandboxPath.isInside($0, place) && SandboxPath.key($0) != SandboxPath.key(place) }
+        }
         if !hidden.isEmpty {
             lines.append("(deny file-read* file-read-data " + unique(hidden).map(subpath).joined(separator: " ") + ")")
             lines.append("(allow file-read-metadata " + unique(statOnly).map { "(literal \(quote($0)))" }.joined(separator: " ") + ")")
-            lines.append("(allow file-read* file-read-data " + unique(reallowed).map(subpath).joined(separator: " ") + ")")
+            if !reallowed.isEmpty {
+                lines.append("(allow file-read* file-read-data " + unique(reallowed).map(subpath).joined(separator: " ") + ")")
+            }
         }
         let protected = unique(baseline.protected.map(\.path) + baseline.protected.map(r) + others)
         if !protected.isEmpty { lines.append("(deny file-read* file-read-data " + protected.map(subpath).joined(separator: " ") + ")") }
@@ -202,8 +217,12 @@ public enum SeatbeltProfile {
         if !protected.isEmpty { lines.append("(deny file-clone " + protected.map(subpath).joined(separator: " ") + ")") }
         if !hidden.isEmpty {
             // The hidden parts of `.brahma` (I1) are not clonable either.
-            lines.append("(deny file-clone (require-all (require-any " + unique(hidden).map(subpath).joined(separator: " ")
-                + ") (require-not (require-any " + unique(reallowed).map(subpath).joined(separator: " ") + "))))")
+            if reallowed.isEmpty {
+                lines.append("(deny file-clone " + unique(hidden).map(subpath).joined(separator: " ") + ")")
+            } else {
+                lines.append("(deny file-clone (require-all (require-any " + unique(hidden).map(subpath).joined(separator: " ")
+                    + ") (require-not (require-any " + unique(reallowed).map(subpath).joined(separator: " ") + "))))")
+            }
         }
         let engineHomes = unique(baseline.engineHomes.map(r))
         if !engineHomes.isEmpty {
@@ -250,6 +269,45 @@ public enum SeatbeltProfile {
             lines.append("(allow network-bind network-inbound " + ports.map { "(local ip \(quote("localhost:\($0)")))" }.joined(separator: " ") + ")")
             lines.append("(allow network-outbound " + ports.map { "(remote ip \(quote("localhost:\($0)")))" }.joined(separator: " ") + ")")
         }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The system places a confined run reads (and maps code from): the dynamic linker's and every framework's.
+    static let confinedSystemReads = ["/System", "/usr/lib", "/usr/share", "/Library/Apple", "/private/var/db/timezone"]
+
+    /// C2b fix round 3 (m-C): a deny-default profile for one engine helper (the PDF reader), written out in full (no system
+    /// profile imported):
+    /// - run only `confinement.executables` (round 4, R4-4: the helper itself, which `sandbox-exec` execs in place); no
+    ///   shell, no other program, no fork;
+    /// - read the system's libraries, frameworks and their data (`confinedSystemReads`), `/` and the few devices and
+    ///   files libSystem opens, the programs above, `confinement.readableFiles` and `listableDirectories` (the directory
+    ///   itself), and every tree in `readable`; stat only the ancestors of those paths;
+    /// - map code only from the system's frameworks and libraries and the programs above;
+    /// - write only `confinement.writableFiles` (none for the PDF reader: its output is the engine's pipe), `/dev/null`
+    ///   and its own descriptors;
+    /// - no network, no IPC, no mach service except the run's marker (`marker`), no signals but to itself.
+    static func renderConfined(_ confinement: SandboxConfinement, readable: [String], marker: String?) -> String {
+        func literal(_ p: String) -> String { "(literal \(quote(p)))" }
+        func subpath(_ p: String) -> String { "(subpath \(quote(p)))" }
+        var seen = Set<String>()
+        let programs = confinement.executables.map(\.path).filter { seen.insert($0).inserted }
+        let files = confinement.readableFiles.map(\.path) + confinement.listableDirectories.map(\.path)
+        let writes = confinement.writableFiles.map(\.path)
+        var lines = ["(version 1)", "(deny default)"]
+        if !programs.isEmpty { lines.append("(allow process-exec " + programs.map(literal).joined(separator: " ") + ")") }
+        lines.append("(allow signal (target self))")
+        lines.append("(allow sysctl-read)")
+        lines.append("(allow system-fcntl (fcntl-command F_ADDFILESIGS_RETURN F_CHECK_LV F_GETPATH))")
+        let ancestors = (programs + files + writes + readable).map { "(path-ancestors \(quote($0)))" }
+        lines.append("(allow file-read-metadata " + (["/private", "/private/var", "/private/tmp", "/private/etc", "/tmp", "/var", "/etc"].map(literal)
+            + ancestors).joined(separator: " ") + ")")
+        lines.append("(allow file-read* " + ([literal("/")] + confinedSystemReads.map(subpath)
+            + ["/private/etc/localtime", "/dev/urandom", "/dev/random"].map(literal)
+            + (programs + files).map(literal) + readable.map(subpath)).joined(separator: " ") + ")")
+        lines.append("(allow file-map-executable (subpath \"/System\") (subpath \"/usr/lib\") " + programs.map(literal).joined(separator: " ") + ")")
+        lines.append("(allow file-read-data file-write-data (literal \"/dev/null\") (subpath \"/dev/fd\"))")
+        if !writes.isEmpty { lines.append("(allow file-write* " + writes.map(literal).joined(separator: " ") + ")") }
+        if let marker { lines.append("(allow mach-lookup (global-name \(quote(marker))))") }
         return lines.joined(separator: "\n") + "\n"
     }
 

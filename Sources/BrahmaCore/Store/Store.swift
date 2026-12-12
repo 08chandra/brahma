@@ -38,17 +38,21 @@ public final class Store: Sendable {
     let gitLockTimeout = GitLockTimeout()
     let mergeRefProbe = MergeRefProbe()
     let journalProbe = JournalProbe()
+    /// Tests only: the git runner the ref code uses and a failing company read at a turn's end (Plan C2a).
+    let refHooks = RefHooks()
     /// How much output a plan-turn barrier git call may produce before the barrier fails closed (tests shrink it).
     let planBarrierOutputLimit = GitOutputLimit()
     /// Called inside the kill transaction of every agent (Plan 5-lite revokes grants, Plan 7 reassigns threads).
     let lifecycleObservers: [any AgentLifecycleObserver]
     /// Called inside the transaction that completes an item (`completeItem`). The outcome-facts observer is always first, the
-    /// episode recorder (Plan ML) second.
+    /// episode recorder (Plan ML) second, then Plan C's clearing of the item's tainted commits.
     let observers: [any WorkItemObserver]
     /// Secret values the engine knows, redacted from any agent- or tool-produced text before it is stored. Reloaded by
     /// `reloadRedactorIfNeeded(vault:)`; until its first complete load (when the database had secrets at open) every
     /// redacting write throws (`secretsHeld`, `SecretError.secretsNotLoaded`).
     public let redactor = Redactor()
+    /// C4a fix round 4 (Ruling 57): what this process last blanked each company's memory shadow for (`MemoryShadow.sync`).
+    let memoryShadowMemo = MemoryShadowMemo()
 
     /// How long a write waits for another connection's write lock (the engine, every agent's `brahma mcp`, the CLI and the app
     /// share one database) before it fails with "database is locked". SQLite's busy handler is not first-come-first-served:
@@ -60,7 +64,7 @@ public final class Store: Sendable {
                 observers: [any WorkItemObserver] = [], backupsDir: URL? = nil) throws {
         self.catalog = catalog
         self.lifecycleObservers = lifecycleObservers
-        self.observers = [OutcomeFactsObserver(catalog: catalog), EpisodeObserver(catalog: catalog)] + observers
+        self.observers = [OutcomeFactsObserver(catalog: catalog), EpisodeObserver(catalog: catalog), TaintedCommitObserver()] + observers
         dataHome = URL(fileURLWithPath: path).deletingLastPathComponent()
         var config = Configuration()
         config.busyMode = .timeout(Self.busyTimeout)
@@ -101,7 +105,7 @@ public final class Store: Sendable {
                  observers: [any WorkItemObserver]) throws {
         self.catalog = catalog
         self.lifecycleObservers = lifecycleObservers
-        self.observers = [OutcomeFactsObserver(catalog: catalog), EpisodeObserver(catalog: catalog)] + observers
+        self.observers = [OutcomeFactsObserver(catalog: catalog), EpisodeObserver(catalog: catalog), TaintedCommitObserver()] + observers
         dataHome = nil
         writer = queue
         try Migrations.migrator().migrate(writer)
@@ -280,8 +284,11 @@ public final class Store: Sendable {
 
     /// Whole-row update of the owner-editable fields. `mainCommit`, `pendingMainCommit` and `autoMergeCount` belong to the
     /// engine and are never overwritten from a copy; `autoMergeSmall` changes only through `setAutoMergeSmall` (which takes
-    /// back pending auto-approvals).
+    /// back pending auto-approvals) and `autonomy` only through `setAutonomy` (the owner principal): final wave B3, item 28 —
+    /// a copy's values for either are dropped, so this path can't bypass their guards. Owner only (interim agent-process refusal
+    /// until Plan S threads the principal).
     public func updateCompany(_ c: Company) throws {
+        try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             var kept = c
             let row = try Row.fetchOne(db, sql: """
@@ -293,6 +300,8 @@ public final class Store: Sendable {
             kept.autoMergeSmall = row?["autoMergeSmall"] ?? false
             // The sandbox settings change only through `updateSandbox` (validated); a copy never overwrites them.
             if let stored = try Company.fetchOne(db, key: c.id) {
+                // Item 28: the autonomy preset is `setAutonomy`'s alone (the owner principal).
+                kept.autonomy = stored.autonomy
                 kept.permissionProfile = stored.permissionProfile
                 kept.roleProfiles = stored.roleProfiles
                 kept.allowedDomains = stored.allowedDomains
@@ -322,6 +331,7 @@ public final class Store: Sendable {
 
     public func hire(companyId: String, name: String, role: String, model: String,
                      managerId: String? = nil, team: String? = nil) throws -> Agent {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): an owner's hire, never from an agent process
         try retirePreexistingLab(companyId: companyId, handle: name)
         do {
             return try writer.write { db in
@@ -381,6 +391,39 @@ public final class Store: Sendable {
         }
     }
 
+    /// Ruling C7a-1: the handles of the engine's own speakers (the owner, Brahma, its concierge), which no agent may take.
+    public static let reservedSpeakerHandles: Set<String> = ["concierge", "brahma", "owner"]
+
+    /// Whether `name` reads as a reserved speaker handle in any spelling: NFKC with case, width and accents folded, Cyrillic and
+    /// Greek lookalikes as Latin (`OwnerImpersonation.confusables`), `-`, `_`, `.`, spaces and format characters dropped, then
+    /// both it and the reserved handles reduced to one confusables skeleton (fix round 1, M-5): `1`, `l`, `|`, `!` and `i` are
+    /// one letter; so are `0`/`o`, `3`/`e`, `4`/`@`/`a`, `5`/`$`/`s`, `7`/`t`, `6`/`8`/`b`, `9`/`g`, `rn`/`m` and `vv`/`w`.
+    /// `concierge-helper` is not reserved; `сoncierge` (Cyrillic с) and `conc1erge` are.
+    public static func isReservedHandle(_ name: String) -> Bool {
+        let folded = name.precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        var latin = ""
+        for scalar in folded.unicodeScalars {
+            let mapped = OwnerImpersonation.confusables[scalar] ?? scalar
+            for ch in String(mapped).lowercased() {
+                if ch == "-" || ch == "_" || ch == "." || ch.isWhitespace || ch.unicodeScalars.allSatisfy({ $0.properties.generalCategory == .format }) {
+                    continue
+                }
+                latin.append(ch)
+            }
+        }
+        let shape = handleSkeleton(latin)
+        return reservedSpeakerHandles.contains { handleSkeleton($0) == shape }
+    }
+
+    /// One shape per group of characters that read alike in a handle (see `isReservedHandle`).
+    static func handleSkeleton(_ s: String) -> String {
+        let one: [Character: Character] = ["1": "i", "l": "i", "|": "i", "!": "i", "0": "o", "3": "e", "4": "a", "@": "a", "5": "s", "$": "s",
+                                           "7": "t", "6": "b", "8": "b", "9": "g"]
+        let mapped = String(s.map { one[$0] ?? $0 })
+        return mapped.replacingOccurrences(of: "rn", with: "m").replacingOccurrences(of: "vv", with: "w")
+    }
+
     /// `reserved` lets `applyOrg` and `fillVacancy` hire into a handle an open vacancy holds; everyone else is refused.
     static func hire(db: Database, companyId: String, name: String, role: String, model: String, managerId: String?,
                      team: String?, now: Date, honoringVacancy: Bool = false) throws -> Agent {
@@ -388,7 +431,9 @@ public final class Store: Sendable {
         guard handle != "owner", handle != "system", handle != "here", handle != "team",
               handle.range(of: "^[a-z0-9][a-z0-9_-]{0,31}$", options: .regularExpression) != nil,
               // `try-` names the owner's extension trials (10b, S29), never a team member.
-              !ExtensionTry.isReservedHandle(name)
+              !ExtensionTry.isReservedHandle(name),
+              // Ruling C7a-1: the engine's own speakers, in any spelling.
+              !isReservedHandle(name)
         else { throw StoreError.invalidName }
         if !honoringVacancy,
            try OrgVacancy.filter(Column("companyId") == companyId && Column("handle") == handle && Column("filledAt") == nil)

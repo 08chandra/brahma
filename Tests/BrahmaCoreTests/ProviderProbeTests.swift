@@ -199,12 +199,13 @@ import GRDB
     }
 
     /// Fix round 1, M2: a last pin over every report line, whatever wrote it (a future line that bypasses the token step).
-    @Test func finalPinCoversEveryLine() {
+    @Test func finalPinCoversEveryLine() throws {
         let token = Self.token
         let lines = ["PASS  a: fine", "NOTE  b: leaked \(token) here", "plan:\n  env X=\(token)"]
         let sealed = ProviderProbe.seal(lines, token: token, redactor: Redactor())
         #expect(sealed.count == lines.count)
         #expect(!sealed.joined(separator: "\n").contains(token), "\(sealed)")
+        try #require(sealed.count > 1)
         #expect(sealed[1].contains("[redacted VERCEL_TOKEN]"), "\(sealed)")
         #expect(sealed[0] == "PASS  a: fine")
         // No token known (refused before it was read): the store's redactor still applies.

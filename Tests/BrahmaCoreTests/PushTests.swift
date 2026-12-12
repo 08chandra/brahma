@@ -111,7 +111,7 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
         try r.store.notifyOwner(companyId: r.company.id, title: "Agent wrote this", body: "and this")
         await r.dispatcher.tick(now: noon)
         let sent = r.channel.sent
-        #expect(sent.count == 1)
+        try #require(sent.count == 1)
         let all = sent.map { $0.title + "\n" + $0.body }.joined()
         #expect(!all.contains("SECRET") && !all.contains("evil") && !all.contains("Agent wrote") && !all.contains("and this"))
         #expect(sent[0].body == "Brahma: 1 thing needs you" || sent[0].body == "Brahma: 2 things need you")
@@ -151,7 +151,27 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
         await r.dispatcher.tick(now: noon)
         let body = try #require(r.channel.sent.first).body
         #expect(!body.contains("sk_live_abcdef123456"))
-        #expect(body.contains("redacted"))
+        // Final wave B4, item 6: the title is the owner-shown string (gated whole), not a redacted copy of the stored text.
+        #expect(body == FileRequestCard.withheld, Comment(rawValue: body))
+    }
+
+    /// Final wave B4, item 6: a title holding a form the redactor does not rewrite (the value's hex) is withheld as well, and a
+    /// title holding the value split by invisible characters too; a clean title still leaves in titles mode.
+    @Test func titlesHoldingAnEncodedValueAreWithheld() async throws {
+        let r = try rig(detail: .titles)
+        let value = "zq8-plain-" + "token-77"
+        try r.store.setSecret(companyId: r.company.id, name: "PAY_TOKEN", value: value, isTest: false, vault: r.vault)
+        _ = try r.store.reloadRedactorIfNeeded(vault: r.vault)
+        let hex = value.utf8.map { String(format: "%02x", $0) }.joined()
+        let a = try ask(r, "pay with a-title")
+        try await r.store.writer.write { try $0.execute(sql: "UPDATE ask SET title = ? WHERE id = ?", arguments: ["pay \(hex) now", a.id]) }
+        await r.dispatcher.tick(now: noon)
+        let body = try #require(r.channel.sent.first).body
+        #expect(body == FileRequestCard.withheld && !body.contains(hex), Comment(rawValue: body))
+        let r2 = try rig(detail: .titles)
+        try ask(r2, "pay the vendor")
+        await r2.dispatcher.tick(now: noon)
+        #expect(try #require(r2.channel.sent.first).body == "pay the vendor")
     }
 
     // MARK: Urgency, quiet hours, coalescing, cap
@@ -162,7 +182,7 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
         try ask(r, "normal one")
         try urgentNotice(r)
         await r.dispatcher.tick(now: night)
-        #expect(r.channel.sent.count == 1)
+        try #require(r.channel.sent.count == 1)
         #expect(r.channel.sent[0].priority == .urgent)
         // An engineAlert ask is always urgent; a blocked count of 3 makes a normal ask urgent (the plan, pure).
         let a = try ask(r, "x")
@@ -198,17 +218,17 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
         let late = try ask(r, "later")
         r.awake.advance(120)
         await r.dispatcher.tick(now: noon)
-        #expect(r.channel.sent.count == 1)
+        try #require(r.channel.sent.count == 1)
         try urgentNotice(r)
         await r.dispatcher.tick(now: noon)
         #expect(r.channel.sent.count == 2 && r.channel.sent[1].priority == .urgent)
         // 300 awake seconds after the last normal push (at 270 it still waits) the held one goes.
         r.awake.advance(150)
         await r.dispatcher.tick(now: noon)
-        #expect(r.channel.sent.count == 2)
+        try #require(r.channel.sent.count == 2)
         r.awake.advance(40)
         await r.dispatcher.tick(now: noon)
-        #expect(r.channel.sent.count == 3)
+        try #require(r.channel.sent.count == 3)
         #expect(r.channel.sent[2].body == "Acme: decision approval waiting")
         #expect(try pushedAt(r, late) != nil)
     }
@@ -221,7 +241,7 @@ final class RecordingTransport: PushTransport, @unchecked Sendable {
             await r.dispatcher.tick(now: noon)
         }
         // 30 pushes, then one "more waiting" push, then silence.
-        #expect(r.channel.sent.count == 31)
+        try #require(r.channel.sent.count == 31)
         #expect(r.channel.sent.prefix(30).allSatisfy { $0.priority == .urgent })
         #expect(r.channel.sent[30].body == PushDispatcher.capNotice)
         #expect(try r.store.duePushNotices().count == 2, "the held ones stay due")
@@ -498,7 +518,7 @@ extension PushTests {
         let a = try ask(r, "urgent agent words")
         try await r.store.writer.write { try $0.execute(sql: "UPDATE ask SET kind = ? WHERE id = ?", arguments: [AskKind.engineAlert.rawValue, a.id]) }
         await r.dispatcher.tick(now: noon)
-        #expect(r.channel.sent.count == 2)
+        try #require(r.channel.sent.count == 2)
         #expect(!r.channel.sent[1].body.contains("urgent agent") && r.channel.sent[1].body == "Acme: engine alert waiting")
     }
 

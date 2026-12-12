@@ -8,6 +8,8 @@ import BrahmaAppModel
 struct AccessCardView: View {
     let model: AppModel
     let card: AccessCard
+    /// Rulings FW-B6-2/3: the gated copy (Inbox or ref body) withholds the value or role: no Approve or Deny, only the notice.
+    let readOnly: Bool
     @State private var scope: GrantScope
     @State private var duration: GrantDuration
     @State private var note = ""
@@ -15,9 +17,10 @@ struct AccessCardView: View {
     @State private var showDeny = false
     @State private var busy = false
 
-    init(model: AppModel, card: AccessCard) {
+    init(model: AppModel, card: AccessCard, readOnly: Bool = false) {
         self.model = model
         self.card = card
+        self.readOnly = readOnly
         _scope = State(initialValue: card.scope)
         _duration = State(initialValue: card.duration)
     }
@@ -39,6 +42,16 @@ struct AccessCardView: View {
                 Spacer(minLength: 0)
             }
             KeyValueGrid(rows: rows)
+            // Re-review 2, I-D: the agent's reason as a block, hidden and bidi characters as markers.
+            HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
+                CapsLabel("Reason")
+                if card.reason.isEmpty {
+                    Text(verbatim: "—").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
+                } else {
+                    RefStyle.marked(card.reason).font(BrahmaTheme.body).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             Hairline()
             HStack(spacing: BrahmaTheme.spaceL) {
                 HStack(spacing: BrahmaTheme.spaceS) {
@@ -57,13 +70,17 @@ struct AccessCardView: View {
             if let error = model.access.cardErrors[card.id] {
                 Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).textSelection(.enabled)
             }
-            TextField("Note", text: $note, prompt: Text(verbatim: "Add a note (optional)")).brahmaField()
-            HStack(spacing: BrahmaTheme.spaceS) {
-                Button("Approve") { run { await model.access.approve(askId: card.id, scope: scope, duration: duration, note: note) } }
-                    .buttonStyle(.brahmaPrimary).disabled(busy)
-                Button("Deny…") { showDeny = true }.buttonStyle(.brahma).disabled(busy)
-                    .popover(isPresented: $showDeny, arrowEdge: .bottom) { denyPopover }
-                Spacer()
+            if readOnly {
+                HiddenDetailsNotice(model: model, askId: card.id, ref: card.ref, kind: .grant)
+            } else {
+                TextField("Note", text: $note, prompt: Text(verbatim: "Add a note (optional)")).brahmaField()
+                HStack(spacing: BrahmaTheme.spaceS) {
+                    Button("Approve") { run { await model.access.approve(askId: card.id, scope: scope, duration: duration, note: note) } }
+                        .buttonStyle(.brahmaPrimary).disabled(busy)
+                    Button("Deny…") { showDeny = true }.buttonStyle(.brahma).disabled(busy)
+                        .popover(isPresented: $showDeny, arrowEdge: .bottom) { denyPopover }
+                    Spacer()
+                }
             }
         }
         .padding(BrahmaTheme.spaceM)
@@ -78,8 +95,6 @@ struct AccessCardView: View {
                     KeyValueRow(label: "Value", value: card.value, mono: true),
                     KeyValueRow(label: "Requested by", value: card.requester, mono: true)]
         if let item = card.itemKey { rows.append(KeyValueRow(label: "Item", value: item, mono: true)) }
-        rows.append(KeyValueRow(label: "Reason", value: card.reason.isEmpty ? "—" : card.reason,
-                                valueColor: card.reason.isEmpty ? BrahmaTheme.text2 : BrahmaTheme.text0))
         return rows
     }
 
@@ -116,6 +131,8 @@ struct AccessCardView: View {
 struct SecretRequestCard: View {
     let model: AppModel
     let row: InboxRow
+    /// Re-review 2, I-C: a field of the gated row is withheld: no Provide… or Deny…, only the notice.
+    var readOnly = false
     @State private var showSheet = false
     @State private var reason = ""
     @State private var showDeny = false
@@ -132,19 +149,23 @@ struct SecretRequestCard: View {
             Text(verbatim: row.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             Text(verbatim: "from " + row.requester).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             if !row.summary.isEmpty {
-                Text(verbatim: row.summary).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+                RefStyle.marked(row.summary).font(BrahmaTheme.body).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let details = row.details, !details.isEmpty {
-                Text(verbatim: details).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
+                RefStyle.marked(details, color: BrahmaTheme.text1).font(BrahmaTheme.body).textSelection(.enabled)
             }
             Text(verbatim: "The value goes to Brahma's vault, never to the agent's chat. Test keys reach the agent's environment on its next turn; other keys stay with the engine.")
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: BrahmaTheme.spaceS) {
-                Button("Provide…") { showSheet = true }.buttonStyle(.brahmaPrimary).disabled(busy)
-                Button("Deny…") { showDeny = true }.buttonStyle(.brahma).disabled(busy)
-                    .popover(isPresented: $showDeny, arrowEdge: .bottom) { denyPopover }
-                Spacer()
+            if readOnly {
+                HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind)
+            } else {
+                HStack(spacing: BrahmaTheme.spaceS) {
+                    Button("Provide…") { showSheet = true }.buttonStyle(.brahmaPrimary).disabled(busy)
+                    Button("Deny…") { showDeny = true }.buttonStyle(.brahma).disabled(busy)
+                        .popover(isPresented: $showDeny, arrowEdge: .bottom) { denyPopover }
+                    Spacer()
+                }
             }
         }
         .padding(BrahmaTheme.spaceM)

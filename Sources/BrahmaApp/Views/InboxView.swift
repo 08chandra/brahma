@@ -6,6 +6,9 @@ import BrahmaAppModel
 /// the last 14 days and can still be rescinded (RECENTLY DECIDED).
 struct InboxView: View {
     let model: AppModel
+    /// Ruling FW-B6-3: the owner's stored values, read once per Inbox load; the live cards are drawn only as gated copies.
+    @State private var gate: GlobalSearch.TextGate?
+    @State private var gateRead = false
 
     var body: some View {
         let rows = model.inboxRows
@@ -26,6 +29,10 @@ struct InboxView: View {
             }
         })
         .padding(BrahmaTheme.spaceS)
+        .task(id: rows.map { "\($0.id):\($0.section)" }.joined(separator: ",")) {
+            gate = await model.inboxCardGate()
+            gateRead = true
+        }
     }
 
     @ViewBuilder private func section(_ title: String, _ section: InboxSection, _ rows: [InboxRow]) -> some View {
@@ -40,24 +47,122 @@ struct InboxView: View {
         }
     }
 
-    /// A pending deploy or human task gets its live card; without one (missing release record, unreadable payload) it gets
-    /// the read-only fallback (`LiveCardFallback`), never the generic card's Approve.
     @ViewBuilder private func card(_ row: InboxRow) -> some View {
-        let pending = row.section == .pending
-        let deploy = pending && row.kind == .deploy ? model.deployCard(for: row.id) : nil
-        let task = pending && row.kind == .humanTask ? model.humanTaskCard(for: row.id) : nil
-        if pending, row.kind == .grant, let card = model.accessCard(askId: row.id) {
-            AccessCardView(model: model, card: card).id(card.id)
-        } else if let deploy {
-            DeployCardView(model: model, card: deploy).id(deploy.askId)
-        } else if let task {
-            HumanTaskCardView(model: model, card: task).id(task.askId)
-        } else if let fallback = LiveCardFallback.for(row: row, deployCard: deploy, humanTaskCard: task) {
-            LiveCardFallbackView(model: model, row: row, fallback: fallback).id(row.id)
-        } else if pending, row.kind == .request {
-            SecretRequestCard(model: model, row: row)
-        } else {
-            InboxCard(model: model, row: row)
+        // Rulings FW-B6-3/3b and re-review 2 I-A: every Inbox row is drawn only from its gated copy.
+        InboxRowCard(model: model, row: row, gated: gate.map { model.gatedAskCard(row: row, gate: $0) }, gateRead: gateRead)
+    }
+}
+
+/// One Inbox row's card (final wave B6, item 18: shared with an ask ref's body, which passes a gated row): a pending deploy or
+/// human task gets its live card; without one (missing release record, unreadable payload) it gets the read-only fallback
+/// (`LiveCardFallback`), never the generic card's Approve.
+struct InboxRowCard: View {
+    let model: AppModel
+    let row: InboxRow
+    /// Ruling FW-B6-3 (and B6 fix round 1, I-1): the gated card of this row (`AppModel.gatedAskCard`), in the Inbox and in an
+    /// ask ref's body alike. A pending deploy, human task or access request is drawn only from it, never from an ungated card;
+    /// nil while the stored values load or when they can't be read (the card then shows no agent text and no actions).
+    let gated: RefAskCard?
+    /// The stored values were read (nil `gated` then means they can't be: say so instead of "checking").
+    var gateRead = true
+    /// In an ask ref's body (the read-only notice offers Open in Inbox).
+    var inRefBody = false
+
+    var body: some View {
+        let isFile = row.kind == .request && model.work.inbox.first(where: { $0.id == row.id }).map(FileRequests.isFileRequest) == true
+        // Rulings FW-B6-3/3b: the model picks the card (`InboxCardChoice`); a pending live kind never falls back to a decidable
+        // card, and a withheld field makes the card read-only.
+        switch InboxCardChoice.choose(row: row, gated: gated, isFileRequest: isFile) {
+        case .unchecked:
+            UncheckedLiveCard(row: row, checking: !gateRead)
+        case .access(let card, let readOnly):
+            AccessCardView(model: model, card: card, readOnly: readOnly).id(card.id).environment(\.askCardInRefBody, inRefBody)
+        case .deploy(let card, let readOnly):
+            DeployCardView(model: model, card: card, readOnly: readOnly).id(card.askId).environment(\.askCardInRefBody, inRefBody)
+        case .humanTask(let card, let readOnly):
+            HumanTaskCardView(model: model, card: card, readOnly: readOnly).id(card.askId).environment(\.askCardInRefBody, inRefBody)
+        case .liveFallback(let fallback, let shown):
+            LiveCardFallbackView(model: model, row: shown, fallback: fallback).id(row.id)
+        case .accessUnavailable(let shown):
+            UnavailableAccessCard(row: shown)
+        case .fileRequest(let shown, let readOnly):
+            // Plan C C7a: an agent's file request (`details.request == "file"`): the engine's gated card with a drop zone.
+            FileRequestCardView(model: model, row: shown, readOnly: readOnly).id(row.id).environment(\.askCardInRefBody, inRefBody)
+        case .secretRequest(let shown, let readOnly):
+            SecretRequestCard(model: model, row: shown, readOnly: readOnly).environment(\.askCardInRefBody, inRefBody)
+        case .generic(let shown, let readOnly):
+            InboxCard(model: model, row: shown, readOnly: readOnly).environment(\.askCardInRefBody, inRefBody)
+        }
+    }
+}
+
+/// Ruling FW-B6-3b: a pending access request whose card can't be built: read-only, no Approve (never the generic card).
+private struct UnavailableAccessCard: View {
+    let row: InboxRow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
+            Text(verbatim: "ACCESS REQUEST · " + row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            Text(verbatim: "The details of this request are unavailable, so it can't be decided here. Open it again later, or check "
+                 + "and decide it in Terminal (brahma inbox show <company> \(row.ref)).")
+                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(BrahmaTheme.spaceM)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrahmaTheme.bg2)
+        .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
+    }
+}
+
+/// Ruling FW-B6-3: a pending deploy, human task or access request whose gated copy isn't there yet (the stored values are
+/// loading) or can't be built (they can't be read): no agent text, no actions.
+private struct UncheckedLiveCard: View {
+    let row: InboxRow
+    let checking: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
+            Text(verbatim: row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            Text(verbatim: checking ? "Checking this card against your stored values…"
+                 : "Your stored values can't be read, so this card is hidden. Read it with `brahma inbox show <company> \(row.ref)` in Terminal.")
+                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(BrahmaTheme.spaceM)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrahmaTheme.bg2)
+        .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
+    }
+}
+
+private struct AskCardInRefBodyKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// The live card is drawn in an ask ref's body (not the Inbox).
+    var askCardInRefBody: Bool {
+        get { self[AskCardInRefBodyKey.self] }
+        set { self[AskCardInRefBodyKey.self] = newValue }
+    }
+}
+
+/// Rulings FW-B6-2/3: what a read-only live card shows in place of its actions. A field the owner decides on holds one of
+/// their stored values and is withheld, in the Inbox and a ref body alike, so the app doesn't decide it.
+struct HiddenDetailsNotice: View {
+    let model: AppModel
+    let askId: String
+    let ref: String
+    let kind: AskKind
+    var isFileRequest = false
+    @Environment(\.askCardInRefBody) private var inRefBody
+
+    var body: some View {
+        HStack(spacing: BrahmaTheme.spaceS) {
+            // Ruling FW-B6-5: the exact commands that show the ask in full and decide it.
+            Text(verbatim: model.hiddenDetailsNotice(ref: ref, kind: kind, isFileRequest: isFileRequest)).textSelection(.enabled)
+                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if inRefBody {
+                Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
+            }
         }
     }
 }
@@ -65,15 +170,22 @@ struct InboxView: View {
 private struct InboxCard: View {
     let model: AppModel
     let row: InboxRow
+    /// Ruling FW-B6-3b (b): a field of the gated row is withheld: no decide, answer, acknowledge, vouch or rescind actions, only
+    /// the notice.
+    var readOnly = false
     @State private var note = ""
     @State private var answer = ""
     @State private var redirect = ""
     @State private var showRedirect = false
     @State private var confirmChanged = false
+    /// C2b-carry (b): the owner confirms which of the colliding files this alert's vouch is for.
+    @State private var confirmFileVouch = false
     @State private var showRescind = false
     @State private var rescindNote = ""
     @State private var busy = false
     @State private var document: Result<AttributedString, SafeMarkdownError>?
+    /// Re-review 2, I-A: the proposal document holds a stored value (or the values can't be read): not shown, read-only.
+    @State private var documentWithheld = false
     /// A pending question from an agent takes dropped files as (part of) the answer.
     @State private var drops: ResourceDropModel?
 
@@ -87,7 +199,8 @@ private struct InboxCard: View {
             }
             brief
             documentView
-            controls
+            fileVouchSides
+            if readOnly || documentWithheld { HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -95,15 +208,55 @@ private struct InboxCard: View {
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
         .overlay(alignment: .leading) { Rectangle().fill(accent).frame(width: 2) }
         .task(id: "\(row.documentPath ?? "")|\(row.documentChanged)") {
-            document = row.section == .recent ? nil : model.document(for: row)
+            // Re-review 2, I-A: the document is read through the stored values; one holding a value is withheld, read-only.
+            if row.section == .recent { document = nil; documentWithheld = false; return }
+            let gated = await model.gatedDocument(for: row)
+            document = gated.result
+            documentWithheld = gated.withheld
         }
         .task(id: row.canAnswer) {
             drops = row.canAnswer ? ResourceDropModel(app: model, context: .inbox(askId: row.id), defaults: model.dropDefaults) : nil
         }
-        .resourceDrops(drops, enabled: row.canAnswer) { sendAnswer() }
+        .resourceDrops(drops, enabled: row.canAnswer && !readOnly && !documentWithheld) { sendAnswer() }
         .alert("The document changed after it was proposed. Approve the current version?", isPresented: $confirmChanged) {
             Button("Approve") { decide(true, acknowledgeChange: true) }
             Button("Cancel", role: .cancel) {}
+        }
+        .alert("Vouch for the file marked THIS ALERT, not the other one?", isPresented: $confirmFileVouch) {
+            Button("Vouch for this file") { run { await model.vouchFile(askId: row.id, acknowledgeAmbiguity: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: "Their names show the same. Only the file this alert is about (its id and sha256 above) is vouched. "
+                 + "If it is a PDF, Brahma shares only a flattened re-render of its visible pages.")
+        }
+    }
+
+    // MARK: Colliding file vouch (C2b-carry (b))
+
+    /// The files this alert's vouch could be taken for, side by side: name as shown, id, sha256, refused at.
+    @ViewBuilder private var fileVouchSides: some View {
+        if row.canVouchFile && row.fileVouchNeedsConfirmation {
+            label("Files whose names show the same")
+            HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
+                ForEach(Array(row.fileVouchSides.enumerated()), id: \.offset) { _, side in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: BrahmaTheme.spaceXS) {
+                            if side.isThisAlert { StatusChip(label: "This alert", color: BrahmaTheme.accent) }
+                            if side.vouched { StatusChip(label: "Vouched", color: BrahmaTheme.text2) }
+                        }
+                        Text(verbatim: side.shown).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+                        Text(verbatim: "id " + side.id).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
+                        Text(verbatim: "sha256 " + side.sha256).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
+                        Text(verbatim: "refused " + side.refusedAt.formatted(date: .abbreviated, time: .standard))
+                            .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                    }
+                    .padding(BrahmaTheme.spaceS)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(side.isThisAlert ? BrahmaTheme.bg4 : BrahmaTheme.bg1)
+                    .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
+                    .overlay(alignment: .leading) { if side.isThisAlert { Rectangle().fill(BrahmaTheme.accent).frame(width: 2) } }
+                }
+            }
         }
     }
 
@@ -180,7 +333,11 @@ private struct InboxCard: View {
     // MARK: Document
 
     @ViewBuilder private var documentView: some View {
-        if let document {
+        if documentWithheld {
+            label("Document")
+            Text(verbatim: "(withheld: the document holds one of your stored values, or they can't be read)")
+                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+        } else if let document {
             label("Document")
             switch document {
             case .success(let text):
@@ -246,6 +403,25 @@ private struct InboxCard: View {
                 if row.canAcknowledge {
                     Button("Acknowledge") { run { _ = await model.acknowledge(askId: row.id) } }.buttonStyle(.brahmaPrimary).disabled(busy)
                 }
+                if row.canVouchRestore {
+                    // Plan C P2 (Ruling 26): the owner vouches for the commits the restore could not place.
+                    // Ruling 28: the vouch binds to the epochs this row shows.
+                    Button("Vouch for restored commits (\(row.restoreEpochIds.count) restore(s))") {
+                        run { await model.vouchRestoredCommits(askId: row.id, epochIds: row.restoreEpochIds) }
+                    }
+                        .buttonStyle(.brahma).disabled(busy)
+                }
+                if row.canVouchFile {
+                    // C2b fix round 5 (Ruling 38): the owner vouches for exactly the bytes the secret gate refused for
+                    // their structure.
+                    // C2b-carry (b): a file whose name collides with another refused file's vouches only after the owner
+                    // confirms which file it is (the files are shown side by side above).
+                    Button(row.fileVouchNeedsConfirmation ? "Vouch for this file…" : "Vouch for this file") {
+                        if row.fileVouchNeedsConfirmation { confirmFileVouch = true } else { run { await model.vouchFile(askId: row.id) } }
+                    }
+                    .buttonStyle(.brahma).disabled(busy)
+                    .help("If it is a PDF, Brahma shares only a flattened re-render of its visible pages.")
+                }
                 if row.canRescind {
                     Button("Rescind…") { showRescind = true }.buttonStyle(.brahma)
                         .popover(isPresented: $showRescind, arrowEdge: .bottom) { rescindPopover }
@@ -301,12 +477,13 @@ private struct InboxCard: View {
 
     private func label(_ s: String) -> some View { CapsLabel(s).padding(.top, 2) }
 
+    /// Re-review 2, I-D: agent text verbatim with every hidden or bidi character a visible marker (`RefStyle.marked`).
     private func verbatim(_ s: String, color: Color) -> some View {
-        Text(verbatim: s).font(BrahmaTheme.body).foregroundStyle(color).textSelection(.enabled)
+        RefStyle.marked(s, color: color).font(BrahmaTheme.body).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func prose(_ s: String, _ color: Color) -> some View {
-        Text(verbatim: s).font(BrahmaTheme.body).foregroundStyle(color)
+        RefStyle.marked(s, color: color).font(BrahmaTheme.body)
     }
 }

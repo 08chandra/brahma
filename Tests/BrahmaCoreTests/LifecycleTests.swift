@@ -99,6 +99,7 @@ private func makeAgent(_ s: Store) throws -> Agent {
     }
     let all = try s.events(afterId: 0)
     #expect(all.map(\.text) == ["m0", "m1", "m2"])
+    try #require(all.count > 0)
     #expect(try s.events(afterId: all[0].id!).map(\.text) == ["m1", "m2"])
     #expect(try s.events(afterId: 0, companyId: c1.id).map(\.text) == ["m0", "m2"])
     #expect(try s.events(afterId: 0, limit: 1).count == 1)

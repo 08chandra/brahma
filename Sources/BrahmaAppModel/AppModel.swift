@@ -108,6 +108,42 @@ public final class AppModel {
     @ObservationIgnored public var mapSecretVault: (any SecretVault)? = nil
     /// Between `closeStore()` and a successful `reopenStore()`: `store` is closed, so no live map may be built over it.
     @ObservationIgnored private var storeClosed = false
+    /// Ruling FW-B6-11 (5): the search's locked-vault notice was raised in the current locked period.
+    @ObservationIgnored private var searchNoticeRaised = false
+
+    /// Plan C: the preview's OPENED slot and its history (per company, `PreviewNavStore`).
+    public internal(set) var previewNav = PreviewNav()
+    /// Plan C: the body of the opened ref (rendered off-main; nil while it loads or with nothing open).
+    public internal(set) var openedBody: RefBody?
+    /// Plan C: the ref open in chat's inspector split, and its body.
+    public internal(set) var chatInspector: OpenedRef?
+    public internal(set) var inspectorBody: RefBody?
+    /// Plan C: the search-and-ask bar (atop the preview, and the ⌘K palette).
+    public private(set) var showBar: ShowBarModel
+    /// Plan C: the owner's open show requests, as waiting chips (refreshed every tick).
+    public internal(set) var waitingChips: [WaitingChip] = []
+    /// Plan C: answers opened in the background since the owner last looked at the OPENED tab.
+    public internal(set) var autoOpenBadge = 0
+    /// Plan C: the "owner requests" Budget line's numbers.
+    public internal(set) var ownerRequestUsage: OwnerRequestUsage?
+    /// Bumped by every open, so a body rendered for a ref the owner has since left is dropped.
+    @ObservationIgnored var openGeneration = 0
+    @ObservationIgnored let showFiles = FileIndexCache()
+    @ObservationIgnored let showCommits = CommitIndexCache()
+    /// The archive and PDF reader renders and shares pass to the gate (`Orchestrator.gateArchives` in the app; tests inject one).
+    @ObservationIgnored public var refArchives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = {
+        Orchestrator.gateArchives(store: $0, paths: $1, companyId: $2)
+    }
+    /// Ruling C6-2(b): the owner principal every owner-only Store call takes; established for this process at init (nil in a
+    /// turn's process: every owner action then refuses with the generic text).
+    @ObservationIgnored public var owner: OwnerPrincipal? = { OwnerPrincipal.enterOwnerProcess(); return try? OwnerPrincipal.mint() }()
+    /// Where `PreviewNav` is kept (`.standard` in the app; tests give a suite of their own).
+    @ObservationIgnored public var navDefaults: UserDefaults = .standard
+    /// Plan C C6b: the live changes engine over `store` (one loop per observed item and compare; rebuilt with the store).
+    @ObservationIgnored public private(set) var liveChanges: LiveChanges
+    /// Plan C C6b: the CHANGES tab's model for the selected company (nil with none selected). It streams only while the tab or a
+    /// live diff in the OPENED tab is visible (`updateChangesVisibility`).
+    public internal(set) var changes: ChangesTabModel?
 
     /// The embedded engine, when this app hosts one. Set by the app delegate.
     public var engine: EngineHost?
@@ -134,11 +170,13 @@ public final class AppModel {
         self.paths = paths
         self.secretVault = secretVault
         self.clock = clock
-        self.search = SearchModel(store: store)
+        self.liveChanges = LiveChanges(store: store)
+        self.search = SearchModel(store: store, secretVault: secretVault)
         self.backups = BackupsModel(store: store, paths: paths)
-        self.access = AccessModel(store: store)
+        self.access = AccessModel(store: store, owner: owner)
         self.settings = SettingsModel(store: store)
-        self.digest = DigestModel(store: store)
+        self.digest = DigestModel(store: store, secretVault: secretVault)
+        self.showBar = ShowBarModel(backend: .empty)
         wireSubmodels()
     }
 
@@ -215,12 +253,15 @@ public final class AppModel {
             // Anything built or installed over the closed store while it was away is dropped; the next ensure builds a
             // controller over `reopened`, its cursors at the restored database's maxima.
             storeClosed = false
+            changes?.stop()
+            changes = nil
+            liveChanges = LiveChanges(store: reopened)
             dropLiveMapController()
-            search = SearchModel(store: reopened)
+            search = SearchModel(store: reopened, secretVault: secretVault)
             backups = BackupsModel(store: reopened, paths: paths)
-            access = AccessModel(store: reopened)
+            access = AccessModel(store: reopened, owner: owner)
             settings = SettingsModel(store: reopened)
-            digest = DigestModel(store: reopened)
+            digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
             replay = nil
@@ -242,13 +283,15 @@ public final class AppModel {
     public func restore(from snapshot: URL) async throws -> RestoreOutcome {
         await engine?.stop(timeout: .seconds(15))
         await closeStore()
-        let paths = self.paths
+        let paths = self.paths, vault = self.secretVault
         var failure: (any Error)?
         var outcome: RestoreOutcome?
         do {
             outcome = try await Task.detached {
                 let service = BackupService(paths: paths)
-                return try service.restore(try service.planRestore(snapshot: snapshot))
+                // Ruling FW-29b follow-up (b): the app's vault lets the restore scrub purged names' redacted spellings too.
+                let redactor = BackupService.purgeRedactor(database: paths.database, vault: vault)
+                return try service.restore(try service.planRestore(snapshot: snapshot), redactor: redactor)
             }.value
         } catch { failure = error }
         await reopenStore()
@@ -273,6 +316,8 @@ public final class AppModel {
             access.companyId = firstId
             settings.companyId = firstId
             digest.companyId = firstId
+            cleanRenderScratch(all: true)
+            if let firstId { loadPreviewNav(companyId: firstId) }
             try await reloadSelected()
             loaded = true
         } catch {
@@ -321,6 +366,7 @@ public final class AppModel {
                 try await refreshSnapshot()
             }
             if turnStreamAgentId != nil { await refreshTurnStream() }
+            await refreshCollab()
             lastDBError = nil
             ticksSinceDelivery += 1
             if ticksSinceDelivery >= Self.deliveryEvery {
@@ -377,6 +423,7 @@ public final class AppModel {
         highlightedMessageId = nil
         handbook = nil
         replay = nil
+        loadPreviewNav(companyId: id)
         do { try await reloadSelected() } catch { report(error) }
     }
 
@@ -396,6 +443,7 @@ public final class AppModel {
         if chat?.target == target { return }
         let model = ChatModel(store: store, companyId: companyId, target: target)
         model.drops = dropContext(for: target).map { ResourceDropModel(app: self, context: $0, defaults: dropDefaults) }
+        model.cardMaker = makeCardMaker(companyId: companyId)
         chat = model
         Task { await model.refresh() }
     }
@@ -475,6 +523,18 @@ public final class AppModel {
         case .map:
             select(.missionControl)
             _ = ensureMapController()
+        case .ref(let companyId, let canonical):
+            // View-only: the company is selected and the ref opened; nothing is asked, shared, granted or spent.
+            Task { await applyRef(companyId: companyId, canonical: canonical) }
+        case .find(let query):
+            openShow(presentation: .overlay)
+            showBar.query = query
+            Task { await showBar.update(query: query) }
+        case .changes(let key):
+            // The board, or that item's live diff vs main, on the CHANGES tab (the key is selected first, so the stream starts on it).
+            select(.missionControl)
+            if let key { changes?.select(key) }
+            selectPreviewTab(PreviewTabID.changes)
         }
     }
 
@@ -526,7 +586,16 @@ public final class AppModel {
     /// Runs the current search query against the selected company.
     public func runSearch() async {
         guard let companyId = selectedCompanyId else { return }
-        do { try await search.run(companyId: companyId) } catch { errorMessage = "Search failed: \(error)" }
+        do {
+            try await search.run(companyId: companyId)
+            // Ruling FW-B6-11 (5): raised once per locked period, not on every search while the values stay unreadable.
+            if let notice = search.notice {
+                if !searchNoticeRaised { errorMessage = notice }
+                searchNoticeRaised = true
+            } else if !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                searchNoticeRaised = false   // the values were read: the locked period is over
+            }
+        } catch { errorMessage = "Search failed: \(error)" }
     }
 
     /// Opens the hit's conversation, loads back to the message and highlights it.

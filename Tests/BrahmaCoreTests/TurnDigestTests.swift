@@ -140,7 +140,7 @@ import GRDB
         try text.write(to: card, atomically: true, encoding: .utf8)
         try d.world.dm(d.company, d.eng); try await d.world.cycle()
         let rs = d.world.fake.requests.filter { $0.agent.name == "eng-1" }
-        #expect(rs.count == 2)
+        try #require(rs.count == 2)
         for r in rs { #expect(r.prompt.contains("Role card (re-read from file every turn):\n    | ---")) }
         #expect(!rs[0].prompt.contains("OWNER EDIT")); #expect(rs[1].prompt.contains("    | OWNER EDIT: always greet in haiku."))
     }
@@ -344,7 +344,7 @@ import GRDB
             try Data(text.utf8).write(to: url)
             let plan = try ResourceIntake.inspect(urls: [url], knownValues: [], agentAreas: .none)
             return try #require(try d.store.addResources(companyId: d.company.id, plan: plan, drop: drop, contentVault: vault,
-                                                         secretVault: MemoryVault(), knownValues: [], paths: d.world.paths, now: now).first)
+                                                         secretVault: MemoryVault(), knownValues: [], paths: d.world.paths, now: now, owner: .test).first)
         }
         // Added when the agent's previous turn started (its orientation was built then): not new to it.
         let start = Store.now()
@@ -413,6 +413,6 @@ import GRDB
         try await d.world.cycle()
         #expect(try d.world.pending(d.eng) == 0)
         let rs = d.world.fake.requests.filter { $0.agent.name == "eng-1" }
-        #expect(rs.count == 2); #expect(rs[1].prompt.contains("message 29"))
+        try #require(rs.count == 2); #expect(rs[1].prompt.contains("message 29"))
     }
 }

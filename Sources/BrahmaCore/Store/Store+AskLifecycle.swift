@@ -58,7 +58,10 @@ extension Store {
             ask.notifiedAt = nil
             ask.updatedAt = now
             try ask.update(db)
-            let text = "Reminder: \(ask.ref) has waited \(Store.ageText(age)): \(ask.title)"
+            // C5 fix round 3: the title as `enterPendingOwner` shows it (gated final string; held back while the engine's
+            // values aren't loaded in full), never raw a day later.
+            let text = "Reminder: \(ask.ref) has waited \(Store.ageText(age)): "
+                + Self.ownerShownTitle(ask, knownValues: engineKnownValues(db: db, companyId: company.id))
             try MessageRouter(store: self).sendDM(db: db, companyId: company.id, from: .system, to: "owner", text: text, now: now)
             try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .approval, text: text, createdAt: now).insert(db)
             return true
@@ -108,7 +111,7 @@ extension Store {
     func reroute(_ db: Database, ask: inout Ask, company: Company, to approver: Agent?, now: Date) throws {
         guard let approver else {
             ask.updatedAt = now
-            try enterPendingOwner(db, ask: &ask, company: company, now: now)
+            try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id), now: now)
             try ask.update(db)
             return
         }
@@ -179,7 +182,7 @@ extension Store {
                 let text = "\(ask.ref) (\(try Store.displayTitle(db, ask)): \(ask.title)) was escalated to you by @\(agent.name): \(flatWhy) (decide with the decide tool)"
                 try MessageRouter(store: self).sendDM(db: db, companyId: company.id, from: .system, to: target.name, text: text, now: now)
             } else {
-                try enterPendingOwner(db, ask: &ask, company: company, now: now)
+                try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id), now: now)
                 try ask.update(db)
             }
             return ask
@@ -190,8 +193,9 @@ extension Store {
 
     /// The owner takes back an approved ask (a policy-approved FYI too): `rescinded`, then its effects are reversed.
     @discardableResult
-    public func ownerRescind(askId: String, note: String = "", now: Date = Store.now()) throws -> Ask {
-        try writer.write { db in
+    public func ownerRescind(askId: String, note: String = "", now: Date = Store.now(), owner: OwnerPrincipal) throws -> Ask {
+        try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process; final wave B1: the owner principal too
+        return try writer.write { db in
             var ask = try requireAsk(db, askId)
             guard ask.status == .approved else {
                 throw WorkError.conflict(ask.status == .rescinded ? "\(ask.ref) is already rescinded"
@@ -286,7 +290,7 @@ extension Store {
                                   && Column("status") == AskStatus.pendingOwner.rawValue && Column("subjectId") == key).fetchCount(db)
         guard open == 0 else { return }
         let active = try Store.activeNow(db: db, companyId: company.id)
-        let number = (try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(number), 0) + 1 FROM ask WHERE companyId = ?", arguments: [company.id])) ?? 1
+        let number = try Store.nextAskNumber(db: db, companyId: company.id)
         let summary = Store.stripControls(text, keepNewlines: true)
         var ask = Ask(id: UUID().uuidString, companyId: company.id, number: number, kind: .engineAlert, risk: .defaultFor(.engineAlert),
                       requesterId: "system", title: Store.flat(text, max: Store.maxAskTitle), summary: summary, status: .pendingOwner,
