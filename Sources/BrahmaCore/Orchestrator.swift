@@ -354,6 +354,8 @@ public actor Orchestrator {
                 log("an earlier engine's turn of agent \(agentId) left processes: killed \(left.killed), still running \(left.survivors)")
             }
             let now = clock()
+            // T15 follow-up (Ruling 81): an earlier engine's presence reading (it died before its shutdown) is not this one's.
+            clearOwnerPresence()
             _ = try store.recoverInterruptedTurns(now: now)
             try await recoverChecks(now: now)
             // Main smokes an earlier engine left running: merge runs at main queued again, the rest `error` (fix I1).
@@ -568,6 +570,9 @@ public actor Orchestrator {
         steps.append(EngineShutdown.Step(name: "turn children") { [runner] in await runner.waitForChildren() })
         if let gateway = engineGateway { steps.append(EngineShutdown.Step(name: "model gateway") { await gateway.stop() }) }
         let left = await EngineShutdown.run(steps, bound: bound)
+        // T15 follow-up (Ruling 81): the presence reading is the running engine's; a stopped engine reads nobody, so `brahma
+        // why`/status name no unattended hold once it is gone (the next engine reads the owner again on its first tick).
+        clearOwnerPresence()
         if !left.isEmpty {
             let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
             log("shutdown bound of \(EngineShutdown.seconds(bound)) passed; still running: \(left.sorted().joined(separator: ", ")); "
@@ -756,7 +761,8 @@ public actor Orchestrator {
             subscriptionOpenByCompany[c.id] = subscriptionAllowed && parts.fiveHour == .open
             let policyClosure: UsageDecision = .closed(until: now.addingTimeInterval(Self.usageRetry))
             subscriptionDecisions[c.id] = subscriptionAllowed ? parts.fiveHour : policyClosure
-            switch billingStep(company: c, fiveHour: parts.fiveHour, subscriptionAllowed: subscriptionAllowed, now: now) {
+            switch billingStep(company: c, fiveHour: parts.fiveHour, subscriptionAllowed: subscriptionAllowed, ownerAway: ownerAway,
+                               now: now) {
             case .gatewayOpen:
                 // api-key, or fallback on its key while the subscription is closed: open, no blocker, no pace (Ruling 20). A
                 // subscription limit (or an earlier cap) holding its agents no longer does: they run on the key.
@@ -787,8 +793,9 @@ public actor Orchestrator {
                 loggedPolicyClosed.remove(c.id)
                 // Ruling 80: an unattended subscription company (owner away, no `--unattended` opt-in) is held at admission —
                 // no agent is marked running, no turn row is written; the launch's `decideAuth` stays the backstop. Not a usage
-                // limit (nothing is persisted on the agents). Fallback companies go to their key, api-key companies and the
-                // owner's concierge are unaffected.
+                // limit (nothing is persisted on the agents). A fallback company whose key is open goes to its key
+                // (`billingStep`); one whose key is capped or unusable reaches here and is held too (Ruling 81). Api-key companies
+                // and the owner's concierge are unaffected.
                 if Store.heldUnattended(c, ownerAway: ownerAway) {
                     decisions[c.id] = .closed(until: now.addingTimeInterval(Self.usageRetry))
                     if loggedUnattended.insert(c.id).inserted {

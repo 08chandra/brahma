@@ -401,6 +401,67 @@ import Glibc
         #expect(try rig.store.ownerAwaySince() == nil)
         #expect(!(try rig.store.stallReport(companyId: c.id, now: rig.world.clock.now)).reasons.contains { $0.contains("owner is away") })
     }
+
+    // MARK: T15 follow-up (Ruling 81): fallback companies under the unattended hold; the presence reading ends with the engine
+
+    /// Owner away, a fallback company without the opt-in whose `anthropic` key is capped (or has no caps at all, so the gateway
+    /// would refuse it): it can use neither the subscription nor its key, so it is held at admission like a subscription company
+    /// — never marked running, no turn row, no launch refused over and over — and `brahma why` names the hold.
+    @Test(arguments: [true, false]) func unattendedFallbackWithUnusableKeyIsHeld(capped: Bool) async throws {
+        let rig = try await Rig(presence: Self.away)
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.fallback)
+        if capped {
+            try rig.store.setProviderCaps(ProviderCaps(monthlyUSD: 0), companyId: c.id, provider: "anthropic")
+        } else {
+            try await rig.store.writer.write { db in try db.execute(sql: "DELETE FROM providerCap WHERE companyId = ?", arguments: [c.id]) }
+        }
+        try rig.world.dm(c, eng)
+        for _ in 0..<3 {
+            await rig.world.orchestrator.tick()
+            try await rig.settle()
+        }
+        #expect(rig.world.fake.requests.isEmpty, "no request to the runner")
+        #expect(try rig.turns(eng).isEmpty, "no turn row")
+        let changes = try await rig.store.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT text FROM activityEvent WHERE agentId = ? AND kind = 'stateChanged'", arguments: [eng.id])
+        }
+        #expect(!changes.contains { $0.hasSuffix("-> running") }, "never running: \(changes)")
+        let hold = "paused: the owner is away; " + LaunchAuth.unattendedNudge(slug: c.slug)
+        #expect(try rig.store.stallReport(companyId: c.id, now: rig.world.clock.now).reasons.first == hold)
+    }
+
+    /// Owner away, a fallback company without the opt-in whose key is open: it runs on its key (a gateway turn), and nothing
+    /// names an unattended hold.
+    @Test func unattendedFallbackWithOpenKeyRunsOnKey() async throws {
+        let rig = try await Rig(presence: Self.away)
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.fallback)
+        try rig.world.dm(c, eng)
+        let request = try await rig.launch(eng, count: 1)
+        try await rig.settle()
+        #expect(request.gateway != nil, "on its key, not the subscription")
+        #expect(!(try rig.store.stallReport(companyId: c.id, now: rig.world.clock.now)).reasons.contains { $0.contains("owner is away") })
+    }
+
+    /// The presence reading is the running engine's: the engine's shutdown clears `ownerAwaySince` (no stale "owner is away"
+    /// hold in `brahma why`/status once it is gone), and the next engine's start clears one a dead engine left.
+    @Test func ownerAwayClearedWhenEngineStops() async throws {
+        let rig = try await Rig(presence: Self.away)
+        defer { Task { await rig.stop() } }
+        let (c, _) = try rig.company(.subscription)
+        await rig.world.orchestrator.tick()
+        try await rig.settle()
+        #expect(try rig.store.ownerAwaySince() != nil)
+        await rig.world.orchestrator.shutdown(bound: .seconds(5))
+        #expect(try rig.store.ownerAwaySince() == nil)
+        #expect(try rig.store.unattendedHoldText(try #require(try rig.store.company(id: c.id))) == nil)
+        // A dead engine's reading (no shutdown ran): the next start clears it.
+        try rig.store.setOwnerAwaySince(rig.world.clock.now)
+        let next = try World(store: rig.store)
+        try await next.orchestrator.start()
+        #expect(try rig.store.ownerAwaySince() == nil)
+    }
 }
 
 /// A canary that records the keys it is asked for and never passes.

@@ -145,16 +145,25 @@ extension Store {
         }
     }
 
-    /// Whether `company` is held by the unattended rule given the owner's presence: subscription billing, no opt-in.
+    /// Whether the unattended rule refuses `company` the subscription given the owner's presence: subscription or fallback
+    /// billing, no opt-in. A subscription company is then held; a fallback company is held only when its key is not open
+    /// either (T15 follow-up, Ruling 81: `Orchestrator.billingStep` sends it to an open key first).
     public static func heldUnattended(_ company: Company, ownerAway: Bool) -> Bool {
-        ownerAway && company.billingMode == .subscription && !company.unattendedSubscription
+        ownerAway && company.billingMode != .apiKey && !company.unattendedSubscription
     }
 
-    /// `brahma why`/status's line for a company the unattended rule holds (nil: not held, or unreadable).
-    public func unattendedHoldText(_ company: Company) -> String? {
+    /// `brahma why`/status's line for a company the unattended rule holds (nil: not held, or unreadable). A fallback company
+    /// whose `anthropic` caps are open runs on its key and is not held.
+    public func unattendedHoldText(_ company: Company, now: Date = Store.now()) -> String? {
         let away: Date?
         do { away = try ownerAwaySince() } catch { return nil }
         guard Store.heldUnattended(company, ownerAway: away != nil) else { return nil }
+        if company.billingMode == .fallback {
+            // Unreadable caps: the engine holds it (`billingStep`), so the line stands.
+            let state: ProviderSpendState?
+            do { state = try providerSpendState(companyId: company.id, provider: LaunchAuth.anthropic, now: now) } catch { state = nil }
+            if state == .open { return nil }
+        }
         return "paused: the owner is away; " + LaunchAuth.unattendedNudge(slug: company.slug)
     }
 }

@@ -55,9 +55,11 @@ extension Orchestrator {
 
     /// The company's billing for this tick: an api-key company never waits on the subscription; a fallback company whose
     /// subscription is closed (or switched off) and whose `anthropic` caps are open runs on its key; a reached `anthropic` cap is
-    /// the api-key company's usage closure.
-    func billingStep(company c: Company, fiveHour: UsageDecision, subscriptionAllowed: Bool, now: Date) -> BillingStep {
-        let subscriptionOpen = subscriptionAllowed && fiveHour == .open
+    /// the api-key company's usage closure. T15 follow-up (Ruling 81): while the owner is away a fallback company without the
+    /// `--unattended` opt-in cannot use the subscription (`LaunchAuth.subscription` refuses it), so it goes to its key when the
+    /// key's caps are open, and otherwise returns `.subscription` for the unattended hold (`Store.heldUnattended`) to hold it.
+    func billingStep(company c: Company, fiveHour: UsageDecision, subscriptionAllowed: Bool, ownerAway: Bool, now: Date) -> BillingStep {
+        let subscriptionOpen = subscriptionAllowed && fiveHour == .open && !Store.heldUnattended(c, ownerAway: ownerAway)
         switch c.billingMode {
         case .subscription:
             return subscriptionAllowed ? .subscription : .policyOff

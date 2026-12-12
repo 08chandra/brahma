@@ -90,6 +90,13 @@ extension Orchestrator {
         return away
     }
 
+    /// T15 follow-up (Ruling 81): forgets the presence reading (engine start and shutdown), so `ownerAwaySince` never outlives
+    /// the engine that read it; an engine that died without its shutdown leaves it until the next engine's start clears it.
+    func clearOwnerPresence() {
+        recordedOwnerAway = nil
+        do { try store.setOwnerAwaySince(nil) } catch { log("the owner's presence reading could not be cleared (\(error))") }
+    }
+
     /// The companies whose audits and standups wait this tick: under a preset that skips idle rituals, those with no landing
     /// since the owner's midnight (`Store.landedCount`). A count that cannot be read: skipped too (the rituals cost turns; the
     /// next tick asks again).

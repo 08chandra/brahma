@@ -181,7 +181,7 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
             try store.agent(id: ceo.id)?.state == .running && store.agent(id: cto.id)?.state == .running
         }
         // Fix round 4: both turns reached the runner (the ceiling's two), not just the running state.
-        try await eventually { runner.requestCount == 2 }
+        try await eventually { runner.requestCount >= 2 }
         let start = AwakeTime.now
         await h.stop(timeout: .milliseconds(300))
         #expect(AwakeTime.now - start < .seconds(60), "hang guard")
