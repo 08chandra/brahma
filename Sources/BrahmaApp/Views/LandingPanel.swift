@@ -147,8 +147,12 @@ struct ItemPRSection: View {
                     PRLink(text: lines.prURLText, url: lines.prURL)
                 }
                 if let hold = lines.hold {
-                    Text(verbatim: (lines.holdFromGitHub ? "GitHub said: " : "") + hold).font(BrahmaTheme.monoSmall)
-                        .foregroundStyle(BrahmaTheme.warning).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
+                        // Task 10 fix round 1 (X8-53): GitHub's words carry the EXTERNAL chip, as the LANDING panel's row does.
+                        if let note = lines.holdExternalNote { ExternalChip(note: note).fixedSize() }
+                        Text(verbatim: (lines.holdFromGitHub ? "GitHub said: " : "") + hold).font(BrahmaTheme.monoSmall)
+                            .foregroundStyle(BrahmaTheme.warning).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             if lines.originURLText != nil || lines.external {

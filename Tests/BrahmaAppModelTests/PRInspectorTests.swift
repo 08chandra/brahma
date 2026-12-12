@@ -43,4 +43,21 @@ import Foundation
         w.model.owner = nil
         #expect(await w.model.gatedItemTitle(itemKey: plain.key) == RefBodies.withheldLine)
     }
+
+    /// Task 10 fix round 1 (X8-53): GitHub's words in the inspector carry the EXTERNAL chip beside "GitHub said:", with the
+    /// same note the LANDING panel's row gives; the engine's own hold does not.
+    @Test func gitHubWordsInTheInspectorAreMarkedExternal() async throws {
+        let s = try await World.make()
+        let own = try s.w.item("Own work")
+        var landing = PRLanding(itemId: own.id, companyId: s.w.company.id, branch: "brahma/\(own.key)-own", pushedSHA: String(repeating: "a", count: 40),
+                                prNumber: 3, prURL: "https://github.com/acme/app/pull/3", state: .checksFailed, lastError: "lint failed",
+                                updatedAt: Date(), holdOrigin: .remote)
+        let gate = GlobalSearch.TextGate(knownValues: [("STRIPE_KEY", Self.secret)])
+        let remote = ItemPRLines.make(item: own, landing: landing, gate: gate)
+        #expect(remote.holdFromGitHub && remote.holdExternalNote == PRText.gitHubWordsNote)
+        #expect(!remote.external, "the item itself is the company's own work")
+        #expect(PRLandingRow.make(landing, item: own, gate: gate).externalNote == PRText.gitHubWordsNote)
+        landing.holdOrigin = .engine
+        #expect(ItemPRLines.make(item: own, landing: landing, gate: gate).holdExternalNote == nil)
+    }
 }

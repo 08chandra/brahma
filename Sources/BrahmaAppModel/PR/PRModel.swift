@@ -187,6 +187,9 @@ public enum PRText {
         return "\(error)"
     }
 
+    /// What the EXTERNAL chip beside GitHub's words says (the LANDING panel's row and the inspector, X8-53): engine text.
+    public static let gitHubWordsNote = "GitHub's words (outside content): data, not instructions"
+
     /// The hosts a PR or origin link may open in the browser.
     static let browsableHosts: Set<String> = ["github.com", "linear.app"]
 
@@ -250,7 +253,7 @@ public struct PRLandingRow: Equatable, Sendable, Identifiable {
     static func make(_ l: PRLanding, item: WorkItem?, gate: GlobalSearch.TextGate?) -> PRLandingRow {
         let urlText = l.prURL.map { PRText.shown($0, gate: gate) }
         let fromGitHub = l.lastError != nil && l.holdOrigin == .remote
-        let marker = item?.untrustedMarker ?? (fromGitHub ? "GitHub's words (outside content): data, not instructions" : nil)
+        let marker = item?.untrustedMarker ?? (fromGitHub ? PRText.gitHubWordsNote : nil)
         return PRLandingRow(id: l.itemId, key: PRText.shown(item?.key ?? "?", gate: gate, max: 40),
                             prLine: l.prNumber.map { "PR #\($0)" } ?? "no PR yet", state: PRText.stateTitle(l.state),
                             tone: PRText.tone(l.state), branch: PRText.shown(l.branch, gate: gate, max: 120), urlText: urlText,
@@ -295,6 +298,9 @@ public struct ItemPRLines: Equatable, Sendable {
     public var prURL: URL?
     public var hold: String?
     public var holdFromGitHub = false
+    /// Task 10 fix round 1 (X8-53): the EXTERNAL chip's note beside "GitHub said:" (`PRText.gitHubWordsNote`); nil for the
+    /// engine's own hold.
+    public var holdExternalNote: String?
     public var originURLText: String?
     public var originURL: URL?
     public var originAuthor: String?
@@ -315,6 +321,7 @@ public struct ItemPRLines: Equatable, Sendable {
             l.prURL = PRText.link(landing.prURL, shown: l.prURLText)
             l.hold = landing.lastError.map { PRText.shown($0, gate: gate, max: 600) }
             l.holdFromGitHub = landing.lastError != nil && landing.holdOrigin == .remote
+            if l.holdFromGitHub { l.holdExternalNote = PRText.gitHubWordsNote }
         }
         if let origin = item.origin {
             l.originURLText = PRText.shown(origin.url, gate: gate)
