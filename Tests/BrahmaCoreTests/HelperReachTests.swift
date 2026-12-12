@@ -136,7 +136,8 @@ import Foundation
     // MARK: S8 fix round 2 (Ruling S8-R1): the helper's reach is derived from its principals
 
     /// A helper call of `principals` naming `target`, with `reach`, decided by the factory.
-    static func decide(_ t: Tree, _ target: URL, _ kind: PlaceKind = .directory, principals: PrincipalSet, reach: Reach?) throws -> PolicyDecision {
+    static func decide(_ t: Tree, _ target: URL, _ kind: PlaceKind = .directory, principals: PrincipalSet, reach: Reach?,
+                       workspaces: [String: URL]? = nil) throws -> PolicyDecision {
         let call = try t.make("call"), helperDir = try t.make("helper")
         // The call dir and the helper dir live outside the workspace in a real call; here they only have to be directories.
         return SandboxPolicyFactory.decide(.helper(.worktreeDiff), principals: principals,
@@ -144,7 +145,8 @@ import Foundation
                                                            helperDir: try t.place(helperDir)),
                                            network: .none, baseline: SandboxBaseline(userHome: URL(fileURLWithPath: "/nonexistent-brahma-owner-home"),
                                                                                      protected: [], darwinUserTemp: nil, darwinUserCache: nil,
-                                                                                     companyWorkspaces: [t.ws]),
+                                                                                     companyWorkspaces: Array((workspaces ?? ["c1": t.ws]).values),
+                                                                                     companyWorkspaceById: workspaces ?? ["c1": t.ws]),
                                            reach: reach)
     }
 
@@ -220,6 +222,25 @@ import Foundation
         #expect(Self.admitted(stray, try t.place(elsewhereURL.appending(path: "src"))))
         let strayCall = try Self.decide(t, elsewhereURL.appending(path: "src"), principals: owner, reach: stray)
         #expect(Self.refused(strayCall), "a reach built in no company workspace of the baseline was accepted")
+    }
+
+    /// S9 fix round 1 (Ruling S9-R3): the reach must be built in exactly the workspace the baseline maps to the set's company.
+    /// A path that is a company workspace of the engine, but another company's (as when c1's record names a path c2 reuses),
+    /// is refused; c1's own is accepted; a company the baseline does not map is refused.
+    @Test func reachMustBeItsOwnCompanysWorkspace() throws {
+        let t = try Tree()
+        let other = t.root.appending(path: "c2-ws")
+        try FileManager.default.createDirectory(at: other.appending(path: "src"), withIntermediateDirectories: true)
+        let owner = PrincipalSet(companyId: "c1", members: [.owner(companyId: "c1")], ownerProfile: .workspace)
+        let map = ["c1": t.ws, "c2": other]
+        let reused = try #require(HelperReach.of(owner, workspace: CompanyWorkspace(companyId: "c1", place: try t.place(other))) { _ in nil })
+        #expect(Self.admitted(reused, try t.place(other.appending(path: "src"))), "the reach itself admits the reused tree")
+        #expect(Self.refused(try Self.decide(t, other.appending(path: "src"), principals: owner, reach: reused, workspaces: map)),
+                "a reach built in another company's workspace was accepted")
+        let own = try #require(HelperReach.of(owner, workspace: CompanyWorkspace(companyId: "c1", place: try t.place(t.ws))) { _ in nil })
+        #expect(!Self.refused(try Self.decide(t, t.ws.appending(path: "src"), principals: owner, reach: own, workspaces: map)))
+        #expect(Self.refused(try Self.decide(t, t.ws.appending(path: "src"), principals: owner, reach: own, workspaces: ["c2": t.ws])),
+                "the set's company is not in the baseline's map")
     }
 
     /// The store mints a company's workspace from its own row: its id and its resolved workspace; nil for no such company.

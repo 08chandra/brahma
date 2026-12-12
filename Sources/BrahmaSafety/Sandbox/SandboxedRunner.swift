@@ -150,6 +150,9 @@ public struct SandboxBaseline: Equatable, Sendable {
             dotBrahma = Self.dotBrahmaSpellings(companyWorkspaces)
         }
     }
+    /// S9 fix round 1 (Ruling S9-R3): each company's own workspace, by company id, resolved: a helper reach must have been
+    /// built in exactly the workspace of its subject set's company (`SandboxPolicyFactory`), not merely in some company's.
+    public var companyWorkspaceById: [String: URL] { didSet { companyWorkspaceById = companyWorkspaceById.mapValues(Self.resolved) } }
     /// Why the baseline could not be built completely; while it is set nothing runs (fail closed).
     public var problem: String?
     /// `/Applications/Xcode.app` (`xcodeApp`) resolved when the baseline was built: the toolchain's read root.
@@ -161,11 +164,12 @@ public struct SandboxBaseline: Equatable, Sendable {
     public static let xcodeApp = "/Applications/Xcode.app"
 
     public init(userHome: URL, protected: [URL], darwinUserTemp: URL?, darwinUserCache: URL?, darwinUserDir: URL? = nil,
-                engineHomes: [URL] = [], companyWorkspaces: [URL] = [], problem: String? = nil) {
+                engineHomes: [URL] = [], companyWorkspaces: [URL] = [], companyWorkspaceById: [String: URL] = [:], problem: String? = nil) {
         self.userHome = Self.resolved(userHome); self.protected = Self.bothSpellings(protected)
         self.darwinUserTemp = darwinUserTemp.map(Self.resolved); self.darwinUserCache = darwinUserCache.map(Self.resolved)
         self.darwinUserDir = darwinUserDir.map(Self.resolved); self.engineHomes = Self.dedupe(engineHomes.map(Self.resolved))
         self.companyWorkspaces = Self.dedupe(companyWorkspaces.map(Self.resolved)); self.problem = problem
+        self.companyWorkspaceById = companyWorkspaceById.mapValues(Self.resolved)
         self.toolchainApp = SandboxPath.resolve(Self.xcodeApp)
         self.dotBrahma = Self.dotBrahmaSpellings(self.companyWorkspaces)
     }

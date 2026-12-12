@@ -173,7 +173,8 @@ public enum SandboxPolicyFactory {
     /// member's admits nothing), and every target must be in it.
     /// S8 fix round 4 (Ruling S8-R4): the reach must also have been built in one of the baseline's company workspaces
     /// (`Reach.workspace`, from the store's `CompanyWorkspace` of the set's company), so it cannot describe a tree that is no
-    /// company's.
+    /// company's; S9 fix round 1 (Ruling S9-R3): in exactly the workspace the baseline maps to the set's company
+    /// (`companyWorkspaceById`), so a path that is another company's (or reused by one) is refused.
     private static func inReach(_ targets: [Place], principals: PrincipalSet, reach: Reach?, baseline: SandboxBaseline) -> Decision<Void> {
         if let reach, reach.subjects != principals {
             return .deny("the reach given was not built for the helper call's subjects")
@@ -191,9 +192,10 @@ public enum SandboxPolicyFactory {
         // engine places (a worktree op's git common dir) would still be read.
         if principals.hasUnknown { return .deny("a subject of unknown origin reaches nothing") }
         if let problem = reach.firstProblem { return .deny(problem) }
-        guard let workspace = reach.workspace,
-              baseline.companyWorkspaces.contains(where: { SandboxPath.key($0.path) == SandboxPath.key(workspace) }) else {
-            return .deny("the reach given was not built in a company workspace of this engine")
+        // S9 fix round 1 (Ruling S9-R3): in exactly the workspace of the set's own company, as the baseline maps it.
+        guard let workspace = reach.workspace, let own = baseline.companyWorkspaceById[principals.companyId],
+              SandboxPath.key(own.path) == SandboxPath.key(workspace) else {
+            return .deny("the reach given was not built in its company's workspace")
         }
         for target in targets {
             if case .deny(let why) = reach.admits(target) { return .deny(why) }

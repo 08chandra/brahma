@@ -73,12 +73,15 @@ import Foundation
     }
 
     /// A reach given is bound as `HelperReach.of` binds it: to the call's set, and (Ruling S8-R4) to its workspace (its first
-    /// allowed entry), which the baseline then lists as a company workspace.
+    /// allowed entry), which the baseline then lists as a company workspace, the set's company's own (Ruling S9-R3).
     static func decide(_ purpose: Purpose, _ places: PurposePlaces, principals: PrincipalSet = sandboxedSet,
                        network: NetworkScope = .fixed(domains), reach: Reach? = nil) -> PolicyDecision {
         let workspace = reach?.allowed.first
         var b = baseline
-        if let workspace { b.companyWorkspaces = [URL(fileURLWithPath: workspace, isDirectory: false)] }
+        if let workspace {
+            b.companyWorkspaces = [URL(fileURLWithPath: workspace, isDirectory: false)]
+            b.companyWorkspaceById = [principals.companyId: URL(fileURLWithPath: workspace, isDirectory: false)]   // S9-R3
+        }
         return SandboxPolicyFactory.decide(purpose, principals: principals, places: places, network: network, baseline: b,
                                            reach: reach?.bound(to: principals, workspace: workspace))
     }

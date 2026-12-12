@@ -245,7 +245,11 @@ extension Orchestrator {
         var b = SandboxBaseline.current(paths: paths, otherWorkspaces: [], backupTargets: backups)
         if let home = store.dataHome?.resolvedForSandbox, !b.engineHomes.contains(home) { b.engineHomes.append(home) }
         do {
-            b.companyWorkspaces = try store.companies().map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false).resolvedForSandbox }
+            let companies = try store.companies()
+            b.companyWorkspaces = companies.map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false).resolvedForSandbox }
+            // Ruling S9-R3: each company's own workspace, for the helper's reach check.
+            b.companyWorkspaceById = Dictionary(companies.map { ($0.id, URL(fileURLWithPath: $0.workspacePath, isDirectory: false)) },
+                                                uniquingKeysWith: { first, _ in first })
         } catch {
             problems.append("could not list the company workspaces (\(error))")
         }
