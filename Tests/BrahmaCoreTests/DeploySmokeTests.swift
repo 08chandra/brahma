@@ -147,4 +147,34 @@ import Testing
         #expect(missingResults.map(\.ok) == [false, true] && missingResults.first?.error == "the page does not contain the expected text",
                 "\(missingResults)")
     }
+
+    /// S9b fix round 2: the whole smoke, every round and wait, runs within `DeploySmoke.budget` (wall): a blackholed site
+    /// (its helper call hanging) fails as soon as the budget is spent, mid-round, with every request saying so.
+    @Test func blackholedSiteEndsAtTheBudget() async throws {
+        #expect(DeploySmoke.budget == .seconds(300))
+        let http = FakeHTTPProbe([FakeHTTPProbe.ok(200)])
+        let via = try SmokeHelper.test(http: http, delay: .seconds(600))
+        let started = ContinuousClock.now
+        let (ok, results) = await DeploySmoke.run(base: Self.base, requests: [SmokeRequest(method: "GET", path: "/"), SmokeRequest(method: "GET", path: "/a")],
+                                                  expectText: nil, transport: .https(host: "lumen.pages.dev"), via: via, sleep: { _ in },
+                                                  budget: .milliseconds(300))
+        let took = ContinuousClock.now - started
+        #expect(!ok)
+        // Well before the hanging call would end (the margin covers a loaded test run's scheduling).
+        #expect(took < .seconds(60), "\(took)")
+        #expect(results.count == 2 && results.allSatisfy { !$0.ok && $0.status == nil && $0.error == DeploySmoke.overBudget(.milliseconds(300)) },
+                "\(results)")
+        #expect(results.map(\.url) == ["https://lumen.pages.dev/", "https://lumen.pages.dev/a"])
+        #expect(http.requests.isEmpty, "the hanging call was cancelled, never answered")
+        #expect(DeploySmoke.overBudget(DeploySmoke.budget) == "the smoke check ran past its 5-minute budget")
+        // The wait between rounds is cut to what is left of the budget, and no round starts past it.
+        let slow = FakeHTTPProbe([FakeHTTPProbe.ok(404)])
+        let waits = Sleeps()
+        let (slowOK, slowResults) = await DeploySmoke.run(base: Self.base, requests: [], expectText: nil, transport: .https(host: "lumen.pages.dev"),
+                                                          via: try SmokeHelper.test(http: slow),
+                                                          sleep: { d in await waits.sleep(d); try? await Task.sleep(for: d) },
+                                                          budget: .milliseconds(400))
+        #expect(!slowOK && slowResults.first?.status == 404, "\(slowResults)")
+        #expect(slow.requests.count < DeploySmoke.attempts && waits.all.allSatisfy { $0 <= .milliseconds(400) }, "\(waits.all)")
+    }
 }

@@ -54,6 +54,9 @@ public struct SmokeHelper: Sendable {
 /// Plan S Task S9b: each round is ONE helper call (`httpsProbe` through the egress proxy, or `loopbackHTTP` to the dev host,
 /// per `SmokeTransport`); a helper error fails every request of the round ("unavailable (helper: …)"), never an ok.
 /// The results are the last round's. Response bodies and errors are agent-controlled text (`SmokeResult`).
+/// S9b fix round 2: the whole smoke, every round and wait, runs within `budget` of wall time: a wait is cut to what is
+/// left, no round starts past it, and a round still running when it is spent is cancelled (the helper is stopped) and
+/// fails every request with `overBudget`, so a blackholed site fails the release (the owner's notice, its rollback hint).
 public enum DeploySmoke {
     public static let attempts = 6
     public static let interval: Duration = .seconds(10)
@@ -61,23 +64,89 @@ public enum DeploySmoke {
     public static let requestTimeout: Duration = .seconds(10)
     /// How much of a body `expectText` is looked for in.
     public static let textWindow = 65_536
+    /// The longest the whole smoke takes, every round and wait included (S9b fix round 2).
+    public static let budget: Duration = .seconds(300)
+
+    /// The error of every request of a round the budget ended.
+    public static func overBudget(_ budget: Duration) -> String {
+        let seconds = budget.components.seconds
+        let span = seconds >= 60 && seconds % 60 == 0 && budget.components.attoseconds == 0 ? "\(seconds / 60)-minute"
+            : "\(Int((Double(seconds) + Double(budget.components.attoseconds) / 1e18) * 1000)) ms"
+        return "the smoke check ran past its \(span) budget"
+    }
 
     public static func run(base: URL, requests: [SmokeRequest], expectText: String?, transport: SmokeTransport, via: SmokeHelper,
-                           sleep: @Sendable (Duration) async -> Void) async -> (ok: Bool, results: [SmokeResult]) {
+                           sleep: @Sendable (Duration) async -> Void, budget: Duration = DeploySmoke.budget) async -> (ok: Bool, results: [SmokeResult]) {
         var list = requests.isEmpty ? [SmokeRequest(method: "GET", path: "/")] : requests
         if let text = expectText, !text.isEmpty, !list.contains(where: checksText) {
             list.insert(SmokeRequest(method: "GET", path: "/"), at: 0)
         }
         var results: [SmokeResult] = []
+        let clock = ContinuousClock()
+        let deadline = clock.now + budget
         for attempt in 1...attempts {
             // Cancelled (the owner's stop, the engine's shutdown: `ReleaseExecutor.stoppable`): no further request or wait.
             if Task.isCancelled { break }
-            results = await round(base: base, list: list, expectText: expectText, transport: transport, via: via)
+            // No round starts past the budget (the last round's results stand, not ok).
+            let left = deadline - clock.now
+            if left <= .zero { break }
+            let (list, expectText) = (list, expectText)
+            guard let got = await within(left, { await round(base: base, list: list, expectText: expectText, transport: transport, via: via) }) else {
+                if Task.isCancelled { break }
+                return (false, list.map { request in
+                    let target = url(base: base, path: request.path)?.absoluteString ?? base.absoluteString + request.path
+                    return SmokeResult(url: target, method: request.method, status: nil, millis: 0, bodyPrefix: "", ok: false,
+                                       error: overBudget(budget))
+                })
+            }
+            results = got
             if Task.isCancelled { break }
             if results.count == list.count, results.allSatisfy(\.ok) { return (true, results) }
-            if attempt < attempts, !Task.isCancelled { await sleep(interval) }
+            if attempt < attempts, !Task.isCancelled {
+                let wait = min(interval, deadline - clock.now)
+                if wait > .zero { await sleep(wait) }
+            }
         }
         return (false, results)
+    }
+
+    /// `work`'s value, or nil when `limit` passes first (S9b fix round 2): then `work` is cancelled and not waited for (the
+    /// helper's transport stops its call on cancellation; a call that does not still ends at its own wall). A cancelled
+    /// caller cancels `work` and gets its value.
+    static func within<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> T) async -> T? {
+        let task = Task { await work() }
+        let once = Once<T?>()
+        let value: T? = await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<T?, Never>) in
+                once.set(c)
+                Task { once.resume(await task.value) }
+                once.timer = Task {
+                    // A timer cancelled (the work came first) resumes nothing.
+                    do { try await Task.sleep(for: limit) } catch { return }
+                    once.resume(nil)
+                }
+            }
+        } onCancel: { task.cancel() }
+        once.timer?.cancel()
+        if value == nil { task.cancel() }
+        return value
+    }
+
+    /// Resumes its continuation once, whichever of the work and the timer comes first.
+    private final class Once<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Never>?
+        private var early: T??
+        private var _timer: Task<Void, Never>?
+        var timer: Task<Void, Never>? {
+            get { lock.withLock { _timer } }
+            set { lock.withLock { _timer = newValue } }
+        }
+        func set(_ c: CheckedContinuation<T, Never>) { lock.withLock { continuation = c } }
+        func resume(_ value: T) {
+            let c: CheckedContinuation<T, Never>? = lock.withLock { let c = continuation; continuation = nil; return c }
+            c?.resume(returning: value)
+        }
     }
 
     /// One request, once (the custom domain's check, recorded and never gating): routed as `base` is; a base no transport

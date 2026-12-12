@@ -254,6 +254,22 @@ import Darwin
         #expect(HTTPSProbeOp.privateHostText.hasPrefix("the connection failed or the egress proxy refused it"))
     }
 
+    /// S9b fix round 2: a release whose site blackholes the smoke fails once the smoke budget is spent, with the owner's
+    /// failure notice and its rollback hint (the deploy ran).
+    @Test func blackholedSmokeFailsReleaseWithRollbackHint() async throws {
+        let fx = try ReleaseExecutorTests.Fx(smokeBudget: .milliseconds(300))
+        let approved = try fx.proposeAndApprove()
+        fx.http.onSend = { _ in usleep(2_000_000) }
+        let started = ContinuousClock.now
+        await fx.advance()
+        #expect(ContinuousClock.now - started < .seconds(30))
+        let r = try fx.reload(approved)
+        #expect(r.status == .failed && r.smokeStatus == "failed", "\(r.status) \(String(describing: r.failedReason))")
+        #expect(r.failedReason?.contains(DeploySmoke.overBudget(.milliseconds(300))) == true, "\(String(describing: r.failedReason))")
+        #expect(try fx.notices().contains { $0.title == "Release 0.1.0 failed" && $0.body.contains("brahma release rollback") },
+                "\((try? fx.notices().map(\.body)) ?? [])")
+    }
+
     /// S9b fix round 1: a build whose runner sweeps its run (Seatbelt) but reported no sweep is not staged (fail closed):
     /// nothing is uploaded or deployed.
     @Test func sweepingBuildWithNoReportIsNotStaged() async throws {

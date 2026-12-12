@@ -15,6 +15,8 @@ public struct ReleaseDependencies: Sendable {
     public var helper: HelperClient?
     public var adapters: HostingAdapters.Lookup
     public var sleep: @Sendable (Duration) async -> Void
+    /// The deployed site's whole smoke, every round and wait (S9b fix round 2: `DeploySmoke.budget`).
+    public var smokeBudget: Duration = DeploySmoke.budget
     /// Nil: the engine's check environment (`Orchestrator.checkBaseEnvironment`).
     public var environment: [String: String]?
 
@@ -75,6 +77,8 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     let smoke: Smoke
     let adapters: HostingAdapters.Lookup
     let sleep: @Sendable (Duration) async -> Void
+    /// The deployed site's whole smoke, every round and wait (S9b fix round 2).
+    let smokeBudget: Duration
     let clock: @Sendable () -> Date
     let blocking: Blocking
     let environment: [String: String]
@@ -110,15 +114,19 @@ public actor ReleaseExecutor: EmergencyStopObserver {
                 adapters: @escaping HostingAdapters.Lookup = HostingAdapters.adapter,
                 sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
                 clock: @escaping @Sendable () -> Date = Store.now,
-                environment: [String: String] = ProcessInfo.processInfo.environment, ceiling: PermissionProfile? = nil) {
+                environment: [String: String] = ProcessInfo.processInfo.environment, ceiling: PermissionProfile? = nil,
+                smokeBudget: Duration = DeploySmoke.budget) {
         self.init(store: store, paths: paths, sandbox: sandbox, unsandboxed: unsandboxed, vault: vault, helper: helper, smoke: smoke,
-                  adapters: adapters, sleep: sleep, clock: clock, blocking: Blocking(), environment: environment, ceiling: ceiling)
+                  adapters: adapters, sleep: sleep, clock: clock, blocking: Blocking(), environment: environment, ceiling: ceiling,
+                  smokeBudget: smokeBudget)
     }
 
     init(store: Store, paths: BrahmaPaths, sandbox: any SandboxedRunner, unsandboxed: any UnsandboxedRunning, vault: any SecretVault,
          helper: HelperClient, smoke: @escaping Smoke, adapters: @escaping HostingAdapters.Lookup,
          sleep: @escaping @Sendable (Duration) async -> Void, clock: @escaping @Sendable () -> Date, blocking: Blocking,
-         environment: [String: String], ceiling: PermissionProfile?, stepPoll: Duration = .milliseconds(200)) {
+         environment: [String: String], ceiling: PermissionProfile?, stepPoll: Duration = .milliseconds(200),
+         smokeBudget: Duration = DeploySmoke.budget) {
+        self.smokeBudget = smokeBudget
         self.store = store; self.paths = paths; self.sandbox = sandbox; self.unsandboxed = unsandboxed
         self.vault = vault.nonInteractive(); self.helper = helper; self.smoke = smoke; self.adapters = adapters; self.sleep = sleep
         self.clock = clock; self.blocking = blocking; self.environment = environment; self.ceiling = ceiling; self.stepPoll = stepPoll
@@ -485,9 +493,10 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         // Plan S Task S9b: through the helper, routed by the base (an https host through the egress proxy, or the dev host),
         // as the release's subjects resolved once from the release record (B12), before the deploy.
         let transport = try smokeTransport(base: base, stage: "smoke")
-        let (sleep, requests, expectText) = (self.sleep, r.siteSmoke, r.siteExpectText)
+        let (sleep, requests, expectText, budget) = (self.sleep, r.siteSmoke, r.siteExpectText, smokeBudget)
         let smoked = try await stoppable(r) {
-            await DeploySmoke.run(base: base, requests: requests, expectText: expectText, transport: transport, via: via, sleep: sleep)
+            await DeploySmoke.run(base: base, requests: requests, expectText: expectText, transport: transport, via: via, sleep: sleep,
+                                  budget: budget)
         }
         try checkStop(r)
         var results = smoked.results
@@ -774,9 +783,10 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         }
         try checkStop(r)
         let transport = try smokeTransport(base: base, stage: "rollback")
-        let (sleep, requests) = (self.sleep, settings.smoke)
+        let (sleep, requests, budget) = (self.sleep, settings.smoke, smokeBudget)
         let smoked = try await stoppable(r) {
-            await DeploySmoke.run(base: base, requests: requests, expectText: nil, transport: transport, via: via, sleep: sleep)
+            await DeploySmoke.run(base: base, requests: requests, expectText: nil, transport: transport, via: via, sleep: sleep,
+                                  budget: budget)
         }
         try checkStop(r)
         guard smoked.ok else {

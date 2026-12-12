@@ -37,7 +37,7 @@ import Glibc
              deploySandbox: (any SandboxedRunner)? = nil,
              http: FakeHTTPProbe = FakeHTTPProbe([FakeHTTPProbe.ok(200, body: "<html><title>Lumen</title></html>")]),
              files: [String: String] = ["README.md": "Lumen\n"], sleep: (@Sendable (Duration) async -> Void)? = nil,
-             helper: HelperClient? = nil, configure: (inout FakeHostingAdapter) -> Void = { _ in }) throws {
+             helper: HelperClient? = nil, smokeBudget: Duration? = nil, configure: (inout FakeHostingAdapter) -> Void = { _ in }) throws {
             root = try tempDir()
             let data = root.appending(path: "data", directoryHint: .isDirectory)
             hostRoot = root.appending(path: "host", directoryHint: .isDirectory)
@@ -53,6 +53,7 @@ import Glibc
             if let deploySandbox { deps.sandbox = deploySandbox }
             if let sleep { deps.sleep = sleep }
             if let helper { deps.helper = helper }
+            if let smokeBudget { deps.smokeBudget = smokeBudget }
             w = try World(store: store, vault: vault, smokeSandbox: smokeSandbox, releaseDeps: deps)
             company = try w.company("Lumen", profile: profile)
             devops = try w.hire(company, "devops-1", role: "devops")

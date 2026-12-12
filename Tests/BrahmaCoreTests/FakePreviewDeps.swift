@@ -115,9 +115,11 @@ extension HelperClient {
 
     /// Plan S Task S9b: the fake deployed-site smoke's helper: `httpsProbe`'s curl and `loopbackHTTP` (the dev host) both
     /// answered by `http`, the real op code in process, the egress proxy a fixed port; `onHTTPS` sees each round's args.
+    /// `delay` (S9b fix round 2): each call first waits that long (cancellable), as a blackholed site's call would.
     static func fakeSmoke(http: FakeHTTPProbe, onHTTPS: (@Sendable (HTTPSProbeArgs) -> Void)? = nil,
-                          onLoopback: (@Sendable (LoopbackHTTPArgs) -> Void)? = nil) -> HelperClient {
+                          onLoopback: (@Sendable (LoopbackHTTPArgs) -> Void)? = nil, delay: Duration = .zero) -> HelperClient {
         var transport = InProcessHelperTransport(helperDirectory: URL(fileURLWithPath: "/usr/bin", isDirectory: false))
+        transport.delay = delay
         transport.loopback = { request, port in http.loopback(request, port: port) }
         transport.curl = http.curl
         transport.onHTTPS = onHTTPS
@@ -138,13 +140,13 @@ extension SmokeHelper {
     /// fresh temp dir the fake baseline maps to it) as the subjects. A fresh company id per call, so parallel tests never remap
     /// each other's workspace.
     static func test(http: FakeHTTPProbe, companyId: String = "c-smoke-" + UUID().uuidString, onHTTPS: (@Sendable (HTTPSProbeArgs) -> Void)? = nil,
-                     onLoopback: (@Sendable (LoopbackHTTPArgs) -> Void)? = nil) throws -> SmokeHelper {
+                     onLoopback: (@Sendable (LoopbackHTTPArgs) -> Void)? = nil, delay: Duration = .zero) throws -> SmokeHelper {
         let ws = URL(fileURLWithPath: SandboxPath.resolve(try tempDir().path), isDirectory: false)
         TestCompanyWorkspaces.shared.add(ws, id: companyId)
         let principals = PrincipalSet(companyId: companyId, members: [.owner(companyId: companyId)], ownerProfile: .workspace)
         let place = try Place.verify(ws, kind: .directory, under: ws)
         let reach = HelperReach.of(principals, workspace: CompanyWorkspace(companyId: companyId, place: place)) { _ in nil }
-        return SmokeHelper(helper: .fakeSmoke(http: http, onHTTPS: onHTTPS, onLoopback: onLoopback),
+        return SmokeHelper(helper: .fakeSmoke(http: http, onHTTPS: onHTTPS, onLoopback: onLoopback, delay: delay),
                            subjects: HelperSubjects(principals: principals, reach: reach))
     }
 }
