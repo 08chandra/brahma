@@ -57,7 +57,7 @@ A different answer changes only the tasks named.
 Copied from Plans 2, C and S (as amended) and still binding, except where Plan G amends them (marked **G**):
 - Prefix every `swift`, `xcrun` and `codesign` command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. The manifest stays `swift-tools-version: 6.0` and `.macOS(.v14)`.
   - **G:** `swift build` must build **every** target, `BrahmaApp` included, in every task.
-- `BrahmaCore` stays Linux-portable. **G** changes it in one place only: `GlobalSearch.TextGate.fingerprint` becomes `public` (G1). Any other `BrahmaCore` change needs a controller ruling.
+- `BrahmaCore` stays Linux-portable. **G** changes no `BrahmaCore` code: `GlobalSearch.TextGate.fingerprint` stays internal (Ruling FW-B6-11 (2): no public API returns a value-derived hash), and `DisplayGate.fingerprint` is an opaque generation token (spec §6.4). Any `BrahmaCore` change needs a controller ruling.
 - `BrahmaAppModel` keeps Plan 2's rule: Foundation, Observation and BrahmaCore only. Apple UI frameworks appear only in `Sources/BrahmaApp`.
 - **G:** Company-derived text reaches a view only as `Shown`. Only `DisplayGate` (company text) and `Shown.engine` (engine literals and `EngineText`) create one.
 - **G:** A view never reads the vault, builds a `TextGate`, or calls `knownSecretValues`.
@@ -215,7 +215,7 @@ G0 changes no product code. It records the current names and file:line sites, an
 **Files:**
 - Create: `Sources/BrahmaAppModel/Display/Shown.swift`, `EngineText.swift`, `StreamGate.swift`, `ShownMemo.swift`, `DisplayBudgets.swift`; `Sources/BrahmaApp/Theme/Gated.swift`; `Tests/BrahmaAppModelTests/ShownTests.swift`, `StreamGateTests.swift`, `DisplayBenchTests.swift`
 - Modify:
-  - `Sources/BrahmaCore/Show/GlobalSearch.swift`: `fingerprint` becomes `public let` (one line).
+  - (Reconciled with Ruling FW-B6-11 (2): `GlobalSearch.swift` is not changed; `DisplayGate.fingerprint` is an opaque generation token, and `==` is `TextGate.sameValues(as:)`.)
   - `Sources/BrahmaApp/Theme/Components.swift` (`CapsLabel`, `MonoChip`, `PanelHeader`, `Panel`, `StatusChip`, `KeyValueRow`, `MonoEmptyState`), `Theme/Controls.swift`, `Views/WorkComponents.swift` (`MonoBlock`), `Views/Handbook/HandbookView.swift` (`ErrorStrip`), `Views/Preview/FileBodyView.swift` (`FileLoadFailure`). Each gains a `Shown` init and a `StaticString` init. Its `String` init stays, marked `@available(*, deprecated, message: "draw company text as Shown (Plan G)")`, and G12 makes it `unavailable`.
   - `Sources/BrahmaAppModel/Handbook/HandbookPresentation.swift`: `shown(_:gate:)` delegates to `DisplayGate.show`, with byte-identical output.
 
@@ -275,7 +275,7 @@ G0 changes no product code. It records the current names and file:line sites, an
 - Modify:
   - `Sources/BrahmaAppModel/AppModel.swift` (state; `refreshSnapshot` at `:670` reads `secretsVersion`);
   - `Snapshot` (`secretsVersion: String`);
-  - `Handbook/HandbookModel.swift`: remove the `@ObservationIgnored` gate at `:75` and the reads at `:144,183,226`; read `app.displayGate(for:)` through an injected closure, so the model stays testable;
+  - `Handbook/HandbookModel.swift`: remove its observed private gate (`setGate`, FW-B6-10 (M1)) and its display reads (`failure`, `refreshLists`, `loadPage`, `runSearch`); read `app.displayGate(for:)` through an injected closure, so the model stays testable. The closure checks freshness (`secretsVersion`) before it answers, which keeps FW-B6-11 (3) (an error is gated against the values current with it);
   - `Refs/AppModel+RefCards.swift` (`cardGate` at `:47`), `Refs/AppModel+Refs.swift` and `Refs/AppModel+RefViews.swift` (the display reads only);
   - `Owner/DigestModel.swift:39`;
   - `AppModel+Secrets.swift` (the banner text of owner decision 2).
@@ -396,7 +396,7 @@ G0 changes no product code. It records the current names and file:line sites, an
   - `Sources/BrahmaAppModel/Work/WorkPresentation.swift:57,81`: `ItemRow.reviewFlags` stays raw. `ShownRows.item` adds `reviewFlags: [Shown]` using `gate.line`, as `gatedItemCard` already does at `AppModel+RefCards.swift:73`.
   - `Sources/BrahmaApp/Views/BacklogView.swift:103,290`.
   - `Owner/AccessModel.swift:65-73` (`GrantRow` → internal, with a `Shown` projection) and `Sources/BrahmaApp/Views/GrantsView.swift:75`.
-  - `Search/SearchModel.swift:80-85` and `Handbook/HandbookModel.swift:224`: pass `text: .visible(gate)`, using the company gate's `TextGate`. If FW-B6-10 already did `SearchModel`, only verify it.
+  - `Search/SearchModel.swift:80-85` and `Handbook/HandbookModel.swift:224`: FW-B6-10 (N2) already routes both through `MemoryIndex.gatedSearch` (the `text: .visible(gate)` search plus gated snippets); G5 verifies it and pins it with `rawSearch`.
 - Test: `Tests/BrahmaAppModelTests/ShownRowsTests.swift`, `SearchModelTests.swift`, `HandbookModelTests.swift`.
 
 - [ ] **Step 1: Write the failing tests.**

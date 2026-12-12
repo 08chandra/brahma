@@ -74,7 +74,7 @@ The structural causes are the same kind Plan S named for the engine:
    - Some are gated copies (`RefItemCard`, `HandbookHitRow`), most are not (`ItemRow.reviewFlags`, `GrantRow.value`), and they share the same types.
 3. **The gate is read about 30 times, each read its own copy.**
    - 30 `knownSecretValues` call sites in `BrahmaAppModel` each build a private `TextGate`.
-   - Some are `@ObservationIgnored` (`HandbookModel.swift:75`), so a newly stored value does not re-render the screen that shows it.
+   - Some were `@ObservationIgnored` (`HandbookModel.swift:75` at `ebc1a141`; FW-B6-10 (M1) made the Handbook's observed), so a newly stored value did not re-render the screen that shows it.
 4. **Bytes skip the gate.**
    - The server log tail (`PreviewLog.tail`, `Supervision.swift:54`) and a CLI demo's sealed output (`:59`) are drawn line by line with no gate.
    - The ARTIFACTS tab reads the workspace file directly (`ArtifactSnapshot.swift:21`), unlike the `AR-<n>` ref, which goes through `Store.gatedBytes`.
@@ -138,14 +138,14 @@ Plan G makes the invariant a property of types:
 
 | Piece | Where | Used for |
 |---|---|---|
-| `GlobalSearch.TextGate` (`holdsSecret`, `final`, `redacted`, `fingerprint`, `display`) | `Sources/BrahmaCore/Show/GlobalSearch.swift:108-245` | the only matcher. `fingerprint` is `internal` today; G1 makes it `public` |
+| `GlobalSearch.TextGate` (`holdsSecret`, `final`, `redacted`, `snippet`, `sameValues(as:)`, `display`) | `Sources/BrahmaCore/Show/GlobalSearch.swift:108-330` | the only matcher. Its `fingerprint` is a per-process salted hash of the values and stays `internal` (Ruling FW-B6-11 (2): no public API returns a value-derived hash; `identity` was removed); gates are compared with `sameValues(as:)` |
 | `InvisibleMarkers.marked` | `Sources/BrahmaAppModel/Refs/InvisibleMarkers.swift:23` | `⟦U+XXXX⟧` markers for hidden and bidi characters |
 | `RefBodies.withheldText` / `withheldLine` | `RefBodies.swift:496`, `RefExtras.swift:83` | the two withheld texts. G adds no third |
 | `SafeMarkdown.renderGated`, `holdsSecret(_:gate:)` | `Sources/BrahmaAppModel/Inbox/SafeMarkdown.swift:37` | gated Markdown (raw **and** rendered) |
 | `HandbookPresentation.shown`, `.editable`, `hitRows`, `treeRows` | `HandbookPresentation.swift:125-168` | the per-model pattern G generalizes |
 | `AppModel.gatedItemCard`, `gatedInboxRow`, `gatedAskCard` | `Refs/AppModel+RefCards.swift:63-80` and Inbox | gated row copies. G turns them into the standard `Shown` projections |
 | `Store.gatedBytes` → `GatedBytes` | `Sources/BrahmaCore/Refs/GatedBytes.swift:50` | the byte gate (stored values in every encoded form, archive members, PDFs, patterns) |
-| `MemoryIndex.search(… text: .visible(gate))` | `Sources/BrahmaCore/Memory/MemoryIndex.swift:46-63` | the vault-blanked search (Ruling 57) |
+| `MemoryIndex.search(… text: .visible(gate))`, `MemoryIndex.gatedSearch(…, gate:)` | `Sources/BrahmaCore/Memory/MemoryIndex.swift:46-88` | the vault-blanked search (Ruling 57); `gatedSearch` (FW-B6-10 (N2)) is the app's: no hits with a nil gate, snippets cut by `TextGate.snippet` |
 | `Store.secretsVersion()` | `Sources/BrahmaCore/Store/Store+Secrets.swift:562` | `"<count>:<max updatedAt>"`: a cheap freshness key |
 | `Store.knownSecretValues(companyId:vault:)` | `Store+MemoryEntries.swift:47` | the values, read from the injected vault |
 | PushDispatcher's per-company gate on push text | `Sources/BrahmaCore/Owner/PushDispatcher.swift:146-156` | the model for desktop notices (G9) |
@@ -185,7 +185,7 @@ public struct Shown: Sendable, Hashable {
 }
 
 public struct DisplayGate: Sendable, Equatable {
-    public let fingerprint: String         // TextGate.fingerprint, or "unread"
+    public let fingerprint: String         // an opaque per-process generation token (never value-derived), or "unread"
     let gate: GlobalSearch.TextGate?       // nil: values not read → everything withheld
     public static let unread: DisplayGate
     public func show(_ raw: String) -> Shown                      // multi-line; markers; whole text gated
@@ -237,7 +237,7 @@ public struct DisplayGate: Sendable, Equatable {
 - **One vault read per change (architect's call).** The gates are rebuilt only when `secretsVersion` changes or the company set changes, so a quiet app makes no Keychain read per poll.
   - `knownSecretValues`' side effect (`Redactor.protectShortValues`) still runs on every rebuild.
 - **Migration.** The ad hoc gate reads are replaced by `displayGate(for:)` and removed: `HandbookModel` (3 reads, plus the `@ObservationIgnored` gate at `:75`), `AppModel+RefCards.cardGate`, `AppModel+Refs` (about 14), `AppModel+RefViews`, `DigestModel` and `ResourceDropModel`'s display reads. The engine-facing reads stay where they gate a **write** or a share (`ReviewDraft.swift:52`, `ResourceDropModel` intake, `AppModel+Refs` share paths), because a write must use the values read in its own transaction.
-- **Fingerprint.** `DisplayGate.fingerprint` is `TextGate.fingerprint` (an FNV-1a over the expanded forms, which holds no value). Projections memoize on it.
+- **Fingerprint.** Reconciled with Ruling FW-B6-11 (2) (no public API returns a value-derived hash): `DisplayGate.fingerprint` is an opaque generation token, `g<n>` from a process-wide counter assigned when a `DisplayGate` is built, or `unread`. It holds nothing derived from a value. `AppModel` keeps the old `DisplayGate` (and so its token) when a rebuilt `TextGate` has `sameValues(as:)` the old one, so the token changes exactly when the values do. `DisplayGate`'s `==` is `sameValues(as:)`. Projections memoize on the token.
 
 ### 6.5 Models expose `Shown`
 
@@ -357,7 +357,7 @@ Severity follows the audit:
 | H4 | `FileBodyView.swift:379` (CSV cell), `:448` (text line); web (`:153-285`), QuickLook (`:76-78`), image, video and glTF modes, via `ArtifactPreviewView.swift:49` | the workspace file an agent published (for example a `.env`) | G4 |
 | H5 | `BacklogView.swift:103` (`.help(row.reviewFlags…)`), `:290` (`Text(verbatim: flag)`) | `WorkItem.reviewFlags`: git file paths, never redacted (the ref card already gates them, `AppModel+RefCards.swift:73`) | G5 |
 | H6 | `GrantsView.swift:75` (`row.value`) | a grant's domain or path (`<value>.evil.com`) | G5 |
-| H7 | `SearchModel.swift:80-85` (`MemoryIndex(store:).search` in `.raw`: a query oracle and raw snippets); also `HandbookModel.swift:224` | the memory index | **done in Plan C FW-B6-10** for `SearchModel`. G5 verifies it, fixes `HandbookModel.swift:224` if C did not, and `rawSearch` pins both |
+| H7 | `SearchModel.swift:80-85` (`MemoryIndex(store:).search` in `.raw`: a query oracle and raw snippets); also `HandbookModel.swift:224` | the memory index | **done in Plan C FW-B6-10 (N2)** for both: each calls `MemoryIndex.gatedSearch` (`SearchModel.swift:100`, `HandbookModel.swift:266`). G5 verifies it, and `rawSearch` pins both |
 
 ### 7.2 Medium
 
@@ -463,7 +463,7 @@ Every changed golden or snapshot names its D-row in the commit message.
   - `ClaudeUpdatesPreference.swift`, `AppModel+Work.swift`.
 
   Of these, **`MenuBarContent.swift`, `StartupErrorView.swift`, `AppModel.swift` and `AppModel+Work.swift`** overlap G (G7, G11, G2, G6). The rest of S is `BrahmaCore` and `BrahmaSafety`. Whichever lands second rebases. The conflicts are small and additive.
-- **Before R** (owner decision 7). R splits `BrahmaCore`, which moves `GlobalSearch.swift`, `GatedBytes.swift`, `Store+Secrets.swift` and `MemoryIndex.swift`. G only reads these, except for making `TextGate.fingerprint` public (one line). If R lands first, G0 re-points the names.
+- **Before R** (owner decision 7). R splits `BrahmaCore`, which moves `GlobalSearch.swift`, `GatedBytes.swift`, `Store+Secrets.swift` and `MemoryIndex.swift`. G only reads these (Ruling FW-B6-11 (2) keeps `TextGate.fingerprint` internal, so G changes no `BrahmaCore` line). If R lands first, G0 re-points the names.
 - **Before P** (owner decision 7). P's polish pass, `ThemeLintTests`, `TruncatedText` and `ErrorState` touch every screen and the theme components that §6.3 re-types. If P lands first, G's G1 and G11 must re-type P's new components too. If G lands first, P's components are born taking `Shown`. P's change notifications should name the `secret` table topic for §6.4.
 - **X1.** X1 touches `AppModel.swift`, `EngineHost.swift`, `Formatting.swift`, `AppModel+Refs.swift` and `WorkSnapshot.swift` in the app. **`AppModel+Refs.swift`** (G2's gate migration) and **`WorkSnapshot.swift`** (G6's rows) are the likely conflicts. X1 builds after S, R and P, so G before R puts it before X1 as well.
 
