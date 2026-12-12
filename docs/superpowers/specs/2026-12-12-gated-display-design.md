@@ -473,10 +473,33 @@ Every changed golden or snapshot names its D-row in the commit message.
 - F2: gated OCR of image artifacts. This would cover values drawn into pixels (§3).
 - F3: re-splice redacted edits (owner decision 3, alternative), if the owner asks for it after dogfood.
 
-## 14. Re-baseline on merged `main` (G0 fills this in)
+## 14. Re-baseline on merged `main` (G0, 2026-12-12)
 
-Reserved for G0:
-- the measured lint start values per rule;
-- every §7 site's file:line on merged `main`;
-- the FW-B6-10 status of H7;
-- the final `EngineToken` case list.
+Measured on `plan-gated-display` after merging `planC-fwb6-8` at `ede78d0a` (Plan C's final state, FW-B6-10 and FW-B6-11 included). Plan C is not merged to `main` yet; this branch is its stand-in.
+
+**Lint start values** (`Tests/BrahmaAppModelTests/Fixtures/display-lint-baseline.json`):
+
+| Rule | Hits | Files |
+|---|---|---|
+| `escape` | 0 | 0 |
+| `modelStrings` | 494 | 74 |
+| `modifier` | 121 | 55 |
+| `notification` | 2 | 1 |
+| `pasteboard` | 2 | 2 |
+| `privateGate` | 52 | 12 |
+| `rawSearch` | 0 | 0 |
+| `textInit` | 9 | 9 |
+| `titleInit` | 25 | 18 |
+| `verbatim` | 489 | 86 |
+
+- Non-literal draw sites (`verbatim` + `modifier` + `textInit` + `titleInit`): **644**, against 622 at `ebc1a141` (+3.5 %, inside the 20 % stop line). The lint's `textInit` counts only `Text(` with an unlabelled non-literal first argument, and `titleInit` only an unlabelled one, so `Button(action:)`-style calls are not counted.
+- `privateGate` also counts `knownSecretValues(` calls (the spec's rule names only `GlobalSearch.TextGate(`): those reads are what builds every private gate. `DisplayLint.writePathAllowlist` starts with `Changes/ReviewDraft.swift` only; G2 reviews the rest.
+- `modelStrings` is 494 (the spec's 458 counted 73 files; the lint finds 74 and counts `public let` and `public static` too).
+
+**§7 sites.** Between `ebc1a141` and this merge only `AppModel.swift`, `Handbook/HandbookModel.swift` and `Search/SearchModel.swift` changed in the app and model; every view line in §7 is unchanged. Re-checked: `PreviewPane.swift:264` (`Text(verbatim: line)`), `:279` (`TerminalPreviewView(lines:)`); `BackendPreviewView.swift:35`; `TerminalPreviewView.swift:16` (`AnsiLinesView(lines:…spans:)`); `FileBodyView.swift:379,448`; `ArtifactSnapshot.swift:21`; `BacklogView.swift:103,290`; `GrantsView.swift:75`. Moved model lines: `AppModel.refreshSnapshot` is at `:681` (was `:670`), `refArchives` at `:134` (was `:132`), the raw `"Search failed: \(error)"` at `:598`; `HandbookModel`'s search is at `:266` (was `:224`).
+
+**H7.** Done in Plan C: FW-B6-10 (N2) routes `SearchModel.searchMemory` (`SearchModel.swift:100`) and `HandbookModel.runSearch` (`HandbookModel.swift:266`) through `MemoryIndex.gatedSearch` (the `text: .visible(gate)` search; no hits with a nil gate; snippets cut by `TextGate.snippet`). `rawSearch` is 0 at the start. The message search (`SearchModel.search`, `Store.searchMessages`) is not a memory search and is outside H7; it is listed for G7.
+
+**`EngineToken` cases G1 needs:** `state(AgentState)`, `itemStatus(WorkItemStatus)` (the plan's `ItemStatus` is `WorkItemStatus`), `askKind(AskKind)` (only the engine's own kinds draw their `title`; any other kind draws `ask`, because `AskKind.title` falls back to the raw value, which a later plan may let an agent choose), `activityKind(ActivityKind)`, and `ref(prefix: EngineRefPrefix, number: Int)` with `EngineRefPrefix { R, AR, G, F, A, mem }`.
+
+**Bench (G1):** recorded by G1 below.
