@@ -7,9 +7,9 @@ import BrahmaAppModel
 /// inside the API section only, since the copy is agent-authored and must not hide anything. Method, path, summary and log
 /// text are agent-controlled (`Text(verbatim:)`).
 struct BackendPreviewView: View {
-    let smoke: [SmokeRow]
-    let logTail: [String]
-    let operations: [OpenAPIOperation]
+    let smoke: [ShownSmokeRow]
+    let logTail: [Shown]
+    let operations: [ShownOpenAPIOperation]
     let operationsNote: String?
     @State private var showsAPI = false
 
@@ -69,15 +69,15 @@ struct BackendPreviewView: View {
         }
     }
 
-    private func smokeRow(_ row: SmokeRow) -> some View {
+    private func smokeRow(_ row: ShownSmokeRow) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             Circle().fill(row.ok ? BrahmaTheme.success : BrahmaTheme.danger).frame(width: 6, height: 6)
-            Text(verbatim: row.method).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            GatedText(row.method).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 .frame(width: 52, alignment: .leading)
-            Text(verbatim: row.path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1).truncationMode(.middle)
+            GatedText(row.path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1).truncationMode(.middle)
                 .layoutPriority(1)
-            if let error = row.error, !error.isEmpty {
-                Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).lineLimit(1).truncationMode(.tail)
+            if let error = row.error {
+                GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: BrahmaTheme.spaceS)
             Text(verbatim: "\(row.millis) ms").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
@@ -106,12 +106,12 @@ struct BackendPreviewView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(operations.enumerated()), id: \.offset) { index, op in
                         HStack(spacing: BrahmaTheme.spaceS) {
-                            Text(verbatim: op.method).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.ready)
+                            GatedText(op.method).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.ready)
                                 .frame(width: 52, alignment: .leading)
-                            Text(verbatim: op.path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                            GatedText(op.path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                                 .truncationMode(.middle)
-                            if let summary = op.summary, !summary.isEmpty {
-                                Text(verbatim: summary).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                            if let summary = op.summary {
+                                GatedText(summary).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                             }
                             Spacer(minLength: 0)
                         }

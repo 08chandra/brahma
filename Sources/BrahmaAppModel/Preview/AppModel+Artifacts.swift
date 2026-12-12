@@ -126,7 +126,7 @@ extension AppModel {
 
     /// The production parser: the engine's copy read through `PreviewLog.openAPICopy` (the hardened walk, ≤ `OpenAPISummary.maxBytes`)
     /// and summarised, under `RendererCaps.parse`'s timeout. Nil when there is no readable OpenAPI document.
-    public static let defaultOpenAPIParser: @Sendable (OpenAPICopy) async throws -> [OpenAPIOperation]? = { copy in
+    static let defaultOpenAPIParser: @Sendable (OpenAPICopy) async throws -> [OpenAPIOperation]? = { copy in
         try await RendererCaps.parse {
             PreviewLog.openAPICopy(copy.layout, name: copy.name, maxBytes: OpenAPISummary.maxBytes).flatMap(OpenAPISummary.parse)
         }

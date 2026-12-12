@@ -6,7 +6,7 @@ import BrahmaAppModel
 /// `Text(verbatim:)`, and the parse runs under `RendererCaps.parse` like every other renderer's. New output keeps the tail
 /// in view.
 struct TerminalPreviewView: View {
-    let lines: [String]
+    let lines: [Shown]
     let footer: String
     /// Final wave B6 (item 18): lines the model already parsed and gated (a run ref's log): drawn as they are, never re-parsed.
     var spans: [[AnsiSpan]]?
@@ -38,7 +38,9 @@ struct TerminalPreviewView: View {
 /// basic colors apply, mapped to theme tokens (Global Constraints "Color tokens"); everything else in the text is dropped
 /// by the parser. The parse runs off-main under `RendererCaps.parse`; past its timeout the body says so instead.
 struct AnsiLinesView: View {
-    let lines: [String]
+    /// Plan G3 (H2, H3): gated lines (`LineGate`, `ansi`); a withheld line is drawn as it is and never parsed, and a tail
+    /// withheld whole says so.
+    let lines: [Shown]
     var emptyTitle = "NO OUTPUT"
     /// Scroll to the last line on appear and whenever the tail changes.
     var followsTail = false
@@ -46,7 +48,7 @@ struct AnsiLinesView: View {
     var spans: [[AnsiSpan]]?
     @State private var parsed: Parsed?
 
-    private struct Input: Equatable { let lines: [String]; let spans: [[AnsiSpan]]? }
+    private struct Input: Equatable { let lines: [Shown]; let spans: [[AnsiSpan]]? }
 
     private enum Parsed: Equatable {
         case lines([[AnsiSpan]])
@@ -61,7 +63,9 @@ struct AnsiLinesView: View {
             case .timedOut?:
                 MonoEmptyState(PreviewBodies.cantShowTitle, detail: PreviewBodies.tookTooLong)
             case .lines(let rows)? where rows.isEmpty:
-                MonoEmptyState(emptyTitle)
+                MonoEmptyState(themeTitle: .engine(emptyTitle))
+            case .lines? where LineGate.isWithheldWhole(lines):
+                MonoEmptyState("LOG WITHHELD", detail: "it held a stored secret")
             case .lines(let rows)?:
                 ScrollViewReader { proxy in
                     // Vertical only: a long line wraps (it is already cut at 4 KB), so the output stays at the left edge.
@@ -91,9 +95,14 @@ struct AnsiLinesView: View {
                 parsed = .lines(spans)
                 return
             }
-            let text = lines.joined(separator: "\n")
+            let lines = self.lines
             do {
-                let rows = try await RendererCaps.parse { AnsiText.parse(text) }
+                // Each kept line is parsed on its own (its gated text); a withheld line is one span of its withheld text.
+                let rows = try await RendererCaps.parse {
+                    lines.map { line in
+                        line.isWithheld ? [AnsiSpan(text: line.text, color: .brightBlack)] : (AnsiText.parse(line.text).first ?? [])
+                    }
+                }
                 parsed = .lines(rows)
             } catch is CancellationError {
                 return

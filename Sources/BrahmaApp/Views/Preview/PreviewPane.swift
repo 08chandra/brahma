@@ -256,12 +256,16 @@ private struct PreviewBodyView: View {
         case .status(let title, let detail, let logTail):
             VStack(spacing: 0) {
                 MonoEmptyState(title, detail: detail)
-                if !logTail.isEmpty {
+                if LineGate.isWithheldWhole(logTail) {
+                    // Plan G3 (H1, D4): a tail whose kept lines still hold a value is withheld whole.
+                    Hairline()
+                    MonoEmptyState("LOG WITHHELD", detail: "it held a stored secret")
+                } else if !logTail.isEmpty {
                     Hairline()
                     ScrollView {
                         VStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(logTail.enumerated()), id: \.offset) { _, line in
-                                Text(verbatim: line)
+                                GatedText(line)
                                     .font(BrahmaTheme.monoSmall)
                                     .foregroundStyle(BrahmaTheme.text2)
                                     .textSelection(.enabled)

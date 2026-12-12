@@ -50,7 +50,6 @@ import GRDB
         #expect(a.entryFile == "thing.html")
         #expect(body.url == body.root.appending(path: a.entryFile, directoryHint: .notDirectory))
         #expect(body.mode == .web && body.bytes == 11)
-        #expect(w.model.snapshot.preview.fileBodies[a.id] == body)
 
         w.model.selectArtifact(a)
         #expect(w.model.selectedPreviewTab == PreviewTabID.artifacts && w.model.selectedArtifactId == a.id)
@@ -253,15 +252,15 @@ import GRDB
             }
             #expect(w.model.previewBody(forTab: tab) == expected)
         }
-        #expect(w.model.previewBody(forTab: demoTab) == .terminal(lines: ["hello", "\u{1B}[32mworld\u{1B}[0m"], footer: "exit 0 · abcdef1"))
+        #expect(w.model.previewBody(forTab: demoTab) == .terminal(lines: Clean.ansi(["hello", "\u{1B}[32mworld\u{1B}[0m"]), footer: "exit 0 · abcdef1"))
         #expect(w.model.snapshot.preview.openAPICopies[api.id] == OpenAPICopy(layout: layout, name: "api"))
-        let parsed = PreviewBody.backend(smoke: [], logTail: ["listening"],
-                                         operations: [OpenAPIOperation(method: "GET", path: "/health", summary: "Liveness")])
+        let parsed = PreviewBody.backend(smoke: [], logTail: Clean.ansi(["listening"]),
+                                         operations: Clean.ops([OpenAPIOperation(method: "GET", path: "/health", summary: "Liveness")]))
         await settle(apiTab, parsed)
 
         // A copy that is not OpenAPI (a new start re-reads it): the live smoke rows and log stay, and only the operations
         // section says why it is empty. An agent's bad `openapi_path` hides nothing.
-        let unreadable = PreviewBody.backend(smoke: [], logTail: ["listening"], operations: [], operationsNote: "the OpenAPI file couldn't be read")
+        let unreadable = PreviewBody.backend(smoke: [], logTail: Clean.ansi(["listening"]), operations: [], operationsNote: "the OpenAPI file couldn't be read")
         try Data("not json".utf8).write(to: layout.previewOpenAPI(name: "api"))
         try running(commit: "2222222bbbbbbb")
         await w.refresh()
@@ -299,10 +298,10 @@ import GRDB
         }
         try running(commit: "4444444ddddddd", smoke: failing)
         await w.refresh()
-        #expect(w.model.previewBody(forTab: apiTab) == .backend(smoke: failingRows, logTail: ["listening"], operations: []), "loading shows the live state")
+        #expect(w.model.previewBody(forTab: apiTab) == .backend(smoke: Clean.smoke(failingRows), logTail: Clean.ansi(["listening"]), operations: []), "loading shows the live state")
         try await eventually { clock.sleepers == 1 }
         clock.advance(by: RendererCaps.parseTimeout)
-        await settle(apiTab, .backend(smoke: failingRows, logTail: ["listening"], operations: [], operationsNote: "the OpenAPI summary timed out"))
+        await settle(apiTab, .backend(smoke: Clean.smoke(failingRows), logTail: Clean.ansi(["listening"]), operations: [], operationsNote: "the OpenAPI summary timed out"))
         #expect(failingRows == [SmokeRow(method: "GET", path: "/health", statusTitle: "500", millis: 7, ok: false, error: "expected 200, got 500")])
     }
 

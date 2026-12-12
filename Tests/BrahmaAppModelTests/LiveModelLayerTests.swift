@@ -56,7 +56,7 @@ import BrahmaCore
         try w.store.savePreviewState(state)
         await w.refresh()
         #expect(w.model.previewBody(forTab: PreviewTabID.surface(surface.id))
-                == .status(title: "BUILDING WEB AT abcdef1", detail: nil, logTail: Array(lines.suffix(40))))
+                == .status(title: "BUILDING WEB AT abcdef1", detail: nil, logTail: Clean.plain(Array(lines.suffix(40)))))
 
         // A symlinked logs directory is refused by the core reader: no tail.
         let elsewhere = try tempDir()

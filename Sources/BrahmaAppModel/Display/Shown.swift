@@ -43,13 +43,17 @@ public struct DisplayGate: Sendable, Equatable {
     /// The longest UTF-8 form a value can take in the gate (`StreamGate.overlap`); nil when it is not known (built from a bare
     /// `TextGate`): a stream is then scanned whole.
     let maxFormBytes: Int?
+    /// Plan G3 (spec §6.6.1): the lines of every multi-line value (a PEM block), each a value of its own, so a log line that
+    /// carries one piece of it is known (`holdsValuePart`); nil when built from a bare `TextGate` or no value spans lines.
+    let partsGate: GlobalSearch.TextGate?
 
     public static let unread = DisplayGate(fingerprint: "unread", gate: nil, maxFormBytes: nil)
 
-    private init(fingerprint: String, gate: GlobalSearch.TextGate?, maxFormBytes: Int?) {
+    private init(fingerprint: String, gate: GlobalSearch.TextGate?, maxFormBytes: Int?, partsGate: GlobalSearch.TextGate? = nil) {
         self.fingerprint = fingerprint
         self.gate = gate
         self.maxFormBytes = maxFormBytes
+        self.partsGate = partsGate
     }
 
     /// A gate over `textGate` (nil: `unread`).
@@ -72,7 +76,13 @@ public struct DisplayGate: Sendable, Equatable {
                 .map { (v.name, $0) }
         }
         let longest = EncodedForms.expand(forms).map { $0.value.utf8.count }.max() ?? 0
-        self.init(fingerprint: Self.nextToken(), gate: GlobalSearch.TextGate(knownValues: knownValues), maxFormBytes: longest)
+        let parts = knownValues.flatMap { v in
+            v.value.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }).count < 2 ? [] :
+                v.value.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= Self.minPartLength }.map { (name: v.name, value: $0) }
+        }
+        self.init(fingerprint: Self.nextToken(), gate: GlobalSearch.TextGate(knownValues: knownValues), maxFormBytes: longest,
+                  partsGate: parts.isEmpty ? nil : GlobalSearch.TextGate(knownValues: parts))
     }
 
     /// The same value set (`TextGate.sameValues(as:)`); two `unread` gates are equal.
@@ -113,15 +123,34 @@ public struct DisplayGate: Sendable, Equatable {
         return Shown(text: InvisibleMarkers.marked(cut), isWithheld: false)
     }
 
-    /// A log or terminal tail, line by line (spec §6.6.1): the tail joined with `\n` is gated whole; clean, every line is
-    /// shown. Otherwise each line holding a value on its own is `withheldLine`, and the kept lines are joined and gated again:
-    /// still holding one (a value split across lines, a PEM block), the whole tail is `[.withheld]`.
-    public func lines(_ raw: [String]) -> [Shown] {
-        guard let gate else { return [.withheld] }
-        if !gate.holdsSecret(raw.joined(separator: "\n")) { return raw.map { show($0, multiline: false) } }
-        let shown = raw.map { gate.holdsSecret($0) ? Shown.withheldLine : show($0, multiline: false) }
-        let kept = zip(raw, shown).filter { !$0.1.isWithheld }.map(\.0)
-        return gate.holdsSecret(kept.joined(separator: "\n")) ? [.withheld] : shown
+    /// A log or terminal tail, line by line (spec §6.6.1; `LineGate`): each line holding a value is `withheldLine`; a value split
+    /// across lines (a PEM block) withholds the whole tail as `[.withheld]`.
+    public func lines(_ raw: [String]) -> [Shown] { LineGate.lines(raw, gate: self) }
+
+    /// Plan G3: one line `AnsiText` will parse (a demo's output, a backend's log). Withheld when its bytes or the text the parser
+    /// draws from them (escape sequences dropped, a `\r` overwrite applied) hold a value. A kept line's C0 controls (ESC, CR)
+    /// are left for the parser; every other hidden or bidi character is marked.
+    public func terminalLine(_ raw: String) -> Shown {
+        guard let gate, !gate.holdsSecret(raw), !gate.holdsSecret(LineGate.rendered(raw)) else { return .withheldLine }
+        var out = String.UnicodeScalarView()
+        for s in raw.unicodeScalars {
+            if s.value < 0x20 || s.value == 0x7F || !InvisibleMarkers.isHidden(s) {
+                out.append(s)
+            } else {
+                out.append(contentsOf: InvisibleMarkers.marker(s).unicodeScalars)
+            }
+        }
+        return Shown(text: String(out), isWithheld: false)
+    }
+
+    /// A line of a multi-line value shorter than this is not looked for on its own (a blank or a one-word line).
+    static let minPartLength = 4
+
+    /// Plan G3: whether `line` carries one line of a multi-line stored value (true when the values are not read). A tail whose
+    /// whole text holds a value and whose kept lines carry such a piece is withheld whole (`LineGate`).
+    func holdsValuePart(_ line: String) -> Bool {
+        guard gate != nil else { return true }
+        return partsGate?.holdsSecret(line) ?? false
     }
 
     /// Whether `raw` holds a stored value; true when the values are not read (fail closed). For read-only decisions

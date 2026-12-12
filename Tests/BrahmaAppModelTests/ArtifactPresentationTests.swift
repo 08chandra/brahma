@@ -65,7 +65,7 @@ import BrahmaCore
         // One failed surface and one artifact: the artifact shows (R-192).
         let failed = Self.snap([(Self.surface("s1", "web", position: 0), Self.state("s1", .failed, message: "exit 1"))], artifacts: [a])
         #expect(PreviewTabs.defaultSelection(PreviewTabs.make(failed)) == PreviewTabID.artifacts)
-        #expect(PreviewBodies.body(for: nil, snapshot: failed, logTail: { _ in [] }) == .artifact(a, all: [a]))
+        #expect(PreviewBodies.body(for: nil, snapshot: failed, logTail: { _ in [] }, gate: Clean.gate) == .artifact(a, all: [a]))
         // A running web wins.
         let running = Self.snap([(Self.surface("s1", "web", position: 0), Self.state("s1", .running, url: "http://127.0.0.1:47100/"))],
                                 artifacts: [a])
@@ -77,11 +77,11 @@ import BrahmaCore
         #expect(PreviewTabs.defaultSelection(PreviewTabs.make(Self.snap([]))) == nil)
         // The artifacts tab shows the newest artifact, or the selected one; an unknown selection is the newest.
         let two = Self.snap([], artifacts: [Self.artifact(2), a])
-        #expect(PreviewBodies.body(for: PreviewTabID.artifacts, snapshot: two, logTail: { _ in [] })
+        #expect(PreviewBodies.body(for: PreviewTabID.artifacts, snapshot: two, logTail: { _ in [] }, gate: Clean.gate)
                 == .artifact(Self.artifact(2), all: [Self.artifact(2), a]))
-        #expect(PreviewBodies.body(for: PreviewTabID.artifacts, snapshot: two, logTail: { _ in [] }, selectedArtifactId: "ar1")
+        #expect(PreviewBodies.body(for: PreviewTabID.artifacts, snapshot: two, logTail: { _ in [] }, selectedArtifactId: "ar1", gate: Clean.gate)
                 == .artifact(a, all: [Self.artifact(2), a]))
-        #expect(PreviewBodies.body(for: PreviewTabID.artifacts, snapshot: two, logTail: { _ in [] }, selectedArtifactId: "gone")
+        #expect(PreviewBodies.body(for: PreviewTabID.artifacts, snapshot: two, logTail: { _ in [] }, selectedArtifactId: "gone", gate: Clean.gate)
                 == .artifact(Self.artifact(2), all: [Self.artifact(2), a]))
     }
 
@@ -92,18 +92,18 @@ import BrahmaCore
         let log = ["listening on 47100"]
         let tail: (URL) -> [String] = { $0.path == "/tmp/demo.out" ? out : $0.path == "/tmp/api.log" ? log : [] }
         func body(_ s: PreviewSurface, _ st: PreviewState, openAPI: [String: PreviewOpenAPI] = [:]) -> PreviewBody {
-            PreviewBodies.body(for: "surface:\(s.id)", snapshot: Self.snap([(s, st)], openAPI: openAPI), logTail: tail)
+            PreviewBodies.body(for: "surface:\(s.id)", snapshot: Self.snap([(s, st)], openAPI: openAPI), logTail: tail, gate: Clean.gate)
         }
         // A ran CLI demo: its output as a terminal, the footer "exit <n> · <sha7>".
         let cli = Self.surface("c1", "demo", kind: .cli, position: 0)
         #expect(body(cli, Self.state("c1", .ran, message: "exit 0", outputPath: "/tmp/demo.out"))
-                == .terminal(lines: out, footer: "exit 0 · abcdef1"))
+                == .terminal(lines: Clean.ansi(out), footer: "exit 0 · abcdef1"))
         #expect(body(cli, Self.state("c1", .ran, message: "timed out after 120 s", outputPath: nil))
                 == .terminal(lines: [], footer: "timed out after 120 s · abcdef1"))
         #expect(body(cli, Self.state("c1", .unavailable, message: "no sandbox"))
                 == .status(title: "DEMO UNAVAILABLE", detail: "no sandbox", logTail: []))
         #expect(body(cli, Self.state("c1", .failed, message: "build failed (exit 2)", log: "/tmp/api.log"))
-                == .status(title: "DEMO FAILED", detail: "build failed (exit 2)", logTail: log))
+                == .status(title: "DEMO FAILED", detail: "build failed (exit 2)", logTail: Clean.plain(log)))
 
         // A running backend: smoke rows, its log tail and the operations of the engine's OpenAPI copy.
         let api = Self.surface("b1", "api", kind: .backend, position: 0)
@@ -113,17 +113,17 @@ import BrahmaCore
         let op = OpenAPIOperation(method: "GET", path: "/health", summary: "Liveness")
         let runningAPI = Self.state("b1", .running, url: "http://127.0.0.1:47100/", log: "/tmp/api.log", smoke: smoke)
         #expect(body(api, runningAPI, openAPI: ["b1": .operations([op])])
-                == .backend(smoke: [SmokeRow(method: "GET", path: "/health", statusTitle: "200", millis: 12, ok: true, error: nil),
-                                    SmokeRow(method: "POST", path: "/items", statusTitle: "—", millis: 3000, ok: false, error: "timed out")],
-                            logTail: log, operations: [op]))
-        #expect(body(api, runningAPI) == .backend(smoke: PreviewBodies.smokeRows(smoke), logTail: log, operations: []))
+                == .backend(smoke: Clean.smoke([SmokeRow(method: "GET", path: "/health", statusTitle: "200", millis: 12, ok: true, error: nil),
+                                    SmokeRow(method: "POST", path: "/items", statusTitle: "—", millis: 3000, ok: false, error: "timed out")]),
+                            logTail: Clean.ansi(log), operations: Clean.ops([op])))
+        #expect(body(api, runningAPI) == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: []))
         // A parse past its timeout (an agent's pathological spec) hides nothing either: the failing smoke row stays in view.
         #expect(body(api, runningAPI, openAPI: ["b1": .timedOut])
-                == .backend(smoke: PreviewBodies.smokeRows(smoke), logTail: log, operations: [], operationsNote: "the OpenAPI summary timed out"))
+                == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: [], operationsNote: "the OpenAPI summary timed out"))
         // Not readable as OpenAPI: the live smoke rows and log stay; only the operations section carries the reason.
         #expect(body(api, runningAPI, openAPI: ["b1": .unreadable])
-                == .backend(smoke: PreviewBodies.smokeRows(smoke), logTail: log, operations: [], operationsNote: "the OpenAPI file couldn't be read"))
-        #expect(body(api, runningAPI, openAPI: ["b1": .loading]) == .backend(smoke: PreviewBodies.smokeRows(smoke), logTail: log, operations: []))
+                == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: [], operationsNote: "the OpenAPI file couldn't be read"))
+        #expect(body(api, runningAPI, openAPI: ["b1": .loading]) == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: []))
         #expect(body(api, Self.state("b1", .unavailable, message: "no sandbox"))
                 == .status(title: "API UNAVAILABLE", detail: "no sandbox", logTail: []))
 

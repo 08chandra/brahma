@@ -26,7 +26,7 @@ public struct PreviewSnapshot: Equatable, Sendable {
     /// Surface id → the engine's OpenAPI copy of a running backend (`EngineLayout.previewOpenAPI`), for the model to parse.
     public var openAPICopies: [String: OpenAPICopy] = [:]
     /// Surface id → that copy parsed (laid over by `AppModel.previewForBodies`; empty straight from `load`).
-    public var openAPI: [String: PreviewOpenAPI] = [:]
+    var openAPI: [String: PreviewOpenAPI] = [:]
     /// Plan C C6b: the keys of the active leases whose worktree is in place (`Store.worktreeKeys`): the CHANGES tab shows when any.
     public var worktreeKeys: [String] = []
 
