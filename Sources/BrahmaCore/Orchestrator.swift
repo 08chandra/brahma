@@ -57,6 +57,8 @@ public actor Orchestrator {
     /// Plan X1 Task 14: the engine's model gateway (started by the host after the doctor), nil without one: every gateway turn
     /// is then refused (`the model gateway is not running`); subscription turns are unchanged.
     nonisolated let engineGateway: EngineGateway?
+    /// Plan X1 Task 17: why the host started no gateway (its start's error), for the doctor's `gateway` item; nil with a gateway.
+    nonisolated let gatewayProblem: String?
     /// The Workspace/Full gateway turns' shell-prefix area, established once in `start` (X1-42).
     public nonisolated let gatewayPrefix = GatewayPrefixArea()
     /// Whether the owner is away (Ruling 7′: an unattended subscription turn needs the company's opt-in).
@@ -229,10 +231,12 @@ public actor Orchestrator {
                 smokeChecks: SmokeChecks? = nil,
                 releaseDeps: ReleaseDependencies? = nil,
                 mcpEnvironment: [String: String] = ProcessInfo.processInfo.environment,
-                modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, ownerPresence: OwnerPresence = .present) {
+                modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, gatewayProblem: String? = nil,
+                ownerPresence: OwnerPresence = .present) {
         self.stopPollSleep = stopPollSleep
         self.modelProbe = modelProbe
         self.engineGateway = gateway
+        self.gatewayProblem = gatewayProblem
         self.ownerPresence = ownerPresence
         let engineBlocking = Blocking()
         self.blocking = engineBlocking
@@ -364,6 +368,7 @@ public actor Orchestrator {
             // T15 follow-up (Ruling 81): an earlier engine's presence reading (it died before its shutdown) is not this one's.
             clearOwnerPresence()
             clearModelProbeBlock()   // Ruling 85: likewise the model probes' smoke-canary hold
+            recordGatewayStatus()    // Plan X1 Task 17: this engine's gateway, for the doctor
             _ = try store.recoverInterruptedTurns(now: now)
             try await recoverChecks(now: now)
             // Main smokes an earlier engine left running: merge runs at main queued again, the rest `error` (fix I1).
@@ -582,6 +587,7 @@ public actor Orchestrator {
         // why`/status name no unattended hold once it is gone (the next engine reads the owner again on its first tick).
         clearOwnerPresence()
         clearModelProbeBlock()
+        attempt { try store.setGatewayStatus(nil) }   // Plan X1 Task 17: no engine, no gateway status
         if !left.isEmpty {
             let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
             log("shutdown bound of \(EngineShutdown.seconds(bound)) passed; still running: \(left.sorted().joined(separator: ", ")); "
@@ -2035,6 +2041,7 @@ public actor Orchestrator {
                 telemetry.gatewayProvider = served.provider
                 telemetry.routedModel = served.model
             }
+            if sentRequest.gateway != nil { telemetry.initModel = initModel }
         }
         attempt {
             infra = try store.endTurn(agentId: agent.id, turn: turn, end: end,

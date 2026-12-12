@@ -151,8 +151,10 @@ public final class EngineHost {
         // Plan X1 Task 14: the model gateway, after the doctor passed and with the lock held; one that does not start leaves the
         // engine without it (gateway turns refused with the reason; subscription turns run).
         var gateway: EngineGateway?
+        var gatewayProblem: String?
         if let makeGateway {
             do { gateway = try EngineGateway.start(try makeGateway(store, secretVault)) } catch {
+                gatewayProblem = "\(error)"
                 FileHandle.standardError.write(Data("brahma: the model gateway did not start (\(error)); gateway turns are refused\n".utf8))
             }
         }
@@ -162,6 +164,7 @@ public final class EngineHost {
                                         transcripts: TranscriptCapture(paths: paths, source: .fromEnvironment()),
                                         sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()),
                                         modelProbe: gateway?.probeGate(runner: runner, claudePath: resolved.claudePath), gateway: gateway,
+                                        gatewayProblem: gatewayProblem,
                                         ownerPresence: ownerPresence)
         do {
             try await orchestrator.start()

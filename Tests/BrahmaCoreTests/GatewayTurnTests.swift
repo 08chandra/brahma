@@ -115,6 +115,7 @@ import Glibc
         #expect(turn.outcome == .succeeded)
         #expect(turn.authRoute == "gateway" && turn.runtime == "claude")
         #expect(turn.provider == "anthropic" && turn.routedModel == Self.sonnet)
+        #expect(turn.initModel == request.agent.model, "Task 17: the model claude reported at init, for the doctor's model-prices")
         let charged = try await rig.store.writer.read { db in
             try Double.fetchOne(db, sql: "SELECT SUM(usd) FROM gatewayCharge WHERE turnId = ?", arguments: [turn.id])
         }

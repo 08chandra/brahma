@@ -831,6 +831,7 @@ extension RestoreCarry {
             "dayStartDate": "spend pacing (the daily share's baseline)",
             "ownerAwaySince": "the engine's presence reading, taken again every tick",
             "modelProbeBlocked": "the engine's reading of why model probes wait, taken again while they wait",
+            "gatewayPort": "the running engine's gateway, recorded at its start", "gatewayProblem": "the running engine's gateway, recorded at its start",
         ]
 
         /// Plan X1 (Ruling 35): what a restore changes so the owner-added providers follow the live set — a restored one absent

@@ -105,6 +105,10 @@ public final class GatewayMeter: Sendable {
         let target = try ModelGateway.route(model, grant: g)
         let key = PriceBook.key(provider: target.provider, model: target.model)
         guard let price = prices().price(provider: target.provider, model: target.model) else {
+            // Plan X1 Task 17: the doctor's `model-prices` names every model refused here in the last 7 days.
+            do { try store.recordUnpricedRefusal(provider: target.provider, model: target.model, at: clock()) } catch {
+                log("gateway: the unpriced refusal of \(key) could not be recorded: \(error)")
+            }
             throw .policy("no price for \(key); run brahma settings model-price \(key) <in> <out>")
         }
         let inputTokens = Self.estimatedInputTokens(body)

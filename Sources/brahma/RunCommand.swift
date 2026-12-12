@@ -57,18 +57,21 @@ struct Run: AsyncParsableCommand {
         // Plan X1 Task 14: the model gateway, after the doctor and with the lock held (as the app's engine does). One that does
         // not start leaves the engine without it: every gateway turn is refused with the reason; subscription turns run.
         let gateway: EngineGateway?
+        var gatewayProblem: String?
         do {
             gateway = try EngineGateway.start(try EngineGateway.makeGateway(store: store, vault: vault))
         } catch {
             FileHandle.standardError.write(Data(safe("brahma: the model gateway did not start (\(error)); gateway turns are refused\n").utf8))
             gateway = nil
+            gatewayProblem = "\(error)"
         }
         let orchestrator = Orchestrator(
             store: store, runner: runner, paths: paths, config: config,
             mcpExecutable: executable, profile: profile, vault: vault,
             transcripts: TranscriptCapture(paths: paths, source: .fromEnvironment()),
             sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()),
-            modelProbe: gateway?.probeGate(runner: runner, claudePath: "claude"), gateway: gateway, ownerPresence: .system)
+            modelProbe: gateway?.probeGate(runner: runner, claudePath: "claude"), gateway: gateway,
+            gatewayProblem: gatewayProblem, ownerPresence: .system)
         do { try await orchestrator.start() } catch {
             await gateway?.stop()
             throw error

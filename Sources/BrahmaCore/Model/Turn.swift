@@ -78,6 +78,8 @@ public struct Turn: Codable, Equatable, Sendable, FetchableRecord, PersistableRe
     public var routedModel: String? = nil
     /// What the gateway charged for a gateway turn (every charge carrying it); nil on the subscription.
     public var meteredUSD: Double? = nil
+    /// Plan X1 Task 17 (`"vX1-doctor"`): the model id a gateway turn's `claude` reported at init (the doctor's `model-prices`).
+    public var initModel: String? = nil
 
     /// Tokens that count against a tier: input, output and cache creation. Cache reads are the same context re-read on
     /// every call and would charge a long conversation many times over, so they stay out.

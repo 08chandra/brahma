@@ -77,8 +77,8 @@ struct World {
          stopObservers: [any EmergencyStopObserver] = [], previewDeps: PreviewDependencies = .fake(),
          smokeSandbox: FakeSandbox = FakeSandbox(), smokeUnsandboxed: FakeSandbox = FakeSandbox(),
          releaseDeps: ReleaseDependencies = .fake(), mcpEnvironment: [String: String]? = nil,
-         modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, ownerPresence: OwnerPresence = .present,
-         runner: (any TurnRunning)? = nil, claudeTmpRoot: URL? = nil) throws {
+         modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, gatewayProblem: String? = nil,
+         ownerPresence: OwnerPresence = .present, runner: (any TurnRunning)? = nil, claudeTmpRoot: URL? = nil) throws {
         self.store = try store ?? Store.inMemory()
         try self.store.setPlanTier(.max20x)   // Plan 1 tests assume the 2/6/16 mode caps
         try self.store.setPacingPreset(.standard)   // and today's pacing (X1 Task 15's default is conservative: PacingStepTests)
@@ -103,7 +103,7 @@ struct World {
                                                              environment: checkEnvironment ?? ProcessInfo.processInfo.environment),
                                     releaseDeps: releaseDeps,
                                     mcpEnvironment: mcpEnvironment ?? ProcessInfo.processInfo.environment,
-                                    modelProbe: modelProbe, gateway: gateway, ownerPresence: ownerPresence)
+                                    modelProbe: modelProbe, gateway: gateway, gatewayProblem: gatewayProblem, ownerPresence: ownerPresence)
     }
 
     static func config(hardCap: Int = 16, turnBudget: Int = 30) -> SchedulerConfig {

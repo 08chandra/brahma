@@ -493,3 +493,72 @@ extension Doctor {
                           detail: "\(version) (deploy CLI pins and hosts unverified: needs the owner's provider token)")
     }
 }
+
+// MARK: Gateway and model prices (Plan X1 Task 17)
+
+extension Doctor {
+    /// How far back `model-prices` looks for unpriced models.
+    public static let unpricedWindow: TimeInterval = 7 * 86_400
+
+    /// `gateway`: `pass` with the running engine's loopback port (or no engine running) and each provider with the number of
+    /// companies holding its key (engine-held: a test-flagged value does not count); `fail` when the engine runs without its
+    /// gateway (API and routed turns then wait; subscription turns are unaffected).
+    public static func gatewayItem(status: GatewayStatus?, providers: [(id: String, keyCompanies: Int?)]) -> DoctorItem {
+        let listed = providers.map { p -> String in
+            guard let n = p.keyCompanies else { return "\(p.id) (no key secret)" }
+            return n == 0 ? "\(p.id) (no key)" : "\(p.id) (key set in \(n) compan\(n == 1 ? "y" : "ies"))"
+        }
+        let names = "providers: " + (listed.isEmpty ? "none" : listed.joined(separator: ", "))
+        switch status {
+        case .listening(let port)?:
+            return DoctorItem(name: "gateway", status: .pass, detail: "listening on 127.0.0.1:\(port); \(names)")
+        case .notRunning(let why)?:
+            return DoctorItem(name: "gateway", status: .fail,
+                              detail: "\(why); API and routed turns wait, subscription turns are unaffected; \(names)")
+        case nil:
+            return DoctorItem(name: "gateway", status: .pass, detail: "no engine running (the gateway starts with it); \(names)")
+        }
+    }
+
+    /// `gateway` from the store: the engine's recorded status and every provider's key count.
+    public static func gatewayItem(store: Store) throws -> DoctorItem {
+        let providers = try store.providers()
+        var counts: [String: Int] = [:]
+        for c in try store.companies() {
+            let held = Set(try store.secrets(companyId: c.id).filter { !$0.isTest }.map(\.name))
+            for p in providers { if let k = p.keySecret, held.contains(k) { counts[p.id, default: 0] += 1 } }
+        }
+        return gatewayItem(status: try store.gatewayStatus(),
+                           providers: providers.map { (id: $0.id, keyCompanies: $0.keySecret == nil ? nil : counts[$0.id] ?? 0) })
+    }
+
+    /// `model-prices`: `warn` naming every model still unpriced that the gateway refused (`refused`) or a gateway turn's `claude`
+    /// reported at init (`reported`) in the last 7 days; `pass` otherwise. The pinned table's date is in the detail.
+    public static func modelPricesItem(refused: [String], reported: [String], pinnedOn: String = PriceBook.pinnedOn) -> DoctorItem {
+        let pinned = "pinned prices as of \(pinnedOn)"
+        guard !refused.isEmpty || !reported.isEmpty else {
+            return DoctorItem(name: "model-prices", status: .pass, detail: "every model gateway turns used in the last 7 days is priced; \(pinned)")
+        }
+        var parts: [String] = []
+        if !refused.isEmpty { parts.append("refused as unpriced: " + refused.joined(separator: ", ")) }
+        if !reported.isEmpty { parts.append("reported by gateway turns without a price: " + reported.joined(separator: ", ")) }
+        return DoctorItem(name: "model-prices", status: .warn,
+                          detail: parts.joined(separator: "; ") + " (brahma settings model-price <provider>/<model> <usd-in> <usd-out>); \(pinned)")
+    }
+
+    /// `model-prices` from the store over the last 7 days, against today's price book (a model priced since is not named). A
+    /// gateway turn's init model that is one of the `brahma-<class>` aliases is the gateway's own name (its target is priced
+    /// at the reservation, or refused and named above).
+    public static func modelPricesItem(store: Store, now: Date) throws -> DoctorItem {
+        let since = now.addingTimeInterval(-unpricedWindow)
+        let book = PriceBook(owner: try store.priceRows())
+        func unpriced(_ rows: [(provider: String, model: String)]) -> [String] {
+            rows.filter { book.price(provider: $0.provider, model: $0.model) == nil }.map { PriceBook.key(provider: $0.provider, model: $0.model) }
+        }
+        let aliases = Set(ModelClass.allCases.map { GatewayLaunch.alias($0) })
+        let refused = unpriced(try store.unpricedRefusals(since: since))
+        let reported = unpriced(try store.gatewayTurnInitModels(since: since).filter { !aliases.contains($0.model) })
+            .filter { !refused.contains($0) }
+        return modelPricesItem(refused: refused, reported: reported)
+    }
+}

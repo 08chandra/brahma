@@ -658,6 +658,60 @@ extension Store {
         }
     }
 
+    // MARK: Doctor (Plan X1 Task 17)
+
+    /// The running engine's gateway as it recorded it (nil: no engine, or one that recorded nothing yet).
+    public func gatewayStatus() throws -> GatewayStatus? {
+        try writer.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT gatewayPort, gatewayProblem FROM ownerSettings WHERE id = 1") else { return nil }
+            if let port = row["gatewayPort"] as Int? { return .listening(port: port) }
+            if let problem = row["gatewayProblem"] as String? { return .notRunning(problem) }
+            return nil
+        }
+    }
+
+    /// The engine's record of its gateway: set at its start, cleared (nil) at its shutdown.
+    public func setGatewayStatus(_ status: GatewayStatus?) throws {
+        try ProcessRole.refuseInAgentProcess()
+        var port: Int?, problem: String?
+        switch status {
+        case .listening(let p)?: port = p
+        case .notRunning(let why)?: problem = why
+        case nil: break
+        }
+        try writer.write { db in
+            try Store.ensureOwnerSettings(db)
+            try db.execute(sql: "UPDATE ownerSettings SET gatewayPort = ?, gatewayProblem = ? WHERE id = 1", arguments: [port, problem])
+        }
+    }
+
+    /// The gateway refused `provider/model` as unpriced at `at` (the latest refusal per model is kept).
+    public func recordUnpricedRefusal(provider: String, model: String, at: Date) throws {
+        try writer.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO gatewayUnpriced (provider, model, at) VALUES (?, ?, ?)", arguments: [provider, model, at])
+        }
+    }
+
+    /// Every (provider, model) the gateway refused as unpriced at or after `since`, sorted.
+    public func unpricedRefusals(since: Date) throws -> [(provider: String, model: String)] {
+        try writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT provider, model FROM gatewayUnpriced WHERE at >= ? ORDER BY provider, model", arguments: [since])
+                .map { (provider: $0["provider"] as String, model: $0["model"] as String) }
+        }
+    }
+
+    /// The distinct (provider, init model) of the gateway turns started at or after `since` whose `claude` reported a model at
+    /// init, sorted.
+    public func gatewayTurnInitModels(since: Date) throws -> [(provider: String, model: String)] {
+        try writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT DISTINCT COALESCE(provider, ?) AS provider, initModel FROM turn
+                WHERE authRoute = ? AND initModel IS NOT NULL AND startedAt >= ? ORDER BY 1, 2
+                """, arguments: [LaunchAuth.anthropic, AuthRoute.gateway.rawValue, since])
+                .map { (provider: $0["provider"] as String, model: $0["initModel"] as String) }
+        }
+    }
+
     /// Every probe record, by provider, model, then newest first (`brahma providers`' PROBES section).
     public func probeRecords() throws -> [ModelProbeRecord] {
         try writer.read { db in

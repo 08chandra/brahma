@@ -2196,6 +2196,22 @@ enum Migrations {
             // with the reason. Nil: not held (or no engine).
             try db.alter(table: "ownerSettings") { t in t.add(column: "modelProbeBlocked", .text) }
         }
+        m.registerMigration("vX1-doctor") { db in
+            // Plan X1 Task 17: what the doctor's `gateway` and `model-prices` items read outside the engine — the running engine's
+            // gateway (its loopback port, or why it is not running; both nil: no engine), every model the gateway refused as
+            // unpriced (the latest refusal per provider and model), and the model id a gateway turn's `claude` reported at init.
+            try db.alter(table: "ownerSettings") { t in
+                t.add(column: "gatewayPort", .integer)
+                t.add(column: "gatewayProblem", .text)
+            }
+            try db.create(table: "gatewayUnpriced") { t in
+                t.column("provider", .text).notNull()
+                t.column("model", .text).notNull()
+                t.column("at", .datetime).notNull()
+                t.primaryKey(["provider", "model"])
+            }
+            try db.alter(table: "turn") { t in t.add(column: "initModel", .text) }
+        }
     }
 }
 

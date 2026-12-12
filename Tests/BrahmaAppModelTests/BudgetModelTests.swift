@@ -40,4 +40,32 @@ import BrahmaCore
         #expect(app.sidebarSelection == .budget)
         #expect(sizing.measurements == 1, "reopening Budget within the interval reuses the measurement")
     }
+
+    /// Plan X1 Task 17: Budget's per-provider gateway spend — every provider the company has caps for or spent on this month,
+    /// today's and this month's dollars against the caps, and a reached cap's reason. Task 18's PACING/BILLING panels show them.
+    @Test func providerSpendRows() async throws {
+        let (store, paths) = try makeHome()
+        let (acme, _, _, _) = try seedAcme(store, paths)
+        try store.setOwnerTimeZone("UTC")
+        let now = Date()
+        #expect(try BudgetModel.providerSpendRows(store: store, companyId: acme.id, now: now) == [], "no caps and no spend: no rows")
+        try store.setProviderCaps(ProviderCaps(monthlyUSD: 100, dailyUSD: 5), companyId: acme.id, provider: "anthropic")
+        try store.setProviderCaps(ProviderCaps(monthlyUSD: 40, dailyUSD: 2), companyId: acme.id, provider: "openai")
+        for (provider, usd) in [("anthropic", 1.2), ("openai", 2.0)] {
+            _ = try store.recordCharge(GatewayCharge(companyId: acme.id, turnId: nil, itemId: nil, agentId: "a", provider: provider, model: "m",
+                                                     inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, usd: usd,
+                                                     estimated: false, state: .settled, at: now))
+        }
+        let rows = try BudgetModel.providerSpendRows(store: store, companyId: acme.id, now: now)
+        #expect(rows.map(\.provider) == ["anthropic", "openai"])
+        #expect(rows[0] == BudgetModel.ProviderSpendRow(provider: "anthropic", today: "$1.20 of $5.00 today", month: "$1.20 of $100.00 this month",
+                                                        closed: nil))
+        #expect(rows[1].today == "$2.00 of $2.00 today" && rows[1].month == "$2.00 of $40.00 this month")
+        #expect(rows[1].closed?.hasPrefix("openai daily cap reached ($2.00 of $2.00); resets ") == true, "\(rows[1])")
+        // The app's Budget carries them for the selected company.
+        let app = AppModel(store: store, paths: paths)
+        await app.load()
+        app.apply(.budget)
+        #expect(try #require(app.budget).providerSpend == rows)
+    }
 }

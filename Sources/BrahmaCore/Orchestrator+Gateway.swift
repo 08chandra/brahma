@@ -156,6 +156,14 @@ extension Orchestrator {
         return out
     }
 
+    /// Plan X1 Task 17: this engine's gateway as the doctor reads it from another process — its port, or why it is not running
+    /// (the host's start error; none given: not started). Engine start; the shutdown clears it.
+    func recordGatewayStatus() {
+        let status: GatewayStatus = engineGateway.map { .listening(port: Int($0.port)) }
+            ?? .notRunning(gatewayProblem.map { "the model gateway did not start: \($0)" } ?? "the model gateway is not running")
+        do { try store.setGatewayStatus(status) } catch { log("the gateway status could not be recorded (\(error))") }
+    }
+
     // MARK: The turn's auth
 
     /// Decides the turn's auth (`LaunchAuth.decide`) from the company, its routes, caps and keys, the probe records, the price

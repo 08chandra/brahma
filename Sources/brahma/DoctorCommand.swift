@@ -39,8 +39,15 @@ struct Doctor: AsyncParsableCommand {
         if let item = await BrahmaCore.Doctor.npmItem(store: store) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }
+        // Plan X1 Task 17: the running engine's gateway and the models it lacks prices for. Printed, not saved with the probe: a
+        // gateway that did not start holds only API and routed turns, never the subscription's (no engine hold, no re-probe).
+        let gatewayItems = [try BrahmaCore.Doctor.gatewayItem(store: store), try BrahmaCore.Doctor.modelPricesItem(store: store, now: Date())]
+        for item in gatewayItems {
+            print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
+        }
         if !report.ok { throw ExitCode.failure }
         // A passing doctor is what ends an account or CLI hold (the running engine sees it on its next tick).
         try? store.clearHoldAfterDoctor(now: Date())
+        if gatewayItems.contains(where: { $0.status == .fail }) { throw ExitCode.failure }
     }
 }

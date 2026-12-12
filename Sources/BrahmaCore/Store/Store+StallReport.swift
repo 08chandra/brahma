@@ -94,6 +94,8 @@ extension Store {
         // Plan X1 Task 14: billing — the provider policy, and every reached cap (`<provider> daily cap reached ($x of $y); resets
         // <time>`), a usage closure of the company's gateway turns.
         report.reasons.append(contentsOf: try billingReasons(companyId: companyId, now: now))
+        // Plan X1 Task 17: each waiting agent's gateway reason (its route's model, the route's caps, api-key's anthropic caps).
+        report.reasons.append(contentsOf: try gatewayWaitReasons(companyId: companyId, now: now))
         // Task 14u (F9): an approved Ultra run that has not started says why.
         let waiting = (try? writer.read { db in try itemsWaitingForUltra(db: db, companyId: companyId) }) ?? []
         if !waiting.isEmpty {
@@ -128,5 +130,37 @@ extension Store {
             reasons.append(text)
         }
         return reasons
+    }
+
+    /// `brahma why`'s per-agent gateway lines (`GatewayStall`): every agent of the company that waits — ready, or blocked by a
+    /// usage limit or a refused launch's retry — and whose gateway route, caps or billing holds it. The probe record named is
+    /// the newest current one for (provider, model) (the engine's version key is not known here).
+    func gatewayWaitReasons(companyId: String, now: Date) throws -> [String] {
+        guard let company = try company(id: companyId) else { return [] }
+        let routes = try self.routes(companyId: companyId)
+        let agents = try writer.read { db in
+            try Agent.filter(Column("companyId") == companyId && Column("state") != AgentState.killed.rawValue).order(Column("name")).fetchAll(db)
+        }.filter { a in
+            switch (a.state, a.blocker) {
+            case (.ready, _), (.blocked, .usageLimit?), (.blocked, .retry?): return true
+            default: return false
+            }
+        }
+        guard !agents.isEmpty, !routes.isEmpty || company.billingMode == .apiKey else { return [] }
+        var spend: [String: ProviderSpendState] = [:]
+        for p in Set(routes.map(\.provider)).union([LaunchAuth.anthropic]) {
+            spend[p] = try providerSpendState(companyId: companyId, provider: p, now: now)
+        }
+        var records: [String: ModelProbeRecord] = [:]
+        for r in try probeRecords() where r.isCurrent(now: now) {
+            let key = PriceBook.key(provider: r.provider, model: r.model)
+            if records[key].map({ $0.probedAt < r.probedAt }) ?? true { records[key] = r }
+        }
+        let book = PriceBook(owner: try priceRows())
+        let known = spend, probes = records
+        let inputs = GatewayStall.Inputs(company: company, routes: routes, spend: { known[$0] ?? .unknownProvider },
+                                         probe: { probes[PriceBook.key(provider: $0, model: $1)] },
+                                         priced: { book.price(provider: $0, model: $1) != nil }, timeZone: ownerTimeZone())
+        return agents.compactMap { GatewayStall.line(agent: $0, inputs) }
     }
 }

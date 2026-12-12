@@ -26,6 +26,8 @@ struct TurnTelemetry: Sendable, Equatable {
     var auth: AuthRoute? = nil
     var gatewayProvider: String? = nil
     var routedModel: String? = nil
+    /// Plan X1 Task 17: on a gateway turn, the model id `claude` reported at init (`turn.initModel`).
+    var initModel: String? = nil
 
     /// A gateway turn: metered by the gateway (`meteredUSD`), never by the CLI's list-equivalent cost.
     var isGateway: Bool { auth == .gateway }
@@ -78,6 +80,7 @@ extension Store {
         turn.authRoute = t.auth?.rawValue
         turn.provider = t.gatewayProvider
         turn.routedModel = t.routedModel
+        turn.initModel = t.isGateway ? t.initModel : nil
         if t.isGateway {
             turn.meteredUSD = try Double.fetchOne(db, sql: "SELECT COALESCE(SUM(usd), 0) FROM gatewayCharge WHERE turnId = ?",
                                                   arguments: [turnId]) ?? 0
