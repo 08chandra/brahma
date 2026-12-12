@@ -992,6 +992,87 @@ import Observation
         await hb.select("ops/clean-missing")
         #expect(hb.error == "No handbook page kb:ops/clean-missing")
     }
+
+    // MARK: Ruling FW-B6-11 (1): a short slug form that is most of its value is gated in kb: refs
+
+    /// 8 characters (gated); its slug `hunter2` (7) is shorter than `Redactor.minLength`.
+    static let shortValue = "Hunter2" + "!"
+    static let shortSlug = "hunter2"
+
+    @Test func shortSlugFormsAreGatedInKBRefsOnly() {
+        let gate = GlobalSearch.TextGate(knownValues: [("HUNTER", Self.shortValue), ("SHORTSLUG", Self.shortSlugValue)])
+        let w = RefBodies.withheldText
+        for ref in ["kb:runbook#hunter2-rotation", "kb:runbook#rotate-hunter2", "kb:runbook#hunter2", "kb:ops/Hunter2-notes",
+                    "KB:ops/hunter2/keys", "see kb:runbook#hunter2-rotation now", "(kb:runbook#hunter2--rotation)",
+                    "kb:runbook#hun\u{200B}ter2-rotation"] {
+            #expect(gate.holdsSecret(ref), Comment(rawValue: ref))
+            #expect(HandbookPresentation.shown(ref, gate: gate) == w, Comment(rawValue: ref))
+            #expect(!gate.matchText(ref).lowercased().contains(Self.shortSlug), Comment(rawValue: ref))
+        }
+        #expect(HandbookPresentation.hitRows([Self.kbHit("kb:runbook#hunter2-rotation")], gate: gate).map(\.ref) == [w])
+        // Only whole slug tokens, only in kb: refs: no over-redaction.
+        for clean in ["kb:runbook#hunter22-rotation", "kb:runbook#xhunter2", "the hunter2 rotation", "kb:ops/a1#a1-notes",
+                      "kb:a1/a1-a1#a1", "kb:runbook#deploy"] {
+            #expect(!gate.holdsSecret(clean), Comment(rawValue: clean))
+            #expect(gate.matchText(clean) == clean, Comment(rawValue: clean))
+        }
+        // The shadow blanks the ref, not the rest of the text.
+        #expect(gate.matchText("zebra kb:runbook#hunter2-rotation notes") == "zebra   notes")
+    }
+
+    /// ops runbook with a `## Hunter2! rotation` section and a company fact citing its ref; then the value is stored.
+    static func writeShortSlugWorld(_ w: WorkWorld) throws {
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "runbook",
+                                body: "# Runbook\n\n## \(shortValue) rotation\n\nzebra rotate weekly\n", knownValues: [])
+        _ = try w.store.remember(companyId: w.company.id, by: w.ceo.id, fact: "Zebra rotation steps live at kb:runbook#hunter2-rotation",
+                                 scope: .company, knownValues: [])
+        try w.store.setSecret(companyId: w.company.id, name: "HUNTER", value: shortValue, isTest: false, vault: w.model.secretVault)
+    }
+
+    @Test func shortSlugValueIsGatedInHandbookGlobalSearchMemoryRefsAndTheSearchOracle() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeShortSlugWorld(w)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        hb.query = "zebra"
+        await hb.runSearch()
+        for row in hb.hitRows {
+            #expect(!row.ref.lowercased().contains(Self.shortSlug) && !row.text.lowercased().contains(Self.shortSlug), Comment(rawValue: "\(row)"))
+        }
+        hb.query = Self.shortSlug
+        await hb.runSearch()
+        #expect(hb.searchHits.isEmpty, "the handbook search can't find the slug")
+        // Global search.
+        let known = try w.store.knownSecretValues(companyId: w.company.id, vault: w.model.secretVault)
+        let g = GlobalSearch(store: w.store, files: FileIndexCache(), commits: CommitIndexCache())
+        for q in ["zebra", Self.shortSlug] {
+            let hits = try await g.search(q, filters: SearchFilters(), companyId: w.company.id, reader: .owner, limitPerGroup: 20,
+                                          knownValues: known)
+            if q == Self.shortSlug { #expect(hits.isEmpty, "global search can't find the slug") }
+            for hit in hits {
+                let shown = [hit.ref.canonical, hit.title, hit.subtitle, hit.snippet ?? ""].joined(separator: " ").lowercased()
+                #expect(!shown.contains(Self.shortSlug), Comment(rawValue: shown))
+            }
+        }
+        // The memory-wide search (HANDBOOK and MEMORY groups).
+        let search = SearchModel(store: w.store, secretVault: w.model.secretVault)
+        search.query = "zebra"
+        try await search.run(companyId: w.company.id)
+        #expect(!search.groups.isEmpty)
+        for hit in search.groups.flatMap(\.hits) {
+            let drawn = [hit.ref, hit.title, hit.snippet ?? ""].joined(separator: " ").lowercased()
+            #expect(!drawn.contains(Self.shortSlug), Comment(rawValue: drawn))
+        }
+        search.query = Self.shortSlug
+        try await search.run(companyId: w.company.id)
+        #expect(search.groups.isEmpty, "no memory group finds the slug")
+        // A ref chip's canonical carries the slug: withheld.
+        let doc = try #require(try MemoryIndex(store: w.store).document(companyId: w.company.id, scope: .owner,
+                                                                        ref: "kb:runbook#\(Self.shortValue) rotation", now: Store.now()))
+        #expect(doc.hit.ref.contains(Self.shortSlug))
+        #expect(HandbookPresentation.shown(doc.hit.ref, gate: GlobalSearch.TextGate(knownValues: known)) == RefBodies.withheldText)
+    }
 }
 
 /// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.
