@@ -71,8 +71,14 @@ public final class HandbookModel {
     }
 
     /// Ruling FW-B6-6: the stored-value gate read with the page (FW-B6-9: and with the lists and the search); nil until
-    /// read, or when unreadable.
-    @ObservationIgnored private var gate: GlobalSearch.TextGate?
+    /// read, or when unreadable. Observed (Ruling FW-B6-10 (M1)): every string drawn through it redraws when the values
+    /// change; it is replaced only then (`setGate`), so a poll that reads the same values redraws nothing.
+    private var gate: GlobalSearch.TextGate?
+
+    private func setGate(_ known: [(name: String, value: String)]?) {
+        let new = known.map { GlobalSearch.TextGate(knownValues: $0) }
+        if new?.identity != gate?.identity || (new == nil) != (gate == nil) { gate = new }
+    }
 
     /// Ruling FW-B6-10 (N2): the Handbook search's words when the stored values can't be read (no result can be checked).
     public nonisolated static let searchNeedsValues =
@@ -149,7 +155,7 @@ public final class HandbookModel {
             }.value
             guard gen == listGeneration else { return }
             // Ruling FW-B6-9 (1): the lists' titles are drawn against the values read with them.
-            gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
+            setGate(known)
             if snap != snapshot { snapshot = snap }
         } catch {
             guard gen == listGeneration else { return }
@@ -191,7 +197,7 @@ public final class HandbookModel {
                 return (view, try store.kbRevisions(companyId: companyId, path: view.page.path), known)
             }.value
             guard gen == pageGeneration else { return }
-            self.gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
+            setGate(known)
             self.view = view
             self.revisions = revisions
             if let view {
@@ -234,7 +240,7 @@ public final class HandbookModel {
             }.value
             guard gen == searchGeneration else { return }
             // Ruling FW-B6-9 (1): the hits are drawn against the values read with them (`hitRows`).
-            gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
+            setGate(known)
             searchHits = hits
             if known == nil { self.error = Self.searchNeedsValues }
         } catch {

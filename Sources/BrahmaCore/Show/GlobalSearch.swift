@@ -109,6 +109,8 @@ public struct GlobalSearch: Sendable {
         let expanded: [(name: String, value: String)]
         /// Identifies the value set (memos keyed by it never hold a value).
         let fingerprint: String
+        /// `fingerprint`, for a caller that redraws when the values change (Ruling FW-B6-10 (M1)).
+        public var identity: String { fingerprint }
         /// Every literal `ContentScan.redact` could find (each value form's `Redactor.forms`) plus a literal every secret
         /// pattern starts with: a text holding none of them, in any spelling the gate checks, holds no secret, so the regexes
         /// are skipped. Nil (always scan) if the patterns are not the ones these literals were written for.

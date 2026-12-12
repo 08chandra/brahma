@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import GRDB
+import Observation
 @testable import BrahmaCore
 @testable import BrahmaAppModel
 
@@ -945,6 +946,28 @@ import GRDB
         try await none.run(companyId: w.company.id)
         #expect(none.groups.isEmpty && none.notice == SearchModel.memoryNeedsValues)
     }
+
+    // MARK: Ruling FW-B6-10 (M1): a newly stored value redraws what the model shows
+
+    @Test func newlyStoredValueRedrawsTheHandbook() async throws {
+        let w = try await WorkWorld.make()
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "ops/\(Self.searchValue)", body: "plain words\n", knownValues: [])
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        #expect(hb.treeRows.contains { $0.node.title.contains(Self.searchValue) }, "not a value yet")
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w.model.secretVault)
+        let changed = B6Flag()
+        withObservationTracking { _ = hb.treeRows } onChange: { changed.set() }
+        await hb.refresh()
+        #expect(changed.isSet, "the stored value redraws the tree")
+        #expect(!hb.treeRows.contains { $0.node.title.contains(Self.searchValue) })
+        // The same values read again redraw nothing.
+        let again = B6Flag()
+        withObservationTracking { _ = hb.treeRows } onChange: { again.set() }
+        await hb.refresh()
+        #expect(!again.isSet)
+    }
 }
 
 /// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.
@@ -954,4 +977,11 @@ struct UnreadableVault: SecretVault {
     func value(companyId: String, name: String) throws -> String? { throw Locked() }
     func delete(companyId: String, name: String) throws {}
     func nonInteractive() -> any SecretVault { self }
+}
+
+final class B6Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
 }
