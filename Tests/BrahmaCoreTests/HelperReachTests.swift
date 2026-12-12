@@ -133,4 +133,64 @@ import Foundation
             #expect(!Self.admitted(HelperReach.agent(workspace: ws, handle: handle, ownItemKeys: keys), src), "\(handle) \(keys)")
         }
     }
+    // MARK: S8 fix round 2 (Ruling S8-R1): the helper's reach is derived from its principals
+
+    /// A helper call of `principals` naming `target`, with `reach`, decided by the factory.
+    static func decide(_ t: Tree, _ target: URL, _ kind: PlaceKind = .directory, principals: PrincipalSet, reach: Reach?) throws -> PolicyDecision {
+        let call = try t.make("call"), helperDir = try t.make("helper")
+        // The call dir and the helper dir live outside the workspace in a real call; here they only have to be directories.
+        return SandboxPolicyFactory.decide(.helper(.worktreeDiff), principals: principals,
+                                           places: .helper(op: .worktreeDiff, targets: [try t.place(target, kind)], call: try t.place(call),
+                                                           helperDir: try t.place(helperDir)),
+                                           network: .none, baseline: SandboxBaseline(userHome: URL(fileURLWithPath: "/nonexistent-brahma-owner-home"),
+                                                                                     protected: [], darwinUserTemp: nil, darwinUserCache: nil),
+                                           reach: reach)
+    }
+
+    static func refused(_ d: PolicyDecision) -> Bool { if case .refused = d { return true }; return false }
+
+    /// Review must-fix (S8 fix round 2): a reach built for one subject set never serves another. A caller naming an agent as the
+    /// subject with the OWNER's reach (or another agent's, or a reach bound to no set) is refused, so `.brahma/merge` or another
+    /// item's worktree can never be reached that way; the reach `HelperReach.of` built for the same set is accepted.
+    @Test func reachMustBeTheSubjectSetsOwn() throws {
+        let t = try Tree()
+        let ws = try t.place(t.ws)
+        func agent(_ id: String) -> Principal {
+            .agent(AgentPrincipal(agentId: id, companyId: "c1", role: "engineer", profile: .workspace, grantDomains: []))
+        }
+        let known: [String: HelperReach.AgentLayout] = ["a1": .init(handle: "ann", itemKeys: ["K-1"]), "b1": .init(handle: "bob", itemKeys: ["K-2"])]
+        func set(_ members: [Principal]) -> PrincipalSet { PrincipalSet(companyId: "c1", members: members, ownerProfile: .workspace) }
+        func reach(_ s: PrincipalSet) -> Reach? { HelperReach.of(s, workspace: ws) { known[$0.agentId] } }
+        let ann = set([agent("a1")]), owner = set([.owner(companyId: "c1")]), bob = set([agent("b1")])
+        let merge = try t.make(".brahma/merge"), bobsWorktree = try t.make(".brahma/wt/K-2"), src = t.ws.appending(path: "src")
+        // The owner's reach (built for the owner's set) does not serve the agent's call.
+        for target in [merge, bobsWorktree, src] {
+            #expect(Self.refused(try Self.decide(t, target, principals: ann, reach: reach(owner))), "\(target.path) with the owner's reach")
+        }
+        // Nor another agent's, nor the owner's reach as a bare member reach (bound to no set).
+        #expect(Self.refused(try Self.decide(t, bobsWorktree, principals: ann, reach: reach(bob))))
+        #expect(Self.refused(try Self.decide(t, src, principals: ann, reach: Reach.owner(workspace: ws))))
+        // The set's own reach: its sources in, `.brahma/merge` and the sibling's worktree out.
+        #expect(!Self.refused(try Self.decide(t, src, principals: ann, reach: reach(ann))))
+        #expect(Self.refused(try Self.decide(t, merge, principals: ann, reach: reach(ann))))
+        #expect(Self.refused(try Self.decide(t, bobsWorktree, principals: ann, reach: reach(ann))))
+        // The owner's own call with the owner's reach still runs.
+        #expect(!Self.refused(try Self.decide(t, merge, principals: owner, reach: reach(owner))))
+    }
+
+    /// Review minor (S8 fix round 2): a set of `.unknown` subjects reaches nothing. Its reach admits no place (an op that reads
+    /// agent places is refused, with or without the reach), where before it was treated like an engine set (no reach needed).
+    @Test func unknownSubjectsReachNothing() throws {
+        let t = try Tree()
+        let ws = try t.place(t.ws)
+        let unknown = PrincipalSet(companyId: "c1", members: [.unknown(reason: "no setter")], ownerProfile: .workspace)
+        let src = t.ws.appending(path: "src")
+        let r = try #require(HelperReach.of(unknown, workspace: ws) { _ in nil }, "an unknown set gets a reach that denies everything")
+        #expect(!Self.admitted(r, try t.place(src)))
+        #expect(Self.refused(try Self.decide(t, src, principals: unknown, reach: r)))
+        #expect(Self.refused(try Self.decide(t, src, principals: unknown, reach: nil)))
+        // An engine set still reaches its purpose's places with no reach (unchanged).
+        let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
+        #expect(!Self.refused(try Self.decide(t, src, principals: engine, reach: nil)))
+    }
 }

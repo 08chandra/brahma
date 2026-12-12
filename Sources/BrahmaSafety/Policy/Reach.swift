@@ -9,8 +9,9 @@ import Foundation
 ///   children of `.brahma` (`SandboxScope.engineOnlyDotBrahma`), minus other agents' labs and notes; plus its own lab, home
 ///   and notes (`agent(workspace:denied:own:)`, built by the engine from its layout);
 /// - the owner: the company workspace (`owner(workspace:)`);
-/// - an engine, external or unknown subject: the purpose's places only. `SandboxPolicyFactory.decide` applies this itself:
-///   it needs no reach for such a set, and checks the given one whenever an agent or the owner is a member;
+/// - an engine or external subject: the purpose's places only. `SandboxPolicyFactory.decide` applies this itself: it needs
+///   no reach for such a set, and checks the given one whenever an agent, the owner or an unknown subject is a member;
+/// - an unknown subject: nothing (S8 fix round 2);
 /// - a set: the intersection of its members' reaches (`intersection`), least privilege winning (spec §6.2.4).
 /// The call directory, the helper's own directory and the engine's own places of a call (the git common dir, Ruling S7-R2)
 /// are always in reach (the factory exempts them).
@@ -28,25 +29,35 @@ public struct Reach: Hashable, Sendable {
     /// Why this reach admits nothing at all: an agent entry outside its resolved workspace, or one that cannot be
     /// canonicalized (a link at it, a relative or unsafe spelling). nil for a reach that admits what its entries say.
     let problem: String?
+    /// S8 fix round 2 (Ruling S8-R1): the subject set this reach was built for (`HelperReach.of`), or nil for a member reach
+    /// not yet bound to a set. `SandboxPolicyFactory.decide` accepts a helper call's reach only when this is exactly the
+    /// call's `PrincipalSet`, so an agent subject can never be paired with the owner's reach (or another agent's).
+    public let subjects: PrincipalSet?
 
-    /// Internal (S7 fix re-review m1): production reaches a `Reach` only through `owner`, `agent` (which canonicalizes its
-    /// entries) and `intersection`, never from raw strings.
+    /// Internal (S7 fix re-review m1; S8 fix round 2): every constructor is internal to the kernel. Production obtains a
+    /// `Reach` only from `HelperReach.of`, which builds the members' reaches (`owner`, `agent`, `denyAll`), intersects them
+    /// and binds the result to the set (`bound(to:)`), never from raw strings and never for another set.
     init(allowed: [String], denied: [String]) {
         self.init(allowed: allowed, denied: denied, alsoWithin: [], problem: nil)
     }
 
-    init(allowed: [String], denied: [String], alsoWithin: [Reach], problem: String?) {
-        self.allowed = allowed; self.denied = denied; self.alsoWithin = alsoWithin; self.problem = problem
+    init(allowed: [String], denied: [String], alsoWithin: [Reach], problem: String?, subjects: PrincipalSet? = nil) {
+        self.allowed = allowed; self.denied = denied; self.alsoWithin = alsoWithin; self.problem = problem; self.subjects = subjects
     }
 
-    /// The owner's reach: the company workspace.
-    public static func owner(workspace: Place) -> Reach { Reach(allowed: [workspace.resolvedPath], denied: []) }
+    /// The owner's member reach: the company workspace.
+    static func owner(workspace: Place) -> Reach { Reach(allowed: [workspace.resolvedPath], denied: []) }
+
+    /// This reach, bound to the subject set it was built for (only `HelperReach.of` calls it).
+    func bound(to set: PrincipalSet) -> Reach {
+        Reach(allowed: allowed, denied: denied, alsoWithin: alsoWithin, problem: problem, subjects: set)
+    }
 
     /// An agent's reach: the company workspace minus `denied` (git internals, engine-only `.brahma` children, other agents'
     /// labs and notes), plus `own` (its lab, home and notes). Each entry is canonicalized (`canonical`): its parent resolved
     /// (`SandboxPath.resolve`, realpath-based), the entry itself never followed, strictly inside the resolved workspace. One
     /// entry that cannot be is a deny of the whole workspace: the reach admits nothing (I2, fail closed).
-    public static func agent(workspace: Place, denied: [String], own: [String]) -> Reach {
+    static func agent(workspace: Place, denied: [String], own: [String]) -> Reach {
         var canonicalDenied: [String] = [], canonicalOwn: [String] = []
         for entry in denied {
             switch canonical(entry, in: workspace) {
@@ -64,7 +75,7 @@ public struct Reach: Hashable, Sendable {
     }
 
     /// A reach that admits nothing, saying why (the engine's builder uses it for a subject it cannot place, S8).
-    package static func denyAll(_ why: String) -> Reach { Reach(allowed: [], denied: [], alsoWithin: [], problem: why) }
+    static func denyAll(_ why: String) -> Reach { Reach(allowed: [], denied: [], alsoWithin: [], problem: why) }
 
     /// `entry` as the engine's layout names it, canonical: absolute, safe, no `.`/`..` part; its parent resolved by
     /// `SandboxPath.resolve` (realpath where the path exists); the entry itself kept as spelled and never followed, so a link
@@ -87,8 +98,8 @@ public struct Reach: Hashable, Sendable {
         return .allow(spelled, because: "inside the workspace")
     }
 
-    /// The paths in both reaches.
-    public func intersection(_ other: Reach) -> Reach {
+    /// The paths in both reaches (a member-level operation: the result is bound to no set).
+    func intersection(_ other: Reach) -> Reach {
         Reach(allowed: allowed, denied: denied, alsoWithin: alsoWithin + [other], problem: problem)
     }
 

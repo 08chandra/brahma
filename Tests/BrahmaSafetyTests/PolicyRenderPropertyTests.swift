@@ -197,7 +197,8 @@ import Foundation
             let set = PrincipalSet(companyId: "c1", members: members, ownerProfile: Bool.random(using: &rng) ? .full : .workspace)
             let aliased = Bool.random(using: &rng)
             let reaches = set.members.compactMap { reach(of: $0, aliased: aliased) }
-            let given = reaches.dropFirst().reduce(reaches.first) { acc, r in acc?.intersection(r) }
+            // Bound to the set (S8 fix round 2): a reach serves only the set it was made for.
+            let given = reaches.dropFirst().reduce(reaches.first) { acc, r in acc?.intersection(r) }?.bound(to: set)
             let purpose = purposes.randomElement(using: &rng)!
             let picks = (0..<Int.random(in: 1...3, using: &rng)).map { _ in tree.randomElement(using: &rng)! }
             let places: PurposePlaces

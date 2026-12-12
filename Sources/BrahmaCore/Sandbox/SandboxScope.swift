@@ -76,8 +76,7 @@ public struct SandboxLayout: Equatable, Sendable {
 
     /// A handle is one safe path component: 3a's handle alphabet (`Store.hire`).
     static func validate(handle: String) throws {
-        guard handle.range(of: "^[a-z0-9][a-z0-9_-]{0,31}$", options: .regularExpression) != nil
-        else { throw SandboxError.invalidHandle(handle) }
+        guard CompanyLayoutRules.isSafeHandle(handle) else { throw SandboxError.invalidHandle(handle) }
     }
 
     /// Creates the agent's places (blocking: run it in a `Blocking` body). Every part under the workspace is walked without
@@ -282,16 +281,11 @@ public struct SandboxScope: Equatable, Sendable {
 
     /// Engine-only `.brahma` places (3a, L, 4a), write-denied on every turn even before they exist. `preview` is Plan L's
     /// (`EngineLayout.previewDir`; its runs are data-home exports, its logs are written by the engine only).
-    static let engineOnlyDotBrahma = ["trash", "cache", "resources", "checks", "wt-check", "handoffs", "releases", "artifacts",
-                                      "wt/.preview", "wt/.release", "wt/.merge", "ext", "ext-review", "ext-try", "hooks", "bin", "kb",
-                                      "preview"]
+    static let engineOnlyDotBrahma = CompanyLayoutRules.engineOnlyDotBrahma
 
     /// Common-git-dir internals no turn writes (3a "GitCommand hardening I2": config or attributes flipped between the
     /// engine's scan and its run), listed even before they exist.
-    static let gitInternals = ["config", "config.worktree", "hooks", "info", "objects/info", "packed-refs", "HEAD", "ORIG_HEAD",
-                               "FETCH_HEAD", "MERGE_HEAD", "index", "commondir", "gitdir", "shallow", "modules", "logs/HEAD",
-                               "refs/heads/main", "logs/refs/heads/main", "refs/tags", "refs/remotes", "refs/notes",
-                               "refs/replace", "refs/stash", "refs/original", "refs/bisect", "refs/prefetch", "logs/refs/stash"]
+    static let gitInternals = CompanyLayoutRules.gitInternals
 
     private enum Shape {
         case item(String), itemless, review(String?), audit, plan(String)

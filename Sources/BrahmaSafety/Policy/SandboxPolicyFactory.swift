@@ -161,14 +161,19 @@ public enum SandboxPolicyFactory {
     }
 
     /// Every target of a helper call inside the subjects' reach, its whole subtree included (spec §6.4.4, §10.1; S7 fix round
-    /// 1, I1: `Reach.admits` takes the place with its kind). A set with no agent and no owner member (engine, external,
-    /// unknown only) reaches the purpose's places only, which its targets are; any agent or owner member needs the reach the
-    /// engine built for the set, and every target must be in it.
+    /// 1, I1: `Reach.admits` takes the place with its kind). S8 fix round 2 (Ruling S8-R1): a reach given must be the one
+    /// `HelperReach.of` built for exactly this set (`Reach.subjects`): one built for another set, or bound to none, is refused,
+    /// so a caller can never pair an agent subject with the owner's reach. A set of engine and external members only reaches
+    /// the purpose's places, which its targets are; an agent, owner or unknown member needs the set's reach (an unknown
+    /// member's admits nothing), and every target must be in it.
     private static func inReach(_ targets: [Place], principals: PrincipalSet, reach: Reach?) -> Decision<Void> {
+        if let reach, reach.subjects != principals {
+            return .deny("the reach given was not built for the helper call's subjects")
+        }
         let needsReach = principals.members.contains { member in
             switch member {
-            case .agent, .owner: return true
-            case .engine, .external, .unknown: return false
+            case .agent, .owner, .unknown: return true
+            case .engine, .external: return false
             }
         }
         guard needsReach else { return .allow((), because: "the purpose's places only") }

@@ -54,8 +54,9 @@ public struct HelperEnginePlace: Hashable, Sendable {
 }
 
 /// What a caller names for a helper call: the subjects' places (`targets`, checked against `reach`), the engine's own
-/// places (the git common dir), and the reach the engine built for the subject set (nil for an engine, external or unknown
-/// set, which reaches its purpose's places only). The call dir and the helper dir are never a caller's: the client makes
+/// places (the git common dir), and the reach `HelperReach.of` built for the subject set (nil for an engine or external set,
+/// which reaches its purpose's places only). Ruling S8-R1 (S8 fix round 2): a reach carries the set it was built for and no
+/// constructor of one is public, so the factory refuses a reach built for any other set than the call's `principals`. The call dir and the helper dir are never a caller's: the client makes
 /// them (M10, Ruling S7-R4).
 public struct HelperTargets: Sendable {
     public let targets: [Place]

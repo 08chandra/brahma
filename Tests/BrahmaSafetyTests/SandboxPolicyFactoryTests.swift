@@ -74,7 +74,8 @@ import Foundation
 
     static func decide(_ purpose: Purpose, _ places: PurposePlaces, principals: PrincipalSet = sandboxedSet,
                        network: NetworkScope = .fixed(domains), reach: Reach? = nil) -> PolicyDecision {
-        SandboxPolicyFactory.decide(purpose, principals: principals, places: places, network: network, baseline: baseline, reach: reach)
+        SandboxPolicyFactory.decide(purpose, principals: principals, places: places, network: network, baseline: baseline,
+                                    reach: reach?.bound(to: principals))
     }
 
     // MARK: One per purpose: the decided policy is the old site's

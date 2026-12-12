@@ -551,7 +551,7 @@ import Glibc
         #expect(throws: (any Error).self) { try GitWorkspace(root: fileGit).helperCommonDir() }
         // The repository record is the only maker of an engine place: no other source line builds one.
         let makers = try EngineGitGuardTests.sources(under: "Sources").filter { $0.text.contains("HelperEnginePlace(place:") }.map(\.path)
-        #expect(makers == ["Sources/BrahmaCore/Helper/HelperReach.swift"], "\(makers)")
+        #expect(makers == ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift"], "\(makers)")
     }
 
     /// S8 fix round 1, M9: a helper policy's places are built in one place only, `HelperClient.run` (the call dir and the
