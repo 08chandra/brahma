@@ -24,14 +24,14 @@
 
 **Tech Stack:** Swift 6 toolchain (manifest `swift-tools-version: 6.0`, `.macOS(.v14)`), SwiftPM, GRDB, Swift Testing, SwiftUI, Swift Charts (macOS 14 SDK; app target only), UserNotifications, WebKit (export preview).
 
-**Revised after design review** of `280ad9c9` (controller adopted every change; spec §16). Changed tasks carry a **Revision** note.
+**Revised after design review** of `280ad9c9` (controller adopted every change; spec §16), and again after the re-review of `df8a8640` (spec §17). Changed tasks carry a **Revision** note.
 
 **Spec (authoritative):** `docs/superpowers/specs/2026-12-12-planO-owner-outcomes-design.md` (cited as "spec §n"). Read it before Task O0. Decisions marked "(architect's call)" in the spec are binding. Changing one needs a controller ruling.
 
 **Owner decisions (open, 2026-12-12; the plan follows each recommended answer; spec, top section):**
 1. **Owner MCP over stdio only.** No socket (O2, O3).
 2. **Agent text reaches the owner's client only in `UntrustedBlock`s. Tainted bodies are withheld** (O3).
-3. **Client proposals are client-authored and unverified until confirmed** (revised). `Sender.ownerClient(id)`, never `.owner`; born `taintedOrigin`; relayed to agents with the relayed prefix and an untrusted block; mentions inert; the owner's **Confirm** (`vouchItem`) clears them. Backlog only, no check, no assignee; asks are owner-only, `other` or `info` (O4).
+3. **Client proposals are client-authored and unverified until confirmed** (revised twice). `Sender.ownerClient(id)`, never `.owner`; born `taintedOrigin` (sticky until done; never weakened); relayed to agents with the relayed prefix and an untrusted block until confirmed; mentions inert always; the owner's **Confirm** (`confirmClientProposal`, a new owner-only API) sets `clientConfirmedAt`. Backlog only, no check, no assignee; asks are owner-only, `other` or `info` (O4).
 4. **Client quotas per active day:** 20 items, 40 comments, 5 asks, 600 reads. Unconfirmed proposals count (O4).
 5. **Notification Approve and Deny** (revised): an opt-in setting, off by default; `other` asks only, not high-risk, untainted at filing, not client-filed; the Mac unlocked; a token over the rendered text plus an app-held nonce (O6, O7).
 6. **Phone approvals:** Phase 2, a local-network companion. No relay. Supersedes Plan X item 7. Design only here.
@@ -116,8 +116,8 @@ After O19:
 
 ## Review Focus
 
-1. **Approval from a new channel.** Any path from `brahma owner-mcp` to `ownerDecide`, `ownerAnswer`, `acknowledge`, `approveAccess`, `revokeGrant`, `setAutonomy`, a vouch, a purge or a secret. Expected: none exists, and each refuses in the `ownerClient` role. → O2 `EveryOwnerApiRefusesOwnerClientRole`, O3 `OwnerToolsLintTests`.
-2. **Reaching the owner server from a turn.** Expected: refused by environment, by ancestry, by a missing token, and absent from every compiled turn config. → O3 `OwnerServerRefusedInTurn`, O5 `TurnConfigNeverNamesOwnerServer`.
+1. **Approval from a new channel.** Any path from `brahma owner-mcp` to `ownerDecide`, `ownerAnswer`, `acknowledge`, `approveAccess`, `revokeGrant`, `setAutonomy`, `confirmClientProposal`, a vouch, a purge or a secret. Expected: none exists, and each refuses in the `ownerClient` role. → O2 `EveryOwnerApiRefusesOwnerClientRole`, O3 `OwnerToolsLintTests`.
+2. **Reaching the owner server from a turn.** Expected: refused by environment, by ancestry, by a missing or unverified Keychain token, while any live agent runs on Workspace or Full (unless the owner opted in), and absent from every compiled turn config. → O3 `OwnerServerRefusedInTurn`, O2 `weakProfileRefusesPairAndServe`, O5 `TurnConfigNeverNamesOwnerServer`.
 3. **Notification approves something the Inbox button would not, or something stale.** Expected: `.actionable` implies Inbox parity, and the version is re-checked at action time. → O6 `NotificationActionPolicyTests`, O7 `DecideFromNotificationTests.staleVersionRefused`.
 4. **A value, a path or tainted text leaving the Mac in an export.** Expected: scrubbed, or the export is refused whole. → O8 `ReplayScrubTests`, O9 `ReplayExportTests.secondGateRefusesWhole`.
 5. **Agent text reaching the owner's client as instructions.** Expected: always inside an `UntrustedBlock`, and tainted bodies withheld. → O3 `AgentTextAlwaysWrapped`.
@@ -181,7 +181,7 @@ O0 changes no product code.
 ### Task O1: Migration `"vO-outcomes"` and the setting-change log
 
 **Files:**
-- Modify: `Sources/BrahmaCore/Store/Migrations.swift` (the migration in spec §7, in full: every table and column).
+- Modify: `Sources/BrahmaCore/Store/Migrations.swift` (the migration in spec §7, in full: every table and column, including the second review's `tokenHash`, `ownerClientSession`, `clientConfirmedAt`, `clientUnauthenticated` and `ownerClientOnWeakProfiles`).
 - Create: `Sources/BrahmaCore/Outcomes/OwnerSettingChange.swift`.
 - Modify the setters so they write the log in the same transaction:
   - `Store.setAutonomy` (`Store+Asks.swift:838`);
@@ -203,7 +203,7 @@ O0 changes no product code.
   - `stopAndResumeLogged`.
   - `migrationIsAdditive`: an old fixture database migrates, and every existing row reads back unchanged.
   - `agentProcessCannotLog`: `simulatingAgentProcess` → the setter refuses before writing.
-  - `askTaintedOriginSetAtFiling` (review): every ask filing path (`propose`, `requestFromOwner`, `fileFailurePathBoost`, `requestAccess`, the engine's alerts, `fileClientAsk`) sets `ask.taintedOrigin` from the requester's session taint and the ask's item **at filing**. A later change to the requester's taint does not change the column.
+  - `askTaintedOriginSetAtFiling` (review): every ask filing path (`propose`, `requestFromOwner`, `fileFailurePathBoost`, `requestAccess`, the engine's alerts, `fileClientAsk`, `fileNextTasksAsk`) sets `ask.taintedOrigin` from the requester's session taint and the ask's item **at filing**. A later change to the requester's taint does not change the column.
   - The migration passes `MigrationFreezeTests` (once DB-1 is on `main`; until then the task note records that it was run on a `db1-build` rebase), and `vO-outcomes` is the last registered migration.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement.
@@ -217,7 +217,10 @@ O0 changes no product code.
 
 ### Task O2: `ProcessRole.ownerClient`, `OwnerClientPrincipal` and client pairing (security)
 
-> **Revision (design review, item 7).** The token lives **only** in the Keychain. Read every mention below of a "hash", `BRAHMA_OWNER_CLIENT_TOKEN` or "prints the token once" as replaced by these rules:
+> **Revision (second review, items 2 and 4).** The task text below is rewritten to the Keychain design. The only hash is the **verifier**: `ownerClient.tokenHash` = lowercase hex SHA-256 of the token's UTF-8 bytes, compared in constant time with SHA-256 of the Keychain token. `pair` and `serve` refuse while any live agent runs on Workspace or Full unless the owner opted in (`ownerClientOnWeakProfiles`; `brahma owner-mcp allow-weak-profiles on|off`, owner principal); opted-in rows are `clientUnauthenticated`. The Keychain read never prompts (`kSecUseAuthenticationUIFail`); a refusal prints the re-pair line.
+> New tests: `weakProfileRefusesPairAndServe` (refused, then allowed after the opt-in, rows labelled), `plantedKeychainItemRefused` (a token whose hash differs from `tokenHash` refuses), `keychainPromptFailsClosed` (a store double throwing `interactionRequired` gives the re-pair message and exit 1).
+>
+> **Revision (design review, item 7).** The token lives **only** in the Keychain:
 > - `OwnerClientKeyStore` stores and returns the token itself: `token(clientId:paths:)`, `setToken`, `remove`. The Keychain item is `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and not synchronizable.
 > - `pair` prints only `claude mcp add --scope user brahma-owner -- brahma owner-mcp serve --client <name>`, with no `-e` and no secret.
 > - `OwnerClientPrincipal.mint(clientName:…)` reads the token from the store inside the process.
@@ -235,9 +238,9 @@ O0 changes no product code.
 - Test: `Tests/BrahmaCoreTests/Outcomes/OwnerClientTests.swift`, `Tests/BrahmaCoreTests/Outcomes/OwnerClientRoleTests.swift`, `Tests/BrahmaCoreTests/Outcomes/OwnerMCPPairTests.swift`.
 
 **Interfaces:**
-- `public protocol OwnerClientKeyStore: Sendable { func hash(clientId:paths:) -> String?; func setHash(_:clientId:paths:) throws; func remove(clientId:paths:) }`. It is implemented by the Keychain store (service `brahma.owner-client.<id>`), by a 0600 file store for temp homes only (the same refusal rule as `PlatformOwnerKeyStore`), and by a memory store for tests.
+- `public protocol OwnerClientKeyStore: Sendable { func token(clientId:paths:) throws -> String?; func setToken(_:clientId:paths:) throws; func remove(clientId:paths:) }`. A read that needs a prompt throws `OwnerClientKeyError.interactionRequired`. It is implemented by the Keychain store (service `brahma.owner-client`, account = client id, `WhenUnlockedThisDeviceOnly`, not synchronizable), by a 0600 file store for temp homes only (selected by `BRAHMA_OWNER_KEY_STORE=file`, the same refusal rule as `PlatformOwnerKeyStore`), and by a memory store for tests.
 - `public struct OwnerClientPrincipal: Sendable { private init(); public let clientId: String; public let name: String }`.
-- `static func mint(token: String, environment: [String: String], ancestors: [Int32], runningTurnPids: Set<Int32>, paths: BrahmaPaths, store: Store, keys: any OwnerClientKeyStore) throws -> OwnerClientPrincipal`. It runs spec §6.1.4 checks 1, 3 and 4, and requires the role `.ownerClient`.
+- `static func mint(clientName: String, environment: [String: String], ancestors: [Int32], runningTurnPids: Set<Int32>, paths: BrahmaPaths, store: Store, keys: any OwnerClientKeyStore) throws -> OwnerClientPrincipal`. It runs spec §6.1.4 checks 1, 3, 4 and 7 (the token is read from `keys` inside the process and checked against `tokenHash`), and requires the role `.ownerClient`.
 - `Store.pairOwnerClient(name:owner: OwnerPrincipal, keys:) throws -> (OwnerClient, token: String)`, `revokeOwnerClient(name:owner:keys:)` and `ownerClients()`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -247,20 +250,20 @@ O0 changes no product code.
   - `clientMintRefusals`, one leg each:
     - a turn variable is set;
     - a running-turn ancestor;
-    - the token is missing;
-    - the token is malformed;
-    - the hash is wrong;
+    - the Keychain item is missing;
+    - the Keychain item is malformed;
+    - the Keychain item does not match the verifier;
     - the client is revoked;
     - the role is `.owner`;
     - the role is `.agent`.
-  - `tokenHashOnly`: after pairing, no database column and no file in the data home contains the token or its hash. The scan covers the database bytes and the home tree.
+  - `TokenNeverLeavesKeychain`: after pairing, no database column and no file in the data home contains the token (the verifier is its SHA-256, by design). The scan covers the database bytes and the home tree.
   - `OwnerMCPPairTests`:
     - `pair` refuses without the owner shell;
-    - it prints the token exactly once and a `claude mcp add --scope user brahma-owner -- brahma owner-mcp serve` line, with the env var named and not inlined into any file;
+    - it prints only `claude mcp add --scope user brahma-owner -- brahma owner-mcp serve --client <name>` (no token, no `-e`);
     - `list` never prints a token;
     - `revoke` then `mint` refuses.
 - [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3:** Implement. Compare hashes in constant time.
+- [ ] **Step 3:** Implement. Compare the verifier in constant time.
 - [ ] **Step 4:** Run the focused tests and the full suite. Commit: `feat(core|cli): ownerClient process role, OwnerClientPrincipal and owner-mcp pairing (spec §6.1.3–6.1.5 M4, M9)`.
 
 **Review notes:**
@@ -278,7 +281,7 @@ O0 changes no product code.
 > - `serve --client <name>` fetches its token from the Keychain (O2's revision).
 > - Add the §6.1.4 check 6. The cwd and every client root (`roots/list` when the client advertises roots, re-checked on `roots/list_changed`) must be outside every company workspace and the data home.
 >   - New test `ServeRefusedInsideWorkspace`: cwd inside a workspace, a root inside one, a root that is a link into one, and the data home. A root reported later by `list_changed` revokes service.
-> - Session taint: the first response carrying an `UntrustedBlock` or `[tainted]` sets `ownerClient.sessionTainted`, and it stays set.
+> - Session taint: the first response carrying an `UntrustedBlock` or `[tainted]` sets `ownerClientSession.tainted` for this serve process (keyed by client, pid and start time), and it stays set for that process; a new `serve` start begins clean (second review).
 >   - New test `SessionTaintSticky`.
 > - **Size raised to L.**
 
@@ -333,8 +336,8 @@ O0 changes no product code.
   - `Store+Asks.swift`: `propose` gains an internal `ownerRoleOverride: OwnerRole?`, reachable only from `fileClientAsk`.
   - `Store+WorkItems.swift`: thread `viaClientId` into `createWorkItem` and `commentWorkItem` as an internal parameter.
   - `Sources/BrahmaCore/Model/Messaging.swift`: `Sender.ownerClient(String)`; every `switch` over `Sender` handled explicitly.
-  - `Sources/BrahmaCore/Safety/Taint.swift` (`OwnerImpersonation`: flags `.ownerClient` like an agent); `Sources/BrahmaCore/Turns/Prompts.swift:188` (the digest renders `@client:<name>` behind `TaintPolicy.relayedPrefix`, inside an `UntrustedBlock`); `Store+WorkItems.swift:493` (an `@mention` from `.ownerClient` wakes no one while the item is unconfirmed).
-  - The item card and the Inbox card: a **Confirm** action that calls the existing `vouchItem` (`RefTaint.swift:69`) with the app's `OwnerPrincipal`. The app side is a one-button change and is reviewed under this task.
+  - `Sources/BrahmaCore/Safety/Taint.swift` (`OwnerImpersonation`: flags `.ownerClient` like an agent); `Sources/BrahmaCore/Turns/Prompts.swift:188` (the digest renders `@client:<name>` behind `TaintPolicy.relayedPrefix`, inside an `UntrustedBlock`); `Store+WorkItems.swift:493` (an `@mention` from `.ownerClient` wakes no one, ever).
+  - **Revision (second review, item 1):** a new owner-only `Store.confirmClientProposal(companyId:ref:owner:)` (`OwnerPrincipal` + `refuseInAgentProcess`) sets `clientConfirmedAt` (item, ask or comment). `vouchItem` is not used and the sticky trigger is not changed. CLI: `brahma items confirm <co> <KEY|A-n>`. The item card and Inbox **Confirm** button calls it with the app's `OwnerPrincipal`.
 - Test: `Tests/BrahmaCoreTests/Outcomes/ClientProposalsTests.swift`.
 
 **Interfaces:**
@@ -356,7 +359,7 @@ O0 changes no product code.
   - `ClientProposalNeverOwnerSender`: every proposal row's sender is `ownerClient:<id>`. In the `.ownerClient` role, **any** `.owner` sender throws (`refuseForgedOwner`), the proposal APIs included.
   - `ClientTextRelayedToAgents`: an agent's prompt that shows a client item or comment renders it behind `TaintPolicy.relayedPrefix` and inside an `UntrustedBlock`, never as `commented by @owner:`.
   - `MentionsInertUntilConfirmed`: `@eng` in a client comment on an in-progress item wakes nobody.
-  - `ConfirmClearsTaint`: the owner's `vouchItem` clears `taintedOrigin`. Mentions in comments filed after the confirm still never wake anyone (the sender stays `.ownerClient`).
+  - `ConfirmSetsConfirmedAt` (replaces `ConfirmClearsTaint`): the owner's confirm sets `clientConfirmedAt`; it refuses without the principal and in the `ownerClient` role; `taintedOrigin` stays 1 (sticky trigger untouched); agents then see the text attributed `@client:<name> (confirmed by the owner)` without the untrusted block. Mentions still never wake anyone.
   - `SessionTaintIsFloor`: after a tainted read in the session, the proposal records the session as its taint source.
   - `unconfirmedCountAgainstQuota` (decision 4).
   - `provenanceRecorded`: the item, the ask and the comment carry `viaClientId`, and `ownerClientCall` has an `ok` row with the ref.
@@ -380,12 +383,12 @@ O0 changes no product code.
 **Files:**
 - Modify:
   - `Tests/BrahmaCoreTests/TurnProfileTests.swift`, `SettingsCompilerTests.swift` and `ConciergeTests.swift` (there is no `ConfigParityTests`): assert that no compiled `--mcp-config` or settings names `owner-mcp`;
-  - `Sources/BrahmaCore/Safety/CanaryProbes.swift`: a probe `owner-mcp-denied`, in which a sandboxed turn's shell runs `brahma owner-mcp serve` with a dummy token and must fail on the guard;
+  - `Sources/BrahmaCore/Safety/CanaryProbes.swift`: a probe `owner-mcp-denied`, in which a sandboxed turn's shell runs `brahma owner-mcp serve --client probe` and must fail on the guard (the turn variables) before any Keychain read;
   - `Sources/BrahmaCore/Engine/Doctor.swift`: the items `owner-client-weak-profile` and `workspace-client-config` (spec M3, M8).
 - Test: `Tests/BrahmaCoreTests/Outcomes/OwnerServerHardeningTests.swift`, `DoctorOwnerClientTests.swift`.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `TurnConfigNeverNamesOwnerServer`: for every `TurnKind` and profile fixture, the compiled MCP config JSON has no `owner-mcp` and no `BRAHMA_OWNER_CLIENT_TOKEN`.
+  - `TurnConfigNeverNamesOwnerServer`: for every `TurnKind` and profile fixture, the compiled MCP config JSON has no `owner-mcp` and no `--client`.
   - `canaryProbeListed`: the probe is in the built-in set and expects a refusal.
   - `DoctorFlagsClientConfigInMain`: a company whose `main` holds a new `.mcp.json`, `.claude/settings.json` or `CLAUDE.md` since the recorded review commit gets a warn line naming the file and the company slug. A clean company passes.
   - `weakProfileWarnsOnlyWithClient`: the warning appears only when a client is paired **and** a company has a Workspace or Full profile.
@@ -401,7 +404,10 @@ O0 changes no product code.
 
 ---
 
-### Task O5b: Merge-time owner alert on client config files (security; new in review)
+### Task O5b: Merge-time owner hold and alert on client config files (security; new in review)
+
+> **Revision (second review, item 3).** Alert-only is not enough. A landing that would add or change `.mcp.json` (any depth) or anything under `.claude/` (any depth), case-insensitive and after `InvisibleMarkers` normalization, is **held**: at candidate build the request is put back `queued` without counting, one reserved owner ask is filed (`other`, category `prompt-change`, `goalChanging`, risk high, requester `system`, subject `config-hold:<itemId>@<headCommit>`), and `claimMergeBatch` skips the request while that ask is pending. Approval (the ordinary `approve` path) lets that exact head land; rejection returns the item to its holder. Auto-merge, autonomy and risk tier never lift it. `CLAUDE.md` and `AGENTS.md` get the one-per-batch engine alert. No schema: the ask is the state, so the commit is engine-only and can be cherry-picked to `main` alone. `ReviewPolicy.sensitivePatterns` (`Review.swift:208`) already lists all four paths, so they also force a real review.
+> New tests: `MergeHoldsOnClientConfig` (`.mcp.json`, `sub/.claude/settings.json`, `.Claude/x`; held with auto-merge on and preset `auto`), `approvedHoldLands`, `rejectedHoldReturnsItem`, `holdBoundToHead`, `MergeAlertsOnInstructionFiles` (`docs/CLAUDE.md`, `AGENTS.md`: landed, one alert per batch).
 
 **Files:**
 - Modify: the engine's merge landing path (`Sources/BrahmaCore/Orchestrator+Merge.swift` and `Store+MergeQueue.swift`, at the point where a batch's diff is known before `main` moves).
