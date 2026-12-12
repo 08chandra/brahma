@@ -750,6 +750,9 @@ extension Store {
     public func setSecret(companyId: String, name: String, value: String, isTest: Bool, protectShort: Bool? = nil, vault: any SecretVault,
                           now: Date = Store.now()) throws {
         try validateSecret(companyId: companyId, name: name, value: value, isTest: isTest)
+        // Forgetting a learned login is always safe (it is learned again), so it also happens before the vault write: a
+        // metadata write that then fails never leaves a new token with the old token's login.
+        if name == LandingSwitch.tokenSecretName { try writer.write { db in try forgetGitHubLogins(db, ifCredential: name) } }
         // Vault first: a vault that cannot store leaves no metadata row for a value that is not there.
         try vault.set(companyId: companyId, name: name, value: value)
         let choice = protectShort.map { $0 && value.count < Redactor.minLength }
@@ -774,6 +777,7 @@ extension Store {
     /// preserves an existing row's flag — the owner's protection is never reset by a path that takes no choice.
     @discardableResult
     func upsertSecretMeta(_ db: Database, companyId: String, name: String, isTest: Bool, protectShort: Bool? = nil, now: Date) throws -> SecretMeta {
+        try forgetGitHubLogins(db, ifCredential: name)
         if var row = try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).fetchOne(db) {
             row.isTest = isTest
             row.protectShort = protectShort ?? row.protectShort
@@ -796,7 +800,18 @@ extension Store {
         guard exists else { throw SecretError.notFound }
         try vault.delete(companyId: companyId, name: name)
         _ = try writer.write { db in
+            try forgetGitHubLogins(db, ifCredential: name)
             try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).deleteAll(db)
         }
+    }
+
+    /// Task 9 follow-up (Ruling X8-46, review minor 2): the engine's GitHub login (`githubLogin`) is learned for the token it
+    /// was learned with. Whenever a company's GitHub credential is set, replaced or removed — every path that writes its
+    /// metadata row (`setSecret`, `provideSecret`, a completed human task, a drop) or deletes it — every learned login is
+    /// forgotten, in the same write: the rows are keyed by repository, not by token, and a stale login would count another
+    /// account's marker as the engine's. The next read-back learns it again (`GET /user`, or the engine's own POST).
+    func forgetGitHubLogins(_ db: Database, ifCredential name: String) throws {
+        guard name == LandingSwitch.tokenSecretName, try db.tableExists("githubLogin") else { return }
+        try db.execute(sql: "DELETE FROM githubLogin")
     }
 }

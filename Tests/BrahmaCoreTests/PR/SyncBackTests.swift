@@ -565,6 +565,26 @@ import GRDB
         #expect(try s.store.issueCommentReadFloor(record(early)) == early, "made before the restore: kept")
     }
 
+    /// Minor 2: the engine's learned login is forgotten whenever the company's GitHub credential is set, replaced or removed;
+    /// another secret leaves it.
+    @Test func credentialChangeForgetsTheLearnedLogin() throws {
+        let s = try World()
+        let vault = MemoryVault()
+        try s.store.recordGitHubLogin(repo: "acme/app", login: "brahma-bot", now: Self.t0)
+        try s.store.setSecret(companyId: s.company.id, name: "OTHER_API_KEY", value: "other-value-0123456789", isTest: false, vault: vault)
+        #expect(try s.store.githubLogin(repo: "acme/app") == "brahma-bot")
+        try s.store.setSecret(companyId: s.company.id, name: LandingSwitch.tokenSecretName, value: "token-one-0123456789", isTest: false, vault: vault)
+        #expect(try s.store.githubLogin(repo: "acme/app") == nil, "set")
+        try s.store.recordGitHubLogin(repo: "acme/app", login: "brahma-bot", now: Self.t0)
+        try s.store.setSecret(companyId: s.company.id, name: LandingSwitch.tokenSecretName, value: "token-two-0123456789", isTest: false, vault: vault)
+        #expect(try s.store.githubLogin(repo: "acme/app") == nil, "replaced")
+        try s.store.recordGitHubLogin(repo: "acme/app", login: "brahma-bot", now: Self.t0)
+        try s.store.deleteSecret(companyId: s.company.id, name: "OTHER_API_KEY", vault: vault)
+        #expect(try s.store.githubLogin(repo: "acme/app") == "brahma-bot")
+        try s.store.deleteSecret(companyId: s.company.id, name: LandingSwitch.tokenSecretName, vault: vault)
+        #expect(try s.store.githubLogin(repo: "acme/app") == nil, "removed")
+    }
+
     /// Restore (Ruling 36: the persisted request ids): live wins, snapshot-only records are dropped.
     @Test func restoreKeepsTheLiveCommentRecords() throws {
         let env = try BackupEnv()
