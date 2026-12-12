@@ -785,4 +785,91 @@ import GRDB
             #expect(!text.contains(opener), Comment(rawValue: file.lastPathComponent))
         }
     }
+
+    // MARK: Ruling FW-B6-10 (N1): a section slug of a mixed-case or punctuated value
+
+    static let mixedValue = "Zq7Kp9" + "Lm2Xw4"
+    static let underscoredValue = "Prod_Key_" + "Q9w8E7r6"
+    static let spacedValue = "Blue Horse, " + "Battery Staple!"
+    /// Its slug (`a1`) is shorter than `Redactor.minLength`: never matched as a slug.
+    static let shortSlugValue = "!!@@##$$" + "a1"
+    static var n1Values: [(name: String, value: String)] {
+        [("MIXED", mixedValue), ("UNDERSCORED", underscoredValue), ("SPACED", spacedValue), ("SHORTSLUG", shortSlugValue)]
+    }
+    static var n1Gate: GlobalSearch.TextGate { GlobalSearch.TextGate(knownValues: n1Values) }
+
+    @Test func slugRefsOfMixedCaseAndPunctuatedValuesAreGated() {
+        let w = RefBodies.withheldText
+        let gate = Self.n1Gate
+        for value in [Self.mixedValue, Self.underscoredValue, Self.spacedValue] {
+            let slug = KBMarkdown.slug("Key \(value)")
+            #expect(!slug.contains(value), "the slug is not the value as written")
+            let ref = "kb:ops/keys#\(slug)"
+            #expect(gate.holdsSecret(ref), Comment(rawValue: ref))
+            #expect(HandbookPresentation.shown(ref, gate: gate) == w, Comment(rawValue: ref))
+            #expect(HandbookPresentation.hitRows([Self.kbHit(ref)], gate: gate).map(\.ref) == [w], Comment(rawValue: ref))
+            // The value lowercased in plain text (slug-normalized comparison).
+            #expect(gate.holdsSecret("note: \(value.lowercased())"), Comment(rawValue: value))
+        }
+        // A value whose slug is shorter than the minimum length matches nothing by its slug.
+        #expect(!gate.holdsSecret("kb:ops/a1#a1-notes"))
+        #expect(HandbookPresentation.shown("a1 notes and plain words", gate: gate) == "a1 notes and plain words")
+        #expect(HandbookPresentation.shown("kb:ops/keys#deploy", gate: gate) == "kb:ops/keys#deploy")
+    }
+
+    /// Writes ops/keys with a heading per N1 value, then stores the values.
+    static func writeSlugPage(_ w: WorkWorld) throws {
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "ops/keys", body: """
+            # Keys
+
+            ## Key \(mixedValue)
+
+            rotate the zebra token
+
+            ## Token \(underscoredValue)
+
+            zebra two
+
+            ## Phrase \(spacedValue)
+
+            zebra three
+
+            """, knownValues: [])
+        for (name, value) in n1Values {
+            try w.store.setSecret(companyId: w.company.id, name: name, value: value, isTest: false, vault: w.model.secretVault)
+        }
+    }
+
+    static var n1Slugs: [String] {
+        [KBMarkdown.slug(mixedValue), KBMarkdown.slug(underscoredValue), KBMarkdown.slug(spacedValue).trimmingCharacters(in: ["-"])]
+    }
+
+    @Test func slugRefsAreGatedInHandbookGlobalSearchAndMemoryRefs() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeSlugPage(w)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        hb.query = "zebra"
+        await hb.runSearch()
+        #expect(!hb.hitRows.isEmpty)
+        for row in hb.hitRows {
+            for slug in Self.n1Slugs { #expect(!row.ref.contains(slug) && !row.text.contains(slug), Comment(rawValue: "\(row)")) }
+        }
+        // Global search: a hit whose canonical holds a value's slug is dropped.
+        let known = try w.store.knownSecretValues(companyId: w.company.id, vault: w.model.secretVault)
+        let g = GlobalSearch(store: w.store, files: FileIndexCache(), commits: CommitIndexCache())
+        let hits = try await g.search("zebra", filters: SearchFilters(), companyId: w.company.id, reader: .owner, limitPerGroup: 20,
+                                      knownValues: known)
+        for hit in hits {
+            let shown = [hit.ref.canonical, hit.title, hit.subtitle, hit.snippet ?? ""].joined(separator: " ").lowercased()
+            for slug in Self.n1Slugs { #expect(!shown.contains(slug), Comment(rawValue: shown)) }
+        }
+        // A ref chip's canonical (MemoryIndex.document) carries the slug: the gate withholds it.
+        let doc = try #require(try MemoryIndex(store: w.store).document(companyId: w.company.id, scope: .owner,
+                                                                        ref: "kb:ops/keys#Key \(Self.mixedValue)", now: Store.now()))
+        #expect(doc.hit.ref.contains(KBMarkdown.slug(Self.mixedValue)))
+        #expect(GlobalSearch.TextGate(knownValues: known).holdsSecret(doc.hit.ref))
+        #expect(HandbookPresentation.shown(doc.hit.ref, gate: GlobalSearch.TextGate(knownValues: known)) == RefBodies.withheldText)
+    }
 }

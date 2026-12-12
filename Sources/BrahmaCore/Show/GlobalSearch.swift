@@ -113,6 +113,11 @@ public struct GlobalSearch: Sendable {
         /// pattern starts with: a text holding none of them, in any spelling the gate checks, holds no secret, so the regexes
         /// are skipped. Nil (always scan) if the patterns are not the ones these literals were written for.
         let needles: [String]?
+        /// Ruling FW-B6-10 (N1): each stored value (at least `Redactor.minLength` long) as `KBMarkdown.slug` spells it, its
+        /// `-` ends trimmed, kept when the slug is itself at least `Redactor.minLength` long (a shorter one would match
+        /// ordinary text). A section ref `kb:<path>#<slug>` lowercases the heading and drops all but `[a-z0-9-]`, so a value
+        /// in a heading reaches every ref, chip and search hit in that spelling.
+        let slugNeedles: [String]
 
         static let patternTriggers: (patterns: [String], triggers: [String]) = (
             ["AKIA[0-9A-Z]{16}", "-----BEGIN [A-Z ]*PRIVATE KEY-----", "gh[pousr]_[A-Za-z0-9]{36,}", "github_pat_[A-Za-z0-9_]{60,}",
@@ -134,6 +139,14 @@ public struct GlobalSearch: Sendable {
                 Redactor.protectDerivedForms(of: value, derived)
             }
             expanded = EncodedForms.expand(forms)
+            var slugs: [String] = []
+            for (_, value) in knownValues where value.count >= Redactor.minLength {
+                for form in [value, value.precomposedStringWithCompatibilityMapping, Self.display(value, inert: false)] {
+                    let slug = KBMarkdown.slug(form).trimmingCharacters(in: ["-"])
+                    if slug.count >= Redactor.minLength, !slugs.contains(slug) { slugs.append(slug) }
+                }
+            }
+            slugNeedles = slugs
             fingerprint = StableHash.fnv1a64(expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}"))
             if SecretScan.patterns.map(\.ere) == Self.patternTriggers.patterns {
                 needles = Self.patternTriggers.triggers
@@ -186,9 +199,21 @@ public struct GlobalSearch: Sendable {
         /// spelling (`"` ↔ `'`, brackets ↔ parentheses), so a value differing only by those is withheld everywhere.
         public func holdsSecret(_ s: String) -> Bool {
             if mayHold(s), ContentScan.redact(text: s, findings: [], knownValues: expanded) != s { return true }
-            if skeletonHolds(s) { return true }
+            if skeletonHolds(s) || slugHolds(s) { return true }
             let inert = Self.display(s, inert: true)
             return inert != s && mayHold(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
+        }
+
+        /// Ruling FW-B6-10 (N1): the text, slug-normalized (`KBMarkdown.slug`, as written and NFKC), holds a value's slug: a
+        /// section ref of a heading holding a mixed-case, `_`, space or punctuation value, or the value lowercased.
+        private func slugHolds(_ s: String) -> Bool {
+            guard !slugNeedles.isEmpty else { return false }
+            let nfkc = s.precomposedStringWithCompatibilityMapping
+            for candidate in nfkc == s ? [s] : [s, nfkc] {
+                let slug = KBMarkdown.slug(candidate) as NSString
+                if slugNeedles.contains(where: { slug.range(of: $0, options: .literal).location != NSNotFound }) { return true }
+            }
+            return false
         }
 
         /// A value split by characters a display drops or turns into a space (`SecretGate.isInvisible`).
@@ -213,7 +238,7 @@ public struct GlobalSearch: Sendable {
             let d = Self.display(raw, inert: false)
             guard holdsSecret(d) else { return d }
             let r = ContentScan.redact(text: d, findings: [], knownValues: expanded)
-            if r == d { return skeletonHolds(d) ? "" : d }
+            if r == d { return skeletonHolds(d) || slugHolds(d) ? "" : d }
             let blanked = r.replacingOccurrences(of: #"\[redacted [^\]]*\]"#, with: " ", options: .regularExpression)
             return holdsSecret(blanked) ? "" : blanked
         }
