@@ -100,7 +100,7 @@ struct BacklogView: View {
                     Color.clear.frame(width: 10)
                 } else {
                     Image(systemName: "flag.fill").font(.system(size: 9)).foregroundStyle(BrahmaTheme.warning)
-                        .help(row.reviewFlags.joined(separator: "\n"))
+                        .help(ShownRows.item(row, gate: model.displayGate(for: model.selectedCompanyId)).reviewFlagsHelp)
                 }
                 Text(verbatim: row.key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
             }
@@ -188,7 +188,7 @@ private struct ItemInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 // Final wave B6 (item 18): the read view is shared with an item ref's body (which draws a gated copy).
-                ItemReadView(row: row, status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
+                ItemReadView(row: row, reviewFlags: ShownRows.item(row, gate: model.displayGate(for: item.companyId)).reviewFlags, status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
                              merge: merge?.lines)
                 Hairline()
                 moves
@@ -239,6 +239,8 @@ private struct ItemInspector: View {
 /// what the item waits for. Every string is drawn `Text(verbatim:)`; a ref body passes a gated copy (`RefItemCard`).
 struct ItemReadView: View {
     let row: ItemRow
+    /// Plan G5 (H5): the row's review flags through the company's gate (`ShownRows.item`).
+    let reviewFlags: [Shown]
     let status: WorkItemStatus
     let checkCommand: String?
     let detail: ItemDetail?
@@ -283,11 +285,11 @@ struct ItemReadView: View {
             if let reason = row.blockedReason, status == .blocked {
                 Text(verbatim: "Blocked: " + reason).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.danger)
             }
-            if !row.reviewFlags.isEmpty {
-                ForEach(Array(row.reviewFlags.enumerated()), id: \.offset) { _, flag in
+            if !reviewFlags.isEmpty {
+                ForEach(Array(reviewFlags.enumerated()), id: \.offset) { _, flag in
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Image(systemName: "flag.fill").font(.system(size: 9)).foregroundStyle(BrahmaTheme.warning)
-                        Text(verbatim: flag).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.warning)
+                        GatedText(flag).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.warning)
                     }
                 }
             }

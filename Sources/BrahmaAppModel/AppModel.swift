@@ -431,7 +431,8 @@ public final class AppModel {
         stopObservingTurnStream()
         boardSprintId = nil
         activity = []
-        search.query = ""
+        search.reset()
+        searchNoticeRaised = false
         highlightedMessageId = nil
         handbook = nil
         replay = nil
@@ -607,7 +608,10 @@ public final class AppModel {
             } else if !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchNoticeRaised = false   // the values were read: the locked period is over
             }
-        } catch { errorMessage = "Search failed: \(error)" }
+        } catch {
+            // Plan G5 (Plan C carry): the error's words can carry the query or an agent's text; the assembled line is gated.
+            errorMessage = await freshDisplayGate(for: companyId).line("Search failed: \(error)", max: 400).text
+        }
     }
 
     /// Opens the hit's conversation, loads back to the message and highlights it.

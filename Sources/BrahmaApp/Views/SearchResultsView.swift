@@ -17,7 +17,20 @@ struct SearchResultsView: View {
         Panel(title: "Search results", padded: false, accessory: {
             CapsLabel(model.search.isSearching ? "searching…" : "\(total) hits", font: BrahmaTheme.monoTiny)
         }) {
-            if total == 0 {
+            // Plan G5 (Plan C carry): while the values can't be read the memory groups are hidden; that is said here, inline, for
+            // as long as it holds (the model clears it on a run that reads them, and on a company switch).
+            if model.search.notice != nil {
+                HStack(spacing: BrahmaTheme.spaceS) {
+                    Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(BrahmaTheme.warning)
+                    Text(shown: SearchModel.memoryNeedsValuesText).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, BrahmaTheme.spaceS)
+                .frame(minHeight: BrahmaTheme.denseRowHeight)
+                .background(BrahmaTheme.bg2)
+                .overlay(alignment: .bottom) { Hairline() }
+            }
+            if total == 0 && groups.isEmpty {
                 if model.search.isSearching {
                     Color.clear
                 } else {
@@ -49,6 +62,13 @@ struct SearchResultsView: View {
                                     .buttonStyle(.plain)
                                     .tableRow(index: index, height: 46)
                                     .accessibilityElement(children: .combine)
+                            }
+                            if group.withheld > 0 {
+                                // Plan G5 (Plan C carry): a hit that can't be drawn is one withheld row, never silently gone.
+                                Text(shown: SearchModel.withheldHitsText(group.withheld))
+                                    .font(BrahmaTheme.monoSmall).italic().foregroundStyle(BrahmaTheme.text2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .tableRow(index: group.hits.count, height: BrahmaTheme.denseRowHeight)
                             }
                         }
                     }

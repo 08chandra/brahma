@@ -19,7 +19,14 @@ public struct SearchHit: Equatable, Identifiable, Sendable {
 public struct SearchGroup: Equatable, Identifiable, Sendable {
     public var title: String
     public var hits: [MemoryHit]
+    /// Plan G5 (Plan C carry): hits found but not drawn (their ref holds a stored value, or isn't drawable as it is); the view
+    /// shows one withheld row for them rather than dropping them silently.
+    public var withheld: Int = 0
     public var id: String { title }
+
+    public init(title: String, hits: [MemoryHit], withheld: Int = 0) {
+        self.title = title; self.hits = hits; self.withheld = withheld
+    }
 }
 
 @MainActor @Observable
@@ -48,6 +55,16 @@ public final class SearchModel {
 
     public nonisolated static let memoryNeedsValues =
         "Memory results are hidden: the company's stored secrets couldn't be read, so no result could be checked."
+    /// The inline notice's text (engine-written).
+    public nonisolated static var memoryNeedsValuesText: Shown {
+        .engine("Memory results are hidden: the company's stored secrets couldn't be read, so no result could be checked.")
+    }
+
+    /// The withheld row of a group (engine-written).
+    public nonisolated static func withheldHitsText(_ n: Int) -> Shown {
+        n == 1 ? .engine("1 result withheld: it held one of your stored values, or can't be shown as it is")
+               : .engine("\(n) results withheld: they held one of your stored values, or can't be shown as they are")
+    }
 
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let secretVault: (any SecretVault)?
@@ -57,6 +74,17 @@ public final class SearchModel {
 
     /// `secretVault`: the store the memory groups are gated with; nil (or unreadable): no memory groups (fail closed).
     public init(store: Store, secretVault: (any SecretVault)?) { self.store = store; self.secretVault = secretVault }
+
+    /// Plan G5 (Plan C carry): a company switch forgets the last company's results and its locked-vault notice; a run still in
+    /// flight for it is dropped.
+    public func reset() {
+        generation += 1
+        query = ""
+        hits = []
+        groups = []
+        notice = nil
+        isSearching = false
+    }
 
     /// Searches `companyId` for the trimmed query. A blank query clears the hits without querying.
     public func run(companyId: String) async throws {
@@ -97,8 +125,9 @@ public final class SearchModel {
         let index = MemoryIndex(store: store)
         let now = Store.now()
         return try groupSources.compactMap { group in
-            let hits = drawable(try index.gatedSearch(companyId: companyId, scope: .owner, query: query, sources: group.sources,
-                                                      limit: groupLimit, now: now, gate: gate), gate: gate)
+            let found = try index.gatedSearch(companyId: companyId, scope: .owner, query: query, sources: group.sources,
+                                              limit: groupLimit, now: now, gate: gate)
+            let hits = drawable(found, gate: gate)
                 .map { hit in
                 var h = hit
                 h.title = HandbookPresentation.shown(hit.title, gate: gate)
@@ -106,7 +135,8 @@ public final class SearchModel {
                 h.taintReason = hit.taintReason.map { HandbookPresentation.shown($0, gate: gate) }
                 return h
             }
-            return hits.isEmpty ? nil : SearchGroup(title: group.title, hits: Array(hits.prefix(groupLimit)))
+            let withheld = found.count - hits.count
+            return hits.isEmpty && withheld == 0 ? nil : SearchGroup(title: group.title, hits: Array(hits.prefix(groupLimit)), withheld: withheld)
         }
     }
 

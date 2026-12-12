@@ -61,8 +61,8 @@ public struct AccessCard: Equatable, Identifiable, Sendable {
     }
 }
 
-/// One row of the Inbox › Grants ledger.
-public struct GrantRow: Equatable, Identifiable, Sendable {
+/// One row of the Inbox › Grants ledger (raw; Plan G5: internal, the view draws `AccessModel.shownGrants`).
+struct GrantRow: Equatable, Identifiable, Sendable {
     public var id: String
     public var number: Int
     /// "G-3".
@@ -149,7 +149,10 @@ public final class AccessModel {
     ]
 
     public private(set) var cards: [AccessCard] = []
-    public private(set) var grants: [GrantRow] = []
+    private(set) var grants: [GrantRow] = []
+
+    /// Plan G5 (H6): the ledger as drawn, through the company's gate.
+    public func shownGrants(gate: DisplayGate) -> [ShownGrantRow] { grants.map { ShownRows.grant($0, gate: gate) } }
     public private(set) var presets: Set<AccessPreset> = []
     /// Lists revoked, used and expired grants too.
     public var showInactive = false
@@ -172,7 +175,12 @@ public final class AccessModel {
         self.owner = owner
     }
 
-    public func revokeConfirmation(_ row: GrantRow) -> String { "Revoke \(row.ref)? It stops at the agent's next turn." }
+    func revokeConfirmation(_ row: GrantRow) -> String { "Revoke \(row.ref)? It stops at the agent's next turn." }
+
+    /// The revoke alert's text for grant `number` (engine-written: G-<n>).
+    public func revokeConfirmation(number: Int) -> Shown {
+        .engine("Revoke \(EngineToken.ref(prefix: .G, number: number))? It stops at the agent's next turn.")
+    }
 
     /// Rereads the cards, ledger and presets; a good read clears the last ledger refusal (card refusals go with their cards).
     public func reload() async { await reload(keepingError: false) }

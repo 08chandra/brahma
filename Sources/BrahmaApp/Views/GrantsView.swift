@@ -6,7 +6,7 @@ import BrahmaAppModel
 /// `Revoke`, and the presets panel.
 struct GrantsView: View {
     let model: AppModel
-    @State private var confirmRevoke: GrantRow?
+    @State private var confirmRevoke: ShownGrantRow?
 
     private var access: AccessModel { model.access }
 
@@ -26,7 +26,7 @@ struct GrantsView: View {
             Button("Revoke", role: .destructive) { Task { await access.revoke(number: row.number) } }
             Button("Cancel", role: .cancel) {}
         } message: { row in
-            Text(verbatim: access.revokeConfirmation(row))
+            Text(shown: access.revokeConfirmation(number: row.number))
         }
     }
 
@@ -63,12 +63,13 @@ struct GrantsView: View {
                 .frame(height: BrahmaTheme.denseRowHeight)
                 .background(BrahmaTheme.bg3)
                 Hairline()
-                if access.grants.isEmpty {
+                let grants = access.shownGrants(gate: model.displayGate(for: model.selectedCompanyId))
+                if grants.isEmpty {
                     MonoEmptyState(access.showInactive ? "No grants" : "No active grants",
                                    detail: "Approve an access request in the Inbox to grant a domain or a read path.")
                         .frame(height: 90)
                 } else {
-                    ForEach(Array(access.grants.enumerated()), id: \.element.id) { index, row in
+                    ForEach(Array(grants.enumerated()), id: \.element.id) { index, row in
                         HStack(spacing: BrahmaTheme.spaceS) {
                             cell(row.ref, 48, mono: true, color: row.isActive ? BrahmaTheme.text0 : BrahmaTheme.text2)
                             cell(row.kind, 110, mono: true, color: BrahmaTheme.text1)
@@ -100,8 +101,8 @@ struct GrantsView: View {
         })
     }
 
-    private func cell(_ text: String, _ width: CGFloat?, mono: Bool, color: Color) -> some View {
-        Text(verbatim: text)
+    private func cell(_ text: Shown, _ width: CGFloat?, mono: Bool, color: Color) -> some View {
+        GatedText(text)
             .font(mono ? BrahmaTheme.monoSmall : BrahmaTheme.body)
             .foregroundStyle(color)
             .lineLimit(1)
