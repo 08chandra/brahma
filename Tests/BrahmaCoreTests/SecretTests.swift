@@ -125,6 +125,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         try w.set("STRIPE_KEY", value, test: true)
         let metas = try w.store.secrets(companyId: w.company.id)
         #expect(metas.map(\.name) == ["STRIPE_KEY"]); #expect(metas[0].isTest); #expect(metas[0].companyId == w.company.id)
+        try #require(metas.count > 0)
         #expect(metas[0].lastUsedAt == nil)
         #expect(try w.vault.value(companyId: w.company.id, name: "STRIPE_KEY") == value)
         #expect(!(try dump(w.store)).contains(value))
@@ -133,7 +134,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         let later = w.now.addingTimeInterval(60)
         try w.store.setSecret(companyId: w.company.id, name: "STRIPE_KEY", value: "sk_test_second_value", isTest: false, vault: w.vault, now: later)
         let again = try w.store.secrets(companyId: w.company.id)
-        #expect(again.count == 1); #expect(again[0].id == metas[0].id); #expect(again[0].createdAt == metas[0].createdAt)
+        try #require(again.count == 1); #expect(again[0].id == metas[0].id); #expect(again[0].createdAt == metas[0].createdAt)
         #expect(again[0].updatedAt > metas[0].updatedAt); #expect(!again[0].isTest)
         #expect(try w.vault.value(companyId: w.company.id, name: "STRIPE_KEY") == "sk_test_second_value")
     }
@@ -240,7 +241,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(w.store.secretsHeld); #expect(w.store.redactor.failedNames == ["BAD_KEY"])
         // Logged by name for the secret's company, never with the value.
         let errors = { try w.store.events(afterId: 0, companyId: w.company.id).filter { $0.kind == .error } }
-        #expect(try errors().count == 1)
+        try #require(try errors().count == 1)
         #expect(try errors()[0].text.contains("BAD_KEY")); #expect(!(try errors()[0].text.contains("bad-value-123456")))
         #expect(try w.store.events(afterId: 0, companyId: w.other.id).filter { $0.kind == .error }.isEmpty)
         // Retried once the backoff has passed (only the failed one is read again), and the same failure is not logged twice.
@@ -283,7 +284,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(w.store.secretsHeld); #expect(w.store.redactor.failedNames == ["RAW_KEY"])
         #expect(w.store.redactor.apply("good-value-12345") == "[redacted GOOD_KEY]")
         let errors = try w.store.events(afterId: 0, companyId: w.company.id).filter { $0.kind == .error }
-        #expect(errors.count == 1); #expect(errors[0].text.contains("RAW_KEY")); #expect(errors[0].text.contains("UTF-8"))
+        try #require(errors.count == 1); #expect(errors[0].text.contains("RAW_KEY")); #expect(errors[0].text.contains("UTF-8"))
     }
 
     /// A data home whose database already holds a secret, opened by a fresh Store (a new engine or MCP process).
@@ -763,11 +764,11 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(SecretScan.findings(diff: "", knownValues: []).isEmpty)
     }
 
-    @Test func knownValueFoundByNameNeverByValue() {
+    @Test func knownValueFoundByNameNeverByValue() throws {
         let value = "correct-horse-battery"
         let diff = "+++ b/config.yml\n+password: \(value)\n+other: fine\n"
         let found = SecretScan.findings(diff: diff, knownValues: [("DB_PASS", value)])
-        #expect(found.count == 1); #expect(found[0].contains("DB_PASS")); #expect(!found[0].contains(value))
+        try #require(found.count == 1); #expect(found[0].contains("DB_PASS")); #expect(!found[0].contains(value))
         // Short values are not scanned for (they would match everywhere), and absent values do not match.
         #expect(SecretScan.findings(diff: "+abc1234\n", knownValues: [("TINY", "abc1234")]).isEmpty)
         #expect(SecretScan.findings(diff: diff, knownValues: [("OTHER", "not-in-the-diff")]).isEmpty)

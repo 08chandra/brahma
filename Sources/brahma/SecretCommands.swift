@@ -17,6 +17,9 @@ struct SecretGroup: ParsableCommand {
         @Argument(help: "Secret name: A-Z, 0-9 and _, for example STRIPE_KEY.") var name: String
         @Flag(help: "A test key: an agent working on an item may be given it in its environment. Without this the secret is engine-held.")
         var test = false
+        @Flag(name: .customLong("protect-short"),
+              help: "Protect a value shorter than \(Redactor.minLength) characters: it is withheld wherever it appears as a whole word (a common word or number withholds ordinary text too).")
+        var protectShort = false
 
         func run() throws {
             try requireOwnerShell()
@@ -34,14 +37,15 @@ struct SecretGroup: ParsableCommand {
                 } else {
                     value = try SecretInput.read(from: .standardInput)
                 }
-                try store.setSecret(companyId: selected.id, name: name, value: value, isTest: test, vault: try cliSecretVault(interactive: true))
+                try store.setSecret(companyId: selected.id, name: name, value: value, isTest: test, protectShort: protectShort,
+                                    vault: try cliSecretVault(interactive: true))
             } catch let e as SecretError {
                 throw fail(e.message)
             }
             print("stored \(name) for \(safe(selected.name)) (\(test ? "test key: agents may be given it for an item" : "engine-held: agents never receive it"))")
-            if value.count < Redactor.minLength {
-                print("note: values shorter than \(Redactor.minLength) characters are not redacted from messages and logs")
-            }
+            // Final wave B4 item 7: the short-value note (never the value).
+            let note = ShortSecretAdvice.note(value: value, protected: protectShort)
+            if !note.isEmpty { print(note) }
             // Plan X1 Ruling 72: a provider key for a company still in personal mode that has run no turn: say how to switch.
             if !test, Provider.isKeyName(name), let c = try store.company(id: selected.id), c.billingMode == .subscription,
                try store.turnCount(companyId: c.id) == 0 {
@@ -69,7 +73,7 @@ struct SecretGroup: ParsableCommand {
             guard !secrets.isEmpty else { print("no secrets"); return }
             print("name  kind  created  updated  last used")
             for s in secrets {
-                let parts = [s.name, s.isTest ? "test" : "engine-held", stamp(s.createdAt), stamp(s.updatedAt),
+                let parts = [s.name, (s.isTest ? "test" : "engine-held") + (s.protectShort ? ", short-protected" : ""), stamp(s.createdAt), stamp(s.updatedAt),
                              s.lastUsedAt.map(stamp) ?? "never"]
                 print(safe(parts.joined(separator: "  ")))
             }
@@ -117,7 +121,7 @@ struct SecretGroup: ParsableCommand {
         var test = false
 
         func run() throws {
-            try requireOwnerShell()
+            let owner = try requireOwnerShell()
             let (store, _) = try openStore()
             let selected = try resolveCompany(store, company)
             guard let found = try store.ask(companyId: selected.id, ref: ask.uppercased()) else { throw fail("no ask \(safe(ask)) in \(safe(selected.name))") }
@@ -132,7 +136,7 @@ struct SecretGroup: ParsableCommand {
                 } else {
                     value = try SecretInput.read(from: .standardInput)
                 }
-                _ = try store.provideSecret(askId: found.id, value: value, isTest: test, vault: try cliSecretVault(interactive: true))
+                _ = try store.provideSecret(askId: found.id, value: value, isTest: test, vault: try cliSecretVault(interactive: true), owner: owner)
             } catch let e as SecretError {
                 throw fail(e.message)
             } catch let e as WorkError {

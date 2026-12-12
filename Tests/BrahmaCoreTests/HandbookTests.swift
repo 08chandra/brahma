@@ -153,9 +153,9 @@ import BrahmaKeychain
         #expect(try w.search(w.cfo, "otter").map(\.ref) == ["kb:Company/Board#comp"])
         // The section itself, asked for by slug, answers like a missing one.
         #expect(w.refusal { try w.read(w.eng1, "Company/Board", section: "comp") as Any }
-                == .notFound("kb:Company/Board has no section \"comp\" you can read"))
+                == .notFound("kb:Company/Board has no section by that name you can read"))
         #expect(w.refusal { try w.read(w.eng1, "Company/Board", section: "nothing-here") as Any }
-                == .notFound("kb:Company/Board has no section \"nothing-here\" you can read"))
+                == .notFound("kb:Company/Board has no section by that name you can read"))
     }
 
     @Test func nestedRestrictionHidesSubsection() throws {
@@ -267,8 +267,8 @@ import BrahmaKeychain
         }
         // Reading it answers exactly like a missing page.
         #expect(try w.read(w.eng1, "Board") == nil)
-        #expect(w.call(w.eng1, "kb_read", ["path": .string("Board")]).text == "No handbook page kb:Board you can read. Try search_kb.")
-        #expect(w.call(w.eng1, "kb_read", ["path": .string("Nowhere")]).text == "No handbook page kb:Nowhere you can read. Try search_kb.")
+        #expect(w.call(w.eng1, "kb_read", ["path": .string("Board")]).text == "No handbook page you can read at that path. Try search_kb.")
+        #expect(w.call(w.eng1, "kb_read", ["path": .string("Nowhere")]).text == "No handbook page you can read at that path. Try search_kb.")
         #expect(try w.store.kbPages(companyId: w.company.id, reader: .agent(w.eng1.id)).allSatisfy { $0.path != "Board" })
         #expect(try w.store.kbPages(companyId: w.company.id, reader: .agent(w.ceo.id)).contains { $0.path == "Board" })
     }
@@ -416,7 +416,7 @@ import BrahmaKeychain
         try w.untaint(w.eng1)
         try w.write(w.eng1, "Eng/Doc", "clean three")
         #expect(try w.page("Eng/Doc")?.tainted == true, "an untainted write never clears page taint")
-        try w.store.kbVouch(companyId: w.company.id, path: "Eng/Doc")
+        try w.store.kbVouch(companyId: w.company.id, path: "Eng/Doc", owner: .test)
         let current = w.call(w.eng2, "kb_read", ["path": .string("Eng/Doc")])
         #expect(current.ok); #expect(!current.text.contains("untrusted")); #expect(try !w.agent(w.eng2).sessionTainted)
         let old = w.call(w.eng2, "kb_read", ["path": .string("Eng/Doc"), "revision": .number(2)])
@@ -552,7 +552,7 @@ import BrahmaKeychain
         let w = try W()
         try w.taint(w.eng1)
         let r = try w.write(w.eng1, "Research/Market", "# Size\nbig")
-        try w.store.kbVouch(companyId: w.company.id, path: "Research/Market")
+        try w.store.kbVouch(companyId: w.company.id, path: "Research/Market", owner: .test)
         let page = try #require(try w.page("Research/Market"))
         #expect(!page.tainted); #expect(page.vouchedAt != nil)
         #expect(try w.store.kbRevisions(companyId: w.company.id, path: "Research/Market").last?.tainted == false)
@@ -563,7 +563,7 @@ import BrahmaKeychain
         }
         #expect(lines.contains { $0.hasPrefix("@eng-1 edited kb:Research/Market (rev 1, +2 −0 lines)") })
         #expect(lines.contains("owner vouched for kb:Research/Market"))
-        #expect(w.refusal { try w.store.kbVouch(companyId: w.company.id, path: "Nope") } != nil)
+        #expect(w.refusal { try w.store.kbVouch(companyId: w.company.id, path: "Nope", owner: .test) } != nil)
     }
 
     @Test func agentStatusRules() throws {
@@ -684,7 +684,7 @@ import BrahmaKeychain
         #expect(try a.read(a.eng1, "Secret/Plan") == nil)
         #expect(try a.read(nil, "Secret/Plan") == nil)
         #expect(a.call(a.eng1, "kb_read", ["path": .string("Secret/Plan")]).text
-                == "No handbook page kb:Secret/Plan you can read. Try search_kb.")
+                == "No handbook page you can read at that path. Try search_kb.")
         #expect(a.call(a.eng1, "search_kb", ["query": .string("yak")]).text.hasPrefix("No results"))
         #expect(try a.store.kbPages(companyId: a.company.id, reader: .owner).allSatisfy { $0.path != "Secret/Plan" })
         #expect(a.refusal { try a.store.kbRevisions(companyId: a.company.id, path: "Secret/Plan") } != nil)

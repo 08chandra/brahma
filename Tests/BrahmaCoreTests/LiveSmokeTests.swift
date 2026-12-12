@@ -31,16 +31,16 @@ enum LiveOwnerPolicy {
     static func settle(_ ask: Ask, store: Store, companyId: String) throws -> String {
         switch action(for: ask.kind) {
         case .approve:
-            _ = try store.ownerDecide(askId: ask.id, approve: true, note: "approved by the live test", acknowledgeChange: true)
+            _ = try store.ownerDecide(askId: ask.id, approve: true, note: "approved by the live test", acknowledgeChange: true, owner: .test)
             return "approve \(ask.ref) (\(ask.kind.rawValue): \(ask.title))"
         case .declineHumanTask:
-            _ = try store.declineHumanTask(companyId: companyId, askId: ask.id, note: "not needed for this test")
+            _ = try store.declineHumanTask(companyId: companyId, askId: ask.id, note: "not needed for this test", owner: .test)
             return "decline \(ask.ref) (human task: \(ask.title))"
         case .answer:
-            _ = try store.ownerAnswer(askId: ask.id, text: "Use your recommendation.")
+            _ = try store.ownerAnswer(askId: ask.id, text: "Use your recommendation.", owner: .test)
             return "answer \(ask.ref) (\(ask.title))"
         case .decline:
-            _ = try store.ownerDecide(askId: ask.id, approve: false, note: "declined by the live test: \(ask.kind.rawValue) is not on its approve list")
+            _ = try store.ownerDecide(askId: ask.id, approve: false, note: "declined by the live test: \(ask.kind.rawValue) is not on its approve list", owner: .test)
             return "decline \(ask.ref) (\(ask.kind.rawValue): \(ask.title))"
         }
     }
@@ -457,7 +457,7 @@ struct LiveSmokeTests {
                 let (release, ask) = try store.proposeDeploy(companyId: companyId, by: cto.id, version: "0.1.0", notes: "hello.txt on main",
                                                              vault: vault, adapters: { _ in adapter }, npmPresent: true)
                 server.serve(folder: release.ref)
-                _ = try store.ownerDecide(askId: ask.id, approve: true, note: "approved by the live test", acknowledgeChange: true)
+                _ = try store.ownerDecide(askId: ask.id, approve: true, note: "approved by the live test", acknowledgeChange: true, owner: .test)
                 let live = try await waitFor("\(release.ref) deployed", seconds: 90) {
                     guard let r = try store.release(companyId: companyId, ref: release.ref) else { return false }
                     return !r.status.isOpen
@@ -573,7 +573,7 @@ struct LiveSmokeTests {
         let plan = try ResourceIntake.inspect(urls: [notes], knownValues: [], agentAreas: .none)
         try #require(plan.refusals.isEmpty && plan.items.count == 1, "plan: \(plan.refusals)")
         let added = try store.addResources(companyId: companyId, plan: plan, drop: ResourceDrop(), contentVault: ContentVault(paths: paths),
-                                           secretVault: secretVault, knownValues: [], paths: paths)
+                                           secretVault: secretVault, knownValues: [], paths: paths, owner: .test)
         let resource = try #require(added.first)
         #expect(resource.number == 1 && !resource.tainted, "resource: F-\(resource.number) tainted \(resource.tainted)")
         let item = try store.createWorkItem(companyId: companyId, by: .owner, draft: WorkItemDraft(
@@ -802,7 +802,7 @@ struct LiveSmokeTests {
 
         // The company, as `brahma company create Lumen --demo live` makes it.
         monitor.set(phase: "seed")
-        let (seeded, hostingTask) = try DemoSeed.live(store: store, paths: paths, name: "Lumen", goal: nil, log: { print("seed: \($0)") })
+        let (seeded, hostingTask) = try DemoSeed.live(store: store, paths: paths, name: "Lumen", goal: nil, log: { print("seed: \($0)") }, owner: .test)
         var company = try #require(try store.company(id: seeded.id))
         company.usageMode = .balanced
         company.ownerReserve = -1   // weekly pacing depends on the real account's usage; off for this test
@@ -837,7 +837,7 @@ struct LiveSmokeTests {
         // turns' MCP servers read too; never a Keychain).
         let vault = FileVault(home: paths.home)
         let accountId = hosting.provider == .cloudflarePages ? String(repeating: "0", count: 32) : "team_fake"
-        _ = try store.completeHumanTask(companyId: companyId, askId: hostingTask.id, values: [tokenName: Self.fakeHostToken, "account_id": accountId], vault: vault)
+        _ = try store.completeHumanTask(companyId: companyId, askId: hostingTask.id, values: [tokenName: Self.fakeHostToken, "account_id": accountId], vault: vault, owner: .test)
         try store.reloadRedactorIfNeeded(vault: vault)
         #expect(try store.hosting(companyId: companyId)?.accountId == accountId)
 

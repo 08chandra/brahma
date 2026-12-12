@@ -15,6 +15,11 @@ public enum ChangesLimits {
     /// Hunk lines kept per file; the rest is "N more lines not shown".
     public static let maxFileHunkLines = 1500
     public static let maxFiles = 2000
+    /// Final wave B6 (item 18, C7c C-1): the unchanged lines around each change in the owner's CHANGES patches (`-U<n>`), wider
+    /// than git's 3 so a long unchanged run inside a hunk exists for the app to fold (`DiffModel.collapsed(context: 3)` folds a
+    /// run over 6 lines). Every reading of the changes path (the live stream, the board, comments, a show's `at` hash) uses it,
+    /// so one patch hash means one patch.
+    public static let contextLines = 10
 }
 
 /// What a changes view compares (design: Codex-style live diffs). `main` is the live worktree against the merge base with
@@ -80,9 +85,13 @@ public struct ChangedFile: Equatable, Sendable, Codable {
     public var removed: Int
     /// `"binary · 1.2 MB → 1.3 MB"`, `"large file · 4.1 MB, diff not shown"` or `"1,500 more lines not shown"`.
     public var summary: String?
+    /// C6b fix round 1 (I-1): the index of this file's section in `patch` (its `diff --git` block, in order), nil when the patch holds
+    /// none (binary, large). The file's identity for a diff parser: `path` is the gated display form and need not equal the raw path.
+    public var patchIndex: Int? = nil
 
-    public init(path: String, oldPath: String? = nil, status: String, added: Int, removed: Int, summary: String? = nil) {
+    public init(path: String, oldPath: String? = nil, status: String, added: Int, removed: Int, summary: String? = nil, patchIndex: Int? = nil) {
         self.path = path; self.oldPath = oldPath; self.status = status; self.added = added; self.removed = removed; self.summary = summary
+        self.patchIndex = patchIndex
     }
 }
 
@@ -107,6 +116,30 @@ public struct ChangesSnapshot: Equatable, Sendable {
     /// Changes when the shown patch or the file list changes.
     public var patchHash: String
     public var computedAt: Date
+    /// Ruling C6b-2: the path of every `diff --git` section of `patch`, in order (`ChangesPatch.parse` over the shown patch). A diff
+    /// parser's result must agree with it, section for section, before anything is drawn; `ChangedFile.patchIndex` indexes it.
+    public var sectionPaths: [String] = []
+    /// C6b R2-1: per section, per hunk, the engine's start lines and line counts (`DiffAnchoring.spans`: its own reading of the shown patch).
+    /// A parser that reads any line differently disagrees with it, and the app refuses to render (`ChangesTabModel.verify`).
+    public var sectionHunks: [[HunkSpan]] = []
+}
+
+/// C6b R2-1: one hunk's lines as the engine numbers them: `old` lines (context and removed), `new` lines (context and added) and
+/// `shown` lines (every numbered line). The three fix the count of added, removed and context lines, so two readings that
+/// classify any line differently never agree on all three. N3-1: `oldStart`/`newStart` are the numbers the hunk's first old and
+/// new lines take (`DiffAnchoring.starts` of its header), so two readings that number a hunk from different lines never agree.
+public struct HunkSpan: Equatable, Hashable, Sendable, CustomStringConvertible {
+    public var oldStart: Int
+    public var newStart: Int
+    public var old: Int
+    public var new: Int
+    public var shown: Int
+
+    public init(oldStart: Int, newStart: Int, old: Int, new: Int, shown: Int) {
+        self.oldStart = oldStart; self.newStart = newStart; self.old = old; self.new = new; self.shown = shown
+    }
+
+    public var description: String { "(@\(oldStart),\(newStart) -\(old) +\(new) =\(shown))" }
 }
 
 /// A revision of an item: `base` (the merge base with `main`), `r<n>` (the commit of its n-th check run, oldest first),
@@ -229,7 +262,8 @@ extension Store {
         var sizes: [String: Int] = [:]
         do {
             if let target {
-                let diff = try git.diff(base: base, head: target, path: nil, patchSkipOver: ChangesLimits.maxFileBytes)
+                let diff = try git.diff(base: base, head: target, path: nil, patchSkipOver: ChangesLimits.maxFileBytes,
+                                        context: ChangesLimits.contextLines)
                 let parsed = ChangesPatch.parse(diff.patch)
                 truncated = diff.truncated
                 var stat = diff.stat
@@ -254,7 +288,7 @@ extension Store {
                 defer { try? FileManager.default.removeItem(at: temp) }
                 let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
                 let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs,
-                                                patchSkipOver: ChangesLimits.maxFileBytes)
+                                                patchSkipOver: ChangesLimits.maxFileBytes, context: ChangesLimits.contextLines)
                 let parsed = ChangesPatch.parse(diff.patch)
                 let binaryByParse = Set(parsed.filter(\.binary).map(\.path))
                 let skipped = Set(diff.skipped)
@@ -292,10 +326,12 @@ extension Store {
         var files = files
         var truncated = truncated
         let lastSection = sections.last?.path
+        var emitted = 0
         for i in files.indices {
             let path = files[i].path
             let section = byPath.removeValue(forKey: path)
             let size = bytes[path] ?? 0
+            files[i].patchIndex = nil
             if files[i].summary == "binary" {
                 let old = oldSize(path) ?? 0
                 files[i].summary = "binary · \(ChangesFormat.bytes(old)) → \(ChangesFormat.bytes(size))"
@@ -310,13 +346,16 @@ extension Store {
                 continue
             }
             guard let section else { continue }
+            files[i].patchIndex = emitted
+            emitted += 1
             out.append(contentsOf: section.header)
             // Hunk lines (not `@@` headers) count towards the per-file cap; the rest is summarized.
             var content = 0, dropped = 0
             for line in section.hunks {
-                if content >= ChangesLimits.maxFileHunkLines { if !line.hasPrefix("@@") { dropped += 1 }; continue }
+                let header = ChangesPatch.marker(line) == .hunkHeader
+                if content >= ChangesLimits.maxFileHunkLines { if !header { dropped += 1 }; continue }
                 out.append(line)
-                if !line.hasPrefix("@@") { content += 1 }
+                if !header { content += 1 }
             }
             if dropped > 0 { files[i].summary = "\(ChangesFormat.count(dropped)) more lines not shown" }
         }
@@ -343,18 +382,61 @@ extension Store {
         }
         let listing = files.map { "\($0.status) \($0.path) \($0.oldPath ?? "") +\($0.added) -\($0.removed) \($0.summary ?? "")" }.joined(separator: "\n")
         let hash = SHA256.hex(Data((patch + "\u{0}" + listing + "\u{0}" + raw.base + "\u{0}" + raw.target).utf8))
+        // C6b-2: the sections as the shown (redacted) patch has them; a withheld patch has none.
+        let sections = patch == Self.withheldPatch ? [] : ChangesPatch.parse(patch)
+        let sectionPaths = sections.map(\.path)
+        // R2-1: and their hunks' line counts, by the engine's one classification rule.
+        let sectionHunks = sections.map(DiffAnchoring.spans(of:))
         return ChangesSnapshot(key: raw.key, compare: raw.compare, base: raw.base, target: raw.target, files: files,
                                added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed }, patch: patch,
                                truncated: raw.truncated, tainted: raw.tainted, taintReason: raw.taintReason, lastEdit: raw.lastEdit,
-                               patchHash: hash, computedAt: now)
+                               patchHash: hash, computedAt: now, sectionPaths: sectionPaths, sectionHunks: sectionHunks)
     }
 
     static let withheldPatch = "[patch withheld: it still looks like it holds a stored secret after redaction]\n"
     static let withheldPath = "[path withheld]"
 }
 
-/// Plain parsing of a unified patch into per-file sections (no regex over agent text).
-enum ChangesPatch {
+/// Plain parsing of a unified patch into per-file sections (no regex over agent text). The path helpers are public so the app's
+/// `DiffModel` reads paths exactly as the engine does (C6b I-1).
+public enum ChangesPatch {
+    /// C7a fix round 1 (I-1): the engine's identity of any patch — each section's path and the start lines and counts of its
+    /// hunks, read exactly as `ChangesSnapshot.sectionPaths`/`sectionHunks` are — so a static diff or a commit can be verified
+    /// against it (`ChangesTabModel.verify`) before anything of the app's parse is drawn.
+    public static func identity(_ patch: String) -> (paths: [String], hunks: [[HunkSpan]]) {
+        let sections = parse(patch)
+        return (sections.map(\.path), sections.map(DiffAnchoring.spans(of:)))
+    }
+
+    /// C6b R2-1: what a patch line is to a hunk reader.
+    public enum LineMarker: Equatable, Sendable {
+        /// `@@ … @@`.
+        case hunkHeader
+        /// `+`, `-`, ` `.
+        case add, del, context
+        /// `\ No newline at end of file`.
+        case note
+        /// Anything else (an empty line, a line no hunk reader numbers).
+        case other
+    }
+
+    /// C6b R2-1: the ONE classification rule for every unified-diff line, the engine's and the app's `DiffModel`: the FIRST UNICODE
+    /// SCALAR (then the second, for `@@`). Never a `Character`: `"+\u{301}x".hasPrefix("+")` is false because the combining mark
+    /// joins the `+` into one grapheme, so a Character reading turns an agent-written added line into context and shifts every
+    /// later number of its hunk.
+    public static func marker(_ line: String) -> LineMarker {
+        var scalars = line.unicodeScalars.makeIterator()
+        guard let first = scalars.next() else { return .other }
+        switch first {
+        case "@": return scalars.next() == "@" ? .hunkHeader : .other
+        case "+": return .add
+        case "-": return .del
+        case " ": return .context
+        case "\\": return .note
+        default: return .other
+        }
+    }
+
     struct Section {
         var path: String
         /// `A`, `M`, `D` or `R`.
@@ -371,8 +453,7 @@ enum ChangesPatch {
         var current: Section?
         var inHunks = false
         func close() { if let s = current { sections.append(s) }; current = nil; inHunks = false }
-        for raw in patch.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(raw)
+        for line in lines(patch) {
             if line.hasPrefix("diff --git ") {
                 close()
                 current = Section(path: Self.pathFromGitLine(line), status: "M", binary: false, header: [line], hunks: [])
@@ -380,16 +461,11 @@ enum ChangesPatch {
             }
             guard var s = current else { continue }
             if !inHunks {
-                if line.hasPrefix("@@") {
+                if marker(line) == .hunkHeader {
                     inHunks = true
                     s.hunks.append(line)
                 } else {
-                    if line.hasPrefix("new file mode") { s.status = "A" }
-                    else if line.hasPrefix("deleted file mode") { s.status = "D" }
-                    else if line.hasPrefix("rename from") || line.hasPrefix("rename to") { s.status = "R" }
-                    else if line.hasPrefix("Binary files ") || line == "GIT binary patch" { s.binary = true }
-                    else if line.hasPrefix("+++ "), let p = Self.prefixedPath(String(line.dropFirst(4)), "b/") { s.path = p }
-                    else if line.hasPrefix("--- "), s.status == "D", let p = Self.prefixedPath(String(line.dropFirst(4)), "a/") { s.path = p }
+                    applyHeaderLine(line, path: &s.path, status: &s.status, binary: &s.binary)
                     s.header.append(line)
                 }
             } else {
@@ -404,9 +480,58 @@ enum ChangesPatch {
         return sections
     }
 
+    /// Final wave B3 (item 16, the parser-differential class): the ONE reading of a section's header line (a line between `diff
+    /// --git` and the first `@@`), the engine's and the app's `DiffModel`: how it changes the section's status, path and binary
+    /// flag. `new file mode` → A; `deleted file mode` → D; `rename from`/`rename to` → R; `Binary files …`/`GIT binary patch` →
+    /// binary; `rename to <p>` and `+++ b/<p>` name the path (a pure rename — `similarity index 100%` — has no `---`/`+++`
+    /// lines, so `rename to` is what names it); for a deleted file (`+++ /dev/null`) `--- a/<p>` names it — a path holding ` b/`
+    /// is settled only by these, never by the `diff --git` line's two halves.
+    public static func applyHeaderLine(_ line: String, path: inout String, status: inout String, binary: inout Bool) {
+        if line.hasPrefix("new file mode") { status = "A" }
+        else if line.hasPrefix("deleted file mode") { status = "D" }
+        else if line.hasPrefix("rename from") { status = "R" }
+        else if line.hasPrefix("rename to ") {
+            status = "R"
+            let name = String(line.dropFirst("rename to ".count))
+            path = prefixedPath(name, "") ?? name
+        }
+        else if line.hasPrefix("Binary files ") || line == "GIT binary patch" { binary = true }
+        else if line.hasPrefix("+++ "), let p = prefixedPath(String(line.dropFirst(4)), "b/") { path = p }
+        else if line.hasPrefix("--- "), status == "D", let p = prefixedPath(String(line.dropFirst(4)), "a/") { path = p }
+    }
+
+    /// Final wave B3 (item 16): the ONE text rule for a hunk body line, the engine's (`DiffAnchoring`: relocation hashes, the
+    /// holder's quote) and the app's (`DiffLine.text`): the first scalar (its `+`/`-`/space marker) dropped, then one trailing CR
+    /// removed — the line ending of a CRLF file, which `DiffLine.endsWithCR` keeps for the view's marker. Nothing else changes.
+    public static func lineText(_ line: String) -> String {
+        var text = String(line.unicodeScalars.dropFirst())
+        if text.unicodeScalars.last == "\r" { text.unicodeScalars.removeLast() }
+        return text
+    }
+
+    /// Ruling C6b-2: the one line-boundary rule both the engine and the app's `DiffModel` use — split on U+000A by scalar (a `\r\n`
+    /// is one `Character`, so `split(separator:)` on a String would glue a CRLF line to the next file's `diff --git` and shift every
+    /// later section). Every other scalar, a trailing U+000D included, stays in the line: it is content the patch carries (the app's
+    /// parser shows one trailing CR as the line ending; `DiffAnchoring` hashes the shown form). A trailing newline yields a last
+    /// empty line.
+    public static func lines(_ text: String) -> [String] {
+        var out: [String] = []
+        var current = String.UnicodeScalarView()
+        for s in text.unicodeScalars {
+            if s == "\n" {
+                out.append(String(current))
+                current = String.UnicodeScalarView()
+            } else {
+                current.append(s)
+            }
+        }
+        out.append(String(current))
+        return out
+    }
+
     /// `diff --git a/<p> b/<p>` → `<p>` (the two halves agree without renames; a path holding ` b/` is settled by `+++`). A
     /// path git quotes (`"a/…"`, C escapes) is unquoted.
-    static func pathFromGitLine(_ line: String) -> String {
+    public static func pathFromGitLine(_ line: String) -> String {
         let rest = String(line.dropFirst("diff --git ".count))
         if rest.hasPrefix("\"") {
             // `"a/<p>" "b/<p>"`: the first quoted string.
@@ -426,7 +551,7 @@ enum ChangesPatch {
     }
 
     /// `<prefix><path>` or `"<prefix><path>"` (git's C-style quoting: `\\`, `\"`, `\n`, `\t`, `\ooo`…) → the path; nil for anything else.
-    static func prefixedPath(_ s: String, _ prefix: String) -> String? {
+    public static func prefixedPath(_ s: String, _ prefix: String) -> String? {
         var text = s
         // git ends a `---`/`+++` name that holds a space with a tab (for `patch`).
         if text.hasSuffix("\t") { text.removeLast() }
@@ -439,7 +564,7 @@ enum ChangesPatch {
     }
 
     /// The bytes of a C-quoted git path, decoded as UTF-8; nil for a malformed escape.
-    static func unquote(_ s: String) -> String? {
+    public static func unquote(_ s: String) -> String? {
         var bytes: [UInt8] = []
         var it = Array(s.utf8)[...]
         while let b = it.first {

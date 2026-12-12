@@ -330,6 +330,7 @@ import GRDB
         #expect(record(tainted: false) == .recorded(0))
         #expect(try h.store.labCommitTainted(agentId: h.eng.id, sha: parked))
         #expect(try h.store.labCommitTainted(agentId: h.eng.id, sha: String(repeating: "a", count: 40)), "unrecorded: tainted")
+        try #require(rows.count > 1)
         #expect(!(try h.store.labCommitTainted(agentId: h.eng.id, sha: rows[1].sha)))
         // A lab whose config names a program is refused, never read: the session is tainted instead.
         try GitFixture.plainGit(["config", "core.fsmonitor", "/bin/sh -c 'touch x'"], in: lab)

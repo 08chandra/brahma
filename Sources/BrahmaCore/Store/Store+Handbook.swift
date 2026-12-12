@@ -55,7 +55,8 @@ extension Store {
             if let wanted {
                 let slug = KBMarkdown.slug(wanted)
                 guard let loc = located.first(where: { $0.section.slug == slug }), visible(loc) else {
-                    throw WorkError.notFound("kb:\(page.path) has no section \"\(Store.flat(wanted, max: 80))\" you can read")
+                    // Final wave B1 item 9: the asked-for section is never echoed (it may be agent text, a guessed value).
+                    throw WorkError.notFound("kb:\(page.path) has no section by that name you can read")
                 }
                 text = lines[loc.lineRange].joined(separator: "\n")
                 slugs = [loc.section.slug]
@@ -454,6 +455,7 @@ extension Store {
     /// revision's taint.
     @discardableResult
     public func kbRollback(companyId: String, path: String, to number: Int, now: Date = Store.now()) throws -> (page: KBPage, revision: Int) {
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
         let normalized = try HandbookPath.normalize(path)
         return try writer.write { db in
             guard var page = try Self.kbPage(db: db, companyId: companyId, path: normalized) else {
@@ -477,6 +479,7 @@ extension Store {
 
     /// The owner sets a page's status (`deprecated` is only ever set here).
     public func kbSetStatus(companyId: String, path: String, status: KBStatus, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()  // Final wave B4 (item 28 remainder): owner-only; the interim guard until Plan S threads the principal
         let normalized = try HandbookPath.normalize(path)
         try writer.write { db in
             guard var page = try Self.kbPage(db: db, companyId: companyId, path: normalized) else {
@@ -492,7 +495,8 @@ extension Store {
     }
 
     /// The owner vouches for a page: its taint is cleared on the page, its current revision and its section docs.
-    public func kbVouch(companyId: String, path: String, now: Date = Store.now()) throws {
+    public func kbVouch(companyId: String, path: String, now: Date = Store.now(), owner: OwnerPrincipal) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B1 (C7b m-7): the owner principal, never from an agent process
         let normalized = try HandbookPath.normalize(path)
         try writer.write { db in
             guard var page = try Self.kbPage(db: db, companyId: companyId, path: normalized) else {

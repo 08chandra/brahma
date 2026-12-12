@@ -46,16 +46,24 @@ public struct BackupService: Sendable {
     public let dbBackups: URL
     public let repoBackups: URL
     public let tmpDir: URL
+    /// The data home's workspaces root (Ruling FW-29b follow-up (a): the content vault refuses a home used as the workspaces
+    /// folder, so the restore's file removal needs the real one); nil for a store opened with a database path alone.
+    let workspaces: URL?
     var writer: (any DatabaseWriter)?
     /// Test seams.
     var now: @Sendable () -> Date = { Date() }
     var integrityCheck: @Sendable (URL) -> [String] = { BackupService.integrity(of: $0) }
     /// The restore's search-index rebuild and check (step 7 of `restore`).
     var searchRebuild: @Sendable (Database) throws -> Void = { db in try BackupService.rebuildSearchIndexes(db, check: true) }
+    /// The restore's put-back of the data home's files (step 8 of `restore` with `withFiles`); B6 NB-1 forces its failure in a test.
+    var homeRestore: @Sendable (HomeSnapshotInfo, BrahmaPaths, Date) throws -> HomeRestoreResult = { snapshot, paths, now in
+        try HomeSnapshot.restore(snapshot, paths: paths, now: now)
+    }
 
     public init(paths: BrahmaPaths, writer: (any DatabaseWriter)? = nil) {
         database = paths.database; home = paths.home
         dbBackups = paths.dbBackups; repoBackups = paths.repoBackups; tmpDir = paths.tmpDir
+        workspaces = paths.workspaces
         self.writer = writer
     }
 
@@ -66,6 +74,7 @@ public struct BackupService: Sendable {
         dbBackups = backupsDir.appending(path: "db", directoryHint: .isDirectory)
         repoBackups = backupsDir.appending(path: "repos", directoryHint: .isDirectory)
         tmpDir = home.appending(path: "tmp", directoryHint: .isDirectory)
+        workspaces = nil
         self.writer = writer
     }
 

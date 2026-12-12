@@ -47,8 +47,13 @@ extension SecretScan {
         for p in textCompiled {
             for m in p.regex.matches(in: text, range: whole) { add(p.label, m.range.location, known: false) }
         }
-        for (name, value) in knownValues where value.count >= Redactor.minLength {
+        for (name, value) in knownValues where Redactor.gates(value) {
             for form in Redactor.forms(of: value) where !form.isEmpty {
+                // FW-7b (1): a protected short value matches as a whole token only.
+                if value.count < Redactor.minLength {
+                    for r in Redactor.wholeTokenRanges(of: form, in: ns) { add("stored secret \(name)", r.location, known: true) }
+                    continue
+                }
                 var search = whole
                 while search.length > 0 {
                     let r = ns.range(of: form, options: .literal, range: search)

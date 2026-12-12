@@ -176,6 +176,17 @@ import Foundation
         #expect(threw == 5)
     }
 
+    /// C7b: a company workspace whose config names the engine's own hooks directory (`CompanyHooks`, Task 5a) is read as
+    /// `GitWorkspace` reads it; any other `core.hooksPath` is still refused.
+    @Test func engineHooksPathAdmitted() throws {
+        let r = try Repo()
+        try r.f.git(["config", "core.hooksPath", r.root.appending(path: ".brahma/hooks").path])
+        let git = SafeGit(workspace: r.root)
+        #expect(try git.head("main") == (try r.head("main")))
+        try r.f.git(["config", "core.hooksPath", r.root.appending(path: "hooks").path])
+        #expect(throws: SafeGitError.self) { try git.head("main") }
+    }
+
     @Test func perWorktreeConfigIgnored() throws {
         let r = try Repo()
         let marker = try tempDir().appending(path: "ran")
@@ -291,6 +302,41 @@ import Foundation
         #expect(onlyUncommitted.files.map(\.path) == ["src/a.txt"])
         #expect(onlyUncommitted.blobShas["src/a.txt"] == (try r.f.git(["hash-object", "src/a.txt"], in: r.wt)))
         #expect(onlyUncommitted.files.first?.bytes == 16)
+    }
+
+    /// Every loose object file under `<objects>` (`xx/<38 hex>`), as `xx/rest` names.
+    static func looseObjects(_ objects: URL) -> Set<String> {
+        var out: Set<String> = []
+        let fm = FileManager.default
+        for dir in (try? fm.contentsOfDirectory(atPath: objects.path)) ?? [] where dir.count == 2 {
+            for name in (try? fm.contentsOfDirectory(atPath: objects.appending(path: dir).path)) ?? [] { out.insert("\(dir)/\(name)") }
+        }
+        return out
+    }
+
+    /// Final review I-1 / C1a M5 (FW-B2 item 23): a live worktree diff hashes the holder's uncommitted bytes into a PRIVATE
+    /// object directory under the engine's temp dir (the company's objects only as an alternate), removed with the call. No
+    /// new loose object lands in `<ws>/.git/objects`, so no turn can `git cat-file` the bytes the gate has not seen.
+    @Test func worktreeDiffWritesNoObjectIntoTheCompanyStore() throws {
+        let r = try Repo()
+        let git = SafeGit(workspace: r.root)
+        let objects = r.root.appending(path: ".git/objects")
+        try r.f.write("src/a.txt", "one\nUNCOMMITTED-SECRET-\(UUID().uuidString)\n", in: r.wt)
+        try r.f.write("new/b.txt", "brand new \(UUID().uuidString)\n", in: r.wt)
+        let before = Self.looseObjects(objects)
+        let temp = try tempDir()
+        let diff = try git.worktreeDiff(key: "ENG-1", worktree: r.wt, tempDir: temp, fs: r.fs)
+        #expect(diff.files.map(\.path) == ["new/b.txt", "src/a.txt"])
+        #expect(diff.patch.contains("+UNCOMMITTED-SECRET-"), "the diff still compares the uncommitted bytes")
+        #expect(Self.looseObjects(objects) == before, "a live diff wrote loose objects into the company's store")
+        for (path, sha) in diff.blobShas {
+            #expect((try? r.f.git(["cat-file", "-e", sha])) == nil, "\(path)'s uncommitted blob is readable from the company's store")
+        }
+        // The private object directory went with the call.
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? []).isEmpty)
+        // Committed content and share pins still use the company's store (company-class by design).
+        let pin = try git.hashObject(data: Data("pinned \(UUID().uuidString)".utf8))
+        #expect((try? r.f.git(["cat-file", "-e", pin])) != nil)
     }
 
     @Test func worktreeDiffMatchesGitStatus() throws {

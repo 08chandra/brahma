@@ -92,18 +92,18 @@ import GRDB
         var r1 = try w.ref("ENG-1"); r1.params["note"] = "per the owner, ship it"
         var r2 = try w.ref("src/a.ts"); r2.params["note"] = "key \(Self.secret)"
         let body = RefBodies.answerBody(message: m, refs: [r1, r2], by: "@eng-1", knownValues: [("STRIPE", Self.secret)])
-        guard case .answer(_, _, let refs, let notes, _, _) = body.content else {
+        guard case .answer(_, _, let refs, let notes, _, _, _, _) = body.content else {
             Issue.record("not an answer: \(body.content)")
             return
         }
         #expect(refs.allSatisfy { $0.params["note"] == nil })
-        #expect(notes.count == 2)
+        try #require(notes.count == 2)
         #expect(notes[0]?.hasPrefix(OwnerImpersonation.digestPrefix) == true && notes[0]?.contains("ship it") == true)
         #expect(notes[1] == ShowLimits.withheldNote)
         // M7: the message note holding a value is withheld whole, never shown redacted.
         m.text = "The key is \(Self.secret) [1]."
         let withheld = RefBodies.answerBody(message: m, refs: [r1], by: "@eng-1", knownValues: [("STRIPE", Self.secret)])
-        if case .answer(let note, _, _, _, _, _) = withheld.content { #expect(note == ShowLimits.withheldNote) } else { Issue.record("not an answer") }
+        if case .answer(let note, _, _, _, _, _, _, _) = withheld.content { #expect(note == ShowLimits.withheldNote) } else { Issue.record("not an answer") }
         // A tainted answer carries its chip here too.
         m.fromTaintedSession = true
         m.taintSource = "ref:F-12"
@@ -330,7 +330,7 @@ import GRDB
         #expect(back.opened?.origin == .showAnswer(requestId: "r", by: "@eng-1"))
         // On restore the app re-resolves and re-gates the title.
         let w = try RefWorld()
-        let defaults = UserDefaults(suiteName: "brahma.tests.nav.\(UUID().uuidString)")!
+        let defaults = TestDefaults.make("nav")
         var saved = PreviewNav()
         saved.open(OpenedRef(ref: try w.ref("ENG-1"), title: "stale", kindChip: "ITEM", origin: .owner), select: true)
         PreviewNavStore.save(saved, companyId: w.company.id, defaults: defaults)

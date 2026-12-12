@@ -36,16 +36,27 @@ public actor LiveChanges {
         var loop: Task<Void, Never>?
     }
 
+    /// Final wave B5 (item 14, C6b-3): where one recompute's raw changes come from. The app's is `Store.changesRaw` (real git under
+    /// `SafeGit.timeout`); tests script it, so what a yield carries and when it comes depend on nothing but the test.
+    typealias Source = @Sendable (_ companyId: String, _ key: String, _ compare: CompareMode) throws -> RawChanges
+
     private let store: Store
     private let interval: Duration
     private let idle: Duration
     private let clock: LiveClock
+    private let source: Source
     private var watches: [Key: Watch] = [:]
 
     public init(store: Store, interval: Duration = ChangesLimits.refreshInterval, idle: Duration = ChangesLimits.idleInterval,
                 clock: any Clock<Duration> = SuspendingClock()) {
+        self.init(store: store, interval: interval, idle: idle, clock: clock,
+                  source: { companyId, key, compare in try store.changesRaw(companyId: companyId, key: key, compare: compare) })
+    }
+
+    init(store: Store, interval: Duration, idle: Duration, clock: any Clock<Duration>, source: @escaping Source) {
         self.store = store; self.interval = interval; self.idle = idle
         self.clock = LiveClock(clock)
+        self.source = source
     }
 
     /// A stream of snapshots for `reader`: the first as soon as it is computed, then one per change. It ends when the reader
@@ -138,10 +149,10 @@ public actor LiveChanges {
     }
 
     private func recompute(_ id: Key, watch: Watch) async {
-        let store = self.store
+        let source = self.source
         // Off this actor and free of any engine task-local: a detached task runs the git work.
         let result = await Task.detached(priority: .utility) { () -> Result<RawChanges, any Error> in
-            do { return .success(try store.changesRaw(companyId: id.companyId, key: id.key, compare: id.compare)) }
+            do { return .success(try source(id.companyId, id.key, id.compare)) }
             catch { return .failure(error) }
         }.value
         watch.stats.recomputes += 1

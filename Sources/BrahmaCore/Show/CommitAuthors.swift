@@ -36,6 +36,12 @@ extension Store {
             let main = try git.head("main")
             let branches = try git.branchHeads(prefix: "item/")
             for (itemId, start) in starts.sorted(by: { $0.key < $1.key }) {
+                // Final wave B4, item 10 (C4b ruling): a recorded start is a full 40/64-hex sha, never a name git would resolve
+                // (an abbreviation, a ref, a mixed-case spelling). Anything else records nothing for the item (fails closed).
+                guard SafeGit.isFullSha(start) else {
+                    FileHandle.standardError.write(Data("brahma: turn \(turnId) has no full start head for an item; its commits stay unverified\n".utf8))
+                    continue
+                }
                 guard let item = try workItem(id: itemId), item.companyId == companyId, let head = branches["item/\(item.key)"],
                       head != start else { continue }
                 // Fix round 1 (I-2): a turn that rewrote the branch (its start is no longer an ancestor of its end: a rebase,

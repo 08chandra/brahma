@@ -92,9 +92,12 @@ extension Store {
     /// (I-1) The path must be one of the diff's files and prints as a JSON literal; the hunk header is regenerated from its
     /// numbers. (I-2) The quote's taint (`snapshot.tainted`) is carried onto the row, the DM and the events. Every text is
     /// redacted, then gated as the final string (a stored value in the owner's own text or in the quote refuses the comment).
+    ///
+    /// Ruling C6-3 (C6b): an owner-only API — it takes the minted `OwnerPrincipal`, so no tool handler or turn can call it.
     @discardableResult
     public func addDiffComment(companyId: String, key: String, compare: CompareMode, anchor: DiffAnchor, text: String,
-                               knownValues: [(name: String, value: String)], now: Date) throws -> DiffComment {
+                               knownValues: [(name: String, value: String)], now: Date, owner: OwnerPrincipal) throws -> DiffComment {
+        _ = try requireOwner(owner)
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw WorkError.invalid("the comment is empty") }
         return try writeDiffComment(companyId: companyId, key: key, compare: compare, anchor: anchor, kind: DiffComment.comment, text: body,
@@ -106,7 +109,8 @@ extension Store {
     /// `apply`, `restore`, `reset` or file write is ever issued (the holder does the revert in its turn).
     @discardableResult
     public func requestHunkRevert(companyId: String, key: String, compare: CompareMode, anchor: DiffAnchor, note: String?,
-                                  knownValues: [(name: String, value: String)], now: Date) throws -> DiffComment {
+                                  knownValues: [(name: String, value: String)], now: Date, owner: OwnerPrincipal) throws -> DiffComment {
+        _ = try requireOwner(owner)
         let text = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return try writeDiffComment(companyId: companyId, key: key, compare: compare, anchor: anchor, kind: DiffComment.revertRequest, text: text,
                                     knownValues: knownValues, now: now)
@@ -126,6 +130,12 @@ extension Store {
         let snapshot = Self.finishChanges(raw, knownValues: knownValues, now: now)
         guard let index = snapshot.files.firstIndex(where: { $0.path == anchor.path }), index < raw.files.count else {
             throw WorkError.invalid("the anchor's file is not in the diff")
+        }
+        // Final wave B4 (B3 re-review m-1): the anchor names its file by the shown path; when more than one file shows that path
+        // (both withheld, or cut to the same 512 characters) the comment or revert request could be aimed at the wrong file, so
+        // it is refused rather than guessed (Plan S/P gives anchors the engine's file identity).
+        guard snapshot.files.filter({ $0.path == anchor.path }).count == 1 else {
+            throw WorkError.invalid("the anchor's file is ambiguous: more than one file in the diff shows that path")
         }
         let rawPath = raw.files[index].path
         guard let hunk = DiffAnchoring.hunk(in: snapshot.patch, path: rawPath, header: header) else {
@@ -211,8 +221,9 @@ extension Store {
         }
     }
 
-    /// Marks the comment resolved (owner).
-    public func resolveDiffComment(companyId: String, id: String, now: Date) throws {
+    /// Marks the comment resolved (owner; Ruling C6-3: takes the minted principal).
+    public func resolveDiffComment(companyId: String, id: String, now: Date, owner: OwnerPrincipal) throws {
+        _ = try requireOwner(owner)
         try writer.write { db in
             try db.execute(sql: "UPDATE diffComment SET resolvedAt = ? WHERE companyId = ? AND id = ? AND resolvedAt IS NULL",
                            arguments: [now, companyId, id])
@@ -267,6 +278,9 @@ public enum DiffAnchoring {
 
     struct Hunk {
         var header: String
+        /// N3-1: the numbers its first old and new lines take (`starts(header)`).
+        var oldStart: Int
+        var newStart: Int
         /// The raw hunk body lines (with their `+`/`-`/space markers).
         var lines: [String]
         var numbered: [Numbered]
@@ -275,29 +289,62 @@ public enum DiffAnchoring {
     /// The hunks of `path` in the patch, with old/new line numbers per body line.
     static func hunks(in patch: String, path: String) -> [Hunk] {
         guard let section = ChangesPatch.parse(patch).first(where: { $0.path == path }) else { return [] }
+        return hunks(of: section)
+    }
+
+    /// The hunks of the `index`-th section of the patch (`ChangedFile.patchIndex`: the engine's file identity, C6b I-1).
+    static func hunks(in patch: String, sectionIndex index: Int) -> [Hunk] {
+        let sections = ChangesPatch.parse(patch)
+        guard sections.indices.contains(index) else { return [] }
+        return hunks(of: sections[index])
+    }
+
+    /// C6b R2-1: the start lines and line counts of every hunk of every section of `patch` (`ChangesSnapshot.sectionHunks`).
+    static func spans(in patch: String) -> [[HunkSpan]] {
+        ChangesPatch.parse(patch).map(spans(of:))
+    }
+
+    /// The start lines and line counts of each hunk of `section`, from the same numbering relocation and quoting use.
+    static func spans(of section: ChangesPatch.Section) -> [HunkSpan] {
+        hunks(of: section).map { h in
+            HunkSpan(oldStart: h.oldStart, newStart: h.newStart, old: h.numbered.filter { $0.old != nil }.count, new: h.numbered.filter { $0.new != nil }.count,
+                     shown: h.numbered.filter { $0.old != nil || $0.new != nil }.count)
+        }
+    }
+
+    static func hunks(of section: ChangesPatch.Section) -> [Hunk] {
         var out: [Hunk] = []
         var current: Hunk?
         var old = 0, new = 0
         for line in section.hunks {
-            if line.hasPrefix("@@") {
+            if ChangesPatch.marker(line) == .hunkHeader {
                 if let h = current { out.append(h) }
                 let (o, n) = starts(line)
                 old = o; new = n
-                current = Hunk(header: line, lines: [], numbered: [])
+                current = Hunk(header: line, oldStart: o, newStart: n, lines: [], numbered: [])
                 continue
             }
             guard var h = current else { continue }
             h.lines.append(line)
-            let text = String(line.dropFirst())
-            if line.hasPrefix("+") { h.numbered.append(Numbered(old: nil, new: new, text: text)); new += 1 }
-            else if line.hasPrefix("-") { h.numbered.append(Numbered(old: old, new: nil, text: text)); old += 1 }
-            else if line.hasPrefix("\\") { h.numbered.append(Numbered(old: nil, new: nil, text: text)) }
-            else { h.numbered.append(Numbered(old: old, new: new, text: text)); old += 1; new += 1 }
+            // The line as the app shows it (C6b-2, item 16: `ChangesPatch.lineText`, the one rule): its marker dropped, one trailing CR
+            // read as the line ending — the hash both sides agree on.
+            let text = shownText(line)
+            // R2-1: classified by the first unicode scalar (`ChangesPatch.marker`), exactly as the app's `DiffModel` reads it; a line
+            // no reader numbers (a note, an empty or unknown line) takes no number on either side.
+            switch ChangesPatch.marker(line) {
+            case .add: h.numbered.append(Numbered(old: nil, new: new, text: text)); new += 1
+            case .del: h.numbered.append(Numbered(old: old, new: nil, text: text)); old += 1
+            case .context: h.numbered.append(Numbered(old: old, new: new, text: text)); old += 1; new += 1
+            case .hunkHeader, .note, .other: h.numbered.append(Numbered(old: nil, new: nil, text: text))
+            }
             current = h
         }
         if let h = current { out.append(h) }
         return out
     }
+
+    /// Item 16: the text of a hunk body line as both readers show and hash it (`ChangesPatch.lineText`).
+    public static func shownText(_ line: String) -> String { ChangesPatch.lineText(line) }
 
     /// The hunk whose range (`@@ -a,b +c,d @@`) is `header`'s, or nil: a stale anchor quotes nothing (never another hunk).
     static func hunk(in patch: String, path: String, header: String) -> Hunk? {
@@ -305,33 +352,52 @@ public enum DiffAnchoring {
         return hunks(in: patch, path: path).first { headerRange($0.header) == wanted }
     }
 
-    /// `@@ -a,b +c,d @@` → (a, c); 0 when unreadable.
-    static func starts(_ header: String) -> (Int, Int) {
-        let parts = header.split(separator: " ")
-        func start(_ s: Substring) -> Int { Int(s.dropFirst().split(separator: ",").first ?? "") ?? 0 }
-        guard parts.count >= 3 else { return (0, 0) }
-        return (start(parts[1]), start(parts[2]))
-    }
-
-    /// The header's range alone, `@@ -a[,b] +c[,d] @@`, regenerated from its numbers (never the function context git appends,
-    /// which is a line of the file); nil when the text is not a hunk header.
-    public static func headerRange(_ header: String) -> String? {
-        let parts = header.split(separator: " ", omittingEmptySubsequences: false)
-        guard parts.count >= 4, parts[0] == "@@", parts[3] == "@@" else { return nil }
-        func range(_ s: Substring, _ sign: Character) -> String? {
-            guard s.first == sign else { return nil }
-            let nums = s.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
-            guard (1...2).contains(nums.count), nums.allSatisfy({ !$0.isEmpty && $0.count <= 9 && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else { return nil }
-            return String(sign) + nums.joined(separator: ",")
+    /// N3-1: the ONE reading of a hunk header, the engine's and the app's `DiffModel`: `@@ -a[,b] +c[,d] @@` read from the start of
+    /// the line, by unicode scalar — `@@ `, the old range, one space, the new range, ` @@`, then the end of the line or a space —
+    /// and nothing after the closing ` @@`: git appends the hunk's function context there, a line of the agent's file, which may
+    /// itself spell `-1 +11` or `@@`. Each number is 1–9 ASCII digits (so no reading can overflow: C6 M1). Item 16: one trailing
+    /// `\r` after ` @@` is a CRLF line ending, read as the end of the line. nil when the line is not such a header.
+    static func readHeader(_ header: String) -> (old: String, oldStart: Int, new: String, newStart: Int)? {
+        var scalars = header.unicodeScalars[...]
+        func take(_ s: String) -> Bool {
+            guard scalars.starts(with: s.unicodeScalars) else { return false }
+            scalars = scalars.dropFirst(s.unicodeScalars.count)
+            return true
         }
-        guard let old = range(parts[1], "-"), let new = range(parts[2], "+") else { return nil }
-        return "@@ \(old) \(new) @@"
+        func range(_ sign: Unicode.Scalar) -> (text: String, start: Int)? {
+            guard scalars.first == sign else { return nil }
+            let body = scalars.dropFirst().prefix { $0 != " " }
+            scalars = scalars.dropFirst(1 + body.count)
+            let nums = String(Substring(body)).split(separator: ",", omittingEmptySubsequences: false)
+            guard (1...2).contains(nums.count),
+                  nums.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.count <= 9 && $0.unicodeScalars.allSatisfy { ("0"..."9").contains($0) } }),
+                  let start = Int(nums[0]) else { return nil }
+            return (String(sign) + nums.joined(separator: ","), start)
+        }
+        guard take("@@ "), let old = range("-"), take(" "), let new = range("+"), take(" @@"),
+              scalars.isEmpty || scalars.first == " " || scalars.elementsEqual(["\r"]) else { return nil }
+        return (old.text, old.start, new.text, new.start)
     }
 
-    /// The line the comment shows at in `patch` now, or nil when it is outdated.
-    public static func relocate(_ comment: DiffComment, in patch: String) -> Int? {
+    /// N3-1: the numbers a hunk's first old and new lines take, by `readHeader` — `@@ -a[,b] +c[,d] @@ …` → (a, c); (0, 0) when
+    /// unreadable. The engine's numbering (relocation, the holder's quote, `sectionHunks`) and the app's `DiffModel` both call it.
+    public static func starts(_ header: String) -> (old: Int, new: Int) {
+        guard let h = readHeader(header) else { return (0, 0) }
+        return (h.oldStart, h.newStart)
+    }
+
+    /// The header's range alone, `@@ -a[,b] +c[,d] @@`, regenerated from its numbers by `readHeader` (never the function context
+    /// git appends, which is a line of the file); nil when the text is not a hunk header.
+    public static func headerRange(_ header: String) -> String? {
+        readHeader(header).map { "@@ \($0.old) \($0.new) @@" }
+    }
+
+    /// The line the comment shows at in `patch` now, or nil when it is outdated. With `sectionIndex` (the snapshot file's
+    /// `patchIndex`) the section is the engine's identity, so a display path that differs from the raw one still relocates.
+    public static func relocate(_ comment: DiffComment, in patch: String, sectionIndex: Int? = nil) -> Int? {
         var best: Int?
-        for hunk in hunks(in: patch, path: comment.path) {
+        let found = sectionIndex.map { Self.hunks(in: patch, sectionIndex: $0) } ?? Self.hunks(in: patch, path: comment.path)
+        for hunk in found {
             for n in hunk.numbered {
                 guard let line = n.side(comment.side), abs(line - comment.line) <= DiffReviewLimits.reanchorWindow,
                       StableHash.fnv1a64(n.text) == comment.lineHash else { continue }

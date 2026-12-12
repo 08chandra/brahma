@@ -74,7 +74,8 @@ BRAHMA_DEV=1 "$B" dev access Initech --by devops-1 --kind web_domain --value doc
 BRAHMA_DEV=1 "$B" dev access Initech --by devops-1 --kind network_domain --value api.stripe.com --reason "Hit the test API" >/dev/null
 "$B" access approve Initech A-5 --scope agent --duration sprint >/dev/null
 "$B" grants revoke Initech G-2 >/dev/null
-printf 'sk_test_51SeedOnlyNotARealKey0000\n' | "$B" secret set Initech STRIPE_TEST_KEY --test >/dev/null
+# The demo key is assembled at run time so no script holds a literal in a provider key format (Ruling C5b-4).
+printf 'sk_%s_51SeedOnlyNotARealKey0000\n' test | "$B" secret set Initech STRIPE_TEST_KEY --test >/dev/null
 BRAHMA_DEV=1 "$B" dev digest Initech >/dev/null
 
 # Plan L: a web preview (python's http.server on the engine's port), a committed page on main, and hosting. The page is
@@ -165,3 +166,35 @@ fi
 # Plan ML Task 10: one auto-page refresh now (the engine does it every 60 active seconds), so the generated pages (roster,
 # org chart, release history, sprint summaries, decisions log) reflect everything seeded above.
 BRAHMA_DEV=1 "$B" dev autopages Initech >/dev/null
+
+# Plan C (C7b): sharing, a thread, a file ask, a company resource and a live CHANGES row. Every step goes through the real
+# tools or the owner's Store calls the app uses: `dev tool` calls the agent tool directly (`share`, `read_channel`,
+# `post_message`); `dev file-ask` is the app's "Ask for a file" (`Store.sendFileAsk`; no owner CLI for it); `resource add` is
+# ML's owner drop. @devops-1 and @mgr-1 are untainted sessions (the tainted @eng-1 and @cto write nothing here).
+# 1. An agent share: @devops-1 shares lines 1-20 of the landing page with #general (pinned at main's commit).
+BRAHMA_DEV=1 "$B" dev tool Initech share --by devops-1 \
+  --args '{"refs":["index.html:1-20"],"to":"#general","note":"The landing page header, for the mobile pass"}' >/dev/null
+# 2. A diff share: @mgr-1 shares INITE-5's committed diff (the item the merge queue bounced, still leased by @mgr-1).
+BRAHMA_DEV=1 "$B" dev tool Initech share --by mgr-1 \
+  --args '{"refs":["INITE-5:diff"],"to":"#general","note":"INITE-5 bounced on streak.txt; here is its diff"}' >/dev/null
+# 3. A three-message thread: the diff share is its root, two replies. Its msg:<id> is read back the way an agent reads it,
+#    the newest message only (`limit: 1`): reading @eng-1's tainted post above would taint @mgr-1's session.
+ROOT="$(BRAHMA_DEV=1 "$B" dev tool Initech read_channel --by mgr-1 --args '{"channel":"general","limit":1}' 2>/dev/null \
+  | python3 -c 'import json,sys; print([m["id"] for m in json.load(sys.stdin) if m["sender"] == "@mgr-1"][-1])')"
+BRAHMA_DEV=1 "$B" dev tool Initech post_message --by devops-1 \
+  --args "{\"channel\":\"general\",\"reply_to\":\"$ROOT\",\"text\":\"streak.txt conflicts with the counter from INITE-2; rebase on main first?\"}" >/dev/null
+BRAHMA_DEV=1 "$B" dev tool Initech post_message --by mgr-1 \
+  --args "{\"channel\":\"general\",\"reply_to\":\"$ROOT\",\"text\":\"Yes: rebasing on main, then resubmitting.\"}" >/dev/null
+# 4. The owner asks @devops-1 for a file (a fileAsk DM; it answers with share(..., reply_to) in that thread).
+BRAHMA_DEV=1 "$B" dev file-ask Initech --to devops-1 --item INITE-2 "The build log from the last web preview run" >/dev/null
+# 5. One owner-dropped company resource (the scope `resource add` gives a file from you: company).
+D="$(mktemp -d)"
+printf '# Launch checklist\n\n- Streaks count across midnight\n- Reminders fire once\n- The weekly summary lists every habit\n' >"$D/launch-checklist.md"
+"$B" resource Initech add "$D/launch-checklist.md" >/dev/null
+rm -rf "$D"
+# 6. An uncommitted edit in a leased item worktree: @mgr-1's INITE-5, so the CHANGES tab has a live row with + and - lines.
+WT="$W/.brahma/wt/INITE-5"
+if [ -d "$WT" ]; then
+  printf 'Weekly summary: habits done, streaks kept, reminders sent\n' >"$WT/streak-summary.txt"
+  printf 'Summary layout\n\n- one row per habit\n- the longest streak first\n' >"$WT/summary-layout.md"
+fi

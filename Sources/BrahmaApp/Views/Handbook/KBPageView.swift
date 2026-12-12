@@ -153,7 +153,7 @@ struct KBPageView: View {
                 HandbookChip(label: chip)
             }
             if !block.markdown.isEmpty {
-                Text(SafeMarkdown.render(block.markdown))
+                Text(SafeMarkdown.renderPrechecked(block.markdown))
                     .font(BrahmaTheme.body)
                     .foregroundStyle(BrahmaTheme.text0)
                     .textSelection(.enabled)

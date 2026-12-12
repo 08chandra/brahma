@@ -82,7 +82,7 @@ import Testing
         #expect(!wrongOK); #expect(wrongResults.first?.error == "expected 301, got 200")
     }
 
-    @Test func everyRequestPassesInOneRound() async {
+    @Test func everyRequestPassesInOneRound() async throws {
         // Round 1: `/` passes, `/health` is refused; round 2: both pass. Every request is sent again each round, the body and
         // method as written.
         let http = FakeHTTPProbe([FakeHTTPProbe.ok(200), FakeHTTPProbe.refused, FakeHTTPProbe.ok(200), FakeHTTPProbe.ok(201)])
@@ -90,6 +90,7 @@ import Testing
         let (ok, results) = await Self.run(http, requests)
         #expect(ok)
         #expect(http.requests.map(\.method) == ["GET", "POST", "GET", "POST"])
+        try #require(http.requests.count > 1)
         #expect(http.requests[1].body == Data("{\"a\":1}".utf8))
         #expect(results.map(\.status) == [200, 201])
         // A refused connection is the request's error.

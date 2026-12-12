@@ -77,7 +77,7 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         let list = try brahma(["items", "Acme"], home: home)
         #expect(list.status == 0, "\(list.stderr)")
         let lines = list.stdout.split(separator: "\n").map(String.init)
-        #expect(lines.count == 2)
+        try #require(lines.count == 2)
         #expect(lines[0] == "ACME-1  Backlog  story  p2  M  unassigned  Auth epic")
         #expect(lines[1].hasPrefix("ACME-2  Ready  task  p1  L  @eng-1  Parser"))
         #expect(!list.stdout.contains("\u{1B}"), "agent-controlled text is sanitized")
@@ -242,6 +242,26 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         #expect(try brahma(["dev", "autopages", "Acme"], home: home, env: devEnv).stdout == "no auto page changed\n")
     }
 
+    /// Plan C Task C7b's seed hook: `dev file-ask` (the owner's file ask, a `kind = fileAsk` DM). Refused without BRAHMA_DEV=1.
+    @Test func devFileAskSeedHook() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        let home = owner.url
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g"], home: home).status == 0)
+        let refused = try brahma(["dev", "file-ask", "Acme", "--to", "eng-1", "The latency export"], home: home)
+        #expect(refused.status != 0); #expect(refused.stderr.contains("dev commands need BRAHMA_DEV=1"))
+        let asked = try brahma(["dev", "file-ask", "Acme", "--to", "@eng-1", "The latency export"], home: home, env: devEnv)
+        #expect(asked.status == 0, "\(asked.stderr)"); #expect(asked.stdout.hasPrefix("msg:"))
+        let dm = try brahma(["log", "Acme", "@eng-1"], home: home)
+        #expect(dm.stdout.contains("The latency export"), "\(dm.stdout)")
+        #expect(try brahma(["dev", "file-ask", "Acme", "--to", "nobody", "x"], home: home, env: devEnv).status != 0)
+        // Final wave B5 (item 22, C7b m-5): inside an agent turn (BRAHMA_AGENT_ID set) the command is refused even with BRAHMA_DEV=1,
+        // before anything is written.
+        let inTurn = try brahma(["dev", "file-ask", "Acme", "--to", "@eng-1", "The agent's own ask"], home: home, env: ["BRAHMA_DEV": "1", "BRAHMA_AGENT_ID": "a1"])
+        #expect(inTurn.status != 0 && inTurn.stdout.isEmpty, "\(inTurn.stdout)")
+        #expect(inTurn.stderr.contains("owner commands can't run inside an agent turn"), "\(inTurn.stderr)")
+        #expect(!(try brahma(["log", "Acme", "@eng-1"], home: home).stdout.contains("The agent's own ask")))
+    }
+
     @Test func inboxApproveAnswerRescindFlow() throws {
         // Covers propose, decide, approve, answer, replan and autonomy (rescind is in rescindFlow).
         let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
@@ -311,6 +331,28 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         #expect(try brahma(["inbox", "Acme", "--all"], home: home).stdout.contains("FYI"))
     }
 
+    /// Ruling FW-B6-5: `brahma inbox show <co> A-<n>` prints one ask in full for the owner: every field, hidden characters as
+    /// `⟦U+XXXX⟧` markers, and the command that decides it; refused in an agent's shell. `brahma inbox <co>` still lists.
+    @Test func inboxShowPrintsOneAskInFullForTheOwner() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        let home = owner.url
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g"], home: home).status == 0)
+        let long = String(repeating: "word ", count: 300)
+        let p = try brahma(["dev", "propose", "Acme", "--by", "eng-1", "--kind", "architecture", "--title", "Layers",
+                            "--summary", "how \u{202E}we split it " + long], home: home, env: devEnv)
+        #expect(p.status == 0, "\(p.stderr)")
+        #expect(try brahma(["dev", "decide", "Acme", "A-1", "--by", "cto", "--approve", "--note", "ok"], home: home, env: devEnv).status == 0)
+        let shown = try brahma(["inbox", "show", "Acme", "A-1"], home: home)
+        #expect(shown.status == 0, "\(shown.stderr)")
+        #expect(shown.stdout.contains("summary: how ⟦U+202E⟧we split it " + long.trimmingCharacters(in: .whitespaces)), "in full, marked")
+        #expect(!shown.stdout.contains("\u{202E}"))
+        #expect(shown.stdout.contains("title: Layers") && shown.stdout.contains("Decide: brahma approve acme A-1"))
+        let inAgent = try brahma(["inbox", "show", "Acme", "A-1"], home: home, env: ["BRAHMA_AGENT_ID": "a1"])
+        #expect(inAgent.status != 0 && !inAgent.stdout.contains("we split it"), "owner shell only")
+        #expect(try brahma(["inbox", "Acme"], home: home).stdout.contains("A-1  architecture"))
+        #expect(try brahma(["inbox", "show", "Acme", "A-9"], home: home).stderr.contains("no ask A-9"))
+    }
+
     @Test func sprintShowsProgress() throws {
         let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
         let home = owner.url
@@ -323,7 +365,7 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         let b = try store.createWorkItem(companyId: c.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Signup\u{1B}[2J"))
         let (sprint, ask) = try store.planSprint(companyId: c.id, by: .agent(ceo.id), goal: "Accounts\u{07}", itemKeys: [a.key, b.key],
                                                  team: nil, cadence: nil, milestoneKey: nil)
-        _ = try store.ownerDecide(askId: ask.id, approve: true)
+        _ = try store.ownerDecide(askId: ask.id, approve: true, owner: .test)
         try store.writer.write { db in _ = try store.engineSetStatus(db: db, itemId: a.id, to: .done, text: "merged", event: .merged, now: Store.now()) }
         let show = try brahma(["sprint", "Acme"], home: home)
         #expect(show.status == 0, "\(show.stderr)")

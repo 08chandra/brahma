@@ -39,6 +39,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             #expect(Set(i.keys) == ["code", "path", "line", "message", "fix"], "\(i.keys)")
             #expect((i["message"] as? String)?.isEmpty == false)
         }
+        try #require(issues.count > 1)
         #expect(issues[0]["path"] as? String == "hooks"); #expect(issues[0]["message"] as? String == "hooks never run in Brahma")
         #expect(issues[1]["path"] as? String == "skills/demo/SKILL.md"); #expect(issues[1]["line"] as? Int == 5)
         #expect((issues[1]["fix"] as? String)?.contains("allowed-tools") == true)
@@ -129,7 +130,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let calls = runner.calls
         #expect(calls.count == 2)
         let argv = try String(contentsOf: scratch.appending(path: "claude-argv.log"), encoding: .utf8).split(separator: "\n").map(String.init)
-        #expect(argv.count == 2)
+        try #require(argv.count == 2)
         let copy = scratch.appending(path: "plugin").path
         // C2: the global options come BEFORE `plugin` (the subcommands refuse them), `details` takes the plugin NAME with `--plugin-dir`.
         // `$*` joins the argv with spaces: the empty `--setting-sources` value shows as two spaces.

@@ -2029,9 +2029,27 @@ enum Migrations {
                 t.add(column: "messageId", .text)
             }
         }
+        m.registerMigration("vC-taint-hold") { db in
+            // Final wave B1, controller Ruling 23: a turn whose end could not record its taint holds its company (no turn, no
+            // dispatch, no merge) until the record is retried successfully or the owner clears the hold. The row carries what
+            // the retry needs.
+            try db.create(table: "taintHold") { t in
+                t.primaryKey("turnId", .text)
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("agentId", .text).notNull()
+                t.column("payload", .text).notNull()            // the TaintHold, JSON
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(index: "taintHold_company", on: "taintHold", columns: ["companyId"])
+        }
+        m.registerMigration("vC-short-secret") { db in
+            // Final wave B4 item 7 (owner decision 11/22): a per-secret opt-in to gate a value shorter than `Redactor.minLength`
+            // as an exact whole token on every gate path (`SecretMeta.protectShort`). Off for every existing secret.
+            try db.alter(table: "secret") { t in t.add(column: "protectShort", .boolean).notNull().defaults(to: false) }
+        }
     }
 
-    /// Plan X1 migrations: registered after every Plan ML/C migration (the last is `vC-changes-quote`), never inside an earlier
+    /// Plan X1 migrations: registered after every Plan ML/C migration (the last is `vC-short-secret`, Plan C final wave B4), never inside an earlier
     /// plan's function, in landing order vX1-gateway, vX1-gateway-2. Never edit an earlier one.
     static func registerPlanX1(_ m: inout DatabaseMigrator) {
         m.registerMigration("vX1-gateway") { db in
