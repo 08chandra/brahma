@@ -257,7 +257,7 @@ struct SeededBytes {
 
     /// The helper SwiftPM built next to the test bundle.
     static var helper: URL {
-        Bundle.module.bundleURL.deletingLastPathComponent().appending(path: SandboxedPDFReader.helperName).resolvedForSandbox
+        builtProduct(SandboxedPDFReader.helperName).resolvedForSandbox
     }
 
     static var helperReady: Bool { Toolchain.seatbeltAvailable && FileManager.default.isExecutableFile(atPath: helper.path) }

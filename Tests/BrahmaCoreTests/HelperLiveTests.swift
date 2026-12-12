@@ -16,7 +16,7 @@ import Glibc
 struct HelperLiveTests {
     /// The built helper, among the built products beside this test bundle (where `swift build` puts `brahma` too). It never
     /// launches `brahma` itself, so it needs no CLI environment (`NoKeychainTests.everyCLISubprocessHelperUsesTheFileStore`).
-    static func helperURL() -> URL { Bundle.module.bundleURL.deletingLastPathComponent().appending(path: HelperBinary.name) }
+    static func helperURL() -> URL { builtProduct(HelperBinary.name) }
 
     static let engineSet = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
 
