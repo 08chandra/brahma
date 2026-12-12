@@ -1093,6 +1093,29 @@ import Observation
         }
     }
 
+
+    // MARK: Ruling FW-B6-11 (3): a Handbook error with the values unreadable is the engine's generic message
+
+    @Test func handbookErrorsWithUnreadableValuesAreGenericAndUseTheValuesReadWithThem() async throws {
+        let w = try await WorkWorld.make()
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w.model.secretVault)
+        let blind = HandbookModel(store: w.store, companyId: w.company.id, paths: w.paths, secretVault: UnreadableVault())
+        await blind.select("ops/\(Self.searchValue)")
+        #expect(blind.error == HandbookModel.errorNeedsValues, Comment(rawValue: blind.error ?? "nil"))
+        await blind.select("ops/clean-missing")
+        #expect(blind.error == HandbookModel.errorNeedsValues, Comment(rawValue: blind.error ?? "nil"))
+        // The values read with the error, not the gate read earlier: a page whose path became a value after it was shown.
+        let w2 = try await WorkWorld.make()
+        _ = try w2.store.kbWrite(companyId: w2.company.id, by: .owner, path: "ops/\(Self.searchValue)", body: "plain\n", knownValues: [])
+        let hb = HandbookModel(store: w2.store, companyId: w2.company.id, paths: w2.paths, secretVault: w2.model.secretVault)
+        await hb.reload()
+        await hb.select("ops/\(Self.searchValue)")
+        #expect(hb.error == nil && hb.view != nil)
+        try w2.store.setSecret(companyId: w2.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w2.model.secretVault)
+        #expect(await hb.rollback(to: 99) == false)
+        let error = try #require(hb.error)
+        #expect(!error.contains(Self.searchValue), Comment(rawValue: error))
+    }
 }
 
 /// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.
