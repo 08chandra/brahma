@@ -113,6 +113,28 @@ import Foundation
         #expect(s.billing.presets.map(\.current) == [true, false, false])
     }
 
+    /// X1-49: with no owner principal every write refuses with the generic text before any Store write (as Access's and
+    /// Changes'); Settings' changes too.
+    @Test func writesRefuseWithoutOwnerPrincipal() async throws {
+        let s = try await World.make()
+        let co = s.w.company.id
+        s.w.model.owner = nil
+        await s.billing.setMode(.apiKey, monthlyCap: 100, dailyCap: nil)
+        #expect(s.billing.errorMessage == OwnerPrincipal.refusal)
+        #expect(try s.w.store.company(id: co)?.billingMode == .subscription)
+        #expect(try s.w.store.providerCaps(companyId: co, provider: "anthropic") == nil)
+        await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "anthropic/claude-opus-5-5")
+        #expect(try s.w.store.routes(companyId: co).isEmpty && s.billing.errorMessage == OwnerPrincipal.refusal)
+        await s.billing.setPreset(.full)
+        #expect(try s.w.store.pacingPreset() == .conservative)
+        let settings = s.w.model.settings
+        settings.companyId = co
+        await settings.reload()
+        #expect(await settings.addDomain("example.com", web: false) == false)
+        #expect(settings.error == OwnerPrincipal.refusal)
+        #expect(try s.w.store.company(id: co)?.allowedDomains.contains("example.com") == false)
+    }
+
     @Test func keyValueNeverInModel() async throws {
         let s = try await World.make()
         let co = s.w.company.id

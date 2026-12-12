@@ -41,8 +41,12 @@ public final class SettingsModel {
         public var role: String?
     }
 
-    public init(store: Store) {
+    /// The owner principal every change here takes (X1-49); nil: each refuses with the generic text before any Store call.
+    @ObservationIgnored public var owner: OwnerPrincipal?
+
+    public init(store: Store, owner: OwnerPrincipal?) {
         self.store = store
+        self.owner = owner
     }
 
     // MARK: Reads
@@ -308,6 +312,7 @@ public final class SettingsModel {
     // MARK: Internals
 
     private func run<T: Sendable>(_ what: String, _ body: @escaping @Sendable () throws -> T) async -> T? {
+        guard owner != nil else { error = OwnerPrincipal.refusal; return nil }
         do {
             let value = try await Task.detached { try body() }.value
             error = nil

@@ -57,6 +57,8 @@ public final class BillingModel {
     /// The vault the company's stored values are read from for the gate (the app's `secretVault`).
     @ObservationIgnored private let vault: any SecretVault
     @ObservationIgnored private let clock: @Sendable () -> Date
+    /// The owner principal every write takes (X1-49, as `AccessModel`'s); nil: each write refuses with the generic text.
+    @ObservationIgnored public var owner: OwnerPrincipal?
     /// Runs after a write (the app model's snapshot refresh).
     @ObservationIgnored public var afterChange: (@MainActor () async -> Void)?
     @ObservationIgnored private var generation = 0
@@ -115,8 +117,9 @@ public final class BillingModel {
         public var reminder: String?
     }
 
-    public init(store: Store, secretVault: any SecretVault, clock: @escaping @Sendable () -> Date = { .now }) {
+    public init(store: Store, secretVault: any SecretVault, owner: OwnerPrincipal?, clock: @escaping @Sendable () -> Date = { .now }) {
         self.store = store
+        self.owner = owner
         self.vault = secretVault
         self.clock = clock
     }
@@ -336,10 +339,11 @@ public final class BillingModel {
 
     private func write(_ body: @escaping @Sendable (Store, Company) throws -> Void) async {
         guard let companyId else { return }
-        let store = self.store
+        let (store, owner) = (self.store, self.owner)
         var refusal: String?
         do {
             try await Task.detached {
+                _ = try store.requireOwner(owner)   // X1-49: no principal, no owner write (before any Store write)
                 guard let c = try store.company(id: companyId) else { throw WorkError.notFound("no such company") }
                 try body(store, c)
             }.value

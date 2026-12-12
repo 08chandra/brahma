@@ -138,7 +138,9 @@ public final class AppModel {
     }
     /// Ruling C6-2(b): the owner principal every owner-only Store call takes; established for this process at init (nil in a
     /// turn's process: every owner action then refuses with the generic text).
-    @ObservationIgnored public var owner: OwnerPrincipal? = { OwnerPrincipal.enterOwnerProcess(); return try? OwnerPrincipal.mint() }()
+    @ObservationIgnored public var owner: OwnerPrincipal? = { OwnerPrincipal.enterOwnerProcess(); return try? OwnerPrincipal.mint() }() {
+        didSet { access.owner = owner; settings.owner = owner; billing.owner = owner }   // X1-49: the submodels' writes follow it
+    }
     /// Where `PreviewNav` is kept (`.standard` in the app; tests give a suite of their own).
     @ObservationIgnored public var navDefaults: UserDefaults = .standard
     /// Plan C C6b: the live changes engine over `store` (one loop per observed item and compare; rebuilt with the store).
@@ -176,8 +178,8 @@ public final class AppModel {
         self.search = SearchModel(store: store)
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
-        self.settings = SettingsModel(store: store)
-        self.billing = BillingModel(store: store, secretVault: secretVault, clock: clock)
+        self.settings = SettingsModel(store: store, owner: owner)
+        self.billing = BillingModel(store: store, secretVault: secretVault, owner: owner, clock: clock)
         self.digest = DigestModel(store: store, secretVault: secretVault)
         self.showBar = ShowBarModel(backend: .empty)
         wireSubmodels()
@@ -268,8 +270,8 @@ public final class AppModel {
             search = SearchModel(store: reopened)
             backups = BackupsModel(store: reopened, paths: paths)
             access = AccessModel(store: reopened, owner: owner)
-            settings = SettingsModel(store: reopened)
-            billing = BillingModel(store: reopened, secretVault: secretVault, clock: clock)
+            settings = SettingsModel(store: reopened, owner: owner)
+            billing = BillingModel(store: reopened, secretVault: secretVault, owner: owner, clock: clock)
             digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
