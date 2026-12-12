@@ -338,9 +338,10 @@ extension Store {
         case .item(let item, let owner):
             var pinned = ref
             pinned.params["was"] = item.status.rawValue
-            return Details(title: Self.safe("\(item.key) \(item.title)"),
+            // Ruling 44 (Plan X8 Task 7 fix round 1): a tainted item's title is withheld from every ref listing (`search`, cards).
+            return Details(title: Self.safe("\(item.key) \(item.listedTitle)"),
                            subtitle: item.status.rawValue + (owner.map { " · @\($0)" } ?? ""),
-                           tainted: item.taintedOrigin, taintReason: item.taintedOrigin ? "outside content" : nil, pinned: pinned)
+                           tainted: item.carriesTaint, taintReason: item.carriesTaint ? "outside content" : nil, pinned: pinned)
         case .ask(let ask):
             var pinned = ref
             pinned.params["was"] = ask.status.rawValue

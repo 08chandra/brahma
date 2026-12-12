@@ -132,7 +132,8 @@ extension Store {
                            + (milestone.map { " · milestone: \($0)" } ?? "")
                            + " · timebox: \(sprint.timeboxDays) active days or \(sprint.timeboxTurns) team turns")
             summary.append("Items (\(items.count)):")
-            summary += items.map { "- \($0.key) \(Store.flat($0.title, max: 120))" }
+            // Ruling 44 (Plan X8 Task 7 fix round 1): an item that carries taint is listed as `(untrusted)`, never by title.
+            summary += items.map { "- \($0.key) \(Store.flat($0.listedTitle, max: 120))" }
             let ask = try propose(db: db, companyId: companyId, by: sender, kind: .sprintPlan, risk: nil, category: nil,
                                   title: "\(sprint.name): \(Store.flat(cleanGoal, max: 180))", summary: summary.joined(separator: "\n"),
                                   payload: nil, document: nil, itemId: nil, subjectId: sprint.id, supersedes: nil, requestId: nil,

@@ -788,6 +788,26 @@ images (decoded in process only up to 64 Mpx), tables (CSV, 2000 × 100), spread
 clip plays inside a **phone frame**), text and code. Content is sniffed, not trusted by extension; playlists, FIFOs and
 symlinks that leave the run are refused; a company holds 2 GB of artifacts and an agent publishes 20 an hour.
 
+## PR mode and issue import
+
+Plan X8 (dormant until the Approved-channels core connects GitHub; the commands refuse with the reason until then). A company
+in **PR mode** (`brahma company landing <co> pr [--engine-merge]`) lands through GitHub pull requests under the repository's
+branch protection: the merge queue verifies the item locally as always (batch size 1, onto the last fetched remote `main`),
+scans it for stored secrets and blob pointers, and the engine pushes **only the verified commit** to `brahma/<KEY>-<slug>`
+(never `--force`, a delete, a tag or `main`; the token only through a one-shot credential helper), opens a PR with an
+engine-written body (agent notes quoted as untrusted), and waits for GitHub's required checks and reviews. A failing check or a
+trusted reviewer's request for changes brings the item back with GitHub's text marked EXTERNAL. You merge on GitHub; with
+`--engine-merge` Brahma presses merge only when GitHub says `clean`, only as a squash, and only after your card — never an admin
+bypass, never a protection change. Every outside action goes through one gate: the first push, anything tainted, a repository
+that is not private, any change under `.github/`, and every merge ask you first on a card that shows the exact payload and,
+for outside content, its taint source. **Issue import** (`brahma issues <co> link github <owner/repo> [--label <l>]`, `link
+linear <team>`) brings open issues in as backlog items whose text is EXTERNAL unless the author is on your **trust list**
+(`brahma issues <co> trust|untrust <login>…`, owner only, seeded with the connecting account), which also decides which commits
+arriving on remote `main` are trusted (a GitHub-verified signature by a listed login, a listed approval on the merged head, or
+Brahma's own verified landing); anything else marks the company `import: github` until `brahma company trust-import`. Brahma
+comments on an issue when it picks it up and opens the PR, and closes issues only through the PR's `Fixes #n`. The owner guide,
+the holds and the owner-run live acceptance tests: [`docs/runtimes/pr-mode.md`](docs/runtimes/pr-mode.md).
+
 ## Memory, Handbook and Resources
 
 Agents and you can find anything the company already knows. One search index covers every source, and the engine filters

@@ -71,6 +71,9 @@ extension Store {
             }
             guard agent.state != .killed else { throw WorkError.forbidden("this agent is not active in the company") }
             guard SecretName.isValid(name) else { throw WorkError.invalid(SecretError.invalidName.message) }
+            if test, SecretName.engineOnly.contains(name) {
+                throw WorkError.invalid("\(name) cannot be a test key: \(SecretError.engineOnly.message)")
+            }
             if test, !SecretName.isInjectable(name) {
                 throw WorkError.invalid("\(name) cannot be a test key (\(SecretError.notInjectable.message)); ask for it engine-held")
             }
@@ -208,7 +211,7 @@ extension Store {
                                              arguments: [item.id])
             var source: String?
             if let writer { source = try Self.currentTaint(db: db, agentId: writer, home: dataHome) } else { source = "an unknown session" }
-            if source == nil, item.taintedOrigin { source = "outside content" }
+            if source == nil, item.carriesTaint { source = "outside content" }
             guard let source else { return }
             try db.execute(sql: """
                 INSERT OR IGNORE INTO taintedCommit (companyId, sha, itemId, agentId, turnId, source, createdAt)
@@ -381,6 +384,10 @@ extension Store {
             }
             guard meta.isTest else {
                 throw WorkError.invalid("\(name) is engine-held: connectors use it for you, and agents never receive it")
+            }
+            // Ruling X8-19: even a row flipped to a test key by other means is never granted.
+            guard !SecretName.engineOnly.contains(name) else {
+                throw WorkError.invalid("\(name) is engine-only: \(SecretError.engineOnly.message)")
             }
             guard let lease = try WorkLease.filter(Column("agentId") == agentId).fetchOne(db),
                   let item = try WorkItem.fetchOne(db, key: lease.itemId), item.companyId == companyId else {
@@ -743,6 +750,9 @@ extension Store {
     public func setSecret(companyId: String, name: String, value: String, isTest: Bool, protectShort: Bool? = nil, vault: any SecretVault,
                           now: Date = Store.now()) throws {
         try validateSecret(companyId: companyId, name: name, value: value, isTest: isTest)
+        // Forgetting a learned login is always safe (it is learned again), so it also happens before the vault write: a
+        // metadata write that then fails never leaves a new token with the old token's login.
+        if name == LandingSwitch.tokenSecretName { try writer.write { db in try forgetGitHubLogins(db, companyId: companyId, ifCredential: name) } }
         // Vault first: a vault that cannot store leaves no metadata row for a value that is not there.
         try vault.set(companyId: companyId, name: name, value: value)
         let choice = protectShort.map { $0 && value.count < Redactor.minLength }
@@ -753,7 +763,8 @@ extension Store {
     func validateSecret(companyId: String, name: String, value: String, isTest: Bool) throws {
         guard SecretName.isValid(name) else { throw SecretError.invalidName }
         if isTest {
-            // A test key goes into agents' environments: only names `SecretName.isInjectable` accepts.
+            // A test key goes into agents' environments: only names `SecretName.isInjectable` accepts, never an engine-only one.
+            guard !SecretName.engineOnly.contains(name) else { throw SecretError.engineOnly }
             guard SecretName.isInjectable(name) else { throw SecretError.notInjectable }
         } else {
             guard !ChildEnvironment.isReserved(name) else { throw SecretError.reservedName }
@@ -766,6 +777,7 @@ extension Store {
     /// preserves an existing row's flag — the owner's protection is never reset by a path that takes no choice.
     @discardableResult
     func upsertSecretMeta(_ db: Database, companyId: String, name: String, isTest: Bool, protectShort: Bool? = nil, now: Date) throws -> SecretMeta {
+        try forgetGitHubLogins(db, companyId: companyId, ifCredential: name)
         if var row = try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).fetchOne(db) {
             row.isTest = isTest
             row.protectShort = protectShort ?? row.protectShort
@@ -788,7 +800,26 @@ extension Store {
         guard exists else { throw SecretError.notFound }
         try vault.delete(companyId: companyId, name: name)
         _ = try writer.write { db in
+            try forgetGitHubLogins(db, companyId: companyId, ifCredential: name)
             try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).deleteAll(db)
         }
+    }
+
+    /// Task 9 follow-up (Ruling X8-46, review minor 2): the engine's GitHub login (`githubLogin`) is learned for the token it
+    /// was learned with. Whenever a company's GitHub credential is set, replaced or removed — every path that writes its
+    /// metadata row (`setSecret`, `provideSecret`, a completed human task, a drop) or deletes it — every learned login is
+    /// forgotten, in the same write: the rows are keyed by repository, not by token, and a stale login would count another
+    /// account's marker as the engine's. The next read-back learns it again (`GET /user`, or the engine's own POST).
+    /// Ruling X8-49 (e, f): the company's learned logins only, and its credential generation goes up, so a login learned by a call
+    /// already out with the old token is never recorded (`recordGitHubLogin(generation:)`).
+    func forgetGitHubLogins(_ db: Database, companyId: String, ifCredential name: String) throws {
+        guard name == LandingSwitch.tokenSecretName else { return }
+        if try db.tableExists("githubLogin") { try db.execute(sql: "DELETE FROM githubLogin") }
+        guard try db.tableExists("githubCompanyLogin") else { return }
+        try db.execute(sql: "DELETE FROM githubCompanyLogin WHERE companyId = ?", arguments: [companyId])
+        try db.execute(sql: """
+            INSERT INTO githubCredentialGeneration (companyId, generation) VALUES (?, 1)
+            ON CONFLICT(companyId) DO UPDATE SET generation = generation + 1
+            """, arguments: [companyId])
     }
 }

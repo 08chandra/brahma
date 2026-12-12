@@ -9,6 +9,8 @@ import BrahmaAppModel
 /// text (titles, the main check command, conflict file names in a detail) is `Text(verbatim:)`.
 struct MergeQueueView: View {
     let model: AppModel
+    /// X8 final wave (Ruling 5, as the backlog): each title as read through the gate, keyed by the raw text it was read for.
+    @State private var gatedTitles: [String: String] = [:]
 
     var body: some View {
         let rows = model.mergeRows
@@ -27,6 +29,7 @@ struct MergeQueueView: View {
                                    detail: "Approved items with changes wait here while the engine rebases, re-runs checks and merges them.")
                 } else {
                     table(rows)
+                        .task(id: rows.map(\.title)) { gatedTitles = await model.gatedTitles(rows.map(\.title)) }
                 }
             }
         })
@@ -152,7 +155,8 @@ struct MergeQueueView: View {
         switch column {
         case .ref: Text(verbatim: row.ref).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
         case .key: Text(verbatim: row.itemKey).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
-        case .title: Text(verbatim: row.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+        // X8 final wave: the title through the gate (nothing until it is read for this text).
+        case .title: Text(verbatim: gatedTitles[row.title] ?? "").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
         case .owner: Text(verbatim: row.holder).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
         case .status: StatusChip(label: row.statusTitle, color: Self.toneColor(row.tone), pulse: row.tone == .running)
         case .detail:

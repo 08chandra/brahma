@@ -13,7 +13,10 @@ import GRDB
 /// is revoked (the owner approves again what is still wanted) and every session is treated as tainted.
 ///
 /// The security-relevant company settings (`CompanySecurity`, S35: autonomy, profiles, read paths, domains, local listening,
-/// auto-merge, the pause) and the owner-wide auto-merge keep the stricter of the live and the restored value.
+/// auto-merge, the pause) and the owner-wide auto-merge keep the stricter of the live and the restored value. The owner's trust
+/// list (`trustedLogin`, Ruling X8-20) is kept at its intersection with the live database and the issue links at the stricter
+/// link: a restore can only ever narrow trust, never widen it. Every imported item the live database holds untrusted stays
+/// untrusted (Ruling 46, `untrustedImports`), and each item's unreadable-history count keeps the higher value (Ruling 45).
 ///
 /// Grants the live database no longer counts for any reason (expired on company-active time, sprint ended, used up) are
 /// revoked in the restored one (fix-wave F1): both clocks roll back with the database, so carrying `revokedAt` alone is not
@@ -53,6 +56,15 @@ struct RestoreCarry {
     var taintedCommits: [TaintedCommit] = []
     var taintedAgents: [AgentTaint] = []
     var taintedItems: [String] = []
+    /// Plan X8 Task 7 fix round 1 (Ruling 46): every imported item the live database holds untrusted (`originURL IS NOT NULL AND
+    /// originTrusted = 0`) and the editor its taint source names. An imported item's trust only ever narrows (an edit, Ruling
+    /// X8-43's downgrade, a restore that narrowed it — Ruling 24), so a restore re-applies each: an older snapshot that still
+    /// has the item trusted never re-widens it, whatever the trust list says now.
+    var untrustedImports: [(id: String, editor: String?)] = []
+    /// Ruling 45: each imported item's count of consecutive syncs whose edit history could not be read (`originHistoryMisses`,
+    /// `"vX5-pr-8"`) where the live database has one. Kept at the higher of the two: a restore never moves it away from the
+    /// fail-closed downgrade at `IssueImport.maxHistoryMisses`.
+    var historyMisses: [(id: String, misses: Int)] = []
     /// Plan C's tainted commits (P2 R4-4): git is not rolled back, so a commit recorded tainted after the snapshot is still on
     /// its branch; without its row, refs to it (a commit ref, a key-less file at it, its item's diff) would read clean.
     var itemCommitTaints: [ItemCommitTaint] = []
@@ -141,6 +153,17 @@ struct RestoreCarry {
         }
         if try db.columns(in: "workItem").contains(where: { $0.name == "taintedOrigin" }) {
             c.taintedItems = try String.fetchAll(db, sql: "SELECT id FROM workItem WHERE taintedOrigin = 1")
+        }
+        let itemColumns = Set(try db.columns(in: "workItem").map(\.name))
+        if itemColumns.isSuperset(of: ["originURL", "originTrusted"]) {
+            let editor = itemColumns.contains("originEditor") ? "originEditor" : "NULL"
+            c.untrustedImports = try Row.fetchAll(db, sql: """
+                SELECT id, \(editor) AS originEditor FROM workItem WHERE originURL IS NOT NULL AND originTrusted = 0
+                """).map { (id: $0["id"], editor: $0["originEditor"]) }
+        }
+        if itemColumns.contains("originHistoryMisses") {
+            c.historyMisses = try Row.fetchAll(db, sql: "SELECT id, originHistoryMisses FROM workItem WHERE originHistoryMisses > 0")
+                .map { (id: $0["id"], misses: $0["originHistoryMisses"]) }
         }
         if try has("taintedCommit") {
             let epoch = try db.columns(in: "taintedCommit").contains { $0.name == "restoreEpoch" } ? "restoreEpoch" : "NULL"
@@ -246,12 +269,32 @@ struct RestoreCarry {
                   taintSources = CASE WHEN taintSources = '' THEN 'restore: the previous database could not be read' ELSE taintSources END
                 """)
             try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE status <> 'done'")
+            // Ruling X8-20: the trust list cannot be checked against the live database, so nothing imported is trusted.
+            if try db.tableExists("trustedLogin") {
+                try db.execute(sql: "DELETE FROM trustedLogin")
+                try db.execute(sql: "UPDATE workItem SET originTrusted = 0 WHERE originTrusted = 1")
+            }
+            // Plan X8: no live landing state to keep, so no snapshot landing is resumed (none is active again by a restore).
+            if try db.tableExists("prLanding") { try db.execute(sql: "DELETE FROM prLanding") }
+            // Plan X8 Ruling 26: no owner approval of a GitHub action can be checked against the live database: none is kept.
+            if try db.tableExists("prActionApproval") { try db.execute(sql: "DELETE FROM prActionApproval") }
+            // Plan X8 Task 9: no live comment record to keep; a comment owed again reads the issue for its marker before posting.
+            if try db.tableExists("issueComment") { try db.execute(sql: "DELETE FROM issueComment") }
+            // Ruling X8-46: no engine login is known any more; the next read-back learns it again (`GET /user`).
+            if try db.tableExists("githubLogin") { try db.execute(sql: "DELETE FROM githubLogin") }
+            // Ruling X8-49 (e, f): nor any company's; every credential generation moves on, so nothing learned before counts.
+            try forgetEveryGitHubLogin(db, live: nil)
             try markEveryOpenItemsCommits(db, now: now)
             try recordRestoreEpochs(db, now: now, gitTempRoot: gitTempRoot)
             notes.append("the current database could not be read (\(Store.flat(why, max: 160))): every grant was revoked and every "
                 + "agent's session and open item marked as having read outside content; every commit this database can't place "
                 + "(off main as the snapshot recorded it) reads as outside content until you vouch for it")
         }
+
+        // Ruling 47: every item that carries taint after the carry (S18's mark, an untrusted import however it got there —
+        // a live downgrade re-applied, a trust list narrowed, an unreadable live database) has its memory doc marked tainted
+        // now, before the engine resumes: `search_memory` and `recall` show no text of it untainted until the re-ingest.
+        try markTaintedItemDocs(db)
 
         // FW-B1 fix round 1 (2): whatever the live database said (or when it couldn't be read, and nothing was carried), every
         // ref counter is raised to the highest number its kind ever used in the restored database, rows and mentions alike
@@ -293,6 +336,18 @@ struct RestoreCarry {
         if removed > 0 { notes.append("the vault copies and mirror files of the redone purges were removed (\(removed) file(s), present or already gone)") }
         if !problems.isEmpty { notes.append("after the restore, purged content could not remove its files: " + problems.joined(separator: "; ") + " — purge it again") }
         return notes
+    }
+
+    /// Ruling 47 (+ fix round 3: also the episodes and memory entries naming it, `itemId`): the item memory docs (`memoryDoc`,
+    /// source `item`) of every item that `carriesTaint` in the restored database
+    /// (the same predicate in SQL: `taintedOrigin`, or `originURL IS NOT NULL AND originTrusted = 0`) are marked tainted, with
+    /// the reason the ingest gives such an item. Only ever marks; the next ingest writes the same.
+    static func markTaintedItemDocs(_ db: Database) throws {
+        let columns = Set(try db.columns(in: "workItem").map(\.name))
+        guard columns.contains("taintedOrigin") else { return }
+        let imported = columns.isSuperset(of: ["originURL", "originTrusted"]) ? " OR (originURL IS NOT NULL AND originTrusted = 0)" : ""
+        // Fix round 3: the item doc and every doc and memory entry naming the item (its completion episodes).
+        try Store.markItemMemoryTainted(db, itemIds: "SELECT id FROM workItem WHERE taintedOrigin = 1\(imported)", arguments: [])
     }
 
     /// Final-review m7: what a release approved in the snapshot but never started records after the restore.
@@ -371,7 +426,13 @@ struct RestoreCarry {
     ///
     /// Where auto-merge is kept off (owner-wide, or a company's), the snapshot's auto-approvals that have not landed are taken
     /// back exactly as switching it off live does (`Store.revokeAutoApprovals`), so none lands on a switch the owner turned off.
+    ///
+    /// Ruling X8-20: the trust list (`trustedLogin`) is kept at the intersection with the live database: a login the owner removed
+    /// after the snapshot is deleted from the staged snapshot, and every item imported under it (`originAuthor`, same company)
+    /// reads untrusted again. An issue link keeps the stricter of the two (`Settings.stricterIssueLink`). Implementer rule: any
+    /// later trust or allowlist table follows the same rule — a restore can only ever narrow trust, never widen it.
     static func keepStricterSettings(_ live: Settings, into db: Database, now: Date) throws {
+        try keepNarrowerTrust(live, into: db)
         var revokeScopes: [String] = []
         for restored in try Company.fetchAll(db) {
             guard let current = live.companies[restored.id] else { continue }
@@ -404,6 +465,130 @@ struct RestoreCarry {
             }
         }
         if keptOffOwnerWide { try revoke(nil) } else { for id in revokeScopes { try revoke(id) } }
+    }
+
+    /// Ruling X8-20: deletes every trusted login the live database no longer lists (and marks that login's imported items
+    /// untrusted), and keeps each issue link at the stricter of the live and the restored one.
+    static func keepNarrowerTrust(_ live: Settings, into db: Database) throws {
+        try keepLivePRLandings(live, into: db)
+        try keepNarrowerPRActionApprovals(live, into: db)
+        try keepLiveIssueComments(live, into: db)
+        // Ruling X8-46: the engine's GitHub login per repository is the live database's (never one only the snapshot knew).
+        if try db.tableExists("githubLogin") { try db.execute(sql: "DELETE FROM githubLogin") }
+        // Ruling X8-49 (e, f): per company, the live database's logins (never one only the snapshot knew), for companies the
+        // restored database has; every generation moves past both databases' (a learning call out during the restore is void).
+        try forgetEveryGitHubLogin(db, live: live)
+        if try db.tableExists("githubCompanyLogin") {
+            for (key, row) in live.githubLogins.sorted(by: { $0.key < $1.key }) {
+                let (companyId, repo) = Settings.split(key)
+                guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM company WHERE id = ?)", arguments: [companyId]) == true else { continue }
+                try db.execute(sql: "INSERT INTO githubCompanyLogin (companyId, repo, login, learnedAt) VALUES (?, ?, ?, ?)",
+                               arguments: [companyId, repo, row.login, row.learnedAt])
+            }
+        }
+        if try db.tableExists("trustedLogin") {
+            // Ruling 25: logins compare case-insensitively (keys are in `TrustList.normalize` form; rows and authors are
+            // matched in that form, whatever case they were stored in).
+            for key in Set(try Settings.readTrustedLogins(db)).subtracting(live.trustedLogins).sorted() {
+                let (companyId, login) = Settings.split(key)
+                for row in try Store.trustedLoginRows(db, companyId: companyId, login: login) { try row.delete(db) }
+                let authors = try String.fetchAll(db, sql: """
+                    SELECT DISTINCT originAuthor FROM workItem WHERE companyId = ? AND originTrusted = 1 AND originAuthor IS NOT NULL
+                    """, arguments: [companyId]).filter { TrustList.normalize($0) == login }
+                for author in authors {
+                    try db.execute(sql: "UPDATE workItem SET originTrusted = 0 WHERE companyId = ? AND originAuthor = ? AND originTrusted = 1",
+                                   arguments: [companyId, author])
+                }
+            }
+        }
+        if try db.tableExists("issueLink") {
+            for (key, restored) in try Settings.readIssueLinks(db) {
+                let kept = Settings.stricterIssueLink(live: live.issueLinks[key], restored: restored)
+                guard kept != restored else { continue }
+                let (companyId, provider) = Settings.split(key)
+                if let kept {
+                    // The cursor belonged to the snapshot's target and filter: the next poll starts over (items dedupe by origin).
+                    try db.execute(sql: "UPDATE issueLink SET target = ?, label = ?, cursor = NULL, lastPolled = NULL WHERE companyId = ? AND provider = ?",
+                                   arguments: [kept.target, kept.label, companyId, provider])
+                } else {
+                    try db.execute(sql: "DELETE FROM issueLink WHERE companyId = ? AND provider = ?", arguments: [companyId, provider])
+                }
+            }
+        }
+    }
+
+    /// Plan X8 (Ruling 22's rule for `prLanding`): live state wins, snapshot-only rows are dropped. A landing the owner
+    /// abandoned (or GitHub closed) after the snapshot stays so; one the snapshot alone has is not resumed; a landing that
+    /// started after the snapshot is kept when the snapshot has its item, so the engine keeps watching the PR it opened.
+    static func keepLivePRLandings(_ live: Settings, into db: Database) throws {
+        guard try db.tableExists("prLanding") else { return }
+        for restored in try PRLanding.fetchAll(db) {
+            if let current = live.prLandings[restored.itemId] {
+                if current != restored { try current.save(db) }
+            } else {
+                try restored.delete(db)
+            }
+        }
+        for (itemId, current) in live.prLandings.sorted(by: { $0.key < $1.key }) where try PRLanding.fetchOne(db, key: itemId) == nil {
+            let itemHere = try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM workItem WHERE id = ? AND companyId = ?)",
+                                             arguments: [itemId, current.companyId]) == true
+            if itemHere { try current.insert(db) }
+        }
+    }
+
+    /// Plan X8 Task 9 (Ruling 36, `issueComment`): live wins, snapshot-only records are dropped; a record made after the snapshot
+    /// is kept when the snapshot has its item. A comment owed again (its record gone) is made with the same request id and reads
+    /// the issue for its marker before any POST, so a restore never posts a comment twice.
+    /// Ruling X8-49 (e, f): empties `githubCompanyLogin` and sets every company's credential generation past the restored
+    /// database's and the live one's (`live` nil: the live database could not be read), so a login being learned while the
+    /// restore ran is never recorded.
+    static func forgetEveryGitHubLogin(_ db: Database, live: Settings?) throws {
+        guard try db.tableExists("githubCompanyLogin"), try db.tableExists("githubCredentialGeneration") else { return }
+        try db.execute(sql: "DELETE FROM githubCompanyLogin")
+        var restored: [String: Int] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT companyId, generation FROM githubCredentialGeneration") {
+            restored[row["companyId"] as String] = row["generation"] as Int
+        }
+        for companyId in try String.fetchAll(db, sql: "SELECT id FROM company ORDER BY id") {
+            let next = max(restored[companyId] ?? 0, live?.githubGenerations[companyId] ?? 0) + 1
+            try db.execute(sql: """
+                INSERT INTO githubCredentialGeneration (companyId, generation) VALUES (?, ?)
+                ON CONFLICT(companyId) DO UPDATE SET generation = excluded.generation
+                """, arguments: [companyId, next])
+        }
+    }
+
+    static func keepLiveIssueComments(_ live: Settings, into db: Database) throws {
+        guard try db.tableExists("issueComment") else { return }
+        for restored in try IssueComment.fetchAll(db) {
+            if let current = live.issueComments[restored.requestId] {
+                if current != restored { try current.update(db) }
+            } else {
+                _ = try restored.delete(db)
+            }
+        }
+        for (requestId, current) in live.issueComments.sorted(by: { $0.key < $1.key }) where try IssueComment.fetchOne(db, key: requestId) == nil {
+            let itemHere = try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM workItem WHERE id = ? AND companyId = ?)",
+                                             arguments: [current.itemId, current.companyId]) == true
+            if itemHere { try current.insert(db) }
+        }
+    }
+
+    /// Plan X8 Ruling 26 (`prActionApproval`): live wins and snapshot-only rows are dropped, and an approval is never widened —
+    /// a row stays approved only if both databases have it approved, and it is used up if either used it. A card filed after
+    /// the snapshot is not carried (its ask is not in the snapshot either): the engine asks again.
+    static func keepNarrowerPRActionApprovals(_ live: Settings, into db: Database) throws {
+        guard try db.tableExists("prActionApproval") else { return }
+        for restored in try PRActionApproval.fetchAll(db) {
+            guard let current = live.prActionApprovals[restored.askId] else {
+                _ = try restored.delete(db)
+                continue
+            }
+            var kept = current
+            kept.approvedAt = restored.approvedAt == nil ? nil : current.approvedAt
+            kept.consumedAt = current.consumedAt ?? restored.consumedAt
+            if kept != restored { try kept.save(db) }
+        }
     }
 
     private static func carry(_ c: RestoreCarry, into db: Database, now: Date) throws {
@@ -470,6 +655,15 @@ struct RestoreCarry {
         }
         for id in c.taintedItems {
             try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE id = ?", arguments: [id])
+        }
+        // Ruling 46: every live downgrade is re-applied (the live editor kept when it names one); never the reverse.
+        for u in c.untrustedImports {
+            try db.execute(sql: "UPDATE workItem SET originTrusted = 0, originEditor = COALESCE(?, originEditor) WHERE id = ?",
+                           arguments: [u.editor, u.id])
+        }
+        // Ruling 45: the unreadable-history count keeps the higher value.
+        for m in c.historyMisses {
+            try db.execute(sql: "UPDATE workItem SET originHistoryMisses = MAX(originHistoryMisses, ?) WHERE id = ?", arguments: [m.misses, m.id])
         }
         try carryRestoreEpochs(c.restoreEpochs, into: db)
         try carryItemCommitTaints(c.itemCommitTaints, into: db)
@@ -727,6 +921,54 @@ extension RestoreCarry {
         var ownerAutoMerge: Bool?
         /// `ownerSettings.autoMergePaths` (S36): nil is the pack's list (else the default).
         var ownerAutoMergePaths: [String]?
+        /// Ruling X8-20: `companyId|login` of every trusted login.
+        var trustedLogins: Set<String> = []
+        /// Ruling X8-20: `companyId|provider` → the issue link's target and label filter.
+        var issueLinks: [String: IssueLinkSetting] = [:]
+        /// Plan X8: item id → its PR landing (`keepLivePRLandings`: live state wins).
+        var prLandings: [String: PRLanding] = [:]
+        /// Plan X8 Ruling 26: ask id → the owner card's one-shot approval (`keepNarrowerPRActionApprovals`).
+        var prActionApprovals: [String: PRActionApproval] = [:]
+        /// Plan X8 Task 9: request id → the status comment's record (`keepLiveIssueComments`: live wins).
+        var issueComments: [String: IssueComment] = [:]
+        /// Ruling X8-46 / X8-49 (f): `<companyId>|<repo>` → the engine's GitHub login there, as learned (live wins).
+        var githubLogins: [String: (login: String, learnedAt: Date)] = [:]
+        /// Ruling X8-49 (e): company → its credential generation.
+        var githubGenerations: [String: Int] = [:]
+
+        /// What a restore compares of an issue link (`IssueLink` without its poll state).
+        struct IssueLinkSetting: Equatable {
+            var target: String
+            var label: String?
+        }
+
+        /// Ruling X8-20: the stricter issue link. No link is stricter than a link, so a link the owner cleared live stays cleared
+        /// and a link only the snapshot had is not re-added. Both set: the live target wins (the snapshot's target is not what
+        /// the owner points the import at now), and a label filter is stricter than none: the live label, else the snapshot's.
+        static func stricterIssueLink(live: IssueLinkSetting?, restored: IssueLinkSetting?) -> IssueLinkSetting? {
+            guard let live, let restored else { return nil }
+            return IssueLinkSetting(target: live.target, label: live.label ?? restored.label)
+        }
+
+        static func split(_ key: String) -> (String, String) {
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            return (parts.first ?? key, parts.count > 1 ? parts[1] : "")
+        }
+
+        /// `companyId|login`, the login in `TrustList.normalize` form (Ruling 25).
+        static func readTrustedLogins(_ db: Database) throws -> [String] {
+            try Row.fetchAll(db, sql: "SELECT companyId, login FROM trustedLogin").map {
+                "\($0["companyId"] as String)|\(TrustList.normalize($0["login"] as String))"
+            }
+        }
+
+        static func readIssueLinks(_ db: Database) throws -> [String: IssueLinkSetting] {
+            var out: [String: IssueLinkSetting] = [:]
+            for row in try Row.fetchAll(db, sql: "SELECT companyId, provider, target, label FROM issueLink") {
+                out["\(row["companyId"] as String)|\(row["provider"] as String)"] = IssueLinkSetting(target: row["target"], label: row["label"])
+            }
+            return out
+        }
 
         /// Every `ownerSettings` column, classified for restores (S36; `OwnerSettingsSecurityTests` fails on a new column in
         /// neither list). Security-relevant ones keep the stricter value (`keepStricterSettings`).
@@ -766,6 +1008,27 @@ extension RestoreCarry {
             if try db.tableExists("secret") {
                 s.secrets = Set(try Row.fetchAll(db, sql: "SELECT companyId, name FROM secret").map { "\($0["companyId"] as String)|\($0["name"] as String)" })
             }
+            if try db.tableExists("trustedLogin") { s.trustedLogins = Set(try readTrustedLogins(db)) }
+            if try db.tableExists("issueLink") { s.issueLinks = try readIssueLinks(db) }
+            if try db.tableExists("prLanding") {
+                s.prLandings = Dictionary(try PRLanding.fetchAll(db).map { ($0.itemId, $0) }, uniquingKeysWith: { a, _ in a })
+            }
+            if try db.tableExists("prActionApproval") {
+                s.prActionApprovals = Dictionary(try PRActionApproval.fetchAll(db).map { ($0.askId, $0) }, uniquingKeysWith: { a, _ in a })
+            }
+            if try db.tableExists("issueComment") {
+                s.issueComments = Dictionary(try IssueComment.fetchAll(db).map { ($0.requestId, $0) }, uniquingKeysWith: { a, _ in a })
+            }
+            if try db.tableExists("githubCompanyLogin") {
+                for row in try Row.fetchAll(db, sql: "SELECT companyId, repo, login, learnedAt FROM githubCompanyLogin") {
+                    s.githubLogins["\(row["companyId"] as String)|\(row["repo"] as String)"] = (row["login"] as String, row["learnedAt"] as Date)
+                }
+            }
+            if try db.tableExists("githubCredentialGeneration") {
+                for row in try Row.fetchAll(db, sql: "SELECT companyId, generation FROM githubCredentialGeneration") {
+                    s.githubGenerations[row["companyId"] as String] = row["generation"] as Int
+                }
+            }
             if try db.tableExists("ownerSettings"), try db.columns(in: "ownerSettings").contains(where: { $0.name == "autoMerge" }) {
                 s.ownerAutoMerge = try Bool.fetchOne(db, sql: "SELECT autoMerge FROM ownerSettings WHERE id = 1")
                 s.ownerAutoMergePaths = try String.fetchOne(db, sql: "SELECT autoMergePaths FROM ownerSettings WHERE id = 1")
@@ -780,10 +1043,6 @@ extension RestoreCarry {
         static func rolledBack(live: Settings, restored: Settings) -> [String] {
             var out: [String] = []
             func companyName(_ id: String) -> String { restored.companies[id]?.name ?? live.companies[id]?.name ?? id }
-            func split(_ key: String) -> (String, String) {
-                let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
-                return (parts.first ?? key, parts.count > 1 ? parts[1] : "")
-            }
             for (id, c) in restored.companies.sorted(by: { $0.value.name < $1.value.name }) {
                 guard let now = live.companies[id] else { out.append("company \(c.name), removed after the snapshot, is back"); continue }
                 // S35: every security-relevant company setting keeps the stricter value (`CompanySecurity`); reported here.
@@ -809,6 +1068,36 @@ extension RestoreCarry {
             for key in restored.secrets.subtracting(live.secrets).sorted() {
                 let (company, name) = split(key)
                 out.append("\(companyName(company)): secret \(name), removed after the snapshot, is listed again (its value is not)")
+            }
+            // Ruling X8-20: trust is kept at the intersection; the stricter issue link wins.
+            for key in restored.trustedLogins.subtracting(live.trustedLogins).sorted() {
+                let (company, login) = split(key)
+                out.append("\(companyName(company)): trusted login \(login), removed after the snapshot, stays removed")
+            }
+            func showLink(_ l: IssueLinkSetting) -> String { l.label.map { "\(l.target) label \($0)" } ?? "\(l.target), no label" }
+            for (key, link) in restored.issueLinks.sorted(by: { $0.key < $1.key }) {
+                let (company, provider) = split(key)
+                let kept = stricterIssueLink(live: live.issueLinks[key], restored: link)
+                guard kept != link else { continue }
+                out.append(kept.map { "\(companyName(company)): \(provider) issue link kept at \(showLink($0)) (the snapshot had \(showLink(link)))" }
+                           ?? "\(companyName(company)): \(provider) issue link \(link.target), cleared after the snapshot, stays cleared")
+            }
+            // Plan X8: a PR landing keeps its live state; one only the snapshot has is dropped.
+            for (itemId, landing) in restored.prLandings.sorted(by: { $0.key < $1.key }) {
+                guard let now = live.prLandings[itemId] else {
+                    out.append("\(companyName(landing.companyId)): the PR landing of \(landing.branch), gone after the snapshot, is not resumed")
+                    continue
+                }
+                if now.state != landing.state {
+                    out.append("\(companyName(landing.companyId)): the PR landing of \(now.branch) stays \(now.state.rawValue) (the snapshot had \(landing.state.rawValue))")
+                }
+            }
+            // Plan X8 Ruling 26: an approval the snapshot holds unused stands only if the live database still holds it unused.
+            for (askId, approval) in restored.prActionApprovals.sorted(by: { $0.key < $1.key }) where approval.isUsable {
+                let now = live.prActionApprovals[askId]
+                guard now?.isUsable != true else { continue }
+                let why = now == nil ? "gone after the snapshot" : (now?.consumedAt != nil ? "used after the snapshot" : "withdrawn after the snapshot")
+                out.append("\(companyName(approval.companyId)): your approval of \(approval.action) at \(approval.sha.prefix(7)), \(why), is not carried over")
             }
             if restored.ownerAutoMerge != false, live.ownerAutoMerge == false { out.append("owner-wide auto-merge kept off (the snapshot had it on)") }
             let paths = narrowerAutoMergePaths(live: live.ownerAutoMergePaths, restored: restored.ownerAutoMergePaths)

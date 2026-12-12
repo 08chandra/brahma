@@ -3,7 +3,7 @@ import GRDB
 /// DB-1's migrations (design 2026-11-27-db-redesign-design.md). A migration file: it calls only GRDB, the standard library and
 /// `MigrationRefused` (`MigrationFreezeTests`).
 extension Migrations {
-    /// Called last in `migrator()`: lanes register their migrations before it.
+    /// Called in `migrator()` after every lane that landed before DB-1; later lanes (X8 on) register after it, append-only (DB1-R16).
     static func registerPlanDB1(_ m: inout DatabaseMigrator) {
         m.registerMigration("vDB1-hot-indexes") { db in
             // DB-1 Task 5 (spec §3): the indexes the audit's measured hot queries lack. Index only (no row is written, moved or

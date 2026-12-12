@@ -83,6 +83,11 @@ public enum RepoImport {
     /// The most tracked files an import takes (owner ruling 2026-11-12: a file-count cap besides the size cap).
     public static let maxFiles = 100_000
     public static let cloneTimeout: Duration = .seconds(600)
+    /// The hardened fetch's config, shared by the import and PR mode's remote `main` fetch (`GitFetch`): every object fetched
+    /// is checked by fsck before it is kept.
+    public static let hardenedFetchFlags = ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true"]
+    /// The hardened fetch's options: no tags, no `FETCH_HEAD`, no submodule recursion, no automatic gc, quiet.
+    public static let hardenedFetchOptions = ["--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc"]
     public static let surveyTitle = "Survey the existing repo: stack, how to build, test and run it; propose the check, preview and deploy config"
 
     public static let sourceMessage = "use a local folder or an https:// URL (for a private repo, clone it yourself and pass the folder)"
@@ -309,6 +314,21 @@ public enum RepoImport {
         }
         if running > 0 {
             throw LabProvenance.ClearRefused(message: "a turn in \(company.name) is still recorded as running: let the engine recover it first")
+        }
+        // Plan X8 Task 6: a PR-mode company whose remote main was rewritten has its local main held at the old tip; trusting it
+        // first resets main to the fetched tip the mark names (the owner's `adopt-main`, the same guard and checkout), and only
+        // then ends the mark. Ruling X8-42: the reset happens only from exactly the head the hold was taken against; a main that
+        // moved since (a landing, a later fetch) is left alone and nothing is trusted — the next fetch re-checks and re-marks.
+        if company.landing == .pr, let held = try store.rewrittenMainHold(companyId: company.id) {
+            let main = try store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
+                .head(of: GitWorkspace.mainRef)
+            if main != held.tip {
+                // The check and the reset are one compare-and-set under main's lock (`adoptMain(expecting:)`).
+                do { try store.adoptMain(companyId: company.id, commit: held.tip, expecting: held.from, now: now, owner: owner) } catch WorkError.conflict(let why) {
+                    throw LabProvenance.ClearRefused(message: "main moved since this import was held (\(why); held at \(held.from.prefix(12))); "
+                                                     + "fetch again and re-check")
+                }
+            }
         }
         return try store.trustImport(companyId: company.id, now: now, owner: owner)
     }

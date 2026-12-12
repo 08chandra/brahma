@@ -96,7 +96,7 @@ struct ItemsGroup: ParsableCommand {
             if items.isEmpty { print("(no work items)") }
             for i in items {
                 let owner = i.ownerId.map { "@" + (names[$0] ?? "?") } ?? "unassigned"
-                print(safe("\(i.key)  \(i.status.title)  \(i.type.rawValue)  p\(i.priority)  \(i.tier.label)  \(owner)  \(i.title)"))
+                print(safe("\(i.key)  \(i.status.title)  \(i.type.rawValue)  p\(i.priority)  \(i.tier.label)  \(owner)  \(markedTitle(i))"))
             }
         }
     }
@@ -117,11 +117,16 @@ struct ItemsGroup: ParsableCommand {
             let i = try resolveItem(store, c, key)
             let names = try handleMap(store, c)
             func who(_ id: String?) -> String { id.map { "@" + (names[$0] ?? "?") } ?? "none" }
-            print(safe("\(i.key)  \(i.title)"))
+            print(safe("\(i.key)  \(markedTitle(i))"))
             print(safe("type: \(i.type.rawValue)  status: \(i.status.title)  priority: \(i.priority)  tier: \(i.tier.label)  points: \(i.points.map(String.init) ?? "none")"))
             print(safe("assignee: \(who(i.ownerId))  reviewer: \(who(i.reviewerId))  author: \(who(i.authorId))  team: \(i.team ?? "none")"))
             if let p = i.parentId, let parent = try store.workItem(id: p) { print(safe("parent: \(parent.key)")) }
             print(safe("intensity: \(i.intensity.rawValue)  spec: \(i.specConfirmedBy.map { "confirmed by \(who(String($0.split(separator: ":").first ?? "")))" } ?? "unconfirmed")"))
+            // Plan X8 Task 7: where an imported item came from, and the EXTERNAL marker when its content is outside content.
+            if let origin = i.origin {
+                print(safe("origin: \(origin.url)  author: \(origin.author ?? "unknown")  \(origin.trusted ? "trusted author" : "untrusted author")"))
+            }
+            if let marker = i.untrustedMarker { print(safe("untrusted: \(marker)")) }
             if i.status == .blocked { print(safe("blocked: \(i.blockedReason ?? "(no reason)")")) }
             if let stopped = i.stopReason { print(safe("Stopped: \(stopped)")) }
             if let check = i.checkSpec {
@@ -132,8 +137,8 @@ struct ItemsGroup: ParsableCommand {
                 print("check: none")
             }
             if !i.reviewFlags.isEmpty { print(safe("review flags: \(i.reviewFlags.joined(separator: ", "))")) }
-            for d in try store.dependencies(itemId: i.id) { print(safe("waits for: \(d.key) (\(d.status.title)) \(d.title)")) }
-            for d in try store.dependents(itemId: i.id) { print(safe("blocks: \(d.key) (\(d.status.title)) \(d.title)")) }
+            for d in try store.dependencies(itemId: i.id) { print(safe("waits for: \(d.key) (\(d.status.title)) \(markedTitle(d))")) }
+            for d in try store.dependents(itemId: i.id) { print(safe("blocks: \(d.key) (\(d.status.title)) \(markedTitle(d))")) }
             if !i.description.isEmpty {
                 print("description:")
                 for line in i.description.components(separatedBy: .newlines) { print(safe("    | " + line)) }
@@ -282,3 +287,8 @@ struct ItemsGroup: ParsableCommand {
         }
     }
 }
+
+/// X8 final wave: an item's title as the owner's listings print it — followed by `  [EXTERNAL]` when the item carries outside
+/// content (`WorkItem.carriesTaint`: an untrusted import, or written by a tainted session). Additive: a clean item's line is as
+/// before.
+func markedTitle(_ i: WorkItem) -> String { i.carriesTaint ? "\(i.title)  [EXTERNAL]" : i.title }

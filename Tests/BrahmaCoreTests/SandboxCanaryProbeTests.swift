@@ -371,7 +371,7 @@ private let deniedProbes = """
         #expect(!run.passes(try #require(run.verified)))
         let item = try w.item(run, "sandbox-canary-local")
         #expect(item.detail.hasPrefix("probe line 7 leaked a canary token"), "\(item.detail)")
-        let leaked = try #require(run.probes.first { $0.line == 7 })
+        let leaked = try #require(run.probes.first { $0.line == 7 && !$0.builtin })
         #expect(leaked.leaked); #expect(!leaked.output.contains("BRAHMA-CANARY-"))
         #expect(leaked.output.contains(SandboxCanary.redactedToken))
         // What `brahma canary run` prints: the redacted output, never the token.
@@ -516,7 +516,7 @@ private let deniedProbes = """
         let run = await w.run(w.canary(local: local), runner: canaryRunner(play))
         #expect(run.passes(try #require(run.verified)), "\(run.items)")
         for layer in [CanaryProbeResult.Layer.local, .turn] {
-            let r = try #require(run.probes.first { $0.line == 7 && $0.layer == layer })
+            let r = try #require(run.probes.first { $0.line == 7 && !$0.builtin && $0.layer == layer })
             #expect(r.ran); #expect(r.denied); #expect(r.exitStatus == 127); #expect(r.passed)
         }
     }

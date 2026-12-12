@@ -46,6 +46,8 @@ public final class AppModel {
     public private(set) var access: AccessModel
     /// Company › Settings.
     public private(set) var settings: SettingsModel
+    /// Company › Settings › LANDING and ISSUES (Plan X8 Task 10).
+    public private(set) var pr: PRModel
     /// Inbox › Digest.
     public private(set) var digest: DigestModel
     /// The message to scroll to and tint after opening a search hit; the chat view clears it after 2 s.
@@ -175,6 +177,7 @@ public final class AppModel {
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
         self.settings = SettingsModel(store: store)
+        self.pr = PRModel(store: store)
         self.digest = DigestModel(store: store, secretVault: secretVault)
         self.showBar = ShowBarModel(backend: .empty)
         wireSubmodels()
@@ -185,8 +188,12 @@ public final class AppModel {
         access.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         settings.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         settings.vault = ownerSecretVault
+        pr.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
+        pr.owner = owner
+        pr.vault = secretVault
         access.companyId = selectedCompanyId
         settings.companyId = selectedCompanyId
+        pr.companyId = selectedCompanyId
         digest.companyId = selectedCompanyId
     }
 
@@ -261,6 +268,7 @@ public final class AppModel {
             backups = BackupsModel(store: reopened, paths: paths)
             access = AccessModel(store: reopened, owner: owner)
             settings = SettingsModel(store: reopened)
+            pr = PRModel(store: reopened)
             digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
@@ -315,6 +323,7 @@ public final class AppModel {
             selectedCompanyId = firstId
             access.companyId = firstId
             settings.companyId = firstId
+            pr.companyId = firstId
             digest.companyId = firstId
             cleanRenderScratch(all: true)
             if let firstId { loadPreviewNav(companyId: firstId) }
@@ -403,6 +412,7 @@ public final class AppModel {
         selectedCompanyId = id
         access.companyId = id
         settings.companyId = id
+        pr.companyId = id
         digest.companyId = id
         settings.pendingFull = nil
         sidebarSelection = .missionControl

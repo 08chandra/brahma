@@ -340,6 +340,17 @@ private struct ApprovalWorld {
         #expect(try w.store.pendingUltraRun(itemId: item.id)?.approver == .owner)
     }
 
+    /// X8 final wave: an imported (tainted) item's title never reaches the boost card: `(untrusted)` in its place.
+    @Test func ultraCardWithholdsATaintedTitle() throws {
+        let w = try ApprovalWorld()
+        let item = try w.item()
+        try w.store.writer.write { db in try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE id = ?", arguments: [item.id]) }
+        _ = try w.request(try #require(try w.store.workItem(id: item.id)), "ultra", by: w.mgr)
+        let ask = try #require(try w.boosts(item).first)
+        #expect(ask.summary.hasPrefix("\(item.key) '(untrusted)' wants an Ultra run: "), "\(ask.summary)")
+        #expect(!ask.summary.contains("Hard thing"))
+    }
+
     @Test func failurePathUltraAlwaysAsksOwner() throws {
         for preset in AutonomyPreset.allCases {
             #expect(UltraApproval.route(.full, preset: preset, origin: .failurePath, escalated: false) == .ownerAsk)

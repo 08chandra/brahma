@@ -58,11 +58,25 @@ public struct ItemDetail: Equatable, Sendable {
 }
 
 extension AppModel {
-    /// The inspector's extra detail for an item, read off the main actor.
+    /// The inspector's extra detail for an item, read off the main actor. Task 10 fix round 2 (Ruling 5): the "Waits for"
+    /// titles go through the inspector header's gate (`gatedItemTitle`): withheld when one holds a stored value, every one
+    /// withheld when the values can't be read.
     public func itemDetail(key: String) async -> ItemDetail? {
         guard let item = item(key: key) else { return nil }
         let store = self.store, handles = self.handles, workspace = work.workspace
-        return try? await Task.detached { try ItemDetail.load(store: store, item: item, handles: handles, workspace: workspace) }.value
+        let loading = Task.detached { () throws -> ItemDetail in
+            try ItemDetail.load(store: store, item: item, handles: handles, workspace: workspace)
+        }
+        guard var detail = try? await loading.value else { return nil }
+        if !detail.dependencies.isEmpty {
+            let gate = await cardGate()
+            detail.dependencies = detail.dependencies.map { dep in
+                var dep = dep
+                dep.title = gate?.final(dep.title, max: SafeTitle.max) ?? RefBodies.withheldLine
+                return dep
+            }
+        }
+        return detail
     }
 
     /// The company's own auto-merge toggle (off by default; turning it off revokes). Never goes through `updateCompany`.

@@ -6,6 +6,8 @@ import BrahmaAppModel
 struct BacklogView: View {
     @Bindable var model: AppModel
     @State private var shown = BacklogView.pageSize
+    /// Task 10 fix round 2 (Ruling 5): each row's title as read for it, through the gate — `raw` is the text it was read for.
+    @State private var gatedTitles: [String: (raw: String, shown: String)] = [:]
 
     static let pageSize = 200
     private static let keyWidth: CGFloat = 72
@@ -18,6 +20,9 @@ struct BacklogView: View {
     /// While the inspector shows HISTORY, the table keeps only its Key, Title and Status columns and the inspector takes the
     /// rest of the width.
     private var compact: Bool { model.selectedItem.map { model.isReplaying(itemId: $0.id) } ?? false }
+
+    /// X8-51: the inspector is open (DETAIL or HISTORY), so the title column is narrow: outside content is an icon, not a chip.
+    private var narrow: Bool { model.selectedItemKey != nil }
 
     var body: some View {
         let rows = model.backlogRows
@@ -33,6 +38,12 @@ struct BacklogView: View {
                         .buttonStyle(.brahma)
                 }
             }, content: { table(rows) })
+            .task(id: rows.map { $0.key + "\u{0}" + $0.title }) {
+                let shown = await model.gatedRowTitles(rows)
+                var next: [String: (raw: String, shown: String)] = [:]
+                for row in rows { if let text = shown[row.key] { next[row.key] = (row.title, text) } }
+                gatedTitles = next
+            }
             .frame(width: compact ? 360 : nil)
             if let key = model.selectedItemKey, let item = model.item(key: key) {
                 Hairline(axis: .vertical)
@@ -93,6 +104,12 @@ struct BacklogView: View {
         }
     }
 
+    /// The row's gated title, or nothing while the gate has not read this text of it.
+    private func shownTitle(_ row: ItemRow) -> String {
+        guard let read = gatedTitles[row.key], read.raw == row.title else { return "" }
+        return read.shown
+    }
+
     private func rowView(_ row: ItemRow) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             HStack(spacing: 3) {
@@ -110,10 +127,22 @@ struct BacklogView: View {
                     .frame(width: Self.typeWidth, alignment: .leading)
             }
             HStack(spacing: 6) {
-                Text(verbatim: row.title)
+                // Task 10 fix round 2 (Ruling 5): the title through the inspector header's gate (nothing until it is read; a
+                // title read for an older text of the row is never shown).
+                Text(verbatim: shownTitle(row))
                     .font(row.hasChildren ? BrahmaTheme.bodyStrong : BrahmaTheme.body)
                     .foregroundStyle(row.status == .done ? BrahmaTheme.text2 : BrahmaTheme.text0)
                     .lineLimit(1)
+                // Task 10 fix round 1 (X8-51): outside content is marked on the row itself.
+                // Narrow (inspector open): an icon, so the title keeps its width; wide: the text chip.
+                if row.external {
+                    if narrow {
+                        Image(systemName: "shield.lefthalf.filled").font(.system(size: 10)).foregroundStyle(BrahmaTheme.warning)
+                            .help(Text(verbatim: ItemRow.externalHelp)).accessibilityLabel(Text(verbatim: ItemRow.externalHelp))
+                    } else {
+                        ExternalChip(note: nil).fixedSize()
+                    }
+                }
                 if let chip = row.intensityChip {
                     if chip.contains("unconfirmed") { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
                 }
@@ -146,6 +175,9 @@ private struct ItemInspector: View {
     @State private var form = ItemForm()
     @State private var detail: ItemDetail?
     @State private var merge: ItemMergeDetail?
+    @State private var prLines: ItemPRLines?
+    /// X8-51: the header's title through the stored-value gate, for the item it was read for (never another item's).
+    @State private var title: (key: String, text: String)?
     @State private var saving = false
 
     var body: some View {
@@ -174,13 +206,15 @@ private struct ItemInspector: View {
             form = fresh
             detail = await model.itemDetail(key: item.key)
             merge = await model.itemMergeDetail(itemKey: item.key)
+            prLines = await model.itemPRLines(itemKey: item.key)
+            title = await model.gatedItemTitle(itemKey: item.key).map { (item.key, $0) }
         }
         .onChange(of: model.work.latestRuns[item.id]?.status) {
             Task { detail = await model.itemDetail(key: item.key) }
         }
         // The queue moves without touching the item until it lands or bounces: follow the snapshot's merge state too.
         .onChange(of: model.snapshot.merge) {
-            Task { merge = await model.itemMergeDetail(itemKey: item.key) }
+            Task { merge = await model.itemMergeDetail(itemKey: item.key); prLines = await model.itemPRLines(itemKey: item.key) }
         }
     }
 
@@ -188,8 +222,13 @@ private struct ItemInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 // Final wave B6 (item 18): the read view is shared with an item ref's body (which draws a gated copy).
-                ItemReadView(row: row, status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
-                             merge: merge?.lines)
+                // X8-51: the header title is the gated one (nothing until it is read).
+                ItemReadView(row: gatedRow(row), status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
+                             merge: merge?.lines, pr: prLines, onSkipComment: { requestId in
+                                 Task {
+                                     if await model.skipIssueComment(requestId: requestId) { prLines = await model.itemPRLines(itemKey: item.key) }
+                                 }
+                             })
                 Hairline()
                 moves
                 ItemFormFields(form: $form, handles: model.snapshot.agents.filter { $0.state != .killed }.map(\.name).sorted(),
@@ -211,6 +250,13 @@ private struct ItemInspector: View {
             .padding(BrahmaTheme.spaceM)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// `row` with its title replaced by the gated title read for this item (empty until it is read).
+    private func gatedRow(_ row: ItemRow) -> ItemRow {
+        var shown = row
+        shown.title = title?.key == item.key ? title?.text ?? "" : ""
+        return shown
     }
 
     /// The form as the stored item would fill it in.
@@ -243,6 +289,10 @@ struct ItemReadView: View {
     let checkCommand: String?
     let detail: ItemDetail?
     let merge: ItemMergeLines?
+    /// Plan X8 Task 10: PR state and origin, gated (nil or empty: no section).
+    var pr: ItemPRLines? = nil
+    /// X8-54: the owner's Skip on a held status comment (the inspector's only).
+    var onSkipComment: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
@@ -253,6 +303,10 @@ struct ItemReadView: View {
             where_
             Hairline()
             ItemMergeSection(lines: merge)
+            if let pr, !pr.isEmpty {
+                Hairline()
+                ItemPRSection(lines: pr, onSkipComment: onSkipComment)
+            }
             if let detail, !detail.dependencies.isEmpty {
                 Hairline()
                 CapsLabel("Waits for")

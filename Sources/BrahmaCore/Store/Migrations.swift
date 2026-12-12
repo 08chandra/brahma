@@ -645,6 +645,7 @@ enum Migrations {
         registerPlan4b(&m)
         registerPlanML(&m)
         registerPlanDB1(&m)
+        registerPlanX8(&m)
         return m
     }
 

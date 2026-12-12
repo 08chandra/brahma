@@ -27,7 +27,9 @@ extension Store {
         let route = UltraApproval.route(variant, preset: company.autonomy, origin: origin, escalated: try Store.ultraEscalated(db: db, item: item))
         let per = try Store.calibration(db).pctPerDollar
         let allowance = try Store.ultraAllowance(db: db, companyId: company.id, now: now)
-        let card = UltraApproval.cardText(key: item.key, title: item.title, reason: reason, variant: variant, pctPerDollar: per,
+        // X8 final wave: an item that carries outside content is named `(untrusted)` (`listedTitle`, Ruling 44) — the card is a
+        // listing the requesting agent and the owner both read, never the imported title itself.
+        let card = UltraApproval.cardText(key: item.key, title: item.listedTitle, reason: reason, variant: variant, pctPerDollar: per,
                                           allowanceLeftShare: allowance.map { $0.totalLE > 0 ? $0.leftLE / $0.totalLE : 0 })
         let title = origin == .failurePath ? "Ultra for \(item.key) after repeated failures" : "\(variant.title) for \(item.key)"
         var ask = try propose(db: db, companyId: company.id, by: sender, kind: .boost, risk: origin == .failurePath ? .high : nil,

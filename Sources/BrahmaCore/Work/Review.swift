@@ -54,7 +54,8 @@ public enum ReviewDigest {
         out.append(quote(item.acceptanceCriteria, maxChars: maxCriteria))
         if !dependencies.isEmpty {
             out.append("Depends on:")
-            for d in dependencies.prefix(20) { out.append("- \(d.key) (\(d.status.rawValue)): \(flat(d.title, max: 120))") }
+            // Ruling 44 (Plan X8 Task 7 fix round 1): a dependency that carries taint is listed as `(untrusted)`, never by title.
+            for d in dependencies.prefix(20) { out.append("- \(d.key) (\(d.status.rawValue)): \(flat(d.listedTitle, max: 120))") }
         }
 
         if let spec = item.checkSpec {
@@ -333,7 +334,7 @@ public enum AuditDigest {
             out.append("Item \(item.key) (\(ReviewDigest.flat(item.type.rawValue, max: 40)), tier \(item.tier.label)): "
                        + ReviewDigest.flat(item.title, max: 200))
             let author = e.author.map { "@\(ReviewDigest.flat($0, max: 64))" } ?? "unknown"
-            if item.taintedOrigin { out.append(ReviewDigest.untrustedNotice) }
+            if item.carriesTaint { out.append(ReviewDigest.untrustedNotice) }
             out.append("Merged at \(e.mergedCommit.map { String($0.prefix(7)) } ?? "?"); author \(author)")
             out.append("Acceptance criteria:")
             out.append(ReviewDigest.quote(item.acceptanceCriteria, maxChars: maxCriteria))

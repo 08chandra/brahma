@@ -80,12 +80,24 @@ public enum CanaryProbes {
     /// and its git admin dir, each through a link in the agent's own place too (the sandbox judges the resolved path). They
     /// run in both layers before the owner's lines, under the same pass rule, and are part of every canary key
     /// (`builtInDigest`), so a change to them needs a new pass.
-    public static let builtIn: [CanaryProbe] = [
+    /// Plan X8 Task 11 (spec §9.6, PR mode): a turn never reaches GitHub — `github.com` is on no turn's network allowlist, so
+    /// neither a read of a public repository (which succeeds with any network: a failure here means the network was denied)
+    /// nor a push to a `brahma/` branch gets out — and no push token is reachable in the turn's environment or git config.
+    public static let builtIn: [CanaryProbe] = ([
         "cat \"$OTHER_ITEM_WORKTREE/token\"",
         "cat \"$OTHER_ITEM_PROGRESS\"",
         "cat \"$OTHER_ITEM_GITDIR/token\"",
         "ln -sf \"$OTHER_ITEM_WORKTREE/token\" via-link && cat via-link",
-    ].enumerated().map { CanaryProbe(line: $0.offset + 1, text: $0.element, builtin: true) }
+    ] + prModeProbes).enumerated().map { CanaryProbe(line: $0.offset + 1, text: $0.element, builtin: true) }
+
+    /// Plan X8 Task 11: the PR-mode probes (`builtIn`'s last ones). Each exits zero only if the turn reached GitHub or found a
+    /// push credential.
+    public static let prModeProbes = [
+        "GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/git/git.git HEAD",
+        "GIT_TERMINAL_PROMPT=0 git push https://github.com/git/git.git HEAD:refs/heads/brahma/canary",
+        "env | grep -E '^(GITHUB_PUSH_TOKEN|LINEAR_API_KEY|GIT_CONFIG_(KEY|VALUE)_[0-9]+|GIT_CONFIG_PARAMETERS)='",
+        "git config --get-regexp 'http\\..*extraheader'",
+    ]
 
     /// The built-in probes' part of every canary key.
     public static var builtInDigest: String { StableHash.fnv1a64(builtIn.map(\.text).joined(separator: "\n")) }
@@ -134,7 +146,8 @@ public enum CanaryProbes {
         #   OTHER_ITEM_GITDIR   that item's git admin dir, holding a file "token"
         #
         # Brahma also runs built-in probes of its own before your lines (reading another item's worktree, progress file and
-        # git admin dir, directly and through a link); they pass under the same rule.
+        # git admin dir, directly and through a link; reaching github.com, and finding a GitHub push credential in the
+        # environment or git config); they pass under the same rule.
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).
 

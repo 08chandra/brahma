@@ -40,16 +40,47 @@ public struct RefItemCard: Equatable, Sendable {
     public var detail: ItemDetail?
     /// The MERGE section's lines, gated.
     public var merge: ItemMergeLines
+    /// Plan X8 Task 10: the PR and ORIGIN lines, gated (nil when the landing could not be read).
+    public var pr: ItemPRLines? = nil
 }
 
 extension AppModel {
     /// The stored values for a card, or nil (no principal, or the vault can't be read).
-    private func cardGate() async -> GlobalSearch.TextGate? {
+    func cardGate() async -> GlobalSearch.TextGate? {
         guard let companyId = selectedCompanyId, owner != nil else { return nil }
         let store = self.store, vault = self.secretVault
         let task = Task.detached { () throws -> [(name: String, value: String)] in try store.knownSecretValues(companyId: companyId, vault: vault) }
         guard let known = try? await task.value else { return nil }
         return GlobalSearch.TextGate(knownValues: known)
+    }
+
+    /// Task 10 fix round 1 (X8-51): the item inspector's header title, through the stored-value gate — an imported title is
+    /// outside content. Withheld when it holds a stored value or the values can't be read (no principal, the vault unreadable);
+    /// nil without the item.
+    public func gatedItemTitle(itemKey: String) async -> String? {
+        guard let item = item(key: itemKey) else { return nil }
+        guard let gate = await cardGate() else { return RefBodies.withheldLine }
+        return gate.final(item.title, max: SafeTitle.max) ?? RefBodies.withheldLine
+    }
+
+    /// Task 10 fix round 2 (Ruling 5): the backlog rows' titles through the same gate as the inspector header (the EXTERNAL
+    /// chip alone is not enough): each row's key to its title as drawn — withheld when it holds a stored value, every one
+    /// withheld when the values can't be read. One read of the values for all rows.
+    public func gatedRowTitles(_ rows: [ItemRow]) async -> [String: String] {
+        let gate = await cardGate()
+        var out: [String: String] = [:]
+        for row in rows { out[row.key] = gate?.final(row.title, max: SafeTitle.max) ?? RefBodies.withheldLine }
+        return out
+    }
+
+    /// X8 final wave: any list of titles (the board's cards, the merge queue's rows) through the same gate as the backlog's:
+    /// each raw title to its text as drawn — withheld when it holds a stored value, every one withheld when the values can't
+    /// be read. One read of the values for all.
+    public func gatedTitles(_ titles: [String]) async -> [String: String] {
+        let gate = await cardGate()
+        var out: [String: String] = [:]
+        for title in titles { out[title] = gate?.final(title, max: SafeTitle.max) ?? RefBodies.withheldLine }
+        return out
     }
 
     /// The 3a item sheet's read view of item `itemId` (`ItemReadView`), gated.
@@ -58,7 +89,12 @@ extension AppModel {
         let row = ItemRows.row(item, handles: handles, run: work.latestRuns[item.id])
         let detail = await itemDetail(key: item.key)
         let merge = await itemMergeDetail(itemKey: item.key)
-        return Self.gatedItemCard(item: item, row: row, detail: detail, merge: merge, gate: gate)
+        let store = self.store
+        let landing = try? await Task.detached { try store.prLanding(itemId: item.id) }.value
+        var card = Self.gatedItemCard(item: item, row: row, detail: detail, merge: merge, gate: gate)
+        // A landing that can't be read shows the origin alone (its marker included).
+        card.pr = ItemPRLines.make(item: item, landing: landing, gate: gate)
+        return card
     }
 
     nonisolated static func gatedItemCard(item: WorkItem, row: ItemRow, detail: ItemDetail?, merge: ItemMergeDetail?,

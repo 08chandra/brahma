@@ -280,7 +280,7 @@ public enum MemoryIngest {
         for comment in comments where taint == nil {
             taint = try batch.taint(author: comment.actorId, at: comment.createdAt, marked: comment.taintedOrigin)
         }
-        if taint == nil, item.taintedOrigin { taint = Batch.reason("outside content") }
+        if taint == nil, item.carriesTaint { taint = Batch.reason("outside content") }
 
         try batch.ingest(MemoryIngestDoc(
             companyId: batch.companyId, source: .item, sourceId: item.id, ref: MemoryRefs.canonicalItemRef(item.key),

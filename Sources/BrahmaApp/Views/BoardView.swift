@@ -95,6 +95,11 @@ private struct BoardCard: View {
     let model: AppModel
     let row: ItemRow
     @State private var hovered = false
+    /// X8 final wave (Ruling 5, as the backlog): the title as read through the gate — `raw` is the text it was read for.
+    @State private var gated: (raw: String, shown: String)?
+
+    /// The gated title, or nothing while the gate has not read this text of it.
+    private var shownTitle: String { gated.flatMap { $0.raw == row.title ? $0.shown : nil } ?? "" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -108,8 +113,20 @@ private struct BoardCard: View {
                     .foregroundStyle(row.priority < 2 ? BrahmaTheme.warning : BrahmaTheme.text2)
                 Text(verbatim: row.tier).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
             }
-            Text(verbatim: row.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(3)
-                .multilineTextAlignment(.leading)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(verbatim: shownTitle).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                // X8-51: outside content is marked on the card itself.
+                if row.external {
+                    Image(systemName: "shield.lefthalf.filled").font(.system(size: 10)).foregroundStyle(BrahmaTheme.warning)
+                        .help(Text(verbatim: ItemRow.externalHelp))
+                        .accessibilityLabel(Text(verbatim: ItemRow.externalHelp))
+                }
+            }
+            .task(id: row.title) {
+                let raw = row.title
+                if let text = await model.gatedTitles([raw])[raw] { gated = (raw, text) }
+            }
             HStack(spacing: 5) {
                 Text(verbatim: row.assignee.map { "@" + $0 } ?? "unassigned").font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text1).lineLimit(1)
