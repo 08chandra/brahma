@@ -344,6 +344,10 @@ public actor Orchestrator {
                     } catch { return "\(company.name): \(error)" }
                 }
             }) { log("could not install the pre-commit hook: \(failure)") }
+            // DB1-R11: a post-tool hook's pending taint a crash left (its turn never reached turn end) is recorded now.
+            if let failure = await blocking.run({ () -> String? in
+                do { try store.absorbPendingTaint(home: paths.home, now: now); return nil } catch { return "\(error)" }
+            }) { log("could not record a leftover pending taint: \(failure)") }
             // A taint flag file a crash left marks its agent's lab (Task 10b, I2).
             if let failure = await blocking.run({ () -> String? in
                 do { try store.markLabsForTaintFlags(home: paths.home, now: now); return nil } catch { return "\(error)" }
@@ -1726,6 +1730,17 @@ public actor Orchestrator {
         // nothing itself still counts; unreadable: tainted), read before any fresh-session reset below. Git, off the
         // cooperative pool.
         // Ruling 23 (final wave B1): a record that could not be written holds the company (`holdForTaint`, below).
+        // DB1-R11: what the post-tool hook could not record (the database's schema was not its build's) becomes the session's
+        // taint first, so everything below reads it. A failure falls back to the flag file (fail closed).
+        if launched {
+            let (store, paths, ended) = (self.store, self.paths, now)
+            if let failure = await blocking.run({ () -> String? in
+                do { try store.absorbPendingTaint(home: paths.home, agentId: agent.id, now: ended); return nil } catch {
+                    TaintFlag.write(home: paths.home, agentId: agent.id, source: TaintPolicy.hookErrorSource)
+                    return "\(error)"
+                }
+            }) { log("@\(agent.name)'s pending taint could not be recorded (\(failure)); its session is flagged tainted") }
+        }
         var taintSource: String?
         var taintRecorded = true
         if launched {

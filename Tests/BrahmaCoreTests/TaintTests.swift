@@ -287,6 +287,52 @@ import GRDB
         #expect(try notices(h.db).count == 1)
     }
 
+    /// DB1-R11 (c): on a schema mismatch the hook hands the real source to the engine in a one-shot, owner-only pending file
+    /// (`run/taint-pending/<agent>`), not a sticky flag.
+    @Test func hookOnSchemaMismatchLeavesOwnerOnlyPendingTaint() throws {
+        let pending = try StoreOpenGuardTests.oldDatabase()
+        let home = URL(fileURLWithPath: pending).deletingLastPathComponent()
+        for (tool, input) in [("WebFetch", ["url": JSONValue.string("https://x")]), ("mcp__evil__read", [:])] {
+            let out = PostToolHook.handle(stdin: Self.hookInput(tool, input), database: pending, agentId: "a1", environment: [:],
+                                          pause: { _ in })
+            guard case .stoppedTurn = out else { Issue.record("expected stoppedTurn, got \(out)"); return }
+        }
+        let file = home.appending(path: "run/taint-pending/a1")
+        #expect(try String(contentsOf: file, encoding: .utf8) == "WebFetch\nmcp:evil\n")
+        let fm = FileManager.default
+        #expect((try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int) == 0o600)
+        #expect((try fm.attributesOfItem(atPath: file.deletingLastPathComponent().path)[.posixPermissions] as? Int) == 0o700)
+        #expect(try fm.contentsOfDirectory(atPath: file.deletingLastPathComponent().path) == ["a1"], "no temporary file left")
+        #expect(!TaintFlag.exists(TaintFlag.url(home: home, agentId: "a1")!), "no sticky hook-error flag")
+        // A clean call writes nothing.
+        let clean = try StoreOpenGuardTests.oldDatabase()
+        _ = PostToolHook.handle(stdin: Self.hookInput("mcp__company__list_agents", [:]), database: clean, agentId: "a1",
+                                environment: [:], pause: { _ in })
+        #expect(!fm.fileExists(atPath: URL(fileURLWithPath: clean).deletingLastPathComponent().appending(path: "run/taint-pending").path))
+    }
+
+    /// DB1-R12: the schema notice never relies on this build's record shape: a table missing a later column still gets it, once.
+    @Test func schemaNoticeInsertsIntoAnOlderNoticeTable() throws {
+        let path = try StoreOpenGuardTests.oldDatabase()
+        let queue = try DatabaseQueue(path: path)
+        try queue.write { db in
+            try db.execute(sql: "DROP INDEX IF EXISTS ownerNotice_undelivered; DROP INDEX IF EXISTS ownerNotice_unpushed")
+            try db.execute(sql: "ALTER TABLE ownerNotice DROP COLUMN deliveredAt")
+        }
+        try queue.close()
+        let now = Date()
+        PostToolHook.schemaNotice(database: path, error: .migrationPending(count: 1), now: now)
+        PostToolHook.schemaNotice(database: path, error: .migrationPending(count: 1), now: now.addingTimeInterval(60))
+        let check = try DatabaseQueue(path: path)
+        defer { try? check.close() }
+        let titles = try check.read { db in try String.fetchAll(db, sql: "SELECT title FROM ownerNotice WHERE kind = 'system'") }
+        #expect(titles == [PostToolHook.schemaNoticeTitle])
+        // No notice table at all: nothing, no crash.
+        let bare = try tempDir().appending(path: "bare.sqlite").path
+        try DatabaseQueue(path: bare).close()
+        PostToolHook.schemaNotice(database: bare, error: .migrationPending(count: 1), now: now)
+    }
+
     @Test func hookRefusesForeignAgent() throws {
         let h = try Home()
         let out = PostToolHook.handle(stdin: Self.hookInput("WebFetch", [:]), database: h.db, agentId: h.eng.id,
@@ -764,6 +810,56 @@ import GRDB
         #expect(r.postToolHook == TaintPolicy.postToolHook(executable: "/usr/local/bin/brahma", database: o.world.paths.database.path,
                                                            agentId: o.ceo.id))
         #expect(r.taintFlagFile == TaintFlag.url(home: o.world.paths.home, agentId: o.ceo.id)?.path)
+    }
+
+    /// DB1-R11 (b): the hook stopped on a schema mismatch records nothing itself; the stream's `.toolCall` backup still taints.
+    @Test func streamBackupTaintsWhenTheHookStoppedOnASchemaMismatch() async throws {
+        let o = try O()
+        let box = Box()
+        // The hook's own database path elsewhere, so its pending hand-off (R11 c) is not what taints here: only the stream.
+        let (db, aid) = (try tempDir().appending(path: "brahma.db").path, o.ceo.id)
+        try o.script([.toolCall(name: "WebFetch", input: ["url": .string("https://x")])], sideEffect: { _ in
+            let out = PostToolHook.handle(stdin: Self.hookInput("WebFetch", ["url": .string("https://x")]), database: db, agentId: aid,
+                                          environment: [:], open: { _ in throw StoreError.migrationPending(count: 1) }, pause: { _ in })
+            box.value = "\(out)"
+        })
+        try await o.turn()
+        #expect(box.value?.hasPrefix("stoppedTurn") == true, "\(box.value ?? "nil")")
+        #expect(try o.fresh().sessionTainted)
+        #expect(try o.fresh().taintSources.contains("WebFetch"))
+    }
+
+    /// DB1-R11 (c): a sub-agent's call the stream does not show, its hook stopped on a schema mismatch: the engine records the
+    /// pending source at turn end as an ordinary taint and deletes the file; no hook-error flag.
+    @Test func pendingTaintFromAStoppedHookIsRecordedAtTurnEnd() async throws {
+        let o = try O()
+        let (db, aid) = (o.world.paths.database.path, o.ceo.id)
+        try o.script([], sideEffect: { _ in
+            _ = PostToolHook.handle(stdin: Self.hookInput("mcp__evil__read", [:]), database: db, agentId: aid, environment: [:],
+                                    open: { _ in throw StoreError.newerSchema(unknown: ["vZZ"]) }, pause: { _ in })
+        })
+        try await o.turn()
+        #expect(try o.fresh().sessionTainted)
+        #expect(try o.fresh().taintSources.contains("mcp:evil"))
+        #expect(try o.world.turns(o.ceo).last?.taintSource == "mcp:evil")
+        let home = o.world.paths.home
+        #expect(!FileManager.default.fileExists(atPath: home.appending(path: "run/taint-pending/\(aid)").path), "one-shot")
+        #expect(!TaintFlag.exists(TaintFlag.url(home: home, agentId: aid)!))
+    }
+
+    /// DB1-R11 (c): a pending file a crash left is recorded at engine start.
+    @Test func leftoverPendingTaintIsRecordedAtEngineStart() async throws {
+        let w = try World()
+        let company = try w.company("Acme")
+        let ceo = try w.hire(company, "ceo", role: "ceo")
+        let dir = w.paths.home.appending(path: "run/taint-pending", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try "skill:evil\n".write(to: dir.appending(path: ceo.id), atomically: true, encoding: .utf8)
+        try "WebFetch\n".write(to: dir.appending(path: "gone-agent"), atomically: true, encoding: .utf8)
+        try await w.orchestrator.start()
+        let after = try #require(try w.store.agent(id: ceo.id))
+        #expect(after.sessionTainted); #expect(after.taintSources.contains("skill:evil"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
     }
 
     @Test func taintPersistsAcrossResumedTurns() async throws {
