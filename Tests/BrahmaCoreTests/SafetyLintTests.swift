@@ -47,8 +47,11 @@ enum SafetyLint {
             // `CompanyWorkspace.init(`) and any typealias of the type. S9b fix round 1: `CompanyWorkspace.init` unapplied
             // too (a reference called later through a value). Its label signature with no type name (`.init(companyId:
             // …, place:`, a typealias' call) is found by `companyWorkspaceLabelHits`, whatever the first label's value nests.
+            // S9b fix round 2: the metatype (`CompanyWorkspace.self`, whose `.init` is called later), an extension of the type
+            // (an init added inside it), a parenthesized type name (`(CompanyWorkspace)(…)`) and the backticked name.
             case .companyWorkspace:
                 return #"\bCompanyWorkspace\s*(?:\.\s*init\b\s*\(?|\()|\btypealias\s+\w+\s*=\s*(?:\w+\s*\.\s*)*CompanyWorkspace\b"#
+                    + #"|\bCompanyWorkspace\s*\.\s*self\b|\bextension\s+(?:\w+\s*\.\s*)*CompanyWorkspace\b|\(\s*CompanyWorkspace\s*\)|`CompanyWorkspace`"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -493,6 +496,18 @@ enum SafetyLint {
         #expect(hits("let w: CompanyWorkspace = .init(companyId: \"a(\", place: p)") == 1, "a parenthesis in a string")
         #expect(hits("let x = CompanyWorkspaceKind.init(1)\nlet y = w.companyId; f(companyId: a)\ng(x, place: b)") == 0, "no mint")
         #expect(hits("let r = HelperReach.of(s, workspace: w) { _ in nil }\nlet id = w.companyId; let p = w.place") == 0)
+        // S9b fix round 2: the metatype (`CompanyWorkspace.self`, called later), an extension of the type (a new init
+        // inside it), a parenthesized type name (`(CompanyWorkspace)(…)`), and the backticked name.
+        #expect(hits("let t = CompanyWorkspace.self\nlet w = t.init(id, p)") == 1, "the metatype")
+        #expect(hits("let t = BrahmaSafety.CompanyWorkspace . self") == 1, "a qualified, spaced metatype")
+        #expect(hits("extension CompanyWorkspace { static func make() {} }") == 1, "an extension")
+        #expect(hits("extension BrahmaSafety.CompanyWorkspace: CustomStringConvertible {}") == 1, "a qualified extension")
+        #expect(hits("let w = (CompanyWorkspace)(id, p)") == 1, "a parenthesized type name")
+        #expect(hits("let w = ( CompanyWorkspace ) .init") == 1, "a parenthesized, spaced type name")
+        #expect(hits("let w = `CompanyWorkspace`(id, p)") == 1, "the backticked name")
+        #expect(hits("let w: `CompanyWorkspace`? = nil") == 1, "the backticked name anywhere")
+        #expect(hits("func f(_ w: CompanyWorkspace) -> CompanyWorkspace? { w }\nlet ws: [CompanyWorkspace] = []\nextension CompanyWorkspaceKind {}") == 0,
+                "a parameter, an array, another type's extension")
         // brahma-helper is scanned (Ruling S9-R5).
         #expect(rule.zero.contains("Sources/brahma-helper/") && rule.alsoScanned.contains("Sources/brahma-helper"))
         let stray = [SafetyLint.Hit(path: "Sources/BrahmaCore/Preview/PreviewRunner.swift", line: 1, text: ""),
