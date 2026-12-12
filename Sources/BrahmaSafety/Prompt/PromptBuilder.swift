@@ -238,6 +238,13 @@ enum PromptText {
         return String(out)
     }
 
+    /// The Unicode line and paragraph separators (U+2028, U+2029) as `\n`, for a placement that quotes line by line
+    /// (`UntrustedBlock`): each starts a new prefixed line instead of breaking one where a reader may see a new line.
+    static func separatorsAsNewlines(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { $0 == "\u{2028}" || $0 == "\u{2029}" }) else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.map { $0 == "\u{2028}" || $0 == "\u{2029}" ? "\n" : $0 }))
+    }
+
     /// Hidden characters as markers; `keepBreaks` keeps newlines and tabs, else both become spaces.
     static func visible(_ text: String, keepBreaks: Bool) -> String {
         var out = String.UnicodeScalarView()
