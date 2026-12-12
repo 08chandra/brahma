@@ -67,13 +67,26 @@ public final class HandbookModel {
 
     /// `kb:<path> · REV <n> · @<owner> · UPDATED <yyyy-MM-dd HH:mm>`, or empty with no page.
     public var headerLine: String {
-        view.map { HandbookPresentation.header($0, handles: snapshot.handles, timeZone: snapshot.timeZone) } ?? ""
+        view.map { shown(HandbookPresentation.header($0, handles: snapshot.handles, timeZone: snapshot.timeZone)) } ?? ""
     }
 
-    /// Ruling FW-B6-6: the stored-value gate read with the page; nil until read, or when unreadable.
+    /// Ruling FW-B6-6: the stored-value gate read with the page (FW-B6-9: and with the lists and the search); nil until
+    /// read, or when unreadable.
     @ObservationIgnored private var gate: GlobalSearch.TextGate?
 
     public var blocks: [KBBlock] { view.map { HandbookPresentation.blocks($0.text, gate: gate) } ?? [] }
+
+    /// Ruling FW-B6-9 (1): what the views draw as plain text, each gated and marked (`HandbookPresentation.shown`).
+    /// The search's hits as drawn (`target` is what a click selects).
+    public var hitRows: [HandbookHitRow] { HandbookPresentation.hitRows(searchHits, gate: gate) }
+    /// The tree as drawn.
+    public var treeRows: [HandbookTreeRow] { HandbookPresentation.treeRows(tree, gate: gate) }
+    /// The selected page's title as drawn.
+    public var pageTitle: String? { view.map { shown($0.page.title) } }
+    /// The selected page's taint reason as drawn.
+    public var taintReason: String? { view?.taintReason.map(shown) }
+    /// Any other handbook string drawn as plain text (a recent page's title, a backlink, a taint reason).
+    public func shown(_ s: String) -> String { HandbookPresentation.shown(s, gate: gate) }
 
     /// The page-level restriction's chip, if any.
     public var pageRestrictedChip: String? {
@@ -81,13 +94,16 @@ public final class HandbookModel {
     }
 
     public func revisionLabel(_ r: KBRevision) -> String {
-        HandbookPresentation.revisionLabel(r, handles: snapshot.handles, timeZone: snapshot.timeZone)
+        shown(HandbookPresentation.revisionLabel(r, handles: snapshot.handles, timeZone: snapshot.timeZone))
     }
 
     public func recentLine(_ p: KBPageSummary) -> String { HandbookPresentation.recentLine(p, timeZone: snapshot.timeZone) }
 
-    /// Edit: an owner page (never an engine-generated one), at its current revision.
-    public var canEdit: Bool { view.map { $0.page.autoKind == nil } ?? false && revision == nil && !isWorking }
+    /// Edit: an owner page (never an engine-generated one), at its current revision, whose text the editor may show raw
+    /// (Ruling FW-B6-9 (1): `HandbookPresentation.editable`).
+    public var canEdit: Bool {
+        view.map { $0.page.autoKind == nil && HandbookPresentation.editable($0.text, gate: gate) } ?? false && revision == nil && !isWorking
+    }
     /// `Roll back to this revision`: an older revision of an owner page is shown.
     public var canRollback: Bool { view.map { $0.page.autoKind == nil } ?? false && revision != nil && !isWorking }
     /// `I vouch for this page`: the page is tainted now.
@@ -122,10 +138,14 @@ public final class HandbookModel {
     private func refreshLists() async {
         listGeneration += 1
         let gen = listGeneration
-        let (store, companyId) = (self.store, self.companyId)
+        let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
         do {
-            let snap = try await Task.detached { try HandbookSnapshot.load(store: store, companyId: companyId) }.value
+            let (snap, known) = try await Task.detached {
+                (try HandbookSnapshot.load(store: store, companyId: companyId), try? store.knownSecretValues(companyId: companyId, vault: vault))
+            }.value
             guard gen == listGeneration else { return }
+            // Ruling FW-B6-9 (1): the lists' titles are drawn against the values read with them.
+            gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
             if snap != snapshot { snapshot = snap }
         } catch {
             guard gen == listGeneration else { return }
@@ -198,13 +218,16 @@ public final class HandbookModel {
         }
         isSearching = true
         defer { if gen == searchGeneration { isSearching = false } }
-        let (store, companyId) = (self.store, self.companyId)
+        let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
         do {
-            let hits = try await Task.detached {
-                try MemoryIndex(store: store).search(companyId: companyId, scope: .owner, query: q, sources: [.kb],
-                                                     limit: MemoryPolicy.maxHits, now: Store.now())
+            let (hits, known) = try await Task.detached {
+                (try MemoryIndex(store: store).search(companyId: companyId, scope: .owner, query: q, sources: [.kb],
+                                                      limit: MemoryPolicy.maxHits, now: Store.now()),
+                 try? store.knownSecretValues(companyId: companyId, vault: vault))
             }.value
             guard gen == searchGeneration else { return }
+            // Ruling FW-B6-9 (1): the hits are drawn against the values read with them (`hitRows`).
+            gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
             searchHits = hits
         } catch {
             guard gen == searchGeneration else { return }

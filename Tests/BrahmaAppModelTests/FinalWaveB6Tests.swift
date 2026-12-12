@@ -671,6 +671,94 @@ import GRDB
         for kind in [AskKind.prd, .other] { #expect(hint(kind).hasPrefix("brahma approve acme A-3"), Comment(rawValue: "\(kind)")) }
     }
 
+    // MARK: Ruling FW-B6-9 (1): every Handbook string drawn as plain text is gated and its hidden characters marked
+
+    static let slugValue = "abcd1234" + "efgh5678"
+    static let slugGate = GlobalSearch.TextGate(knownValues: [(name: "TOKEN", value: slugValue)])
+
+    static func kbHit(_ ref: String, title: String = "Keys", snippet: String? = nil) -> MemoryHit {
+        MemoryHit(docId: 1, ref: ref, source: .kb, title: title, snippet: snippet, level: .full, tainted: false, taintReason: nil,
+                  authorId: nil, itemId: nil, updatedAt: Date(), score: 1)
+    }
+
+    @Test func handbookRefsSnippetsTitlesAndPathsAreGated() {
+        let w = RefBodies.withheldText
+        // A section slug (lowercased, `[a-z0-9-]`) carries a lowercase alphanumeric value though the heading is withheld.
+        let slug = KBMarkdown.slug("Token \(Self.slugValue)")
+        #expect(slug.contains(Self.slugValue))
+        #expect(HandbookPresentation.blocks("## Token \(Self.slugValue)\n\nbody", gate: Self.slugGate).map(\.heading) == [w])
+        let slugged = HandbookPresentation.hitRows([Self.kbHit("kb:ops/keys#\(slug)")], gate: Self.slugGate)
+        #expect(slugged.map(\.ref) == [w], "the ref drawn is withheld")
+        #expect(slugged.map(\.target) == ["kb:ops/keys#\(slug)"], "the ref selected (never drawn) is the hit's own")
+        // A snippet, and a title (drawn when there is no snippet).
+        #expect(HandbookPresentation.hitRows([Self.kbHit("kb:ops/keys", snippet: "use \(Self.slugValue) here")], gate: Self.slugGate)
+            .map(\.text) == [w])
+        #expect(HandbookPresentation.hitRows([Self.kbHit("kb:ops/keys", title: "Key \(Self.slugValue)")], gate: Self.slugGate)
+            .map(\.text) == [w])
+        let clean = HandbookPresentation.hitRows([Self.kbHit("kb:ops/keys#deploy", snippet: "clean")], gate: Self.slugGate)
+        #expect(clean.map(\.ref) == ["kb:ops/keys#deploy"] && clean.map(\.text) == ["clean"])
+        // Values unread (gate nil): every string withheld.
+        let unread = HandbookPresentation.hitRows([Self.kbHit("kb:ops/keys", snippet: "clean")], gate: nil)
+        #expect(unread.map(\.ref) == [w] && unread.map(\.text) == [w])
+        #expect(HandbookPresentation.shown("Keys", gate: nil) == w)
+        // A page title or path holding the value; a bidi or zero-width character in a title or snippet is its marker.
+        #expect(HandbookPresentation.shown("Key \(Self.slugValue)", gate: Self.slugGate) == w)
+        #expect(HandbookPresentation.shown("kb:ops/\(Self.slugValue)", gate: Self.slugGate) == w)
+        #expect(HandbookPresentation.shown("abc\u{202E}def qx\u{200B}zw", gate: Self.slugGate) == "abc⟦U+202E⟧def qx⟦U+200B⟧zw")
+        #expect(HandbookPresentation.hitRows([Self.kbHit("kb:a", snippet: "x\u{202E}y")], gate: Self.slugGate).map(\.text) == ["x⟦U+202E⟧y"])
+        // The tree's titles (its paths, never drawn, stay the pages' own for selection).
+        let nodes = [HandbookNode(path: "ops", title: "ops", isPage: false, children: [
+            HandbookNode(path: "ops/keys", title: "Key \(Self.slugValue)"), HandbookNode(path: "ops/run", title: "Run\u{202E}book")])]
+        let rows = HandbookPresentation.treeRows(nodes, gate: Self.slugGate)
+        #expect(rows.map(\.node.title) == ["ops", w, "Run⟦U+202E⟧book"] && rows.map(\.node.path) == ["ops", "ops/keys", "ops/run"])
+        #expect(HandbookPresentation.treeRows(nodes, gate: nil).map(\.node.title) == [w, w, w])
+        // The page editor shows the raw page: offered only when the page holds no value and the values are read.
+        #expect(!HandbookPresentation.editable("## Token \(Self.slugValue)\n\nbody", gate: Self.slugGate))
+        #expect(!HandbookPresentation.editable("use \(Self.splitValue.replacingOccurrences(of: "plain", with: "**plain**"))", gate: Self.splitGate))
+        #expect(!HandbookPresentation.editable("clean", gate: nil))
+        #expect(HandbookPresentation.editable("clean", gate: Self.slugGate))
+    }
+
+    @Test func handbookSearchAndPageThroughTheModelAreGated() async throws {
+        let w = try await WorkWorld.make()
+        // Written before the value is stored (a write checks the values stored then).
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "ops/keys",
+                                body: "# Keys\n\n## Token \(Self.slugValue)\n\nrotate the zebra token\n", knownValues: [])
+        // A page whose title (from its path) holds the value.
+        _ = try w.store.kbWrite(companyId: w.company.id, by: .owner, path: "ops/\(Self.slugValue)", body: "plain words\n", knownValues: [])
+        try w.store.setSecret(companyId: w.company.id, name: "TOKEN", value: Self.slugValue, isTest: false, vault: w.model.secretVault)
+        await w.model.selectCompany(w.company.id)
+        let hb = try #require(w.model.ensureHandbook())
+        await hb.reload()
+        hb.query = "zebra"
+        await hb.runSearch()
+        #expect(!hb.searchHits.isEmpty)
+        for row in hb.hitRows {
+            #expect(!row.ref.contains(Self.slugValue) && !row.text.contains(Self.slugValue), Comment(rawValue: "\(row)"))
+        }
+        #expect(hb.tree.description.contains(Self.slugValue), "the raw tree holds it")
+        #expect(!hb.treeRows.isEmpty && !hb.treeRows.contains { $0.node.title.contains(Self.slugValue) })
+        #expect(hb.recent.contains { $0.title.contains(Self.slugValue) } && !hb.recent.contains { hb.shown($0.title).contains(Self.slugValue) })
+        await hb.select("ops/keys")
+        #expect(hb.view != nil && hb.pageTitle != RefBodies.withheldText)
+        #expect(!hb.canEdit, "the editor would show the page's raw text")
+        await hb.select("ops/\(Self.slugValue)")
+        #expect(hb.view != nil && hb.pageTitle == RefBodies.withheldText && hb.headerLine == RefBodies.withheldText)
+        #expect(hb.canEdit, "its text holds no value")
+    }
+
+    /// The Handbook views draw only the model's gated strings, never a hit, page title, tree title or path raw.
+    @Test func handbookViewsDrawNoUngatedString() throws {
+        let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/BrahmaApp/Views/Handbook")
+        let banned = ["hit.ref)", "hit.snippet", "hit.title", "page.title", "HandbookTree.rows(", "handbook.searchHits",
+                      "view.taintReason", "Text(verbatim: \"kb:"]
+        for name in ["HandbookView.swift", "KBPageView.swift", "KBEditSheet.swift"] {
+            let text = try String(contentsOf: views.appendingPathComponent(name), encoding: .utf8)
+            for b in banned { #expect(!text.contains(b), Comment(rawValue: "\(name): \(b)")) }
+        }
+    }
+
     /// No agent-supplied link is clickable: the views an ask's card (Inbox or ref body) and every ref body draw with hold no
     /// `NSWorkspace` open, `openURL` or SwiftUI `Link` (a human task's link is text plus Copy link).
     @Test func askAndRefViewsOpenNoLinks() throws {

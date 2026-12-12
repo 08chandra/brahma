@@ -100,6 +100,16 @@ public struct KBBlock: Equatable, Identifiable, Sendable {
     public var markdown: String
 }
 
+/// One handbook search hit as the PAGES list draws it (Ruling FW-B6-9 (1)): `ref` and `text` (the snippet, else the title) are
+/// gated and marked; `target` is the hit's own ref, never drawn, only selected.
+public struct HandbookHitRow: Equatable, Identifiable, Sendable {
+    public var id: Int64
+    public var ref: String
+    public var target: String
+    public var text: String
+    public var tainted: Bool
+}
+
 public enum HandbookPresentation {
     /// `RESTRICTED · <roles>`: each restriction's roles (any one satisfies it) sorted and comma-joined, `@executive` shown as
     /// `executive`; nested restrictions (all must hold) joined with ` + `. Nil when there is none.
@@ -123,6 +133,38 @@ public enum HandbookPresentation {
             b.markdown = RefBodies.withheldText
             return b
         }
+    }
+
+    /// Ruling FW-B6-9 (1): a Handbook string the app draws as plain text (a page title, a path, a search hit's ref with its
+    /// section slug, a snippet): withheld when it holds a stored value, or while the values aren't read (`gate` nil); shown,
+    /// every hidden or bidi character is its `⟦U+XXXX⟧` marker. A slug is lowercased `[a-z0-9-]`, so a heading withheld for a
+    /// value can still carry it in a `kb:<path>#<slug>` ref.
+    public static func shown(_ s: String, gate: GlobalSearch.TextGate?) -> String {
+        guard let gate, !gate.holdsSecret(s) else { return RefBodies.withheldText }
+        return InvisibleMarkers.marked(s)
+    }
+
+    /// The handbook search's hits as the PAGES list draws them: the ref and the snippet (else the title) each `shown`.
+    public static func hitRows(_ hits: [MemoryHit], gate: GlobalSearch.TextGate?) -> [HandbookHitRow] {
+        hits.map { HandbookHitRow(id: $0.docId, ref: shown($0.ref, gate: gate), target: $0.ref,
+                                  text: shown($0.snippet ?? $0.title, gate: gate), tainted: $0.tainted) }
+    }
+
+    /// The tree's rows with each row's own title `shown` (the paths, never drawn, stay the pages' own for selection; a row's
+    /// children are drawn as their own rows).
+    public static func treeRows(_ nodes: [HandbookNode], gate: GlobalSearch.TextGate?) -> [HandbookTreeRow] {
+        HandbookTree.rows(nodes).map { row in
+            var row = row
+            row.node.title = shown(row.node.title, gate: gate)
+            return row
+        }
+    }
+
+    /// Whether the page editor (which shows the whole page raw) may open on `text`: only when the values are read and the
+    /// text, raw or rendered, holds none.
+    public static func editable(_ text: String, gate: GlobalSearch.TextGate?) -> Bool {
+        guard let gate else { return false }
+        return !SafeMarkdown.holdsSecret(text, gate: gate)
     }
 
     /// The page's sections as the owner sees them. The page-level restriction is the header's chip, not every section's.

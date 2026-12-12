@@ -83,7 +83,7 @@ private struct HandbookContent: View {
         HStack(spacing: BrahmaTheme.spaceS) {
             Panel(title: handbook.query.trimmingCharacters(in: .whitespaces).isEmpty ? "Pages" : "Search", padded: false, accessory: {
                 MonoChip(text: handbook.query.trimmingCharacters(in: .whitespaces).isEmpty
-                         ? "\(handbook.pages.count)" : (handbook.isSearching ? "…" : "\(handbook.searchHits.count)"))
+                         ? "\(handbook.pages.count)" : (handbook.isSearching ? "…" : "\(handbook.hitRows.count)"))
             }) {
                 if handbook.query.trimmingCharacters(in: .whitespaces).isEmpty { tree } else { hits }
             }
@@ -98,7 +98,7 @@ private struct HandbookContent: View {
     }
 
     private var tree: some View {
-        let rows = HandbookTree.rows(handbook.tree)
+        let rows = handbook.treeRows
         return Group {
             if rows.isEmpty {
                 MonoEmptyState("No pages yet")
@@ -137,20 +137,20 @@ private struct HandbookContent: View {
 
     private var hits: some View {
         Group {
-            if handbook.searchHits.isEmpty {
+            if handbook.hitRows.isEmpty {
                 MonoEmptyState(handbook.isSearching ? "Searching" : "No pages match")
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(handbook.searchHits.enumerated()), id: \.element.docId) { index, hit in
-                            Button { Task { await handbook.select(hit.ref) } } label: {
+                        ForEach(Array(handbook.hitRows.enumerated()), id: \.element.id) { index, row in
+                            Button { Task { await handbook.select(row.target) } } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 4) {
-                                        Text(verbatim: hit.ref).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                                        Text(verbatim: row.ref).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                                             .lineLimit(1).truncationMode(.middle)
-                                        if hit.tainted { HandbookChip(label: "TAINTED") }
+                                        if row.tainted { HandbookChip(label: "TAINTED") }
                                     }
-                                    Text(verbatim: hit.snippet ?? hit.title).font(BrahmaTheme.body)
+                                    Text(verbatim: row.text).font(BrahmaTheme.body)
                                         .foregroundStyle(BrahmaTheme.text0).lineLimit(2)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -176,7 +176,7 @@ private struct HandbookContent: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(links.enumerated()), id: \.offset) { index, path in
                             Button { Task { await handbook.select(path) } } label: {
-                                Text(verbatim: "kb:" + path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.accent)
+                                Text(verbatim: handbook.shown("kb:" + path)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.accent)
                                     .lineLimit(1).truncationMode(.middle)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -194,17 +194,17 @@ private struct HandbookContent: View {
         Panel(title: "Recently changed", padded: false, accessory: { MonoChip(text: "\(handbook.recent.count)") }) {
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(handbook.recent.enumerated()), id: \.element.path) { index, page in
-                        Button { Task { await handbook.select(page.path) } } label: {
+                    ForEach(Array(handbook.recent.enumerated()), id: \.element.path) { index, summary in
+                        Button { Task { await handbook.select(summary.path) } } label: {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(verbatim: page.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
-                                Text(verbatim: handbook.recentLine(page)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                                Text(verbatim: handbook.shown(summary.title)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                                Text(verbatim: handbook.recentLine(summary)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
-                        .tableRow(index: index, selected: handbook.selection?.lowercased() == page.path.lowercased(), height: 36)
+                        .tableRow(index: index, selected: handbook.selection?.lowercased() == summary.path.lowercased(), height: 36)
                     }
                 }
             }
