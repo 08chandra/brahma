@@ -222,7 +222,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
 
     private static func showRequest(_ w: World, _ c: Company, _ query: String = "where is checkout") throws -> ShowRequest {
         try w.store.createShowRequest(companyId: c.id, kind: .show, query: query, attachedRef: nil, routed: ConciergeTests.routed,
-                                      candidates: [], now: w.clock.now)
+                                      candidates: [], now: w.clock.now, owner: .test)
     }
 
     private static func ran(_ w: World, _ r: ShowRequest) -> Bool { w.fake.requests.contains { $0.concierge?.requestId == r.id } }

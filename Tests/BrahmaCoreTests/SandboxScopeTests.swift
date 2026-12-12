@@ -967,7 +967,10 @@ extension SandboxScopeTests {
         #expect(!s.readable.paths.contains(wt), "the worktree directory is not mounted whole (nor listable) on an item turn")
         #expect(s.readable.paths.contains(own)); #expect(s.cwd.path == own)
         #expect(s.denyWrite.paths.contains(sibling), "the write deny stays")
-        for child in [".brahma/progress", ".brahma/artifacts"] { #expect(s.readable.paths.contains(w.p(child)), "\(child) is unaffected") }
+        // `.brahma/artifacts` is unaffected; `.brahma/progress` is no longer mounted whole (C5b-8, merged from Plan C): only the
+        // turn's own and its reader-set items' progress files.
+        #expect(s.readable.paths.contains(w.p(".brahma/artifacts")), ".brahma/artifacts is unaffected")
+        #expect(!s.readable.paths.contains(w.p(".brahma/progress")), ".brahma/progress is not mounted whole (C5b-8)")
         // The compiled settings.
         let settings = ClaudeSettingsCompiler.compile(scope: s, profile: .sandboxed, mode: nil, mounts: [], postToolHook: nil, preToolHook: nil)
         let fs = try #require(settings.sandbox?.filesystem)
@@ -977,16 +980,16 @@ extension SandboxScopeTests {
         #expect(fs.denyRead?.contains(own) == false)
     }
 
-    /// B19 binds item turns only: itemless, review, audit and plan turns keep today's read of `.brahma/wt` whole and get no
-    /// sibling read deny.
-    @Test func nonItemTurnsStillReadTheWorktreeDirectory() throws {
+    /// B19's sibling read deny binds item turns only: itemless, review, audit and plan turns get none. Since C5b-8 (FW-B2,
+    /// merged from Plan C) no turn mounts `.brahma/wt` whole either: each reads only the worktrees of its reader set.
+    @Test func nonItemTurnsGetNoSiblingDenyNorTheWholeWorktreeDirectory() throws {
         let w = try SandboxWorld()
         let other = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Other", status: .ready), now: Date())
         for key in [w.key, other.key] { try FileManager.default.createDirectory(atPath: w.p(".brahma/wt/\(key)"), withIntermediateDirectories: true) }
         let wt = w.p(".brahma/wt")
         let scopes = [try w.scope(.review), try w.scope(.audit), try w.scope(.plan), try w.scope(.work, item: .some(nil)), try w.scope(.show)]
         for s in scopes {
-            #expect(s.readable.paths.contains(wt), "\(s.cwd.path) reads the worktree directory as before")
+            #expect(!s.readable.paths.contains(wt), "\(s.cwd.path) mounts the worktree directory whole (C5b-8)")
             #expect(!s.denyRead.paths.contains { $0.hasPrefix(wt + "/") }, "\(s.cwd.path) has no sibling read deny")
         }
     }

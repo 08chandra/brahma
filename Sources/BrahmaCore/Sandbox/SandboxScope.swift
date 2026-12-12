@@ -460,7 +460,8 @@ public struct SandboxScope: Equatable, Sendable {
                 // A `.git` that is not a real directory is not mounted.
                 guard kind == .directory else { continue }
                 var names = Set(gitReadableNames)
-                for child in SandboxPath.entries(entry.path) {
+                // An unlistable `.git` refuses the turn (fail closed, spec §6.7), never mounts nothing silently.
+                for child in try SandboxPath.entries(entry.path) {
                     if SandboxPath.isUnsafe(child) { skipped.append(entry.appending(path: child).path); continue }
                     if SandboxPath.kind(entry.appending(path: child).path) != .link { names.insert(child) }
                 }

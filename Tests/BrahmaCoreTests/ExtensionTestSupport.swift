@@ -164,12 +164,12 @@ final class RecordingRunner: SandboxedRunner, @unchecked Sendable {
     }
 
     /// Final wave B1, Ruling 39: the programs run as themselves (no shell), unsandboxed (tests only), with the output cap.
-    struct ProgramCall { var arguments: [String]; var policy: SandboxPolicy; var stdoutCap: Int }
+    struct ProgramCall { var arguments: [String]; var policy: ValidatedPolicy; var stdoutCap: Int }
     private var _programCalls: [ProgramCall] = []
     var programCalls: [ProgramCall] { lock.withLock { _programCalls } }
 
     func runProgramBlocking(arguments: [String], cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-                            stdoutURL: URL, stdoutCap: Int, policy: SandboxPolicy) -> CheckOutcome {
+                            stdoutURL: URL, stdoutCap: Int, policy: ValidatedPolicy) -> CheckOutcome {
         lock.withLock { _programCalls.append(ProgramCall(arguments: arguments, policy: policy, stdoutCap: stdoutCap)) }
         guard let program = arguments.first else { return CheckOutcome(exitCode: nil, timedOut: false, tail: "no program") }
         let p = Process()

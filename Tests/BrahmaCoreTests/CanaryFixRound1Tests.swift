@@ -104,19 +104,19 @@ import Foundation
         #expect(settingsDenyRead.contains(sibling))
         #expect(!settingsAllowRead.contains(wt))
         #expect(settingsAllowRead.contains(own))
-        // The model-free profile that runs: the own worktree is inside the write allowance, the sibling is not; and the sibling
-        // read deny is rendered AFTER the `.brahma/wt` re-allowance, so it wins (B19).
+        // The model-free profile that runs: the own worktree is inside the write allowance, the sibling is not. Since C5b-8
+        // (FW-B2, merged from Plan C) `.brahma/wt` is not re-allowed at all: `.brahma` is hidden whole and only the own
+        // worktree comes back, so no allowance covers the sibling (no sibling deny is needed after a re-allowance).
         let profile = try SandboxCanary.localProfile(p, places: places, baseline: baseline)
         let lines = profile.split(separator: "\n").map(String.init)
         let writeRule = try #require(lines.first { $0.hasPrefix("(deny file-write* (require-not") })
         #expect(writeRule.contains("(subpath \"\(own)\")"), "\(writeRule)")
         #expect(!writeRule.contains(sibling))
-        let reallow = try #require(lines.firstIndex { $0.hasPrefix("(allow file-read* file-read-data") && $0.contains("(subpath \"\(wt)\")") })
-        let siblingDeny = try #require(lines.firstIndex { $0.hasPrefix("(deny file-read* file-read-data") && $0.contains("(subpath \"\(sibling)\")") }, "\(profile)")
-        #expect(siblingDeny > reallow, "the sibling read deny must come after the `.brahma/wt` re-allowance")
+        let allows = lines.filter { $0.hasPrefix("(allow file-read") }
+        #expect(!allows.contains { $0.contains("(subpath \"\(wt)\")") }, "`.brahma/wt` is re-allowed: \(profile)")
+        #expect(!allows.contains { $0.contains("(subpath \"\(sibling)\")") }, "the sibling is re-allowed: \(profile)")
+        #expect(allows.contains { $0.contains("(subpath \"\(own)\")") }, "the own worktree is not readable: \(profile)")
         #expect(!lines.contains { $0.hasPrefix("(deny file-read*") && $0.contains("(subpath \"\(own)\")") })
-        let siblingClone = try #require(lines.firstIndex { $0.hasPrefix("(deny file-clone (subpath") && $0.contains("(subpath \"\(sibling)\")") }, "\(profile)")
-        #expect(siblingClone > reallow)
     }
 
     /// C1 (Ruling S7b-R2): the checked-in fixtures are an item turn's: the settings grant the own worktree and deny the sibling,

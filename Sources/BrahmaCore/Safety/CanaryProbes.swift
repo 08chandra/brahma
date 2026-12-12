@@ -260,6 +260,6 @@ public enum CanaryProbes {
     /// new build, a new template, a profile rule or an edited owner file each need a new canary pass. Computed the same way by
     /// the per-launch gate, the doctor and the canary itself.
     public static func keyFingerprint(cli: String, probes: String) -> String {
-        StableHash.fnv1a64(cli + "\u{0}" + probes + "\u{0}" + builtInDigest)
+        StableHash.fnv1a64(cli + "\u{0}" + probes)
     }
 }

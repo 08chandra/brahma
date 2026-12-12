@@ -40,7 +40,7 @@ import GRDB
         }
         // The redactor (what is stored) does the same.
         let r = Redactor()
-        r.install(loaded: ["c:PIN": Redactor.Loaded(name: "PIN", updatedAt: Date(), value: Self.pin, protectShort: true)], failed: [], version: "1:1")
+        try r.install(loaded: ["c:PIN": Redactor.Loaded(name: "PIN", updatedAt: Date(), value: Self.pin, protectShort: true)], failed: [], version: "1:1")
         #expect(r.apply("the pin is \(Self.pin).") == "the pin is [redacted PIN].")
         #expect(r.apply("x\(Self.pin)y stays") == "x\(Self.pin)y stays")
         // Display forms: the search blanks the token; a snippet never shows it.

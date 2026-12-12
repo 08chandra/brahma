@@ -39,8 +39,9 @@ import Foundation
         let ws = try t.place(t.ws)
         let reach = HelperReach.agent(workspace: ws, handle: "ann", ownItemKeys: ["K-1"])
         #expect(reach.problem == nil, "\(String(describing: reach.problem))")
-        // What every agent reads back inside `.brahma` (turn-readable, not engine-only, not `wt`): today only `progress`.
-        #expect(HelperReach.dotBrahmaEveryAgentReads == ["progress"])
+        // What every agent reads back inside `.brahma` (turn-readable, not engine-only, not `wt`): nothing since C5b-8 (FW-B2)
+        // took `progress` off the turn-readable list; its own items' progress files come back below.
+        #expect(HelperReach.dotBrahmaEveryAgentReads == [])
         // Every `.git` internal (files and directories alike).
         for name in SandboxScope.gitInternals {
             let dirLike = ["hooks", "info", "objects/info", "modules", "refs/tags", "refs/remotes", "refs/notes", "refs/replace",
@@ -57,7 +58,7 @@ import Foundation
         // keeps for itself today or adds later (S8 fix round 1, I1: `.brahma` is denied whole, only the agent's own parts
         // and what every turn reads come back).
         for relative in [".brahma/labs/bob", ".brahma/home/bob", ".brahma/wt/K-2", ".brahma/merge", ".brahma/conflicts",
-                         ".brahma/plans/K-2", ".brahma/plans", ".brahma/zzz", ".brahma/wt"] {
+                         ".brahma/plans/K-2", ".brahma/plans", ".brahma/zzz", ".brahma/wt", ".brahma/progress"] {
             #expect(!Self.admitted(reach, try t.place(try t.make(relative))), "\(relative) was in reach")
         }
         for relative in [".brahma/notes/agents/bob.md", ".brahma/zzz-file", ".brahma/notes/team.md"] {
@@ -68,11 +69,13 @@ import Foundation
             let url = relative.isEmpty ? t.ws : t.ws.appending(path: relative)
             #expect(!Self.admitted(reach, try t.place(url)), "\(relative.isEmpty ? "the workspace" : relative) was in reach")
         }
-        // Its own lab, home, notes, item worktree and item plan, what every turn reads (`progress`), and the workspace's own
-        // sources, are in.
-        for relative in [".brahma/labs/ann", ".brahma/home/ann", ".brahma/wt/K-1", ".brahma/plans/K-1", ".brahma/progress", "src"] {
+        // Its own lab, home, notes, item worktree, progress file and item plan, and the workspace's own sources, are in; a
+        // sibling item's progress file is not (C5b-8).
+        for relative in [".brahma/labs/ann", ".brahma/home/ann", ".brahma/wt/K-1", ".brahma/plans/K-1", "src"] {
             #expect(Self.admitted(reach, try t.place(try t.make(relative))), "\(relative) was out of reach")
         }
+        #expect(Self.admitted(reach, try t.place(try t.make(".brahma/progress/K-1.md", file: true), .file)))
+        #expect(!Self.admitted(reach, try t.place(try t.make(".brahma/progress/K-2.md", file: true), .file)))
         #expect(Self.admitted(reach, try t.place(try t.make(".brahma/notes/agents/ann.md", file: true), .file)))
         // The spec's list (§6.4.4), written out here, not read back from the source: every place on it is out of reach, and
         // the builder's deny set covers each one.

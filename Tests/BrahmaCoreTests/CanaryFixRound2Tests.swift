@@ -342,10 +342,11 @@ import Foundation
         var baseline = SandboxBaseline(userHome: home, protected: [home.appending(path: ".ssh")], darwinUserTemp: nil, darwinUserCache: nil,
                                        darwinUserDir: nil, engineHomes: [URL(fileURLWithPath: "/private/tmp/fix2-data")])
         baseline.companyWorkspaces = [ws]
-        let own = ws.appending(path: ".brahma/wt/X"), sibling = ws.appending(path: ".brahma/wt/Y")
+        // Since C5b-8 `.brahma/wt` is not re-allowed; a deny inside a child that is (`artifacts`) shows the order.
+        let own = ws.appending(path: ".brahma/wt/X"), sibling = ws.appending(path: ".brahma/artifacts/Y")
         let policy = ValidatedPolicy.fixture(writable: [own], readable: [ws.appending(path: ".git")], denyRead: [sibling])
         let lines = SeatbeltProfile.render(policy, baseline: baseline, proxyPort: nil).split(separator: "\n").map(String.init)
-        let reallow = try #require(lines.firstIndex { $0.hasPrefix("(allow file-read* file-read-data") && $0.contains("(subpath \"\(ws.path)/.brahma/wt\")") })
+        let reallow = try #require(lines.firstIndex { $0.hasPrefix("(allow file-read* file-read-data") && $0.contains("(subpath \"\(ws.path)/.brahma/artifacts\")") })
         let deny = try #require(lines.firstIndex { $0 == "(deny file-read* file-read-data (subpath \"\(sibling.path)\"))" }, "\(lines)")
         #expect(deny > reallow)
         #expect(lines.contains { $0.hasPrefix("(deny file-clone (subpath") && $0.contains("(subpath \"\(sibling.path)\")") })

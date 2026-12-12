@@ -5,9 +5,10 @@ import Foundation
 /// - An agent: the company workspace minus the common git dir's internals (`SandboxScope.gitInternals`), minus `.brahma`
 ///   WHOLE (S8 fix round 1, I1: like a turn's profile, an allow-list, so a `.brahma` child the engine adds later, or keeps
 ///   today on neither list (`merge`, `conflicts`, other items' `plans/<KEY>`), is never in reach); plus, inside it, what
-///   every turn reads and the engine does not keep to itself (`dotBrahmaEveryAgentReads`: `progress`), its own lab, home and
-///   notes, and the worktree and plan directory of each item it holds (B19, Ruling S7b-R3: an item turn reads only its own
-///   worktree). An allowance inside a denied area is its own.
+///   every turn reads and the engine does not keep to itself (`dotBrahmaEveryAgentReads`: none since C5b-8), its own lab,
+///   home and notes, and the worktree, progress file and plan directory of each item it holds (B19, Ruling S7b-R3: an item
+///   turn reads only its own worktree; C5b-8, FW-B2: an item's progress file is live content of its reader set). An
+///   allowance inside a denied area is its own.
 /// - The owner: the company workspace.
 /// - An engine, external or unknown member: nothing of its own (the purpose's places only; the factory needs no reach for a
 ///   set of those alone).
@@ -30,8 +31,8 @@ public enum HelperReach {
 
     /// The `.brahma` children every agent's helper reach re-allows: those a turn's profile re-allows
     /// (`SeatbeltProfile.readableDotBrahma`) minus every engine-only child or anything inside one
-    /// (`SandboxScope.engineOnlyDotBrahma`), and minus `wt` (only the agent's own items' worktrees come back). Today exactly
-    /// `progress` (pinned by `HelperReachTests`).
+    /// (`SandboxScope.engineOnlyDotBrahma`), and minus `wt` (only the agent's own items' worktrees come back). Empty since
+    /// C5b-8 took `progress` off the turn-readable list (pinned by `HelperReachTests`).
     public static var dotBrahmaEveryAgentReads: [String] {
         SeatbeltProfile.readableDotBrahma.filter { child in
             child != "wt" && !SandboxScope.engineOnlyDotBrahma.contains { child == $0 || child.hasPrefix($0 + "/") }
@@ -47,7 +48,7 @@ public enum HelperReach {
         let ws = workspace.resolvedPath
         let own = [".brahma/labs/\(handle)", ".brahma/home/\(handle)", ".brahma/notes/agents/\(handle).md"]
             + dotBrahmaEveryAgentReads.map { ".brahma/\($0)" }
-            + ownItemKeys.flatMap { [".brahma/wt/\($0)", ".brahma/plans/\($0)"] }
+            + ownItemKeys.flatMap { [".brahma/wt/\($0)", ".brahma/progress/\($0).md", ".brahma/plans/\($0)"] }
         return .agent(workspace: workspace, denied: agentDenied.map { ws + "/" + $0 }, own: own.map { ws + "/" + $0 })
     }
 

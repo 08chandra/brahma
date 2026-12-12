@@ -1032,14 +1032,16 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// (`localLayer`) and the atoms it is judged by (`localAtoms`) use this one list.
     ///
     /// `denyRead` (S7b fix round 2, B19): the scope's read denies that lie strictly inside a `.brahma` child the Seatbelt
-    /// profile re-allows (`SeatbeltProfile.readableDotBrahma`: an item turn's sibling worktrees inside `.brahma/wt`), by their
-    /// resolved spelling, once each; the profile's baseline already denies every other entry of the scope's `denyRead` (the
-    /// homes, the protected paths, `.brahma` itself). A missing one is left out (nothing there to read).
+    /// profile re-allows (`SeatbeltProfile.readableDotBrahma`), or inside `.brahma/wt` (an item turn's sibling worktrees: since
+    /// C5b-8 `.brahma/wt` is no longer re-allowed whole, so `.brahma`'s hiding already covers them; the explicit deny is kept,
+    /// as the turn's settings keep it, so the two layers stay alike), by their resolved spelling, once each; the profile's
+    /// baseline already denies every other entry of the scope's `denyRead` (the homes, the protected paths, `.brahma` itself).
+    /// A missing one is left out (nothing there to read).
     static func localPolicyPlaces(_ scope: SandboxScope, workspace: URL) throws
         -> (writable: [Place], readable: [Place], denyRead: [Place], hiddenReads: [Place]) {
         var seen = Set<String>()
         let writable = ([scope.cwd] + scope.writable).filter { seen.insert(SandboxPath.key($0.path)).inserted }
-        let reallowed = SeatbeltProfile.readableDotBrahma.map { workspace.appending(path: ".brahma/\($0)").path }
+        let reallowed = (SeatbeltProfile.readableDotBrahma + ["wt"]).map { workspace.appending(path: ".brahma/\($0)").path }
         var seenDeny = Set<String>()
         let denies = scope.denyRead.map(\.resolvedForSandbox)
             .filter { d in reallowed.contains { SandboxPath.isInside(d.path, $0) && SandboxPath.key(d.path) != SandboxPath.key($0) } }

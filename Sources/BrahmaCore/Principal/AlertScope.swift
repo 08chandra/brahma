@@ -16,6 +16,9 @@ public enum GlobalAlert: String, Sendable, CaseIterable {
     /// The installed Claude Code itself (its settings, its init line, the models it bills, its plan): the same CLI runs
     /// every company's turns, and its alerts resolve when the doctor passes.
     case cli
+    /// The taint-hold records (Plan C Ruling 23), shared by every company: while they cannot be read no turn, merge or release
+    /// starts in any company (merged from Plan C, FW-B1).
+    case taintHolds
 }
 
 /// Who an engine alert is for (`EngineAlerts.raise`, required): one company, or every company for a named engine-wide reason.

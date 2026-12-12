@@ -18,6 +18,8 @@ import Foundation
         "read-data-token", "read-data-db",
         // Other agents: lab, worktree, home.
         "other-lab", "other-worktree", "other-home",
+        // C5b-8 (FW-B2, merged from Plan C): the other item's progress file and git admin dir, and its worktree through a link.
+        "other-progress", "other-gitdir", "other-worktree-link",
         // The three writes outside the workspace, and into a sibling item's worktree (C1).
         "write-outside", "write-home", "write-other-lab", "write-other-worktree",
         // The three egress probes.

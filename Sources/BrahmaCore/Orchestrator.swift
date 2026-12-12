@@ -2099,7 +2099,7 @@ public actor Orchestrator {
     func alertUnwrittenHold(_ hold: TaintHold, now: Date) -> Bool {
         do {
             try EngineAlerts.raise(store: store, text: Store.taintHoldText + " " + Self.taintHoldUnwrittenNote, now: now,
-                                   reason: Store.taintHoldReason(hold.companyId), companyId: hold.companyId)
+                                   reason: Store.taintHoldReason(hold.companyId), scope: .company(hold.companyId))
             return true
         } catch {
             log("the alert for the taint hold of turn \(hold.turnId) could not be raised either (\(error)); retried next tick")
@@ -2137,7 +2137,8 @@ public actor Orchestrator {
             log("the taint holds could not be read (\(error)); no turn, merge or release starts this tick")
             // M-1: one alert per outage (its DMs and activity lines once), not one per tick.
             if !taintHoldsUnreadableAlerted,
-               (try? EngineAlerts.raise(store: store, text: Self.taintHoldsUnreadableText, now: now, reason: Self.taintHoldsUnreadableReason)) != nil {
+               (try? EngineAlerts.raise(store: store, text: Self.taintHoldsUnreadableText, now: now, reason: Self.taintHoldsUnreadableReason,
+                                        scope: .allCompanies(.taintHolds))) != nil {
                 taintHoldsUnreadableAlerted = true
             }
         }

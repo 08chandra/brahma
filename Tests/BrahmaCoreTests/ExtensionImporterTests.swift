@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// The decomposing importer (Task 5a, skill-only): what each source becomes in staging, and the notices it leaves.
 @Suite(.scratch) struct ExtensionImporterTests {
@@ -228,8 +229,9 @@ import Foundation
         let call = try #require(runner.programCalls.first)
         #expect(call.arguments.first == "/usr/bin/unzip" && call.arguments.dropFirst().first == "-p", "\(call.arguments)")
         #expect(call.policy.network == .none); #expect(!call.policy.toolchain)
-        try #require(call.policy.writable.count == 1); #expect(call.policy.writable[0].lastPathComponent == "out")
-        #expect(call.policy.writable[0].path.contains("/extensions/staging/"), "\(call.policy.writable[0].path)")
+        try #require(call.policy.writable.count == 1)
+        #expect(URL(fileURLWithPath: call.policy.writable[0]).lastPathComponent == "out")
+        #expect(call.policy.writable[0].contains("/extensions/staging/"), "\(call.policy.writable[0])")
         #expect(call.stdoutCap == ExtensionLimits.maxBytes)
         #expect(!FileManager.default.fileExists(atPath: staged.dir.appending(path: ".unzip").path))
         #expect(!FileManager.default.fileExists(atPath: staged.dir.appending(path: ".zipread").path))
