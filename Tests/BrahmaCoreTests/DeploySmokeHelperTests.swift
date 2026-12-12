@@ -211,6 +211,28 @@ import Darwin
         #expect(fx.http.requests.isEmpty)
     }
 
+    /// S9b fix round 2: a HEAD carries no body (`--head` with `--data-binary` is curl's exit 2): `SmokeRequest.isValid`
+    /// and the helper's `LoopbackRequest.problem` refuse one, the argv never has body args for a HEAD, and a stored HEAD
+    /// with a body is sent without it.
+    @Test func headCarriesNoBody() async throws {
+        #expect(!SmokeRequest(method: "HEAD", path: "/", body: "{}").isValid)
+        #expect(SmokeRequest(method: "HEAD", path: "/").isValid && SmokeRequest(method: "POST", path: "/", body: "{}").isValid)
+        #expect(throws: (any Error).self) { try SmokeRequest.parse("HEAD / {\"a\":1}") }
+        let head = LoopbackRequest(method: "HEAD", path: "/", body: "{}", timeoutMs: 10_000)
+        #expect(head.problem == "a HEAD request carries no body")
+        let args = HTTPSProbeArgs(curl: "/usr/bin/curl", proxyPort: 51_000, host: "lumen.pages.dev", requests: [head])
+        let argv = HTTPSProbeOp.argv(args, request: head, index: 0, callDir: "/c")
+        #expect(argv.contains("--head") && !argv.contains("--data-binary") && !argv.contains("-H"), "\(argv)")
+        guard case .refused = HTTPSProbeOp.run(args, callDir: "/nonexistent").0 else { Issue.record("a HEAD with a body ran"); return }
+        let probes = Seen<HTTPSProbeArgs>()
+        let http = FakeHTTPProbe([FakeHTTPProbe.ok(200)])
+        let (ok, results) = await DeploySmoke.run(base: URL(string: "https://lumen.pages.dev")!, requests: [SmokeRequest(method: "HEAD", path: "/", body: "{}")],
+                                                  expectText: nil, transport: .https(host: "lumen.pages.dev"),
+                                                  via: try SmokeHelper.test(http: http, onHTTPS: { probes.add($0) }), sleep: { _ in })
+        #expect(ok, "\(results)")
+        #expect(probes.all.first?.requests.first?.body == nil && http.requests.first?.body == nil)
+    }
+
     /// S9b fix round 1: a build whose runner sweeps its run (Seatbelt) but reported no sweep is not staged (fail closed):
     /// nothing is uploaded or deployed.
     @Test func sweepingBuildWithNoReportIsNotStaged() async throws {

@@ -102,8 +102,9 @@ public enum DeploySmoke {
         var sent: [(index: Int, url: URL)] = []
         for (i, u) in urls.enumerated() { if let u { sent.append((i, u)) } }
         let timeoutMs = PreviewLoopback.millis(requestTimeout)
-        let requests = sent.map { LoopbackRequest(method: list[$0.index].method, path: PreviewLoopback.target($0.url), body: list[$0.index].body,
-                                                  timeoutMs: timeoutMs) }
+        // S9b fix round 2: a HEAD is sent without a body (a stored one is dropped; `SmokeRequest.isValid` refuses new ones).
+        let requests = sent.map { LoopbackRequest(method: list[$0.index].method, path: PreviewLoopback.target($0.url),
+                                                  body: list[$0.index].method == "HEAD" ? nil : list[$0.index].body, timeoutMs: timeoutMs) }
         var answers: [Int: (response: LoopbackResponse, body: String)] = [:]
         var failure: String?
         if !requests.isEmpty {

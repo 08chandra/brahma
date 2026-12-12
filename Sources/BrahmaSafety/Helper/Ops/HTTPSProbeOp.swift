@@ -125,7 +125,8 @@ public enum HTTPSProbeOp {
         var out = ["-q", "-sS", "--globoff", "--proto", "=https", "--max-redirs", "0", "--max-time", String(seconds),
                    "--proxy", "http://127.0.0.1:\(args.proxyPort)", "--noproxy", ""]
         out += request.method == "HEAD" ? ["--head"] : ["-X", request.method]
-        if request.body != nil { out += ["-H", "Content-Type: application/json", "--data-binary", "@\(callDir)/body-\(n)"] }
+        // S9b fix round 2: never a body with `--head` (curl's exit 2); `LoopbackRequest.problem` refuses one anyway.
+        if request.body != nil, request.method != "HEAD" { out += ["-H", "Content-Type: application/json", "--data-binary", "@\(callDir)/body-\(n)"] }
         out += ["-D", "\(callDir)/out/\(headersFile(n))", "https://\(args.host)\(request.path)"]
         return out
     }

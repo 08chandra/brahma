@@ -31,6 +31,8 @@ public struct LoopbackRequest: Codable, Sendable, Equatable {
         guard path.hasPrefix("/"), !path.hasPrefix("//") else { return "the path does not start with exactly one /" }
         guard path.utf8.count <= HelperLimits.LoopbackHTTP.pathBytes else { return "the path is over \(HelperLimits.LoopbackHTTP.pathBytes) bytes" }
         guard path.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) else { return "the path holds a space, a control or a non-ASCII byte" }
+        // S9b fix round 2: a HEAD carries no body (`httpsProbe`'s `--head` with `--data-binary` is curl's exit 2).
+        if method == "HEAD", body != nil { return "a HEAD request carries no body" }
         if let body, body.utf8.count > HelperLimits.LoopbackHTTP.requestBodyBytes {
             return "the body is over \(HelperLimits.LoopbackHTTP.requestBodyBytes) bytes"
         }

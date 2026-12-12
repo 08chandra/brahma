@@ -80,10 +80,12 @@ public struct SmokeRequest: Codable, Equatable, Sendable {
     }
 
     /// The one per-request rule set, whether the request was parsed from text or decoded from a tool call or the database:
-    /// an allowed method, a path that starts with exactly one `/`, a body of at most `bodyKept` characters, an expected
-    /// status 100–599, and no control character anywhere.
+    /// an allowed method, a path that starts with exactly one `/`, a body of at most `bodyKept` characters (none on a
+    /// `HEAD`: S9b fix round 2, curl refuses `--head` with a body), an expected status 100–599, and no control character
+    /// anywhere.
     public var isValid: Bool {
         guard Self.methods.contains(method), Self.isSmokePath(path), (body ?? "").count <= Self.bodyKept else { return false }
+        if method == "HEAD", body != nil { return false }
         if let expectStatus, !(100...599).contains(expectStatus) { return false }
         return ![method, path, body ?? ""].contains { $0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }
     }
