@@ -63,6 +63,11 @@ public enum HelperOp: String, Codable, Sendable, CaseIterable {
     /// The ops that read a worktree through the repository's git common dir: the only ones that may name an engine place
     /// (`PurposePlaces.helper(engine:)`, Ruling S7-R2; S7 fix re-review m2).
     public static let worktreeOps: Set<HelperOp> = [.worktreeDiff, .worktreeStatus, .worktreeCommit]
+
+    /// The ops that read no place of their subjects (spec §6.4.4: readable "— (helper binary only)"): a call names no target
+    /// and no engine place, so it needs no reach (Plan S Task S9: a preview whose setter is unconfirmed still has its
+    /// readiness answered, as it ran sandboxed before).
+    public static let placelessOps: Set<HelperOp> = [.loopbackHTTP, .httpsProbe]
 }
 
 /// Why the engine runs something under Seatbelt (spec §6.3.1). Exhaustive: a new purpose must be added here and decided in

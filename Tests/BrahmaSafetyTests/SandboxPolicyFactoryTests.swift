@@ -603,6 +603,16 @@ import Foundation
         guard case .refused = Self.decide(.helper(.selftest), try places(.selftest), principals: Self.engineSet, network: .loopback(0)) else {
             Issue.record("port 0 was taken"); return
         }
+        // S9: a placeless op needs no reach, whoever its subjects (an unconfirmed setter's preview included), and names no
+        // target.
+        for subjects in [Self.set([.unknown(reason: "ghost-agent")]), Self.sandboxedSet, Self.set([.owner(companyId: "c1")])] {
+            #expect(Self.sandboxed(Self.decide(.helper(.loopbackHTTP), try places(.loopbackHTTP), principals: subjects, network: .loopback(4100))) == http)
+            let named = PurposePlaces.helper(op: .loopbackHTTP, targets: [try t.place(t.ownLab)], call: try t.place(t.call), helperDir: try t.place(t.helperDir))
+            guard case .refused = Self.decide(.helper(.loopbackHTTP), named, principals: subjects, network: .loopback(4100),
+                                              reach: Self.agentReach(t, try t.place(t.workspace))) else {
+                Issue.record("a loopbackHTTP call named a target"); continue
+            }
+        }
         // Rendered deny-default (Ruling S8-R1) with no proxy: the one outbound port is the only network rule.
         let profile = SeatbeltProfile.render(try #require(http), baseline: Self.baseline, proxyPort: 9999)
         let lines = profile.split(separator: "\n").map(String.init)

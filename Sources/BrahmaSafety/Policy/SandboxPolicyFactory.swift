@@ -76,7 +76,14 @@ public enum SandboxPolicyFactory {
             guard engine.isEmpty || HelperOp.worktreeOps.contains(op) else {
                 return .refused("a \(purpose.name) call names no engine place (only the worktree ops read the git common dir)")
             }
-            if case .deny(let why) = inReach(targets, principals: principals, reach: reach, baseline: baseline) { return .refused(why) }
+            if HelperOp.placelessOps.contains(op) {
+                // S9: a placeless op reads none of its subjects' places, so it needs no reach; it may name none, and a reach
+                // given must still be the set's own.
+                guard targets.isEmpty else { return .refused("a \(purpose.name) call reads no place of its subjects") }
+                if let reach, reach.subjects != principals { return .refused("the reach given was not built for the helper call's subjects") }
+            } else if case .deny(let why) = inReach(targets, principals: principals, reach: reach, baseline: baseline) {
+                return .refused(why)
+            }
             let decidedNetwork: SandboxNetwork
             switch helperNetwork(op, network) {
             case .allow(let decided, _): decidedNetwork = decided
