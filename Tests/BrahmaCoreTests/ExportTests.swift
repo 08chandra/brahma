@@ -302,6 +302,26 @@ import GRDB
         #expect(try f.vault.value(companyId: f.acme.id, name: "STRIPE_KEY") == value)
         #expect(CompanyExporter.globalTables.contains("turnCredential"))
     }
+
+    /// Task 10 fix round 1 (X8-55): the engine's learned GitHub login and the credential generation are this machine's (they
+    /// name the token the engine holds here): an export empties both; a restore keeps the live machine's (`RestoreCarry`).
+    @Test func exportEmptiesTheEngineGitHubLogin() throws {
+        let f = try Fixture()
+        try f.env.store.recordGitHubLogin(companyId: f.acme.id, repo: "acme/app", login: "engine-bot-should-not-travel",
+                                          now: Date(timeIntervalSince1970: 1_781_107_200))
+        try f.env.store.writer.write { db in
+            try db.execute(sql: "INSERT INTO githubCredentialGeneration (companyId, generation) VALUES (?, 7)", arguments: [f.acme.id])
+        }
+        let result = try f.export(f.acme)
+        let queue = try BackupService.openForReading(result.database)
+        #expect(try queue.read { db in try Int.fetchOne(db, sql: "SELECT count(*) FROM githubCompanyLogin") } == 0)
+        #expect(try queue.read { db in try Int.fetchOne(db, sql: "SELECT count(*) FROM githubCredentialGeneration") } == 0)
+        try queue.close()
+        #expect(try SecretLeak.findings(of: "engine-bot-should-not-travel", under: result.directory).isEmpty)
+        // The live database keeps both.
+        #expect(try f.env.store.githubLogin(companyId: f.acme.id, repo: "acme/app") == "engine-bot-should-not-travel")
+        #expect(try f.env.store.githubCredentialGeneration(companyId: f.acme.id) == 7)
+    }
 }
 
 enum SecretLeak {

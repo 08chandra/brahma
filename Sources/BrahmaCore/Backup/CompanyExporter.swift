@@ -34,6 +34,9 @@ public enum CompanyExporter {
         "sandboxCanary", "engineStop", "pushLog", "restoreEvent",
         // Ruling X8-49 (f): the retired repository-keyed engine login (no company column; never travels).
         "githubLogin",
+        // Task 10 fix round 1 (X8-55): the engine's login learned with this machine's token, and the credential generation it
+        // was learned under, are this machine's; a restore keeps the live machine's (`RestoreCarry`).
+        "githubCompanyLogin", "githubCredentialGeneration",
     ]
 
     /// Trees copied from the company's data directory (`<home>/companies/<companyId>/`). The company's transcripts
