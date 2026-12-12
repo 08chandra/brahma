@@ -799,6 +799,8 @@ public actor Orchestrator {
             }
             dispatchTick(now: now, companies: companies, skipping: Set(reaped.map(\.itemId)), freeSlots: free, companyFree: companyFree)
         }
+        // DB-1: planner statistics, at the engine's first tick and then every 6 hours of wall time.
+        attempt { try store.optimizeIfDue(now: now) }
     }
 
     /// Starts the background redactor reload when one is due (never more than one at a time). Returns whether the redactor

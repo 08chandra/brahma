@@ -86,14 +86,20 @@ vC-changes
 vC-changes-quote
 vC-taint-hold
 vC-short-secret
+vDB1-hot-indexes
 # objects
 index accessRefusal_agent accessRefusal CREATE INDEX "accessRefusal_agent" ON "accessRefusal"("agentId", "createdActive")
 index activityEvent_company_id activityEvent CREATE INDEX "activityEvent_company_id" ON "activityEvent"("companyId", "id")
+index activityEvent_turn activityEvent CREATE INDEX activityEvent_turn ON activityEvent(turnId, id) WHERE turnId IS NOT NULL
 index artifact_publisher artifact CREATE INDEX "artifact_publisher" ON "artifact"("companyId", "publishedById", "createdAt")
 index ask_company_status ask CREATE INDEX "ask_company_status" ON "ask"("companyId", "status")
+index ask_company_updated ask CREATE INDEX ask_company_updated ON ask(companyId, updatedAt, id)
+index ask_pending_owner ask CREATE INDEX ask_pending_owner ON ask(createdAt) WHERE status = 'pendingOwner' AND pushedAt IS NULL
 index broadcastLog_sender_created broadcastLog CREATE INDEX "broadcastLog_sender_created" ON "broadcastLog"("senderId", "createdAt")
+index channelMember_member channelMember CREATE INDEX channelMember_member ON channelMember(member)
 index diffComment_item diffComment CREATE INDEX "diffComment_item" ON "diffComment"("companyId", "itemId")
 index gateRequest_pending gateRequest CREATE INDEX "gateRequest_pending" ON "gateRequest"("status", "createdAt")
+index handoff_company_created handoff CREATE INDEX handoff_company_created ON handoff(companyId, createdAt, id)
 index handoff_item handoff CREATE INDEX "handoff_item" ON "handoff"("itemId", "createdAt")
 index inbox_agent_pending inboxItem CREATE INDEX "inbox_agent_pending" ON "inboxItem"("agentId", "deliveredTurnId")
 index itemFact_company itemFact CREATE INDEX "itemFact_company" ON "itemFact"("companyId", "completedAt")
@@ -111,6 +117,7 @@ index memoryRead_doc memoryRead CREATE INDEX "memoryRead_doc" ON "memoryRead"("c
 index memoryShadowPending_company memoryShadowPending CREATE INDEX "memoryShadowPending_company" ON "memoryShadowPending"("companyId")
 index memoryShadow_company memoryShadow CREATE INDEX "memoryShadow_company" ON "memoryShadow"("companyId")
 index mergeBatch_company mergeBatch CREATE INDEX "mergeBatch_company" ON "mergeBatch"("companyId", "step", "number")
+index mergeRequest_item mergeRequest CREATE INDEX mergeRequest_item ON mergeRequest(itemId, status)
 index mergeRequest_queue mergeRequest CREATE INDEX "mergeRequest_queue" ON "mergeRequest"("companyId", "status", "number")
 index mergeRun_request mergeRun CREATE INDEX "mergeRun_request" ON "mergeRun"("requestId")
 index messageRef_backlinks messageRef CREATE INDEX "messageRef_backlinks" ON "messageRef"("companyId", "kind", "refId")
@@ -123,6 +130,7 @@ index orgVacancy_company orgVacancy CREATE INDEX "orgVacancy_company" ON "orgVac
 index orgVacancy_company_handle orgVacancy CREATE UNIQUE INDEX "orgVacancy_company_handle" ON "orgVacancy"("companyId", "handle")
 index ownerDigest_company ownerDigest CREATE INDEX "ownerDigest_company" ON "ownerDigest"("companyId", "periodEnd")
 index ownerNotice_undelivered ownerNotice CREATE INDEX "ownerNotice_undelivered" ON "ownerNotice"("deliveredAt", "id")
+index ownerNotice_unpushed ownerNotice CREATE INDEX ownerNotice_unpushed ON ownerNotice(id) WHERE pushedAt IS NULL
 index previewDemo_sprint previewDemo CREATE INDEX "previewDemo_sprint" ON "previewDemo"("sprintId")
 index previewState_company previewState CREATE INDEX previewState_company ON previewState(companyId)
 index previewState_port previewState CREATE INDEX previewState_port ON previewState(port)
@@ -131,7 +139,9 @@ index refRead_canonical refRead CREATE INDEX "refRead_canonical" ON "refRead"("c
 index resource_created resource CREATE INDEX "resource_created" ON "resource"("companyId", "createdAt")
 index resource_parent resource CREATE INDEX "resource_parent" ON "resource"("companyId", "parentId")
 index reviewAudit_company reviewAudit CREATE INDEX "reviewAudit_company" ON "reviewAudit"("companyId", "auditedAt")
+index secretUse_open secretUse CREATE INDEX secretUse_open ON secretUse(itemId) WHERE endedAt IS NULL
 index shareLeaseItem_ref shareLeaseItem CREATE INDEX "shareLeaseItem_ref" ON "shareLeaseItem"("companyId", "kind", "ref")
+index showRequest_open showRequest CREATE INDEX showRequest_open ON showRequest(target, status, createdAt)
 index showRequest_status showRequest CREATE INDEX "showRequest_status" ON "showRequest"("companyId", "status")
 index sprint_ask sprint CREATE INDEX "sprint_ask" ON "sprint"("askId")
 index sprint_company_status sprint CREATE INDEX "sprint_company_status" ON "sprint"("companyId", "status")
@@ -144,15 +154,22 @@ index turnCredential_hash turnCredential CREATE INDEX "turnCredential_hash" ON "
 index turnTranscript_agent turnTranscript CREATE INDEX "turnTranscript_agent" ON "turnTranscript"("companyId", "agentId", "capturedAt")
 index turnTranscript_session turnTranscript CREATE INDEX "turnTranscript_session" ON "turnTranscript"("sessionId", "capturedAt")
 index turn_agent_started turn CREATE INDEX "turn_agent_started" ON "turn"("agentId", "startedAt")
+index turn_company_started turn CREATE INDEX turn_company_started ON turn(companyId, startedAt)
 index turn_item turn CREATE INDEX "turn_item" ON "turn"("itemId")
 index turn_session turn CREATE INDEX "turn_session" ON "turn"("sessionId")
 index ultraReservation_ask ultraReservation CREATE INDEX "ultraReservation_ask" ON "ultraReservation"("askId")
 index ultraReservation_company ultraReservation CREATE INDEX "ultraReservation_company" ON "ultraReservation"("companyId", "createdAt")
+index verificationRun_company_created verificationRun CREATE INDEX verificationRun_company_created ON verificationRun(companyId, createdAt)
+index verificationRun_company_item verificationRun CREATE INDEX verificationRun_company_item ON verificationRun(companyId, itemId)
 index verificationRun_item verificationRun CREATE INDEX "verificationRun_item" ON "verificationRun"("itemId")
 index verificationRun_status verificationRun CREATE INDEX "verificationRun_status" ON "verificationRun"("status")
 index workItemDependency_on workItemDependency CREATE INDEX "workItemDependency_on" ON "workItemDependency"("dependsOnId")
+index workItemEvent_company_id workItemEvent CREATE INDEX workItemEvent_company_id ON workItemEvent(companyId, id)
 index workItemEvent_item workItemEvent CREATE INDEX "workItemEvent_item" ON "workItemEvent"("itemId", "id")
+index workItem_company_created workItem CREATE INDEX workItem_company_created ON workItem(companyId, createdAt, id)
+index workItem_company_number workItem CREATE INDEX workItem_company_number ON workItem(companyId, number)
 index workItem_company_status workItem CREATE INDEX "workItem_company_status" ON "workItem"("companyId", "status")
+index workItem_reviewer workItem CREATE INDEX workItem_reviewer ON workItem(reviewerId, status) WHERE reviewerId IS NOT NULL
 index workItem_sprint workItem CREATE INDEX "workItem_sprint" ON "workItem"("sprintId")
 index workLease_agent workLease CREATE INDEX "workLease_agent" ON "workLease"("agentId")
 index workNotice_agent_pending workNotice CREATE INDEX "workNotice_agent_pending" ON "workNotice"("agentId", "deliveredTurnId")
