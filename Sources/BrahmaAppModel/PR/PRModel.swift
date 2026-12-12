@@ -190,10 +190,12 @@ public enum PRText {
     /// The hosts a PR or origin link may open in the browser.
     static let browsableHosts: Set<String> = ["github.com", "linear.app"]
 
-    /// `raw` as a link to open, only when it is an `https` URL on `browsableHosts` and its gated text is the URL itself.
+    /// `raw` as a link to open, only when it is an `https` URL whose host is exactly one of `browsableHosts` (no trailing dot,
+    /// no look-alike), on the default port (Task 10 fix round 1, X8-52: no `:port` at all), with no user or password, and its
+    /// gated text is the URL itself.
     static func link(_ raw: String?, shown: String?) -> URL? {
         guard let raw, let shown, shown == raw, let url = URL(string: raw), url.scheme == "https", let host = url.host?.lowercased(),
-              browsableHosts.contains(host), url.user == nil, url.password == nil else { return nil }
+              browsableHosts.contains(host), url.port == nil, url.user == nil, url.password == nil else { return nil }
         return url
     }
 

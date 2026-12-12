@@ -173,4 +173,21 @@ import Foundation
         #expect(!ItemPRLines.make(item: own, landing: nil, gate: gate).external)
         #expect(ItemPRLines.make(item: own, landing: nil, gate: gate).isEmpty)
     }
+
+    /// Task 10 fix round 1 (X8-52): a link opens only for an `https` URL whose host is exactly github.com or linear.app, on the
+    /// default port, with no user or password. Look-alikes (a longer host, a user part, a trailing dot, punycode), another
+    /// port and plain http stay text.
+    @Test func linkOpensOnlyExactHostsOnTheDefaultPort() {
+        func opens(_ raw: String) -> Bool { PRText.link(raw, shown: raw) != nil }
+        #expect(opens("https://github.com/acme/app/pull/12"))
+        #expect(opens("https://linear.app/acme/issue/ENG-1"))
+        for bad in ["https://github.com.evil.com/acme/app/pull/12", "https://github.com@evil.com/acme/app",
+                    "https://evil.com@github.com/acme/app", "https://linear.app./acme/issue/ENG-1", "https://github.com./acme/app",
+                    "https://xn--gthub-n4a.com/acme/app", "https://github.com:444/acme/app/pull/12", "https://github.com:443/acme/app",
+                    "http://github.com/acme/app/pull/12", "https://user:pw@github.com/acme/app"] {
+            #expect(!opens(bad), "\(bad)")
+        }
+        // Shown text other than the URL itself never opens.
+        #expect(PRText.link("https://github.com/acme/app", shown: "https://github.com/acme/other") == nil)
+    }
 }
