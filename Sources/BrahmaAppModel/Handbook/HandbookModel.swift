@@ -77,7 +77,11 @@ public final class HandbookModel {
 
     private func setGate(_ known: [(name: String, value: String)]?) {
         let new = known.map { GlobalSearch.TextGate(knownValues: $0) }
-        if new?.identity != gate?.identity || (new == nil) != (gate == nil) { gate = new }
+        switch (new, gate) {
+        case (nil, nil): return
+        case let (new?, old?) where new.sameValues(as: old): return
+        default: gate = new
+        }
     }
 
     /// Ruling FW-B6-10 (N2): the Handbook search's words when the stored values can't be read (no result can be checked).

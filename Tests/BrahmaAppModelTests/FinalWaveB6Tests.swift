@@ -1073,6 +1073,26 @@ import Observation
         #expect(doc.hit.ref.contains(Self.shortSlug))
         #expect(HandbookPresentation.shown(doc.hit.ref, gate: GlobalSearch.TextGate(knownValues: known)) == RefBodies.withheldText)
     }
+
+    // MARK: Ruling FW-B6-11 (2): no public API returns a value-derived hash
+
+    @Test func gateExposesNoValueDerivedHash() throws {
+        let a = GlobalSearch.TextGate(knownValues: [("K", Self.searchValue)])
+        let b = GlobalSearch.TextGate(knownValues: [("K", Self.searchValue)])
+        let c = GlobalSearch.TextGate(knownValues: [("K", Self.searchValue + "x")])
+        #expect(a.sameValues(as: b) && !a.sameValues(as: c))
+        // The memo key is salted per process: not the plain hash of the values.
+        #expect(a.fingerprint != StableHash.fnv1a64(a.expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}")))
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let src = try String(contentsOf: root.appendingPathComponent("Sources/BrahmaCore/Show/GlobalSearch.swift"), encoding: .utf8)
+        let start = try #require(src.range(of: "public struct TextGate"))
+        let end = try #require(src.range(of: "// MARK: Candidates", range: start.upperBound..<src.endIndex))
+        for line in src[start.upperBound..<end.lowerBound].split(separator: "\n") where line.contains("public ") {
+            let l = line.lowercased()
+            #expect(!l.contains("identity") && !l.contains("fingerprint") && !l.contains("hash"), Comment(rawValue: String(line)))
+        }
+    }
+
 }
 
 /// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.
