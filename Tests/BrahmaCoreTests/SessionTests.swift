@@ -312,7 +312,7 @@ import GRDB
         try s.dm(s.eng); try await s.cycle()
         let rs = s.requests("eng-1")
         #expect(rs[0].appendSystemPrompt == rs[1].appendSystemPrompt)
-        #expect(rs[0].appendSystemPrompt == a)
+        #expect(rs[0].appendSystemPrompt?.text == a)
         #expect(rs[1].prompt.contains("@another"), "the roster rides in the digest")
     }
 

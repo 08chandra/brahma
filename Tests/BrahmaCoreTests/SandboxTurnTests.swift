@@ -165,7 +165,7 @@ private func value(_ a: [String], _ flag: String) -> String? { a.firstIndex(of: 
         #expect(settings.permissions?.deny?.contains("Read(/\(w.world.paths.home.path)/**)") == true)
         let path = try #require(r.settingsFilePath)
         #expect((try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int) == 0o600)
-        #expect(!(r.appendSystemPrompt ?? "").contains(RolePrompt.sandboxLine))
+        #expect(!(r.appendSystemPrompt?.text ?? "").contains(RolePrompt.sandboxLine))
     }
 
     @Test func linkedOwnPlaceFailsTheTurnAlertsAndIsRepaired() async throws {

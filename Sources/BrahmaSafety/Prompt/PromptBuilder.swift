@@ -199,8 +199,17 @@ enum PromptText {
 
     /// `\r\n` and a lone `\r` are newlines.
     static func normalizedNewlines(_ text: String) -> String {
-        guard text.contains("\r") else { return text }
-        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        // By scalar: `\r\n` is one Character, so `contains("\r")` would never see it.
+        guard text.unicodeScalars.contains("\r") else { return text }
+        var out = String.UnicodeScalarView()
+        var afterCR = false
+        for s in text.unicodeScalars {
+            if s == "\r" { out.append("\n"); afterCR = true; continue }
+            if s == "\n", afterCR { afterCR = false; continue }
+            afterCR = false
+            out.append(s)
+        }
+        return String(out)
     }
 
     /// Hidden characters as markers; `keepBreaks` keeps newlines and tabs, else both become spaces.
