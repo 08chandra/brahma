@@ -91,6 +91,120 @@ import GRDB
         }
     }
 
+    /// Final wave B1, controller Ruling 23: a tainted holder turn whose end can't record its taint (every taint write fails:
+    /// the commits, the fail-closed marker and the held-item mark) holds its company: one owner alert, no new turn of the
+    /// company starts, and the record is retried every tick; once the writes work again the retry records the turn's commits,
+    /// the hold lifts, the alert resolves and turns run again. The owner can clear a hold too (the principal; refused in agent
+    /// mode).
+    @Test func unrecordedTurnTaintHoldsTheCompany() async throws {
+        let h = try Holder()
+        let (store, engId, wt) = (h.store, h.eng.id, h.worktree(h.item))
+        let shas = ShaBox()
+        store.refHooks.setFailTaintRecords(true)
+        defer { store.refHooks.setFailTaintRecords(false); store.refHooks.setAfterTurnTaintRecord(nil) }
+        // Re-review M-2: held the instant the record fails, before the turn's end awaits anything.
+        let latched = ShaBox(), orchestrator = h.world.orchestrator
+        store.refHooks.setAfterTurnTaintRecord { for c in orchestrator.taintHoldLatch.companies { latched.append(c) } }
+        try await h.turn {
+            try store.markTainted(agentId: engId, source: "docs.swift.org")
+            shas.append(try Holder.commit(wt, "src/a.ts", "a\n"))
+        }
+        let cId = h.company.id
+        #expect(latched.all == [cId], "the company was not held the instant its taint record failed")
+        #expect(try h.rows().isEmpty, "nothing could be recorded")
+        #expect(try store.taintHeldCompanies() == [cId])
+        func alerts() throws -> [Ask] {
+            try store.writer.read { db in
+                try Ask.fetchAll(db, sql: "SELECT * FROM ask WHERE companyId = ? AND kind = 'engineAlert' AND subjectId = ?",
+                                 arguments: [cId, Store.engineAlertKey("taint-hold:\(cId)")])
+            }
+        }
+        #expect(try alerts().count == 1 && alerts().first?.status == .pendingOwner)
+        #expect(try alerts().first?.summary.contains("couldn't record taint after a turn — company held") == true)
+        // Held: another message to the holder starts no turn, and the hold stays while the writes fail (one alert).
+        let before = try h.turns().count
+        try h.world.dm(h.company, h.eng)
+        for _ in 0..<3 {
+            await h.world.orchestrator.tick()
+            try await h.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        }
+        #expect(try h.turns().count == before, "a held company started a turn")
+        #expect(try store.taintHeldCompanies() == [cId])
+        #expect(try alerts().count == 1)
+        // The writes work again: the next tick's retry records the commit and lifts the hold; the alert resolves.
+        store.refHooks.setFailTaintRecords(false)
+        await h.world.orchestrator.tick()
+        try await h.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        #expect(Set(try h.rows().map(\.sha)).isSuperset(of: shas.all), "the retry recorded the turn's commits")
+        #expect(try store.workItem(id: h.item.id)?.taintedOrigin == true)
+        #expect(try store.taintHeldCompanies().isEmpty)
+        #expect(try alerts().first?.status == .answered)
+        // Turns run again.
+        await h.world.orchestrator.tick()
+        try await h.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        #expect(try h.turns().count > before, "the hold did not lift")
+        // The owner's clear: needs the principal, refused in agent mode; lifts a recorded hold.
+        let hold = TaintHold(turnId: "t-held", companyId: cId, agentId: engId, heldAtStart: [:], heldItemsAtStart: [], leasedItemId: nil,
+                             source: "docs.swift.org", markItems: false, createdAt: h.world.clock.now)
+        try store.holdForTaint(hold, now: h.world.clock.now)
+        try store.holdForTaint(hold, now: h.world.clock.now)
+        #expect(try alerts().filter { $0.status == .pendingOwner }.count == 1, "one alert per company")
+        let owner = try OwnerPrincipal.mint()
+        #if DEBUG
+        OwnerPrincipal.simulatingAgentProcess {
+            #expect(throws: WorkError.self) { try store.clearTaintHolds(companyId: cId, now: h.world.clock.now, owner: owner) }
+        }
+        #endif
+        #expect(try store.taintHeldCompanies() == [cId])
+        #expect(try store.clearTaintHolds(companyId: cId, now: h.world.clock.now, owner: owner) == 1)
+        #expect(try store.taintHeldCompanies().isEmpty)
+    }
+
+    /// FW-B1 fix round 1 (3), Ruling 23: when the hold's own row can't be written either, the company is still held (in the
+    /// engine's memory), the owner is alerted at once (one alert), and the row is written again every tick; once it is written
+    /// the hold carries on as a recorded one and lifts when the retry succeeds.
+    @Test func unwrittenTaintHoldHoldsAlertsAndIsWrittenLater() async throws {
+        let h = try Holder()
+        let (store, engId, wt) = (h.store, h.eng.id, h.worktree(h.item))
+        store.refHooks.setFailTaintRecords(true)
+        store.refHooks.setFailTaintHoldWrite(true)
+        defer { store.refHooks.setFailTaintRecords(false); store.refHooks.setFailTaintHoldWrite(false) }
+        try await h.turn {
+            try store.markTainted(agentId: engId, source: "docs.swift.org")
+            _ = try Holder.commit(wt, "src/a.ts", "a\n")
+        }
+        let cId = h.company.id
+        func alerts() throws -> [Ask] {
+            try store.writer.read { db in
+                try Ask.fetchAll(db, sql: "SELECT * FROM ask WHERE companyId = ? AND kind = 'engineAlert' AND subjectId = ?",
+                                 arguments: [cId, Store.engineAlertKey("taint-hold:\(cId)")])
+            }
+        }
+        #expect(try store.taintHeldCompanies().isEmpty, "the row could not be written")
+        #expect(try alerts().count == 1 && alerts().first?.status == .pendingOwner, "the owner was not alerted")
+        // Held in memory: no turn starts while the row keeps failing.
+        let before = try h.turns().count
+        try h.world.dm(h.company, h.eng)
+        for _ in 0..<2 {
+            await h.world.orchestrator.tick()
+            try await h.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        }
+        #expect(try h.turns().count == before, "a company held in memory started a turn")
+        // The row can be written again: the next tick writes it; still one alert.
+        store.refHooks.setFailTaintHoldWrite(false)
+        await h.world.orchestrator.tick()
+        try await h.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        #expect(try store.taintHeldCompanies() == [cId])
+        #expect(try alerts().count == 1)
+        #expect(try h.turns().count == before)
+        // The records can be written: the retry lifts the hold.
+        store.refHooks.setFailTaintRecords(false)
+        await h.world.orchestrator.tick()
+        try await h.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        #expect(try store.taintHeldCompanies().isEmpty)
+        #expect(try alerts().first?.status == .answered)
+    }
+
     @Test func taintedSnapshotTaintsReader() throws {
         let cf = try CollabFixture()
         try cf.store.markTainted(agentId: cf.fx.eng1.id, source: "docs.swift.org")
@@ -183,7 +297,7 @@ import GRDB
             try store.requestFreshSession(agentId: engId)
         }
         let turns = try h.turns()
-        #expect(turns.count == 2)
+        try #require(turns.count == 2)
         #expect(turns[0].taintedAt != nil && turns[1].taintedAt == nil)
         let rows = try h.rows()
         #expect(Set(rows.map(\.sha)) == Set(shas.all))
@@ -200,6 +314,7 @@ import GRDB
         }
         #expect(try h.turns().last?.taintedAt == nil)
         #expect(try h.rows().count == 2)
+        try #require(shas.all.count > 2)
         #expect(!(try h.rows().contains { $0.sha == shas.all[2] }))
         let clean = try #require(try h.lastMessage())
         #expect(clean.text == "pushed three" && !clean.fromTaintedSession && clean.taintSource == nil)
@@ -1073,7 +1188,7 @@ import GRDB
         let first = try #require(try alerts().first)
         #expect(try alerts().count == 1 && first.status == .pendingOwner)
         // The owner answers it while the branch is still broken: this break stays answered.
-        _ = try cf.store.acknowledge(askId: first.id)
+        _ = try cf.store.acknowledge(askId: first.id, owner: .test)
         try resolve()
         #expect(try alerts().count == 1)
         func markers() throws -> Int {
@@ -1095,7 +1210,7 @@ import GRDB
         try resolve()
         #expect(try alerts().count == 2 && alerts().filter { $0.status == .pendingOwner }.count == 1)
         // That one answered too: silent until the next clean read, then one more on the next break.
-        _ = try cf.store.acknowledge(askId: try #require(try alerts().last).id)
+        _ = try cf.store.acknowledge(askId: try #require(try alerts().last).id, owner: .test)
         try resolve()
         #expect(try alerts().count == 2)
         try heal()

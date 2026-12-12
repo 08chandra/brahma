@@ -138,14 +138,15 @@ import GRDB
     @Test func grantRowsText() async throws {
         let a = try await AccessWorld.make()
         let item = try a.w.item("Stripe hooks")
-        let g1 = try a.store.approveAccess(askId: try a.request(.webDomain, "docs.stripe.com").id, scope: .role, duration: .always, environment: a.env)
+        let g1 = try a.store.approveAccess(askId: try a.request(.webDomain, "docs.stripe.com").id, scope: .role, duration: .always, environment: a.env, owner: .test)
         let g2 = try a.store.approveAccess(askId: try a.request(.networkDomain, "api.stripe.com", itemId: item.id).id,
-                                           scope: .item, duration: .sprint, environment: a.env)
-        let g3 = try a.store.approveAccess(askId: try a.request(.webDomain, "docs.github.com").id, scope: .once, duration: .turn, environment: a.env)
+                                           scope: .item, duration: .sprint, environment: a.env, owner: .test)
+        let g3 = try a.store.approveAccess(askId: try a.request(.webDomain, "docs.github.com").id, scope: .once, duration: .turn, environment: a.env, owner: .test)
         _ = try a.store.consumeGrants(ids: [g1.id], turnId: "t-1", now: Date(timeIntervalSince1970: 1_800_000_000))
         await a.access.reload()
         let rows = a.access.grants
         #expect(rows.map(\.ref) == [g1.ref, g2.ref, g3.ref])
+        try #require(rows.count > 2)
         #expect(rows[0].kind == "web_domain" && rows[0].value == "docs.stripe.com" && rows[0].scopeText == "role engineer")
         #expect(rows[0].expiresText == "never" && rows[0].approvedBy == "owner")
         #expect(rows[0].uses == "1" && rows[0].lastUsed != "never")
@@ -162,15 +163,15 @@ import GRDB
 
     @Test func revokeHidesFromActive() async throws {
         let a = try await AccessWorld.make()
-        let grant = try a.store.approveAccess(askId: try a.request().id, scope: .agent, duration: .always, environment: a.env)
+        let grant = try a.store.approveAccess(askId: try a.request().id, scope: .agent, duration: .always, environment: a.env, owner: .test)
         await a.access.reload()
-        #expect(a.access.grants.count == 1)
+        try #require(a.access.grants.count == 1)
         #expect(a.access.revokeConfirmation(a.access.grants[0]) == "Revoke \(grant.ref)? It stops at the agent's next turn.")
         #expect(await a.access.revoke(number: grant.number))
         #expect(a.access.grants.isEmpty, "revoked grants leave the active list")
         a.access.showInactive = true
         await a.access.reload()
-        #expect(a.access.grants.count == 1)
+        try #require(a.access.grants.count == 1)
         #expect(!a.access.grants[0].isActive && a.access.grants[0].expiresText == "revoked by owner")
         #expect(try a.store.grants(companyId: a.w.company.id).isEmpty)
         // Revoking again is refused with the store's reason; the next good reload clears it.

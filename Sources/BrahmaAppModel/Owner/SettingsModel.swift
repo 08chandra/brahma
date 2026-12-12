@@ -213,8 +213,10 @@ public final class SettingsModel {
         guard let companyId else { return false }
         if let why = form.validate() { error = why; return false }
         guard let vault else { error = "No secrets vault is available in this app, so nothing was stored."; return false }
-        let (store, name, value, isTest) = (self.store, form.trimmedName, form.value, form.isTest)
-        let ok = await run("store the secret") { try store.setSecret(companyId: companyId, name: name, value: value, isTest: isTest, vault: vault) } != nil
+        let (store, name, value, isTest, short) = (self.store, form.trimmedName, form.value, form.isTest, form.protectShort && form.isShort)
+        let ok = await run("store the secret") {
+            try store.setSecret(companyId: companyId, name: name, value: value, isTest: isTest, protectShort: short, vault: vault)
+        } != nil
         await reload(keepingError: true)
         return ok
     }

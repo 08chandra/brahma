@@ -29,6 +29,9 @@ public struct RefHeader: Equatable, Sendable {
 public enum RefContent: Equatable, Sendable {
     case code(lines: [[CodeSpan]], firstLine: Int, highlight: LineRange?, hasHidden: Bool)
     case diff(DiffModel, live: Bool, updated: String?)
+    /// C6b: a live item diff in the OPENED tab — drawn from `AppModel.changes` (`ChangesTabModel`: the engine's live stream, gated per
+    /// yield, with the compare picker, split view, stops and review markers), never a one-shot parse.
+    case changes(key: String, compare: CompareMode)
     case file(FileBody, provenance: Provenance)
     case item(itemId: String)
     case ask(askId: String)
@@ -43,14 +46,24 @@ public enum RefContent: Equatable, Sendable {
     /// A `show` answer: the agent's note (gated), its claims with their citations, the refs, the citation verdict and who answered.
     /// `refNotes` are the agent's per-ref notes, gated as final strings (impersonation flagged, a value withholds the note); the refs
     /// themselves carry no `note` parameter.
-    case answer(note: String, claims: [Claim], refs: [WorkRef], refNotes: [String?], verified: Bool, by: String)
+    /// Ruling C7a-1: `concierge` is set only when the engine's concierge wrote the answer (its sender id), never from a name.
+    /// Item 27 (C7a M5): `refLabels` is one `RefChipLabel` per ref (gated final strings), what the chips show.
+    case answer(note: String, claims: [Claim], refs: [WorkRef], refNotes: [String?], verified: Bool, by: String, concierge: Bool, refLabels: [String])
     case unavailable(String)
 }
 
 public struct RefBody: Equatable, Sendable {
     public var header: RefHeader
     public var content: RefContent
-    public init(header: RefHeader, content: RefContent) { self.header = header; self.content = content }
+    /// Final wave B6 (item 18): the owner's SHARED / MENTIONED / READ BY footer (nil when it could not be read, or nothing shows).
+    public var footer: RefFooter?
+    /// Item 18: a Handbook page's revisions, newest first, for the picker (empty for any other kind).
+    public var revisions: [RefRevisionChoice] = []
+    /// Item 18: the MergeRow chips of an item's diff (its check, its merge request and where it stands).
+    public var mergeChips: [RefMergeChip] = []
+    /// Item 18: the note strip of the step shown, when a show answer opened it (gated; nil otherwise).
+    public var stepNote: String?
+    public init(header: RefHeader, content: RefContent, footer: RefFooter? = nil) { self.header = header; self.content = content; self.footer = footer }
 }
 
 /// What a render needs beyond the store: the owner's stored secret values (from the injected `AppModel.secretVault`, never the
@@ -101,8 +114,23 @@ public enum RefBodies {
         }.value
     }
 
-    /// `body(for:)`, synchronously (the caller is already off the main actor).
+    /// `body(for:)`, synchronously (the caller is already off the main actor). Final wave B6 (item 18): a body that drew something
+    /// carries the owner's footer, a Handbook page its revisions and an item's diff its MergeRow chips; reading any of them
+    /// failing leaves it out (never the body).
     public static func bodyNow(for resolved: ResolvedRef, store: Store, companyId: String, context ctx: RefRenderContext, via: String?) throws -> RefBody {
+        var body = try contentBody(for: resolved, store: store, companyId: companyId, context: ctx, via: via)
+        if case .unavailable = body.content { return body }
+        let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
+        let ref = resolved.ref
+        if let footer = try? footer(for: ref, store: store, companyId: companyId, ctx: ctx, gate: gate), !footer.isEmpty { body.footer = footer }
+        if case .kb = body.content { body.revisions = (try? kbRevisions(path: ref.id, store: store, companyId: companyId, ctx: ctx, gate: gate)) ?? [] }
+        if ref.kind == .diff, let key = ref.itemKey ?? (ref.id.isEmpty ? nil : ref.id) {
+            body.mergeChips = (try? mergeChips(itemKey: key, store: store, companyId: companyId, gate: gate)) ?? []
+        }
+        return body
+    }
+
+    static func contentBody(for resolved: ResolvedRef, store: Store, companyId: String, context ctx: RefRenderContext, via: String?) throws -> RefBody {
         let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
         guard resolved.visibility == .full, resolved.state != .purged else {
             return RefBody(header: RefHeader(title: "", subtitle: "", chips: [], actions: []), content: .unavailable(unavailableText))
@@ -135,16 +163,35 @@ public enum RefBodies {
                 let r = try render()
                 return try fileBody(r, resolved: resolved, header: header, ctx: ctx, gate: gate)
             case .diff:
+                // C6b: in the OPENED tab a live item diff is the changes model's (one stream, the read recorded here); the inspector
+                // and cards keep a one-shot render.
+                if via == Store.tabReadVia, !ref.id.isEmpty, let compare = CompareMode(ref: ref), compare.isLive {
+                    try read()
+                    // I-4 / M-3 / Ruling C6b-1: the static header keeps the resolver's UNCOMMITTED and TAINTED chips (never less than
+                    // that warning); once the model has a snapshot, `AppModel.liveOpenedBody` replaces them with the model's per yield
+                    // (LIVE/STALE, TAINTED with the gated reason, TRUNCATED, HIDDEN CHARACTERS).
+                    return RefBody(header: header(), content: .changes(key: ref.id, compare: compare))
+                }
                 let r = try render()
                 let live = ref.isWorktree && ref.params["snapshot"] == nil
-                let model = DiffModel.parse(patch: redacted(r.text ?? "", knownValues: ctx.knownValues))
-                return RefBody(header: header(hasHidden: model.hasHidden, live: live),
+                // Fix round 1 (I-1): drawn only when the engine's reading of the same patch agrees; never LIVE when refused.
+                guard var model = verifiedDiff(patch: redacted(r.text ?? "", knownValues: ctx.knownValues), gate: gate) else {
+                    return RefBody(header: header(), content: .unavailable(ChangesTabModel.unverifiedText))
+                }
+                // Final wave B3 (item 19, C7a m-3): the engine's cut (`SafeGit.maxDiffLines`, the resolver's `.tooLarge`) marks the
+                // model cut like the parse's own, and the header warns (TRUNCATED), not only the pane's grey note.
+                if resolved.state == .tooLarge { model.truncated = true }
+                return RefBody(header: header(chips: truncationChips(model), hasHidden: model.hasHidden, live: live),
                                content: .diff(model, live: live, updated: live ? "updated just now" : nil))
             case .commit:
                 let r = try render()
                 let text = redacted(r.text ?? "", knownValues: ctx.knownValues)
-                let model = DiffModel.parse(patch: text)
-                var h = header(hasHidden: model.hasHidden)
+                // Fix round 1 (I-1): verified against the engine's reading of the same text, else nothing of it is drawn.
+                guard var model = verifiedDiff(patch: text, gate: gate) else {
+                    return RefBody(header: header(), content: .unavailable(ChangesTabModel.unverifiedText))
+                }
+                if resolved.state == .tooLarge { model.truncated = true }  // item 19
+                var h = header(chips: truncationChips(model), hasHidden: model.hasHidden)
                 if let subject = text.split(separator: "\n", maxSplits: 1).first {
                     // The assembled string is what is gated (Ruling 55), never its parts.
                     h.subtitle = gate.final([String(subject), resolved.subtitle].filter { !$0.isEmpty }.joined(separator: " · "), max: SafeTitle.max)
@@ -165,9 +212,8 @@ public enum RefBodies {
                 }
                 let backlinks = try store.backlinks(companyId: companyId, ref: ref, reader: .owner)
                 try read()
-                var markdown = cut(view.text)
                 // I4: the renderer's plain-text projection is what the owner reads; a value it joins withholds the page whole.
-                if gate.holdsSecret(markdown) || gate.holdsSecret(String(SafeMarkdown.render(markdown).characters)) { markdown = withheldText }
+                let markdown = kbMarkdown(view.text, gate: gate)
                 return RefBody(header: header(hasHidden: InvisibleMarkers.holdsHidden(markdown)),
                                content: .kb(markdown: markdown, revision: String(view.revision), backlinks: backlinks))
             case .preview:
@@ -199,7 +245,7 @@ public enum RefBodies {
                     var m = m
                     let text = cut(m.text)
                     // I4: the text as the view shows it (verbatim, or its markdown projection) withheld whole when it holds a value.
-                    m.text = gate.holdsSecret(text) || gate.holdsSecret(String(SafeMarkdown.render(text).characters)) ? withheldText : text
+                    m.text = SafeMarkdown.holdsSecret(text, gate: gate) ? withheldText : text
                     return m
                 }
                 let root = clean(t.root), replies = t.replies.map(clean)
@@ -210,8 +256,8 @@ public enum RefBodies {
                 try read()
                 var chips: [RefChip] = []
                 if let tainted = model.taintedBy, let shown = gate.final(tainted.uppercased(), max: SafeTitle.max) { chips.append(RefChip(text: shown, tone: .warn)) }
-                return RefBody(header: header(chips: chips, hasHidden: model.liveDiff?.hasHidden ?? false, live: model.liveDiff != nil),
-                               content: .agentNow(model))
+                // Fix round 1 (I-1): the live diff's chips (LIVE among them) are the CHANGES model's, on the diff itself.
+                return RefBody(header: header(chips: chips), content: .agentNow(model))
             case .sprint, .fact:
                 guard let answer = try FactsResolver(store: store).answer(for: ref, companyId: companyId, reader: .owner, now: ctx.now, gate: gate) else {
                     return unavailable()
@@ -232,7 +278,8 @@ public enum RefBodies {
         let ext = r.ext.lowercased()
         let kind = ArtifactKind.from(ext: ext)
         let binary = r.data.prefix(OpenRefLimits.binarySniffBytes).contains(0)
-        let isCode = !binary && (kind == nil || kind == .code || kind == .text)
+        // Fix round 1 (I-2a): a ref with a line range is always code with its range (an `.html` file's lines too), never the page.
+        let isCode = !binary && (kind == nil || kind == .code || kind == .text || resolved.ref.range != nil)
         if isCode {
             // The bytes are the gate's (a pattern already redacted by `renderRef`).
             let text = String(decoding: r.data.prefix(maxTextBytes), as: UTF8.self)
@@ -323,18 +370,15 @@ public enum RefBodies {
         // M7: a note holding a value (as written, or in any spelling the gate checks) is withheld whole, as the engine does.
         let note = gate.holdsSecret(message.text) ? ShowLimits.withheldNote : message.text
         // I2: the per-ref notes (agent-written) gated as final strings, impersonation flagged; the refs lose the note parameter.
-        let sender = Sender.agent(message.senderId)
-        let refNotes: [String?] = refs.map { ref in
-            guard let raw = ref.params["note"], !raw.isEmpty else { return nil }
-            guard let shown = gate.final(raw, max: ShowLimits.refNoteMax, inert: true) else { return ShowLimits.withheldNote }
-            let flagged = OwnerImpersonation.flags(text: shown, sender: sender) ? OwnerImpersonation.digestPrefix + shown : shown
-            return gate.holdsSecret(flagged) ? ShowLimits.withheldNote : flagged
-        }
+        let refNotes = Self.refNotes(refs, senderId: message.senderId, gate: gate)
         let refs = refs.map(OpenedRef.stripped)
+        // Item 27 (C7a M5): the chips' labels, gated final strings (never the kind alone unless the canonical holds a value).
+        let refLabels = refs.map { RefChipLabel.text(for: $0, gate: gate) }
         let citation = CitationCheck.verify(note: note, refCount: refs.count)
         let verified = message.answerVerified ?? citation.verified
         let claims = citation.claims + citation.uncited.map { Claim(text: $0, cites: []) }
-        let concierge = message.senderId == ConciergeCaps.agentId || by == "Brahma"
+        // Ruling C7a-1: the engine's sender id alone says the concierge answered; a name (`@concierge-helper`, "Brahma") never does.
+        let concierge = message.senderId == ConciergeCaps.agentId
         let who = concierge ? "Brahma (concierge)" : by
         var chips: [RefChip] = []
         if !verified { chips.append(RefChip(text: "UNVERIFIED", tone: .warn)) }
@@ -347,7 +391,14 @@ public enum RefBodies {
         let shownTitle = title.flatMap { gate.final($0, max: SafeTitle.max) } ?? "answered"
         let header = RefHeader(title: shownTitle, subtitle: gate.final("from \(who)", max: SafeTitle.max) ?? "answer", chips: chips,
                                actions: [.copyRef, .shareTo, .askToExplain, .openInChat])
-        return RefBody(header: header, content: .answer(note: note, claims: claims, refs: refs, refNotes: refNotes, verified: verified, by: who))
+        return RefBody(header: header, content: .answer(note: note, claims: claims, refs: refs, refNotes: refNotes, verified: verified, by: who,
+                                                        concierge: concierge, refLabels: refLabels))
+    }
+
+    /// Ruling C7a-1: how a view names an answer's author — "Concierge" only when the engine's flag says so, else the author as
+    /// the engine wrote it (`@handle`).
+    public static func authorLabel(by: String, concierge: Bool) -> String {
+        concierge ? "Concierge" : by
     }
 
     // MARK: Agent now
@@ -358,9 +409,18 @@ public enum RefBodies {
         }
         let key = try store.leasedItemKey(companyId: companyId, agentId: agent.id, owner: ctx.owner)
         var liveDiff: DiffModel?
+        var liveChips: [RefChip] = []
+        var liveRefusal: String?
         if let key, let snapshot = try? store.changesSnapshot(companyId: companyId, key: key, compare: .main, reader: .owner,
                                                                knownValues: ctx.knownValues, now: ctx.now) {
-            liveDiff = DiffModel.parse(patch: redacted(snapshot.patch, knownValues: ctx.knownValues))
+            // Fix round 1 (I-1): the snapshot's own patch (gated by the engine), verified against its sections exactly as the
+            // CHANGES tab does, with that model's chips. R2-4 (final wave B3, item 15): the chips are built over the VERIFIED diff
+            // (nil when refused), so a refused live diff carries the refusal state and never LIVE.
+            let parsed = DiffModel.parse(patch: snapshot.patch, gate: gate)
+            let problem = ChangesTabModel.verify(parsed, paths: snapshot.sectionPaths, hunks: snapshot.sectionHunks)
+            let verified = AgentNowModel.verifiedLiveDiff(parsed, paths: snapshot.sectionPaths, hunks: snapshot.sectionHunks,
+                                                          chips: ChangesTabModel.chips(for: snapshot, diff: problem == nil ? parsed : nil, live: true, gate: gate))
+            (liveDiff, liveRefusal, liveChips) = (verified.diff, verified.refusal, verified.chips)
         }
         let turn = try store.lastTurn(agentId: agent.id)
         var stream: (turnId: String?, running: Bool, lines: [TurnStreamLine]) = (nil, false, [])
@@ -381,7 +441,53 @@ public enum RefBodies {
         return AgentNowModel(handle: "@\(agent.name)", role: gate.final(agent.role, max: SafeTitle.max) ?? "", state: AgentBadge.label(agent),
                              item: key, liveDiff: liveDiff, stream: stream, activity: activity,
                              usageShare: AgentNowModel.usageText(share: share), openRequests: requests,
-                             taintedBy: AgentNowModel.taintText(source: taint).flatMap { gate.final($0, max: SafeTitle.max) })
+                             taintedBy: AgentNowModel.taintText(source: taint).flatMap { gate.final($0, max: SafeTitle.max) },
+                             liveChips: liveChips, liveRefusal: liveRefusal)
+    }
+
+    /// Item 19 (C7a m-3): the warning chip of a diff cut by the engine or by the parse.
+    static func truncationChips(_ model: DiffModel) -> [RefChip] {
+        model.truncated ? [RefChip(text: "TRUNCATED", tone: .warn)] : []
+    }
+
+    /// Fix round 1 (I-1): a static diff or commit parsed for drawing only when the engine's identity of the same text
+    /// (`ChangesPatch.identity`: section paths, hunk starts and counts) agrees with the parse; nil (refused) otherwise. A parse
+    /// cut at `maxLines` is checked by `verifiedTruncated` (Ruling C7a-2) and shown marked truncated.
+    public static func verifiedDiff(patch: String, gate: GlobalSearch.TextGate, maxLines: Int = DiffModel.defaultMaxLines) -> DiffModel? {
+        let model = DiffModel.parse(patch: patch, gate: gate, maxLines: maxLines)
+        let engine = ChangesPatch.identity(patch)
+        if model.truncated { return verifiedTruncated(model, paths: engine.paths, hunks: engine.hunks) ? model : nil }
+        return ChangesTabModel.verify(model, paths: engine.paths, hunks: engine.hunks) == nil ? model : nil
+    }
+
+    /// Ruling C7a-2 (fail closed): a parse cut at its line cap covers a prefix of the engine's sections. Every section before the
+    /// cut must be the engine's whole (path, hunk starts and counts); in the cut section the path must be the engine's, every
+    /// hunk but the last must equal the engine's hunk at that index, and the last (partial) hunk must start on the engine's
+    /// lines with counts no greater than the engine's. Anything else is refused.
+    public static func verifiedTruncated(_ model: DiffModel, paths: [String], hunks: [[HunkSpan]]) -> Bool {
+        let n = model.files.count
+        guard n > 0, n <= paths.count, n <= hunks.count, model.files.map(\.path) == Array(paths.prefix(n)) else { return false }
+        let parsed = ChangesTabModel.spans(model)
+        guard Array(parsed.prefix(n - 1)) == Array(hunks.prefix(n - 1)) else { return false }
+        let cut = parsed[n - 1], engine = hunks[n - 1]
+        guard !cut.isEmpty else { return true }
+        guard cut.count <= engine.count, Array(cut.dropLast()) == Array(engine.prefix(cut.count - 1)) else { return false }
+        let last = cut[cut.count - 1], reference = engine[cut.count - 1]
+        return last.oldStart == reference.oldStart && last.newStart == reference.newStart
+            && last.old <= reference.old && last.new <= reference.new && last.shown <= reference.shown
+    }
+
+    /// Fix round 1 (M-3): the name Save As… suggests: the gated display title's last component, with every separator, control,
+    /// bidi and format character removed (never the agent's raw path); the kind when nothing is left; a leading dot kept off.
+    public static func saveName(title: String, kind: WorkRefKind) -> String {
+        let last = title.split(separator: "/").last.map(String.init) ?? ""
+        var out = String(String.UnicodeScalarView(last.unicodeScalars.filter { s in
+            !(s.properties.generalCategory == .control || s.properties.generalCategory == .format || InvisibleMarkers.isHidden(s)
+              || s == "/" || s == "\\" || s == ":")
+        })).trimmingCharacters(in: .whitespaces)
+        if out.isEmpty || out == "." || out == ".." { out = kind.rawValue }
+        if out.hasPrefix(".") { out = (kind == .file ? "file" : kind.rawValue) + out }
+        return String(out.prefix(120))
     }
 
     // MARK: Trust and titles

@@ -20,6 +20,7 @@ extension Store {
     @discardableResult
     public func setHosting(companyId: String, by sender: Sender, provider: HostingProviderID? = nil, project: String? = nil,
                            accountId: String? = nil, productionURL: String? = nil, now: Date = Store.now()) throws -> HostingSettings {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): a hosting-trust write; never from an agent process
         guard sender == .owner else { throw WorkError.forbidden(Self.hostingOwnerOnly) }
         return try writer.write { db in
             guard let company = try Company.fetchOne(db, key: companyId) else { throw WorkError.notFound("no such company") }

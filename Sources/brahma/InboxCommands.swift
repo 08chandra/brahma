@@ -20,9 +20,9 @@ private func block(_ label: String, _ text: String?) {
     for line in text.components(separatedBy: .newlines) { print(safe("      | " + line)) }
 }
 
-private func headline(_ a: Ask, names: [String: String]) -> String {
+private func headline(_ store: Store, _ a: Ask, names: [String: String]) -> String {
     let from = a.requesterId == "system" ? "@system" : "@" + (names[a.requesterId] ?? "?")
-    return safe("\(a.ref)  \(a.kind.rawValue)  \(a.category ?? "-")  \(a.risk.rawValue)  from \(from)  \(a.title)")
+    return safe("\(a.ref)  \(a.kind.rawValue)  \(a.category ?? "-")  \(a.risk.rawValue)  from \(from)  \(cliShownTitle(store, a))")
 }
 
 private func decidedLine(_ a: Ask, names: [String: String]) -> String {
@@ -31,8 +31,46 @@ private func decidedLine(_ a: Ask, names: [String: String]) -> String {
     return a.fyi ? "\(a.status.rawValue) (FYI, \(by))" : "\(a.status.rawValue) (\(by))"
 }
 
+/// `brahma inbox <co> [--all]` lists asks; `brahma inbox show <co> A-<n>` prints one in full (Ruling FW-B6-5).
 struct Inbox: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Show what is waiting for your decision.")
+    static let configuration = CommandConfiguration(
+        abstract: "Show what is waiting for your decision, or one ask in full (inbox show).",
+        subcommands: [InboxList.self, InboxShow.self], defaultSubcommand: InboxList.self)
+}
+
+/// Controller Ruling FW-B6-5: every decision field of one ask, in full, for the owner (owner shell only). Stored secrets are
+/// redacted by name and hidden characters print as `⟦U+XXXX⟧` markers (`AskInspection`); nothing else is withheld. This is
+/// where the owner reads a card the app shows read-only.
+struct InboxShow: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "show",
+        abstract: "Print one ask in full (owner only): every decision field, stored secrets redacted, hidden characters marked.")
+
+    @Argument(help: "Company name or slug.") var company: String
+    @Argument(help: "Ask reference, e.g. A-3.") var ask: String
+
+    func run() throws {
+        try requireOwnerShell()
+        let (store, _) = try openStore()
+        let c = try resolveCompany(store, company)
+        let a = try resolveAsk(store, c, ask)
+        let known: [(name: String, value: String)]
+        do { known = try store.knownSecretValues(companyId: c.id, vault: cliSecretVault(interactive: false)) } catch {
+            throw fail("your stored secrets can't be read, so \(a.ref) can't be printed with them redacted; run `brahma secret load` in Terminal, then try again")
+        }
+        let agents = try store.agents(companyId: c.id)
+        let requester = a.requesterId == "system" ? "@system" : "@" + (agents.first { $0.id == a.requesterId }?.name ?? "?")
+        let role = agents.first { $0.id == a.requesterId }?.role
+        let release = a.kind == .deploy ? try store.releases(companyId: c.id).first { $0.askId == a.id } : nil
+        let lines = AskInspection.lines(a, release: release, requester: requester, role: role,
+                                        documentChanged: (try? store.documentChanged(a)) ?? false, knownValues: known)
+        for line in lines { print(safe(line)) }
+        if a.status.isPending { print(safe("Decide: " + AskInspection.decideCommand(kind: a.kind, isFileRequest: FileRequests.isFileRequest(a), companySlug: c.slug, ref: a.ref))) }
+    }
+}
+
+struct InboxList: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "list", abstract: "Show what is waiting for your decision.")
 
     @Argument(help: "Company name or slug.") var company: String
     @Flag(help: "Also show FYIs and recent decisions.") var all = false
@@ -45,7 +83,7 @@ struct Inbox: ParsableCommand {
         let waiting = try store.asks(companyId: c.id, statuses: [.pendingOwner])
         if waiting.isEmpty, !all { print("(inbox is empty)"); return }
         for a in waiting {
-            print(headline(a, names: names))
+            print(headline(store, a, names: names))
             if try store.documentChanged(a) { print("    CHANGED SINCE PROPOSED") }
             if try store.displayTitle(a) != a.kind.title { print(safe("    kind: \(try store.displayTitle(a))")) }
             if let q = a.payload?.question { block("question", q) }
@@ -69,7 +107,7 @@ struct Inbox: ParsableCommand {
         print("recent:")
         for a in rest {
             let unacked = a.fyi && a.acknowledgedAt == nil && a.status == .approved
-            print(safe("  " + headline(a, names: names) + "  [" + decidedLine(a, names: names) + (unacked ? ", unacknowledged" : "") + "]"))
+            print(safe("  " + headline(store, a, names: names) + "  [" + decidedLine(a, names: names) + (unacked ? ", unacknowledged" : "") + "]"))
         }
     }
 }
@@ -90,20 +128,20 @@ struct Approve: ParsableCommand {
     }
 
     func run() throws {
-        try requireOwnerShell()
+        let owner = try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
         let a = try resolveAsk(store, c, ask)
         let done: Ask
         if let replan {
-            done = try refusing { try store.ownerReplan(askId: a.id, text: replan) }
+            done = try refusing { try store.ownerReplan(askId: a.id, text: replan, owner: owner) }
         } else if a.kind == .engineAlert || (a.fyi && a.status == .approved) {
-            done = try refusing { try store.acknowledge(askId: a.id) }
+            done = try refusing { try store.acknowledge(askId: a.id, owner: owner) }
         } else if a.kind == .extension, !reject {
             // An extension install is materialized by the app before it is approved; the CLI never decides it (Task 5a).
             throw fail(ExtensionLibrary.cliApproveRefusal)
         } else {
-            done = try refusing { try store.ownerDecide(askId: a.id, approve: !reject, note: note, acknowledgeChange: ackChanged) }
+            done = try refusing { try store.ownerDecide(askId: a.id, approve: !reject, note: note, acknowledgeChange: ackChanged, owner: owner) }
         }
         // Brahma's quarantine ask (A2): approving it merged the recorded commit; rejecting it kept main and the ref.
         var effect = ""
@@ -126,11 +164,11 @@ struct Answer: ParsableCommand {
     @Argument(help: "Your answer.") var text: String
 
     func run() throws {
-        try requireOwnerShell()
+        let owner = try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
         let a = try resolveAsk(store, c, ask)
-        let done = try refusing { try store.ownerAnswer(askId: a.id, text: text) }
+        let done = try refusing { try store.ownerAnswer(askId: a.id, text: text, owner: owner) }
         print("\(done.ref) \(done.status.rawValue)")
     }
 }
@@ -143,11 +181,11 @@ struct Rescind: ParsableCommand {
     @Option(help: "Why. The requester and the approver are told.") var note: String
 
     func run() throws {
-        try requireOwnerShell()
+        let owner = try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
         let a = try resolveAsk(store, c, ask)
-        let done = try refusing { try store.ownerRescind(askId: a.id, note: note) }
+        let done = try refusing { try store.ownerRescind(askId: a.id, note: note, owner: owner) }
         print("\(done.ref) \(done.status.rawValue)")
     }
 }

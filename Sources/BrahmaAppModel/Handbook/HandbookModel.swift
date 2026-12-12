@@ -46,7 +46,11 @@ public final class HandbookModel {
     @ObservationIgnored private var pageGeneration = 0
     @ObservationIgnored private var listGeneration = 0
 
-    public init(store: Store, companyId: String, paths: BrahmaPaths, secretVault: any SecretVault) {
+    /// The owner principal the owner-only decisions take (final wave B1: `kbVouch`); nil: they refuse with the generic text.
+    @ObservationIgnored public var owner: OwnerPrincipal?
+
+    public init(store: Store, companyId: String, paths: BrahmaPaths, secretVault: any SecretVault, owner: OwnerPrincipal? = nil) {
+        self.owner = owner
         self.store = store
         self.companyId = companyId
         self.paths = paths
@@ -66,7 +70,11 @@ public final class HandbookModel {
         view.map { HandbookPresentation.header($0, handles: snapshot.handles, timeZone: snapshot.timeZone) } ?? ""
     }
 
-    public var blocks: [KBBlock] { view.map { HandbookPresentation.blocks($0.text) } ?? [] }
+    /// Ruling FW-B6-6: gated against the stored values read with the page (`gate`).
+    /// Ruling FW-B6-6: the stored-value gate read with the page; nil until read, or when unreadable.
+    @ObservationIgnored private var gate: GlobalSearch.TextGate?
+
+    public var blocks: [KBBlock] { view.map { HandbookPresentation.blocks($0.text, gate: gate) } ?? [] }
 
     /// The page-level restriction's chip, if any.
     public var pageRestrictedChip: String? {
@@ -149,15 +157,18 @@ public final class HandbookModel {
         guard let selection else { return }
         pageGeneration += 1
         let gen = pageGeneration
-        let (store, companyId, revision) = (self.store, self.companyId, self.revision)
+        let (store, companyId, revision, vault) = (self.store, self.companyId, self.revision, self.secretVault)
         do {
-            let (view, revisions) = try await Task.detached { () -> (KBView?, [KBRevision]) in
+            let (view, revisions, known) = try await Task.detached { () -> (KBView?, [KBRevision], [(name: String, value: String)]?) in
+                // Ruling FW-B6-6: the stored values the page is rendered against (nil: unreadable, every section withheld).
+                let known = try? store.knownSecretValues(companyId: companyId, vault: vault)
                 guard let view = try store.kbRead(companyId: companyId, reader: .owner, path: selection, revision: revision) else {
-                    return (nil, [])
+                    return (nil, [], known)
                 }
-                return (view, try store.kbRevisions(companyId: companyId, path: view.page.path))
+                return (view, try store.kbRevisions(companyId: companyId, path: view.page.path), known)
             }.value
             guard gen == pageGeneration else { return }
+            self.gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
             self.view = view
             self.revisions = revisions
             if let view {
@@ -231,8 +242,8 @@ public final class HandbookModel {
     /// Owner: vouches for the selected page (its taint is cleared).
     public func vouch() async -> Bool {
         guard let path = selection else { return false }
-        let (store, companyId) = (self.store, self.companyId)
-        return await decide("vouch for kb:\(path)") { try store.kbVouch(companyId: companyId, path: path) }
+        let (store, companyId, owner) = (self.store, self.companyId, self.owner)
+        return await decide("vouch for kb:\(path)") { try store.kbVouch(companyId: companyId, path: path, owner: try store.requireOwner(owner)) }
     }
 
     /// Owner: sets the selected page's status (`deprecated` is the owner's alone).

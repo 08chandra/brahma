@@ -138,6 +138,25 @@ extension AppModel {
         cleanRenderScratch(prefix: "open-tab")
         if selectedPreviewTab == PreviewTabID.ref { selectPreviewTab(nil) }
         saveNav()
+        updateChangesVisibility()
+    }
+
+    /// C6b: the live changes stream runs only while the CHANGES tab, or a live item diff in the OPENED tab, is visible. Final wave
+    /// B3 (item 21): the shared model follows the OPENED tab's live diff only while that tab is the visible one — a body loaded
+    /// behind the CHANGES tab (a background auto-open, a step) leaves what the owner is looking at where it is; the model moves
+    /// when the owner selects the OPENED tab (here), and the draft, if any, moves with it (`ChangesTabModel.show`).
+    func updateChangesVisibility() {
+        guard let changes else { return }
+        var liveOpened = false
+        if case .changes(let key, let compare)? = openedBody?.content, let opened = previewNav.opened {
+            liveOpened = true
+            if selectedPreviewTab == PreviewTabID.ref { changes.show(key: key, compare: compare, shownAt: opened.ref.params["at"]) }
+        }
+        if selectedPreviewTab == PreviewTabID.changes || (selectedPreviewTab == PreviewTabID.ref && liveOpened) {
+            changes.start()
+        } else {
+            changes.stop()
+        }
     }
 
     /// The owner looked at the OPENED tab: the background badge clears.
@@ -160,12 +179,41 @@ extension AppModel {
         ownerRequestUsage = nil
         if previewNav.selection == PreviewTabID.ref, previewNav.opened != nil { selectedPreviewTab = PreviewTabID.ref }
         wireShowBar(companyId: companyId)
+        wireChanges(companyId: companyId)
         if previewNav.opened != nil {
             Task {
                 await refreshOpenedTitle()
                 await loadOpenedBody()
             }
         }
+    }
+
+    /// C6b: the CHANGES model of the selected company over the live engine; the stored values come from the injected vault on
+    /// every subscription and refresh (a vault that can't be read shows nothing); without the owner principal it reads nothing (M-1).
+    func wireChanges(companyId: String) {
+        changes?.stop()
+        let store = self.store, vault = self.secretVault
+        changes = ChangesTabModel(store: store, live: liveChanges, companyId: companyId, owner: owner,
+                                  knownValues: { try store.knownSecretValues(companyId: companyId, vault: vault) }, defaults: navDefaults, clock: clock)
+        updateChangesVisibility()
+    }
+
+    /// I-4: the OPENED tab's body for a live item diff, its header carrying the changes model's chips (UNCOMMITTED, LIVE/STALE,
+    /// TAINTED with the gated reason, TRUNCATED, HIDDEN CHARACTERS), rebuilt on every yield. Ruling C6b-1: the static render's
+    /// chips stand until the model has a snapshot of this key and compare; only then are its UNCOMMITTED and TAINTED chips replaced
+    /// by the model's — and a static TAINTED chip is never dropped unless the model shows one (the warning is a floor).
+    func liveOpenedBody(_ body: RefBody) -> RefBody {
+        guard case .changes(let key, let compare) = body.content, let changes, changes.selectedKey == key, changes.compare == compare,
+              changes.snapshot != nil else { return body }
+        var live = body
+        let staticTainted = body.header.chips.first { $0.text.hasPrefix("TAINTED") }
+        var chips = body.header.chips.filter { $0.text != "UNCOMMITTED" && !$0.text.hasPrefix("TAINTED") } + changes.chips
+        if let staticTainted, !chips.contains(where: { $0.text.hasPrefix("TAINTED") }) { chips.append(staticTainted) }
+        // Final wave B4 (B3 re-review I-1, C7a m-2): the model's refusal (a board or item reload that refused) is never LIVE here
+        // either, whatever chips the model kept from its last verified yield.
+        if changes.error != nil { chips = chips.map { $0.text == "LIVE" ? RefChip(text: "STALE", tone: .idle) : $0 } }
+        live.header.chips = chips
+        return live
     }
 
     /// M12: the stored navigation keeps canonicals only; the title is resolved and gated again here.
@@ -201,6 +249,9 @@ extension AppModel {
         let body = await renderBody(for: opened, companyId: companyId, via: Store.tabReadVia)
         guard gen == openGeneration, previewNav.opened == opened, companyId == selectedCompanyId else { return }
         openedBody = body
+        // C6b: a live item diff is the changes model's (`at` is the patch hash a show answer showed it at) — item 21: re-targeted
+        // in `updateChangesVisibility`, only while the OPENED tab is the visible one.
+        updateChangesVisibility()
     }
 
     /// The body of `opened` for the owner: the ref's (`RefBodies`), or, for an answer message opened from its card, the answer
@@ -218,7 +269,7 @@ extension AppModel {
         let owner = ctx.owner
         let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
         do {
-            if case .showAnswer(let requestId, let by) = opened.origin {
+            if case .showAnswer(let requestId, let by, _) = opened.origin {
                 let request = try? await Task.detached { try store.showRequest(companyId: companyId, id: requestId) }.value
                 let answer: Message? = try? await Task.detached { () -> Message? in
                     guard let id = request?.answerMessageId else { return nil }
@@ -240,6 +291,13 @@ extension AppModel {
                 if let answer, answer.taintedOrigin || answer.fromTaintedSession {
                     body.header.chips.append(RefChip(text: gate.final("TAINTED · \(answer.taintSource ?? "outside content")", max: SafeTitle.max) ?? "TAINTED",
                                                      tone: .warn))
+                }
+                // Final wave B6 (item 18): the steps' note strip — this step's own note, else the answer's (gated final strings).
+                if opened.steps != nil, let answer {
+                    let refs = (try? await Task.detached {
+                        try store.messageRefs(companyId: companyId, messageId: answer.id).filter { !$0.inline }.compactMap(\.workRef)
+                    }.value) ?? []
+                    body.stepNote = RefBodies.stepNote(answer: answer, refs: refs, index: opened.stepIndex, gate: gate)
                 }
                 return body
             }
@@ -337,12 +395,13 @@ extension AppModel {
         case .concierge: reader = .concierge
         case .agent(let id): reader = .agent(id)
         }
-        let created: ShowRequest? = await ownerWrite("ask") { store in
+        let created: ShowRequest? = await ownerAct("ask") { store, owner in
             let known = try store.knownSecretValues(companyId: companyId, vault: vault)
             let gate = GlobalSearch.TextGate(knownValues: known)
             let candidates = try result.map { try ShowCandidates.lines(result: $0, for: reader, store: store, companyId: companyId, gate: gate).lines } ?? []
             return try store.createShowRequest(companyId: companyId, kind: draft.kind, query: draft.query,
-                                               attachedRef: draft.attachedRef?.canonical, routed: draft.target, candidates: candidates, now: now)
+                                               attachedRef: draft.attachedRef?.canonical, routed: draft.target, candidates: candidates, now: now,
+                                               owner: owner)
         }
         guard created != nil else { return }
         showBar.close()
@@ -353,7 +412,7 @@ extension AppModel {
     public func cancelShowRequest(_ id: String) async {
         guard let companyId = selectedCompanyId else { return }
         let now = clock()
-        _ = await ownerWrite("cancel the request") { store in try store.cancelShowRequest(companyId: companyId, id: id, now: now) }
+        _ = await ownerAct("cancel the request") { store, owner in try store.cancelShowRequest(companyId: companyId, id: id, now: now, owner: owner) }
         waitingChips.removeAll { $0.requestId == id }
         await refreshCollab()
     }
@@ -405,6 +464,8 @@ extension AppModel {
             guard companyId == selectedCompanyId else { return }
             let visible = waitingChips.contains { $0.requestId == auto.requestId }
             let decision = ShowAnswerRouter.decide(auto: auto, waitingChipVisible: visible)
+            // Item 17: queued (not opened, not marked) while it would disturb an open review draft; the next poll tries again.
+            if defersAutoOpen(decision) { continue }
             let title = (try? await Task.detached { () -> String? in
                 let known = try store.knownSecretValues(companyId: companyId, vault: vault)
                 return try store.showAnswerTitle(companyId: companyId, messageId: auto.answerMessageId, gate: GlobalSearch.TextGate(knownValues: known))
@@ -415,13 +476,22 @@ extension AppModel {
         }
     }
 
+    /// Final wave B3 (item 17, C7c I-A): a background auto-open is QUEUED (left pending, opened by a later poll) while the OPENED tab
+    /// is the visible one and the owner has a review draft with text: opening would swap what the owner is looking at and move the
+    /// shared CHANGES model under the draft. An answer the owner is waiting for (`.openAndSelect`) still opens; a hidden slot takes
+    /// the background open at once (item 21 keeps the model where it is).
+    func defersAutoOpen(_ decision: AutoOpenDecision) -> Bool {
+        guard decision == .openInBackground, selectedPreviewTab == PreviewTabID.ref, let draft = changes?.review?.draft else { return false }
+        return !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Opens an answer per `decision`: in the slot and selected, or in the background with a badge and a notification through
     /// 5-lite's batching (`notifyOwner`); `.cardOnly` changes nothing.
     public func applyAutoOpen(_ auto: AutoOpen, decision: AutoOpenDecision, title: String) async {
         guard let first = auto.refs.first, let companyId = selectedCompanyId else { return }
         let steps = auto.refs.count > 1 ? auto.refs.map(OpenedRef.stripped) : nil
         let opened = OpenedRef(ref: OpenedRef.stripped(first), title: title, kindChip: OpenedRef.kindChip(for: first),
-                               origin: .showAnswer(requestId: auto.requestId, by: auto.by), steps: steps, stepIndex: steps == nil ? nil : 0)
+                               origin: .showAnswer(requestId: auto.requestId, by: auto.by, concierge: auto.concierge), steps: steps, stepIndex: steps == nil ? nil : 0)
         switch decision {
         case .cardOnly:
             return
@@ -508,8 +578,8 @@ extension AppModel {
     public func sendFileAsk(to handle: String, description: String, item: String?) async -> Bool {
         guard let companyId = selectedCompanyId else { return false }
         let now = clock()
-        return await ownerWrite("ask for a file") { store in
-            _ = try store.sendFileAsk(companyId: companyId, toHandle: handle, description: description, itemKey: item, now: now)
+        return await ownerAct("ask for a file") { store, owner in
+            _ = try store.sendFileAsk(companyId: companyId, toHandle: handle, description: description, itemKey: item, now: now, owner: owner)
             return true
         } ?? false
     }
@@ -583,10 +653,10 @@ extension AppModel {
     public func export(_ ref: WorkRef, to url: URL) async -> URL? {
         guard let companyId = selectedCompanyId else { return nil }
         let paths = self.paths, vault = self.secretVault, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, now = clock()
-        return await ownerWrite("save \(ref.canonical.prefix(60))") { store in
+        return await ownerAct("save \(ref.canonical.prefix(60))") { store, owner in
             let known = try store.knownSecretValues(companyId: companyId, vault: vault)
             return try store.exportRef(companyId: companyId, ref: ref, to: url, knownValues: known, paths: paths,
-                                       archives: archives(store, paths, companyId), now: now)
+                                       archives: archives(store, paths, companyId), now: now, owner: owner)
         }
     }
 

@@ -66,6 +66,7 @@ extension Store {
     /// approval, but drops an ask that was closed without one (rejected, expired, superseded, rescinded): the engine then files
     /// one fresh ask (fix round 1, I2). Nothing here ever sets either field.
     public func upsertPreviewSurface(companyId: String, by: Sender, _ draft: PreviewDraft, now: Date = Store.now()) throws -> PreviewSurface {
+        try ProcessRole.refuseForgedOwner(by)  // final wave B3 (item 28): agents set their own surfaces; a `.owner` sender never comes from an agent process
         let smoke = try draft.smoke.map { try SmokeRequest.parse(try redact($0)) }
         func field(_ s: String?) throws -> String? {
             try redact(s?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
@@ -128,7 +129,8 @@ extension Store {
     /// the agent who set it (`checkMayChange`); `"no preview named <name>"` when there is none. Returns the removed surface.
     @discardableResult
     public func removePreviewSurface(companyId: String, name: String, by: Sender, now: Date = Store.now()) throws -> PreviewSurface {
-        try writer.write { db in
+        try ProcessRole.refuseForgedOwner(by)  // final wave B3 (item 28)
+        return try writer.write { db in
             let actor = try Self.previewActor(db, companyId: companyId, by: by)
             guard let surface = try PreviewSurface.filter(Column("companyId") == companyId && Column("name") == name).fetchOne(db) else {
                 throw WorkError.notFound("no preview named \(Self.flat(name, max: 40))")
@@ -209,6 +211,7 @@ extension Store {
     /// Asks the engine to restart a surface: the owner, or the agent who set it (`"only the owner or the agent who set a
     /// preview may restart it"`); an agent of another company sees `"not in your company"`; an unknown id `"no such preview"`.
     public func requestPreviewRestart(surfaceId: String, by: Sender, now: Date = Store.now()) throws {
+        try ProcessRole.refuseForgedOwner(by)  // final wave B3 (item 28)
         try writer.write { db in
             guard let surface = try PreviewSurface.fetchOne(db, key: surfaceId) else { throw WorkError.notFound(Self.noSuchPreview) }
             let actor = try Self.previewActor(db, companyId: surface.companyId, by: by)

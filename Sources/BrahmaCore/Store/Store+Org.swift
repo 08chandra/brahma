@@ -175,6 +175,7 @@ extension Store {
 
     /// Owner or manager edit. Throws `.cycle`, `.tooManyReports` or `.managerKilled`.
     public func setManager(agentId: String, managerId: String?) throws {
+        try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): an owner's org edit; never from an agent process
         try writer.write { db in
             guard let agent = try Agent.fetchOne(db, key: agentId) else { throw StoreError.notFound }
             if let managerId {

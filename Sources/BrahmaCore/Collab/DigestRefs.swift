@@ -24,7 +24,16 @@ public enum DigestRefs {
         return t.hasPrefix("[") && !t.hasPrefix("[quote ") && !t.hasPrefix("[locked message")
     }
 
-    public static func line(_ r: ResolvedRef, forwardedBy: String? = nil) -> String {
+    /// Final wave B4, item 25 (final review I-3; Rulings 53-56): an agent-chosen title (an ask's, an artifact's, a resource's)
+    /// is a gated final string, checked against the stored values read now (`gate`); one that holds a value is left out, and the
+    /// assembled chip is gated once more whole: `[<kind> <canonical>]` when it still holds one.
+    public static func line(_ r: ResolvedRef, forwardedBy: String? = nil, gate: GlobalSearch.TextGate) -> String {
+        let line = unchecked(r, forwardedBy: forwardedBy, gate: gate)
+        guard !line.isEmpty, gate.holdsSecret(line) else { return line }
+        return "[\(r.ref.kind.rawValue) \(Store.unpinned(r.ref).canonical)]"
+    }
+
+    private static func unchecked(_ r: ResolvedRef, forwardedBy: String?, gate: GlobalSearch.TextGate) -> String {
         switch r.visibility {
         case .locked: return "[locked \(r.ref.kind.rawValue) · ask the owner]"
         case .refused, .missing: return ""
@@ -40,7 +49,11 @@ public enum DigestRefs {
             let rest = String(s[range.upperBound...])
             return rest.isEmpty ? nil : rest
         }
-        func titled(_ title: String) -> String { " \"" + Store.flat(title, max: SafeTitle.max).replacingOccurrences(of: "\"", with: "'") + "\"" }
+        /// The title as shown (one line, inert quotes, at most `SafeTitle.max`), gated as that final string; "" when it holds a value.
+        func titled(_ title: String) -> String {
+            guard let shown = gate.final(title, max: SafeTitle.max, inert: true), !shown.isEmpty else { return "" }
+            return " \"" + shown + "\""
+        }
         switch r.ref.kind {
         case .file:
             if !r.ref.isWorktree, r.ref.params["share"] == nil, let rev = r.ref.rev { name += " @\(rev.prefix(7))" }

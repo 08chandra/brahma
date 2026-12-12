@@ -4,11 +4,14 @@ import BrahmaCore
 import BrahmaAppModel
 
 /// The Inbox card of a `humanTask` ask: what an agent (or the engine) needs the owner to do by hand, with numbered steps,
-/// links as host plus Open, the editable launch post, and paste-back fields. Secret fields are `SecureField`s whose values
+/// links as their title and URL as text plus Copy link (never opened from Brahma; B6 fix round 1), the editable launch post, and paste-back fields. Secret fields are `SecureField`s whose values
 /// go to the owner's Keychain through `AppModel.completeHumanTask`; everything agent-written is `Text(verbatim:)`.
 struct HumanTaskCardView: View {
     let model: AppModel
     let card: HumanTaskCard
+    /// Rulings FW-B6-2/3: the gated copy (Inbox or ref body) withholds the post text or a field prefix: the post is shown as
+    /// text, the paste-back fields and Done / Can't do… are left out, and the card says to decide it with the CLI.
+    var readOnly = false
     @State private var values: [String: String] = [:]
     @State private var editedPost = ""
     @State private var validation: String?
@@ -22,13 +25,20 @@ struct HumanTaskCardView: View {
             if !card.reason.isEmpty { verbatim(card.reason, color: BrahmaTheme.text1) }
             if !card.steps.isEmpty { steps }
             if !card.links.isEmpty { links }
-            if card.postText != nil { post }
-            if !card.fields.isEmpty { fields }
+            if let postText = card.postText {
+                if readOnly {
+                    CapsLabel("Post text")
+                    verbatim(postText, color: BrahmaTheme.text0)
+                } else {
+                    post
+                }
+            }
+            if !card.fields.isEmpty, !readOnly { fields }
             if let caption = card.caption {
                 Text(verbatim: caption).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            controls
+            if readOnly { HiddenDetailsNotice(model: model, askId: card.askId, ref: card.ref, kind: .humanTask) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -74,10 +84,17 @@ struct HumanTaskCardView: View {
             ForEach(Array(card.links.enumerated()), id: \.offset) { _, link in
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Text(verbatim: link.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
-                    Text(verbatim: link.host).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                    // B6 fix round 1: an agent-supplied link is inert text, never opened from Brahma; the owner copies it and decides.
+                    Text(verbatim: link.url).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                        .truncationMode(.middle).textSelection(.enabled)
                     Spacer(minLength: 0)
-                    if let url = URL(string: link.url), url.scheme == "https" {
-                        Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.brahma)
+                    if !link.url.isEmpty {
+                        Button("Copy link") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(link.url, forType: .string)
+                        }
+                        .buttonStyle(.brahma)
+                        .help(Text(verbatim: link.url))
                     }
                 }
             }
@@ -87,6 +104,12 @@ struct HumanTaskCardView: View {
     private var post: some View {
         VStack(alignment: .leading, spacing: 3) {
             CapsLabel("Post text")
+            // Re-review 2, I-D: an editor can't show markers, so a post holding hidden or bidi characters is also shown marked.
+            if let postText = card.postText, postText.split(separator: "\n").contains(where: { InvisibleMarkers.mark(String($0)).hasHidden }) {
+                Text(verbatim: "This post holds hidden characters, shown here as markers:").font(BrahmaTheme.monoSmall)
+                    .foregroundStyle(BrahmaTheme.warning)
+                verbatim(postText, color: BrahmaTheme.text1)
+            }
             TextEditor(text: $editedPost)
                 .font(BrahmaTheme.body)
                 .foregroundStyle(BrahmaTheme.text0)
@@ -180,8 +203,9 @@ struct HumanTaskCardView: View {
         Task { await work(); busy = false }
     }
 
+    /// Re-review 2, I-D: agent text verbatim with every hidden or bidi character a visible marker (`RefStyle.marked`).
     private func verbatim(_ s: String, color: Color) -> some View {
-        Text(verbatim: s).font(BrahmaTheme.body).foregroundStyle(color).textSelection(.enabled)
+        RefStyle.marked(s, color: color).font(BrahmaTheme.body).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

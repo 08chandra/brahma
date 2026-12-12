@@ -55,6 +55,13 @@ nonisolated(unsafe) private var cliSecretWarned = false
 /// `BRAHMA_SECRET_STORE`, refused for the default data home, for unknown values and, in the CLI, for `memory`).
 /// `interactive` only for explicit owner actions (`brahma secret set|rm|load`): every other read never prompts. Prints the
 /// dev/demo warning once, the first time a non-production store is used.
+/// Final wave B4, item 6: an ask's title as the owner's terminal shows it (`Store.ownerShownTitle`: one line, gated against the
+/// company's stored values read from the CLI's vault; `titleHeldText` when they can't be read). Never the stored text.
+func cliShownTitle(_ store: Store, _ ask: Ask) -> String {
+    let known = try? store.knownSecretValues(companyId: ask.companyId, vault: cliSecretVault(interactive: false))
+    return Store.ownerShownTitle(ask, knownValues: known)
+}
+
 func cliSecretVault(interactive: Bool) throws -> any SecretVault {
     let selection: PlatformSecretVault.Selection
     do {

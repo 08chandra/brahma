@@ -46,7 +46,7 @@ private let t0 = Date(timeIntervalSince1970: 1_000_000)
 private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.first { $0.name == name } }
 
 @Suite(.scratch) struct DoctorTests {
-    @Test func allPass() async {
+    @Test func allPass() async throws {
         let runner = ProbeRunner(good())
         let r = await Doctor.run(claudePath: "claude", runner: runner, exec: exec(), now: t0)
         #expect(r.ok, "\(r.items)")
@@ -56,7 +56,7 @@ private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.fi
                                         "collab-tools"])
         #expect(r.items.allSatisfy { $0.status == .pass }, "\(r.items)")
         let reqs = runner.requests
-        #expect(reqs.count == 2)
+        try #require(reqs.count == 2)
         #expect(reqs[0].agent.model == "haiku"); #expect(reqs[0].prompt == "Reply with the single word OK.")
         #expect(reqs[0].appendSystemPrompt == "Brahma probe: the codeword is BRAHMA-PROBE-7.")
         #expect(reqs[1].agent.sessionStarted); #expect(reqs[1].agent.sessionId == reqs[0].agent.sessionId)

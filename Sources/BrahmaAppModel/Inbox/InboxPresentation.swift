@@ -47,6 +47,9 @@ public struct InboxRow: Equatable, Identifiable, Sendable {
     /// The restore alert of a company with a restore epoch the owner has not cleared (Plan C P2, Ruling 26): the owner can
     /// vouch for the commits the restore could not place (`AppModel.vouchRestoredCommits`).
     public var canVouchRestore: Bool = false
+    /// Final wave B1, Ruling 28: the restore epochs this row shows (engine ids), the only ones its vouch clears
+    /// (`AppModel.vouchRestoredCommits(askId:epochIds:)`); an epoch opened after the row was read stays open.
+    public var restoreEpochIds: [String] = []
     /// The alert about a file the secret gate refused for its structure (C2b fix round 5, Ruling 38): the owner can vouch
     /// for exactly those bytes (`AppModel.vouchFile`).
     public var canVouchFile: Bool = false
@@ -93,6 +96,8 @@ public enum InboxRows {
             if section != .pending {
                 var by = a.decidedBy ?? "owner"
                 if by.hasPrefix("@") { by = "@" + (handles[String(by.dropFirst())] ?? String(by.dropFirst())) }
+                // Final wave B1 (Ruling C6-4 addition): a preset's decision reads "decided by preset <id>", never the owner's.
+                if by.hasPrefix("preset:") { by = "preset " + by.dropFirst("preset:".count) }
                 decided = a.fyi ? "Approved by \(by) (FYI)" : "Approved by \(by)"
             }
             let pending = section == .pending
@@ -101,7 +106,8 @@ public enum InboxRows {
                 id: a.id, ref: a.ref, kind: a.kind, section: section,
                 kindTitle: work.displayTitles[a.id] ?? a.kind.title,
                 categoryLabel: (a.category ?? "").capitalized, isReserved: reserved, riskLabel: riskLabel(a.risk),
-                title: a.title, summary: a.summary, requester: handle(a.requesterId), internalLine: internalLine,
+                // Final wave B4, item 6: the owner-shown title (gated), never the stored text.
+                title: work.shownTitles[a.id] ?? Store.titleHeldText, summary: a.summary, requester: handle(a.requesterId), internalLine: internalLine,
                 question: a.payload?.question, documentPath: a.payload?.documentPath,
                 documentChanged: pending && work.changedDocuments.contains(a.id),
                 details: a.payload?.details, options: a.payload?.options ?? [], recommendation: a.payload?.recommendation,
@@ -116,6 +122,7 @@ public enum InboxRows {
                 decidedLine: decided,
                 approveLabel: quarantine ? "Merge into main" : "Approve",
                 canVouchRestore: pending && a.kind == .engineAlert && a.subjectId == Store.restoreAlertSubject && work.restoreVouchOpen,
+                restoreEpochIds: pending && a.kind == .engineAlert && a.subjectId == Store.restoreAlertSubject ? work.restoreEpochIds : [],
                 canVouchFile: pending && Store.isFileVouchAlert(a),
                 fileVouchSides: pending ? (work.fileVouchChoices[a.id] ?? []).enumerated().map { k, f in
                     FileVouchSide(shown: f.shown, id: f.canonicalHash, sha256: f.sha256, refusedAt: f.refusedAt, vouched: f.vouchedAt != nil,

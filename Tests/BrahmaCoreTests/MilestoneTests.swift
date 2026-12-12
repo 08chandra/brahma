@@ -38,11 +38,11 @@ import GRDB
             let stripe = try store.fileTemplateTask(companyId: c.id, requesterId: "system", template: .stripeTestKeys, now: MilestoneTests.at(20))
             try store.completeHumanTask(companyId: c.id, askId: stripe.id,
                                         values: ["STRIPE_TEST_SECRET_KEY": "sk_test_abc", "STRIPE_TEST_PUBLISHABLE_KEY": "pk_test_abc"],
-                                        vault: vault, now: MilestoneTests.at(40))
+                                        vault: vault, now: MilestoneTests.at(40), owner: .test)
             // The combined gate: one prd ask, approved by the owner at +0:52.
             let prd = try store.propose(companyId: c.id, by: .agent(ceo.id), kind: .prd, title: "Brief", summary: "s", viaOwner: true,
                                         now: MilestoneTests.at(10))
-            try store.ownerDecide(askId: prd.id, approve: true, now: MilestoneTests.at(52))
+            try store.ownerDecide(askId: prd.id, approve: true, now: MilestoneTests.at(52), owner: .test)
             // First merge at +2:00.
             let item = try store.createWorkItem(companyId: c.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Skeleton"))
             try store.writer.write { db in
@@ -58,7 +58,7 @@ import GRDB
                 let post = try store.fileTemplateTask(companyId: c.id, requesterId: "system", template: .launchPost,
                                                       args: ["text": "We launched"], now: MilestoneTests.at(250))
                 try store.completeHumanTask(companyId: c.id, askId: post.id, values: ["posted_url": "https://x.com/acme/status/1"],
-                                            vault: vault, now: MilestoneTests.at(300))
+                                            vault: vault, now: MilestoneTests.at(300), owner: .test)
             }
         }
 
@@ -89,6 +89,7 @@ import GRDB
         let w = try W()
         let r = try w.report()
         #expect(r.milestones.map(\.name) == ["goal", "prd", "architecture", "firstMerge", "firstPreview", "live", "firstPost"])
+        try #require(r.milestones.count > 6)
         #expect(r.milestones[0].at == Self.t0)
         #expect(r.milestones[1].at == Self.at(52))
         #expect(r.milestones[2].at == Self.at(52), "under the combined gate the architecture milestone is the prd approval")

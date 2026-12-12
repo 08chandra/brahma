@@ -218,6 +218,7 @@ struct CollabFixture {
         let out = try cf.open(.eng1, "docs/big.txt")
         let lines = out.text.components(separatedBy: "\n")
         #expect(lines.first == "[file docs/big.txt @\(head.prefix(7)) · 1000 lines · Text]")
+        try #require(lines.count > 401)
         #expect(lines[1] == "    | line 1")
         #expect(lines[400] == "    | line 400")
         #expect(lines[401] == "… 600 more lines; use lines: \"401-800\"")
@@ -479,5 +480,37 @@ struct CollabFixture {
         }
         // Nothing was logged for any of them.
         #expect(try cf.reads("F-1").isEmpty && cf.reads("F-99").isEmpty)
+    }
+
+    /// Final wave B4, item 26 (final review m-2): a quoted line (`open_ref`, a quote) holding U+2028, U+2029 or U+0085 is shown
+    /// as one line with a space there, never a separator the model could read as a line break inside the `    | ` block.
+    @Test func lineSeparatorsNeutralizedInQuotedLines() {
+        #expect(Store.cut("a\u{2028}b\u{2029}c\u{85}d") == "a b c d")
+        #expect(Store.cut("tab\tkept") == "tab\tkept")
+        // `splitLines` splits at `\n` only: the separators stay inside one line, where `cut` neutralizes them.
+        #expect(Store.splitLines("x\u{2028}y\nz") == ["x\u{2028}y", "z"])
+    }
+
+    /// Final wave B4, items 6 and 25: an `open_ref` of an ask shows the owner-shown title line (gated against the stored values
+    /// read now), and an agent-chosen card title (an artifact's) is gated as a final string: one holding a value leaves the card.
+    @Test func askBodyAndCardTitlesAreGatedAgainstStoredValues() throws {
+        let cf = try CollabFixture()
+        let value = "zq8-plain-" + "token-77"
+        let known = [(name: "PAY_TOKEN", value: value)]
+        let ask = try cf.store.propose(companyId: cf.c.id, by: .agent(cf.fx.eng1.id), kind: .other, risk: .high, category: "general",
+                                       title: "Pay with \(value) now", summary: "why", payload: nil, viaOwner: true, quotaExempt: .devHook)
+        let opened = try cf.store.openRef(companyId: cf.c.id, reader: .owner, ref: ask.ref, lines: nil, copy: false, turnId: nil,
+                                          context: cf.fx.ctx, knownValues: known, paths: cf.paths, now: cf.now, archives: nil)
+        #expect(opened.text.contains("    | \(FileRequestCard.withheld)"), Comment(rawValue: opened.text))
+        #expect(!opened.text.contains(value))
+        try cf.fx.seedArtifact(7, title: "Mock \(value)")
+        let art = try cf.store.openRef(companyId: cf.c.id, reader: .agent(cf.fx.eng1.id), ref: "AR-7", lines: nil, copy: false, turnId: nil,
+                                       context: cf.fx.ctx, knownValues: known, paths: cf.paths, now: cf.now, archives: nil)
+        let card = try #require(art.text.components(separatedBy: "\n").first)
+        #expect(card.hasPrefix("[artifact AR-7 · ") && !card.contains(value) && !card.contains("Mock"), Comment(rawValue: card))
+        // Without the value stored, the title shows (inert quotes, one line).
+        let shown = try cf.store.openRef(companyId: cf.c.id, reader: .agent(cf.fx.eng1.id), ref: "AR-7", lines: nil, copy: false, turnId: nil,
+                                         context: cf.fx.ctx, knownValues: [], paths: cf.paths, now: cf.now, archives: nil)
+        #expect(shown.text.hasPrefix("[artifact AR-7 · Mock \(value) · html"), Comment(rawValue: shown.text))
     }
 }

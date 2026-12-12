@@ -46,6 +46,16 @@ public enum InvisibleMarkers {
         return out
     }
 
-    /// Whether `text` holds any character a marker would stand for.
-    public static func holdsHidden(_ text: String) -> Bool { text.unicodeScalars.contains(where: isHidden) }
+    /// Whether `text` holds any character a marker would stand for. Final wave B4, item 19 (C7a M2): `text` may span lines
+    /// (a KB page, a run log, a thread), so a line break (`\n`, or the `\r` of a `\r\n`) is structure, not a hidden character;
+    /// a lone CR inside a line still is, as `mark` draws it.
+    public static func holdsHidden(_ text: String) -> Bool {
+        let scalars = Array(text.unicodeScalars)
+        for (i, scalar) in scalars.enumerated() {
+            if scalar == "\n" { continue }
+            if scalar == "\r", i + 1 < scalars.count, scalars[i + 1] == "\n" { continue }
+            if isHidden(scalar) { return true }
+        }
+        return false
+    }
 }

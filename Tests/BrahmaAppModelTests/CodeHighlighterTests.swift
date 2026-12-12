@@ -67,9 +67,9 @@ enum CodeFixtures {
         #expect(CodeLanguage.detect(path: "WEIRD.SWIFT") == .swift)
     }
 
-    @Test func multiLineStates() {
+    @Test func multiLineStates() throws {
         let swift = CodeHighlighter.highlight("/* a\nb */ let x\n\"\"\"\nraw\n\"\"\"", language: .swift)
-        #expect(swift.count == 5)
+        try #require(swift.count == 5)
         #expect(swift[0] == [CodeSpan(text: "/* a", kind: .comment, hidden: false)])
         #expect(swift[1].map(\.kind) == [.comment, .plain, .keyword, .plain])
         #expect(swift[3] == [CodeSpan(text: "raw", kind: .string, hidden: false)])
@@ -137,5 +137,18 @@ enum CodeFixtures {
         #expect(!CodeHighlighter.hasHidden(CodeHighlighter.highlight("let s = 1", language: .swift)))
         // A marker is visible text: it has no hidden character of its own.
         #expect(InvisibleMarkers.mark("⟦U+202E⟧").hasHidden == false)
+    }
+
+    /// Final wave B4, item 19 (C7a M2): line breaks are structure, not hidden characters. A KB page or a run log that spans
+    /// several lines never shows HIDDEN CHARACTERS for its newlines (`\n`, `\r\n`); a CR inside a line, a bidi control or a
+    /// zero-width character still does.
+    @Test func newlinesAreNotHidden() {
+        #expect(!InvisibleMarkers.holdsHidden("line one\nline two\n"))
+        #expect(!InvisibleMarkers.holdsHidden("crlf one\r\ncrlf two\r\n"))
+        #expect(InvisibleMarkers.holdsHidden("a\rb"), "a CR inside a line is hidden")
+        #expect(InvisibleMarkers.holdsHidden("one\ntwo\u{202E}three"))
+        #expect(InvisibleMarkers.holdsHidden("one\n\u{200B}two"))
+        // Per line, the marker split keeps its rule: a CR inside a line is a marker.
+        #expect(InvisibleMarkers.mark("a\rb").hasHidden)
     }
 }

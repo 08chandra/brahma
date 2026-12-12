@@ -402,7 +402,7 @@ private let perl = "/usr/bin/perl"
         let leader = try #require(pid_t(parts[0]))
         #expect(getsid(leader) == leader, "its own session")
         _ = try await turn.value
-        #expect(parts.count == 3)
+        try #require(parts.count == 3)
         #expect(parts[0] == parts[1], "its own process group")
         #expect(parts[2] != "none" && parts[2].count >= 32, "a per-turn marker")
         #expect(getpgid(getpid()) != pid_t(parts[1]), "not the engine's group")

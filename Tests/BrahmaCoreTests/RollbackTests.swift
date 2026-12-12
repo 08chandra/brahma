@@ -259,6 +259,7 @@ import Glibc
         let fx = try Fx(configure: { $0.verify = true; $0.rollbackEnv = ["FAKE_INSPECT_PROJECT": "evil"] })
         let (r1, r2) = try await Self.twoDeployed(fx)
         #expect(r2.rollbackPlan.steps.map(\.label) == [DeployStep.verifyLabel, "deploy"])
+        try #require(r2.rollbackPlan.steps.count > 0)
         #expect(r2.rollbackPlan.steps[0].argv.last == r1.deployURL)
         _ = try request(fx, "R-2")
         await fx.advance()
@@ -388,7 +389,7 @@ import Glibc
         #expect(Self.message { _ = try request(fx, "R-2") } == "R-3 is still proposed; reject \(ask3.ref) first")
         #expect(try fx.store.release(companyId: fx.company.id, ref: "R-2")?.rollbackStatus == nil)
         // Approved (not started yet): it runs first.
-        _ = try fx.store.ownerDecide(askId: ask3.id, approve: true, now: fx.w.clock.now)
+        _ = try fx.store.ownerDecide(askId: ask3.id, approve: true, now: fx.w.clock.now, owner: .test)
         #expect(Self.message { _ = try request(fx, "R-2") } == "R-3 is still approved; roll back after it finishes")
     }
 

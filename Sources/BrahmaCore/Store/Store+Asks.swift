@@ -203,27 +203,56 @@ extension Store {
 
     /// An ask's title as the owner's lines show it (`enterPendingOwner`): gated final display string, flagged when an agent's
     /// title claims to be the owner.
-    public static func ownerShownTitle(_ ask: Ask, knownValues: [(name: String, value: String)]?) -> String {
+    public static func ownerShownTitle(_ ask: Ask, knownValues: [(name: String, value: String)]?, max: Int = FileRequestCard.titleMax) -> String {
         guard let knownValues else { return titleHeldText }
         // Flagged only on the text the owner sees (Ruling 56): a withheld title is never checked.
-        guard let shown = GlobalSearch.TextGate(knownValues: knownValues).final(ask.title, max: FileRequestCard.titleMax, inert: true) else {
+        guard let shown = GlobalSearch.TextGate(knownValues: knownValues).final(ask.title, max: max, inert: true) else {
             return FileRequestCard.withheld
         }
         guard ask.requesterId != "system", OwnerImpersonation.flags(text: shown, sender: .agent(ask.requesterId)) else { return shown }
         return OwnerImpersonation.digestPrefix + shown
     }
 
+    /// Final wave B4, item 6 (ask-title display sweep; Rulings 53-56): a line built around an ask's title by `build`, which may
+    /// transform the shown title further (markdown escaping, a prefix), gated again as the whole final string: when the
+    /// assembled line holds a value, it is built around `FileRequestCard.withheld` instead. Nil `knownValues` build around
+    /// `titleHeldText`.
+    public static func ownerShownLine(_ ask: Ask, knownValues: [(name: String, value: String)]?, max: Int = FileRequestCard.titleMax,
+                                      _ build: (String) -> String) -> String {
+        let line = build(ownerShownTitle(ask, knownValues: knownValues, max: max))
+        guard let knownValues else { return line }
+        return GlobalSearch.TextGate(knownValues: knownValues).holdsSecret(line) ? build(FileRequestCard.withheld) : line
+    }
+
     /// Fix round 2 (Ruling C5-5): the owner's line when the stored values could not be read to check a title.
     public static let titleHeldText = "[title held back: the stored secrets aren't loaded, so it couldn't be checked]"
+
+    /// Final wave B4, item 6: each ask's title as the owner (or the company) is shown it, by ask id, checked against the stored
+    /// values this process has loaded (`engineKnownValues`: the redactor's complete copy; the app and the engine keep it
+    /// loaded, and hold titles back while the secrets are held). One read for the whole list.
+    public func ownerShownTitles(companyId: String, asks: [Ask]) -> [String: String] {
+        let known = engineKnownValues(companyId: companyId)
+        return Dictionary(asks.map { ($0.id, Self.ownerShownTitle($0, knownValues: known)) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// `engineKnownValues(db:companyId:)` outside a transaction.
+    func engineKnownValues(companyId: String) -> [(name: String, value: String)]? {
+        (try? writer.read { db in engineKnownValues(db: db, companyId: companyId) }) ?? nil
+    }
 
     /// The company's stored values as the engine has them loaded (the redactor's copy, which the engine reloads from the
     /// vault): every secret of the company with its current `updatedAt`, else nil (not loaded in full: fail closed). The
     /// Store holds no vault; this is its read of the same values inside a transaction.
-    func engineKnownValues(db: Database, companyId: String) -> [(name: String, value: String)]? {
+    ///
+    /// `justStored` (final wave B4, item 6): values this same write is putting in the vault (`completeHumanTask` saves the owner's
+    /// answers after their `SecretMeta` rows), which the redactor can't have loaded yet; each stands in for its cache entry.
+    func engineKnownValues(db: Database, companyId: String, justStored: [(name: String, value: String)] = []) -> [(name: String, value: String)]? {
         guard let metas = try? SecretMeta.filter(Column("companyId") == companyId).order(Column("name")).fetchAll(db) else { return nil }
         let cache = redactor.cachedValues()
+        let stored = Dictionary(justStored.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })
         var out: [(name: String, value: String)] = []
         for meta in metas {
+            if let value = stored[meta.name] { out.append((meta.name, value)); continue }
             guard let loaded = cache["\(companyId):\(meta.name)"], loaded.updatedAt == meta.updatedAt else { return nil }
             out.append((meta.name, loaded.value))
         }
@@ -246,7 +275,9 @@ extension Store {
 
     /// Writes a final status and runs the effects: the requester's DM, supersession and a sprint plan's sprint
     /// (`applySprintPlanEffects`); a rescind runs `reverseAskEffects` (Store+AskLifecycle).
-    func settle(_ db: Database, ask: inout Ask, status: AskStatus, decidedBy: String, tellRequesterToo: Bool = true, now: Date) throws {
+    /// `justStored`: secret values this write saves (`completeHumanTask`), for the effects' gated lines (`engineKnownValues`).
+    func settle(_ db: Database, ask: inout Ask, status: AskStatus, decidedBy: String, tellRequesterToo: Bool = true,
+                justStored: [(name: String, value: String)] = [], now: Date) throws {
         ask.status = status
         ask.decidedBy = decidedBy
         ask.statusSinceActive = try Store.activeNow(db: db, companyId: ask.companyId)
@@ -257,16 +288,16 @@ extension Store {
             let tail = (note?.isEmpty ?? true) ? "" : ": \(Store.flat(note ?? ""))"
             try tellRequester(db, ask, text: "\(ask.ref) \(status.rawValue) by \(Store.deciderText(ask))\(tail)", now: now)
         }
-        try applyAskEffects(db, ask: ask, now: now)
+        try applyAskEffects(db, ask: ask, justStored: justStored, now: now)
     }
 
     /// Effects of a final status. A newly approved ask supersedes the ask it names (unless that one is already rejected,
     /// expired or rescinded). A sprint plan starts its sprint when approved and frees its items when rejected or expired.
-    func applyAskEffects(_ db: Database, ask: Ask, now: Date) throws {
+    func applyAskEffects(_ db: Database, ask: Ask, justStored: [(name: String, value: String)] = [], now: Date) throws {
         if ask.status == .rejected { try actingCEODeclined(db, ask: ask, now: now) }
         if ask.kind == .sprintPlan { try applySprintPlanEffects(db, ask: ask, now: now) }
         if ask.kind == .deploy { try applyDeployEffects(db, ask: ask, now: now) }
-        if ask.kind == .humanTask { try applyHumanTaskEffects(db, ask: ask, now: now) }
+        if ask.kind == .humanTask { try applyHumanTaskEffects(db, ask: ask, justStored: justStored, now: now) }
         if ask.kind == .other { try applySimulatorApprovalEffects(db, ask: ask, now: now) }
         if ask.kind == .prAction { try applyPRActionEffects(db, ask: ask, now: now) }
         guard ask.status == .approved, let oldId = ask.supersedesId, var old = try Ask.fetchOne(db, key: oldId),
@@ -537,7 +568,9 @@ extension Store {
             case .fyi:
                 ask.fyi = true
                 try settle(db, ask: &ask, status: .approved, decidedBy: "policy:\(company.autonomy.rawValue)", now: now)
-                let text = "FYI: \(ask.ref) \(try Store.displayTitle(db, ask)) approved by @\(agent.name) under \(company.autonomy.rawValue): \(ask.title)"
+                // Final wave B4, item 6: the FYI line shows the title as every owner line does (gated final string).
+                let text = "FYI: \(ask.ref) \(try Store.displayTitle(db, ask)) approved by @\(agent.name) under \(company.autonomy.rawValue): "
+                    + Self.ownerShownTitle(ask, knownValues: engineKnownValues(db: db, companyId: company.id))
                 try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .approval, text: text, createdAt: now).insert(db)
             }
             return ask
@@ -556,19 +589,20 @@ extension Store {
     /// settled ask releases the merge step.
     @discardableResult
     public func ownerDecide(askId: String, approve: Bool, note: String = "", acknowledgeChange: Bool = false,
-                            now: Date = Store.now()) throws -> Ask {
-        try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process
+                            now: Date = Store.now(), owner: OwnerPrincipal) throws -> Ask {
+        try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process; final wave B1: the owner principal too
         if let seen = try ask(id: askId), let ref = Self.quarantineRef(of: seen) {
             guard seen.status.isPending else { throw WorkError.conflict("\(seen.ref) is already \(seen.status.rawValue)") }
             if approve {
-                let accepted = try acceptMainCommit(companyId: seen.companyId, ref: ref, note: note.isEmpty ? nil : note)
+                let accepted = try acceptMainCommit(companyId: seen.companyId, ref: ref, note: note.isEmpty ? nil : note, owner: owner)
                 return accepted.ask ?? seen
             }
         }
-        return try ownerDecideRecorded(askId: askId, approve: approve, note: note, acknowledgeChange: acknowledgeChange, now: now)
+        return try ownerDecideRecorded(askId: askId, approve: approve, note: note, acknowledgeChange: acknowledgeChange, now: now, owner: owner)
     }
 
-    private func ownerDecideRecorded(askId: String, approve: Bool, note: String, acknowledgeChange: Bool, now: Date) throws -> Ask {
+    private func ownerDecideRecorded(askId: String, approve: Bool, note: String, acknowledgeChange: Bool, now: Date,
+                                     owner: OwnerPrincipal) throws -> Ask {
         // Read and hash the document before the write transaction; the proposed path and hash never change.
         var currentHash: String?? = nil
         if approve, !acknowledgeChange, let seen = try ask(id: askId), seen.payload?.documentPath != nil,
@@ -577,7 +611,7 @@ extension Store {
         }
         return try writer.write { db in
             try ownerDecide(db: db, askId: askId, approve: approve, note: note, acknowledgeChange: acknowledgeChange,
-                            currentHash: currentHash, grant: nil, now: now)
+                            currentHash: currentHash, grant: nil, by: .owner(owner), now: now)
         }
     }
 
@@ -585,11 +619,23 @@ extension Store {
     /// (`.some(nil)`: unreadable; nil: not read). Approving a `grant` ask needs `grant` (`Store.approveAccess`, with the scope
     /// and duration the owner chose) and writes the grant in the same transaction; a plain approve of one is refused. Besides
     /// the owner paths, its one caller is an access preset the owner turned on (`requestAccess`, owner-delegated, note
-    /// `auto: <title>`, `decidedBy` `preset:<id>`).
+    /// `auto: <title>`, `decidedBy` `preset:<id>`). Final wave B1 (Ruling C6-4 addition): `authority` is required: the owner's
+    /// principal, or the `PolicyPrincipal` that only the engine's preset evaluator mints from an owner-configured preset row
+    /// (`AccessPresets.evaluate`); a preset only ever approves the access ask it was minted for, with its own grant, and the
+    /// decision records `preset:<id>`, never the owner.
     func ownerDecide(db: Database, askId: String, approve: Bool, note: String, acknowledgeChange: Bool, currentHash: String??,
-                     grant: GrantApproval?, decidedBy: String = "owner", extensionApproved: Bool = false,
+                     grant: GrantApproval?, by authority: DecisionAuthority, extensionApproved: Bool = false,
                      providingSecret: Bool = false, now: Date) throws -> Ask {
+        let decidedBy = authority.decidedBy
         var ask = try requireAsk(db, askId)
+        if case .preset(let policy) = authority {
+            guard approve, ask.kind == .grant, let grant, grant.approvedBy == decidedBy, policy.askId == ask.id,
+                  !extensionApproved, !providingSecret else {
+                throw WorkError.forbidden(OwnerPrincipal.refusal)
+            }
+        } else if case .owner = authority {
+            try ProcessRole.refuseInAgentProcess()
+        }
         // A human task is answered only by doing it (`completeHumanTask`, values to the vault) or declining it (Task 9).
         if ask.kind == .humanTask { throw Self.humanTaskConflict(ask) }
         // A secret request is approved only by providing the secret (`Store.provideSecret`): a bare approve has no value to give.
@@ -635,8 +681,9 @@ extension Store {
 
     /// The owner sends a decision ask back: `rejected`, with the new direction as the answer.
     @discardableResult
-    public func ownerReplan(askId: String, text: String, now: Date = Store.now()) throws -> Ask {
-        try writer.write { db in
+    public func ownerReplan(askId: String, text: String, now: Date = Store.now(), owner: OwnerPrincipal) throws -> Ask {
+        try ProcessRole.refuseInAgentProcess()  // final wave B1: an owner decision like `ownerDecide`
+        return try writer.write { db in
             var ask = try requireAsk(db, askId)
             if ask.kind == .humanTask { throw Self.humanTaskConflict(ask) }
             guard ask.kind.isDecision else { throw WorkError.invalid("\(ask.ref) is not a decision") }
@@ -653,16 +700,18 @@ extension Store {
     /// The owner answers a question (`info` ask), or (Plan C Task C5) an agent's file request (`FileRequests.isFileRequest`:
     /// `Store.answerFileRequest`, `declineFileRequest`); the requester gets the answer as a DM from the owner.
     @discardableResult
-    public func ownerAnswer(askId: String, text: String, now: Date = Store.now()) throws -> Ask {
-        try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process
-        return try writer.write { db in try ownerAnswer(db: db, askId: askId, text: text, now: now).ask }
+    public func ownerAnswer(askId: String, text: String, now: Date = Store.now(), owner: OwnerPrincipal) throws -> Ask {
+        try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process; final wave B1: the owner principal too
+        return try writer.write { db in try ownerAnswer(db: db, askId: askId, text: text, owner: owner, now: now).ask }
     }
 
     /// `ownerAnswer` inside the caller's write transaction, with the answer DM's stored `kind` and chips (Plan C Task C5: a file
     /// request's answer is the drop's `kind = share` message). Returns the ask and the DM (nil when the requester is the engine
     /// or killed).
+    /// Final wave B1: the owner principal is required here too (no preset answers a question).
     func ownerAnswer(db: Database, askId: String, text: String, kind: MessageKind = .text, inline: [MessageRef] = [],
-                     firstInlinePosition: Int = 0, now: Date) throws -> (ask: Ask, message: Message?) {
+                     firstInlinePosition: Int = 0, owner: OwnerPrincipal, now: Date) throws -> (ask: Ask, message: Message?) {
+        try ProcessRole.refuseInAgentProcess()
         var ask = try requireAsk(db, askId)
         guard ask.kind == .info || FileRequests.isFileRequest(ask) else { throw WorkError.invalid("\(ask.ref) is not a question") }
         guard ask.status == .pendingOwner else { throw WorkError.conflict("\(ask.ref) is already \(ask.status.rawValue)") }
@@ -680,8 +729,8 @@ extension Store {
 
     /// The owner acknowledges an FYI (a policy-approved ask) or an engine alert (which then counts as answered).
     @discardableResult
-    public func acknowledge(askId: String, now: Date = Store.now()) throws -> Ask {
-        try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process
+    public func acknowledge(askId: String, now: Date = Store.now(), owner: OwnerPrincipal) throws -> Ask {
+        try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process; final wave B1: the owner principal too
         return try writer.write { db in
             var ask = try requireAsk(db, askId)
             if ask.kind == .engineAlert, ask.status == .pendingOwner {
@@ -789,7 +838,10 @@ extension Store {
         return false
     }
 
-    public func setAutonomy(companyId: String, _ preset: AutonomyPreset) throws {
+    /// Owner only (final wave B1 fix round 1: the principal; never from an agent process): the autonomy preset decides what
+    /// approves without the owner, the `autoModeLowRisk` access preset included.
+    public func setAutonomy(companyId: String, _ preset: AutonomyPreset, owner: OwnerPrincipal) throws {
+        try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
             _ = try Company.filter(key: companyId).updateAll(db, Column("autonomy").set(to: preset.rawValue))

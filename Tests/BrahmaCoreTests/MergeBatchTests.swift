@@ -80,6 +80,7 @@ import GRDB
         let tip = try main(m)
         #expect(outcome.mainCommit == tip)
         #expect(rs.map(\.status) == [.merged, .merged, .merged])
+        try #require(rs.count > 2)
         #expect(rs.allSatisfy { $0.batchId == rs[0].batchId } && rs[0].batchId != nil)
         for f in ["a", "b", "c"] { #expect(FileManager.default.fileExists(atPath: m.root.appending(path: "src/\(f).txt").path)) }
         #expect(try items.map { try m.fresh($0).status } == [.done, .done, .done])
@@ -222,6 +223,7 @@ import GRDB
         #expect(outcome.merged == [r.id] && r.status == .merged)
         let runs = try m.store.mergeRuns(requestId: r.id).filter { $0.kind == .item }
         #expect(runs.map(\.attempt) == [1, 2] && runs.map(\.status) == [.failed, .passed])
+        try #require(runs.count > 1)
         #expect(runs[1].flaky && !runs[0].flaky)
         #expect(try m.fresh(items[0]).reviewFlags.contains("flaky check during merge: failed, then passed"))
         #expect(try m.fresh(items[0]).status == .done)

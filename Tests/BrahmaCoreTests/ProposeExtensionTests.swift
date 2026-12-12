@@ -160,16 +160,15 @@ private struct LabWorld {
         #expect(try w.store.ask(id: ask.id)?.status == .pendingOwner)
         #expect(try w.store.installedExtensions(companyId: w.company.id).isEmpty)
         // Even under the most permissive preset.
-        var c = try #require(try w.store.company(id: w.company.id))
-        c.autonomy = .auto
-        try w.store.updateCompany(c)
+        // Final wave B3 (item 28): the autonomy preset changes only through its setter (the owner principal).
+        try w.store.setAutonomy(companyId: w.company.id, .auto, owner: try OwnerPrincipal.mint())
         try w.commitPlugin(id: "tone-two")
         w.recordLab(tainted: false)
         _ = try w.propose(LabWorld.args("tone-two"))
         let second = try #require(try w.extensionAsks().first { ExtensionAskPayload.read($0)?.extId == "tone-two" })
         #expect(try w.store.internalDecide(askId: second.id, by: .agent(w.cto.id), approve: true, note: "").status == .pendingOwner)
         // The owner's approval installs it as the company's own.
-        try ExtensionLibrary.approve(askId: ask.id, roles: nil, store: w.store, paths: w.paths, now: w.world.clock.now)
+        try ExtensionLibrary.approve(askId: ask.id, roles: nil, store: w.store, paths: w.paths, now: w.world.clock.now, owner: .test)
         let installed = try #require(try w.store.installedExtensions(companyId: w.company.id).first { $0.id == "brand-voice" })
         #expect(installed.publisher == "company:\(w.company.slug)"); #expect(installed.sourceType == "lab")
         #expect(!installed.provenanceTainted)
@@ -290,7 +289,7 @@ private struct LabWorld {
         #expect(try w.store.labTaint(agentId: w.eng.id) != nil)
         // No company tool can clear it; the owner can, and it is recorded.
         #expect(!CompanyToolNames.all.contains { $0.contains("taint") || $0.contains("lab") })
-        #expect(try w.store.clearLabTaint(companyId: w.company.id, agentId: w.eng.id))
+        #expect(try w.store.clearLabTaint(companyId: w.company.id, agentId: w.eng.id, owner: .test))
         #expect(try w.store.labTaint(agentId: w.eng.id) == nil)
         #expect(try w.store.events(afterId: 0, companyId: w.company.id).contains { $0.text.contains("cleared @eng-1's lab mark") })
         // The next clean proposal routes to the reviewer again, with the exact provenance line.
@@ -303,7 +302,7 @@ private struct LabWorld {
         #expect(secondPage.contains("no tainted session has worked in this lab since the owner last cleared it"))
         #expect(secondPage.contains("commit content is not traced beyond object ids"))
         // Another company's owner path cannot clear it.
-        #expect(throws: WorkError.self) { try w.store.clearLabTaint(companyId: "other", agentId: w.eng.id) }
+        #expect(throws: WorkError.self) { try w.store.clearLabTaint(companyId: "other", agentId: w.eng.id, owner: .test) }
     }
 
     /// Taint held only in the flag file (the database write failed, Task 10 M2): at the turn's end the lab is marked and the
@@ -404,15 +403,15 @@ private struct LabWorld {
         #expect(first.status == .pendingOwner); #expect(first.internalApproverId == nil)
         #expect(ExtensionAskPayload.read(first)?.labMark?.contains("company:") == true)
         // Clearing only the agent's own row leaves the company mark in force.
-        _ = try w.store.clearLabTaint(companyId: w.company.id, agentId: late.id)
+        _ = try w.store.clearLabTaint(companyId: w.company.id, agentId: late.id, owner: .test)
         #expect(try w.store.labTaint(agentId: late.id) != nil)
         // The owner clears the company (one critical section; refused while eng's tainted session is active): every mark there
         // goes, recorded; the next clean proposal reaches the cto.
         #expect(throws: LabProvenance.ClearRefused.self) {
-            try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id)
+            try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, owner: .test)
         }
         try w.freshSession(w.eng)
-        #expect(try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id))
+        #expect(try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, owner: .test))
         #expect(try w.store.companyLabTaint(companyId: w.company.id) == nil)
         for a in [w.eng, w.cto, late] { #expect(try w.store.labTaint(agentId: a.id) == nil, "\(a.name)") }
         #expect(try w.store.events(afterId: 0, companyId: w.company.id).contains { $0.text.contains("cleared the company's lab mark") })
@@ -452,10 +451,10 @@ private struct LabWorld {
         let s0 = start(); let during = try commit("during"); record(s0)
         #expect(try w.store.labCommitTainted(agentId: bee.id, sha: during), "nothing records clean meanwhile")
         // Refused while a tainted session is active.
-        #expect(throws: LabProvenance.ClearRefused.self) { try LabProvenance.clearMachineMark(store: w.store, paths: w.paths) }
+        #expect(throws: LabProvenance.ClearRefused.self) { try LabProvenance.clearMachineMark(store: w.store, paths: w.paths, owner: .test) }
         try w.freshSession(w.eng)
         // Company A's own clear leaves the machine-wide mark.
-        #expect(try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id))
+        #expect(try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, owner: .test))
         #expect(try w.store.machineLabTaint()?.source != nil); #expect(try w.store.labTaint(agentId: bee.id) != nil)
         // Left before the clear, unrecorded, with forged dates; and a fired agent's leftover lab.
         let future = try commit("future", date: "2099-01-01T00:00:00")
@@ -464,7 +463,7 @@ private struct LabWorld {
         try FileManager.default.createDirectory(at: leftover, withIntermediateDirectories: true)
         try GitFixture.plainGit(["init", "-q", "-b", "main"], in: leftover)
         let fired = try commit("fired", in: leftover)
-        #expect(try LabProvenance.clearMachineMark(store: w.store, paths: w.paths))
+        #expect(try LabProvenance.clearMachineMark(store: w.store, paths: w.paths, owner: .test))
         #expect(try w.store.machineLabTaint()?.source == nil); #expect(try w.store.labTaint(agentId: bee.id) == nil)
         for sha in [future, past] { #expect(try w.store.labCommitTainted(agentId: bee.id, sha: sha)) }
         // Afterwards: forged dates made between turns are never clean; the leftover lab's commit fetched in a clean turn is not
@@ -496,10 +495,10 @@ private struct LabWorld {
         #expect(try w.store.labCommitTainted(agentId: w.eng.id, sha: direct), "the company mark stands")
         try w.store.markTainted(agentId: w.cto.id, source: "WebSearch", now: w.world.clock.now)
         #expect(throws: LabProvenance.ClearRefused.self) {
-            try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id)
+            try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, owner: .test)
         }
         try w.freshSession(w.cto)
-        #expect(try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id))
+        #expect(try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, owner: .test))
         let between = try w.commitPlugin(message: "between")
         let start = LabProvenance.commitSet(store: w.store, workspace: w.ws, handle: w.eng.name, companyId: w.company.id)
         let clean = try w.commitPlugin(id: "tone-two", message: "clean")
@@ -518,16 +517,16 @@ private struct LabWorld {
         try FileManager.default.createDirectory(at: odd, withIntermediateDirectories: true)
         try GitFixture.plainGit(["init", "-q", "-b", "main"], in: odd)
         do {
-            try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id)
+            try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, owner: .test)
             Issue.record("the clear ran")
         } catch let e as LabProvenance.ClearRefused {
             #expect(e.message.contains(".brahma/labs/") && e.message.contains("odd"), "\(e.message)")
         }
         #expect(try w.store.companyLabTaint(companyId: w.company.id) != nil, "the mark stands")
-        #expect(throws: LabProvenance.ClearRefused.self) { try LabProvenance.clearMachineMark(store: w.store, paths: w.paths) }
+        #expect(throws: LabProvenance.ClearRefused.self) { try LabProvenance.clearMachineMark(store: w.store, paths: w.paths, owner: .test) }
         // Moved aside, the clear runs.
         try FileManager.default.removeItem(at: odd)
-        #expect(try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id))
+        #expect(try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, owner: .test))
     }
 
     /// S34: the clear fails closed, with the reason, on a layout it cannot vouch for: a linked `.brahma/labs`, a stray repo
@@ -567,14 +566,14 @@ private struct LabWorld {
             expected = "more than 5 entries"
         }
         do {
-            try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, walkLimit: limit)
+            try LabProvenance.clearCompanyMark(store: w.store, paths: w.paths, companyId: w.company.id, walkLimit: limit, owner: .test)
             Issue.record("\(shape): the clear ran")
         } catch let e as LabProvenance.ClearRefused {
             #expect(e.message.contains(expected), "\(shape): \(e.message)")
         }
         #expect(try w.store.companyLabTaint(companyId: w.company.id) != nil, "\(shape): the mark stands")
         #expect(throws: LabProvenance.ClearRefused.self) {
-            try LabProvenance.clearMachineMark(store: w.store, paths: w.paths, walkLimit: limit)
+            try LabProvenance.clearMachineMark(store: w.store, paths: w.paths, walkLimit: limit, owner: .test)
         }
     }
 
@@ -582,7 +581,7 @@ private struct LabWorld {
     /// started (between turns) does not.
     @Test func cleanTurnCommitRecordsCleanAfterAClear() async throws {
         let w = try LabWorld()
-        #expect(!(try w.store.clearMachineLabTaint(now: w.world.clock.now)), "no mark: only the clear time is kept")
+        #expect(!(try w.store.clearMachineLabTaint(now: w.world.clock.now, owner: .test)), "no mark: only the clear time is kept")
         let before = try w.commitPlugin(message: "between turns")
         w.world.fake.script(w.eng.name, FakeTurnRunner.Script(sideEffect: { r in
             let lab = URL(fileURLWithPath: r.workingDirectory)
@@ -700,7 +699,7 @@ private struct LabWorld {
         w.recordLab(tainted: true)
         _ = try w.propose(LabWorld.args("brand-voice"))
         let ask = try #require(try w.extensionAsks().first)
-        try ExtensionLibrary.approve(askId: ask.id, roles: nil, store: w.store, paths: w.paths, now: w.world.clock.now)
+        try ExtensionLibrary.approve(askId: ask.id, roles: nil, store: w.store, paths: w.paths, now: w.world.clock.now, owner: .test)
         let installed = try #require(try w.store.installedExtensions(companyId: w.company.id).first)
         #expect(installed.publisher == "company:\(w.company.slug)")
         #expect(installed.provenanceTainted)
@@ -722,7 +721,7 @@ private struct LabWorld {
         clean.recordLab(tainted: false)
         _ = try clean.propose(LabWorld.args("brand-voice"))
         let cleanAsk = try #require(try clean.extensionAsks().first)
-        try ExtensionLibrary.approve(askId: cleanAsk.id, roles: nil, store: clean.store, paths: clean.paths, now: clean.world.clock.now)
+        try ExtensionLibrary.approve(askId: cleanAsk.id, roles: nil, store: clean.store, paths: clean.paths, now: clean.world.clock.now, owner: .test)
         let cleanPublisher: (String) -> String? = { id in (try? clean.store.extensionPublisher(companyId: clean.company.id, extId: id)) ?? nil }
         #expect(TaintPolicy.source(toolName: "Skill", toolInput: ["skill": .string("brand-voice:brand-voice")],
                                    publisher: cleanPublisher) == nil)

@@ -19,16 +19,17 @@ public struct DeployCard: Equatable, Sendable {
     public var smokeLine: String
     public var mainHealth: MainHealth
 
-    public static func make(ask: Ask, release: Release?, health: MainHealth, handles: [String: String]) -> DeployCard? {
+    /// `shownTitle`: the ask's title as the owner is shown it (`WorkSnapshot.shownTitles`; final wave B4, item 6).
+    public static func make(ask: Ask, shownTitle: String, release: Release?, health: MainHealth, handles: [String: String]) -> DeployCard? {
         guard ask.kind == .deploy, let release else { return nil }
-        return DeployCard(askId: ask.id, ref: ask.ref, title: ask.title, version: "release \(release.version)", commit: release.sha7,
+        return DeployCard(askId: ask.id, ref: ask.ref, title: shownTitle, version: "release \(release.version)", commit: release.sha7,
                           provider: release.provider.title, proposer: "@" + (handles[release.proposedById] ?? release.proposedById),
                           commands: ask.payload?.proposal ?? release.plan.display, smokeLine: health.title, mainHealth: health)
     }
 }
 
 /// The Inbox card of a `humanTask` ask. Titles, steps, link titles, the reason and the post text are agent-controlled
-/// (`Text(verbatim:)`); links render as their host plus an Open button.
+/// (`Text(verbatim:)`); links render as their title and host plus Copy link (B6 fix round 1: never opened from Brahma).
 public struct HumanTaskCard: Equatable, Sendable {
     public var askId: String
     public var ref: String
@@ -44,10 +45,11 @@ public struct HumanTaskCard: Equatable, Sendable {
     /// `HumanTaskPolicy.customFieldCaption` for a custom (agent-written) task.
     public var caption: String?
 
-    public static func make(ask: Ask, handles: [String: String], itemKeys: [String: String]) -> HumanTaskCard? {
+    /// `shownTitle`: the ask's title as the owner is shown it (`WorkSnapshot.shownTitles`; final wave B4, item 6).
+    public static func make(ask: Ask, shownTitle: String, handles: [String: String], itemKeys: [String: String]) -> HumanTaskCard? {
         guard let task = HumanTask.from(ask) else { return nil }
         let requester = ask.requesterId == "system" ? "system" : "@" + (handles[ask.requesterId] ?? ask.requesterId)
-        return HumanTaskCard(askId: ask.id, ref: ask.ref, title: task.title, requester: requester,
+        return HumanTaskCard(askId: ask.id, ref: ask.ref, title: shownTitle, requester: requester,
                              itemKey: ask.itemId.flatMap { itemKeys[$0] }, reason: ask.summary, steps: task.steps, links: task.links,
                              fields: task.fields, postText: task.postText, caption: task.template == nil ? HumanTaskPolicy.customFieldCaption : nil)
     }
@@ -107,4 +109,66 @@ public enum LiveCardFallback: Equatable, Sendable {
     public var canApprove: Bool { false }
     public var canReject: Bool { self == .deployUnavailable }
     public var canDecline: Bool { self == .humanTaskUnreadable }
+}
+
+/// Rulings FW-B6-3/3b: which card an Inbox row, or an ask ref's body, draws from its gated card (`AppModel.gatedAskCard`). The
+/// Inbox passes a gated card for every deploy, human-task and access-request row; a ref body passes one for every ask.
+public enum InboxCardChoice: Equatable, Sendable {
+    /// A pending deploy, human task or access request whose stored-value check hasn't run, or can't: its ref only, no actions.
+    case unchecked
+    case access(AccessCard, readOnly: Bool)
+    case deploy(DeployCard, readOnly: Bool)
+    case humanTask(HumanTaskCard, readOnly: Bool)
+    /// A pending deploy or human task without its live card (I3): Reject or Can't do… only.
+    case liveFallback(LiveCardFallback, row: InboxRow)
+    /// A pending access request without its card: read-only, details unavailable (never the generic card's Approve).
+    case accessUnavailable(row: InboxRow)
+    /// Re-review 2, I-C: read-only (no Send file / Can't provide) when a field of the gated row is withheld; the view also
+    /// locks it when the engine's own file-request card withholds a field (`FileRequestCard.withholds`).
+    case fileRequest(row: InboxRow, readOnly: Bool)
+    /// I-C: read-only (no Provide… / Deny…) when a field of the gated row is withheld.
+    case secretRequest(row: InboxRow, readOnly: Bool)
+    /// The generic card; `readOnly` (a field of the gated row or card withheld) hides its decide, answer and vouch actions.
+    case generic(row: InboxRow, readOnly: Bool)
+
+    static let liveKinds: Set<AskKind> = [.deploy, .humanTask, .grant]
+
+    public static func choose(row: InboxRow, gated: RefAskCard?, isFileRequest: Bool) -> InboxCardChoice {
+        let pending = row.section == .pending
+        // FW-B6-3b (a) and re-review 2 I-A: every row is drawn only from its gated card; without one (the stored values not
+        // read yet, or unreadable) no row falls back to its raw text or a decidable card.
+        guard gated != nil else { return .unchecked }
+        let shown = gated?.row ?? row
+        // FW-B6-3b (b): a withheld field of the gated row or live card makes every card drawn from it read-only.
+        let readOnly = !(gated?.actionable ?? true)
+        if pending {
+            switch row.kind {
+            case .grant:
+                if let a = gated?.access { return .access(a, readOnly: readOnly) }
+                return .accessUnavailable(row: shown)
+            case .deploy:
+                if let d = gated?.deploy { return .deploy(d, readOnly: readOnly) }
+                return .liveFallback(.deployUnavailable, row: shown)
+            case .humanTask:
+                if let t = gated?.task { return .humanTask(t, readOnly: readOnly) }
+                return .liveFallback(.humanTaskUnreadable, row: shown)
+            case .request:
+                return isFileRequest ? .fileRequest(row: shown, readOnly: readOnly) : .secretRequest(row: shown, readOnly: readOnly)
+            default:
+                break
+            }
+        }
+        return .generic(row: shown, readOnly: readOnly)
+    }
+
+    /// Whether the drawn card offers a deciding action: Approve, a human task's Done, a secret request's Provide…, a file
+    /// request's Send file.
+    public var offersApprove: Bool {
+        switch self {
+        case .unchecked, .accessUnavailable, .liveFallback: false
+        case .access(_, let readOnly), .deploy(_, let readOnly), .humanTask(_, let readOnly), .fileRequest(_, let readOnly),
+             .secretRequest(_, let readOnly): !readOnly
+        case .generic(let row, let readOnly): !readOnly && row.canDecide
+        }
+    }
 }

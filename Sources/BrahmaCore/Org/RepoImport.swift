@@ -302,7 +302,9 @@ public enum RepoImport {
     /// The owner's end of the import mark (`brahma company trust-import`): under the engine lock (the engine stopped) and with
     /// no turn of the company recorded as running, `Store.trustImport`. Returns the mark's source, or nil when none stood.
     @discardableResult
-    public static func trust(store: Store, paths: BrahmaPaths, companyId: String, now: Date = Store.now()) throws -> String? {
+    public static func trust(store: Store, paths: BrahmaPaths, companyId: String, now: Date = Store.now(),
+                             owner: OwnerPrincipal) throws -> String? {
+        try ProcessRole.refuseInAgentProcess()
         guard let company = try store.company(id: companyId) else { throw WorkError.notFound("no such company") }
         let lock = try LabProvenance.engineLock(paths)
         defer { withExtendedLifetime(lock) {} }
@@ -322,13 +324,13 @@ public enum RepoImport {
                 .head(of: GitWorkspace.mainRef)
             if main != held.tip {
                 // The check and the reset are one compare-and-set under main's lock (`adoptMain(expecting:)`).
-                do { try store.adoptMain(companyId: company.id, by: .owner, commit: held.tip, expecting: held.from, now: now) } catch WorkError.conflict(let why) {
+                do { try store.adoptMain(companyId: company.id, commit: held.tip, expecting: held.from, now: now, owner: owner) } catch WorkError.conflict(let why) {
                     throw LabProvenance.ClearRefused(message: "main moved since this import was held (\(why); held at \(held.from.prefix(12))); "
                                                      + "fetch again and re-check")
                 }
             }
         }
-        return try store.trustImport(companyId: company.id, now: now)
+        return try store.trustImport(companyId: company.id, now: now, owner: owner)
     }
 
     // MARK: Helpers

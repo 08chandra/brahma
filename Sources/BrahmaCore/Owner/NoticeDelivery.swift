@@ -43,7 +43,9 @@ public struct DeliveryPlan: Equatable, Sendable {
     }
 }
 
-/// An ask waiting for the owner without a banner, with what the plan needs to word and rank it.
+/// An ask waiting for the owner without a banner, with what the plan needs to word and rank it. Final wave B4, item 6: the
+/// `ask.title` a `DueAsk` carries is the owner-shown title (`Store.ownerShownTitle`: one line, gated against the stored values
+/// as this process has them loaded, `titleHeldText` while they aren't), never the stored text; `dueAskNotices` builds it.
 public typealias DueAsk = (ask: Ask, companyName: String, blockedCount: Int, handle: String?)
 
 /// Pure: decides which owner notifications are shown now. Disabled marks everything delivered; urgent notices always
@@ -140,9 +142,11 @@ public enum NoticeDelivery {
             let ask = due.ask
             let kind = ask.kind == .info ? "Question" : ask.kind == .engineAlert ? "Engine alert" : ask.kind.title
             let from = due.handle.map { "@\($0)" } ?? "Brahma"
+            // The body is the owner-shown title as `dueAskNotices` built it (a gated final string of at most `maxAskBody`
+            // characters): nothing transforms it after the gate (Rulings 53-55).
             let post = PostedNotice(id: "ask-\(ask.id)-\(ask.remindCount)",
                                     title: flatten("\(due.companyName): \(kind) from \(from)", max: 100),
-                                    body: flatten(ask.title, max: maxAskBody), target: "ask:\(ask.id)", companyId: ask.companyId,
+                                    body: ask.title, target: "ask:\(ask.id)", companyId: ask.companyId,
                                     askIds: [ask.id])
             return Entry(post: post, urgent: NoticeUrgency.of(blockedCount: due.blockedCount) == .urgent, askId: ask.id, noticeId: nil)
         }
@@ -163,6 +167,7 @@ public enum NoticeDelivery {
         guard !quiet else { return plan }
         let normal = entries.filter { !$0.urgent }
         if normal.count > batchAbove {
+            // (A cut of gated bodies: a value matches only inside one body, so a prefix of the join holds none; `…` is in no form.)
             let firstTitles = normal.prefix(3).map { $0.post.title + ": " + $0.post.body }.joined(separator: " | ")
             // Named by its members, so a retry of the same set replaces the banner instead of adding a second one.
             let members = normal.map(\.post.id).sorted().joined(separator: ",")
@@ -213,21 +218,28 @@ extension Store {
     /// Asks waiting for the owner without a banner (including reminders), oldest first, in every company, with their
     /// `blockedCount` (see `linkedBlockers`).
     /// `forPush` asks for the ones without a phone push (`pushedAt`) instead of without a banner (`notifiedAt`).
+    ///
+    /// Final wave B4, item 6: each returned ask's `title` is replaced by the owner-shown title (`ownerShownTitle`, at most
+    /// `NoticeDelivery.maxAskBody` characters), gated against the company's stored values as this process has them loaded
+    /// (`engineKnownValues`); while they aren't, the title is `titleHeldText`. The banner and the push never see the stored text.
     public func dueAskNotices(forPush: Bool = false) throws -> [DueAsk] {
         try writer.read { db in
             let asks = try Ask.filter(Column("status") == AskStatus.pendingOwner.rawValue && Column(forPush ? "pushedAt" : "notifiedAt") == nil)
                 .order(Column("createdAt"), Column.rowID).fetchAll(db)
             var names: [String: String] = [:]
             var links: [String: LinkedBlockers] = [:]
+            var known: [String: [(name: String, value: String)]?] = [:]
             var out: [DueAsk] = []
-            for ask in asks {
+            for var ask in asks {
                 let cid = ask.companyId
                 if names[cid] == nil {
                     names[cid] = try Company.fetchOne(db, key: cid)?.name ?? "Brahma"
                     links[cid] = try LinkedBlockers(db: db, companyId: cid)
+                    known[cid] = .some(engineKnownValues(db: db, companyId: cid))
                 }
                 let count = links[cid]?.count(for: ask) ?? 0
                 let handle = ask.requesterId == "system" ? nil : try Agent.fetchOne(db, key: ask.requesterId)?.name
+                ask.title = Self.ownerShownTitle(ask, knownValues: known[cid] ?? nil, max: NoticeDelivery.maxAskBody)
                 out.append((ask, names[cid] ?? "Brahma", count, handle))
             }
             return out

@@ -247,7 +247,7 @@ import Foundation
         #expect(abs(try #require(m.edges(now: t0 + 60).first).weight - 1.5) < 1e-9)
     }
 
-    @Test func setEdgeWeightsReplaysAndDropsUnknown() {
+    @Test func setEdgeWeightsReplaysAndDropsUnknown() throws {
         var m = model()
         m.ingest([dm("a-cto", ["a-mgr-1"])], now: t0)
         let k = EdgeKey(.agent("a-cpo"), .agent("a-ceo"))
@@ -255,6 +255,7 @@ import Foundation
                          now: t0 + 10)
         let edges = m.edges(now: t0 + 10)
         #expect(edges.map(\.key) == [k])
+        try #require(edges.count > 0)
         #expect(edges[0].weight == 3)
         #expect(edges[0].pulse == 0)
     }

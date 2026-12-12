@@ -110,6 +110,17 @@ public enum HandbookPresentation {
         return parts.isEmpty ? nil : "RESTRICTED · " + parts.joined(separator: " + ")
     }
 
+    /// Ruling FW-B6-6: the sections as the Handbook view renders them: a section whose text, raw or rendered, holds a stored
+    /// value (or any, while the values aren't read: `gate` nil) is withheld whole.
+    public static func blocks(_ text: String, gate: GlobalSearch.TextGate?) -> [KBBlock] {
+        blocks(text).map { b in
+            var b = b
+            if let gate, !SafeMarkdown.holdsSecret(b.markdown, gate: gate) { return b }
+            b.markdown = RefBodies.withheldText
+            return b
+        }
+    }
+
     /// The page's sections as the owner sees them. The page-level restriction is the header's chip, not every section's.
     public static func blocks(_ text: String) -> [KBBlock] {
         KBMarkdown.sections(text, page: nil).compactMap { s in

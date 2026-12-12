@@ -23,7 +23,7 @@ struct HumanTaskGroup: ParsableCommand {
     /// `A-<n>  <title>  @<requester>  <item|->`.
     static func line(_ store: Store, _ ask: Ask, names: [String: String]) throws -> String {
         let who = ask.requesterId == "system" ? "system" : names[ask.requesterId] ?? "unknown"
-        return safe([ask.ref, ask.title, "@\(who)", try itemKey(store, ask)].joined(separator: "  "))
+        return safe([ask.ref, cliShownTitle(store, ask), "@\(who)", try itemKey(store, ask)].joined(separator: "  "))
     }
 
     static func task(_ store: Store, _ company: Company, _ ref: String) throws -> (Ask, HumanTask) {
@@ -97,7 +97,7 @@ struct HumanTaskGroup: ParsableCommand {
         var secrets: [String] = []
 
         func run() throws {
-            try requireOwnerShell()
+            let owner = try requireOwnerShell()
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let (ask, task) = try HumanTaskGroup.task(store, c, ref)
@@ -118,9 +118,9 @@ struct HumanTaskGroup: ParsableCommand {
             }
             let done: Ask
             do {
-                done = try store.completeHumanTask(companyId: c.id, askId: ask.id, values: values, vault: try cliSecretVault(interactive: true))
+                done = try store.completeHumanTask(companyId: c.id, askId: ask.id, values: values, vault: try cliSecretVault(interactive: true), owner: owner)
             } catch let e as WorkError { throw fail(e.message) } catch let e as SecretError { throw fail(e.message) }
-            print(safe("\(done.ref) done: \(done.title)"))
+            print(safe("\(done.ref) done: \(cliShownTitle(store, done))"))
             let saved = task.fields.filter { $0.isSecret && values[$0.name] != nil }.map(\.name)
             if !saved.isEmpty { print("saved to the vault: \(saved.joined(separator: ", "))") }
         }
@@ -144,12 +144,12 @@ struct HumanTaskGroup: ParsableCommand {
         @Option(help: "Why (the requester sees it).") var note: String
 
         func run() throws {
-            try requireOwnerShell()
+            let owner = try requireOwnerShell()
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let (ask, _) = try HumanTaskGroup.task(store, c, ref)
-            do { _ = try store.declineHumanTask(companyId: c.id, askId: ask.id, note: note) } catch let e as WorkError { throw fail(e.message) }
-            print(safe("\(ask.ref) declined: \(ask.title)"))
+            do { _ = try store.declineHumanTask(companyId: c.id, askId: ask.id, note: note, owner: owner) } catch let e as WorkError { throw fail(e.message) }
+            print(safe("\(ask.ref) declined: \(cliShownTitle(store, ask))"))
         }
     }
 }
