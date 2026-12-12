@@ -114,7 +114,7 @@ import GRDB
         _ = try w.store.claimLease(itemId: item.id, agentId: w.eng.id)
         let tools = CompanyTools(store: w.store, companyId: w.company.id, agentId: w.eng.id)
         _ = try tools.call(name: "request_human_task", arguments: ["title": .string("Connect \(Self.value) analytics"), "reason": .string("metrics"),
-                                                                    "item": .string(item.key.lowercased())])
+                                                                    "item": .string(item.key.lowercased())]).text
         let ask = try #require(try w.store.asks(companyId: w.company.id).first { $0.kind == .humanTask })
         try w.storeSecret()
         _ = try w.store.declineHumanTask(companyId: w.company.id, askId: ask.id, note: "not now", owner: .test)

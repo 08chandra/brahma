@@ -122,7 +122,7 @@ private let subagentGates = ["L-2", "V-2", "V-3", "V-5"]
         let item = try g.store.createWorkItem(companyId: g.company.id, by: .owner, draft: WorkItemDraft(
             type: .task, title: "T", acceptanceCriteria: "ok", checkSpec: CheckSpec(command: "true", paths: ["src/a"]), status: .ready),
             now: g.world.clock.now)
-        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         // A plain turn first: its key passes (the agent waits for that one, as every sandboxed turn does).
         try await g.runUntilTurn()
         #expect(!(TurnProfileCompiler.profile(for: try #require(g.requests().last)).tools ?? []).contains("Task"))

@@ -161,7 +161,7 @@ import Foundation
                                    clock: w.clock.function)
         let tools = CompanyTools(store: store, companyId: company.id, agentId: devops.id)
         _ = try tools.call(name: "set_preview_command", arguments: ["name": .string("tool"), "kind": .string("cli"),
-                                                                   "demo": .string("cat README.md; ls -a")])
+                                                                   "demo": .string("cat README.md; ls -a")]).text
         let lag = Date().timeIntervalSince(w.clock.now); if lag > -1 { w.clock.advance(lag + 1) }
         func settle() async { for _ in 0..<6 { await runner.reconcile(now: w.clock.now); await runner.waitForStarts() } }
         func state() throws -> PreviewState { try #require(try store.previewStates(companyId: company.id).values.first) }

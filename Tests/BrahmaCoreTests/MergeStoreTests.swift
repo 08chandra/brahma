@@ -249,7 +249,7 @@ import GRDB
     @Test func showWorkItemCarriesMerge() async throws {
         let m = try MergeFixture()
         let a = try await m.approved()
-        let out = try m.tools(m.eng).call(name: "show_work_item", arguments: ["key": .string(a.key)])
+        let out = try m.tools(m.eng).call(name: "show_work_item", arguments: ["key": .string(a.key)]).text
         let json = try #require(try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any])
         let merge = try #require(json["merge"] as? [String: Any])
         #expect(merge["ref"] as? String == "M-1"); #expect(merge["status"] as? String == "queued")

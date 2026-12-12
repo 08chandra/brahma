@@ -48,11 +48,11 @@ private struct LabWorld {
     }
 
     func propose(_ args: [String: JSONValue]) throws -> String {
-        try tools().call(name: "propose_extension", arguments: args)
+        try tools().call(name: "propose_extension", arguments: args).text
     }
 
     func refusal(_ args: [String: JSONValue], as a: Agent? = nil) -> String? {
-        do { _ = try tools(a).call(name: "propose_extension", arguments: args); return nil } catch let e as ToolError {
+        do { _ = try tools(a).call(name: "propose_extension", arguments: args).text; return nil } catch let e as ToolError {
             return e.message
         } catch { return "\(error)" }
     }
@@ -155,7 +155,7 @@ private struct LabWorld {
         // Approving internally moves it on to the owner: prompt-change is reserved, never auto-approved.
         // The cto decides with its own `decide` tool (high risk: its session is clean).
         let reply = try w.tools(w.cto).call(name: "decide", arguments: ["ask": .string(ask.ref), "approve": .bool(true),
-                                                                         "note": .string("looks fine")])
+                                                                         "note": .string("looks fine")]).text
         #expect(reply == "\(ask.ref) approved by you; it now waits for the owner's decision.")
         #expect(try w.store.ask(id: ask.id)?.status == .pendingOwner)
         #expect(try w.store.installedExtensions(companyId: w.company.id).isEmpty)
@@ -396,7 +396,7 @@ private struct LabWorld {
             _ = LabProvenance.record(store: w.store, workspace: w.ws, handle: late.name, companyId: w.company.id, agentId: late.id,
                                      turnId: nil, tainted: false, now: w.world.clock.now, startCommits: start)
             _ = try CompanyTools(store: w.store, companyId: w.company.id, agentId: late.id, paths: w.paths)
-                .call(name: "propose_extension", arguments: LabWorld.args(id))
+                .call(name: "propose_extension", arguments: LabWorld.args(id)).text
             return try #require(try w.extensionAsks().first { ExtensionAskPayload.read($0)?.extId == id })
         }
         let first = try propose("late-one")

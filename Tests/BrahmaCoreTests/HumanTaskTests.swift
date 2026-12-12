@@ -53,7 +53,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
 
         func call(_ a: Agent, _ args: [String: JSONValue]) -> (ok: Bool, text: String) {
             let tools = CompanyTools(store: store, companyId: a.companyId, agentId: a.id)
-            do { return (true, try tools.call(name: "request_human_task", arguments: args)) }
+            do { return (true, try tools.call(name: "request_human_task", arguments: args).text) }
             catch let e as ToolError { return (false, e.message) } catch { return (false, "\(error)") }
         }
 
@@ -506,7 +506,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         #expect(try h.fresh(ask).status == .pendingOwner)
         // No agent tool decides it either: `decide` is for internal approvers.
         let tools = CompanyTools(store: h.store, companyId: h.acme.id, agentId: try #require(try h.store.agents(companyId: h.acme.id).first { $0.name == "ceo" }).id)
-        #expect((try? tools.call(name: "decide", arguments: ["ref": .string(ask.ref), "decision": .string("approve"), "note": .string("ok")])) == nil)
+        #expect((try? tools.call(name: "decide", arguments: ["ref": .string(ask.ref), "decision": .string("approve"), "note": .string("ok")]).text) == nil)
         #expect(try h.fresh(ask).status == .pendingOwner)
     }
 
@@ -549,7 +549,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         TaintFlag.write(home: home, agentId: flagged.eng.id, source: "hook-error")
         let tools = CompanyTools(store: flagged.store, companyId: flagged.acme.id, agentId: flagged.eng.id,
                                  taintFlag: TaintFlag.url(home: home, agentId: flagged.eng.id))
-        do { _ = try tools.call(name: "request_human_task", arguments: ["title": .string("x"), "reason": .string("r")]); Issue.record("filed") }
+        do { _ = try tools.call(name: "request_human_task", arguments: ["title": .string("x"), "reason": .string("r")]).text; Issue.record("filed") }
         catch let e as ToolError { #expect(e.message == HumanTaskPolicy.taintedRefusal) }
     }
 

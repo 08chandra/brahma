@@ -192,7 +192,7 @@ public enum DevMergeScenario {
     }
 
     private static func call(_ tools: CompanyTools, _ name: String, _ arguments: [String: JSONValue]) throws -> String {
-        do { return try tools.call(name: name, arguments: arguments) }
+        do { return try tools.call(name: name, arguments: arguments).text }
         catch let e as ToolError { throw WorkError.invalid("\(name): \(e.message)") }
     }
 }

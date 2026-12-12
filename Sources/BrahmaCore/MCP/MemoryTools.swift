@@ -46,16 +46,19 @@ extension CompanyTools {
     /// Runs a memory tool, or returns nil when `name` is not one.
     func dispatchMemory(_ name: String, _ args: [String: JSONValue]) throws -> String? {
         switch name {
-        case "search_memory": return store.redactor.apply(try searchMemory(args))
-        case "recall": return store.redactor.apply(try recall(args))
         case "remember": return store.redactor.apply(try remember(args))
         default: return nil
         }
     }
 
+    /// Plan S Task S14a: the relaying memory tools, typed; the redactor still gates the rendered text last.
+    func dispatchMemoryRelaying(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput {
+        (name == "recall" ? try recall(args) : try searchMemory(args)).redacted(by: store.redactor)
+    }
+
     // MARK: search_memory
 
-    private func searchMemory(_ args: [String: JSONValue]) throws -> String {
+    private func searchMemory(_ args: [String: JSONValue]) throws -> ToolOutput {
         let query = try rawString(args, "query") ?? ""
         var limit = MemoryPolicy.defaultHits
         if let v = args["limit"], v != .null {
@@ -80,52 +83,57 @@ extension CompanyTools {
     /// falls back to the ref, and a snippet (or a fact) is cut by the engine from the doc's whole text only when that text
     /// holds no value at all. The query itself is never echoed: the reply's redactor would otherwise answer whether it was a
     /// stored value.
-    private func renderSearch(query: String, sources: Set<MemorySource>?, limit: Int, memoryLines: Bool) throws -> String {
-        guard MemoryQuery.expression(query) != nil else { return "Search needs at least one word." }
+    private func renderSearch(query: String, sources: Set<MemorySource>?, limit: Int, memoryLines: Bool) throws -> ToolOutput {
+        guard MemoryQuery.expression(query) != nil else { return PromptBuilder.literal("Search needs at least one word.") }
         let gate = try memorySearchGate()
         let now = Store.now()
         let hits = try MemoryIndex(store: store).search(companyId: companyId, scope: .agent(agentId), query: query,
                                                         sources: sources, limit: limit, now: now, text: .visible(gate))
         let labels = try MemoryLabels(store: store, companyId: companyId)
         let entries = memoryLines ? try memoryEntriesByRef(hits) : [:]
-        var shown: [(lines: [String], read: Int64?)] = []
+        // Plan S Task S14a: every line is engine text and gated fields; each is checked by the gate as rendered.
+        var shown: [(lines: [FieldLine], read: Int64?)] = []
         for hit in hits {
             guard let ref = gate.final(hit.ref, max: 200) else { continue }
             let n = shown.count + 1
+            let from = Provenance.author(hit.authorId)
             if hit.tainted {
-                let line = "\(n). \(ref) · \(hit.source) (untrusted) — read it with recall(ref: \"\(ref)\"); that marks this session as having read outside content"
-                if !gate.holdsSecret(line) { shown.append(([line], nil)) }
+                let line: FieldLine = "\(n). \(engine: ref) · \(engine: hit.source.rawValue) (untrusted) — read it with recall(ref: \"\(engine: ref)\"); that marks this session as having read outside content"
+                if !gate.holdsSecret(line.renderedText) { shown.append(([line], nil)) }
                 continue
             }
             let body = hit.level == .full ? try memoryDocBody(hit.docId) : nil
             if memoryLines, let entry = entries[hit.ref] {
-                var line = "\(n). \(ref) · \(entry.type.rawValue) · confidence \(Self.confidenceText(entry.confidence)) · \(labels.date(hit.updatedAt))"
+                var line: FieldLine = "\(n). \(engine: ref) · \(engine: entry.type.rawValue) · confidence \(engine: Self.confidenceText(entry.confidence)) · \(engine: labels.date(hit.updatedAt))"
                 if let old = entry.contradictsId, let number = entries.oldNumbers[old] { line += " · contradicts mem:\(number)" }
-                guard !gate.holdsSecret(line) else { continue }
+                guard !gate.holdsSecret(line.renderedText) else { continue }
                 var lines = [line]
                 // The fact is the doc's whole text: shown only when it holds no value at all.
-                if body != nil, let fact = gate.final(entry.fact, max: MemoryPolicy.maxFactChars), !gate.holdsSecret("    | " + fact) {
-                    lines.append("    | " + fact)
+                if body != nil, let fact = gate.final(entry.fact, max: MemoryPolicy.maxFactChars) {
+                    let factLine: FieldLine = "    | \(shown: fact, from: from)"
+                    if !gate.holdsSecret(factLine.renderedText) { lines.append(factLine) }
                 }
                 shown.append((lines, lines.count > 1 ? hit.docId : nil))
                 continue
             }
             let title = gate.final(hit.title, max: MemoryPolicy.maxTitleChars) ?? ref
-            let line = "\(n). \(ref) · \(hit.source) · \(labels.author(hit.authorId)) · \(labels.date(hit.updatedAt)) — \(title)"
-            guard !gate.holdsSecret(line) else { continue }
+            let line: FieldLine = "\(n). \(engine: ref) · \(engine: hit.source.rawValue) · \(engine: labels.author(hit.authorId)) · \(engine: labels.date(hit.updatedAt)) — \(shown: title, from: from)"
+            guard !gate.holdsSecret(line.renderedText) else { continue }
             var lines = [line]
-            if let body, let snippet = gate.snippet(body, around: query, max: MemoryPolicy.snippetChars), !gate.holdsSecret("    | " + snippet) {
-                lines.append("    | " + snippet)
+            if let body, let snippet = gate.snippet(body, around: query, max: MemoryPolicy.snippetChars) {
+                let snippetLine: FieldLine = "    | \(shown: snippet, from: from)"
+                if !gate.holdsSecret(snippetLine.renderedText) { lines.append(snippetLine) }
             }
             shown.append((lines, lines.count > 1 ? hit.docId : nil))
         }
-        guard !shown.isEmpty else { return "No results you can read." }
-        var lines = ["\(shown.count) result(s) (only what you can read):"]
-        lines += shown.flatMap(\.lines)
-        lines.append("Open one with recall(ref: \"<ref>\"), kb_read or show_work_item.")
+        guard !shown.isEmpty else { return PromptBuilder.literal("No results you can read.") }
+        var b = PromptBuilder()
+        b.fields("\(shown.count) result(s) (only what you can read):")
+        b.fields(shown.flatMap(\.lines))
+        b.line("Open one with recall(ref: \"<ref>\"), kb_read or show_work_item.")
         try store.recordRead(companyId: companyId, docIds: shown.compactMap(\.read), agentId: agentId, turnId: try runningTurnId(),
                              via: .search, now: now)
-        return lines.joined(separator: "\n")
+        return b.build()
     }
 
     /// The secret gate of an agent's memory search: every stored value, read now from the injected vault. Values that can't
@@ -172,9 +180,10 @@ extension CompanyTools {
     // MARK: recall
 
     /// What `recall(ref:)` answers for a ref that names nothing the agent can read (fixed text: the ref is never echoed).
-    static let recallNotFound = "No memory you can read at that ref."
+    static let recallNotFound = PromptBuilder.literal(recallNotFoundTrusted).text
+    static let recallNotFoundTrusted: Trusted = "No memory you can read at that ref."
 
-    private func recall(_ args: [String: JSONValue]) throws -> String {
+    private func recall(_ args: [String: JSONValue]) throws -> ToolOutput {
         let query = try optionalString(args, "query"), ref = try optionalString(args, "ref")
         guard (query == nil) != (ref == nil) else { throw ToolError(message: "pass query or ref") }
         if let query {
@@ -185,30 +194,26 @@ extension CompanyTools {
         if let answer = try resourceRecall(raw, now: now) { return answer }
         // Final wave B1 item 9: never echo the agent's own text (a ref that equals a stored value would come back through the
         // redactor as "[redacted NAME]", confirming the guess): one fixed answer for every ref that names nothing readable.
-        let notFound = Self.recallNotFound
+        let notFound = PromptBuilder.literal(Self.recallNotFoundTrusted)
         guard let doc = try MemoryIndex(store: store).document(companyId: companyId, scope: .agent(agentId), ref: raw, now: now) else {
             return notFound
         }
         let shownRef = Store.flat(doc.hit.ref, max: 200)
-        let out: String
+        let from = Provenance.author(doc.hit.authorId)
+        var b = PromptBuilder()
         if doc.hit.tainted {
             // Taint first: the text is shown only once this session is marked as having read it (a failed mark refuses).
             try relayTaint("memory:\(doc.hit.ref)")
             let reason = doc.hit.taintReason ?? "outside content"
-            var block = UntrustedBlock.render(source: "\(shownRef) (\(reason))", text: doc.text, maxLines: MemoryPolicy.readLines)
-            if doc.truncated { block += "\n… (truncated)" }
-            out = block
+            b.untrustedBlock(sourceLine: "\(engine: shownRef) (\(engine: reason))", Untrusted(doc.text, from: from, taint: .tainted(reason: reason)),
+                             maxLines: MemoryPolicy.readLines)
         } else {
             let labels = try MemoryLabels(store: store, companyId: companyId)
-            var lines = ["\(shownRef) · \(doc.hit.source) · \(labels.author(doc.hit.authorId)) · \(labels.date(doc.hit.updatedAt))"]
-            for line in doc.text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
-                lines.append("    | " + String(String.UnicodeScalarView(line.unicodeScalars.map {
-                    CharacterSet.controlCharacters.contains($0) && $0 != "\t" ? " " : $0
-                })))
-            }
-            if doc.truncated { lines.append("… (truncated)") }
-            out = lines.joined(separator: "\n")
+            b.fields("\(engine: shownRef) · \(engine: doc.hit.source.rawValue) · \(engine: labels.author(doc.hit.authorId)) · \(engine: labels.date(doc.hit.updatedAt))")
+            b.quoteLines(Untrusted(doc.text, from: from, taint: .clean), whenTainted: .frame)
         }
+        if doc.truncated { b.line("… (truncated)") }
+        let out = b.build()
         try store.markRecalled(companyId: companyId, docId: doc.hit.docId, now: now)
         try store.recordRead(companyId: companyId, docIds: [doc.hit.docId], agentId: agentId, turnId: try runningTurnId(),
                              via: .recall, now: now)
@@ -222,36 +227,40 @@ extension CompanyTools {
     /// A tainted row is read like the generic path reads a tainted doc: this session is marked first (`relayTaint`; a failed
     /// mark refuses), and anything the row holds that an outside source chose (a link's address) is an `UntrustedBlock`. Every
     /// answer about the row (not purged or flagged ones, which read nothing) is recorded like a generic recall.
-    private func resourceRecall(_ raw: String, now: Date) throws -> String? {
+    private func resourceRecall(_ raw: String, now: Date) throws -> ToolOutput? {
         let (source, canonical) = MemoryRefs.implied(raw)
         guard source == .resource, canonical.hasPrefix("F-"), let number = Int(canonical.dropFirst(2)), canonical == "F-\(number)",
               let found = try store.resourceForReader(companyId: companyId, number: number, reader: .agent(agentId)),
               found.level == .full
         else { return nil }
         let r = found.resource
-        if r.purgedAt != nil { return "\(r.ref) was purged by the owner." }
+        let ref: Trusted = PromptTokens.ref(r.ref)
+        if r.purgedAt != nil { return PromptBuilder.literal("\(ref) was purged by the owner.") }
         guard r.removedAt == nil else { return nil }
-        if r.secretScan == .flagged { return "\(r.ref) was flagged by the owner as containing a secret; it can't be read by agents." }
+        if r.secretScan == .flagged { return PromptBuilder.literal("\(ref) was flagged by the owner as containing a secret; it can't be read by agents.") }
         if r.kind == .file, r.textIndexed { return nil }        // the generic path: its text, taint first
         // Taint first: nothing about an untrusted row is shown before this session is marked (a failed mark refuses).
         if r.tainted { try relayTaint("memory:\(r.ref)") }
-        let answer: String
+        var b = PromptBuilder()
+        let from = Provenance(raw: r.provenance) ?? .engine
         switch r.kind {
         case .link:
             let shown = Store.flat(Store.linkShown(r.url ?? ""), max: 200)
             if r.tainted {
-                let source = "\(r.ref) (\(Store.flat(r.taintReason ?? "outside content", max: 120)))"
-                answer = "\(r.ref) is a link; it was not fetched.\n" + UntrustedBlock.render(source: source, text: shown, maxLines: 1)
+                let reason = r.taintReason ?? "outside content"
+                b.line("\(ref) is a link; it was not fetched.")
+                b.untrustedBlock(sourceLine: "\(ref) (\(Untrusted.engine(reason), max: 120, whenTainted: .frame, style: FieldStyle(trim: false)))",
+                                 Untrusted(shown, from: from, taint: .tainted(reason: reason)), maxLines: 1)
             } else {
-                answer = "\(r.ref) is a link to \(shown); it was not fetched."
+                b.fields("\(ref) is a link to \(shown: shown, from: from); it was not fetched.")
             }
         case .folder:
-            answer = "\(r.ref) is a folder (\(ResourceText.size(r.bytes))). Its contents can't be read as text yet."
+            b.fields("\(ref) is a folder (\(engine: ResourceText.size(r.bytes))). Its contents can't be read as text yet.")
         case .file:
-            answer = "\(r.ref) is a \(Store.flat(r.fileKind ?? "file", max: 20)) (\(ResourceText.size(r.bytes))). Its contents can't be read as text yet."
+            b.fields("\(ref) is a \(Untrusted(r.fileKind ?? "file", from: from, taint: .clean), max: 20, whenTainted: .frame, style: FieldStyle(trim: false)) (\(engine: ResourceText.size(r.bytes))). Its contents can't be read as text yet.")
         }
         try recordRecall(ref: r.ref, now: now)
-        return answer
+        return b.build()
     }
 
     /// Records a recall of the doc `ref` names exactly as the generic path does: its ranking age (`markRecalled`) and the read

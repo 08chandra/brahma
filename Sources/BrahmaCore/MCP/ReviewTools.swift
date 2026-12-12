@@ -17,7 +17,7 @@ extension CompanyTools {
     }
 
     /// Everything a review turn may call. The reviewer's role tools do not matter here: the turn has its own short list.
-    func callInReviewTurn(name: String, arguments: [String: JSONValue]) throws -> String {
+    func callInReviewTurn(name: String, arguments: [String: JSONValue]) throws -> ToolOutput {
         guard let rid = reviewItemId, let target = try? store.workItem(id: rid), target.companyId == companyId else {
             throw ToolError(message: "no such work item")
         }

@@ -70,7 +70,7 @@ private struct GateWorld {
         let env = SandboxEnvironment(userHome: world.userHome, darwinUserTemp: nil, shell: "/bin/zsh")
         let tools = CompanyTools(store: world.store, companyId: sandboxed.id, agentId: eng.id)
         _ = try tools.call(name: "request_access", arguments: ["kind": .string("network_domain"), "value": .string(domain),
-                                                               "reason": .string("I need it")])
+                                                               "reason": .string("I need it")]).text
         let ask = try #require(try world.store.asks(companyId: sandboxed.id).last { $0.kind == .grant })
         return try world.store.approveAccess(askId: ask.id, scope: .once, duration: .always, note: "ok", environment: env, owner: .test)
     }

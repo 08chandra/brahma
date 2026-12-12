@@ -86,9 +86,9 @@ import GRDB
             let item = try store.createWorkItem(companyId: company.id, by: .owner, draft: WorkItemDraft(
                 type: .task, title: "Do it \(n)", checkSpec: CheckSpec(command: command, paths: ["src/p\(n)"]), status: .ready),
                 now: world.clock.now)
-            _ = try tools(holder).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+            _ = try tools(holder).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
             try write("src/work\(n).txt", "work", in: git.worktreePath(key: item.key))
-            _ = try tools(holder).call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("did it")])
+            _ = try tools(holder).call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("did it")]).text
             return item
         }
 

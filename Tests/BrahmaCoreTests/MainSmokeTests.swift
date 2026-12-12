@@ -161,7 +161,7 @@ import GRDB
         let fx = try Fx()
         let tools = { (a: Agent) in CompanyTools(store: fx.store, companyId: a.companyId, agentId: a.id) }
         func call(_ a: Agent, _ args: [String: JSONValue]) -> String {
-            do { return try tools(a).call(name: "set_smoke_check", arguments: args) } catch let e as ToolError { return e.message } catch { return "\(error)" }
+            do { return try tools(a).call(name: "set_smoke_check", arguments: args).text } catch let e as ToolError { return e.message } catch { return "\(error)" }
         }
         #expect(Self.message { try fx.store.setSmokeCheck(companyId: fx.company.id, by: fx.eng.id, check: CheckSpec(command: "true")) }
                 == "set_smoke_check is not available to your role")

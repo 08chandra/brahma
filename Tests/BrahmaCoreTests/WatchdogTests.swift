@@ -252,7 +252,7 @@ import GRDB
             #expect(FileManager.default.fileExists(atPath: wt.path), "round \(round)")
             try FileManager.default.createDirectory(at: wt.appending(path: "src/a"), withIntermediateDirectories: true)
             try "round \(round)".write(to: wt.appending(path: "src/a/work\(round).txt"), atomically: true, encoding: .utf8)
-            _ = try tools.call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("try \(round)")])
+            _ = try tools.call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("try \(round)")]).text
             t.w.checks.enqueue(FakeCheckRunner.fail(), FakeCheckRunner.fail())
             for _ in 0..<6 where try t.fresh(item).status == .inReview {
                 t.w.clock.advance(1)
@@ -292,7 +292,7 @@ import GRDB
         for _ in 0..<5 { try await t.turn() }
         #expect(try t.fresh(item).stopReason == "no-progress")
         let shown = try CompanyTools(store: t.store, companyId: t.c.id, agentId: t.mgr.id)
-            .call(name: "show_work_item", arguments: ["key": .string(item.key)])
+            .call(name: "show_work_item", arguments: ["key": .string(item.key)]).text
         #expect(shown.contains("\"stopped\":\"no-progress\""), "\(shown)")
         // The orientation shows it to whoever has the item next, with the budget line.
         let eng2 = try t.store.hire(companyId: t.c.id, name: "eng2", role: "engineer", model: "sonnet", managerId: t.mgr.id)

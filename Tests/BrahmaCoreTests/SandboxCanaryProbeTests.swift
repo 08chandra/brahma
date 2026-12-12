@@ -815,7 +815,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let item = try world.store.createWorkItem(companyId: company.id, by: .owner, draft: WorkItemDraft(
             type: .task, title: "T", acceptanceCriteria: "ok", checkSpec: CheckSpec(command: "true", paths: ["src/a"]), status: .ready),
             now: world.clock.now)
-        _ = try CompanyTools(store: world.store, companyId: company.id, agentId: eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try CompanyTools(store: world.store, companyId: company.id, agentId: eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         let fp = try CLIFingerprint.of(claudePath: claude.path).key
         for g in ["L-2", "V-2", "V-3", "V-5"] {
             try world.store.recordProbeGate(GateResult(gate: g, shape: .sandboxedTask, passed: true, detail: "test"), fingerprint: fp, now: world.clock.now)

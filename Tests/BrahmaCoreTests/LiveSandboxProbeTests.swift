@@ -29,7 +29,7 @@ struct LiveSandboxProbeTests {
         let item = try store.createWorkItem(companyId: company.id, by: .owner, draft: WorkItemDraft(
             type: .task, title: "Probe", acceptanceCriteria: "it works", checkSpec: CheckSpec(command: "true", paths: ["src/a"]),
             status: .ready), now: Date())
-        _ = try CompanyTools(store: store, companyId: company.id, agentId: agent.id).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try CompanyTools(store: store, companyId: company.id, agentId: agent.id).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         try Sentinel.write(paths: paths)
 
         let layout = SandboxLayout(paths: paths, company: company, agentHandle: agent.name)

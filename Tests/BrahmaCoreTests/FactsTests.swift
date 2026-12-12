@@ -41,7 +41,7 @@ import GRDB
         }
 
         func claim(_ i: WorkItem) throws {
-            _ = try tools(eng).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+            _ = try tools(eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         }
 
         func change(_ i: WorkItem, _ text: String) throws {
@@ -49,7 +49,7 @@ import GRDB
             let url = ws.worktreePath(key: i.key).appending(path: "src/p\(n)/work.txt")
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url, atomically: true, encoding: .utf8)
-            _ = try tools(eng).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did it")])
+            _ = try tools(eng).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did it")]).text
         }
 
         /// Ticks until the item leaves review undecided by a reviewer (its check finished) or `limit` passes.

@@ -15,7 +15,7 @@ extension CompanyTools {
     }
 
     /// Everything an audit turn may call: `audit` only.
-    func callInAuditTurn(name: String, arguments: [String: JSONValue]) throws -> String {
+    func callInAuditTurn(name: String, arguments: [String: JSONValue]) throws -> ToolOutput {
         guard CompanyToolNames.audit.contains(name) else { throw ToolError(message: "\(name) is not available in an audit turn") }
         return try dispatch(name, arguments)
     }

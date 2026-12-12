@@ -428,9 +428,9 @@ import GRDB
         _ = try await w.install(try PluginFixture(), roles: ["engineer"])
         let tools = CompanyTools(store: w.store, companyId: w.company.id, agentId: qa.id)
         // Not installed: refused as before. Installed: an access ask the owner approves into a grant.
-        #expect(refusal { try tools.call(name: "request_access", arguments: ["kind": .string("extension"), "value": .string("local/nope"), "reason": .string("r")]) }
+        #expect(refusal { try tools.call(name: "request_access", arguments: ["kind": .string("extension"), "value": .string("local/nope"), "reason": .string("r")]).text }
                 == "No extension 'local/nope'. Build one in your lab and use propose_extension.")
-        let reply = try tools.call(name: "request_access", arguments: ["kind": .string("extension"), "value": .string("local/demo"), "reason": .string("r")])
+        let reply = try tools.call(name: "request_access", arguments: ["kind": .string("extension"), "value": .string("local/demo"), "reason": .string("r")]).text
         #expect(reply.hasPrefix("Requested A-"))
         let ask = try #require(try w.store.asks(companyId: w.company.id).last { $0.kind == .grant })
         _ = try w.store.approveAccess(askId: ask.id, scope: .agent, duration: .always, note: "ok",

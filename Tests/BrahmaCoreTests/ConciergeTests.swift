@@ -17,7 +17,7 @@ import GRDB
     }
 
     static func call(_ tools: CompanyTools, _ name: String, _ args: [String: JSONValue]) -> String {
-        do { return try tools.call(name: name, arguments: args) } catch let e as ToolError { return e.message } catch { return "\(error)" }
+        do { return try tools.call(name: name, arguments: args).text } catch let e as ToolError { return e.message } catch { return "\(error)" }
     }
 
     /// One concierge run of a fresh request, with `script` as the fake CLI's.
@@ -38,7 +38,7 @@ import GRDB
             let id = try #require(request.concierge?.requestId)
             let tools = CompanyTools(store: cf.store, companyId: cf.c.id, agentId: ConciergeCaps.agentId, paths: cf.paths,
                                      vault: MemoryVault(), conciergeRequestId: id)
-            _ = try tools.call(name: "show", arguments: ["refs": .array(refs.map { .string($0) }), "note": .string(note)])
+            _ = try tools.call(name: "show", arguments: ["refs": .array(refs.map { .string($0) }), "note": .string(note)]).text
         })
     }
 
@@ -156,8 +156,8 @@ import GRDB
             let id = try #require(request.concierge?.requestId)
             let tools = CompanyTools(store: cf.store, companyId: cf.c.id, agentId: ConciergeCaps.agentId, paths: cf.paths,
                                      vault: MemoryVault(), conciergeRequestId: id)
-            _ = try tools.call(name: "open_ref", arguments: ["ref": .string("F-6")])
-            _ = try tools.call(name: "show", arguments: ["refs": .array([.string("F-6")]), "note": .string("The page says so [1].")])
+            _ = try tools.call(name: "open_ref", arguments: ["ref": .string("F-6")]).text
+            _ = try tools.call(name: "show", arguments: ["refs": .array([.string("F-6")]), "note": .string("The page says so [1].")]).text
         })
         let (r, outcome, _) = try await Self.run(cf, script: reads)
         #expect(outcome == .answered)
@@ -168,7 +168,7 @@ import GRDB
         let textAfterRead = FakeTurnRunner.Script(sideEffect: { request in
             let id = try #require(request.concierge?.requestId)
             _ = try CompanyTools(store: cf.store, companyId: cf.c.id, agentId: ConciergeCaps.agentId, paths: cf.paths, vault: MemoryVault(),
-                                 conciergeRequestId: id).call(name: "open_ref", arguments: ["ref": .string("F-6")])
+                                 conciergeRequestId: id).call(name: "open_ref", arguments: ["ref": .string("F-6")]).text
         }, text: "It was approved.")
         let (r2, _, _) = try await Self.run(cf, query: "second question", script: textAfterRead)
         let m2 = try Self.answer(cf, r2)

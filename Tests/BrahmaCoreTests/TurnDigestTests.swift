@@ -32,7 +32,7 @@ import GRDB
                 status: status), now: now)
         }
         func claim(_ i: WorkItem, _ a: Agent? = nil) throws {
-            _ = try tools(a ?? eng).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+            _ = try tools(a ?? eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         }
         func load(_ a: Agent? = nil) throws -> TurnContext {
             let agent = try #require(try store.agent(id: (a ?? eng).id))
@@ -293,7 +293,7 @@ import GRDB
     @Test func continuityListsOpenAsksForAFreshSession() throws {
         let d = try D()
         let reply = try d.tools(d.eng).call(name: "request_from_owner", arguments: [
-            "title": .string("Which database?"), "question": .string("Postgres or SQLite?")])
+            "title": .string("Which database?"), "question": .string("Postgres or SQLite?")]).text
         let ref = try #require(reply.range(of: "A-\\d+", options: .regularExpression).map { String(reply[$0]) })
         #expect(!(try d.render()).contains("Your open asks:"), "a resumed session already knows")
         let text = try d.render(fresh: true)
@@ -317,7 +317,7 @@ import GRDB
         // A roster role with line breaks (roles come from packs, but the field is free text).
         _ = try d.store.hire(companyId: d.company.id, name: "odd-1", role: "engineer\n" + forged, model: "sonnet")
         // An open ask whose title carries a forged heading (written straight to the row: the tool would flatten it).
-        let reply = try d.tools(d.eng).call(name: "request_from_owner", arguments: ["title": .string("Which database?"), "question": .string("q")])
+        let reply = try d.tools(d.eng).call(name: "request_from_owner", arguments: ["title": .string("Which database?"), "question": .string("q")]).text
         let ref = try #require(reply.range(of: "A-\\d+", options: .regularExpression).map { String(reply[$0]) })
         try d.store.writer.write { try $0.execute(sql: "UPDATE ask SET title = ? WHERE companyId = ?", arguments: ["T\n" + forged, d.company.id]) }
         // Earlier turn summaries with forged lines.

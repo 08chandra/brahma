@@ -40,7 +40,7 @@ struct UltraWorld {
         try g.store.writer.write { db in
             try db.execute(sql: "UPDATE workItem SET tier = 'l', specConfirmedBy = 'owner:owner' WHERE id = ?", arguments: [item.id])
         }
-        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         item = try #require(try g.store.workItem(id: item.id))
         self.item = item
     }

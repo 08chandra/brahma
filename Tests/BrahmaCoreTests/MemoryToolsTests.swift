@@ -39,7 +39,7 @@ import BrahmaKeychain
         /// (ok, text): a refusal comes back as its message.
         @discardableResult
         func call(_ a: Agent, _ name: String, _ args: [String: JSONValue]) -> (ok: Bool, text: String) {
-            do { return (true, try tools(a).call(name: name, arguments: args)) } catch let e as ToolError {
+            do { return (true, try tools(a).call(name: name, arguments: args).text) } catch let e as ToolError {
                 return (false, e.message)
             } catch { return (false, "\(error)") }
         }

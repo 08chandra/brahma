@@ -191,11 +191,11 @@ import GRDB
         // The tool path says the same to an executive who is not the approver; an engineer's role has no decide tool at all.
         let b = try w.propose(.architecture)
         let denied = #expect(throws: ToolError.self) {
-            try w.tools(w.ceo).call(name: "decide", arguments: ["ask": .string(b.ref), "approve": .bool(true), "note": .string("me")])
+            try w.tools(w.ceo).call(name: "decide", arguments: ["ask": .string(b.ref), "approve": .bool(true), "note": .string("me")]).text
         }
         #expect(denied?.message.contains("only @cto can decide A-2") == true)
         let noTool = #expect(throws: ToolError.self) {
-            try w.tools(w.eng).call(name: "decide", arguments: ["ask": .string(b.ref), "approve": .bool(true), "note": .string("me")])
+            try w.tools(w.eng).call(name: "decide", arguments: ["ask": .string(b.ref), "approve": .bool(true), "note": .string("me")]).text
         }
         #expect(noTool?.message == "decide is not available to your role")
         #expect(try w.fresh(b).status == .pendingInternal)
@@ -323,7 +323,7 @@ import GRDB
         #expect(try s.ask(companyId: c1.id, ref: "1")?.id == one.id)
         #expect(try s.ask(companyId: c1.id, ref: "A-x") == nil)
         let tool = CompanyTools(store: s, companyId: c2.id, agentId: cto2.id)
-        #expect(throws: ToolError.self) { try tool.call(name: "decide", arguments: ["ask": .string(one.ref), "approve": .bool(true), "note": .string("x")]) }
+        #expect(throws: ToolError.self) { try tool.call(name: "decide", arguments: ["ask": .string(one.ref), "approve": .bool(true), "note": .string("x")]).text }
         #expect(try s.ask(id: one.id)?.status == .pendingInternal)
         _ = cto1
     }
@@ -407,7 +407,7 @@ import GRDB
         let item = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "t"))
         let out = try w.tools(w.eng).call(name: "propose_decision", arguments: [
             "kind": .string("other"), "category": .string("tooling"), "title": .string("Use tabs"), "summary": .string("style"),
-            "decision_class": .string("mechanical"), "item": .string(item.key)])
+            "decision_class": .string("mechanical"), "item": .string(item.key)]).text
         #expect(out == "Recorded as a mechanical decision; no approval needed.")
         #expect(try w.store.asks(companyId: w.company.id).isEmpty)
         #expect(try w.activity().contains { $0.kind == .approval && $0.text.hasPrefix("Recorded: ") && $0.text.contains("Use tabs") })
@@ -451,7 +451,7 @@ import GRDB
         // The tool passes both through.
         let f = try w.propose(.other, category: "tooling", risk: .low)
         _ = try w.tools(w.ceo).call(name: "decide", arguments: ["ask": .string(f.ref), "approve": .bool(true), "note": .string("n"),
-                                                               "category": .string("legal"), "risk": .string("high")])
+                                                               "category": .string("legal"), "risk": .string("high")]).text
         #expect(try w.fresh(f).category == "legal"); #expect(try w.fresh(f).risk == .high)
     }
 
@@ -495,7 +495,7 @@ import GRDB
             var args: [String: JSONValue] = ["kind": .string(kind), "title": .string("T"), "summary": .string("s"),
                                              "decision_class": .string("mechanical")]
             if let category { args["category"] = .string(category) }
-            return try w.tools(w.eng).call(name: "propose_decision", arguments: args)
+            return try w.tools(w.eng).call(name: "propose_decision", arguments: args).text
         }
         for cat in ["pricing", "money", "legal", "fisheries", "Fisheries"] {
             let err = #expect(throws: ToolError.self) { try mechanical("other", cat) }
@@ -629,16 +629,16 @@ import GRDB
     @Test func dedupeHitDescribesExistingAsk() throws {
         let w = try W()
         let args: [String: JSONValue] = ["kind": .string("architecture"), "title": .string("L"), "summary": .string("s"), "request_id": .string("q1")]
-        let first = try w.tools(w.eng).call(name: "propose_decision", arguments: args)
+        let first = try w.tools(w.eng).call(name: "propose_decision", arguments: args).text
         #expect(first.contains("for @cto to decide"))
         let ask = try #require(try w.store.ask(companyId: w.company.id, ref: "A-1"))
         _ = try w.decide(ask, by: w.cto, approve: false, note: "no")
-        let again = try w.tools(w.eng).call(name: "propose_decision", arguments: args)
+        let again = try w.tools(w.eng).call(name: "propose_decision", arguments: args).text
         #expect(again.contains("A-1")); #expect(again.contains("rejected")); #expect(again.contains("nothing new was filed"))
         #expect(!again.contains("waits for the owner"))
         // The same id on another tool returns the existing ask, described as what it is.
         let other = try w.tools(w.eng).call(name: "request_from_owner", arguments: [
-            "title": .string("t"), "question": .string("q"), "request_id": .string("q1")])
+            "title": .string("t"), "question": .string("q"), "request_id": .string("q1")]).text
         #expect(other.contains("already belongs to A-1")); #expect(other.contains("Architecture"))
         #expect(try w.store.asks(companyId: w.company.id).count == 1)
     }
@@ -646,12 +646,12 @@ import GRDB
     @Test func dedupeHitOnPendingAskSaysItAlreadyExists() throws {
         let w = try W()
         let args: [String: JSONValue] = ["kind": .string("architecture"), "title": .string("L"), "summary": .string("s"), "request_id": .string("p1")]
-        #expect(try w.tools(w.eng).call(name: "propose_decision", arguments: args).contains("Filed A-1"))
-        let again = try w.tools(w.eng).call(name: "propose_decision", arguments: args)
+        #expect(try w.tools(w.eng).call(name: "propose_decision", arguments: args).text.contains("Filed A-1"))
+        let again = try w.tools(w.eng).call(name: "propose_decision", arguments: args).text
         #expect(again.contains("A-1")); #expect(again.contains("already filed (pendingInternal)")); #expect(!again.contains("Filed A-1"))
         let ask: [String: JSONValue] = ["title": .string("t"), "question": .string("q"), "request_id": .string("o1")]
-        #expect(try w.tools(w.eng).call(name: "request_from_owner", arguments: ask).contains("Asked the owner (A-2)"))
-        let twice = try w.tools(w.eng).call(name: "request_from_owner", arguments: ask)
+        #expect(try w.tools(w.eng).call(name: "request_from_owner", arguments: ask).text.contains("Asked the owner (A-2)"))
+        let twice = try w.tools(w.eng).call(name: "request_from_owner", arguments: ask).text
         #expect(twice.contains("A-2 ")); #expect(twice.contains("already filed (pendingOwner)")); #expect(!twice.contains("Asked the owner"))
         #expect(try w.store.asks(companyId: w.company.id).count == 2)
     }
@@ -665,24 +665,24 @@ import GRDB
             "kind": .string("architecture"), "title": .string("Layers"), "summary": .string("how"), "document_path": .string(path),
             "risk": .string("high"), "recommendation": .string("go"), "stakes": .string("rework"), "reversible": .string("oneWay"),
             "proposal": .string("adopt layers"), "request_id": .string("q1"), "decision_class": .string("taste"),
-            "options": .array([.object(["label": .string("A"), "pros": .string("p"), "cons": .string("c"), "effort": .string("S"), "risk": .string("low")])])])
+            "options": .array([.object(["label": .string("A"), "pros": .string("p"), "cons": .string("c"), "effort": .string("S"), "risk": .string("low")])])]).text
         #expect(out.contains("A-1")); #expect(out.contains("@cto"))
         let a = try #require(try w.store.ask(companyId: w.company.id, ref: "A-1"))
         #expect(a.risk == .high); #expect(a.payload?.reversible == .oneWay); #expect(a.payload?.options.first?.label == "A")
         #expect(a.payload?.proposal == "adopt layers"); #expect(a.requestId == "q1")
         #expect(try w.tools(w.eng).call(name: "propose_decision", arguments: [
-            "kind": .string("architecture"), "title": .string("Layers"), "summary": .string("how"), "request_id": .string("q1")]).contains("A-1"))
+            "kind": .string("architecture"), "title": .string("Layers"), "summary": .string("how"), "request_id": .string("q1")]).text.contains("A-1"))
         #expect(try w.store.asks(companyId: w.company.id).count == 1)
-        let done = try w.tools(w.cto).call(name: "decide", arguments: ["ask": .string("A-1"), "approve": .bool(true), "note": .string("fine")])
+        let done = try w.tools(w.cto).call(name: "decide", arguments: ["ask": .string("A-1"), "approve": .bool(true), "note": .string("fine")]).text
         #expect(done.contains("A-1")); #expect(done.contains("owner"))
         #expect(try w.fresh(a).status == .pendingOwner)
         // Bad input is a tool error, not a crash.
-        #expect(throws: ToolError.self) { try w.tools(w.eng).call(name: "propose_decision", arguments: ["kind": .string("nonsense"), "title": .string("x"), "summary": .string("y")]) }
-        #expect(throws: ToolError.self) { try w.tools(w.eng).call(name: "propose_decision", arguments: ["kind": .string("other"), "title": .string("x"), "summary": .string("y")]) }
+        #expect(throws: ToolError.self) { try w.tools(w.eng).call(name: "propose_decision", arguments: ["kind": .string("nonsense"), "title": .string("x"), "summary": .string("y")]).text }
+        #expect(throws: ToolError.self) { try w.tools(w.eng).call(name: "propose_decision", arguments: ["kind": .string("other"), "title": .string("x"), "summary": .string("y")]).text }
         // Agents cannot file engine or reserved kinds.
-        #expect(throws: ToolError.self) { try w.tools(w.eng).call(name: "propose_decision", arguments: ["kind": .string("engineAlert"), "title": .string("x"), "summary": .string("y")]) }
+        #expect(throws: ToolError.self) { try w.tools(w.eng).call(name: "propose_decision", arguments: ["kind": .string("engineAlert"), "title": .string("x"), "summary": .string("y")]).text }
         let q = try w.tools(w.eng).call(name: "request_from_owner", arguments: ["title": .string("Budget?"), "question": .string("How much?"),
-                                                                                "expires_in_hours": .number(1)])
+                                                                                "expires_in_hours": .number(1)]).text
         #expect(q.contains("A-2"))
         #expect(try w.store.ask(companyId: w.company.id, ref: "A-2")?.kind == .info)
         #expect(w.tools(w.eng).specs().map(\.name).contains("propose_decision"))
@@ -717,7 +717,7 @@ import GRDB
         _ = try w.store.transition(agentId: w.eng.id, to: .ready)
         let (_, turn) = try #require(try w.store.beginTurn(agentId: w.eng.id, now: w.now))
         let out = try w.tools(w.eng).call(name: "request_mode", arguments: [
-            "key": .string(item.key), "mode": .string("deep"), "reason": .string("tricky parser"), "request_id": .string("m1")])
+            "key": .string(item.key), "mode": .string("deep"), "reason": .string("tricky parser"), "request_id": .string("m1")]).text
         #expect(out.contains("next turn")); #expect(out.contains("R2"))
         let after = try #require(try w.store.workItem(id: item.id))
         #expect(after.rungFloor == 2)
@@ -725,10 +725,10 @@ import GRDB
         #expect(rec.turnId == turn.id); #expect(rec.mode == "deep"); #expect(rec.requestId == "m1")
         // The same request id is answered again, not recorded twice; a new one in the same window is refused.
         #expect(try w.tools(w.eng).call(name: "request_mode", arguments: [
-            "key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("m1")]).contains("already"))
+            "key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("m1")]).text.contains("already"))
         #expect(try w.store.modeRequests(itemId: item.id).count == 1)
         #expect(throws: ToolError.self) {
-            try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("m2")])
+            try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("m2")]).text
         }
         // Three further turns lift the rate limit (the floor is already R2 then).
         for _ in 1...3 {
@@ -737,7 +737,7 @@ import GRDB
             _ = try w.store.transition(agentId: w.eng.id, to: .ready)
             _ = try w.store.beginTurn(agentId: w.eng.id, now: w.now.addingTimeInterval(10))
         }
-        let again = try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("m3")])
+        let again = try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("m3")]).text
         #expect(again.contains("already"))
     }
 
@@ -746,20 +746,20 @@ import GRDB
         let item = try modeItem(w)
         // Only the assignee asks.
         #expect(throws: ToolError.self) {
-            try w.tools(w.cto).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("a")])
+            try w.tools(w.cto).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("a")]).text
         }
         #expect(try w.store.workItem(id: item.id)?.rungFloor == 0)
         // Ultra (Task 14u) never changes the floor: under `important` it files one owner boost ask.
-        let u = try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("ultra"), "reason": .string("x"), "request_id": .string("b")])
+        let u = try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("ultra"), "reason": .string("x"), "request_id": .string("b")]).text
         #expect(u.hasPrefix("Asked the owner for one Ultra run"))
         #expect(try w.store.workItem(id: item.id)?.rungFloor == 0)
         #expect(try w.store.asks(companyId: w.company.id).map(\.kind) == [.boost])
         #expect(throws: ToolError.self) {
-            try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("max"), "reason": .string("x"), "request_id": .string("c")])
+            try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("max"), "reason": .string("x"), "request_id": .string("c")]).text
         }
         // A floor the engine already raised above R2 stays.
         try w.store.writer.write { db in try db.execute(sql: "UPDATE workItem SET rungFloor = 4 WHERE id = ?", arguments: [item.id]) }
-        let hi = try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("d")])
+        let hi = try w.tools(w.eng).call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"), "reason": .string("x"), "request_id": .string("d")]).text
         #expect(hi.contains("already")); #expect(try w.store.workItem(id: item.id)?.rungFloor == 4)
     }
 
@@ -926,7 +926,7 @@ import GRDB
         // (Killing the CEO makes the cpo acting CEO, who covers `ceo`; killing it too passes the role to the approver, the cto.)
         _ = try w.store.transition(agentId: w.ceo.id, to: .killed)
         _ = try w.store.transition(agentId: w.cpo.id, to: .killed)
-        let out = try w.tools(w.cto).call(name: "escalate_decision", arguments: ["ask": .string(c.ref), "reason": .string("stuck")])
+        let out = try w.tools(w.cto).call(name: "escalate_decision", arguments: ["ask": .string(c.ref), "reason": .string("stuck")]).text
         #expect(out.contains("owner"))
         #expect(try w.fresh(c).status == .pendingOwner); #expect(try w.fresh(c).escalatedAt != nil)
     }

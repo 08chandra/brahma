@@ -227,7 +227,7 @@ import GRDB
         try await b.turn(Self.script(Self.result(tokens: Self.big)))
         #expect(try b.fresh(item).stopReason == "budget")
         let tools = CompanyTools(store: b.store, companyId: b.c.id, agentId: b.mgr.id)
-        let shown = try tools.call(name: "show_work_item", arguments: ["key": .string(item.key)])
+        let shown = try tools.call(name: "show_work_item", arguments: ["key": .string(item.key)]).text
         #expect(shown.contains("\"stopped\":\"budget\""), "\(shown)")
         // The next claim clears it.
         _ = try b.store.updateWorkItem(id: item.id, by: .owner, patch: WorkItemPatch(status: .ready), now: b.w.clock.now)

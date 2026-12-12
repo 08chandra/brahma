@@ -53,7 +53,7 @@ public final class MCPServer {
             }
             let args = params["arguments"]?.objectValue ?? [:]
             let text: String, isError: Bool
-            do { try beforeCall(); text = try tools.call(name: name, arguments: args); isError = false }
+            do { try beforeCall(); text = try tools.call(name: name, arguments: args).text; isError = false }
             catch let e as ToolError { text = e.message; isError = true }
             catch { text = "\(error)"; isError = true }
             return respond(id: id, result: .object([

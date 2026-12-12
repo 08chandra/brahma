@@ -94,7 +94,7 @@ extension CompanyTools {
 
     /// The concierge's calls (`brahma mcp --agent concierge`): only while its run of `request` is live; read as `.concierge`
     /// (the owner's access minus secret values); `show` answers that request only. Refusals are the generic texts.
-    func callAsConcierge(_ name: String, _ args: [String: JSONValue], request: String) throws -> String {
+    func callAsConcierge(_ name: String, _ args: [String: JSONValue], request: String) throws -> ToolOutput {
         let live: Bool
         do { live = try !request.isEmpty && store.conciergeRunIsLive(companyId: companyId, requestId: request) } catch {
             diagnostics("brahma mcp: could not check the concierge's run: \(error)")
@@ -107,7 +107,7 @@ extension CompanyTools {
                 // Fix round 1 (I-1, Ruling 60 (1)): what the run reads from a tainted source is recorded on the run (before any
                 // byte of it is read), and the run's answer carries it. A record that can't be written refuses the read.
                 case "find_refs":
-                    return try findRefsTool(args, onResult: { try noteTaintedHits($0, request: request) })
+                    return .legacy(try findRefsTool(args, onResult: { try noteTaintedHits($0, request: request) }), tool: name)
                 case "search":
                     return try searchTool(args, reader: .concierge, onResult: { try noteTaintedHits($0, request: request) })
                 case "open_ref":
@@ -128,9 +128,9 @@ extension CompanyTools {
                                                    copy: copy, turnId: nil, context: context, knownValues: env.known, paths: env.paths,
                                                    now: Store.now(), archives: env.archives)
                     if opened.tainted { try markRunTainted(request, "ref:\(opened.canonical)") }
-                    return opened.text
+                    return opened.prompt
                 case "show":
-                    return try showTool(args, caller: .concierge, request: request)
+                    return .legacy(try showTool(args, caller: .concierge, request: request), tool: name)
                 default:
                     throw ToolError(message: "unknown tool: \(name)")
                 }
@@ -186,7 +186,7 @@ extension CompanyTools {
         let resolver = ShowResolver(store: store, files: Self.searchFiles, commits: Self.searchCommits)
         let result = try resolver.resolveNow(query, companyId: companyId, reader: .concierge, gate: gate, now: now)
         try onResult(result)
-        return Self.searchLines(result, limit: Self.searchDefaultLimit, now: now, tz: store.ownerTimeZone(), gate: gate)
+        return Self.searchLines(result, limit: Self.searchDefaultLimit, now: now, tz: store.ownerTimeZone(), gate: gate).text
     }
 
     /// What the concierge's refs resolve against: the company's key prefix, no acting agent.
@@ -210,6 +210,21 @@ extension CompanyTools {
         }
     }
 
+    /// Plan S Task S14a: the relaying collab tools (`open_ref`, `search`), typed.
+    func dispatchCollabRelaying(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput {
+        if name == "search" { return try searchTool(args) }
+        let ref = try string(args, "ref")
+        var copy = false
+        if let v = args["copy"], v != .null {
+            guard case .bool(let b) = v else { throw ToolError(message: "argument copy must be true or false") }
+            copy = b
+        }
+        let env = try collabEnvironment()
+        return try store.openRef(companyId: companyId, reader: .agent(agentId), ref: ref, lines: try optionalString(args, "lines"),
+                                 copy: copy, turnId: try runningTurnId(), context: try refContext(), knownValues: env.known,
+                                 paths: env.paths, now: Store.now(), archives: env.archives).prompt
+    }
+
     private func dispatchCollabTool(_ name: String, _ args: [String: JSONValue]) throws -> String? {
         switch name {
         case "share":
@@ -218,19 +233,6 @@ extension CompanyTools {
             return try store.share(companyId: companyId, by: agentId, refs: refs, to: try string(args, "to"), note: try optionalString(args, "note"),
                                    replyTo: try optionalString(args, "reply_to"), context: try refContext(), knownValues: env.known,
                                    paths: env.paths, now: Store.now(), archives: env.archives)
-        case "open_ref":
-            let ref = try string(args, "ref")
-            var copy = false
-            if let v = args["copy"], v != .null {
-                guard case .bool(let b) = v else { throw ToolError(message: "argument copy must be true or false") }
-                copy = b
-            }
-            let env = try collabEnvironment()
-            return try store.openRef(companyId: companyId, reader: .agent(agentId), ref: ref, lines: try optionalString(args, "lines"),
-                                     copy: copy, turnId: try runningTurnId(), context: try refContext(), knownValues: env.known,
-                                     paths: env.paths, now: Store.now(), archives: env.archives).text
-        case "search":
-            return try searchTool(args)
         case "show":
             let bound = try optionalString(args, "request") ?? (try store.boundShowRequest(agentId: agentId, turnId: try runningTurnId()))
             return try showTool(args, caller: .agent(agentId), request: bound)
@@ -250,7 +252,7 @@ extension CompanyTools {
     /// `[<kind> <canonical> · <title> · <HH:mm or yyyy-mm-dd>]` with its snippet quoted on the next line (`    | `); nothing
     /// found: `"Nothing found in what you can read."`. No count of what the agent can't read is ever printed. C4b: a fact
     /// answer for the agent comes first (`FactsResolver.block`, gated as the assembled block).
-    func searchTool(_ args: [String: JSONValue], reader: Reader? = nil, onResult: (ShowResult) throws -> Void = { _ in }) throws -> String {
+    func searchTool(_ args: [String: JSONValue], reader: Reader? = nil, onResult: (ShowResult) throws -> Void = { _ in }) throws -> ToolOutput {
         let query = try string(args, "query")
         var forced = SearchFilters()
         let tz = store.ownerTimeZone()
@@ -298,7 +300,7 @@ extension CompanyTools {
     /// it is printed (the display pipeline with the inert mapping: one line, `"` → `'`, `[` `]` → `(` `)`, so nothing can close
     /// the line's `[…]` or forge another), then gated as that exact string, quotes included; a field holding a value is
     /// withheld (a canonical: the whole hit). Nothing changes a field after its gate.
-    static func searchLines(_ result: ShowResult, limit: Int, now: Date, tz: TimeZone, gate: GlobalSearch.TextGate) -> String {
+    static func searchLines(_ result: ShowResult, limit: Int, now: Date, tz: TimeZone, gate: GlobalSearch.TextGate) -> ToolOutput {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = tz
         func stamp(_ d: Date) -> String {
@@ -313,10 +315,13 @@ extension CompanyTools {
             let out = quoted ? "\"" + shown + "\"" : shown
             return gate.holdsSecret(out) ? nil : out
         }
-        var lines: [String] = []
+        // Plan S Task S14a: every hit field is a gated display string (a tainted source shows only its engine title, the gate's
+        // `taintedSubtitle` hit), placed by the renderer.
+        func shown(_ s: String) -> FieldLine { "\(shown: s, from: .engine)" }
+        var lines: [FieldLine] = []
         // C4b: a fact answer comes first (`Answer (<title>, as of HH:mm):`, then one line per fact line with its ref chips).
         // Fix round 1 (I-3): gated as the assembled block (`FactsResolver.block`), the wrapper included.
-        if let answer = result.answer { lines += FactsResolver.block(answer, tz: tz, gate: gate, wrap: { "Answer (\($0)):" }) }
+        if let answer = result.answer { lines += FactsResolver.block(answer, tz: tz, gate: gate, wrap: { "Answer (\($0)):" }).map(shown) }
         var printed = 0
         for hit in result.hits where !hit.inlineOnly && printed < limit {
             let kind = hit.kind?.rawValue ?? hit.ref.kind.rawValue
@@ -325,11 +330,11 @@ extension CompanyTools {
             guard let canonical = field(raw, max: RefGrammar.maxLength, quoted: raw.contains(where: { $0.isWhitespace }) || raw.contains("·"))
             else { continue }
             let title = field(hit.title, max: SafeTitle.max, quoted: true) ?? "\"(withheld)\""
-            var line = "[\(kind) \(canonical) · \(title)"
-            if let at = hit.at { line += " · " + stamp(at) }
+            var line: FieldLine = "[\(engine: kind) " + shown(canonical) + " · " + shown(title)
+            if let at = hit.at { line += " · \(engine: stamp(at))" }
             line += "]"
             // M-2: the assembled line is gated as printed too.
-            guard !gate.holdsSecret(line) else { continue }
+            guard !gate.holdsSecret(line.renderedText) else { continue }
             lines.append(line)
             // Fix round 3 (controller ruling 2) and fix round 4 (R4-4, Ruling 58 (3)): when the line had to show the ref changed
             // (brackets mapped, quoted), the ref itself follows on its own line as an escaped JSON string literal
@@ -338,12 +343,12 @@ extension CompanyTools {
             // (`TextGate.hit`, the raw canonical included), printed only when the display pipeline leaves it unchanged (no
             // hidden characters) and the literal fits `RefGrammar.maxLength`, and gated again as printed.
             if canonical != raw, GlobalSearch.TextGate.display(raw, inert: false) == raw, let literal = PasteableRef.literal(raw) {
-                let refLine = "    ref: " + literal
-                if !gate.holdsSecret(refLine) { lines.append(refLine) }
+                let refLine: FieldLine = "    ref: \(engine: literal)"
+                if !gate.holdsSecret(refLine.renderedText) { lines.append(refLine) }
             }
             if let snippet = hit.snippet.flatMap({ gate.final($0, max: GlobalSearch.snippetMax) }), !snippet.isEmpty,
                !gate.holdsSecret("    | " + snippet) {
-                lines.append("    | " + snippet)
+                lines.append("    | " + shown(snippet))
             }
             printed += 1
         }
@@ -357,11 +362,13 @@ extension CompanyTools {
             case .items: "item"
             default: group.rawValue
             }
-            lines.append("(\(name) results incomplete)")
+            lines.append("(\(engine: name) results incomplete)")
         }
         // Fix round 4 (Ruling 58 (1)): static notes, the same for every reader, matched or not.
-        for note in result.notes { lines.append("(\(note))") }
-        return lines.joined(separator: "\n")
+        for note in result.notes { lines.append("(\(engine: note))") }
+        var b = PromptBuilder()
+        b.fields(lines)
+        return b.build()
     }
 
     /// `post_message` / `send_dm` with `attachments` (`Store.postWithAttachments`); `to` is `#channel` or `@handle`.

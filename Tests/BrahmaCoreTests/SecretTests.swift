@@ -721,7 +721,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
         // set_blocked reason.
         let tools = CompanyTools(store: w.store, companyId: w.company.id, agentId: w.ceo.id)
-        _ = try tools.call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("need \(s)")])
+        _ = try tools.call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("need \(s)")]).text
 
         // Work items: create, edit every free-text field, status/blocked reason, check, comment, notes.
         let item = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(

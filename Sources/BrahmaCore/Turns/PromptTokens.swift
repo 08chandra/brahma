@@ -40,3 +40,35 @@ extension Untrusted {
     }
     static func owner(_ text: String) -> Untrusted { Untrusted(text, from: .owner, taint: .clean) }
 }
+
+extension PromptJSON {
+    /// A string the engine produced from its own state (a date, a path, a handle it looked up): rendered as a clean value.
+    static func engine(_ s: String) -> PromptJSON { .value(.engine(s), whenTainted: .frame) }
+    static func engine(_ s: String?) -> PromptJSON { s.map { .engine($0) } ?? .null }
+}
+
+extension Redactor: PromptRedacting {}
+
+extension FieldLine.StringInterpolation {
+    /// Plan S Task S14a: a string the engine produced from its own state (a date label, a ref it resolved, a size), shown as
+    /// it is (flattened, hidden characters as markers).
+    mutating func appendInterpolation(engine s: String) {
+        appendInterpolation(Untrusted.engine(s), max: Int.max, whenTainted: .frame, style: FieldStyle(trim: false))
+    }
+
+    /// A value a gate has cut and checked already (`GlobalSearch.TextGate.final`): flattened, uncut, framed when tainted.
+    mutating func appendInterpolation(shown s: String, from: Provenance, taint: TaintState = .clean) {
+        appendInterpolation(Untrusted(s, from: from, taint: taint), max: Int.max, whenTainted: .frame, style: FieldStyle(trim: false))
+    }
+}
+
+extension Provenance {
+    /// The writer of a stored row by its author id: nil or `system` is the engine, `owner` the owner, else an agent.
+    static func author(_ id: String?) -> Provenance {
+        switch id {
+        case nil, "system"?: .engine
+        case "owner"?: .owner
+        case let id?: .agent(id)
+        }
+    }
+}

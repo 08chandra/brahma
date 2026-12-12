@@ -41,7 +41,7 @@ private let rsa = "-----BEGIN RSA " + "PRIVATE KEY-----"
 
         func tools(_ a: Agent) -> CompanyTools { CompanyTools(store: store, companyId: company.id, agentId: a.id) }
         func call(_ a: Agent, _ name: String, _ args: [String: JSONValue]) throws -> String {
-            try tools(a).call(name: name, arguments: args)
+            try tools(a).call(name: name, arguments: args).text
         }
         func failure(_ body: () throws -> String) -> String {
             do { _ = try body(); return "no error" } catch let e as ToolError { return e.message } catch { return "\(error)" }
@@ -215,7 +215,7 @@ private let rsa = "-----BEGIN RSA " + "PRIVATE KEY-----"
         // The use is opened during a turn: that turn has nothing, the next one has the key.
         let (store, companyId, agentId) = (w.store, w.company.id, w.eng.id)
         w.world.fake.script("eng-1", .init(sideEffect: { _ in
-            let out = try CompanyTools(store: store, companyId: companyId, agentId: agentId).call(name: "use_secret", arguments: ["name": .string("TEST_KEY")])
+            let out = try CompanyTools(store: store, companyId: companyId, agentId: agentId).call(name: "use_secret", arguments: ["name": .string("TEST_KEY")]).text
             guard out == "TEST_KEY will be in your environment from your next turn while you work on \(i.key)" else { throw FakeError(description: out) }
         }))
         try w.world.dm(w.company, w.eng)
@@ -544,7 +544,7 @@ private let rsa = "-----BEGIN RSA " + "PRIVATE KEY-----"
         #expect(try w.fresh(i).leaseHeadCommit == recorded); #expect(try w.fresh(i).branchMoved)
         try await w.turn(w.eng) { _ in
             let out = (try? CompanyTools(store: w.store, companyId: w.company.id, agentId: w.eng.id)
-                .call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("done")])) ?? "refused"
+                .call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("done")]).text) ?? "refused"
             guard out == "refused" else { throw FakeError(description: out) }
         }
         #expect(try w.world.turns(w.eng).last?.outcome == .succeeded)
@@ -575,7 +575,7 @@ private let rsa = "-----BEGIN RSA " + "PRIVATE KEY-----"
             try "merged\n".write(to: wb.appending(path: "src/work.txt"), atomically: true, encoding: .utf8)
             try GitFixture.plainGit(["add", "-A"], in: wb)
             try GitFixture.plainGit(["-c", "core.editor=true", "rebase", "--continue"], in: wb, env: ["GIT_EDITOR": "true"])
-            let out = try tools.call(name: "submit_for_review", arguments: ["key": .string(b.key), "summary": .string("rebased")])
+            let out = try tools.call(name: "submit_for_review", arguments: ["key": .string(b.key), "summary": .string("rebased")]).text
             guard out.hasPrefix("Submitted \(b.key)") else { throw FakeError(description: out) }
         }
         let last = try w.world.turns(w.eng2).last

@@ -651,7 +651,7 @@ import GRDB
         static func approve(_ env: BackupEnv, _ acme: Company, _ eng: Agent, _ domain: String, _ scope: GrantScope,
                             duration: GrantDuration = .always) throws -> Grant {
             _ = try CompanyTools(store: env.store, companyId: acme.id, agentId: eng.id).call(name: "request_access", arguments: [
-                "kind": .string("network_domain"), "value": .string(domain), "reason": .string("I need it")])
+                "kind": .string("network_domain"), "value": .string(domain), "reason": .string("I need it")]).text
             let ask = try #require(try env.store.asks(companyId: acme.id).last { $0.kind == .grant })
             let grantEnv = SandboxEnvironment(userHome: try tempDir(), darwinUserTemp: nil, shell: "/bin/zsh")
             return try env.store.approveAccess(askId: ask.id, scope: scope, duration: duration, note: "ok", environment: grantEnv, owner: .test)

@@ -83,7 +83,7 @@ import Glibc
         /// eng-1's file request through the tool.
         func fileRequest(_ title: String = "Logo", question: String = "Can you send the logo SVG?") throws -> Ask {
             let reply = try tools(fx.eng1).call(name: "request_from_owner", arguments: [
-                "title": .string(title), "question": .string(question), "wants_file": .bool(true)])
+                "title": .string(title), "question": .string(question), "wants_file": .bool(true)]).text
             #expect(reply.hasPrefix("Asked the owner for a file (A-"), "\(reply)")
             let asks = try store.asks(companyId: c.id).filter { $0.requesterId == fx.eng1.id && $0.kind == .request }
             return try #require(asks.last)
@@ -183,14 +183,14 @@ import Glibc
         #expect(dm.senderId == "owner" && dm.text == "declined: we don't license them")
         #expect(try w.inbox(w.fx.eng1, dm)?.wakes == true)
         // An ordinary question is not a file request.
-        _ = try w.tools(w.fx.eng1).call(name: "request_from_owner", arguments: ["title": .string("Q"), "question": .string("Which API?")])
+        _ = try w.tools(w.fx.eng1).call(name: "request_from_owner", arguments: ["title": .string("Q"), "question": .string("Which API?")]).text
         let info = try #require(try w.store.asks(companyId: w.c.id).last)
         #expect(info.kind == .info)
         #expect(w.refusal { try w.store.declineFileRequest(companyId: w.c.id, askId: info.id, note: "", owner: .test) } == Store.inboxRefusal)
         // The argument is a boolean.
         #expect(throws: ToolError.self) {
             try w.tools(w.fx.eng1).call(name: "request_from_owner", arguments: [
-                "title": .string("Q"), "question": .string("x"), "wants_file": .string("yes")])
+                "title": .string("Q"), "question": .string("x"), "wants_file": .string("yes")]).text
         }
     }
 

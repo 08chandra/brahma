@@ -258,7 +258,7 @@ struct LiveShowBarTests {
         let item = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(
             type: "task", title: "Mobile footer", description: "Add a footer to src/index.html", ownerId: w.devops.id, status: .ready))
         _ = try CompanyTools(store: w.store, companyId: w.company.id, agentId: w.devops.id)
-            .call(name: "claim_lease", arguments: ["key": .string(item.key)])
+            .call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         let wtFile = URL(fileURLWithPath: w.company.workspacePath).appending(path: ".brahma/wt/\(item.key)/src/index.html")
         try #require(FileManager.default.fileExists(atPath: wtFile.path), "no worktree for \(item.key)")
         w.model.select(.missionControl)

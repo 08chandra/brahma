@@ -35,7 +35,7 @@ import GRDB
                 status: status), now: now)
         }
         func claim(_ i: WorkItem, _ a: Agent? = nil) throws {
-            _ = try tools(a ?? eng).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+            _ = try tools(a ?? eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         }
         func fresh(_ a: Agent) throws -> Agent { try #require(try store.agent(id: a.id)) }
         func turns(_ a: Agent) throws -> [Turn] { try world.turns(a) }
@@ -94,7 +94,7 @@ import GRDB
         let s = try S()
         let a = try s.item("first"), b = try s.item("second")
         try s.claim(a); try s.dm(s.eng); try await s.cycle()
-        _ = try s.tools(s.eng).call(name: "release_lease", arguments: ["key": .string(a.key)])
+        _ = try s.tools(s.eng).call(name: "release_lease", arguments: ["key": .string(a.key)]).text
         try s.claim(b); try s.dm(s.eng); try await s.cycle()
         let rs = s.requests("eng-1")
         let first = try #require(s.sessionArg(rs[0])), second = try #require(s.sessionArg(rs[1]))
@@ -102,7 +102,7 @@ import GRDB
         #expect(rs[1].workingDirectory == s.ws.worktreePath(key: b.key).path)
         #expect(try s.itemSession(s.eng, a)?.sessionId == first.id, "the first item's session is kept")
         // Back to the first item: its session is still there (cold or warm rules aside, the same id is used while warm).
-        _ = try s.tools(s.eng).call(name: "release_lease", arguments: ["key": .string(b.key)])
+        _ = try s.tools(s.eng).call(name: "release_lease", arguments: ["key": .string(b.key)]).text
         try s.claim(a); try s.dm(s.eng); try await s.cycle()
         #expect(s.sessionArg(try #require(s.requests("eng-1").last))?.id == first.id)
     }
@@ -406,7 +406,7 @@ import GRDB
         #expect(try s.turns(d).last?.cacheBreak == nil, "no model change, no cache break")
         #expect(try s.itemSession(d, i)?.sessionModel == "sonnet")
         // A fresh session (a new item) chooses again: a confirmed tier L item starts on opus.
-        _ = try s.tools(d).call(name: "release_lease", arguments: ["key": .string(i.key)])
+        _ = try s.tools(d).call(name: "release_lease", arguments: ["key": .string(i.key)]).text
         let j = try s.item("another")
         _ = try s.store.updateWorkItem(id: j.id, by: .owner, patch: WorkItemPatch(tier: .l), now: s.now)
         try s.claim(j, d)

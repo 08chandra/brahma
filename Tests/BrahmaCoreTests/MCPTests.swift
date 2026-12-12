@@ -278,7 +278,7 @@ final class Lines: @unchecked Sendable {
     let sink = Lines()
     let tools = CompanyTools(store: w.store, companyId: w.company.id, agentId: w.ceo.id, diagnostics: { sink.add($0) })
     try w.store.writer.write { try $0.execute(sql: "DROP TABLE activityEvent") }
-    let text = try tools.call(name: "list_agents", arguments: [:])
+    let text = try tools.call(name: "list_agents", arguments: [:]).text
     #expect(text.contains("@ceo"))
     try #require(sink.all.count == 1); #expect(sink.all[0].contains("failed to record toolUse"))
 }

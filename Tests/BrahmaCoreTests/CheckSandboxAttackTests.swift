@@ -74,12 +74,12 @@ struct CheckSandboxAttackTests {
             type: .task, title: "Add a dependency", checkSpec: CheckSpec(command: "/bin/sh postinstall.sh", paths: ["postinstall.sh"]),
             status: .ready), now: world.clock.now)
         let tools = CompanyTools(store: store, companyId: company.id, agentId: eng.id)
-        _ = try tools.call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try tools.call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         let root = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let worktree = store.gitWorkspace(root: root, companyId: company.id).worktreePath(key: item.key)
         try hook.write(to: worktree.appending(path: "postinstall.sh"), atomically: true, encoding: .utf8)
         try control.write(to: worktree.appending(path: "control.txt"), atomically: true, encoding: .utf8)
-        _ = try tools.call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("added it")])
+        _ = try tools.call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("added it")]).text
         await world.orchestrator.tick()
         try await world.orchestrator.waitUntilIdle(timeout: .seconds(300))
 
