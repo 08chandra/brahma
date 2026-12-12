@@ -73,6 +73,8 @@ public actor Orchestrator {
     /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
     /// a requeued probe does not spend steps 1–3 again on every tick while the canary runs or backs off.
     var modelProbeCanaryWait: SandboxCanaryKey?
+    /// Ruling 82: the reason last logged for not running the smoke's canary (logged once per reason).
+    var modelProbeCanaryBlockLogged: String?
     /// Agent id → the canary key its last turn waited for: not launched again until that key passed.
     var canaryWaiting: [String: SandboxCanaryKey] = [:]
     /// Keys whose wait was logged (once per key), and when each key's last canary failed (awake seconds).

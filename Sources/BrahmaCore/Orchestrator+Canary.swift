@@ -160,6 +160,19 @@ extension Orchestrator {
     func scheduleCanary(_ key: SandboxCanaryKey) {
         guard let gate = sandboxCanary, !engineStoppedNow else { return }
         guard !healthTasks.keys.contains(where: { $0.hasPrefix(Self.canaryTaskPrefix) }) else { return }
+        // Ruling 82: the model probe's smoke canary (a key no agent waits on) is a subscription turn: not while subscription
+        // turns are off by provider policy (Ruling 7b) or the owner is away. The probe stays queued (`modelProbeCanaryWait`
+        // holds every claim) and the reason is logged once.
+        if key == modelProbeCanaryWait, !canaryWaiting.values.contains(key) {
+            if let why = modelProbeCanaryBlock() {
+                if modelProbeCanaryBlockLogged != why {
+                    modelProbeCanaryBlockLogged = why
+                    log("model probe: the smoke turn's sandbox canary (a subscription turn) is not run: \(why); no probe is claimed until it can run")
+                }
+                return
+            }
+            modelProbeCanaryBlockLogged = nil
+        }
         if let failed = canaryFailedAt[key.text],
            AwakeTime.uptime() - failed < Self.canaryRetryDelay(retryAfter: gate.retryAfter, failures: canaryFailures[key.text] ?? 1) { return }
         let paths = self.paths, settings = canarySettings[key.text]
@@ -171,6 +184,16 @@ extension Orchestrator {
             // Cut short by the owner's stop (`enforceStop` cancels it): neither a pass nor a failure, it runs again after the resume.
             if Task.isCancelled { await canaryStopped(key) } else { await canaryFinished(key, run: run) }
         }
+    }
+
+    /// Ruling 82: why no subscription turn may run for the model probe's smoke canary now (nil: it may). The owner's absence
+    /// holds it whatever a company's `--unattended` opt-in: the canary is the engine's turn, not a company's.
+    func modelProbeCanaryBlock() -> String? {
+        if !providerPolicyAllowsSubscription() {
+            return "subscription turns are off by provider policy (brahma settings provider-policy)"
+        }
+        if ownerPresence.isAway() { return "the owner is away (an unattended subscription turn needs an opt-in)" }
+        return nil
     }
 
     func canaryStopped(_ key: SandboxCanaryKey) {

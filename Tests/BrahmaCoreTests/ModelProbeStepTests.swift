@@ -89,12 +89,12 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         let company: Company
 
         init(_ behaviour: ScriptedModel.Behaviour = .init(), caps: ProviderCaps? = ProviderCaps(monthlyUSD: 1000),
-             canaryGate: SandboxCanaryGate? = nil) throws {
+             canaryGate: SandboxCanaryGate? = nil, ownerPresence: OwnerPresence = .present) throws {
             let store = try Store.inMemory()
             probe = try ProbeRig(behaviour, store: store)
             let gate = ModelProbeGate(gateway: probe.gateway, runner: fake, claudePath: "claude", baseURL: "http://127.0.0.1:4242/t/",
                                       claudeProxy: { _ in "http://127.0.0.1:4243" }, clock: probe.clock, fingerprint: version.fingerprint)
-            world = try World(store: store, sandboxCanary: canaryGate, modelProbe: gate)
+            world = try World(store: store, sandboxCanary: canaryGate, modelProbe: gate, ownerPresence: ownerPresence)
             company = try world.company("Acme")
             try probe.enable(companyId: company.id, caps: caps)
         }
@@ -506,6 +506,37 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(canary.problems == [], "\(canary.problems)")
     }
 
+    /// Ruling 82: the smoke's canary is a subscription turn, so with subscription turns off by provider policy (Ruling 7b) or
+    /// the owner away, no smoke canary starts and no probe is claimed again (the engine log says why, once); once the block
+    /// lifts the canary runs and the probe completes.
+    @Test(arguments: ["policy", "away"])
+    func smokeCanaryWaitsWhileTheSubscriptionIsBlocked(_ block: String) async throws {
+        let canary = ProbeStepCanary()
+        let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
+        let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
+        let away = Away()
+        let rig = try Rig(canaryGate: gate, ownerPresence: OwnerPresence { away.value })
+        canary.environment = rig.environment
+        let log = LogCapture()
+        rig.world.orchestrator.logSink = { log.append($0 + "\n") }
+        if block == "policy" { try rig.store.setSubscriptionAllowed(false) } else { away.value = true }
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
+        let id = try rig.queue()
+        try await rig.cycle()
+        try await rig.cycle()
+        try await rig.cycle()
+        #expect(canary.runs == 0, "no subscription canary turn while blocked")
+        let held = try rig.request(id).status
+        #expect(held == .queued && rig.probe.model.requests.isEmpty && rig.fake.requests.isEmpty)
+        let why = block == "policy" ? "subscription turns are off by provider policy" : "the owner is away"
+        #expect(log.text.contains("model probe: the smoke turn's sandbox canary (a subscription turn) is not run: \(why)"), "\(log.text)")
+        #expect(log.text.components(separatedBy: why).count == 2, "logged once: \(log.text)")
+        if block == "policy" { try rig.store.setSubscriptionAllowed(true) } else { away.value = false }
+        for _ in 0..<3 { try await rig.cycle() }
+        let status = try rig.request(id).status
+        #expect(canary.runs == 1 && status == .done, "\(log.text)")
+    }
+
     /// Ruling 70, Important 4: a gateway or meter refusal is the engine's failure, not the model's — the request fails with an
     /// owner notice and no record is saved; a later request with the cap set probes normally.
     @Test func localFailureSavesNoRecord() async throws {
@@ -722,5 +753,15 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(scratch.remove(log: { _ in }) == [])
         #expect(!fm.fileExists(atPath: paths.workspaces.appending(path: ".brahma-probe-fresh1").path)
                 && !fm.fileExists(atPath: paths.runDir.appending(path: "probe-fresh1").path))
+    }
+}
+
+/// A switchable owner presence.
+final class Away: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+    var value: Bool {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
     }
 }
