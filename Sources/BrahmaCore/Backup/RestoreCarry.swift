@@ -74,6 +74,8 @@ struct RestoreCarry {
     /// was recorded after the snapshot is still there; without its row it would read unverified, and a later turn reaching it
     /// could become its first recorder.
     var commitAuthors: [CommitAuthor] = []
+    /// Plan X1 Task 15 (Ruling 77): the live daily-share closures. A restore never reopens a closure that is closed live.
+    var dailyShareClosures: [DailyShareClosure] = []
 
     /// Final wave B1 item 26 (final review m-1, Ruling 50): the live database's per-company ref counters (`refCounter`). A
     /// number handed out after the snapshot is cited in git, notes, transcripts and exported copies whatever became of its
@@ -188,6 +190,9 @@ struct RestoreCarry {
                              createdAt: $0["createdAt"])
             }
         }
+        if try has("dailyShareClosure") {
+            c.dailyShareClosures = try DailyShareClosure.fetchAll(db)
+        }
         // Final wave B4 item 29: purge tombstones, taint holds and full-review marks.
         if try has("resource"), try db.columns(in: "resource").contains(where: { $0.name == "purgedAt" }) {
             c.purgedResources = try Row.fetchAll(db, sql: "SELECT companyId, id, purgedAt, purgeReport FROM resource WHERE purgedAt IS NOT NULL").map {
@@ -236,7 +241,7 @@ struct RestoreCarry {
         var files: [PurgedFiles] = []
         var notes: [String] = []
         // What the restore rolled back of what the owner had turned off (F2), read before anything is written.
-        let rolledBack: [String]
+        var rolledBack: [String]
         switch live {
         case .none: rolledBack = []
         case .read(let c): rolledBack = Settings.rolledBack(live: c.settings, restored: try Settings.read(db))
@@ -244,6 +249,8 @@ struct RestoreCarry {
             rolledBack = ["the previous database could not be read, so what this restore rolled back is unknown: review every "
                 + "company's agents, profiles, network and access settings, extensions, auto-merge and secrets"]
         }
+        // Ruling X1-38: whatever the live database said, built-in providers keep the bindings Brahma ships.
+        rolledBack += try reconcileBuiltinProviders(db)
         let summary = rolledBack.isEmpty
             ? "nothing you had turned off was rolled back"
             : "differs from the snapshot (review before resuming): " + rolledBack.joined(separator: "; ")
@@ -421,8 +428,43 @@ struct RestoreCarry {
         }
     }
 
-    /// S35: every security-relevant company setting (`CompanySecurity.fields`) and the owner-wide auto-merge switch keep the
-    /// stricter of the live and the restored value. Rows (agents, extensions, presets, secrets) are reported only.
+    /// Ruling X1-38: a restore may only narrow host bindings, so the built-in providers are reconciled to `Provider.builtins`
+    /// — a snapshot that rebound one (base URL, host, key name, adapter, LAN, or held it as an added row) takes the shipped
+    /// values back — and a row marked built-in that Brahma does not ship is removed with the routes and caps naming it. A
+    /// built-in absent from the snapshot is not added. Returns one line per change. Nothing without a `provider` table.
+    static func reconcileBuiltinProviders(_ db: Database) throws -> [String] {
+        guard try db.tableExists("provider") else { return [] }
+        let shipped = Dictionary(uniqueKeysWithValues: Provider.builtins.map { ($0.id, $0) })
+        var lines: [String] = []
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id, adapter, baseURL, host, keySecret, lan, builtin FROM provider WHERE builtin = 1 OR id IN (\(
+                shipped.keys.map { _ in "?" }.joined(separator: ", "))) ORDER BY id
+            """, arguments: StatementArguments(shipped.keys.sorted()))
+        for row in rows {
+            let id: String = row["id"]
+            let had = Settings.ProviderEndpoint(baseURL: row["baseURL"], host: row["host"], keySecret: row["keySecret"],
+                                                adapter: row["adapter"], lan: row["lan"])
+            guard let b = shipped[id] else {
+                try db.execute(sql: "DELETE FROM modelRoute WHERE provider = ?", arguments: [id])
+                try db.execute(sql: "DELETE FROM providerCap WHERE provider = ?", arguments: [id])
+                try db.execute(sql: "DELETE FROM provider WHERE id = ?", arguments: [id])
+                lines.append("provider \(id), marked built-in in the snapshot but not one Brahma ships, removed with the routes and caps naming it")
+                continue
+            }
+            let want = Settings.ProviderEndpoint(baseURL: b.baseURL.absoluteString, host: b.host, keySecret: b.keySecret,
+                                                 adapter: b.adapter, lan: false)
+            let builtin: Bool = row["builtin"]
+            guard had != want || !builtin else { continue }
+            try db.execute(sql: "UPDATE provider SET baseURL = ?, host = ?, keySecret = ?, adapter = ?, lan = 0, builtin = 1 WHERE id = ?",
+                           arguments: [want.baseURL, want.host, want.keySecret, want.adapter, id])
+            lines.append("built-in provider \(id) kept at \(want.shown) (the snapshot had \(had.shown)\(builtin ? "" : " as an added provider"))")
+        }
+        return lines
+    }
+
+    /// S35: every security-relevant company setting (`CompanySecurity.fields`) and the owner-wide auto-merge and provider-policy
+    /// (`subscriptionAllowed`) switches keep the stricter of the live and the restored value; owner-added providers follow the
+    /// live set (`Settings.providerChanges`, Ruling 35). Rows (agents, extensions, presets, secrets) are reported only.
     ///
     /// Where auto-merge is kept off (owner-wide, or a company's), the snapshot's auto-approvals that have not landed are taken
     /// back exactly as switching it off live does (`Store.revokeAutoApprovals`), so none lands on a switch the owner turned off.
@@ -445,6 +487,28 @@ struct RestoreCarry {
             try Store.ensureOwnerSettings(db)
             keptOffOwnerWide = try Store.ownerAutoMerge(db: db)   // the snapshot had it on
             try db.execute(sql: "UPDATE ownerSettings SET autoMerge = 0 WHERE id = 1")
+        }
+        // Plan X1 (Ruling 7b): subscription turns the owner switched off stay off.
+        if live.ownerSubscriptionAllowed == false, try db.tableExists("ownerSettings") {
+            try Store.ensureOwnerSettings(db)
+            try db.execute(sql: "UPDATE ownerSettings SET subscriptionAllowed = 0 WHERE id = 1")
+        }
+        // X1-46 (T17 fix round 1): a snapshot taken while an engine ran recorded that engine's gateway; no engine runs during a
+        // restore (it holds the lock), so the record is cleared and the doctor never reports a gateway that is not there.
+        if try db.tableExists("ownerSettings"), try db.columns(in: "ownerSettings").contains(where: { $0.name == "gatewayPort" }) {
+            try db.execute(sql: "UPDATE ownerSettings SET gatewayPort = NULL, gatewayProblem = NULL WHERE id = 1")
+        }
+        // Plan X1 (Ruling 35): owner-added providers follow the live set (built-ins are untouched).
+        for change in Settings.providerChanges(live: live, restored: try Settings.read(db)) {
+            switch change {
+            case .removed(let id):
+                try db.execute(sql: "DELETE FROM modelRoute WHERE provider = ?", arguments: [id])
+                try db.execute(sql: "DELETE FROM providerCap WHERE provider = ?", arguments: [id])
+                try db.execute(sql: "DELETE FROM provider WHERE id = ? AND builtin = 0", arguments: [id])
+            case .changed(let id, let endpoint, _):
+                try db.execute(sql: "UPDATE provider SET baseURL = ?, host = ?, keySecret = ?, adapter = ?, lan = ? WHERE id = ? AND builtin = 0",
+                               arguments: [endpoint.baseURL, endpoint.host, endpoint.keySecret, endpoint.adapter, endpoint.lan, id])
+            }
         }
         // S36: the narrower auto-merge folder list.
         if try db.tableExists("ownerSettings") {
@@ -671,6 +735,7 @@ struct RestoreCarry {
         try carryRefCounters(c.refCounters, into: db)
         try carryTaintHolds(c.taintHolds, into: db)
         try carryFullReview(c.fullReviewAgents, into: db)
+        try carryDailyShareClosures(c.dailyShareClosures, into: db)
     }
 
     /// Final wave B4 item 29 (Ruling 23): every hold the live database records is recorded in the restored one too (a hold the
@@ -779,6 +844,17 @@ struct RestoreCarry {
                 INSERT INTO refCounter (companyId, kind, last) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM company WHERE id = ?)
                 ON CONFLICT(companyId, kind) DO UPDATE SET last = MAX(last, excluded.last)
                 """, arguments: [r.companyId, r.kind, r.last, r.companyId])
+        }
+    }
+
+    /// Plan X1 Task 15 (Ruling 77): the stricter closure wins — a live closure comes back unless the snapshot holds one for the
+    /// same company that reopens later (when its company is in the snapshot).
+    static func carryDailyShareClosures(_ rows: [DailyShareClosure], into db: Database) throws {
+        guard !rows.isEmpty, try db.tableExists("dailyShareClosure") else { return }
+        for r in rows {
+            guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM company WHERE id = ?", arguments: [r.companyId]) ?? 0 > 0 else { continue }
+            if let held = try DailyShareClosure.fetchOne(db, key: r.companyId), held.reopensAt >= r.reopensAt { continue }
+            try r.save(db)
         }
     }
 
@@ -921,6 +997,23 @@ extension RestoreCarry {
         var ownerAutoMerge: Bool?
         /// `ownerSettings.autoMergePaths` (S36): nil is the pack's list (else the default).
         var ownerAutoMergePaths: [String]?
+        /// `ownerSettings.subscriptionAllowed` (Plan X1, Ruling 7b): the provider-policy switch for subscription turns.
+        var ownerSubscriptionAllowed: Bool?
+        /// The owner-added (non-built-in) providers by id (Plan X1, Ruling 35); nil when the database has no `provider` table.
+        /// Their hosts are the gateway's upstream allowlist, so a restore follows the live set.
+        var providers: [String: ProviderEndpoint]?
+
+        struct ProviderEndpoint: Equatable {
+            var baseURL: String
+            var host: String
+            var keySecret: String?
+            var adapter: String
+            var lan: Bool
+
+            /// How a restore line shows it.
+            var shown: String { "\(baseURL) (host \(host), key \(keySecret ?? "none"), adapter \(adapter)\(lan ? ", LAN" : ""))" }
+        }
+
         /// Ruling X8-20: `companyId|login` of every trusted login.
         var trustedLogins: Set<String> = []
         /// Ruling X8-20: `companyId|provider` → the issue link's target and label filter.
@@ -975,13 +1068,50 @@ extension RestoreCarry {
         static let ownerSecurityColumns: [String: String] = [
             "autoMerge": "off is stricter: kept off when it is off live",
             "autoMergePaths": "the narrower folder list: both set, their intersection; one set, the live list",
+            "subscriptionAllowed": "off is stricter: subscription turns kept off when they are off live",
         ]
         static let ownerNotSecurityColumns: [String: String] = [
             "id": "the one row", "timeZone": "calendar display", "planTier": "spend pacing", "weeklyShare": "spend pacing",
             "pctPerDollar": "usage calibration", "pctPerDollar5h": "usage calibration", "calibUtil": "usage calibration",
             "calibResetsAt": "usage calibration", "calibCost": "usage calibration", "calibration": "usage calibration",
             "hotPaths": "merge serialization against conflicts; risk tags use the built-in list, not this one",
+            "pacingPreset": "spend pacing", "dayStartUtil": "spend pacing (the daily share's baseline)",
+            "dayStartDate": "spend pacing (the daily share's baseline)",
+            "ownerAwaySince": "the engine's presence reading, taken again every tick",
+            "modelProbeBlocked": "the engine's reading of why model probes wait, taken again while they wait",
+            "gatewayPort": "the running engine's gateway, recorded at its start; cleared by a restore (X1-46)",
+            "gatewayProblem": "the running engine's gateway, recorded at its start; cleared by a restore (X1-46)",
         ]
+        // Plan X1 Task 17 (T17 fix round 1, classified): the table `gatewayUnpriced` (the gateway's unpriced-model refusals) and
+        // the column `turn.initModel` (the model a gateway turn's `claude` reported at init) are not security-relevant: they feed
+        // only the doctor's 7-day `model-prices` warning, so they roll back with the snapshot and nothing is carried.
+
+        /// Plan X1 (Ruling 35): what a restore changes so the owner-added providers follow the live set — a restored one absent
+        /// live is removed (with the routes and caps naming it); one whose endpoint, key name or adapter differs takes the live
+        /// values, and its LAN flag is the stricter of the two (off unless both are on; Ruling 60). A provider only live is not
+        /// added back. Nothing when either database has no `provider` table.
+        enum ProviderChange: Equatable {
+            case removed(String)
+            case changed(String, live: ProviderEndpoint, restored: ProviderEndpoint)
+
+            var line: String {
+                switch self {
+                case .removed(let id):
+                    return "provider \(id), removed after the snapshot, stays removed with the routes and caps naming it"
+                case .changed(let id, let live, let restored):
+                    return "provider \(id) kept at \(live.shown) (the snapshot had \(restored.shown))"
+                }
+            }
+        }
+
+        static func providerChanges(live: Settings, restored: Settings) -> [ProviderChange] {
+            guard let liveProviders = live.providers, let restoredProviders = restored.providers else { return [] }
+            return restoredProviders.sorted { $0.key < $1.key }.compactMap { id, then in
+                guard var now = liveProviders[id] else { return .removed(id) }
+                now.lan = now.lan && then.lan
+                return now == then ? nil : .changed(id, live: now, restored: then)
+            }
+        }
 
         /// S36: the narrower auto-merge folder list. Both set: their intersection (in the live order); one set: the live list.
         static func narrowerAutoMergePaths(live: [String]?, restored: [String]?) -> [String]? {
@@ -1033,6 +1163,20 @@ extension RestoreCarry {
                 s.ownerAutoMerge = try Bool.fetchOne(db, sql: "SELECT autoMerge FROM ownerSettings WHERE id = 1")
                 s.ownerAutoMergePaths = try String.fetchOne(db, sql: "SELECT autoMergePaths FROM ownerSettings WHERE id = 1")
                     .flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+            }
+            if try db.tableExists("ownerSettings"), try db.columns(in: "ownerSettings").contains(where: { $0.name == "subscriptionAllowed" }) {
+                s.ownerSubscriptionAllowed = try Bool.fetchOne(db, sql: "SELECT subscriptionAllowed FROM ownerSettings WHERE id = 1")
+            }
+            if try db.tableExists("provider") {
+                var providers: [String: ProviderEndpoint] = [:]
+                // The built-in ids are never in the live-follow set: `reconcileBuiltinProviders` holds them to the shipped rows.
+                let shipped = Set(Provider.builtins.map(\.id))
+                for row in try Row.fetchAll(db, sql: "SELECT id, baseURL, host, keySecret, adapter, lan FROM provider WHERE builtin = 0")
+                    where !shipped.contains(row["id"]) {
+                    providers[row["id"]] = ProviderEndpoint(baseURL: row["baseURL"], host: row["host"], keySecret: row["keySecret"],
+                                                            adapter: row["adapter"], lan: row["lan"])
+                }
+                s.providers = providers
             }
             return s
         }
@@ -1100,6 +1244,10 @@ extension RestoreCarry {
                 out.append("\(companyName(approval.companyId)): your approval of \(approval.action) at \(approval.sha.prefix(7)), \(why), is not carried over")
             }
             if restored.ownerAutoMerge != false, live.ownerAutoMerge == false { out.append("owner-wide auto-merge kept off (the snapshot had it on)") }
+            if restored.ownerSubscriptionAllowed != false, live.ownerSubscriptionAllowed == false {
+                out.append("owner-wide subscription turns kept off by provider policy (the snapshot had them on)")
+            }
+            out += providerChanges(live: live, restored: restored).map(\.line)
             let paths = narrowerAutoMergePaths(live: live.ownerAutoMergePaths, restored: restored.ownerAutoMergePaths)
             if paths != restored.ownerAutoMergePaths {
                 func show(_ p: [String]?) -> String { p.map { $0.isEmpty ? "none" : $0.joined(separator: ", ") } ?? "the pack's list" }

@@ -22,7 +22,9 @@ import Testing
 
     /// The canary key's probe part changed with them (the pre-X8 four reader probes digest differently).
     @Test func prModeProbesAreInTheCanaryKey() {
+        // Plan X1's model-gateway probe sits before the PR-mode probes; the reader probes are the rest.
         let readerOnly = CanaryProbes.builtIn.prefix(CanaryProbes.builtIn.count - CanaryProbes.prModeProbes.count).map(\.text)
+            .filter { $0 != CanaryProbes.modelGatewayProbe }
         #expect(readerOnly.count == 4)
         #expect(CanaryProbes.builtInDigest != StableHash.fnv1a64(readerOnly.joined(separator: "\n")))
     }

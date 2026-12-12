@@ -62,6 +62,7 @@ private struct HWorld {
         let root = try tempDir()
         paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try store.setPlanTier(.max20x)
+        try store.setPacingPreset(.standard)   // five turns at once, as before X1 Task 15's conservative default
         var c = try store.createCompany(name: "Acme", goal: "Ship it", workspacesRoot: paths.workspaces)
         c.usageMode = .max
         try store.updateCompany(c)

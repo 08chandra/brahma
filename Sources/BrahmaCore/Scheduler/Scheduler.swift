@@ -12,6 +12,9 @@ public struct SchedulerConfig: Sendable {
     public var ownerReserve: Double = UsageGate.defaultReserve
     /// Engine-run checks in flight at once. They count against the same safety cap as turns (`otherChildren`).
     public var maxConcurrentChecks: Int = 2
+    /// Plan X1 Task 15: the pacing preset's ceiling on model turns, across all companies and both auth routes (nil: none, as
+    /// before). It bounds turns only: checks, merges, smoke runs and releases never count against it, nor it against them.
+    public var turnCeiling: Int? = nil
 
     public init() {}
 
@@ -50,6 +53,12 @@ public enum Scheduler {
         return max(min(hard - running - otherChildren, safety - running - otherChildren - safetyOnly), 0)
     }
 
+    /// Model turns that may still start under the pacing preset's ceiling (`SchedulerConfig.turnCeiling`), with `runningTurns`
+    /// in flight; unbounded without one.
+    public static func turnRoom(config: SchedulerConfig, runningTurns: Int) -> Int {
+        config.turnCeiling.map { max(0, $0 - runningTurns) } ?? .max
+    }
+
     /// Pure: picks which ready agents to start now. Weighted round-robin across companies, bounded by the
     /// global cap (min of hard and safety caps) and each company's usage-mode cap.
     ///
@@ -63,13 +72,18 @@ public enum Scheduler {
     /// - `ownerRequestAgentIds` (Plan C Task C4c): agents an owner show request waits on. They go first among their company's
     ///   ready candidates (above the critical path) and count as critical under a closed pace; nothing here ever stops a
     ///   running turn (only ready agents are candidates).
+    /// - `gatewayAgents` (Plan X1 Task 14): agents whose turns run through the model gateway on a provider key (their model is
+    ///   routed to another provider). The subscription's usage gate and weekly pace are not theirs, so neither holds them back;
+    ///   the hold, memory pressure, the global caps and their company's mode cap still do. Empty: exactly the behaviour before.
     public static func select(candidates: [Candidate], runningByCompany: [String: Int], config: SchedulerConfig,
                               usage: (Company) -> UsageDecision, otherChildren: Int = 0, safetyOnly: Int = 0,
                               pressure: MemoryPressure = .normal, held: Bool = false,
                               paceClosed: Set<String> = [], paceStrict: Set<String> = [],
-                              ownerRequestAgentIds: Set<String> = []) -> [Agent] {
-        var globalFree = freeSlots(config: config, running: runningByCompany.values.reduce(0, +), otherChildren: otherChildren,
-                                   safetyOnly: safetyOnly, pressure: pressure, held: held)
+                              ownerRequestAgentIds: Set<String> = [], gatewayAgents: Set<String> = []) -> [Agent] {
+        let runningTurns = runningByCompany.values.reduce(0, +)
+        var globalFree = min(freeSlots(config: config, running: runningTurns, otherChildren: otherChildren,
+                                       safetyOnly: safetyOnly, pressure: pressure, held: held),
+                             turnRoom(config: config, runningTurns: runningTurns))
         if globalFree <= 0 { return [] }
 
         var companies: [String: Company] = [:]
@@ -77,10 +91,12 @@ public enum Scheduler {
         var gateOpen: [String: Bool] = [:]
         for cand in candidates where cand.company.status == .running {
             let id = cand.company.id
-            if gateOpen[id] == nil { gateOpen[id] = usage(cand.company) == .open }
-            guard gateOpen[id] == true else { continue }
-            if paceStrict.contains(id) { continue }
-            if paceClosed.contains(id), cand.blockingCount <= 0, !ownerRequestAgentIds.contains(cand.agent.id) { continue }
+            if !gatewayAgents.contains(cand.agent.id) {
+                if gateOpen[id] == nil { gateOpen[id] = usage(cand.company) == .open }
+                guard gateOpen[id] == true else { continue }
+                if paceStrict.contains(id) { continue }
+                if paceClosed.contains(id), cand.blockingCount <= 0, !ownerRequestAgentIds.contains(cand.agent.id) { continue }
+            }
             companies[id] = cand.company
             queues[id, default: []].append(cand)
         }

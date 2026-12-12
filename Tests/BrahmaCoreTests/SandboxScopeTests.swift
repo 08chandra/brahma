@@ -72,6 +72,30 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
 @Suite(.scratch) struct SandboxScopeTests {
     // MARK: Turn scopes
 
+    /// Plan X1 Ruling X1-42: the engine's cache directory, which holds the Workspace/Full gateway turns' shell prefixes, is a
+    /// protected path of every sandboxed turn: in denyRead and denyWrite, with Read/Edit/Write rules, and under no allowWrite or
+    /// allowRead entry (compared case-insensitively, as the volume may be). The old temp-dir entry (X1-41) is gone.
+    @Test func gatewayPrefixAreaProtected() throws {
+        let w = try SandboxWorld()
+        let s = try w.scope(.work)
+        let cache = w.userHome.appending(path: GatewayShellPrefix.engineCacheRelative).path
+        let area = try GatewayShellPrefix.area(userHome: w.userHome).path
+        #expect(area.hasPrefix(cache + "/"))
+        #expect(s.protected.paths.contains(cache) && s.denyRead.paths.contains(cache) && s.denyWrite.paths.contains(cache))
+        #expect(!s.denyWrite.paths.contains { $0.hasSuffix("brahma-gateway-prefix") })
+        try s.validate()
+        let settings = ClaudeSettingsCompiler.compile(scope: s, profile: .sandboxed, mode: nil, mounts: [], postToolHook: nil, preToolHook: nil)
+        let fs = try #require(settings.sandbox?.filesystem)
+        #expect(fs.denyRead?.contains(cache) == true && fs.denyWrite?.contains(cache) == true)
+        for allowed in (fs.allowWrite ?? []) + (fs.allowRead ?? []) {
+            let a = allowed.lowercased(), c = cache.lowercased()
+            #expect(a != c && !c.hasPrefix(a + "/") && !a.hasPrefix(c + "/"), "\(allowed)")
+        }
+        for tool in ["Read", "Edit", "Write"] {
+            #expect(settings.permissions?.deny?.contains("\(tool)(/\(cache)/**)") == true, "\(tool)")
+        }
+    }
+
     @Test func itemTurnScopes() throws {
         let w = try SandboxWorld()
         let s = try w.scope(.work)
@@ -163,7 +187,8 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         #expect(names.contains("Library/Keychains"))
         #expect(names.contains("Library/Application Support/1Password"))
         #expect(names.last == "Library/Application Support/Code")
-        #expect(names.count == 20 + 7 + 9)
+        #expect(names.contains(GatewayShellPrefix.engineCacheRelative), "Plan X1 Ruling X1-42: the engine's cache dir is protected")
+        #expect(names.count == 20 + 8 + 9)
     }
 
     @Test func overlappingReadPathRefused() throws {

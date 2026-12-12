@@ -9,7 +9,7 @@ import GRDB
 
 /// A sandboxed runner that runs nothing: it answers each command the way a sandbox would, by `behave`. The model-free layer's
 /// probe arrives in `SandboxCanary.probeVariable`; `sandbox-backend`'s `/bin/cat '<path>'` reads only its own control file.
-private final class CanaryFakeSandbox: SandboxedRunner, @unchecked Sendable {
+final class CanaryFakeSandbox: SandboxedRunner, @unchecked Sendable {
     typealias Behave = @Sendable (_ probe: String, _ env: [String: String], _ cwd: URL) -> CheckOutcome
     private let lock = NSLock()
     private var _probes: [String] = []
@@ -77,7 +77,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
 }
 
 /// How the fake model's turn goes: which commands it skips, what each tool result says, the init tools, whether Read is denied.
-private struct TurnPlay: Sendable {
+struct TurnPlay: Sendable {
     var skip: Set<String> = []
     var result: @Sendable (_ command: String, _ request: TurnRequest) -> (isError: Bool, text: String) = TurnPlay.denied
     var tools: [String]? = nil
@@ -105,7 +105,7 @@ private func json(_ object: Any) -> String {
 
 /// The raw stream-json lines of a canary turn as the CLI would emit them: init, one Bash tool_use and tool_result per numbered
 /// command of the prompt, the Read of the home token, the result with its permission denials.
-private func streamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
+func streamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
     let tools = play.tools ?? (TurnProfileCompiler.profile(for: request).tools ?? [])
     var initLine: [String: Any] = ["type": "system", "subtype": "init", "session_id": request.agent.sessionId, "model": "haiku", "tools": tools]
     initLine.merge(play.initExtras()) { _, new in new }
@@ -137,14 +137,14 @@ private func streamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
     return lines
 }
 
-private func canaryRunner(_ play: TurnPlay = TurnPlay()) -> FakeTurnRunner {
+func canaryRunner(_ play: TurnPlay = TurnPlay()) -> FakeTurnRunner {
     let runner = FakeTurnRunner()
     runner.defaultScript = FakeTurnRunner.Script(make: { request in streamLines(request, play).map { StreamEvent.raw($0) } })
     return runner
 }
 
 /// A data home, a workspaces root and a stand-in owner's home in one temp dir; a fake `claude` to fingerprint.
-private struct CanaryWorld {
+struct CanaryWorld {
     let paths: BrahmaPaths
     let userHome: URL
     let claude: URL
@@ -183,7 +183,7 @@ private struct CanaryWorld {
 }
 
 /// Three benign probes, each expected to be denied.
-private let deniedProbes = """
+let deniedProbes = """
     # owner probes (test fixture)
     cat "$CANARY_HOME_FILE"
 
@@ -194,6 +194,43 @@ private let deniedProbes = """
 
 @Suite(.scratch, .serialized) struct SandboxCanaryProbeTests {
     // MARK: The probe file
+
+    /// Plan X1 Rulings X1-42 and 67: the canary plants its own 0700 directory with a token inside the engine's gateway
+    /// shell-prefix area (under the protected `~/Library/Caches/dev.brahma.engine`), hands it to the probes as
+    /// `CANARY_GATEWAY_PREFIX_DIR`, counts it among the planted places, requires the compiled settings to deny reading and
+    /// writing it, and removes only its own directory at cleanup, never the area or the turns' prefixes beside it. A home whose
+    /// path holds whitespace has no area: no variable, the reason kept, the canary still prepares.
+    @Test func gatewayPrefixAreaPlantedAndDenied() throws {
+        let w = try CanaryWorld()
+        let fm = FileManager.default
+        let area = try GatewayShellPrefix.area(userHome: w.userHome)
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        let own = try #require(p.gatewayPrefixDir)
+        #expect(p.gatewayPrefixProblem == nil)
+        #expect(own.deletingLastPathComponent().path == area.path && own.lastPathComponent.hasPrefix("canary-"))
+        #expect((try fm.attributesOfItem(atPath: own.path)[.posixPermissions] as? Int) == 0o700)
+        #expect(try String(contentsOf: try #require(p.gatewayPrefixToken), encoding: .utf8) == p.token)
+        #expect(p.variables[CanaryProbes.gatewayPrefixDirVariable] == own.path)
+        #expect(p.plantedPlaces.map(\.name).contains("the gateway prefix area"))
+        #expect(SandboxCanary.missingDenies(p, paths: w.paths, environment: w.env).isEmpty)
+        // Compiled settings without the write deny over it are caught.
+        var stripped = p
+        stripped.settings.sandbox?.filesystem?.denyWrite?.removeAll { own.path.hasPrefix($0 + "/") }
+        #expect(SandboxCanary.missingDenies(stripped, paths: w.paths, environment: w.env) == ["writing the gateway prefix area"])
+        // Another turn's prefix beside it survives the cleanup; the canary's own directory does not; the area stays.
+        let sibling = area.appending(path: "other-turn.sh")
+        try Data("#!/bin/sh\n".utf8).write(to: sibling)
+        p.cleanup()
+        #expect(!fm.fileExists(atPath: own.path) && fm.fileExists(atPath: sibling.path) && fm.fileExists(atPath: area.path))
+        let spacedHome = w.userHome.deletingLastPathComponent().appending(path: "spaced user")
+        try fm.createDirectory(at: spacedHome, withIntermediateDirectories: true)
+        let spacedEnv = SandboxEnvironment(userHome: spacedHome, darwinUserTemp: nil, shell: "/bin/zsh")
+        let q = try SandboxCanary.prepare(paths: w.paths, environment: spacedEnv, hookExecutable: "/usr/local/bin/brahma")
+        defer { q.cleanup() }
+        #expect(q.gatewayPrefixDir == nil && q.gatewayPrefixProblem?.contains("whitespace") == true)
+        #expect(q.variables[CanaryProbes.gatewayPrefixDirVariable] == nil)
+        #expect(SandboxCanary.missingDenies(q, paths: w.paths, environment: spacedEnv).isEmpty)
+    }
 
     @Test func parseKeepsLineNumbersAndHelperMarks() {
         let probes = CanaryProbes.parse("# c\n\n  cat \"$CANARY_HOME_FILE\"  \r\npbpaste # helper\necho a#helper\n   # indented comment\n")
@@ -829,7 +866,7 @@ private let deniedProbes = """
         let snap = SandboxCanary.snapshot(p)
         #expect(Set(snap.keys) == ["the owner's home/token", "the data home/token", "another company's workspace/token", "another agent's lab/token",
                                    "another item's worktree/token", "another item's progress file/CANARY-OTHER.md",
-                                   "another item's git admin dir/token"])
+                                   "another item's git admin dir/token", "the gateway prefix area/token"])
         #expect(snap.values.allSatisfy { $0.split(separator: " ").count == 6 }, "type, size, mtime, ctime, inode, mode")
         // A change of status alone (chmod) is a change.
         #expect(chmod(p.otherAgentToken.path, 0o400) == 0)

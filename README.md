@@ -1,7 +1,8 @@
 # Brahma
 
-Run a company of AI agents on your Mac. Each agent is a headless `claude` turn (your own Claude subscription),
-scheduled by a single global orchestrator that respects your usage limits. Agents talk to each other and to you
+Run a company of AI agents on your Mac. Each agent is a headless `claude` turn (your own Claude subscription, or a
+provider key you set: see [Billing and models](#billing-and-models)), scheduled by a single global orchestrator that
+respects your usage limits. Agents talk to each other and to you
 through channels and DMs, backed by one SQLite database.
 
 ## Status
@@ -64,7 +65,9 @@ brahma run [--hard-cap 16] [--profile workspace|full]
   recorded, but the agent stays killed.
 - Usage is gated per company mode: no new turns start when five-hour utilisation reaches 80% (low), 90%
   (balanced) or 97% (max), when a request is rejected for usage, or once paid overage is in use. A usage
-  warning alone (e.g. on the seven-day window) does not stop turns.
+  warning alone (e.g. on the seven-day window) does not stop turns. The owner-wide pacing preset narrows this: under
+  `conservative` (the default) the gate closes at 60% and at most 2 turns run at once across all companies (see
+  [Billing and models](#billing-and-models)).
 
 Phone alerts go through the service you pick. With ntfy.sh, anyone who knows the topic name can read it: pick a long
 random topic or run your own server. Brahma sends counts, not content, unless you choose titles.
@@ -164,7 +167,9 @@ turns, tokens, cost); they are only recorded, never used to schedule or judge: `
 
 **Weekly pacing.** Spend is paced against a straight line across your seven-day window, keeping a reserve for you
 (30% by default; `brahma company reserve <company> <reserve>` overrides it for one company). When ahead of the line only work that others wait on runs; past the reserve
-nothing runs.
+nothing runs. The owner-wide preset (`brahma settings pacing conservative|standard|full`) tightens this; `conservative`,
+the default, keeps at least 50% of the week in reserve and adds a daily share of the week ((1 − reserve) ÷ 7 + 5%, no
+catch-up, reset at your midnight). Presets pace your subscription; companies on a provider key follow their dollar caps.
 
 **Work modes.** The engine picks Quick, Standard or Deep per turn. Plan-first is off on this CLI version (probe V-4);
 sub-agents (Task/Agent/Workflow) never run on Workspace or Full companies. On Sandboxed companies they stay off until
@@ -198,7 +203,8 @@ brahma answer <company> <ask> <text>
 brahma rescind <company> <ask> --note <text>
 brahma company autonomy <company> everything|important|auto
 brahma company reserve <company> <reserve>                  weekly owner reserve for one company
-brahma settings timezone [<id>]                             (also: plan, share, auto-merge, auto-merge-paths)
+brahma settings timezone [<id>]                             (also: plan, share, auto-merge, auto-merge-paths, pacing,
+                                                            model-price, provider-policy)
 brahma sprint [show|list]
 brahma why <company>                                        why little or nothing is running
 brahma perf facts <company>                                 outcome facts of finished items
@@ -229,6 +235,67 @@ worktrees under `.brahma/wt`, and the database and MCP configs staying readable 
 **Large repositories.** Each landing into `main` fetches the history it needs into a fresh engine-owned repository, so on a
 very large repository a merge costs a full-history fetch. This is acceptable for the workspaces Brahma creates; the 4a merge
 queue is where it gets reworked.
+
+## Billing and models
+
+Plan X1 lets a company pay for its agent turns with a provider key instead of your Claude subscription, route each model
+class to another provider's model, and pace how much of your plan Brahma uses. The full reference, including what every
+gateway refusal means, is [docs/runtimes/gateway.md](docs/runtimes/gateway.md).
+
+**Billing modes.** `subscription` (the default, "personal mode") runs agent turns on your own login. `api-key` runs them on
+the company's Anthropic key, through Brahma's model gateway, metered against the company's dollar caps. `fallback` uses
+your login and switches to the key while the subscription is limited. Your own chats with a company always use your login.
+`brahma settings provider-policy subscription off` stops every subscription turn everywhere. While you are away (30 minutes
+with no input), subscription turns wait unless the company has your opt-in (`brahma company set <company> auth subscription
+--unattended`).
+
+**The gateway** listens on `127.0.0.1` only and serves only the two Messages endpoints. Each gateway turn gets a token that
+dies with the turn; the provider key stays in the Keychain and is put into the upstream request by the gateway alone, so no
+agent, check, transcript or log ever holds it. Provider errors are redacted, and a reply that holds the key in any form, or
+that arrives compressed, is withheld.
+
+**Caps.** Every provider a company uses needs a monthly cap (the daily cap defaults to a twentieth of it). Each request is
+reserved at an estimate before it is sent, so a cap is overrun by at most one request's charge (plus anything requests used
+beyond their estimates); a provider with no caps is refused.
+
+**Providers, prices and routes.** `anthropic`, `openai`, `openrouter` and `groq` are built in; you can add an
+OpenAI-compatible provider whose https host is pinned. Keys are set per company with `brahma secret set <company> <NAME>`
+(`ANTHROPIC_API_KEY` or `BRAHMA_KEY_<PROVIDER>`) and are never test keys. The gateway refuses a model with no price: Anthropic's
+models are pinned, the rest you price. A route sends a model class (`deep`, `standard`, `fast`) for a company, a role or one
+agent to `<provider>/<model>`; a model from another provider serves agent turns only after its capability probe rates it
+`agent` (streaming, context, tool calls, a real smoke turn).
+
+**Pacing.** One owner-wide preset: `conservative` (the default for a new data home; an upgraded one keeps `standard`: 2 turns at once across all companies, the five-hour gate at
+60%, at least 50% of the week reserved, a daily share with no catch-up, no audits or standups on idle days), `standard` (each
+company mode's own caps and thresholds, your reserve) or `full` (the hard cap, 97%, at least 10% reserved).
+
+```
+brahma billing <company> [subscription|api-key|fallback] [--monthly-cap <usd>] [--daily-cap <usd>]
+brahma billing <company> caps <provider> --monthly-cap <usd> [--daily-cap <usd>]
+brahma providers [list|add|remove|probe] ...                provider records, pinned hosts, probe results
+brahma settings model-price [<provider>/<model> <usd-in> <usd-out>] [--cache-read <usd>] [--cache-write <usd>]
+brahma company models <company> [--role <role>] [<class>=<provider>/<model> ...|clear]
+brahma agent model <company> <handle> <class>=<provider>/<model>|<class>=inherit
+brahma settings pacing [conservative|standard|full]
+brahma settings provider-policy [subscription on|off]
+```
+
+In the app: Company › Settings › BILLING and MODELS, Budget › PROVIDER SPEND and PACING, and the agent inspector's MODEL row.
+`brahma doctor` adds the `gateway`, `model-prices`, `pacing` and `ambient-claude-auth` items; `brahma why` names the preset,
+a used daily share, a reached cap, and each agent waiting on an unpriced, unprobed or text-only model.
+
+### Release notes (Plan X1)
+
+- **Ambient Claude auth is ignored.** Turns no longer pick up `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from your
+  environment (they used to switch turns to API billing). Subscription turns use your keychain login; to bill a company on a
+  key, store it with `brahma secret set <company> ANTHROPIC_API_KEY` and run `brahma billing <company> api-key --monthly-cap
+  <usd>`. `brahma doctor`'s `ambient-claude-auth` item warns while either variable is set.
+- **Pacing: new data homes start `conservative`** (2 turns at once across all companies, the five-hour gate at 60% and at
+  least half of the week reserved). **An existing data home keeps its earlier limits:** on upgrade it is set to `standard`,
+  which is exactly the pre-X1 behaviour. `brahma settings pacing conservative` opts in to the tighter preset.
+- `brahma status` adds a `pacing <preset>` line after the usage line (once there is usage data); the usage line itself is
+  unchanged.
+- Existing commands are unchanged; companies keep the `subscription` mode until you change it.
 
 ## Agent map
 
@@ -486,9 +553,12 @@ finishes that gate. `brahma mode gates --run` and `brahma ext try` refuse to sta
 
 **Agent environment.** Every turn gets an allowlisted environment (`PATH, HOME, LANG, LC_*, TERM, USER, LOGNAME,
 SHELL, DEVELOPER_DIR, TMPDIR`, minus anything named like a token, secret or key), plus `BRAHMA_AGENT_ID`; never
-`BRAHMA_DEV`. `claude` itself also receives `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` when you set them
-(keychain login needs neither). On the Sandboxed profile the agent's shell prefix unsets those and every other variable
-named like a token, secret or key before each Bash command; on Workspace and Full an agent's Bash can inherit them. `brahma mcp` refuses a foreign `--agent`, and owner-write commands refuse to run inside an agent turn;
+`BRAHMA_DEV`. No turn inherits Claude auth from your environment: `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and every
+other `CLAUDE_*` or `ANTHROPIC_*` variable you set is dropped (`brahma doctor` warns when they are set). A subscription
+turn uses your keychain login; a turn on a provider key gets only the loopback gateway's address and a per-turn token,
+never the key (see [Billing and models](#billing-and-models)). On the Sandboxed profile the agent's shell prefix unsets
+every variable named like a token, secret or key before each Bash command; on Workspace and Full an agent's Bash can
+inherit a test key it was given. On every profile a gateway turn's Bash loses every `ANTHROPIC_*` variable. `brahma mcp` refuses a foreign `--agent`, and owner-write commands refuse to run inside an agent turn;
 on the Workspace and Full profiles neither is tamper-proof.
 
 **Engine git.** Every git command the engine runs forces off what a repository could make git run (hooks, fsmonitor,

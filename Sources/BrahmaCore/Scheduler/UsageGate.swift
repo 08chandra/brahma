@@ -37,13 +37,17 @@ public enum UsageGate {
     /// `openReservationLE` (dollars of list-price-equivalent cost reserved by admitted-but-unfinished work, 0 in 3a)
     /// counts against the five-hour check at `pctPerDollar5h` each. When the account may spill into paid overage
     /// (`overageStatus == "allowed"`), no mode admits new work at `overageClamp` and above.
+    ///
+    /// `threshold`: the pacing preset's (`PacingPreset.fiveHourThreshold(_:)`, Plan X1 Task 15); nil: the mode's, as before.
     public static func evaluateFiveHour(_ info: RateLimitInfo?, mode: UsageMode, now: Date,
-                                        openReservationLE: Double = 0, pctPerDollar5h: Double? = nil) -> UsageDecision {
+                                        openReservationLE: Double = 0, pctPerDollar5h: Double? = nil,
+                                        threshold paced: Double? = nil) -> UsageDecision {
         guard let info else { return .open }
         let reset: Date?
         var util = info.fiveHourUtilization
         if let u = util, openReservationLE > 0, let per = pctPerDollar5h { util = u + openReservationLE * per }
-        let limit = info.overageStatus == "allowed" ? min(threshold(mode), overageClamp) : threshold(mode)
+        let modeLimit = paced ?? threshold(mode)
+        let limit = info.overageStatus == "allowed" ? min(modeLimit, overageClamp) : modeLimit
         if isHardLimit(info) {
             reset = info.resetsAt
         } else if let util, util >= limit {
@@ -72,11 +76,13 @@ public enum UsageGate {
         }
     }
 
+    /// `threshold` and `burst`: the pacing preset's (Plan X1 Task 15); the defaults are today's (the mode's threshold, 0.15).
     public static func evaluateParts(_ info: RateLimitInfo?, mode: UsageMode, now: Date, reserve: Double = defaultReserve,
-                                     openReservationLE: Double = 0, pctPerDollar5h: Double? = nil) -> Evaluation {
-        let paceDecision: UsageDecision = pace(info, reserve: reserve, now: now)?.closedUntil.map { .closed(until: $0) } ?? .open
+                                     openReservationLE: Double = 0, pctPerDollar5h: Double? = nil,
+                                     threshold: Double? = nil, burst: Double = UsageGate.burst) -> Evaluation {
+        let paceDecision: UsageDecision = pace(info, reserve: reserve, now: now, burst: burst)?.closedUntil.map { .closed(until: $0) } ?? .open
         return Evaluation(fiveHour: evaluateFiveHour(info, mode: mode, now: now, openReservationLE: openReservationLE,
-                                                     pctPerDollar5h: pctPerDollar5h),
+                                                     pctPerDollar5h: pctPerDollar5h, threshold: threshold),
                           pace: paceDecision)
     }
 

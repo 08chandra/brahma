@@ -41,8 +41,12 @@ public final class SettingsModel {
         public var role: String?
     }
 
-    public init(store: Store) {
+    /// The owner principal every change here takes (X1-49); nil: each refuses with the generic text before any Store call.
+    @ObservationIgnored public var owner: OwnerPrincipal?
+
+    public init(store: Store, owner: OwnerPrincipal?) {
         self.store = store
+        self.owner = owner
     }
 
     // MARK: Reads
@@ -218,6 +222,7 @@ public final class SettingsModel {
             try store.setSecret(companyId: companyId, name: name, value: value, isTest: isTest, protectShort: short, vault: vault)
         } != nil
         await reload(keepingError: true)
+        if ok { await afterChange?() }   // X1-48: the gated models reread against the new value
         return ok
     }
 
@@ -225,8 +230,9 @@ public final class SettingsModel {
         guard let companyId else { return }
         guard let vault else { error = "No secrets vault is available in this app, so nothing was removed."; return }
         let store = self.store
-        _ = await run("remove the secret") { try store.deleteSecret(companyId: companyId, name: name, vault: vault) }
+        let ok = await run("remove the secret") { try store.deleteSecret(companyId: companyId, name: name, vault: vault) } != nil
         await reload(keepingError: true)
+        if ok { await afterChange?() }
     }
 
     // MARK: Notifications
@@ -287,6 +293,8 @@ public final class SettingsModel {
 
     /// One test alert to the configured service (`PushDispatcher.sendTest`); never rate limited, marks nothing.
     public func sendTestPush() async {
+        // T18 re-review minor 6: an owner action like the others (X1-49): no principal, nothing sent.
+        guard owner != nil else { error = OwnerPrincipal.refusal; return }
         guard let vault else { error = "No vault is available in this app for the push credentials."; return }
         let (store, transport) = (self.store, pushTransport)
         message = nil
@@ -308,6 +316,7 @@ public final class SettingsModel {
     // MARK: Internals
 
     private func run<T: Sendable>(_ what: String, _ body: @escaping @Sendable () throws -> T) async -> T? {
+        guard owner != nil else { error = OwnerPrincipal.refusal; return nil }
         do {
             let value = try await Task.detached { try body() }.value
             error = nil

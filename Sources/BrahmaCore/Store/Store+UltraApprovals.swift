@@ -108,11 +108,19 @@ extension Store {
         g.fiveHourWindows = cal.fiveHour.samples.count
         g.pctPerDollar = cal.pctPerDollar
         g.pctPerDollar5h = cal.pctPerDollar5h
-        if let pace = UsageGate.pace(info, reserve: company.ownerReserve ?? (1 - weeklyShare()), now: now) {
+        // Plan X1 Task 15: the pacing preset's reserve, burst, five-hour threshold and daily share (standard: today's values).
+        let preset = activePacing()
+        if let pace = pacedPace(company, preset: preset, info: info, now: now) {
             g.pace = pace.state
             g.sevenDayUtil = pace.used
             g.allowedWeek = pace.allowed
         }
+        g.pacedFiveHour = preset.fiveHourThreshold
+        // A stored closure leaves no room today, whatever the latest reading says (Ruling 77).
+        // An unreadable closure counts as closed (fix round 3).
+        let closed: Bool
+        do { closed = try dailyShareClosureInForce(company, preset: preset, now: now) != nil } catch { closed = true }
+        g.dailyShareLeft = closed ? 0 : dailyShareReading(company, preset: preset, info: info, now: now)?.left
         g.openReservationLE = openReservationLE()
         g.allowanceLeftLE = (try? ultraAllowance(companyId: company.id, now: now))?.leftLE
         let today = (try? ultraRunsToday(companyId: company.id, now: now)) ?? (all: 0, full: 0)

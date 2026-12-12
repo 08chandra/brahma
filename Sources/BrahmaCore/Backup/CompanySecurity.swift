@@ -63,6 +63,20 @@ public enum CompanySecurity {
         ordered("engineMerge", \.engineMerge, "engine-merge", rank: { $0 ? 1 : 0 }, show: { $0 ? "on" : "off" }),
         // The owner's pause: nothing of a paused company runs.
         ordered("status", \.status, "status", rank: { $0 == .paused ? 0 : 1 }, show: \.rawValue),
+        // Plan X1 (Ruling 7′): the opt-in to unattended subscription runs; off is stricter. Its time goes with it.
+        Field(name: "unattendedSubscription") { merged, live, restored in
+            guard !live.unattendedSubscription, restored.unattendedSubscription else { return nil }
+            merged.unattendedSubscription = false
+            merged.unattendedSubscriptionAt = live.unattendedSubscriptionAt
+            return "unattended subscription runs kept at off (the snapshot had on)"
+        },
+        // Plan X1 (Ruling 35): how turns are paid for has no order (either direction puts the company on a spending path the
+        // owner left), so the live mode always wins.
+        Field(name: "billingMode") { merged, live, restored in
+            guard live.billingMode != restored.billingMode else { return nil }
+            merged.billingMode = live.billingMode
+            return "billing kept at \(live.billingMode.rawValue) (the snapshot had \(restored.billingMode.rawValue))"
+        },
     ] }
 
     /// Every other stored property of `Company`, and why a restore may take the snapshot's value.
@@ -85,6 +99,7 @@ public enum CompanySecurity {
         "mainCheck": "agent-set check command, not an owner switch; it runs sandboxed", "mainCheckSetById": "who set the main check",
         "mergeBatchSize": "queue throughput, not a permission", "mergeStrategy": "how approved work lands; every merge is still approved",
         "mergeHold": "engine bookkeeping: why the queue is held",
+        "unattendedSubscriptionAt": "when the unattended opt-in was recorded; follows unattendedSubscription",
     ]
 
     /// The restored company with every security-relevant field at the stricter of the two, and what that changed.

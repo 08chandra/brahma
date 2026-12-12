@@ -36,6 +36,21 @@ public final class OrchestratorLock: @unchecked Sendable {
         return OrchestratorLock(fd: fd)
     }
 
+    /// X1-51: how long an engine's start waits before its one retry of a held lock.
+    public static let engineRetryDelay: Duration = .milliseconds(300)
+
+    /// The lock for an engine's start (the app's `EngineHost`, `brahma run`): held, it is asked once more after `delay`, so a
+    /// probe of the lock taken in the same instant (the doctor's `engineRunning`, a restore's plan) can't make the start fail.
+    /// Still held after the retry: `alreadyRunning`. Both attempts are `engine: true`, so `holder` names the engine either way.
+    public static func acquireForEngine(paths: BrahmaPaths, retryAfter delay: Duration = engineRetryDelay) async throws -> OrchestratorLock {
+        do {
+            return try acquire(paths: paths, engine: true)
+        } catch OrchestratorLockError.alreadyRunning {
+            try? await Task.sleep(for: delay)
+            return try acquire(paths: paths, engine: true)
+        }
+    }
+
     /// The engine that holds the lock now: the pid its file names, only while the lock is held and that pid's start time is
     /// exactly the one recorded (a recycled pid, a non-engine holder, or no holder at all is nil). Read-only.
     public static func holder(paths: BrahmaPaths) -> Int32? {

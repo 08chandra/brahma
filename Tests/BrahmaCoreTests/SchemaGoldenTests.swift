@@ -34,7 +34,7 @@ enum SchemaDump {
 
 @Suite(.scratch) struct SchemaGoldenTests {
     /// The tables whose migration-inserted rows the golden records. Lanes that seed rows in a migration extend it.
-    static let seededTables = ["ownerPrefs"]
+    static let seededTables = ["ownerPrefs", "provider"]
     /// Resolved from the source tree (not `Bundle.module`), so a regeneration writes the committed file.
     static let goldenURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appending(path: "Fixtures/schema/golden.txt")

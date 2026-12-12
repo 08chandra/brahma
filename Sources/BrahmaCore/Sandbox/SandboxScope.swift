@@ -405,6 +405,9 @@ public enum ProtectedPaths {
     static let library = [
         "Library/Keychains", "Library/Cookies", "Library/Safari", "Library/Messages", "Library/Mail", "Library/Containers",
         "Library/Group Containers",
+        // Plan X1 Ruling X1-42: the engine's cache directory, which holds the Workspace/Full gateway turns' shell prefixes
+        // (`GatewayShellPrefix`): no turn reads or writes it.
+        GatewayShellPrefix.engineCacheRelative,
     ]
     static let applicationSupport = ["Google/Chrome", "BraveSoftware", "Firefox", "Microsoft Edge", "Arc", "Claude", "Slack",
                                      "1Password", "Code"]

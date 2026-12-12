@@ -46,6 +46,10 @@ public final class AppModel {
     public private(set) var access: AccessModel
     /// Company › Settings.
     public private(set) var settings: SettingsModel
+    /// The Company › Settings panel to scroll to (the view clears it once scrolled).
+    public var settingsScroll: SettingsSection?
+    /// Company › Settings › BILLING and MODELS, Budget › PACING and the agent inspector's MODEL row (Plan X1 Task 18).
+    public private(set) var billing: BillingModel
     /// Company › Settings › LANDING and ISSUES (Plan X8 Task 10).
     public private(set) var pr: PRModel
     /// Inbox › Digest.
@@ -138,7 +142,9 @@ public final class AppModel {
     }
     /// Ruling C6-2(b): the owner principal every owner-only Store call takes; established for this process at init (nil in a
     /// turn's process: every owner action then refuses with the generic text).
-    @ObservationIgnored public var owner: OwnerPrincipal? = { OwnerPrincipal.enterOwnerProcess(); return try? OwnerPrincipal.mint() }()
+    @ObservationIgnored public var owner: OwnerPrincipal? = { OwnerPrincipal.enterOwnerProcess(); return try? OwnerPrincipal.mint() }() {
+        didSet { access.owner = owner; settings.owner = owner; billing.owner = owner }   // X1-49: the submodels' writes follow it
+    }
     /// Where `PreviewNav` is kept (`.standard` in the app; tests give a suite of their own).
     @ObservationIgnored public var navDefaults: UserDefaults = .standard
     /// Plan C C6b: the live changes engine over `store` (one loop per observed item and compare; rebuilt with the store).
@@ -159,6 +165,9 @@ public final class AppModel {
     @ObservationIgnored private var ticksSinceTakeoverCheck = 0
     @ObservationIgnored private var cursor: Int64 = 0
     @ObservationIgnored private var ticksSinceSnapshot = 0
+    @ObservationIgnored private var ticksSinceBilling = 0
+    /// Billing was just reread (by a write, or a settings change): the next tick does not reread it again.
+    @ObservationIgnored private var billingJustReloaded = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     /// The DB-read error of the current failure streak; an identical one is not re-raised every tick.
     @ObservationIgnored private var lastDBError: String?
@@ -176,7 +185,8 @@ public final class AppModel {
         self.search = SearchModel(store: store, secretVault: secretVault)
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
-        self.settings = SettingsModel(store: store)
+        self.settings = SettingsModel(store: store, owner: owner)
+        self.billing = BillingModel(store: store, secretVault: secretVault, owner: owner, clock: clock)
         self.pr = PRModel(store: store)
         self.digest = DigestModel(store: store, secretVault: secretVault)
         self.showBar = ShowBarModel(backend: .empty)
@@ -186,13 +196,25 @@ public final class AppModel {
     /// The per-company models follow the selection and refresh the snapshot after a change.
     private func wireSubmodels() {
         access.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
-        settings.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
+        // X1-48: a settings change (a secret stored or removed above all) changes the values Billing's strings are gated
+        // against: reread it (its refusals gated again) whether or not a panel shows it.
+        settings.afterChange = { [weak self] in
+            await self?.billing.reload(rereadingValues: true)
+            self?.billingJustReloaded = true
+            await self?.tick(forceSnapshot: true)
+        }
+        // T18 re-review minor 2: the write already reread Billing; the tick it forces does not read it again.
+        billing.afterChange = { [weak self] in
+            self?.billingJustReloaded = true
+            await self?.tick(forceSnapshot: true)
+        }
         settings.vault = ownerSecretVault
         pr.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         pr.owner = owner
         pr.vault = secretVault
         access.companyId = selectedCompanyId
         settings.companyId = selectedCompanyId
+        billing.companyId = selectedCompanyId
         pr.companyId = selectedCompanyId
         digest.companyId = selectedCompanyId
     }
@@ -222,12 +244,15 @@ public final class AppModel {
     public var usageLine: String {
         var line = UsageText.line(snapshot.usage, now: clock(), timeZone: ownerTimeZone)
         if let pace = UsageText.pace(snapshot.work.pace) { line += " · " + pace }
+        line += " · pacing \(snapshot.work.pacing.name.rawValue)"
         return line
     }
 
     public var usageGateLine: String? {
         guard let mode = selectedCompany?.company.usageMode else { return nil }
-        return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone)
+        return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone, preset: snapshot.work.pacing,
+                                  reserve: snapshot.work.pacedReserve, dailyShareReopens: snapshot.work.dailyShareClosure?.reopensAt,
+                                  dailyShareUnknown: snapshot.work.dailyShareUnknown)
     }
 
     // MARK: Restore
@@ -267,7 +292,10 @@ public final class AppModel {
             search = SearchModel(store: reopened, secretVault: secretVault)
             backups = BackupsModel(store: reopened, paths: paths)
             access = AccessModel(store: reopened, owner: owner)
-            settings = SettingsModel(store: reopened)
+            settings = SettingsModel(store: reopened, owner: owner)
+            let shownBilling = billing
+            billing = BillingModel(store: reopened, secretVault: secretVault, owner: owner, clock: clock)
+            billing.adoptViewers(of: shownBilling)   // T18 re-review minor 3: the panels still showing it keep it reread
             pr = PRModel(store: reopened)
             digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
@@ -323,6 +351,7 @@ public final class AppModel {
             selectedCompanyId = firstId
             access.companyId = firstId
             settings.companyId = firstId
+            billing.companyId = firstId
             pr.companyId = firstId
             digest.companyId = firstId
             cleanRenderScratch(all: true)
@@ -374,6 +403,15 @@ public final class AppModel {
             if forceSnapshot || !events.isEmpty || ticksSinceSnapshot >= 4 {
                 try await refreshSnapshot()
             }
+            // X1-48: Billing while shown, at the snapshot's cadence (PROVIDER SPEND and the probe results move on their own).
+            ticksSinceBilling += 1
+            if billingJustReloaded {
+                billingJustReloaded = false
+                ticksSinceBilling = 0
+            } else if billing.isShown, forceSnapshot || ticksSinceBilling >= 4 {
+                ticksSinceBilling = 0
+                await billing.reload()
+            }
             if turnStreamAgentId != nil { await refreshTurnStream() }
             await refreshCollab()
             lastDBError = nil
@@ -412,6 +450,7 @@ public final class AppModel {
         selectedCompanyId = id
         access.companyId = id
         settings.companyId = id
+        billing.companyId = id
         pr.companyId = id
         digest.companyId = id
         settings.pendingFull = nil
@@ -471,6 +510,9 @@ public final class AppModel {
         case .grants: select(.inboxGrants)
         case .digest: select(.inboxDigest)
         case .companySettings: select(.companySettings)
+        case .settingsSection(let section):
+            select(.companySettings)
+            settingsScroll = section
         case .releases: select(.releases)
         case .mergeQueue: select(.mergeQueue)
         case .resources: select(.resources)

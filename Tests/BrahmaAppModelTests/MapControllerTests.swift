@@ -871,7 +871,7 @@ final class MapTestClock: @unchecked Sendable {
         let value = "sk-after-launch-424242"
         try activeItem(store, acme.id, title: "Rotate \(value)", owner: eng.id)
         let app = AppModel(store: store, paths: paths)
-        app.engine = EngineHost(paths: paths, store: store, ownerKeyStore: InMemoryOwnerKeyStore(), secretVault: vault)
+        app.engine = EngineHost(paths: paths, store: store, ownerKeyStore: InMemoryOwnerKeyStore(), secretVault: vault, ownerPresence: .present)
         await app.load()
         app.stopPolling()
         let c = try #require(app.ensureMapController())

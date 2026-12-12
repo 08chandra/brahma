@@ -21,6 +21,39 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
 }
 
 @Suite(.scratch) struct SettingsCLITests {
+    /// Ruling 91 (CLI freeze): `company set`'s refusal of an on/off value, its help for the existing key, and `settings`'
+    /// abstract are main's, byte for byte (Plan X1's `auth` key is additive: discussion only).
+    @Test func companySetAndSettingsTextAreMains() throws {
+        let owner = try OwnerTestHome(); let home = owner.url
+        let usage = "Usage: brahma company set <company> <setting> <value>\n  See 'brahma company set --help' for more information.\n"
+        let maybe = try brahma(["company", "set", "acme", "auto-merge-small", "maybe"], home: home)
+        #expect(maybe.status == 64 && maybe.stdout.isEmpty)
+        #expect(maybe.stderr == "Error: The value 'maybe' is invalid for '<value>'\nHelp:  <value>  on or off.\n" + usage, "\(maybe.stderr)")
+        let bogus = try brahma(["company", "set", "acme", "bogus", "on"], home: home)
+        #expect(bogus.status == 64)
+        #expect(bogus.stderr == "Error: The value 'bogus' is invalid for '<setting>'\nHelp:  <setting>  auto-merge-small.\n" + usage, "\(bogus.stderr)")
+        let missing = try brahma(["company", "set", "acme", "auto-merge-small"], home: home)
+        #expect(missing.status == 64)
+        #expect(missing.stderr == "Error: Missing expected argument '<value>'\nHelp:  <value>  on or off.\n" + usage, "\(missing.stderr)")
+        let help = try brahma(["company", "set", "--help"], home: home).stdout
+        for block in ["""
+            OVERVIEW: Change a company setting. auto-merge-small: small, lead-configured
+            tier S changes whose allowlisted check passes land without a review turn and
+            are audited after (off until you switch it on; 'brahma settings auto-merge'
+            must be on too).
+            """, "USAGE: brahma company set <company> <setting> <value>\n", """
+            ARGUMENTS:
+              <company>
+              <setting>               auto-merge-small.
+              <value>                 on or off.
+            """] {
+            #expect(help.contains(block), "\(help)")
+        }
+        #expect(help.contains("auth subscription [--unattended]"), "auth is documented (discussion): \(help)")
+        #expect(try brahma(["settings", "--help"], home: home).stdout
+            .hasPrefix("OVERVIEW: Owner-wide settings: time zone, plan tier and weekly share.\n"))
+    }
+
     @Test func timezoneShowsSetsAndValidates() throws {
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["settings", "timezone"], home: home).stdout.contains("time zone: "))
@@ -147,6 +180,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
+        try store.setPacingPreset(.standard)   // today's reserve and burst (X1 Task 15's conservative default has PacingCommandTests)
         let now = Date()
         try store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
                                               fiveHourUtilization: 0.1, sevenDayUtilization: 0.9, observedAt: now,
@@ -163,6 +197,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
+        try store.setPacingPreset(.standard)   // today's reserve and burst (X1 Task 15's conservative default has PacingCommandTests)
         let now = Date()
         // Halfway through the week at 30% used: on pace at the default reserve, ahead at a 0.8 reserve.
         try store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,

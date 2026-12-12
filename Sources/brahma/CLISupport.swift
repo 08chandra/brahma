@@ -144,10 +144,7 @@ func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
     func refuse(_ why: String) -> ExitCode { quietly ? ExitCode.failure : fail(why) }
     let paths = BrahmaPaths.fromEnvironment()
     let running = Store.recordedTurnLeaders(paths: paths)
-    if let why = OwnerShellGuard.refusal(environment: ProcessInfo.processInfo.environment,
-                                         ancestors: ProcessAncestry.chain(of: getpid()), runningTurnPids: running) {
-        throw refuse(why)
-    }
+    if let why = agentTurnRefusal(runningTurnPids: running) { throw refuse(why) }
     guard OwnerKey.verify(paths: paths, store: try ownerKeyStore(for: paths)) else {
         throw refuse("owner key missing or invalid; run 'brahma owner init' in Terminal or open the app")
     }
@@ -158,4 +155,25 @@ func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
     // Controller Ruling C6-3: the owner principal the owner-only Store APIs take, minted only here and in the app.
     OwnerPrincipal.enterOwnerProcess()
     do { return try OwnerPrincipal.mint(runningTurnPids: running) } catch { throw refuse("\(error)") }
+}
+
+/// Why this process is inside an agent turn (its environment, or an ancestor that is one of `running`), or nil.
+func agentTurnRefusal(runningTurnPids running: Set<Int32>) -> String? {
+    OwnerShellGuard.refusal(environment: ProcessInfo.processInfo.environment, ancestors: ProcessAncestry.chain(of: getpid()),
+                            runningTurnPids: running)
+}
+
+/// Plan X1 Task 18: runs a shared owner write (`BillingSettings`), printing its refusal (`SettingsError.invalid`) as the
+/// command's error; other errors propagate.
+@discardableResult
+func owned<T>(_ body: () throws -> T) throws -> T {
+    do { return try body() } catch SettingsError.invalid(let why) { throw fail(why) }
+}
+
+/// Plan X1 Ruling 21: a read-only owner command refuses inside an agent turn (its environment or its ancestry), with no owner
+/// key needed; a state-changing one calls `requireOwnerShell()` instead.
+func refuseInsideAgentTurn() throws {
+    if let why = agentTurnRefusal(runningTurnPids: Store.recordedTurnLeaders(paths: BrahmaPaths.fromEnvironment())) {
+        throw fail(why)
+    }
 }

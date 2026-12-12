@@ -263,6 +263,9 @@ public final class Store: Sendable {
                 status: .running, usageMode: .balanced, priorityWeight: 1, createdAt: createdAt,
                 packId: packId, packVersion: packVersion ?? pack.version)
             company.cadence = CadenceKind(rawValue: pack.defaultCadence) ?? .sprint
+            // Plan X1 Ruling 72 (replacing 7′'s default): a new company starts on the subscription ("personal mode"): no provider key
+            // of its own can exist yet. `brahma secret set` nudges the switch once one is stored.
+            company.billingMode = .subscription
             if let staged {
                 company.importedFrom = staged.source.importedFrom
                 company.importedCommit = staged.head
@@ -361,6 +364,10 @@ public final class Store: Sendable {
                 // Set once at creation (Task 14).
                 kept.importedFrom = stored.importedFrom
                 kept.importedCommit = stored.importedCommit
+                // Billing changes only through its owner-only setters (Plan X1).
+                kept.billingMode = stored.billingMode
+                kept.unattendedSubscription = stored.unattendedSubscription
+                kept.unattendedSubscriptionAt = stored.unattendedSubscriptionAt
                 // The landing mode changes only through `setLanding` (Plan X8).
                 kept.landing = stored.landing
                 kept.engineMerge = stored.engineMerge

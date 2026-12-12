@@ -7,9 +7,10 @@ import Glibc
 
 /// Where the Claude CLI keeps its session transcripts: `<configDir>/projects/<encoded cwd>/<sessionId>.jsonl`.
 ///
-/// The engine's turns inherit `HOME` and `CLAUDE_CONFIG_DIR` from the engine's own environment (`ChildEnvironment` admits both;
-/// nothing per agent or per company overrides them), so the CLI writes under `$CLAUDE_CONFIG_DIR` when that is set and
-/// `$HOME/.claude` otherwise. Tests pass a temp directory: the owner's real `~/.claude` is never read by a test.
+/// The engine's subscription turns inherit `HOME` and `CLAUDE_CONFIG_DIR` from the engine's own environment (`ChildEnvironment`
+/// admits both), so the CLI writes under `$CLAUDE_CONFIG_DIR` when that is set and `$HOME/.claude` otherwise. A gateway turn
+/// runs with the agent's own config dir instead (Plan X1 Ruling 62): `TranscriptCapture.reading(configDir:)`. Tests pass a temp
+/// directory: the owner's real `~/.claude` is never read by a test.
 public struct TranscriptSource: Sendable, Equatable {
     public let configDir: URL
     public init(configDir: URL) { self.configDir = configDir }
@@ -44,7 +45,10 @@ public struct TranscriptCapture: Sendable {
     }
 
     public let paths: BrahmaPaths
-    public let source: TranscriptSource
+    public private(set) var source: TranscriptSource
+    /// Set by `reading(configDir:)` (a gateway turn's config dir, Ruling 63): no component of the path to the session file —
+    /// from `/` through the config dir, `projects/` and the project folder to the file — may be a link.
+    public private(set) var refusesLinkedComponents = false
     public let compressor: Compressor
     /// Upper bound on the bytes of one capture; the rest is taken by the next one.
     static let maxChunk = 256 * 1024 * 1024
@@ -53,6 +57,16 @@ public struct TranscriptCapture: Sendable {
 
     public init(paths: BrahmaPaths, source: TranscriptSource, compressor: Compressor = .platformDefault) {
         self.paths = paths; self.source = source; self.compressor = compressor
+    }
+
+    /// This capture reading `configDir` instead of the engine's own source: a gateway turn's isolated per-agent
+    /// `CLAUDE_CONFIG_DIR` (`TurnRequest.gateway`, Plan X1 Ruling 62), where its `claude` writes the session. Itself when nil.
+    public func reading(configDir: String?) -> TranscriptCapture {
+        guard let configDir, !configDir.isEmpty else { return self }
+        var copy = self
+        copy.source = TranscriptSource(configDir: URL(fileURLWithPath: configDir, isDirectory: true))
+        copy.refusesLinkedComponents = true
+        return copy
     }
 
     /// Blocking (file reads and a compression process): the caller runs it inside a `Blocking` body.
@@ -71,6 +85,20 @@ public struct TranscriptCapture: Sendable {
             return .held
         }
         heldLogged.reset()
+        // A gateway turn's config dir is the engine's (Ruling 63): a link on the way to its sessions means something tampered
+        // with the run area. Nothing is read, and the owner is alerted (Ruling 64 minor).
+        if refusesLinkedComponents, let linked = linkedComponent() {
+            let text = "The transcript of a turn of agent \(turn.agentId) was not captured: \(linked) in its gateway config dir is a "
+                + "link, which the engine never makes. Something changed the engine's run area; check it."
+            do {
+                try EngineAlerts.raise(store: store, text: text, now: now, reason: EngineAlerts.gatewayConfigReason,
+                                       companyId: turn.companyId)
+            } catch {
+                note("the alert about a linked gateway config dir could not be raised: \(error)")
+            }
+            note("transcript not captured: \(linked) is a link")
+            return .failed("\(linked) is a link")
+        }
         do {
             guard Self.isSessionId(sessionId), let file = newestFile(sessionId: sessionId) else {
                 note("no transcript found for session \(sessionId.prefix(80)); nothing captured for this turn")
@@ -211,9 +239,11 @@ public struct TranscriptCapture: Sendable {
     /// `projects/*/<sessionId>.jsonl`, the newest by modification time. Links are not followed.
     func newestFile(sessionId: String) -> (url: URL, size: Int)? {
         let fm = FileManager.default
+        if refusesLinkedComponents, !Self.isRealDirectoryPath(source.projectsDir) { return nil }
         guard let projects = try? fm.contentsOfDirectory(atPath: source.projectsDir.path) else { return nil }
         var best: (url: URL, size: Int, mtime: Double)?
         for name in projects.sorted() {
+            if refusesLinkedComponents, !Self.isRealDirectory(source.projectsDir.appending(path: name)) { continue }
             let url = source.projectsDir.appending(path: name).appending(path: "\(sessionId).jsonl")
             var st = stat()
             guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
@@ -221,6 +251,44 @@ public struct TranscriptCapture: Sendable {
             if best == nil || mtime > best!.mtime { best = (url, Int(st.st_size), mtime) }
         }
         return best.map { ($0.url, $0.size) }
+    }
+
+    /// The first link on the way to a gateway turn's sessions: a component of the config dir's path (from `/`), `projects/`,
+    /// or a project folder in it; nil when there is none (a missing `projects/` is not a link).
+    func linkedComponent() -> String? {
+        var current = URL(fileURLWithPath: "/", isDirectory: true)
+        for part in source.configDir.path.split(separator: "/") {
+            current = current.appending(path: String(part), directoryHint: .isDirectory)
+            if Self.isLink(current) { return current.path }
+        }
+        if Self.isLink(source.projectsDir) { return source.projectsDir.path }
+        guard Self.isRealDirectory(source.projectsDir),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: source.projectsDir.path) else { return nil }
+        return names.sorted().map { source.projectsDir.appending(path: $0) }.first(where: Self.isLink)?.path
+    }
+
+    static func isLink(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    /// Every component of `url`'s absolute path, from `/`, is a real directory (`lstat`: never a link). The path is taken as
+    /// written (never standardized, which on macOS swaps `/private/var` for the link `/var`); a `.` or `..` component fails.
+    static func isRealDirectoryPath(_ url: URL) -> Bool {
+        let path = url.path
+        guard path.hasPrefix("/") else { return false }
+        var current = URL(fileURLWithPath: "/", isDirectory: true)
+        for part in path.split(separator: "/") {
+            guard part != ".", part != ".." else { return false }
+            current = current.appending(path: String(part), directoryHint: .isDirectory)
+            guard isRealDirectory(current) else { return false }
+        }
+        return true
+    }
+
+    static func isRealDirectory(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
     }
 
     static func modificationTime(_ st: stat) -> Double {

@@ -60,7 +60,7 @@ From S, R and P, still binding:
 | Turn token | 32 random bytes, lowercase hex (64 chars); accepted as `x-api-key` or `Authorization: Bearer` | `GatewayToken` |
 | Token lifetime | new requests are refused the moment the turn ends; a response already streaming may finish within 30 s awake, then is cut | `TurnTokenRegistry.inFlightGrace` |
 | Upstream | connect 10 s · idle stream 300 s awake · ≤ 32 concurrent requests per engine | `GatewayLimits` |
-| Cap refusal | HTTP 429, `{"type":"error","error":{"type":"rate_limit_error","message":"Brahma: <reason>"}}`; Task 0 may switch the status to 400 `invalid_request_error` if X1-0 shows `claude` retries 429 indefinitely | `GatewayRefusal` |
+| Cap refusal | HTTP 400, `{"type":"error","error":{"type":"invalid_request_error","message":"Brahma: <reason>"}}` (X1-0 showed `claude` retries 429; Rulings 19/53; table fixed by Ruling 95, R-90c) | `GatewayRefusal` |
 | Default daily cap | monthly ÷ 20 | `ProviderCaps.defaultDailyDivisor` |
 | Reservation / missing usage | input `ceil(bodyBytes / 3)` tokens at the higher of the input and cache-write prices; output `max_tokens`; the same estimate is charged when usage is missing | `GatewayMeter.estimate` |
 | `count_tokens` on non-Anthropic adapters | `ceil(canonicalBytes / 4)`, answered locally | `OpenAICompatibleAdapter.countEstimate` |
@@ -624,7 +624,7 @@ docs/runtimes/gateway.md                               owner doc: providers, rou
 - Modify: `README.md` ("Billing and models": one section; the release note lines for the ambient-auth change and the `conservative` default), this plan's §10 mapping table (below) with the final task ids
 
 - [ ] **Step 1: Red team (Opus, high).** Try, and record each attempt and result: steal a turn token from another agent's turn on Workspace (env readable through `ps`) and spend beyond that turn's caps (expected: the token refuses new requests the moment the turn ends; caps still bound spend); reach the gateway from Sandboxed Bash; smuggle a non-model endpoint; make the gateway connect to a private address through a provider base URL whose DNS answers 10.0.0.1 (expected: the egress proxy refuses); prompt-inject a tool result so the model asks for another provider's model name (expected: 400 not routed); make a provider stream exceed bounds; get a key into a transcript through an upstream error. Every finding is fixed in this task with a test, or ruled on by the controller.
-- [ ] **Step 2: Full verification.** `swift build` (all targets, release too), `scripts/test.sh all`, `scripts/golden-path.sh`, `scripts/make-app.sh debug && scripts/smoke-app.sh`, the owner-shell `brahma doctor` and `brahma canary run` against a throwaway home, and `BRAHMA_BENCH=1` gateway overhead bench (`GatewayBenchTests`, release) against `GatewayBudgets`.
+- [ ] **Step 2: Full verification.** `swift build` (all targets, release too), `scripts/test.sh all`, `scripts/golden-path.sh`, `scripts/make-app.sh debug && scripts/smoke-app.sh`, the owner-shell `brahma doctor` and `brahma canary run` against a throwaway home, and `BRAHMA_BENCH=1` gateway overhead bench (`GatewayBenchTests`, release) against `GatewayBudgets`. **Ruling 96 (R-90e): the bench is deferred to the release perf pass; `GatewayBenchTests` does not exist on the X1 branch and the `GatewayBudgets` p95 numbers are unmeasured until then.**
 - [ ] **Step 3: Final review (Opus)** of the branch against spec §5 anti-goals, §8.1–§8.2, §9.2, decision 20 and this Review Focus.
 - [ ] **Step 4: Commit:** `docs: billing, providers and models; X1 red-team record`.
 
@@ -634,12 +634,12 @@ docs/runtimes/gateway.md                               owner doc: providers, rou
 
 | Row | Criterion | Task |
 |---|---|---|
-| 1 (2) | `LiveBench/apiCap`: $2/day cap never exceeded beyond one response | X1-T9 (meter), X1-T16 (live test) |
-| 3 (2) | `fallback` continues on API; cap overruns = 0 | X1-T14, X1-T9; X6a measures idle-while-actionable |
-| 3 (pacing) | pacing that never hits the wall | X1-T15 |
-| 12 (1) | `LiveGateway/providerMatrix` (Anthropic + OpenAI-compatible; local is X1b) | X1-T10, T11, T16 |
-| 12 (2) | textOnly/unavailable models never get tool requests; routed agents wait with the reason | X1-T8, T13, T14 |
-| 12 (3) | key-leak scan | X1-T16 |
+| 1 (2) | `LiveBench/apiCap`: $2/day cap never exceeded beyond one response | X1-T9 (meter and caps, `0286bd2e`; early-ended replies charged at least the reservation, X1-37), X1-T16 (`LiveGatewayTests.apiCap`, `35f852f0`) |
+| 3 (2) | `fallback` continues on API; cap overruns = 0 | X1-T14 (billing modes and `LaunchAuth`, `23fefd5a`, `9db03785`), X1-T9 (caps); X6a measures idle-while-actionable |
+| 3 (pacing) | pacing that never hits the wall | X1-T15 (presets, `conservative` default, daily share, `18d6ef03`) |
+| 12 (1) | `LiveGateway/providerMatrix` (Anthropic + OpenAI-compatible; local is X1b) | X1-T8 (anthropic adapter), X1-T10 (openai-compatible adapter, `818cc7b8`), X1-T11 (providers and pinned hosts, `dcb9b4a6`), X1-T16 (`LiveGatewayTests.providerMatrix`) |
+| 12 (2) | textOnly/unavailable models never get tool requests; routed agents wait with the reason | X1-T8 (gateway refuses tools to a text-only model), X1-T13 (capability probe, `eec0f8d6`), X1-T14 (`LaunchAuth` denies unprobed, textOnly and unavailable routes), X1-T17 (`brahma why` waiting reasons, `3ca797fe`) |
+| 12 (3) | key-leak scan | X1-T16 (key-leak scan, `35f852f0`, hardened `1ad503fa`), X1-T19 (`KeyRedactor` / `KeyStreamGuard`: every encoded form of the key redacted from errors; a reply holding the key in any form, split across stream events, or compressed is withheld) |
 
 ## Self-review notes
 

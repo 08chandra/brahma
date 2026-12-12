@@ -127,6 +127,7 @@ import GRDB
     @Test func orchestratorSendsResolvedModel() async throws {
         let (s, c) = try make()
         try s.setPlanTier(.max20x)   // low mode seats two turns, as in Plan 1
+        try s.setPacingPreset(.standard)   // under today's pacing (not X1 Task 15's conservative ceiling of two)
         let designer = try s.hire(companyId: c.id, name: "design-1", role: "designer", model: "auto")
         var low = c; low.usageMode = .low; try s.updateCompany(low)
         let eng = try s.hire(companyId: c.id, name: "eng-1", role: "engineer", model: "auto")

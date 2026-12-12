@@ -8,6 +8,8 @@ public enum SecretError: Error, Equatable, Sendable, CustomStringConvertible {
     case reservedName
     /// A test key's name must be one `SecretName.isInjectable` accepts: it is put in agents' environments.
     case notInjectable
+    /// A provider key (`Provider.isKeyName`: `ANTHROPIC_API_KEY`, `BRAHMA_KEY_*`) is engine-held only: never a test key.
+    case providerKeyNotTest
     /// The name is in `SecretName.engineOnly` (Ruling X8-19): only engine ops read it; it can never be a test key.
     case engineOnly
     case emptyValue
@@ -28,6 +30,7 @@ public enum SecretError: Error, Equatable, Sendable, CustomStringConvertible {
         case .invalidName: "invalid secret name: use A-Z, 0-9 and _, starting with a letter (2 to 64 characters)"
         case .reservedName: "that name is reserved: the engine sets it in every child's environment"
         case .notInjectable: "a test key's name must contain KEY, TOKEN or SECRET and must not be a variable that changes how programs run (GIT_*, SSH_*, DYLD_*, LD_*, NODE_*, PYTHON*, ...*PATH, ...*_OPTIONS, ...)"
+        case .providerKeyNotTest: "a provider key (ANTHROPIC_API_KEY, BRAHMA_KEY_*) is engine-held only: it can never be a test key, which agents are given"
         case .engineOnly: "that secret is engine-only: only the engine's own GitHub and Linear operations read it, and it is never "
             + "put in an agent's environment; set it without --test"
         case .emptyValue: "the secret value is empty"

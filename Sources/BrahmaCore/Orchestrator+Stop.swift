@@ -32,6 +32,8 @@ extension Orchestrator {
         for t in gitTasks.values { t.cancel() }
         // A sandbox canary runs `claude` (final review M1); none starts again until the resume (`scheduleCanary`).
         cancelCanaries()
+        // Plan X1 Task 13: a capability probe sends provider requests and runs `claude`; its request goes back to the queue.
+        cancelModelProbes()
         guard stopObserved != stop.since, stopObserverTask == nil else { return }
         stopObserved = stop.since
         let observers = stopObservers

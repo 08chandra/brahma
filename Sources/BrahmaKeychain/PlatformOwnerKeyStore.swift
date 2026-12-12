@@ -114,10 +114,11 @@ public struct KeychainOwnerKeyStore: OwnerKeyStore {
          kSecAttrAccount as String: paths.canonicalHomePath]
     }
 
-    /// Every Security framework call goes through here so `KeychainAccessLog` sees it.
+    /// Every Security framework call goes through here so `KeychainAccessLog` sees it, under `KeychainInteraction.lock` (never
+    /// while a background secret read has interaction off).
     private func sec<T>(_ call: String, _ body: () -> T) -> T {
         KeychainAccessLog.record(call)
-        return body()
+        return KeychainInteraction.lock.withLock { body() }
     }
 
     public func hash(for paths: BrahmaPaths) -> String? {

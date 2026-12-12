@@ -78,7 +78,8 @@ public enum Doctor {
                            managedSettingsPath: String = Doctor.managedSettingsPath,
                            managedPreferencesPath: String? = nil,
                            sandbox: (any SandboxedRunner)? = nil,
-                           canary: (any SandboxCanaryRunning)? = nil, canaryPaths: BrahmaPaths? = nil) async -> DoctorReport {
+                           canary: (any SandboxCanaryRunning)? = nil, canaryPaths: BrahmaPaths? = nil,
+                           environment: [String: String] = ProcessInfo.processInfo.environment) async -> DoctorReport {
         let found = await versionOutcome(claudePath: claudePath, exec: exec)
         guard let version = found.version else {
             let detail = found.timedOut?.description ?? "can't run '\(claudePath) --version'; is Claude Code installed?"
@@ -91,6 +92,7 @@ public enum Doctor {
         items.append(toolsItem(probe.tools))
         items.append(sideloadItem(path: managedSettingsPath, preferences: managedPreferencesPath.map { [$0] } ?? managedPreferencePaths()))
         items.append(collabToolsItem())
+        items.append(ambientAuthItem(environment: environment))
         if let sandbox { items.append(await pluginDetailsItem(claudePath: claudePath, sandbox: sandbox)) }
         // The sandbox canary (Task 3): `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`, `sandbox-helpers`. The doctor only reports them; the
         // engine's per-launch gate records a pass for the shapes its turns use.
@@ -121,6 +123,21 @@ public enum Doctor {
             ? DoctorItem(name: "collab-tools", status: .pass, detail: "\(tokens) added tokens per turn (budget \(CollabToolBudget.maxTokens))")
             : DoctorItem(name: "collab-tools", status: .fail,
                          detail: "\(tokens) added tokens per turn, over the budget of \(CollabToolBudget.maxTokens)")
+    }
+
+    /// The Claude login variables a shell may carry. Turns never inherit them (Plan X1 Task 4, spec §8.2.2).
+    static let ambientAuthVariables = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+
+    /// Plan X1 Task 4: names a Claude login in the engine's own environment, which every turn now ignores (it used to switch
+    /// turns to API billing). `environment` is the engine's environment (injected; production passes this process's).
+    public static func ambientAuthItem(environment: [String: String]) -> DoctorItem {
+        let set = ambientAuthVariables.filter { !(environment[$0] ?? "").isEmpty }
+        guard !set.isEmpty else {
+            return DoctorItem(name: "ambient-claude-auth", status: .pass, detail: "none in the engine's environment")
+        }
+        return DoctorItem(name: "ambient-claude-auth", status: .warn,
+                          detail: "ignored (\(set.joined(separator: " and ")) \(set.count == 1 ? "is" : "are") set in your environment; "
+                              + "Brahma uses only the company key; see brahma billing)")
     }
 
     /// Reuses the stored report when it passed, is fresh, and was made by the same CLI version.
@@ -371,6 +388,15 @@ public enum Doctor {
                          detail: "configured \(configured.rawValue), CLI reports \(tier.rawValue); keeping \(configured.rawValue) (see `brahma settings plan`)")
     }
 
+    /// Plan X1 Task 15: the owner-wide pacing preset and its effective numbers (`ownerReserve`: `1 − weeklyShare`). `pass`;
+    /// `warn` on `full`, with the terms reminder.
+    public static func pacingItem(_ preset: PacingPreset, ownerReserve: Double) -> DoctorItem {
+        let detail = preset.summary(ownerReserve: ownerReserve)
+        return preset.name == .full
+            ? DoctorItem(name: "pacing", status: .warn, detail: detail + ". " + PacingPreset.fullReminder)
+            : DoctorItem(name: "pacing", status: .pass, detail: detail)
+    }
+
     /// A doctor command that did not finish within `execTimeout` of awake time; it was killed.
     public struct ExecTimedOut: Error, Sendable, CustomStringConvertible {
         public var command: String
@@ -465,5 +491,99 @@ extension Doctor {
         }
         return DoctorItem(name: "npm", status: .pass,
                           detail: "\(version) (deploy CLI pins and hosts unverified: needs the owner's provider token)")
+    }
+}
+
+// MARK: Gateway and model prices (Plan X1 Task 17)
+
+extension Doctor {
+    /// How far back `model-prices` looks for unpriced models.
+    public static let unpricedWindow: TimeInterval = 7 * 86_400
+
+    /// `gateway`: `pass` with the running engine's loopback port (or no engine running) and each provider with the number of
+    /// companies holding its key (engine-held: a test-flagged value does not count); `fail` when the engine runs without its
+    /// gateway (API and routed turns then wait; subscription turns are unaffected).
+    public static func gatewayItem(status: GatewayStatus?, providers: [(id: String, keyCompanies: Int?)]) -> DoctorItem {
+        let names = providerNames(providers)
+        switch status {
+        case .listening(let port)?:
+            return DoctorItem(name: "gateway", status: .pass, detail: "listening on 127.0.0.1:\(port); \(names)")
+        case .notRunning(let why)?:
+            return DoctorItem(name: "gateway", status: .fail,
+                              detail: "\(why); API and routed turns wait, subscription turns are unaffected; \(names)")
+        case nil:
+            return DoctorItem(name: "gateway", status: .pass, detail: "no engine running (the gateway starts with it); \(names)")
+        }
+    }
+
+    /// `providers: anthropic (key set in 2 companies), groq (no key), lan (no key secret)`.
+    static func providerNames(_ providers: [(id: String, keyCompanies: Int?)]) -> String {
+        let listed = providers.map { p -> String in
+            guard let n = p.keyCompanies else { return "\(p.id) (no key secret)" }
+            return n == 0 ? "\(p.id) (no key)" : "\(p.id) (key set in \(n) compan\(n == 1 ? "y" : "ies"))"
+        }
+        return "providers: " + (listed.isEmpty ? "none" : listed.joined(separator: ", "))
+    }
+
+    /// `gateway` from the store: the engine's recorded status and every provider's key count. X1-46: the record is trusted only
+    /// while an engine holds the data home's `OrchestratorLock` (`paths`); when the lock can be taken no engine runs, whatever
+    /// a crashed, killed or failed-to-start engine (or a restored snapshot) left recorded, and the item says so.
+    public static func gatewayItem(store: Store, paths: BrahmaPaths) throws -> DoctorItem {
+        let providers = try store.providers()
+        var counts: [String: Int] = [:]
+        for c in try store.companies() {
+            let held = Set(try store.secrets(companyId: c.id).filter { !$0.isTest }.map(\.name))
+            for p in providers { if let k = p.keySecret, held.contains(k) { counts[p.id, default: 0] += 1 } }
+        }
+        let listed = providers.map { (id: $0.id, keyCompanies: $0.keySecret == nil ? nil : counts[$0.id] ?? 0) }
+        guard engineRunning(paths: paths) else { return gatewayItem(status: nil, providers: listed) }
+        guard let status = try store.gatewayStatus() else {
+            // X1-51: held with nothing recorded: an engine records its gateway as it starts, so this is one starting or another
+            // operation that takes the lock (a restore, a provider probe, a dev scenario).
+            return DoctorItem(name: "gateway", status: .pass,
+                              detail: "the engine or another Brahma operation holds the data home (no gateway recorded); \(providerNames(listed))")
+        }
+        return gatewayItem(status: status, providers: listed)
+    }
+
+    /// Whether an engine holds the data home's lock (as `BackupService.planRestore` checks it; nothing is held after this). A
+    /// lock that cannot be checked counts as held: the engine's own record is then shown, as before X1-46.
+    static func engineRunning(paths: BrahmaPaths) -> Bool {
+        do {
+            _ = try OrchestratorLock.acquire(paths: paths)
+            return false
+        } catch {
+            return true
+        }
+    }
+
+    /// `model-prices`: `warn` naming every model still unpriced that the gateway refused (`refused`) or a gateway turn's `claude`
+    /// reported at init (`reported`) in the last 7 days; `pass` otherwise. The pinned table's date is in the detail.
+    public static func modelPricesItem(refused: [String], reported: [String], pinnedOn: String = PriceBook.pinnedOn) -> DoctorItem {
+        let pinned = "pinned prices as of \(pinnedOn)"
+        guard !refused.isEmpty || !reported.isEmpty else {
+            return DoctorItem(name: "model-prices", status: .pass, detail: "every model gateway turns used in the last 7 days is priced; \(pinned)")
+        }
+        var parts: [String] = []
+        if !refused.isEmpty { parts.append("refused as unpriced: " + refused.joined(separator: ", ")) }
+        if !reported.isEmpty { parts.append("reported by gateway turns without a price: " + reported.joined(separator: ", ")) }
+        return DoctorItem(name: "model-prices", status: .warn,
+                          detail: parts.joined(separator: "; ") + " (brahma settings model-price <provider>/<model> <usd-in> <usd-out>); \(pinned)")
+    }
+
+    /// `model-prices` from the store over the last 7 days, against today's price book (a model priced since is not named). A
+    /// gateway turn's init model that is one of the `brahma-<class>` aliases is the gateway's own name (its target is priced
+    /// at the reservation, or refused and named above).
+    public static func modelPricesItem(store: Store, now: Date) throws -> DoctorItem {
+        let since = now.addingTimeInterval(-unpricedWindow)
+        let book = PriceBook(owner: try store.priceRows())
+        func unpriced(_ rows: [(provider: String, model: String)]) -> [String] {
+            rows.filter { book.price(provider: $0.provider, model: $0.model) == nil }.map { PriceBook.key(provider: $0.provider, model: $0.model) }
+        }
+        let aliases = Set(ModelClass.allCases.map { GatewayLaunch.alias($0) })
+        let refused = unpriced(try store.unpricedRefusals(since: since))
+        let reported = unpriced(try store.gatewayTurnInitModels(since: since).filter { !aliases.contains($0.model) })
+            .filter { !refused.contains($0) }
+        return modelPricesItem(refused: refused, reported: reported)
     }
 }

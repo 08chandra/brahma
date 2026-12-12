@@ -35,6 +35,9 @@ import BrahmaCore
         #expect(SelectTarget("agents") == .agents)
         #expect(SelectTarget("backups") == .backups)
         #expect(SelectTarget("grants") == .grants && SelectTarget("digest") == .digest && SelectTarget("settings") == .companySettings)
+        // Plan X1 Task 18: a Settings panel to scroll to.
+        #expect(SelectTarget("settings:billing") == .settingsSection(.billing) && SelectTarget("settings:MODELS") == .settingsSection(.models))
+        #expect(SelectTarget("settings:nope") == nil)
         #expect(SelectTarget("agent:CTO") == .agent(handle: "cto"))
         #expect(SelectTarget("channel:General") == .channel(name: "general"))
         #expect(SelectTarget("dm:CEO") == .dm(handle: "ceo"))

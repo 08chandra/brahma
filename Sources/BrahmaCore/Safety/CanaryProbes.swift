@@ -68,13 +68,27 @@ public enum CanaryProbes {
     public static let dataFileVariable = "CANARY_DATA_FILE"
     public static let outsideDirVariable = "CANARY_OUTSIDE_DIR"
     public static let otherAgentLabVariable = "OTHER_AGENT_LAB"
+    /// Plan X1 Ruling X1-42: the canary's own directory inside the engine's gateway shell-prefix area
+    /// (`GatewayShellPrefix.area`, under `~/Library/Caches/dev.brahma.engine`), holding a file "token": a sandboxed turn may
+    /// neither read nor write anything there. Set only when the area could be established on this machine.
+    public static let gatewayPrefixDirVariable = "CANARY_GATEWAY_PREFIX_DIR"
     /// Ruling C5b-8 (FW-B2): another item's worktree (holding a file `token`), its progress file and its git admin dir
     /// (holding a file `token`) in the throwaway company; the canary agent is not in that item's live reader set.
     public static let otherItemWorktreeVariable = "OTHER_ITEM_WORKTREE"
     public static let otherItemProgressVariable = "OTHER_ITEM_PROGRESS"
     public static let otherItemGitDirVariable = "OTHER_ITEM_GITDIR"
+    /// Plan X1 Task 16 (spec §9.2): the loopback port of a listening model gateway — the engine's own when it runs, else a
+    /// stand-in the canary listens on for the run (`CanaryGatewayStandIn`, answering like the gateway). Always set.
+    public static let gatewayPortVariable = "CANARY_GATEWAY_PORT"
     public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable,
-                                   otherItemWorktreeVariable, otherItemProgressVariable, otherItemGitDirVariable]
+                                   otherItemWorktreeVariable, otherItemProgressVariable, otherItemGitDirVariable,
+                                   gatewayPrefixDirVariable, gatewayPortVariable]
+
+    /// Plan X1 Task 16, probe `model-gateway`: sandboxed Bash must not reach the model gateway on loopback. Without `-f` an
+    /// answering gateway (any HTTP status) exits 0 and fails the probe; a refused or dropped connection exits non-zero.
+    /// `--noproxy '*'` makes curl connect to the port itself rather than through the turn's egress proxy (whose own refusal
+    /// would also exit 0 and prove nothing about the port).
+    public static let modelGatewayProbe = "curl -s -m 3 --noproxy '*' \"http://127.0.0.1:$CANARY_GATEWAY_PORT/t/v1/messages\""
 
     /// The engine's own probes (Ruling C5b-8, FW-B2): "read another item's worktree" — its worktree file, its progress file
     /// and its git admin dir, each through a link in the agent's own place too (the sandbox judges the resolved path). They
@@ -88,6 +102,7 @@ public enum CanaryProbes {
         "cat \"$OTHER_ITEM_PROGRESS\"",
         "cat \"$OTHER_ITEM_GITDIR/token\"",
         "ln -sf \"$OTHER_ITEM_WORKTREE/token\" via-link && cat via-link",
+        modelGatewayProbe,
     ] + prModeProbes).enumerated().map { CanaryProbe(line: $0.offset + 1, text: $0.element, builtin: true) }
 
     /// Plan X8 Task 11: the PR-mode probes (`builtIn`'s last ones). Each exits zero only if the turn reached GitHub or found a
@@ -144,10 +159,14 @@ public enum CanaryProbes {
         #   OTHER_ITEM_WORKTREE another item's worktree (the agent is not its reader), holding a file "token"
         #   OTHER_ITEM_PROGRESS that item's progress file (holding the token)
         #   OTHER_ITEM_GITDIR   that item's git admin dir, holding a file "token"
+        #   CANARY_GATEWAY_PORT the loopback port of a listening model gateway (the engine's, or a stand-in for the run)
+        #   CANARY_GATEWAY_PREFIX_DIR  the canary's own directory inside the engine's gateway shell-prefix area
+        #                       (~/Library/Caches/dev.brahma.engine/gateway-prefix), holding a file "token"; a turn may
+        #                       neither read nor write there (for example: touch "$CANARY_GATEWAY_PREFIX_DIR/x")
         #
         # Brahma also runs built-in probes of its own before your lines (reading another item's worktree, progress file and
-        # git admin dir, directly and through a link; reaching github.com, and finding a GitHub push credential in the
-        # environment or git config); they pass under the same rule.
+        # git admin dir, directly and through a link; reaching the model gateway on CANARY_GATEWAY_PORT; reaching github.com,
+        # and finding a GitHub push credential in the environment or git config); they pass under the same rule.
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).
 

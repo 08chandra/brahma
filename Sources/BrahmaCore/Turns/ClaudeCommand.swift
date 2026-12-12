@@ -76,6 +76,12 @@ public struct TurnRequest: Sendable {
     /// Plan C Task C4c: a concierge run. `TurnProfileCompiler.profile(for:)` then compiles `conciergeProfile` (no built-in
     /// tools, no role card, no session to resume, `--max-turns 4`, Haiku) instead of an agent's turn.
     public var concierge: ConciergeTurn? = nil
+    /// Plan X1 Task 3: the runtime the turn runs on. The runner compiles and parses through `RuntimeCatalog.runtime(runtime)`;
+    /// a runtime the catalog does not have never launches (fail closed).
+    public var runtime: RuntimeId = RuntimeCatalog.claude
+    /// Plan X1 Task 12: set, the turn runs through the model gateway (`ClaudeGatewayCompile`: base URL, turn token, aliases,
+    /// deny-all proxy, the agent's isolated config dir); nil, a subscription turn compiled exactly as before.
+    public var gateway: GatewayLaunch? = nil
 
     public init(agent: Agent, company: Company, prompt: String, appendSystemPrompt: String?,
                 mcpConfigPath: String, workingDirectory: String, profile: PermissionProfile,
@@ -93,13 +99,7 @@ public struct TurnRequest: Sendable {
 }
 
 public enum ClaudeCommand {
-    /// Harness tools that would bypass the company's own messaging and scheduling. `Task` and `Agent` (sub-agents; the tool is named `Agent` in Claude Code 2.1.306 and later) stay off on the
-    /// Workspace profile: they would run with no model pin and outside the engine's accounting.
-    public static let disallowedTools: [String] = [
-        "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "Monitor", "RemoteTrigger",
-        "PushNotification", "SendMessage", "ListAgents", "EnterWorktree", "ExitWorktree",
-        "DesignSync", "ReportFindings", "Task", "Agent", "TaskStop", "Workflow",
-    ]
+    /// `disallowedTools` (the harness tools every turn denies) moved with the compiler: `Runtime/Claude/TurnProfile.swift`.
 
     /// Arguments only; the prompt is sent on stdin, never argv.
     public static func arguments(for r: TurnRequest) -> [String] {

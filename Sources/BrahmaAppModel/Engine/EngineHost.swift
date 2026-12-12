@@ -50,6 +50,9 @@ public final class EngineHost {
     @ObservationIgnored private let paths: BrahmaPaths
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let makeRunner: @Sendable (String) -> any TurnRunning
+    /// Plan X1 Task 14 (the plan's `EngineServiceDeps.makeGateway`): the model gateway the engine starts after the doctor; nil
+    /// runs without one (every gateway turn refused).
+    @ObservationIgnored private let makeGateway: (@Sendable (Store, any SecretVault) throws -> ModelGateway)?
     @ObservationIgnored private let config: SchedulerConfig
     @ObservationIgnored private let ownerKeyStore: any OwnerKeyStore
     /// Where secret values live, for the engine's redactor: the app passes the vault `PlatformSecretVault` chose (the
@@ -60,6 +63,9 @@ public final class EngineHost {
     /// Retry's probe: always a real run, never the saved report.
     @ObservationIgnored private let freshProbe: @Sendable (String) async -> DoctorReport
     @ObservationIgnored private let tickInterval: Duration
+    /// Ruling 7′'s presence signal (the Mac's input idle time by default); tests inject `.present` so no run depends on whether
+    /// someone touched the machine in the last 30 minutes.
+    @ObservationIgnored private let ownerPresence: OwnerPresence
     @ObservationIgnored private var lock: OrchestratorLock?
     @ObservationIgnored private var engineTask: Task<Void, Never>?
     /// The running orchestrator (its litestream and caffeinate end inside its own bounded shutdown; `stop` only cancels and waits).
@@ -83,7 +89,13 @@ public final class EngineHost {
                 config: SchedulerConfig = .init(), tickInterval: Duration = .seconds(1),
                 probe: (@Sendable (String) async -> DoctorReport)? = nil,
                 freshProbe: (@Sendable (String) async -> DoctorReport)? = nil,
-                ownerKeyStore: any OwnerKeyStore, secretVault: any SecretVault = UnavailableVault()) {
+                ownerKeyStore: any OwnerKeyStore, secretVault: any SecretVault = UnavailableVault(),
+                makeGateway: (@Sendable (Store, any SecretVault) throws -> ModelGateway)? = { try EngineGateway.makeGateway(store: $0, vault: $1) },
+                // Ruling 7′/80's presence signal. Test hosts MUST inject one (`.present`, or a stub): `.system` reads the Mac's
+                // input idle time, so a test would depend on whether someone touched the machine in the last 30 minutes.
+                ownerPresence: OwnerPresence = .system) {
+        self.makeGateway = makeGateway
+        self.ownerPresence = ownerPresence
         self.ownerKeyStore = ownerKeyStore
         self.secretVault = secretVault
         self.probe = probe ?? { [store] path in
@@ -123,7 +135,7 @@ public final class EngineHost {
         }
         let acquired: OrchestratorLock
         do {
-            acquired = try OrchestratorLock.acquire(paths: paths, engine: true)
+            acquired = try await OrchestratorLock.acquireForEngine(paths: paths)   // X1-51: one short retry
         } catch OrchestratorLockError.alreadyRunning {
             status = .external
             return
@@ -135,14 +147,29 @@ public final class EngineHost {
             return
         }
         lock = acquired
-        let orchestrator = Orchestrator(store: store, runner: makeRunner(resolved.claudePath), paths: paths, config: config,
+        let runner = makeRunner(resolved.claudePath)
+        // Plan X1 Task 14: the model gateway, after the doctor passed and with the lock held; one that does not start leaves the
+        // engine without it (gateway turns refused with the reason; subscription turns run).
+        var gateway: EngineGateway?
+        var gatewayProblem: String?
+        if let makeGateway {
+            do { gateway = try EngineGateway.start(try makeGateway(store, secretVault)) } catch {
+                gatewayProblem = "\(error)"
+                FileHandle.standardError.write(Data(Self.gatewayStartWarning(error).utf8))
+            }
+        }
+        let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, config: config,
                                         mcpExecutable: resolved.mcpExecutable, profile: nil,
                                         claudePath: resolved.claudePath, vault: secretVault,
                                         transcripts: TranscriptCapture(paths: paths, source: .fromEnvironment()),
-                                        sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()))
+                                        sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()),
+                                        modelProbe: gateway?.probeGate(runner: runner, claudePath: resolved.claudePath), gateway: gateway,
+                                        gatewayProblem: gatewayProblem,
+                                        ownerPresence: ownerPresence)
         do {
             try await orchestrator.start()
         } catch {
+            await gateway?.stop()   // Plan X1 Task 14 (fix round 1): a gateway with no engine never serves on
             lock = nil
             status = .failed("Crash recovery failed: \(error)")
             return
@@ -241,5 +268,13 @@ public final class EngineHost {
         private var flag = false
         func set() { lock.withLock { flag = true } }
         var value: Bool { lock.withLock { flag } }
+    }
+}
+
+extension EngineHost {
+    /// The stderr line for a gateway that did not start, sanitized for the terminal (X1 final wave; as `brahma run`'s `safe`):
+    /// the error's text can carry a provider record's or a path's control characters.
+    nonisolated static func gatewayStartWarning(_ error: any Error) -> String {
+        TerminalText.sanitize("brahma: the model gateway did not start (\(error)); gateway turns are refused") + "\n"
     }
 }

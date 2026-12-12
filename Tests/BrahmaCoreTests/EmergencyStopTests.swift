@@ -474,6 +474,26 @@ private final class GroupEvents: @unchecked Sendable {
         #expect(child.hasExited(), "a recorded group survived brahma stop")
     }
 
+    /// X1 final wave (merge of DB-1): an engine's start (`acquireForEngine`) records the holder on its first attempt and on
+    /// its retry, so a `brahma stop` that cannot open the database still finds the engine.
+    @Test func engineStartRecordsHolderOnFirstAttemptAndRetry() async throws {
+        let paths = ownerPaths(try tempDir())
+        do {
+            let lock = try await OrchestratorLock.acquireForEngine(paths: paths, retryAfter: .milliseconds(20))
+            #expect(OrchestratorLock.holder(paths: paths) == getpid(), "first attempt")
+            withExtendedLifetime(lock) {}
+        }
+        #expect(OrchestratorLock.holder(paths: paths) == nil)
+        final class Held: @unchecked Sendable { var lock: OrchestratorLock? }
+        let probe = Held()
+        probe.lock = try OrchestratorLock.acquire(paths: paths)   // a non-engine holder (a probe of the lock) for an instant
+        let release = Task.detached { try? await Task.sleep(for: .milliseconds(60)); probe.lock = nil }   // scope-escape: only releases the lock, no scratch dirs
+        let lock = try await OrchestratorLock.acquireForEngine(paths: paths, retryAfter: .seconds(3))   // ample under a loaded pool
+        await release.value
+        #expect(OrchestratorLock.holder(paths: paths) == getpid(), "the retried acquire records the engine")
+        withExtendedLifetime(lock) {}
+    }
+
     /// DB1-R16 wave (2): only an engine's lock names its holder, and only while it is held; the stop without a database
     /// sends that engine SIGTERM, never this process.
     @Test func engineLockHolderIsRecordedAndSignalledWithoutDatabase() throws {

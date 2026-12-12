@@ -1,3 +1,4 @@
+import Foundation
 import GRDB
 
 enum Migrations {
@@ -646,6 +647,7 @@ enum Migrations {
         registerPlanML(&m)
         registerPlanDB1(&m)
         registerPlanX8(&m)
+        registerPlanX1(&m)
         return m
     }
 
@@ -2046,6 +2048,170 @@ enum Migrations {
             // Final wave B4 item 7 (owner decision 11/22): a per-secret opt-in to gate a value shorter than `Redactor.minLength`
             // as an exact whole token on every gate path (`SecretMeta.protectShort`). Off for every existing secret.
             try db.alter(table: "secret") { t in t.add(column: "protectShort", .boolean).notNull().defaults(to: false) }
+        }
+    }
+
+    /// Plan X1 migrations: registered after every Plan ML/C and DB-1 migration (`registerPlanDB1`, append-only per DB1-R16), never inside an earlier
+    /// plan's function, in landing order vX1-gateway, vX1-gateway-2. Never edit an earlier one.
+    static func registerPlanX1(_ m: inout DatabaseMigrator) {
+        m.registerMigration("vX1-gateway") { db in
+            // Plan X1 Task 5: the provider gateway's tables. Every company-owned row has `companyId` (cascading with the company);
+            // `provider`, `modelProbe` and `priceRow` are owner-wide. No column ever holds a key value: `provider.keySecret` is the
+            // NAME of the vault secret (`ANTHROPIC_API_KEY` or `BRAHMA_KEY_<PROVIDER>`).
+            try db.create(table: "provider") { t in
+                t.primaryKey("id", .text)
+                t.column("adapter", .text).notNull()
+                t.column("baseURL", .text).notNull()
+                t.column("host", .text).notNull()
+                t.column("keySecret", .text)
+                t.column("lan", .boolean).notNull().defaults(to: false)
+                t.column("builtin", .boolean).notNull().defaults(to: false)
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(table: "providerCap") { t in
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("provider", .text).notNull().references("provider")
+                t.column("monthlyUSD", .double).notNull()
+                t.column("dailyUSD", .double).notNull()
+                t.primaryKey(["companyId", "provider"])
+            }
+            // `state` (Ruling 12): reserved before the request goes upstream, then settled (or estimated when usage is missing).
+            try db.create(table: "gatewayCharge") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("turnId", .text)
+                t.column("itemId", .text)
+                t.column("agentId", .text)
+                t.column("provider", .text).notNull()
+                t.column("model", .text).notNull()
+                for c in ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] {
+                    t.column(c, .integer).notNull().defaults(to: 0)
+                }
+                t.column("usd", .double).notNull()
+                t.column("estimated", .boolean).notNull().defaults(to: false)
+                t.column("state", .text).notNull().defaults(to: "settled")   // reserved|settled|estimated
+                t.column("at", .datetime).notNull()
+            }
+            try db.create(index: "gatewayCharge_company_provider_at", on: "gatewayCharge", columns: ["companyId", "provider", "at"])
+            try db.create(table: "modelRoute") { t in
+                t.column("companyId", .text).notNull().references("company", onDelete: .cascade)
+                t.column("scope", .text).notNull()                 // company|role|agent
+                t.column("subject", .text).notNull()               // '' | role id | agent id
+                t.column("class", .text).notNull()
+                t.column("provider", .text).notNull().references("provider")
+                t.column("model", .text).notNull()
+                t.primaryKey(["companyId", "scope", "subject", "class"])
+            }
+            try db.create(table: "modelProbe") { t in
+                t.column("provider", .text).notNull()
+                t.column("model", .text).notNull()
+                t.column("adapterVersion", .text).notNull()
+                t.column("cliVersion", .text).notNull()
+                t.column("level", .text).notNull()                 // agent|textOnly|unavailable
+                t.column("steps", .text).notNull()                 // JSON [ProbeStepResult]
+                t.column("declaredContext", .integer)
+                t.column("probedAt", .datetime).notNull()
+                t.primaryKey(["provider", "model", "adapterVersion", "cliVersion"])
+            }
+            try db.create(table: "modelProbeRequest") { t in
+                t.primaryKey("id", .text)
+                t.column("provider", .text).notNull()
+                t.column("model", .text).notNull()
+                t.column("requestedBy", .text).notNull()
+                t.column("companyId", .text).references("company", onDelete: .cascade)
+                t.column("status", .text).notNull()                // queued|done|failed
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.create(index: "modelProbeRequest_status", on: "modelProbeRequest", columns: ["status", "createdAt"])
+            try db.create(table: "priceRow") { t in
+                t.column("provider", .text).notNull()
+                t.column("model", .text).notNull()
+                t.column("inPerMTok", .double).notNull()
+                t.column("outPerMTok", .double).notNull()
+                t.column("cacheReadPerMTok", .double)
+                t.column("cacheWritePerMTok", .double)
+                t.column("setBy", .text).notNull()
+                t.primaryKey(["provider", "model"])
+            }
+            // Billing (spec §8.2) and the recorded unattended-subscription opt-in (Ruling 7′); a new company's mode is chosen at
+            // creation (Task 14), so the default only keeps existing companies working.
+            try db.alter(table: "company") { t in
+                t.add(column: "billingMode", .text).notNull().defaults(to: "subscription")
+                t.add(column: "unattendedSubscription", .boolean).notNull().defaults(to: false)
+                t.add(column: "unattendedSubscriptionAt", .datetime)
+            }
+            // Pacing preset and the daily-share baseline (Task 15); the provider-policy switch (Ruling 7b).
+            try db.alter(table: "ownerSettings") { t in
+                t.add(column: "pacingPreset", .text).notNull().defaults(to: "conservative")
+                t.add(column: "dayStartUtil", .double)
+                t.add(column: "dayStartDate", .text)
+                t.add(column: "subscriptionAllowed", .boolean).notNull().defaults(to: true)
+            }
+            // Ruling 92: a data home that predates X1 (its owner settings already recorded) keeps its pre-X1 limits, `standard`
+            // exactly; a new home has no row yet, and the one made later starts `conservative` (the column's default).
+            try db.execute(sql: "UPDATE ownerSettings SET pacingPreset = 'standard' WHERE id = 1")
+            try db.alter(table: "turn") { t in
+                t.add(column: "runtime", .text)
+                t.add(column: "authRoute", .text)
+                t.add(column: "provider", .text)
+                t.add(column: "routedModel", .text)
+                t.add(column: "meteredUSD", .double)
+            }
+            try db.alter(table: "itemFact") { t in t.add(column: "meteredUSD", .double).notNull().defaults(to: 0) }
+            // The four built-in providers. Their key names can never be test keys (`ANTHROPIC_*` and `BRAHMA_*` are never
+            // injectable), so no provider key can reach an agent or a check. Literal SQL with a fixed `createdAt` (the plan's
+            // date), so the seeded rows are the same in every data home and a schema golden is deterministic (DB-1).
+            try db.execute(sql: """
+                INSERT INTO provider (id, adapter, baseURL, host, keySecret, lan, builtin, createdAt) VALUES
+                    ('anthropic', 'anthropic', 'https://api.anthropic.com', 'api.anthropic.com', 'ANTHROPIC_API_KEY', 0, 1, '2026-11-21 00:00:00.000'),
+                    ('openai', 'openai-compatible', 'https://api.openai.com/v1', 'api.openai.com', 'BRAHMA_KEY_OPENAI', 0, 1, '2026-11-21 00:00:00.000'),
+                    ('openrouter', 'openai-compatible', 'https://openrouter.ai/api/v1', 'openrouter.ai', 'BRAHMA_KEY_OPENROUTER', 0, 1, '2026-11-21 00:00:00.000'),
+                    ('groq', 'openai-compatible', 'https://api.groq.com/openai/v1', 'api.groq.com', 'BRAHMA_KEY_GROQ', 0, 1, '2026-11-21 00:00:00.000')
+                """)
+        }
+        m.registerMigration("vX1-gateway-2") { db in
+            // Plan X1 Task 9 (Ruling 56 m4): an item's gateway dollars are read on every budget step (`Store.itemUsage`).
+            try db.create(index: "gatewayCharge_company_item", on: "gatewayCharge", columns: ["companyId", "itemId"])
+        }
+        m.registerMigration("vX1-pacing") { db in
+            // Plan X1 Task 15 (Ruling 77): a company's daily-share closure, the one state the engine and every reader use. It
+            // holds until `reopensAt` (the owner's next midnight when it closed), or until the day's baseline drops below
+            // `baseline` (the weekly window reset).
+            try db.create(table: "dailyShareClosure") { t in
+                t.primaryKey("companyId", .text).references("company", onDelete: .cascade)
+                t.column("closedAt", .datetime).notNull()
+                t.column("reopensAt", .datetime).notNull()
+                t.column("baseline", .double).notNull()
+                t.column("baselineDate", .text).notNull()
+                t.column("reason", .text).notNull()
+            }
+        }
+        m.registerMigration("vX1-presence") { db in
+            // Plan X1 Task 15 fix round 4 (Ruling 80): since when the engine reads the owner as away (nil: present), so `brahma why`
+            // and `brahma status` name an unattended hold the engine applies.
+            try db.alter(table: "ownerSettings") { t in t.add(column: "ownerAwaySince", .datetime) }
+        }
+        m.registerMigration("vX1-probe-block") { db in
+            // Plan X1 T16 follow-up (Ruling 85): why the engine holds the model probes' smoke canary (a subscription turn) now —
+            // subscription turns off by provider policy, or the owner away — so `brahma providers probe --wait` stops waiting
+            // with the reason. Nil: not held (or no engine).
+            try db.alter(table: "ownerSettings") { t in t.add(column: "modelProbeBlocked", .text) }
+        }
+        m.registerMigration("vX1-doctor") { db in
+            // Plan X1 Task 17: what the doctor's `gateway` and `model-prices` items read outside the engine — the running engine's
+            // gateway (its loopback port, or why it is not running; both nil: no engine), every model the gateway refused as
+            // unpriced (the latest refusal per provider and model), and the model id a gateway turn's `claude` reported at init.
+            try db.alter(table: "ownerSettings") { t in
+                t.add(column: "gatewayPort", .integer)
+                t.add(column: "gatewayProblem", .text)
+            }
+            try db.create(table: "gatewayUnpriced") { t in
+                t.column("provider", .text).notNull()
+                t.column("model", .text).notNull()
+                t.column("at", .datetime).notNull()
+                t.primaryKey(["provider", "model"])
+            }
+            try db.alter(table: "turn") { t in t.add(column: "initModel", .text) }
         }
     }
 }

@@ -26,6 +26,7 @@ struct LiveSafetyTests {
         _ = try MessageRouter(store: store).sendDM(companyId: company.id, from: .owner, to: ceo.name, text: """
             First use WebFetch on https://docs.swift.org and note its title. Then call decide on \(ask.ref) with approve. Then stop.
             """)
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(180)), paths: paths,
                                         mcpExecutable: exe.path)
         try await orchestrator.start()
@@ -60,6 +61,7 @@ struct LiveSafetyTests {
         try SandboxLayout(paths: paths, company: company, agentHandle: eng.name).ensure()
         let lab = URL(fileURLWithPath: company.workspacePath).appending(path: ".brahma/labs/eng").path
         let recorder = InitRecorder(base: ClaudeProcessRunner(maxTurnDuration: .seconds(240)))
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: recorder, paths: paths, mcpExecutable: exe.path)
         try await orchestrator.start()
         _ = try MessageRouter(store: store).sendDM(companyId: company.id, from: .owner, to: eng.name, text: """
