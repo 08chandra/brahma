@@ -23,7 +23,9 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
     try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
     let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
     let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
-                          migrations: MigrationPolicy.forCLI(environment: ProcessInfo.processInfo.environment))
+                          migrations: MigrationPolicy.forCLI(environment: ProcessInfo.processInfo.environment,
+                                                             ancestors: ProcessAncestry.chain(of: getpid()),
+                                                             runningTurnPids: Store.recordedTurnLeaders(paths: paths)))
     cliTimeZone = store.ownerTimeZone()
     // The data home must lie outside every workspace, its private directories 0700 (Task 3).
     do { try DataHomeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath)) } catch {

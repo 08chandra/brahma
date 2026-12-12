@@ -78,12 +78,16 @@ import GRDB
 
     /// DB1-R6: an agent's shell `brahma …` (BRAHMA_AGENT_ID set) never migrates under a running older engine.
     @Test func cliPolicyRefusesForAgentShell() throws {
-        #expect(MigrationPolicy.forCLI(environment: [:]) == .apply)
-        #expect(MigrationPolicy.forCLI(environment: ["BRAHMA_AGENT_ID": "a1"]) == .refuseIfPending)
+        #expect(MigrationPolicy.forCLI(environment: [:], ancestors: [10, 1], runningTurnPids: []) == .apply)
+        #expect(MigrationPolicy.forCLI(environment: ["BRAHMA_AGENT_ID": "a1"], ancestors: [10, 1], runningTurnPids: []) == .refuseIfPending)
+        // DB1-R13: `env -u BRAHMA_AGENT_ID brahma …` from an agent's shell: no turn variable, but a running turn's leader is
+        // an ancestor.
+        #expect(MigrationPolicy.forCLI(environment: [:], ancestors: [30, 20, 10, 1], runningTurnPids: [20]) == .refuseIfPending)
+        #expect(MigrationPolicy.forCLI(environment: [:], ancestors: [30, 1], runningTurnPids: [20]) == .apply)
         let path = try Self.oldDatabase()
         let applied = try Self.applied(path)
         #expect(throws: StoreError.self) {
-            try Store(path: path, migrations: MigrationPolicy.forCLI(environment: ["BRAHMA_AGENT_ID": "a1"]))
+            try Store(path: path, migrations: MigrationPolicy.forCLI(environment: [:], ancestors: [30, 20], runningTurnPids: [20]))
         }
         #expect(try Self.applied(path) == applied)
     }

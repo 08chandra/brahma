@@ -24,10 +24,13 @@ public enum StoreError: Error, Equatable {
 public enum MigrationPolicy: Sendable {
     case apply, refuseIfPending
 
-    /// The CLI's policy: an owner's `brahma …` migrates (after its snapshot); an agent's shell (`BRAHMA_AGENT_ID` set) never
-    /// does, so it cannot migrate the database under a running older engine (DB1-R6).
-    public static func forCLI(environment: [String: String]) -> MigrationPolicy {
-        environment["BRAHMA_AGENT_ID"] == nil ? .apply : .refuseIfPending
+    /// The CLI's policy: an owner's `brahma …` migrates (after its snapshot); any shell inside an agent turn never does, so it
+    /// cannot migrate the database under a running older engine (DB1-R6). Inside a turn is the owner-shell guard's test
+    /// (DB1-R13, `OwnerShellGuard.refusal`): a turn's variable set, or an ancestor that is a running turn's leader, so
+    /// `env -u BRAHMA_AGENT_ID brahma …` from an agent's shell still refuses.
+    public static func forCLI(environment: [String: String], ancestors: [Int32], runningTurnPids: Set<Int32>) -> MigrationPolicy {
+        OwnerShellGuard.refusal(environment: environment, ancestors: ancestors, runningTurnPids: runningTurnPids) == nil
+            ? .apply : .refuseIfPending
     }
 }
 
