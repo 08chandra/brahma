@@ -1093,6 +1093,66 @@ import Observation
         }
     }
 
+
+    // MARK: Ruling FW-B6-11 (3): a Handbook error with the values unreadable is the engine's generic message
+
+    @Test func handbookErrorsWithUnreadableValuesAreGenericAndUseTheValuesReadWithThem() async throws {
+        let w = try await WorkWorld.make()
+        try w.store.setSecret(companyId: w.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w.model.secretVault)
+        let blind = HandbookModel(store: w.store, companyId: w.company.id, paths: w.paths, secretVault: UnreadableVault())
+        await blind.select("ops/\(Self.searchValue)")
+        #expect(blind.error == HandbookModel.errorNeedsValues, Comment(rawValue: blind.error ?? "nil"))
+        await blind.select("ops/clean-missing")
+        #expect(blind.error == HandbookModel.errorNeedsValues, Comment(rawValue: blind.error ?? "nil"))
+        // The values read with the error, not the gate read earlier: a page whose path became a value after it was shown.
+        let w2 = try await WorkWorld.make()
+        _ = try w2.store.kbWrite(companyId: w2.company.id, by: .owner, path: "ops/\(Self.searchValue)", body: "plain\n", knownValues: [])
+        let hb = HandbookModel(store: w2.store, companyId: w2.company.id, paths: w2.paths, secretVault: w2.model.secretVault)
+        await hb.reload()
+        await hb.select("ops/\(Self.searchValue)")
+        #expect(hb.error == nil && hb.view != nil)
+        try w2.store.setSecret(companyId: w2.company.id, name: "DEPLOY", value: Self.searchValue, isTest: false, vault: w2.model.secretVault)
+        #expect(await hb.rollback(to: 99) == false)
+        let error = try #require(hb.error)
+        #expect(!error.contains(Self.searchValue), Comment(rawValue: error))
+    }
+
+    // MARK: Ruling FW-B6-11 (4): a memory-wide hit whose ref doesn't draw as itself is dropped
+
+    @Test func memoryWideHitWithAHiddenCharacterInItsRefIsDropped() {
+        let gate = GlobalSearch.TextGate(knownValues: [])
+        let bidi = MemoryHit(docId: 2, ref: "res:docs/notes\u{202E}fdp.exe", source: .resource, title: "Notes", snippet: nil,
+                             level: .full, tainted: false, taintReason: nil, authorId: nil, itemId: nil, updatedAt: Date(), score: 1)
+        let spaced = Self.kbHit("kb:ops/a  b")
+        let clean = Self.kbHit("kb:ops/notes")
+        #expect(SearchModel.drawable([bidi, spaced, clean], gate: gate).map(\.ref) == ["kb:ops/notes"])
+    }
+
+    // MARK: Ruling FW-B6-11 (5): the locked-vault search notice is raised once per locked period
+
+    @Test func lockedVaultSearchNoticeIsRaisedOncePerLockedPeriod() async throws {
+        let w = try await WorkWorld.make()
+        try Self.writeValuePage(w)
+        let vault = LockableVault(w.model.secretVault)
+        let app = AppModel(store: w.store, paths: w.paths, secretVault: vault)
+        await app.load()
+        await app.selectCompany(w.company.id)
+        vault.locked = true
+        app.search.query = "zebra"
+        await app.runSearch()
+        #expect(app.errorMessage == SearchModel.memoryNeedsValues)
+        app.errorMessage = nil
+        await app.runSearch()
+        await app.runSearch()
+        #expect(app.errorMessage == nil, "not raised again while still locked")
+        vault.locked = false
+        await app.runSearch()
+        #expect(app.errorMessage == nil)
+        vault.locked = true
+        await app.runSearch()
+        #expect(app.errorMessage == SearchModel.memoryNeedsValues, "a new locked period raises it again")
+    }
+
 }
 
 /// A vault whose values can't be read (a locked Keychain): `knownSecretValues` fails.
@@ -1109,4 +1169,26 @@ final class B6Flag: @unchecked Sendable {
     private var value = false
     func set() { lock.withLock { value = true } }
     var isSet: Bool { lock.withLock { value } }
+}
+
+/// A vault that can be locked (reads fail) and unlocked.
+final class LockableVault: SecretVault, @unchecked Sendable {
+    private let inner: any SecretVault
+    private let lock = NSLock()
+    private var isLocked = false
+    init(_ inner: any SecretVault) { self.inner = inner }
+    var locked: Bool {
+        get { lock.withLock { isLocked } }
+        set { lock.withLock { isLocked = newValue } }
+    }
+    func set(companyId: String, name: String, value: String) throws {
+        if locked { throw UnreadableVault.Locked() }
+        try inner.set(companyId: companyId, name: name, value: value)
+    }
+    func value(companyId: String, name: String) throws -> String? {
+        if locked { throw UnreadableVault.Locked() }
+        return try inner.value(companyId: companyId, name: name)
+    }
+    func delete(companyId: String, name: String) throws { try inner.delete(companyId: companyId, name: name) }
+    func nonInteractive() -> any SecretVault { self }
 }

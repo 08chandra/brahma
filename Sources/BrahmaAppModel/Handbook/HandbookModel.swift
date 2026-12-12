@@ -88,12 +88,22 @@ public final class HandbookModel {
     public nonisolated static let searchNeedsValues =
         "Search shows nothing: the company's stored secrets couldn't be read, so no result could be checked."
 
+    /// Ruling FW-B6-11 (3): what an error reads when the stored values can't be read with it (nothing in it can be checked).
+    public nonisolated static let errorNeedsValues =
+        "That didn't work, and the company's stored secrets couldn't be read, so the details aren't shown."
+
     /// Ruling FW-B6-10 (M3): an error message as drawn: `path` (agent-written) shown through the gate, and the whole
-    /// message withheld if it still holds a value.
-    private func failure(_ message: String, path: String? = nil) -> String {
+    /// message withheld if it still holds a value. Ruling FW-B6-11 (3): gated against the values read now, with the
+    /// error (not the last gate drawn); unreadable: `errorNeedsValues`, nothing of the message.
+    private func failure(_ message: String, path: String? = nil) async -> String {
+        let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
+        let known = await Task.detached { try? store.knownSecretValues(companyId: companyId, vault: vault) }.value
+        guard let known else { return Self.errorNeedsValues }
+        let gate = GlobalSearch.TextGate(knownValues: known)
         var m = message
-        if let path, !path.isEmpty { m = m.replacingOccurrences(of: path, with: shown(path), options: .caseInsensitive) }
-        guard let gate else { return m }
+        if let path, !path.isEmpty {
+            m = m.replacingOccurrences(of: path, with: HandbookPresentation.shown(path, gate: gate), options: .caseInsensitive)
+        }
         return HandbookPresentation.shown(m, gate: gate)
     }
 
@@ -171,8 +181,9 @@ public final class HandbookModel {
             setGate(known)
             if snap != snapshot { snapshot = snap }
         } catch {
+            let message = await failure("Couldn't read the handbook: \(error)")
             guard gen == listGeneration else { return }
-            self.error = failure("Couldn't read the handbook: \(error)")
+            self.error = message
         }
     }
 
@@ -216,14 +227,18 @@ public final class HandbookModel {
             if let view {
                 self.selection = view.page.path
             } else {
-                self.error = failure("No handbook page kb:\(selection)", path: selection)
+                let message = await failure("No handbook page kb:\(selection)", path: selection)
+                guard gen == pageGeneration else { return }
+                self.error = message
             }
         } catch let e as WorkError {
+            let message = await failure(e.message, path: selection)
             guard gen == pageGeneration else { return }
-            self.error = failure(e.message, path: selection)
+            self.error = message
         } catch {
+            let message = await failure("Couldn't read kb:\(selection): \(error)", path: selection)
             guard gen == pageGeneration else { return }
-            self.error = failure("Couldn't read kb:\(selection): \(error)", path: selection)
+            self.error = message
         }
     }
 
@@ -257,8 +272,9 @@ public final class HandbookModel {
             searchHits = hits
             if known == nil { self.error = Self.searchNeedsValues }
         } catch {
+            let message = await failure("Search failed: \(error)")
             guard gen == searchGeneration else { return }
-            self.error = failure("Search failed: \(error)")
+            self.error = message
         }
     }
 
@@ -332,10 +348,10 @@ public final class HandbookModel {
         do {
             try await Task.detached { try body() }.value
         } catch let e as WorkError {
-            error = failure(e.message, path: selection)
+            error = await failure(e.message, path: selection)
             return false
         } catch {
-            self.error = failure("Couldn't \(what): \(error)", path: selection)
+            self.error = await failure("Couldn't \(what): \(error)", path: selection)
             return false
         }
         revision = nil
