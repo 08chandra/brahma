@@ -33,7 +33,7 @@ import Foundation
     /// F7: the module's lowercase live symbols a migration could call without naming a capitalized type: free functions and
     /// top-level constants, and the members of the module's extensions on the allowed types (`Database`, `String`, …).
     static func liveLowercaseSymbols(_ files: [(path: String, text: String)]) -> Set<String> {
-        let decl = try! NSRegularExpression(pattern: #"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|private|fileprivate|nonisolated(?:\(unsafe\))?|static|mutating|@discardableResult)\s+)*(?:func|var|let)\s+([a-z_][A-Za-z0-9_]*)"#)
+        let decl = try! NSRegularExpression(pattern: #"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|private|fileprivate|nonisolated(?:\(unsafe\))?|static|class|final|mutating|@discardableResult)\s+)*(?:func|var|let)\s+([a-z_][A-Za-z0-9_]*)"#)
         let ext = try! NSRegularExpression(pattern: #"^(?:(?:public|internal|private|fileprivate)\s+)*extension\s+([A-Za-z_][A-Za-z0-9_]*)"#)
         var out: Set<String> = []
         for file in files where !URL(fileURLWithPath: file.path).lastPathComponent.hasPrefix("Migrations") {
@@ -58,16 +58,37 @@ import Foundation
         return out
     }
 
-    /// The lowercase identifiers `source`'s code calls or reads as a member: `name(` or `.name` (comments and literals removed).
+    /// The lowercase identifiers `source`'s code uses (comments and literals removed): every member `.name`, and every bare
+    /// `name` (a call `name(`, a trailing-closure call `name { }`, a reference `let f = name`) that the source does not declare
+    /// itself (`let`/`var`/`func`/`case` names, tuple bindings, `for` variables, closure and function parameters). An
+    /// argument label (`name:`) is not a use.
     static func lowercaseUses(_ source: String) -> Set<String> {
         let code = stripLiterals(Array(source))
-        let regex = try! NSRegularExpression(pattern: #"(?:\.\s*([a-z_][A-Za-z0-9_]*))|(?:\b([a-z_][A-Za-z0-9_]*)\s*\()"#)
         let ns = code as NSString
-        var out: Set<String> = []
-        for m in regex.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
-            for k in 1...2 where m.range(at: k).location != NSNotFound { out.insert(ns.substring(with: m.range(at: k))) }
+        let whole = NSRange(location: 0, length: ns.length)
+        func captures(_ pattern: String) -> [String] {
+            try! NSRegularExpression(pattern: pattern).matches(in: code, range: whole).compactMap { m in
+                m.range(at: 1).location == NSNotFound ? nil : ns.substring(with: m.range(at: 1))
+            }
         }
-        return out
+        let ident = #"[a-z_][A-Za-z0-9_]*"#
+        func identifiers(inList list: String) -> [String] {
+            list.split(separator: ",").compactMap { part in
+                // `label name: Type` / `name: Type` / `name`: the binding is the last word before any `:`.
+                let head = part.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+                let word = head.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).last.map(String.init) ?? ""
+                return word.range(of: "^" + ident + "$", options: .regularExpression) == nil ? nil : word
+            }
+        }
+        let members = Set(captures(#"\.\s*("# + ident + ")"))
+        let bare = Set(captures(#"(?<![.\w])("# + ident + #")\b(?!\s*:(?!:))"#))
+        var declared = Set(captures(#"\b(?:let|var|func|case)\s+("# + ident + ")"))
+        declared.formUnion(captures(#"\bfor\s+(?:case\s+)?(?:let\s+)?("# + ident + #")\s+in\b"#))
+        for list in captures(#"\b(?:let|var)\s*\(([^)]*)\)"#) + captures(#"\{\s*\(?([a-z_][A-Za-z0-9_,\s]*)\)?\s+in\b"#)
+            + captures(#"\bfunc\s+\w+\s*(?:<[^>]*>)?\(([^)]*)\)"#) {
+            declared.formUnion(identifiers(inList: list))
+        }
+        return members.union(bare.subtracting(declared))
     }
 
     /// `chars` with `//` and `/* */` comments and the text of `"…"` and `"""…"""` literals replaced by spaces.
@@ -149,9 +170,13 @@ import Foundation
             ("Sources/BrahmaCore/X.swift", """
                 func helper(_ x: Int) -> Int { x }
                 public let table = "t"
+                package func pkgHelper() {}
+                func closureHelper(_ body: () -> Int) -> Int { body() }
                 extension Database {
                     func liveInsert() throws {}
                     static func liveStatic() {}
+                    final func liveFinal() {}
+                    class func liveClass() {}
                 }
                 extension String {
                     var shouted: String { uppercased() }
@@ -163,9 +188,18 @@ import Foundation
             ("Sources/BrahmaCore/Store/Migrations+X.swift", "func migrationLocal() {}"),
         ]
         let live = Self.liveLowercaseSymbols(module)
-        #expect(live == ["helper", "table", "liveInsert", "liveStatic", "shouted"])
+        #expect(live == ["helper", "table", "pkgHelper", "closureHelper", "liveInsert", "liveStatic", "liveFinal", "liveClass", "shouted"])
         let migration = #"m.registerMigration("x") { db in try db.liveInsert(); _ = helper(1); _ = "a".shouted; _ = Database.liveStatic; try db.execute(sql: "helper(2)") }"#
         #expect(Self.lowercaseUses(migration).intersection(live) == ["liveInsert", "helper", "shouted", "liveStatic"])
+        // A trailing-closure call and a bare reference are uses too.
+        let more = #"m.registerMigration("y") { db in _ = closureHelper { 1 }; let f = pkgHelper; f() }"#
+        #expect(Self.lowercaseUses(more).intersection(live) == ["closureHelper", "pkgHelper"])
+        // A name the migration declares itself (a local, a parameter, a loop variable) or uses as a label is not live code.
+        let local = #"""
+            func copy(_ table: String, helper: Int) { _ = table; _ = helper }
+            m.registerMigration("z") { db in let liveFinal = 1; _ = liveFinal; for liveClass in [1] { _ = liveClass }; _ = f(table: 1) }
+            """#
+        #expect(Self.lowercaseUses(local).intersection(live).isEmpty, "\(Self.lowercaseUses(local).intersection(live))")
     }
 
     @Test func migrationIdentifiersAreUnique() throws {
