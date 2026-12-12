@@ -585,6 +585,15 @@ import GRDB
         #expect(try s.store.githubLogin(repo: "acme/app") == nil, "removed")
     }
 
+    /// Minor 4: the key and request id must be of the engine's shape to the very end — a trailing line break (which ICU's `$`
+    /// lets through) is refused, so nothing can ride along after it.
+    @Test func bodyRefusesATrailingLineBreak() {
+        #expect(IssueComment.body(kind: .pickedUp, key: "APP-1", prNumber: nil, requestId: "i1-picked-up") != nil)
+        #expect(IssueComment.body(kind: .pickedUp, key: "APP-1\n", prNumber: nil, requestId: "i1-picked-up") == nil)
+        #expect(IssueComment.body(kind: .pickedUp, key: "APP-1", prNumber: nil, requestId: "i1-picked-up\n") == nil)
+        #expect(IssueComment.body(kind: .prOpened, key: "APP-1\r\n", prNumber: 3, requestId: "i1-pr-3") == nil)
+    }
+
     /// Restore (Ruling 36: the persisted request ids): live wins, snapshot-only records are dropped.
     @Test func restoreKeepsTheLiveCommentRecords() throws {
         let env = try BackupEnv()

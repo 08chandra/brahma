@@ -75,7 +75,8 @@ public struct IssueComment: Codable, Equatable, Sendable, FetchableRecord, Persi
     /// The comment's whole text: the engine's sentence, a blank line, the marker. Nil — nothing is said — when the key or the
     /// request id is not of the engine's own shape (letters, digits and `-` only), so no other text can ever ride along.
     public static func body(kind: Kind, key: String, prNumber: Int?, requestId: String) -> String? {
-        let safe = "^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$"
+        // `\A`…`\z`: ICU's `$` also matches before a final line break, so `KEY\n` would pass a `^…$` check.
+        let safe = #"\A[A-Za-z0-9]+(-[A-Za-z0-9]+)*\z"#
         guard key.range(of: safe, options: .regularExpression) != nil, requestId.range(of: safe, options: .regularExpression) != nil else {
             return nil
         }
