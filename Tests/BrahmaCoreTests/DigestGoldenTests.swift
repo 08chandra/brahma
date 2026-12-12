@@ -340,3 +340,19 @@ import GRDB
         try Self.captureOrCompare("new-resources", TurnDigest.newResourcesBlock((1...7).map { "- F-\($0) \"doc \($0)\" · md" }) ?? "(nil)")
     }
 }
+
+extension DigestGoldenTests {
+    /// Spec §6.6.2: the role prompt is the cacheable prefix; its typed render (`RolePrompt.prompt`, the system prompt a turn
+    /// carries) matches the golden recorded before the migration byte for byte.
+    @Test func rolePromptByteIdentical() throws {
+        let f = try F()
+        let eng = try f.agent(f.eng)
+        for (name, prompt) in [("role-prompt", RolePrompt.prompt(agent: eng, company: f.company)),
+                               ("role-prompt-sandboxed", RolePrompt.prompt(agent: eng, company: f.company, sandboxed: true))] {
+            let golden = try Data(contentsOf: Self.goldenDirectory.appending(path: name + ".txt"))
+            #expect(f.normalize(prompt.text) == String(decoding: golden, as: UTF8.self), "\(name)")
+        }
+        let rules = try Data(contentsOf: Self.goldenDirectory.appending(path: "operating-rules.txt"))
+        #expect(PromptBuilder.literal(OperatingRules.rules).text == String(decoding: rules, as: UTF8.self))
+    }
+}
