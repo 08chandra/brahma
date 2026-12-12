@@ -57,6 +57,9 @@ public struct ItemRow: Equatable, Identifiable, Sendable {
     public var reviewFlags: [String]
     public var blockedReason: String?
     public var hasChildren: Bool
+    /// Task 10 fix round 1 (X8-51): the item is outside content (`WorkItem.untrustedMarker`: an untrusted import, or written
+    /// by a session that read outside content) — the row carries the EXTERNAL chip.
+    public var external: Bool = false
 }
 
 public enum ItemRows {
@@ -79,7 +82,7 @@ public enum ItemRows {
             intensityChip: item.intensity == .auto ? nil : IntensityText.title(item.intensity)
                 + (item.specConfirmedBy == nil ? " (unconfirmed)" : ""),
             intensity: item.intensity, unconfirmedNote: note, reviewFlags: item.reviewFlags, blockedReason: item.blockedReason,
-            hasChildren: hasChildren)
+            hasChildren: hasChildren, external: item.untrustedMarker != nil)
     }
 
     /// The backlog as a tree: a parent, then its children, each level by priority and creation. Done items are left out unless

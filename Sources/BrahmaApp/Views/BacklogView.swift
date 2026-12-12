@@ -114,6 +114,8 @@ struct BacklogView: View {
                     .font(row.hasChildren ? BrahmaTheme.bodyStrong : BrahmaTheme.body)
                     .foregroundStyle(row.status == .done ? BrahmaTheme.text2 : BrahmaTheme.text0)
                     .lineLimit(1)
+                // Task 10 fix round 1 (X8-51): outside content is marked on the row itself.
+                if row.external { ExternalChip(note: nil).fixedSize() }
                 if let chip = row.intensityChip {
                     if chip.contains("unconfirmed") { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
                 }
@@ -147,6 +149,8 @@ private struct ItemInspector: View {
     @State private var detail: ItemDetail?
     @State private var merge: ItemMergeDetail?
     @State private var prLines: ItemPRLines?
+    /// X8-51: the header's title through the stored-value gate, for the item it was read for (never another item's).
+    @State private var title: (key: String, text: String)?
     @State private var saving = false
 
     var body: some View {
@@ -176,6 +180,7 @@ private struct ItemInspector: View {
             detail = await model.itemDetail(key: item.key)
             merge = await model.itemMergeDetail(itemKey: item.key)
             prLines = await model.itemPRLines(itemKey: item.key)
+            title = await model.gatedItemTitle(itemKey: item.key).map { (item.key, $0) }
         }
         .onChange(of: model.work.latestRuns[item.id]?.status) {
             Task { detail = await model.itemDetail(key: item.key) }
@@ -190,7 +195,8 @@ private struct ItemInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 // Final wave B6 (item 18): the read view is shared with an item ref's body (which draws a gated copy).
-                ItemReadView(row: row, status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
+                // X8-51: the header title is the gated one (nothing until it is read).
+                ItemReadView(row: gatedRow(row), status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
                              merge: merge?.lines, pr: prLines)
                 Hairline()
                 moves
@@ -213,6 +219,13 @@ private struct ItemInspector: View {
             .padding(BrahmaTheme.spaceM)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// `row` with its title replaced by the gated title read for this item (empty until it is read).
+    private func gatedRow(_ row: ItemRow) -> ItemRow {
+        var shown = row
+        shown.title = title?.key == item.key ? title?.text ?? "" : ""
+        return shown
     }
 
     /// The form as the stored item would fill it in.

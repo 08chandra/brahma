@@ -54,6 +54,15 @@ extension AppModel {
         return GlobalSearch.TextGate(knownValues: known)
     }
 
+    /// Task 10 fix round 1 (X8-51): the item inspector's header title, through the stored-value gate — an imported title is
+    /// outside content. Withheld when it holds a stored value or the values can't be read (no principal, the vault unreadable);
+    /// nil without the item.
+    public func gatedItemTitle(itemKey: String) async -> String? {
+        guard let item = item(key: itemKey) else { return nil }
+        guard let gate = await cardGate() else { return RefBodies.withheldLine }
+        return gate.final(item.title, max: SafeTitle.max) ?? RefBodies.withheldLine
+    }
+
     /// The 3a item sheet's read view of item `itemId` (`ItemReadView`), gated.
     public func refItemCard(itemId: String) async -> RefItemCard? {
         guard let item = work.items.first(where: { $0.id == itemId }), let gate = await cardGate() else { return nil }
