@@ -328,6 +328,20 @@ enum QueryPlans {
         }
         #expect(tables.contains("turn"), "\(tables)")
         #expect(probe?.hasPrefix("5001 ") == true, "\(String(describing: probe))")
+        // DB1-R15: a later run checks every table too: another process makes optProbe stale again (25 times the rows).
+        do {
+            let other = try DatabaseQueue(path: path)
+            try other.write { db in
+                try db.execute(sql: """
+                    WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 125000) INSERT INTO optProbe SELECT n, n FROM c
+                    """)
+            }
+            try other.close()
+        }
+        try store.optimizeIfDue(now: Date(timeIntervalSince1970: 1_800_000_000 + Store.optimizeInterval))
+        let later = try store.writer.read { db in try String.fetchOne(db, sql: "SELECT stat FROM sqlite_stat1 WHERE idx = 'optProbe_x'") }
+        let rows = later?.split(separator: " ").first.flatMap { Int($0) } ?? 0
+        #expect(rows > 100_000, "\(String(describing: later))")
     }
 
     @Test func optimizeRunsOnceThenEverySixHours() throws {
