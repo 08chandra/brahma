@@ -594,6 +594,42 @@ import GRDB
         #expect(IssueComment.body(kind: .prOpened, key: "APP-1\r\n", prNumber: 3, requestId: "i1-pr-3") == nil)
     }
 
+    /// Minor 5: nothing is commented (or even recorded) while the company is paused; it resumes after. A company whose issue
+    /// link is Linear comments on no GitHub issue, even one an item names as its origin.
+    @Test func syncWaitsWhilePausedAndForALinearLink() async throws {
+        let s = try World()
+        let item = try s.start(try s.imported(7, "Paused"))
+        try s.sql("UPDATE company SET status = 'paused' WHERE id = ?", [s.company.id])
+        await s.sync()
+        #expect(s.posts().isEmpty && !s.github.requests.contains { $0.contains("/comments") })
+        #expect(try s.store.issueComments(itemId: item.id).isEmpty)
+        try s.sql("UPDATE company SET status = 'running' WHERE id = ?", [s.company.id])
+        await s.sync()
+        #expect(s.posts().count == 1 && s.comments(7).count == 1)
+
+        let l = try World(linked: false)
+        try l.store.setIssueLink(IssueLink(companyId: l.company.id, provider: .linear, target: "ENG"), by: .owner)
+        let linear = try l.start(try l.imported(7, "Linear-linked"))
+        await l.sync()
+        #expect(l.posts().isEmpty && !l.github.requests.contains { $0.contains("/comments") })
+        #expect(try l.store.issueComments(itemId: linear.id).isEmpty)
+    }
+
+    /// Minor 5 / Ruling X8-46: `carries` is the request's marker anywhere in a comment under the engine's login (an engine comment a
+    /// maintainer later added text to is still the engine's); the same text under another login, no author, no engine login, or
+    /// another request's marker with extra text, never is.
+    @Test func carriesMarkerWithExtraText() {
+        let comment = IssueComment(requestId: "i1-picked-up", companyId: "c", itemId: "i1", kind: .pickedUp, prNumber: nil, repo: "acme/app",
+                                   issueNumber: 7, body: "b", state: .sending, createdAt: Self.t0, updatedAt: Self.t0)
+        let text = "Edited by a maintainer.\n\n" + IssueComment.marker("i1-picked-up") + "\nand more after it"
+        #expect(PRLandingMachine.carries(GitHubIssueComment(id: 1, body: text, userLogin: "Brahma-Bot"), comment, engineLogin: "brahma-bot"))
+        #expect(!PRLandingMachine.carries(GitHubIssueComment(id: 1, body: text, userLogin: "mallory"), comment, engineLogin: "brahma-bot"))
+        #expect(!PRLandingMachine.carries(GitHubIssueComment(id: 1, body: text, userLogin: nil), comment, engineLogin: "brahma-bot"))
+        #expect(!PRLandingMachine.carries(GitHubIssueComment(id: 1, body: text, userLogin: "brahma-bot"), comment, engineLogin: ""))
+        let other = "prefix " + IssueComment.marker("i1-picked-up-2") + " suffix <!-- brahma:i1-picked-up"
+        #expect(!PRLandingMachine.carries(GitHubIssueComment(id: 1, body: other, userLogin: "brahma-bot"), comment, engineLogin: "brahma-bot"))
+    }
+
     /// Restore (Ruling 36: the persisted request ids): live wins, snapshot-only records are dropped.
     @Test func restoreKeepsTheLiveCommentRecords() throws {
         let env = try BackupEnv()
