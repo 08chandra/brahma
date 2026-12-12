@@ -10,6 +10,9 @@ struct BootError: Error {
     var message: String
     /// The first row of a failed `PRAGMA integrity_check`: the database was not opened (the view offers a restore).
     var integrityProblem: String? = nil
+    /// DB1-R16 wave: the database's schema is not this build's (a newer Brahma wrote it, or a migration is pending this process
+    /// does not run): the view offers to stop the agents another engine still runs (`EmergencyStop.signalWithoutDatabase`).
+    var schemaMismatch = false
 }
 
 /// What a successful boot produced: the model and the owner-key store resolved for this data home (the Keychain,
@@ -104,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) {
                 FileHandle.standardError.write(Data(($0 + "\n").utf8))
             }
-            let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir, migrations: .apply)
             // Owner writes from the app fail closed until the secrets are loaded: a non-interactive load now (it cannot prompt
             // or block on a dialog); the engine retries in the background, and the banner's Load secrets asks the owner.
             // `logFailures: false`: the engine logs failures and writes the hold notice; the banner reflects the store's state.
@@ -119,6 +122,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if !warnings.isEmpty { model.startupNotice = warnings.joined(separator: "; ") }
             return .success(Booted(model: model, ownerKeyStore: selection.store, secretVault: secrets.vault))
+        } catch let error as StoreError {
+            var mismatch = false
+            switch error {
+            case .newerSchema, .migrationPending: mismatch = true
+            default: break
+            }
+            return .failure(BootError(path: paths.database.path, message: "\(error)", schemaMismatch: mismatch))
         } catch {
             return .failure(BootError(path: paths.database.path, message: "\(error)"))
         }

@@ -238,7 +238,7 @@ import GRDB
     @Test func replayCLIOwnerOnly() throws {
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         try store.setOwnerTimeZone("UTC")
         let ceo = try store.hire(companyId: company.id, name: "ceo", role: "CEO", model: "sonnet")

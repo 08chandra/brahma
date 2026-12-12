@@ -298,19 +298,26 @@ public struct CompanyTools: Sendable {
         if name == "review" || name == "audit", try verdictTurn(name) {
             // S22: the verdict is exempt only when the session's every taint source is the relay of the work under this review
             // or audit; a flag file, a direct read or any other relay refuses it.
-            let flagged = taintFlag.map(TaintFlag.exists) ?? false
+            let flagged = taintFlag.map(TaintFlag.exists) ?? false || pendingTaint.map(TaintFlag.exists) ?? false
             let relayOnly = me.sessionTainted ? try verdictRelayOnly(name, me) : true
             if !flagged, relayOnly { return }
         }
-        let flagged = taintFlag.map(TaintFlag.exists) ?? false
+        // DB1-R16 wave: a post-tool hook that met a schema mismatch hands its source over in a pending file
+        // (`PendingTaint`) the engine absorbs only at turn end: until then it taints the session here too (fail closed).
+        let pending = pendingTaint.map(TaintFlag.exists) ?? false
+        let flagged = taintFlag.map(TaintFlag.exists) ?? false || pending
         guard me.sessionTainted || flagged else { return }
         do { try store.requestFreshSession(agentId: agentId) } catch {
             diagnostics("brahma mcp: could not request a fresh session for \(agentId): \(error)")
         }
         var source = me.sessionTainted ? (try? store.latestTaintSource(agentId: agentId)) ?? nil : nil
         if source == nil, flagged { source = taintFlag.flatMap(TaintFlag.source) }
+        if source == nil, pending { source = pendingTaint.flatMap { PendingTaint.sources($0).first } }
         throw ToolError(message: TaintPolicy.refusal(tool: name, source: source ?? "outside content"))
     }
+
+    /// `<home>/run/taint-pending/<agent>` (`PendingTaint`), next to the database.
+    var pendingTaint: URL? { store.dataHome.flatMap { PendingTaint.url(home: $0, agentId: agentId) } }
 
     /// Whether this server belongs to the turn kind whose verdict `name` is (S19): `review` on a review turn, `audit` on an audit
     /// turn, by the turn's own recorded kind as well as the server's credential. Without a turn (in-process tools) the

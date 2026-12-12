@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 #if canImport(Darwin)
 import Darwin
 #else
@@ -516,9 +517,96 @@ public enum TaintFlag {
     }
 }
 
+/// DB1-R11: `<home>/run/taint-pending/<agentId>`, the post-tool hook's one-shot hand-off when the database's schema is not its
+/// build's (`PostToolHook.Outcome.stoppedTurn`): the taint sources it could not record, one per line. Unlike `TaintFlag` it is not
+/// a sticky hook-error mark: the engine turns it into an ordinary `markTainted` with the real source at turn end
+/// (`Store.absorbPendingTaint`), and at engine start for one a crash left, then deletes it. It covers the tool calls the engine's
+/// stream does not show (a sub-agent's or workflow agent's). Owner-only (0700 directory, 0600 file), written atomically (a
+/// private temporary file renamed over it), never through a link.
+public enum PendingTaint {
+    public static func directory(home: URL) -> URL { home.appending(path: "run/taint-pending", directoryHint: .isDirectory) }
+
+    public static func url(home: URL, agentId: String) -> URL? {
+        guard TaintFlag.isSafeId(agentId) else { return nil }
+        return directory(home: home).appending(path: agentId, directoryHint: .notDirectory)
+    }
+
+    static let maxBytes = 4096
+
+    /// The sources the file holds (none when it is absent or unreadable; never through a link).
+    public static func sources(_ url: URL) -> [String] {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return [] }
+        defer { close(fd) }
+        var buf = [UInt8](repeating: 0, count: maxBytes)
+        let n = read(fd, &buf, buf.count)
+        guard n > 0 else { return [] }
+        return String(decoding: buf[0..<n], as: UTF8.self).split(separator: "\n")
+            .map { TaintPolicy.flat(String($0)).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// Adds `source` to the agent's file (a concurrent hook's write may be lost; the file still names a source). Returns whether
+    /// the file exists afterwards.
+    @discardableResult
+    public static func add(home: URL, agentId: String, source: String) -> Bool {
+        guard let url = url(home: home, agentId: agentId) else { return false }
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var lines = sources(url)
+        let line = TaintPolicy.flat(source).trimmingCharacters(in: .whitespaces)
+        if !line.isEmpty, !lines.contains(line) { lines.append(line) }
+        var bytes = Array(lines.joined(separator: "\n").utf8)
+        if bytes.count > maxBytes - 1 { bytes = Array(bytes.prefix(maxBytes - 1)) }
+        bytes.append(UInt8(ascii: "\n"))
+        let temp = dir.appending(path: ".\(agentId).\(UUID().uuidString)", directoryHint: .notDirectory)
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return false }
+        let written = bytes.withUnsafeBytes { Foundation.write(fd, $0.baseAddress, $0.count) }
+        close(fd)
+        guard written == bytes.count, rename(temp.path, url.path) == 0 else { unlink(temp.path); return false }
+        return true
+    }
+
+    public static func remove(_ url: URL) { unlink(url.path) }
+
+    /// The agent ids with a pending file under `home`.
+    public static func agentIds(home: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: directory(home: home).path)) ?? []).filter(TaintFlag.isSafeId)
+    }
+
+    /// How old a temporary file must be before `sweepTemporaries` deletes it (a live hook renames its own within moments).
+    static let temporaryAge: TimeInterval = 60
+
+    /// Engine start (DB1-R16 wave): deletes the `.<agent>.<uuid>` temporary files a hook killed between its write and its rename
+    /// left, once older than `temporaryAge` (never a link's target; nothing else in the directory). Returns their names.
+    @discardableResult
+    public static func sweepTemporaries(home: URL, now: Date = Date()) -> [String] {
+        let dir = directory(home: home)
+        var removed: [String] = []
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            guard name.hasPrefix("."), let dot = name.dropFirst().lastIndex(of: "."),
+                  TaintFlag.isSafeId(String(name[name.index(after: name.startIndex)..<dot])),
+                  UUID(uuidString: String(name[name.index(after: dot)...])) != nil else { continue }
+            let path = dir.appending(path: name).path
+            var st = stat()
+            guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
+                  now.timeIntervalSince1970 - Double(st.st_mtimespec.tv_sec) >= temporaryAge else { continue }
+            if unlink(path) == 0 { removed.append(name) }
+        }
+        return removed.sorted()
+    }
+}
+
+/// `Store.absorbPendingTaint`'s failures, one `<agent>: <error>` per file whose taint could not be recorded (its file is kept).
+public struct PendingTaintError: Error, CustomStringConvertible {
+    public var failures: [String]
+    public var description: String { failures.joined(separator: "; ") }
+}
+
 /// `brahma hook post-tool` (Task 10): the PostToolUse hook. It reads the hook input on stdin and records the taint its tool
 /// call carries (`TaintPolicy.source`). It refuses a foreign `--agent`. Any error (unreadable input, the database not reachable)
-/// fails closed: the flag file is written, then `markTainted(source: "hook-error")` is tried. The command always exits 0.
+/// fails closed: the flag file is written, then `markTainted(source: "hook-error")` is tried; but a schema that is not this
+/// build's stops the turn instead (`Outcome.stoppedTurn`). The command always exits 0.
 public enum PostToolHook {
     public enum Outcome: Equatable, Sendable {
         case clean
@@ -527,6 +615,55 @@ public enum PostToolHook {
         case refused(String)
         /// The flag file was written (and the database mark tried).
         case failedClosed(String)
+        /// DB1-R5: the database's schema is not this build's (a migration is pending that a hook may not run, or a newer build
+        /// wrote it): Brahma was updated under a running engine. Transient, not tampering: no flag file (it would taint the
+        /// agent's lab for good), but the turn stops (`output`) and the owner is told once (`schemaNotice`).
+        case stoppedTurn(String)
+    }
+
+    /// The hook's stdout for `outcome`: Claude Code's stop object for `.stoppedTurn` (the turn ends after this tool call,
+    /// before the model acts on what it read), nothing otherwise.
+    public static func output(_ outcome: Outcome) -> String? {
+        guard case .stoppedTurn(let why) = outcome else { return nil }
+        let value: JSONValue = .object(["continue": .bool(false), "stopReason": .string("Brahma: " + why)])
+        return (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The owner notice's title; one is raised per day at most while the mismatch lasts.
+    static let schemaNoticeTitle = "Relaunch Brahma: agent turns are being stopped"
+
+    /// The engine-written notice for a schema mismatch. Never more than one undelivered, or one a day.
+    static func schemaNotice(database: String, error: StoreError, now: Date) {
+        let cause: String
+        switch error {
+        case .migrationPending(let count):
+            cause = "Brahma was updated while its engine was running: the database still needs \(count) migration(s) that only "
+                + "the new Brahma makes"
+        case .newerSchema:
+            cause = "the database was written by a newer Brahma than the one running agent turns"
+        default: return
+        }
+        let body = cause + ", so the taint hook cannot record what agents' tool calls read. Each such turn is stopped after "
+            + "that call (nothing is marked tainted for good). Quit Brahma and open it again."
+        var config = Configuration()
+        config.busyMode = .timeout(2)
+        guard let queue = try? DatabaseQueue(path: database, configuration: config) else { return }
+        defer { try? queue.close() }
+        // DB1-R12: the database is not this build's schema, so never this build's record shape: explicit columns, only when the
+        // table and every one of them exist (a column a later migration added is left to its default).
+        try? queue.write { db in
+            guard try db.tableExists("ownerNotice") else { return }
+            let columns = Set(try db.columns(in: "ownerNotice").map(\.name))
+            guard columns.isSuperset(of: ["companyId", "kind", "urgency", "title", "body", "createdAt"]) else { return }
+            let undelivered = columns.contains("deliveredAt") ? "deliveredAt IS NULL OR " : ""
+            let recent = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM ownerNotice WHERE kind = ? AND title = ? AND (\(undelivered)createdAt >= ?)
+                """, arguments: [NoticeKind.system.rawValue, schemaNoticeTitle, now.addingTimeInterval(-86_400)]) ?? 0
+            guard recent == 0 else { return }
+            try db.execute(sql: """
+                INSERT INTO ownerNotice (companyId, kind, urgency, title, body, createdAt) VALUES (NULL, ?, ?, ?, ?, ?)
+                """, arguments: [NoticeKind.system.rawValue, NoticeUrgency.urgent.rawValue, schemaNoticeTitle, body, now])
+        }
     }
 
     /// Attempts at the database before failing closed (a busy or locked database is retried, M3), and the backoff between them.
@@ -540,7 +677,7 @@ public enum PostToolHook {
 
     public static func handle(stdin: Data, database: String, agentId: String, environment: [String: String],
                               now: Date = Store.now(),
-                              open: (String) throws -> Store = { try Store(path: $0) },
+                              open: (String) throws -> Store = { try Store(path: $0, migrations: .refuseIfPending) },
                               pause: (Double) -> Void = PostToolHook.awakePause) -> Outcome {
         guard TaintFlag.isSafeId(agentId) else { return .refused("--agent is not an agent id") }
         if let turnAgent = environment["BRAHMA_AGENT_ID"], turnAgent != agentId {
@@ -575,6 +712,25 @@ public enum PostToolHook {
                 guard let source else { return .clean }
                 try store.markTainted(agentId: agentId, source: source, now: now)
                 return .tainted(source)
+            } catch let error as StoreError {
+                switch error {
+                case .migrationPending, .newerSchema:
+                    // DB1-R11: this records nothing in the database and writes no sticky flag. Fail-closed rests on two things:
+                    // the engine's stream backup (`Orchestrator`, the `.toolCall` case of the turn's event loop: `markTainted` through
+                    // the engine's own open Store, or the flag file when that write fails) for the calls its stream shows, and the
+                    // one-shot `PendingTaint` file below for the ones it does not (a sub-agent's or workflow agent's), which the
+                    // engine turns into `markTainted` at turn end. Its source is classified without the database: an extension a
+                    // lookup would have cleared (`company:`) taints here (fail closed).
+                    // When the pending file cannot be written (an unwritable `run/taint-pending`), the sticky hook-error flag
+                    // is the last resort: it outlives the mismatch, but the source is never lost (DB1-R16 wave, fail closed).
+                    if let source = TaintPolicy.source(toolName: tool, toolInput: toolInput),
+                       !PendingTaint.add(home: home, agentId: agentId, source: source) {
+                        TaintFlag.write(home: home, agentId: agentId, source: TaintPolicy.hookErrorSource)
+                    }
+                    schemaNotice(database: database, error: error, now: now)
+                    return .stoppedTurn("\(error)")
+                default: lastError = error
+                }
             } catch { lastError = error }
         }
         return failClosed("the taint could not be recorded: \(lastError.map { "\($0)" } ?? "unknown")", nil)

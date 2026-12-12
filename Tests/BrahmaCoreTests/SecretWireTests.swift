@@ -723,11 +723,11 @@ private let rsa = "-----BEGIN RSA " + "PRIVATE KEY-----"
         let home = try tempDir()
         let path = home.appending(path: "brahma.sqlite").path
         let vault = MemoryVault()
-        let first = try Store(path: path)
+        let first = try Store(path: path, migrations: .apply)
         let company = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: home.appending(path: "ws"))
         try first.setSecret(companyId: company.id, name: "LOG_KEY", value: "log-key-value-12345", isTest: true, vault: vault)
         try first.close()
-        let reopened = try Store(path: path)
+        let reopened = try Store(path: path, migrations: .apply)
         #expect(reopened.secretsHeld)
         let log = home.appending(path: "check.log")
         try "env LOG_KEY=log-key-value-12345\n".write(to: log, atomically: true, encoding: .utf8)

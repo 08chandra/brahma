@@ -666,13 +666,13 @@ import GRDB
 
     @Test func crashRecoveryRequeues() async throws {
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
-        let first = try World(store: Store(path: path))
+        let first = try World(store: Store(path: path, migrations: .apply))
         let c = try first.company("Acme"); let ceo = try first.hire(c, "ceo")
         try first.dm(c, ceo)
         _ = try first.store.transition(agentId: ceo.id, to: .running)
         let stale = try first.store.startTurn(agentId: ceo.id, now: first.clock.now.addingTimeInterval(-60))
 
-        let w = try World(store: Store(path: path))
+        let w = try World(store: Store(path: path, migrations: .apply))
         try await w.orchestrator.start()
         #expect(try w.agent(ceo).state == .ready)
         #expect(try w.pending(ceo) == 1)

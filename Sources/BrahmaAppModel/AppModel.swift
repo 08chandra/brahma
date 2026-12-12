@@ -248,7 +248,7 @@ public final class AppModel {
     public func reopenStore() async {
         let (path, backupsDir, catalog) = (paths.database.path, paths.backupsDir, store.catalog)
         do {
-            let reopened = try await Task.detached { try Store(path: path, catalog: catalog, backupsDir: backupsDir) }.value
+            let reopened = try await Task.detached { try Store(path: path, catalog: catalog, backupsDir: backupsDir, migrations: .apply) }.value
             store = reopened
             // Anything built or installed over the closed store while it was away is dropped; the next ensure builds a
             // controller over `reopened`, its cursors at the restored database's maxima.

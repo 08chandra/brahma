@@ -12,6 +12,7 @@ struct StartupErrorView: View {
         case idle, working
         case restored(String)
         case failed(String)
+        case stopped(String)
     }
 
     var body: some View {
@@ -40,6 +41,9 @@ struct StartupErrorView: View {
                 case .failed(let message):
                     StatusChip(label: "restore failed", color: BrahmaTheme.danger)
                     Text(verbatim: message).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
+                case .stopped(let message):
+                    StatusChip(label: "agents stopped", color: BrahmaTheme.warning)
+                    Text(verbatim: message).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                 }
                 HStack {
                     Spacer()
@@ -51,6 +55,11 @@ struct StartupErrorView: View {
                         if error.integrityProblem != nil {
                             Button("Restore latest good backup…") { confirming = true }
                                 .buttonStyle(.brahmaPrimary)
+                                .disabled(phase == .working)
+                        }
+                        if error.schemaMismatch {
+                            Button("Stop agents") { stopAgents() }
+                                .buttonStyle(.brahma)
                                 .disabled(phase == .working)
                         }
                         Button("Quit") { NSApp.terminate(nil) }
@@ -87,6 +96,19 @@ struct StartupErrorView: View {
                 } catch { return .failed("\(error)") }
             }.value
             phase = result
+        }
+    }
+
+    /// DB1-R16 wave: the engine that holds the lock (another Brahma, `brahma run`) is asked to quit and every turn, check and
+    /// merge group it recorded is signalled. No stop can be recorded in a database this build cannot open.
+    private func stopAgents() {
+        phase = .working
+        let paths = BrahmaPaths.fromEnvironment()
+        Task {
+            let (signalled, engine) = await Task.detached { EmergencyStop.signalWithoutDatabase(paths: paths) }.value
+            let asked = engine.map { "Asked the running engine (pid \($0)) to quit. " } ?? "No running engine found. "
+            phase = .stopped(asked + "Signalled \(signalled.terminated.count) turn, check or merge process group(s). "
+                             + "Nothing keeps them stopped: open the Brahma build that matches this database to stop for good.")
         }
     }
 

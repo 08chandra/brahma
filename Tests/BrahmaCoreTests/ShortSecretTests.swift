@@ -206,7 +206,7 @@ import GRDB
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         let acme = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let vault = MemoryVault()
         let long = "zq8-plain-" + "token-91"

@@ -42,7 +42,7 @@ import Glibc
             let data = root.appending(path: "data", directoryHint: .isDirectory)
             hostRoot = root.appending(path: "host", directoryHint: .isDirectory)
             for dir in [data, hostRoot] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-            let store = try Store(path: data.appending(path: "brahma.sqlite").path)
+            let store = try Store(path: data.appending(path: "brahma.sqlite").path, migrations: .apply)
             var fake = FakeHostingAdapter(tokenSecret: "CLOUDFLARE_API_TOKEN", server: ReleaseExecutorTests.site, hostRoot: hostRoot)
             configure(&fake)
             self.fake = fake

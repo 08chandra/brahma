@@ -28,7 +28,7 @@ import GRDB
             for dir in [userHome, paths.home, paths.workspaces] {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             }
-            store = try Store(path: paths.database.path)
+            store = try Store(path: paths.database.path, migrations: .apply)
             company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             holder = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
             reviewer = try store.hire(companyId: company.id, name: "rev-1", role: "engineer", model: "sonnet")

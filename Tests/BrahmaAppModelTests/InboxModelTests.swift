@@ -348,7 +348,7 @@ import GRDB
     @Test func setAutonomyKeepsFreshFields() async throws {
         let w = try await WorkWorld.make()
         // Another process (the CLI) changes the mode after the app's last snapshot.
-        let other = try Store(path: w.paths.database.path)
+        let other = try Store(path: w.paths.database.path, migrations: .apply)
         try other.updateCompany(id: w.company.id) { $0.usageMode = .max; $0.priorityWeight = 7 }
         #expect(w.model.selectedCompany?.company.usageMode == .balanced)
         await w.model.setAutonomy(.auto)

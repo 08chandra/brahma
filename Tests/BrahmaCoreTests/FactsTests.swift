@@ -279,7 +279,7 @@ import GRDB
         #expect(empty.status == 0, "\(empty.stderr)"); #expect(empty.stdout == "(no outcome facts yet)\n")
         #expect(try brahma(["items", "add", "Acme", "--title", "Parser", "--check", "true", "--ready"], home: home).status == 0)
         #expect(try brahma(["items", "add", "Acme", "--title", "Lexer", "--check", "true", "--ready"], home: home).status == 0)
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let eng = try #require(try store.agents(companyId: company.id).first { $0.name == "eng-1" })
         try store.writer.write { db in

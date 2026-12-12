@@ -123,7 +123,7 @@ public final class EngineHost {
         }
         let acquired: OrchestratorLock
         do {
-            acquired = try OrchestratorLock.acquire(paths: paths)
+            acquired = try OrchestratorLock.acquire(paths: paths, engine: true)
         } catch OrchestratorLockError.alreadyRunning {
             status = .external
             return

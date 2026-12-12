@@ -663,7 +663,7 @@ func refusal(_ body: () throws -> Any) -> String? {
     @Test func ownerOnlyCLI() throws {
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let eng = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
         _ = try store.requestAccess(companyId: company.id, agentId: eng.id, kind: .webDomain, value: "docs.example.com",
@@ -702,7 +702,7 @@ func refusal(_ body: () throws -> Any) -> String? {
         #expect(presets.status == 0 && presets.stdout.contains("readonly-web-engineers") && presets.stdout.contains("off"), "\(presets.stderr)")
         #expect(try runBrahma(["presets", "acme", "enable", "readonly-web-engineers"], home: home.url).status == 0)
         #expect(try runBrahma(["presets", "acme", "enable", "everything"], home: home.url).status != 0)
-        let on = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let on = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         #expect(try on.enabledPresets(companyId: company.id) == [.readOnlyWebForEngineers])
         try on.close()
     }

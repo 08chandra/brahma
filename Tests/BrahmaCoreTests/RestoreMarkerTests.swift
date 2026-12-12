@@ -46,7 +46,7 @@ import GRDB
         let snapshot = try service.snapshot(reason: .manual)
         try env.store.close()
         _ = try service.restore(try service.planRestore(snapshot: snapshot))
-        let store = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let store = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         // A restore leaves the engine stopped (final review I3) and the re-adoption waits for the resume: the owner resumes.
         #expect(try store.engineStopped()?.by == "restore")
         try store.resumeAfterStop(now: Date())
@@ -281,7 +281,7 @@ import GRDB
         #expect(throws: RestoreError.self) { try service.restore(plan) }
         let marker = BackupService.restoreMarker(paths: env.paths)
         let nonce = try markerNonce(marker)
-        let store = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let store = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let row = try #require(try restoreRow(store, nonce))
         #expect(row["consumedAt"] as Date? == nil)
     }
@@ -333,7 +333,7 @@ import GRDB
         try FileManager.default.createDirectory(at: marker.appending(path: "blocker"), withIntermediateDirectories: true)
         let plan = try service.planRestore(snapshot: snapshot)
         #expect(throws: RestoreError.self) { try service.restore(plan) }
-        let store = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let store = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let rows = try store.writer.read { db in try Row.fetchAll(db, sql: "SELECT nonce, consumedAt FROM restoreEvent") }
         #expect(rows.count == 1)
         #expect(rows.allSatisfy { ($0["consumedAt"] as Date?) != nil }, "a nonce nobody can use must not stay valid")

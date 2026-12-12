@@ -40,7 +40,7 @@ import Glibc
             let root = try tempDir()
             let data = root.appending(path: "data", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-            let store = try Store(path: data.appending(path: "brahma.sqlite").path)
+            let store = try Store(path: data.appending(path: "brahma.sqlite").path, migrations: .apply)
             sandbox = FakeSandbox()
             unsandboxed = FakeSandbox()
             self.http = http

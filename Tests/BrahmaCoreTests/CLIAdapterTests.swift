@@ -141,7 +141,7 @@ import Foundation
         let root = try tempDir()
         let data = root.appending(path: "data", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-        let store = try Store(path: data.appending(path: "brahma.sqlite").path)
+        let store = try Store(path: data.appending(path: "brahma.sqlite").path, migrations: .apply)
         let sandbox = FakeSandbox()
         let deps = PreviewDependencies.fake(sandbox: sandbox)
         let w = try World(store: store, previewDeps: deps)

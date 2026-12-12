@@ -84,7 +84,7 @@ import GRDB
         let acme: Company
         let snapshot: URL
         do {
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             acme = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             snapshot = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
             try store.close()
@@ -147,7 +147,7 @@ import GRDB
         #expect(!FileManager.default.fileExists(atPath: env.paths.database.path + ".restoring"))
         #expect(!FileManager.default.fileExists(atPath: env.paths.database.path + "-wal"))
         // And the restored database opens, migrated, as a normal store.
-        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try reopened.companies().map(\.name) == ["Acme"])
     }
 
@@ -163,7 +163,7 @@ import GRDB
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         #expect(outcome.warnings.isEmpty)
-        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         // Messages written before the snapshot are found by full-text search after the restore ...
         #expect(try reopened.searchMessages(companyId: acme.id, query: "zebra").map(\.text) == ["findable zebra message"])
         // ... and the index agrees with the table.
@@ -248,7 +248,7 @@ import GRDB
         #expect(afterPurge == gone, "\(afterPurge)")
         try store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let afterRestore = try state(restored)
         #expect(afterRestore == gone, "after the restore: \(afterRestore)")
         // The purged resource reads as purged through the owner's own target lookup; the restore note counts what it redid and
@@ -291,7 +291,7 @@ import GRDB
         #expect(!FileManager.default.fileExists(atPath: onDisk.path), "the restore removed the restored bytes again")
         #expect(!outcome.warnings.contains { $0.contains("could not remove") }, "\(outcome.warnings)")
         #expect(outcome.warnings.contains { $0.contains("redacted spelling") }, "no vault at hand: the residual is named: \(outcome.warnings)")
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.writer.read { db in try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM resource WHERE id = ?", arguments: [r.id]) } == true)
         // Fix round 1, I-2: the persisted restore note states what happened after the removal ran — the files were removed; no
         // claim is made before the removal, and a failure or a skipped removal would be named there.
@@ -379,7 +379,7 @@ import GRDB
         guard case .nonce(let nonce) = RestoreMarker.read(marker) else {
             Issue.record("no restore marker: \(RestoreMarker.read(marker))"); return
         }
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let row = try #require(try restored.writer.read { db in try Row.fetchOne(db, sql: "SELECT * FROM restoreEvent WHERE nonce = ?", arguments: [nonce]) })
         #expect(row["consumedAt"] as Date? == nil)
         #expect(try restored.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM restoreMain WHERE nonce = ?", arguments: [nonce]) } == 1)
@@ -427,7 +427,7 @@ import GRDB
         #expect(try redactor.redact("x \(value) y") == "x [redacted PAY_TOKEN] y")
         #expect(redactor.skipped == ["GHOST_KEY (Acme)"])
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot), redactor: redactor)
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let after = try activity(restored)
         #expect(after == "Added F-1 [purged F-1] to the library", "\(String(describing: after))")
         #expect(!outcome.warnings.contains { $0.contains("redacted spelling") }, "\(outcome.warnings)")
@@ -459,7 +459,7 @@ import GRDB
         try env.store.writer.write { try $0.execute(sql: "UPDATE agent SET fullReview = 0 WHERE id = ?", arguments: [qa.id]) }
         try env.store.close()
         _ = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.taintHeldCompanies() == [acme.id])
         #expect(try restored.taintHolds().map(\.turnId).sorted() == ["t-new", "t-old"], "both holds stand: the live one is carried, the snapshot's stays")
         let marks = try restored.writer.read { db in
@@ -505,7 +505,7 @@ import GRDB
         func restore() throws -> (Store, RestoreOutcome) {
             try env.store.close()
             let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-            return (try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir), outcome)
+            return (try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply), outcome)
         }
 
         func grant(_ store: Store, _ g: Grant) throws -> Grant {
@@ -560,7 +560,7 @@ import GRDB
         let snapshot = try service.snapshot(reason: .manual)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let r2 = try #require(try restored.release(companyId: acme.id, ref: "R-2"))
         #expect(r2.status == .cancelled)
         #expect(r2.failedReason == "restored from backup; propose again")
@@ -603,7 +603,7 @@ import GRDB
         let snapshot = try service.snapshot(reason: .manual)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let r2 = try #require(try restored.release(companyId: acme.id, ref: "R-2"))
         #expect(r2.rollbackStatus == nil, "a rollback requested in the snapshot is still \(r2.rollbackStatus?.rawValue ?? "")")
         #expect(r2.rollbackRequestedAt == nil)
@@ -707,7 +707,7 @@ import GRDB
         #expect(try env.store.grants(companyId: acme.id).isEmpty)
         try env.store.close()
         _ = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         // The restored database's own clocks say both are live again; the restore revoked them.
         #expect(try restored.grants(companyId: acme.id).isEmpty, "a grant that ended after the snapshot is live again")
         for g in [timed, sprintBound] {
@@ -744,7 +744,7 @@ import GRDB
         try env.store.updateSandbox(companyId: acme.id, SandboxPatch(profile: .sandboxed), userHome: try tempDir())
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.company(id: acme.id)?.permissionProfile == .sandboxed, "the restore widened the profile back to Full")
         #expect(outcome.warnings.contains { $0.contains("Acme: profile kept at sandboxed (the snapshot had full)") }, "\(outcome.warnings)")
         #expect(try restored.engineStopped()?.note?.contains("profile kept at sandboxed") == true)
@@ -761,7 +761,7 @@ import GRDB
         try env.store.setAutonomy(companyId: acme.id, .important, owner: .test)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.company(id: acme.id)?.autonomy == .important, "the restore loosened autonomy back to auto")
         #expect(outcome.warnings.contains { $0.contains("Acme: autonomy kept at important (the snapshot had auto)") }, "\(outcome.warnings)")
         let alert = try #require(try restored.asks(companyId: acme.id).first {
@@ -788,7 +788,7 @@ import GRDB
             if ownerWide { try env.store.setAutoMerge(false) } else { try env.store.setAutoMergeSmall(companyId: acme.id, false) }
             try env.store.close()
             let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-            let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+            let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
             let after = try #require(try restored.workItem(id: item.id))
             #expect(!after.autoApproved, "an auto-approval from the snapshot survived (owner-wide: \(ownerWide))")
             #expect(after.mergeState == MergeState.none)
@@ -810,7 +810,7 @@ import GRDB
         try env.store.setAutoMergePaths(["docs/**"])
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let stored = try restored.writer.read { db in try String.fetchOne(db, sql: "SELECT autoMergePaths FROM ownerSettings WHERE id = 1") }
         #expect(stored.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } == ["docs/**"], "\(stored ?? "nil")")
         #expect(outcome.warnings.contains { $0.contains("owner-wide auto-merge folders kept at docs/** (the snapshot had docs/**, tests/**)") },
@@ -831,7 +831,7 @@ import GRDB
         try env.store.setAutonomy(companyId: acme.id, .auto, owner: .test)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.company(id: acme.id)?.autonomy == .everything)
         #expect(!outcome.warnings.contains { $0.contains("autonomy") }, "\(outcome.warnings)")
     }
@@ -845,7 +845,7 @@ import GRDB
         try Data(repeating: 0x5a, count: 8192).write(to: f.env.paths.database)
         let outcome = try f.service.restore(try f.service.planRestore(snapshot: f.snapshot))
         #expect(outcome.warnings.contains { $0.contains("could not be read") }, "\(outcome.warnings)")
-        let restored = try Store(path: f.env.paths.database.path, backupsDir: f.env.paths.backupsDir)
+        let restored = try Store(path: f.env.paths.database.path, backupsDir: f.env.paths.backupsDir, migrations: .apply)
         #expect(try restored.engineStopped() != nil)
         #expect(try restored.grants(companyId: f.acme.id).isEmpty, "a grant stayed live")
         #expect(try f.grant(restored, f.always).revokedBy == "restore")
@@ -945,7 +945,7 @@ import GRDB
             for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: env.paths.database.path + suffix) }
             try Data(repeating: 0x5a, count: 8192).write(to: env.paths.database)
             _ = try service.restore(try service.planRestore(snapshot: snapshot))
-            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         }
 
         /// Edits the snapshot file itself (an older or damaged backup).
@@ -959,7 +959,7 @@ import GRDB
         func restore(_ snapshot: URL) throws -> Store {
             try env.store.close()
             _ = try service.restore(try service.planRestore(snapshot: snapshot))
-            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         }
     }
 
@@ -1203,7 +1203,7 @@ import GRDB
         for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: w.env.paths.database.path + suffix) }
         try Data(repeating: 0x5a, count: 8192).write(to: w.env.paths.database)
         _ = try w.service.restore(try w.service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir)
+        let restored = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir, migrations: .apply)
         #expect(try w.tainted(restored, "commit:\(sha)"), "a commit of an item reads clean though its taint record was lost")
         #expect(try w.tainted(restored, "\(item.key):diff"))
     }
@@ -1460,7 +1460,7 @@ import GRDB
         } != nil, "the first restore did not list X under its epoch")
         try first.close()
         _ = try w.service.restore(try w.service.planRestore(snapshot: s1))
-        let second = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir)
+        let second = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir, migrations: .apply)
         let row = try #require(try second.writer.read { db in
             try Row.fetchOne(db, sql: "SELECT restoreEpoch, source FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, x])
         })
@@ -1479,7 +1479,7 @@ import GRDB
         let home = try OwnerTestHome(initOwner: initOwner)
         let paths = ownerPaths(home.url)
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let sha = String(repeating: "d4", count: 20)
         try store.writer.write { db in
@@ -1495,7 +1495,7 @@ import GRDB
 
     private func epochState(_ home: OwnerTestHome, _ company: Company, _ sha: String) throws -> (epochCleared: String?, commitCleared: String?, commitTainted: Bool, otherTainted: Bool) {
         let paths = ownerPaths(home.url)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         defer { try? store.close() }
         let (epoch, commit) = try store.writer.read { db in
             (try String.fetchOne(db, sql: "SELECT clearedBy FROM restoreEpoch WHERE id = 'epoch-1'"),
@@ -1532,7 +1532,7 @@ import GRDB
         #expect(after.epochCleared == "owner" && after.commitCleared == "owner")
         #expect(!after.commitTainted && !after.otherTainted, "refs still read tainted after the owner's vouch")
         let paths = ownerPaths(h.home.url)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         defer { try? store.close() }
         let (clears, lines) = try store.writer.read { db in
             (try String.fetchAll(db, sql: "SELECT subject FROM taintOrder WHERE companyId = ? AND kind = 'clear'", arguments: [h.company.id]),

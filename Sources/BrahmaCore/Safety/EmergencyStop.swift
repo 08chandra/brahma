@@ -191,6 +191,21 @@ public enum EmergencyStop {
         signalGroups(engineGroups(store: store, paths: paths), grace: grace)
     }
 
+    /// DB1-R16 wave: the stop when the database cannot be opened (a newer build's schema, or a migration this process may not
+    /// run): no stop row can be written, so nothing keeps the engine from scheduling again. The engine that holds the lock
+    /// (`OrchestratorLock.holder`: pid and start time recorded, never this process) is sent SIGTERM, its graceful quit (it
+    /// kills and records its turns and stops its previews); then the turn leaders the runner recorded
+    /// (`Store.recordedTurnLeaders`) and the check and merge groups (`ChildGroups`) are signalled as `signalEngineGroups`
+    /// does. Previews are recorded only in the database: the engine's quit stops them. Blocking.
+    public static func signalWithoutDatabase(paths: BrahmaPaths, grace: TimeInterval = grace,
+                                             signalEngine: (Int32, Int32) -> Int32 = { kill($0, $1) })
+        -> (groups: Signalled, engine: Int32?) {
+        var engine: Int32?
+        if let pid = OrchestratorLock.holder(paths: paths), pid != getpid(), signalEngine(pid, SIGTERM) == 0 { engine = pid }
+        let groups = Store.recordedTurnLeaders(paths: paths).union(ChildGroups.liveLeaders(in: ChildGroups.directory(runDir: paths.runDir)))
+        return (signalGroups(groups, grace: grace), engine)
+    }
+
     /// The groups of the preview servers recorded `building`, `starting` or `running`, each only while its pid still leads
     /// its own group of ours with exactly the start time recorded at the spawn (`PreviewRunner.orphanGroup`, final review
     /// I2): a recycled pid, or a record without a start (an older engine's), is never signalled. What reaches previews when

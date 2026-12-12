@@ -146,7 +146,7 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
         let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
-        let store = try Store(path: home.appending(path: "home/brahma.sqlite").path)
+        let store = try Store(path: home.appending(path: "home/brahma.sqlite").path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let ws = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let recorded = try #require(company.mainCommit)
@@ -358,7 +358,7 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g"], home: home).status == 0)
         #expect(try brahma(["sprint", "Acme"], home: home).stdout == "(no open sprint)\n")
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let c = try #require(try store.companies().first)
         let ceo = try #require(try store.agent(companyId: c.id, name: "ceo"))
         let a = try store.createWorkItem(companyId: c.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Login"))
@@ -391,7 +391,7 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         #expect(clean.contains("option 1: Safe[2J")); #expect(!clean.contains("\u{1B}")); #expect(!clean.contains("\u{07}"))
         // ...and the CLI sanitises again, even for a row written behind the store's back.
         let paths = ownerPaths(home)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         try store.writer.write { db in
             try db.execute(sql: "UPDATE ask SET payload = REPLACE(payload, '\"Plain\"', '\"Evil\\u001b[2J\\u0007\\nforged\"')")
         }
@@ -629,7 +629,7 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
     private func seedTurn(_ home: URL) throws -> (paths: BrahmaPaths, company: Company, agent: Agent, turn: Turn, token: String, store: Store) {
         let paths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let agent = try store.hire(companyId: company.id, name: "ceo", role: "ceo", model: "sonnet")
         _ = try store.transition(agentId: agent.id, to: .ready)

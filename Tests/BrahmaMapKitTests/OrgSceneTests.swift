@@ -555,7 +555,7 @@ import AppKit
 
         // From a live company: an org vacancy offers Fill… and Remove vacancy; a provider's seat and any hit on the demo offer nothing.
         let dir = try tempDir()
-        let store = try Store(path: dir.appending(path: "brahma.db").path)
+        let store = try Store(path: dir.appending(path: "brahma.db").path, migrations: .apply)
         let workspaces = try tempDir().appending(path: "workspaces", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: workspaces, withIntermediateDirectories: true)
         let company = try store.createCompany(name: "Acme", goal: "Build", workspacesRoot: workspaces)

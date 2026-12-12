@@ -25,7 +25,7 @@ import GRDB
             root = try tempDir()
             paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
             try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-            store = try Store(path: paths.database.path)
+            store = try Store(path: paths.database.path, migrations: .apply)
             company = try store.createCompany(name: "Probe Co", goal: "provider probe", workspacesRoot: paths.workspaces)
             vault = MemoryVault()
             sandbox = FakeSandbox()

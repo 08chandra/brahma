@@ -108,7 +108,7 @@ import GRDB
     @Test func redactorReloadsOnSecretChange() async throws {
         let dir = try tempDir()
         let path = dir.appending(path: "brahma.sqlite").path
-        let engine = try Store(path: path), other = try Store(path: path)
+        let engine = try Store(path: path, migrations: .apply), other = try Store(path: path, migrations: .apply)
         let company = try engine.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
         let vault = MemoryVault()
         let paths = BrahmaPaths(home: dir.appending(path: "home"), workspaces: dir.appending(path: "ws"))

@@ -71,7 +71,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         var company = try store.createCompany(name: "Smoke", goal: "Exchange a ping and a pong.", workspacesRoot: paths.workspaces)
         // Weekly pacing depends on the real account's usage and can park bob; a negative reserve switches it off for this test.
         company.ownerReserve = -1
@@ -137,7 +137,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let marker = "IMPORT-MARKER-\(UUID().uuidString)"
         let source = root.appending(path: "source", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -250,7 +250,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let mcp = try brahmaExecutable()
         let runner = ClaudeProcessRunner(maxTurnDuration: .seconds(150))
 
@@ -337,7 +337,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         try store.setPlanTier(.max5x)
         let mcp = try brahmaExecutable()
         let runner = ClaudeProcessRunner(maxTurnDuration: .seconds(150))
@@ -542,7 +542,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         try store.setPlanTier(.max5x)
         let secretVault = MemoryVault()
         let mcp = try brahmaExecutable()
@@ -776,7 +776,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let watchdog = Self.startWatchdog(monitor: monitor, store: store, root: root)
         defer { watchdog.cancel() }
         try store.setPlanTier(.max5x)

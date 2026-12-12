@@ -334,6 +334,29 @@ extension Store {
         }
     }
 
+    /// DB1-R11: the post-tool hook's `PendingTaint` file (a schema mismatch kept it from the database) becomes an ordinary
+    /// `markTainted` per source, then is deleted. `agentId` nil: every file under `home` (engine start, what a crash left). A file
+    /// whose agent is gone is deleted; one whose mark could not be written is kept, and the loop goes on to the next file (DB1-R16
+    /// wave): every failure is thrown together at the end (`PendingTaintError`), for the caller's log.
+    public func absorbPendingTaint(home: URL, agentId: String? = nil, now: Date = Store.now()) throws {
+        var failures: [String] = []
+        for id in agentId.map({ [$0] }) ?? PendingTaint.agentIds(home: home) {
+            guard let url = PendingTaint.url(home: home, agentId: id), TaintFlag.exists(url) else { continue }
+            let sources = PendingTaint.sources(url)
+            do {
+                for source in sources.isEmpty ? [TaintPolicy.hookErrorSource] : sources {
+                    try markTainted(agentId: id, source: source, now: now)
+                }
+            } catch StoreError.notFound {
+            } catch {
+                failures.append("\(id): \(error)")
+                continue
+            }
+            PendingTaint.remove(url)
+        }
+        if !failures.isEmpty { throw PendingTaintError(failures: failures) }
+    }
+
     /// Engine start (10b, I2): a flag file a crash left marks its agent's lab.
     public func markLabsForTaintFlags(home: URL, now: Date = Store.now()) throws {
         let dir = home.appending(path: "run/taint", directoryHint: .isDirectory)

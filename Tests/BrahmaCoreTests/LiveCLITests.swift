@@ -39,7 +39,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             owner = try OwnerTestHome()
             let made = try brahma(["company", "create", "Acme", "--goal", "g"], home: owner.url)
             #expect(made.status == 0, "\(made.stderr)")
-            store = try Store(path: ownerPaths(owner.url).database.path)
+            store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
             company = try #require(try store.companies().first)
             agent = try #require(try store.agents(companyId: company.id).first)
         }
@@ -155,7 +155,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         try run(["company", "create", "Initech", "--goal", "Build a habit tracker", "--agents", "12"])
         try run(["items", "add", "Initech", "--type", "epic", "--title", "Streaks"])
         try run(["items", "add", "Initech", "--type", "task", "--title", "Streak counter", "--parent", "INITE-1"])
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let ws = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         try "<!doctype html><title>Habit tracker</title><h1>Habit tracker</h1>\n".write(to: ws.appending(path: "index.html"),
@@ -238,7 +238,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(made.status == 0, "\(made.stderr)")
         #expect(made.stdout == "Created Lumen with 4 agents. Do Inbox task A-1 (hosting account) now; approve the brief and the deploy when they arrive.\n",
                 "\(made.stdout)")
-        let store = try Store(path: ownerPaths(owner.url).database.path)
+        let store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         #expect(company.name == "Lumen")
         #expect(company.goal == "A one-page waitlist site for Lumen: a headline, three benefits and an email field that thanks the visitor (no backend yet).")

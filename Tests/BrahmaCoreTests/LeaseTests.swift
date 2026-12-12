@@ -142,7 +142,7 @@ import GRDB
 
     @Test func singleWriterUnderConcurrentClaims() throws {
         let dir = try tempDir()
-        let store = try Store(path: dir.appending(path: "t.sqlite").path)
+        let store = try Store(path: dir.appending(path: "t.sqlite").path, migrations: .apply)
         let l = try L(store: store)
         let extra = try (0..<6).map { try l.world.hire(l.company, "w-\($0)", role: "engineer") }
         let agents = [l.eng, l.eng2, l.rev] + extra

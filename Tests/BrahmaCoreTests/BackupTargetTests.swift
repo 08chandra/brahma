@@ -76,7 +76,7 @@ import GRDB
         #expect(protected == [drive.resolvingSymlinksInPath().standardizedFileURL])
         #expect(!protected.contains { $0.path == link.path })
         // Stored in the database, so a fresh Store sees it.
-        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(BackupTargets.protectedFolders(store: reopened) == protected)
         #expect(try reopened.backupTargets() == [valid, .rclone(remote: "secret")])
         // Seatbelt-sandboxed checks: the baseline of every run protects the folder target and a folder WAL replica.
@@ -468,7 +468,7 @@ import GRDB
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
         let start = Date(timeIntervalSince1970: 1_781_107_200)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         try store.setWALShipping(WALShippingConfig(replica: try folder("wal").path))
         var service = BackupService(paths: paths, writer: store.writer)
@@ -491,7 +491,7 @@ import GRDB
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
         let start = Date(timeIntervalSince1970: 1_781_107_200)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         try store.setWALShipping(WALShippingConfig(replica: try folder("wal").path))
         var service = BackupService(paths: paths, writer: store.writer)

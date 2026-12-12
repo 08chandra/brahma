@@ -44,7 +44,7 @@ import GRDB
     @Test(.timeLimit(.minutes(2))) func childOfFakeTurnIsRefused() async throws {
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let agent = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "haiku")
         func network(recordTurn: Bool) throws -> (status: Int32, stderr: String) {

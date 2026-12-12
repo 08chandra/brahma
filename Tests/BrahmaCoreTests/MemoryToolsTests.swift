@@ -544,7 +544,7 @@ import BrahmaKeychain
         let owner = try OwnerTestHome()
         let paths = ownerPaths(owner.url)
         do {
-            let store = try Store(path: paths.database.path)
+            let store = try Store(path: paths.database.path, migrations: .apply)
             // No secret: the CLI's file store holds none, so its redactor loads with nothing to hold.
             let w = try W(store: store, secret: false)
             #expect(w.remember(w.eng1, "The osprey queue drains at noon", ["scope": .string("company")]).ok)
@@ -576,7 +576,7 @@ import BrahmaKeychain
         #expect(inherit.status == 0, "\(inherit.stderr)"); #expect(inherit.stdout.contains("copied 1"), "\(inherit.stdout)")
         let bad = try memoryCLI(["memory", "Acme", "frobnicate"], home: owner.url)
         #expect(bad.status != 0)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let entries = try store.memoryEntries(companyId: try #require(try store.companies().first).id,
                                               filter: MemoryEntryFilter(includeRemoved: true))
         #expect(entries.first { $0.number == 1 }?.purgedAt != nil)

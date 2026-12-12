@@ -54,7 +54,7 @@ import GRDB
                 """)
         }
         try pool.close()
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         let backups = BackupService(paths: paths, writer: store.writer).list().filter { $0.reason == .preMigration }
         #expect(backups.count == 1)
         let backup = try #require(backups.first)
@@ -72,9 +72,9 @@ import GRDB
         let root = try tempDir()
         let paths = ownerPaths(root)
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let first = try Store(path: paths.database.path, backupsDir: paths.backupsDir)       // a new database: nothing to protect
+        let first = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)       // a new database: nothing to protect
         try first.close()
-        let second = try Store(path: paths.database.path, backupsDir: paths.backupsDir)      // nothing pending
+        let second = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)      // nothing pending
         #expect(BackupService(paths: paths, writer: second.writer).list().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: paths.dbBackups.path))
     }

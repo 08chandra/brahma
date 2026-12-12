@@ -16,7 +16,7 @@ import GRDB
             let root = try tempDir()
             paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
             try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-            store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             let now = Date(timeIntervalSince1970: 1_781_107_000)
             resource = Resource(companyId: company.id, number: 1, kind: .file, displayName: "notes.md", ext: "md", fileKind: ArtifactKind.from(ext: "md")?.rawValue,
@@ -34,7 +34,7 @@ import GRDB
         }
 
         func notes() throws -> String {
-            let restored = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let restored = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             defer { try? restored.close() }
             return try restored.writer.read { db in try String.fetchOne(db, sql: "SELECT notes FROM restoreEvent ORDER BY restoredAt DESC LIMIT 1") } ?? ""
         }

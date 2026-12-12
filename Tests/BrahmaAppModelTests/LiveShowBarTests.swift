@@ -29,7 +29,7 @@ struct LiveShowBarTests {
             let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
             try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: paths.workspaces, withIntermediateDirectories: true)
-            let store = try Store(path: paths.database.path)
+            let store = try Store(path: paths.database.path, migrations: .apply)
             try store.setPlanTier(.max5x)
             var c = try store.createCompany(name: "Eng", goal: "Build a habit tracker", workspacesRoot: paths.workspaces)
             c.usageMode = .balanced

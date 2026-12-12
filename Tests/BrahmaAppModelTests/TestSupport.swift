@@ -21,7 +21,7 @@ func makeHome() throws -> (Store, BrahmaPaths) {
     // Beside the data home, not inside it: a workspace inside the data home can never be sandboxed (5-lite).
     let paths = BrahmaPaths(home: home, workspaces: try tempDir().appending(path: "workspaces", directoryHint: .isDirectory))
     try FileManager.default.createDirectory(at: paths.workspaces, withIntermediateDirectories: true)
-    return (try Store(path: paths.database.path), paths)
+    return (try Store(path: paths.database.path, migrations: .apply), paths)
 }
 
 /// Acme: ceo ready, cto sleeping, eng blocked on the owner. Plus an empty company "Globex".

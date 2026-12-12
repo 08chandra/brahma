@@ -158,7 +158,7 @@ final class MapTestClock: @unchecked Sendable {
         _ = try owner.transition(agentId: qa.id, to: .blocked, blocker: .agent(eng.id))
         try owner.setSecret(companyId: acme.id, name: "API_KEY", value: value, isTest: false, vault: MemoryVault())
         // A new process: the database has a secret and the redactor has not loaded it.
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         #expect(store.secretsHeld)
         let c = live(store, acme.id)
         c.sync(snapshot: try snapshot(store, acme.id))
@@ -1034,7 +1034,7 @@ final class MapTestClock: @unchecked Sendable {
         #expect(!note.contains(value))
 
         try store.setSecret(companyId: acme.id, name: "API_KEY", value: value, isTest: false, vault: MemoryVault())
-        let held = try Store(path: paths.database.path)
+        let held = try Store(path: paths.database.path, migrations: .apply)
         #expect(held.secretsHeld)
         let h = live(held, acme.id)
         h.sync(snapshot: try snapshot(held, acme.id))

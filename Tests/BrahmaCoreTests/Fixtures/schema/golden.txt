@@ -1,0 +1,314 @@
+# migrations
+v1
+v2-owner-read
+v3-org
+v3-wake
+v3-engine
+v3-mcp-auth
+v3-clock
+v3-clock-calibration
+v3-work
+v3-leases
+v3-verify
+v3-verify-2
+v3-turn-context
+v3-merge-safety
+v3-review-audit
+v3-review-audit-2
+v3-review-audit-3
+v3-sessions
+v3-asks
+v3-liveness
+v3-sprints
+v3-budgets
+v3-budgets-models
+v3-facts
+v3-mode-quotas
+v5-sandbox
+v5-owner-guard
+v5-secrets
+v5-secrets-2
+v5-restore
+v5-extensions
+v5-extensions-2
+v5-timers
+v5-notices
+v5-notices-2
+v5-push
+v5-push-2
+v5-stop
+v5-digests
+v5-grants
+v5-taint
+v5-taint-2
+v5-taint-3
+v5-taint-4
+v5-taint-5
+v5-taint-6
+v5-taint-7
+v5-transcripts
+v5-targets
+v5-modes
+vL-preview
+vL-hosting
+vL-release
+vL-human-tasks
+vL-import
+vL-release-2
+v4b-vacancy-note
+vML-memory
+vML-ingest
+vML-remember
+vML-kb
+vML-sprint-closer
+vML-resources
+v4a-merge
+v4a-merge-journal
+v4a-preview-kinds
+v4a-artifacts
+v4a-demos
+vC-refs
+vC-taint-order
+vC-restore-epoch
+vC-file-vouch
+vC-file-flatten
+vC-threads
+vC-share
+vC-gate-requests
+vC-ref-numbers
+vC-ref-counter-seed
+vC-memory-shadow
+vC-turn-commits
+vC-show
+vC-show-fix
+vC-export-path
+vC-changes
+vC-changes-quote
+vC-taint-hold
+vC-short-secret
+vDB1-hot-indexes
+# objects
+index accessRefusal_agent accessRefusal CREATE INDEX "accessRefusal_agent" ON "accessRefusal"("agentId", "createdActive")
+index activityEvent_company_id activityEvent CREATE INDEX "activityEvent_company_id" ON "activityEvent"("companyId", "id")
+index activityEvent_turn activityEvent CREATE INDEX activityEvent_turn ON activityEvent(turnId, id) WHERE turnId IS NOT NULL
+index artifact_publisher artifact CREATE INDEX "artifact_publisher" ON "artifact"("companyId", "publishedById", "createdAt")
+index ask_company_status ask CREATE INDEX "ask_company_status" ON "ask"("companyId", "status")
+index ask_company_updated ask CREATE INDEX ask_company_updated ON ask(companyId, updatedAt, id)
+index ask_pending_owner ask CREATE INDEX ask_pending_owner ON ask(createdAt) WHERE status = 'pendingOwner' AND pushedAt IS NULL
+index broadcastLog_sender_created broadcastLog CREATE INDEX "broadcastLog_sender_created" ON "broadcastLog"("senderId", "createdAt")
+index channelMember_member channelMember CREATE INDEX channelMember_member ON channelMember(member)
+index diffComment_item diffComment CREATE INDEX "diffComment_item" ON "diffComment"("companyId", "itemId")
+index gateRequest_pending gateRequest CREATE INDEX "gateRequest_pending" ON "gateRequest"("status", "createdAt")
+index handoff_company_created handoff CREATE INDEX handoff_company_created ON handoff(companyId, createdAt, id)
+index handoff_item handoff CREATE INDEX "handoff_item" ON "handoff"("itemId", "createdAt")
+index inbox_agent_pending inboxItem CREATE INDEX "inbox_agent_pending" ON "inboxItem"("agentId", "deliveredTurnId")
+index itemFact_company itemFact CREATE INDEX "itemFact_company" ON "itemFact"("companyId", "completedAt")
+index kbLease_item kbLease CREATE INDEX "kbLease_item" ON "kbLease"("itemId")
+index kbLink_to kbLink CREATE INDEX "kbLink_to" ON "kbLink"("companyId", "toPath")
+index kbPage_path kbPage CREATE UNIQUE INDEX kbPage_path ON kbPage(companyId, path COLLATE NOCASE)
+index leaseClaim_turn leaseClaim CREATE INDEX "leaseClaim_turn" ON "leaseClaim"("agentId", "turnId")
+index mainSmokeRun_company mainSmokeRun CREATE INDEX mainSmokeRun_company ON mainSmokeRun(companyId, status)
+index mainSmokeRun_merge mainSmokeRun CREATE UNIQUE INDEX mainSmokeRun_merge ON mainSmokeRun(companyId, "commit") WHERE reason = 'merge'
+index memoryDoc_access memoryDoc CREATE INDEX "memoryDoc_access" ON "memoryDoc"("companyId", "accessKind", "accessId")
+index memoryDoc_ref memoryDoc CREATE INDEX "memoryDoc_ref" ON "memoryDoc"("companyId", "ref")
+index memoryEntry_access memoryEntry CREATE INDEX "memoryEntry_access" ON "memoryEntry"("companyId", "accessKind", "accessId", "key")
+index memoryEntry_author memoryEntry CREATE INDEX "memoryEntry_author" ON "memoryEntry"("companyId", "authorId", "createdActive")
+index memoryRead_doc memoryRead CREATE INDEX "memoryRead_doc" ON "memoryRead"("companyId", "docId")
+index memoryShadowPending_company memoryShadowPending CREATE INDEX "memoryShadowPending_company" ON "memoryShadowPending"("companyId")
+index memoryShadow_company memoryShadow CREATE INDEX "memoryShadow_company" ON "memoryShadow"("companyId")
+index mergeBatch_company mergeBatch CREATE INDEX "mergeBatch_company" ON "mergeBatch"("companyId", "step", "number")
+index mergeRequest_item mergeRequest CREATE INDEX mergeRequest_item ON mergeRequest(itemId, status)
+index mergeRequest_queue mergeRequest CREATE INDEX "mergeRequest_queue" ON "mergeRequest"("companyId", "status", "number")
+index mergeRun_request mergeRun CREATE INDEX "mergeRun_request" ON "mergeRun"("requestId")
+index messageRef_backlinks messageRef CREATE INDEX "messageRef_backlinks" ON "messageRef"("companyId", "kind", "refId")
+index messageRef_message messageRef CREATE INDEX "messageRef_message" ON "messageRef"("messageId")
+index message_channel_created message CREATE INDEX "message_channel_created" ON "message"("channelId", "createdAt")
+index message_company_created message CREATE INDEX "message_company_created" ON "message"("companyId", "createdAt", "id")
+index message_parent message CREATE INDEX "message_parent" ON "message"("parentId", "createdAt")
+index modeRequest_item modeRequest CREATE INDEX "modeRequest_item" ON "modeRequest"("itemId", "id")
+index orgVacancy_company orgVacancy CREATE INDEX "orgVacancy_company" ON "orgVacancy"("companyId", "filledAt")
+index orgVacancy_company_handle orgVacancy CREATE UNIQUE INDEX "orgVacancy_company_handle" ON "orgVacancy"("companyId", "handle")
+index ownerDigest_company ownerDigest CREATE INDEX "ownerDigest_company" ON "ownerDigest"("companyId", "periodEnd")
+index ownerNotice_undelivered ownerNotice CREATE INDEX "ownerNotice_undelivered" ON "ownerNotice"("deliveredAt", "id")
+index ownerNotice_unpushed ownerNotice CREATE INDEX ownerNotice_unpushed ON ownerNotice(id) WHERE pushedAt IS NULL
+index previewDemo_sprint previewDemo CREATE INDEX "previewDemo_sprint" ON "previewDemo"("sprintId")
+index previewState_company previewState CREATE INDEX previewState_company ON previewState(companyId)
+index previewState_port previewState CREATE INDEX previewState_port ON previewState(port)
+index pushLog_sentAt pushLog CREATE INDEX "pushLog_sentAt" ON "pushLog"("sentAt")
+index refRead_canonical refRead CREATE INDEX "refRead_canonical" ON "refRead"("companyId", "canonical")
+index resource_created resource CREATE INDEX "resource_created" ON "resource"("companyId", "createdAt")
+index resource_parent resource CREATE INDEX "resource_parent" ON "resource"("companyId", "parentId")
+index reviewAudit_company reviewAudit CREATE INDEX "reviewAudit_company" ON "reviewAudit"("companyId", "auditedAt")
+index secretUse_open secretUse CREATE INDEX secretUse_open ON secretUse(itemId) WHERE endedAt IS NULL
+index shareLeaseItem_ref shareLeaseItem CREATE INDEX "shareLeaseItem_ref" ON "shareLeaseItem"("companyId", "kind", "ref")
+index showRequest_open showRequest CREATE INDEX showRequest_open ON showRequest(target, status, createdAt)
+index showRequest_status showRequest CREATE INDEX "showRequest_status" ON "showRequest"("companyId", "status")
+index sprint_ask sprint CREATE INDEX "sprint_ask" ON "sprint"("askId")
+index sprint_company_status sprint CREATE INDEX "sprint_company_status" ON "sprint"("companyId", "status")
+index taintHold_company taintHold CREATE INDEX "taintHold_company" ON "taintHold"("companyId")
+index taintOrder_subject taintOrder CREATE INDEX "taintOrder_subject" ON "taintOrder"("companyId", "kind", "subject")
+index taintedCommit_item taintedCommit CREATE INDEX "taintedCommit_item" ON "taintedCommit"("companyId", "itemId")
+index timer_due timer CREATE INDEX "timer_due" ON "timer"("enabled", "nextFireAt")
+index timer_scope_name timer CREATE UNIQUE INDEX timer_scope_name ON timer(IFNULL(companyId, ''), name)
+index turnCredential_hash turnCredential CREATE INDEX "turnCredential_hash" ON "turnCredential"("tokenHash")
+index turnTranscript_agent turnTranscript CREATE INDEX "turnTranscript_agent" ON "turnTranscript"("companyId", "agentId", "capturedAt")
+index turnTranscript_session turnTranscript CREATE INDEX "turnTranscript_session" ON "turnTranscript"("sessionId", "capturedAt")
+index turn_agent_started turn CREATE INDEX "turn_agent_started" ON "turn"("agentId", "startedAt")
+index turn_company_started turn CREATE INDEX turn_company_started ON turn(companyId, startedAt)
+index turn_item turn CREATE INDEX "turn_item" ON "turn"("itemId")
+index turn_session turn CREATE INDEX "turn_session" ON "turn"("sessionId")
+index ultraReservation_ask ultraReservation CREATE INDEX "ultraReservation_ask" ON "ultraReservation"("askId")
+index ultraReservation_company ultraReservation CREATE INDEX "ultraReservation_company" ON "ultraReservation"("companyId", "createdAt")
+index verificationRun_company_created verificationRun CREATE INDEX verificationRun_company_created ON verificationRun(companyId, createdAt)
+index verificationRun_company_item verificationRun CREATE INDEX verificationRun_company_item ON verificationRun(companyId, itemId)
+index verificationRun_item verificationRun CREATE INDEX "verificationRun_item" ON "verificationRun"("itemId")
+index verificationRun_status verificationRun CREATE INDEX "verificationRun_status" ON "verificationRun"("status")
+index workItemDependency_on workItemDependency CREATE INDEX "workItemDependency_on" ON "workItemDependency"("dependsOnId")
+index workItemEvent_company_id workItemEvent CREATE INDEX workItemEvent_company_id ON workItemEvent(companyId, id)
+index workItemEvent_item workItemEvent CREATE INDEX "workItemEvent_item" ON "workItemEvent"("itemId", "id")
+index workItem_company_created workItem CREATE INDEX workItem_company_created ON workItem(companyId, createdAt, id)
+index workItem_company_number workItem CREATE INDEX workItem_company_number ON workItem(companyId, number)
+index workItem_company_status workItem CREATE INDEX "workItem_company_status" ON "workItem"("companyId", "status")
+index workItem_reviewer workItem CREATE INDEX workItem_reviewer ON workItem(reviewerId, status) WHERE reviewerId IS NOT NULL
+index workItem_sprint workItem CREATE INDEX "workItem_sprint" ON "workItem"("sprintId")
+index workLease_agent workLease CREATE INDEX "workLease_agent" ON "workLease"("agentId")
+index workNotice_agent_pending workNotice CREATE INDEX "workNotice_agent_pending" ON "workNotice"("agentId", "deliveredTurnId")
+table accessPreset accessPreset CREATE TABLE "accessPreset" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "presetId" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL, PRIMARY KEY ("companyId", "presetId"))
+table accessRefusal accessRefusal CREATE TABLE "accessRefusal" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT NOT NULL, "kind" TEXT NOT NULL, "value" TEXT NOT NULL, "detail" TEXT NOT NULL, "createdActive" DOUBLE NOT NULL, "createdAt" DATETIME NOT NULL)
+table activityEvent activityEvent CREATE TABLE "activityEvent" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT, "turnId" TEXT, "kind" TEXT NOT NULL, "text" TEXT NOT NULL, "createdAt" DATETIME NOT NULL)
+table agent agent CREATE TABLE "agent" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "name" TEXT NOT NULL, "role" TEXT NOT NULL, "model" TEXT NOT NULL, "sessionId" TEXT NOT NULL, "sessionStarted" BOOLEAN NOT NULL, "state" TEXT NOT NULL, "blocker" TEXT, "requestedBlocker" TEXT, "paused" BOOLEAN NOT NULL, "readySince" DATETIME, "createdAt" DATETIME NOT NULL, "consecutiveFailures" INTEGER NOT NULL DEFAULT 0, "managerId" TEXT REFERENCES "agent"("id") ON DELETE SET NULL, "team" TEXT, "trustLevel" TEXT NOT NULL DEFAULT 'T1', "consecutiveInfraFailures" INTEGER NOT NULL DEFAULT 0, "lastNoticeWakeActive" DOUBLE, "fullReview" BOOLEAN NOT NULL DEFAULT 0, "sessionMeta" TEXT, "pausedActive" DOUBLE, "actingRole" TEXT, "turnsWithoutProgress" INTEGER NOT NULL DEFAULT 0, "pendingSessionReset" TEXT, "sessionTainted" BOOLEAN NOT NULL DEFAULT 0, "freshSessionRequested" BOOLEAN NOT NULL DEFAULT 0, "pendingSessionResetScope" TEXT, "taintSources" TEXT NOT NULL DEFAULT '', UNIQUE ("companyId", "name"))
+table agentSession agentSession CREATE TABLE "agentSession" ("agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "sessionId" TEXT NOT NULL, "started" BOOLEAN NOT NULL DEFAULT 0, "cwd" TEXT, "sessionModel" TEXT, "sessionTools" TEXT, "lastEndedAt" DATETIME, "lastTurnId" TEXT, "createdAt" DATETIME NOT NULL, "mountSetHash" TEXT, PRIMARY KEY ("agentId", "itemId"))
+table agingNotice agingNotice CREATE TABLE "agingNotice" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "subject" TEXT NOT NULL, "level" INTEGER NOT NULL, PRIMARY KEY ("companyId", "subject"))
+table artifact artifact CREATE TABLE "artifact" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "title" TEXT NOT NULL, "kind" TEXT NOT NULL, "storedPath" TEXT NOT NULL, "entryFile" TEXT NOT NULL, "sourcePath" TEXT NOT NULL, "publishedById" TEXT NOT NULL, "itemId" TEXT REFERENCES "workItem"("id") ON DELETE SET NULL, "bytes" INTEGER NOT NULL, "createdAt" DATETIME NOT NULL, "tainted" BOOLEAN NOT NULL DEFAULT 0, "taintReason" TEXT, UNIQUE ("companyId", "number"))
+table ask ask CREATE TABLE "ask" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "kind" TEXT NOT NULL, "category" TEXT, "risk" TEXT NOT NULL, "requesterId" TEXT NOT NULL, "itemId" TEXT, "title" TEXT NOT NULL, "summary" TEXT NOT NULL DEFAULT '', "payload" TEXT, "detailsHash" TEXT, "proposedGrant" TEXT, "status" TEXT NOT NULL, "internalApproverId" TEXT, "internalNote" TEXT, "internalDecidedAt" DATETIME, "ownerNote" TEXT, "ownerAnswer" TEXT, "ownerDecidedAt" DATETIME, "decidedBy" TEXT, "fyi" BOOLEAN NOT NULL DEFAULT 0, "acknowledgedAt" DATETIME, "subjectId" TEXT, "supersedesId" TEXT, "escalatedAt" DATETIME, "rescindedAt" DATETIME, "createdActive" DOUBLE NOT NULL DEFAULT 0, "statusSinceActive" DOUBLE NOT NULL DEFAULT 0, "expiresActive" DOUBLE, "remindCount" INTEGER NOT NULL DEFAULT 0, "notifiedAt" DATETIME, "createdAt" DATETIME NOT NULL, "updatedAt" DATETIME NOT NULL, "requestId" TEXT, "decisionClass" TEXT NOT NULL DEFAULT 'taste', "pushedAt" DATETIME, UNIQUE ("companyId", "number"))
+table branchFreshness branchFreshness CREATE TABLE "branchFreshness" ("itemId" TEXT PRIMARY KEY NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "mergeBase" TEXT NOT NULL, "behindSinceActive" DOUBLE NOT NULL, "notified" BOOLEAN NOT NULL DEFAULT 0)
+table broadcastLog broadcastLog CREATE TABLE "broadcastLog" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "senderId" TEXT NOT NULL, "createdAt" DATETIME NOT NULL)
+table channel channel CREATE TABLE "channel" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "name" TEXT NOT NULL, "kind" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, UNIQUE ("companyId", "name"))
+table channelMember channelMember CREATE TABLE "channelMember" ("channelId" TEXT NOT NULL REFERENCES "channel"("id") ON DELETE CASCADE, "member" TEXT NOT NULL, PRIMARY KEY ("channelId", "member"))
+table checkSnapshot checkSnapshot CREATE TABLE "checkSnapshot" ("itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "checkRevision" INTEGER NOT NULL, "dir" TEXT NOT NULL, "manifest" TEXT NOT NULL, PRIMARY KEY ("itemId", "checkRevision"))
+table company company CREATE TABLE "company" ("id" TEXT PRIMARY KEY NOT NULL, "name" TEXT NOT NULL, "slug" TEXT NOT NULL UNIQUE, "goal" TEXT NOT NULL, "workspacePath" TEXT NOT NULL, "status" TEXT NOT NULL, "usageMode" TEXT NOT NULL, "priorityWeight" INTEGER NOT NULL, "createdAt" DATETIME NOT NULL, "packId" TEXT NOT NULL DEFAULT 'software', "packVersion" INTEGER NOT NULL DEFAULT 1, "ownerReserve" DOUBLE, "mainCommit" TEXT, "pendingMainCommit" TEXT, "autoMergeCount" INTEGER NOT NULL DEFAULT 0, "lastAuditActive" DOUBLE NOT NULL DEFAULT 0, "autoMergeSmall" BOOLEAN NOT NULL DEFAULT 0, "autonomy" TEXT NOT NULL DEFAULT 'important', "cadence" TEXT NOT NULL DEFAULT 'sprint', "permissionProfile" TEXT NOT NULL DEFAULT 'sandboxed', "roleProfiles" TEXT NOT NULL DEFAULT '{}', "allowedDomains" TEXT NOT NULL DEFAULT '[]', "webDomains" TEXT NOT NULL DEFAULT '[]', "allowLocalBinding" BOOLEAN NOT NULL DEFAULT 1, "toolchainReadPaths" TEXT NOT NULL DEFAULT '[]', "ultraShare" DOUBLE NOT NULL DEFAULT 0.15, "smokeCheck" TEXT, "smokeCheckSetById" TEXT, "redBugItemId" TEXT, "importedFrom" TEXT, "importedCommit" TEXT, "mainCheck" TEXT, "mainCheckSetById" TEXT, "mergeBatchSize" INTEGER NOT NULL DEFAULT 1, "mergeStrategy" TEXT NOT NULL DEFAULT 'ff', "mergeHold" TEXT)
+table companyActivity companyActivity CREATE TABLE "companyActivity" ("companyId" TEXT PRIMARY KEY NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "activeSeconds" DOUBLE NOT NULL DEFAULT 0, "lastAccruedAt" DATETIME)
+table companyExtension companyExtension CREATE TABLE "companyExtension" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "id" TEXT NOT NULL, "hash" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT 1, "installedAskId" TEXT, "installedAt" DATETIME NOT NULL, "publisher" TEXT NOT NULL DEFAULT '', "sourceType" TEXT NOT NULL DEFAULT '', "sourceUrl" TEXT, "sourceSha" TEXT, PRIMARY KEY ("companyId", "id"))
+table companyTaint companyTaint CREATE TABLE "companyTaint" ("companyId" TEXT PRIMARY KEY NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "source" TEXT, "profile" TEXT, "markedAt" DATETIME, "clearedAt" DATETIME)
+table conciergeRun conciergeRun CREATE TABLE "conciergeRun" ("requestId" TEXT PRIMARY KEY NOT NULL REFERENCES "showRequest"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "tokenHash" TEXT NOT NULL, "startedAt" DATETIME NOT NULL, "endedAt" DATETIME, "taintSource" TEXT)
+table deadlock deadlock CREATE TABLE "deadlock" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "signature" TEXT NOT NULL, "members" TEXT NOT NULL, "detectedActive" DOUBLE NOT NULL, "escalatedTo" TEXT, "ownerEscalated" BOOLEAN NOT NULL DEFAULT 0, "resolvedAt" DATETIME)
+table diffComment diffComment CREATE TABLE "diffComment" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "kind" TEXT NOT NULL, "path" TEXT NOT NULL, "side" TEXT NOT NULL, "line" INTEGER NOT NULL, "lineHash" TEXT NOT NULL, "hunkHeader" TEXT NOT NULL, "compare" TEXT NOT NULL, "baseSha" TEXT, "text" TEXT NOT NULL, "eventId" TEXT, "createdAt" DATETIME NOT NULL, "resolvedAt" DATETIME, "quote" TEXT, "tainted" BOOLEAN NOT NULL DEFAULT 0, "messageId" TEXT)
+table engineHold engineHold CREATE TABLE "engineHold" ("id" INTEGER PRIMARY KEY CHECK ("id" = 1), "reason" TEXT NOT NULL, "detail" TEXT NOT NULL, "since" DATETIME NOT NULL, "nextProbeAt" DATETIME)
+table engineProbe engineProbe CREATE TABLE "engineProbe" ("id" INTEGER PRIMARY KEY CHECK ("id" = 1), "report" TEXT NOT NULL, "checkedAt" DATETIME NOT NULL)
+table engineStop engineStop CREATE TABLE engineStop ( id INTEGER PRIMARY KEY CHECK (id = 1), since DATETIME NOT NULL, "by" TEXT NOT NULL, note TEXT )
+table extensionBinding extensionBinding CREATE TABLE "extensionBinding" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "id" TEXT NOT NULL, "scope" TEXT NOT NULL, "target" TEXT NOT NULL, "op" TEXT NOT NULL, "createdAt" DATETIME NOT NULL)
+table extensionEvent extensionEvent CREATE TABLE "extensionEvent" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "extId" TEXT NOT NULL, "kind" TEXT NOT NULL, "detail" TEXT, "createdAt" DATETIME NOT NULL)
+table extensionPackage extensionPackage CREATE TABLE "extensionPackage" ("hash" TEXT PRIMARY KEY NOT NULL, "id" TEXT NOT NULL, "version" TEXT NOT NULL, "publisher" TEXT NOT NULL, "sourceType" TEXT NOT NULL, "sourceUrl" TEXT, "sourceSha" TEXT, "treeSha256" TEXT NOT NULL, "pluginTreeSha256" TEXT NOT NULL, "fetchedAt" DATETIME NOT NULL, "lintFacts" TEXT, "notices" TEXT, "sidecar" TEXT)
+table fileVouch fileVouch CREATE TABLE "fileVouch" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "canonicalHash" TEXT NOT NULL, "shown" TEXT NOT NULL, "sha256" TEXT NOT NULL, "reason" TEXT NOT NULL, "refusedAt" DATETIME NOT NULL, "vouchedBy" TEXT, "vouchedAt" DATETIME, "copySha256" TEXT, UNIQUE ("companyId", "canonicalHash", "sha256"))
+table gateRequest gateRequest CREATE TABLE "gateRequest" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT NOT NULL, "turnId" TEXT NOT NULL, "purpose" TEXT NOT NULL, "ref" TEXT NOT NULL, "status" TEXT NOT NULL, "message" TEXT, "result" BLOB, "resultExt" TEXT, "verdict" TEXT, "createdAt" DATETIME NOT NULL, "finishedAt" DATETIME, "expectedSize" INTEGER, "expectedSha256" TEXT)
+table grant grant CREATE TABLE "grant" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "askId" TEXT, "kind" TEXT NOT NULL, "value" TEXT NOT NULL, "scope" TEXT NOT NULL, "scopeRef" TEXT, "requesterId" TEXT, "duration" TEXT NOT NULL, "sprintId" TEXT, "expiresActive" DOUBLE, "usesLeft" INTEGER, "approvedBy" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, "revokedAt" DATETIME, "revokedBy" TEXT, "lastUsedAt" DATETIME, "useCount" INTEGER NOT NULL DEFAULT 0, UNIQUE ("companyId", "number"))
+table grdb_migrations grdb_migrations CREATE TABLE grdb_migrations (identifier TEXT NOT NULL PRIMARY KEY)
+table handoff handoff CREATE TABLE "handoff" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "authorId" TEXT NOT NULL, "toAgentId" TEXT, "path" TEXT NOT NULL, "auto" BOOLEAN NOT NULL DEFAULT 0, "createdAt" DATETIME NOT NULL, "taintedOrigin" BOOLEAN NOT NULL DEFAULT 0)
+table hookGate hookGate CREATE TABLE "hookGate" ("gate" TEXT NOT NULL, "cliFingerprint" TEXT NOT NULL, "passedAt" DATETIME NOT NULL, PRIMARY KEY ("gate", "cliFingerprint"))
+table hosting hosting CREATE TABLE "hosting" ("companyId" TEXT PRIMARY KEY NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "provider" TEXT NOT NULL, "project" TEXT NOT NULL, "accountId" TEXT, "productionURL" TEXT, "customDomain" TEXT, "build" TEXT, "outputDir" TEXT, "smoke" TEXT NOT NULL DEFAULT '[]', "expectText" TEXT, "configuredById" TEXT, "updatedAt" DATETIME NOT NULL)
+table inboxItem inboxItem CREATE TABLE "inboxItem" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "messageId" TEXT NOT NULL REFERENCES "message"("id") ON DELETE CASCADE, "deliveredTurnId" TEXT, "wakes" BOOLEAN NOT NULL DEFAULT 1)
+table itemFact itemFact CREATE TABLE "itemFact" ("itemId" TEXT PRIMARY KEY REFERENCES "workItem"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "type" TEXT NOT NULL, "tier" TEXT NOT NULL, "ownerId" TEXT, "reviewerId" TEXT, "firstPass" BOOLEAN NOT NULL, "verificationRuns" INTEGER NOT NULL DEFAULT 0, "failedRuns" INTEGER NOT NULL DEFAULT 0, "flakyRuns" INTEGER NOT NULL DEFAULT 0, "inconclusiveRuns" INTEGER NOT NULL DEFAULT 0, "reworkRounds" INTEGER NOT NULL DEFAULT 0, "reviewRejections" INTEGER NOT NULL DEFAULT 0, "turnsUsed" INTEGER NOT NULL DEFAULT 0, "tokensUsed" INTEGER NOT NULL DEFAULT 0, "tierMaxTurns" INTEGER NOT NULL DEFAULT 0, "tierMaxTokens" INTEGER NOT NULL DEFAULT 0, "blockedActiveSeconds" INTEGER NOT NULL DEFAULT 0, "mergeConflicts" INTEGER NOT NULL DEFAULT 0, "cycleActiveSeconds" INTEGER, "checkAuthorId" TEXT, "checkAuthorRole" TEXT, "costLE" DOUBLE NOT NULL DEFAULT 0, "tierMaxCostLE" DOUBLE NOT NULL DEFAULT 0, "reviewCostLE" DOUBLE NOT NULL DEFAULT 0, "autoMerged" BOOLEAN NOT NULL DEFAULT 0, "audited" BOOLEAN NOT NULL DEFAULT 0, "auditVerdict" TEXT, "rungAtPass" INTEGER, "modesUsed" TEXT, "completedAt" DATETIME NOT NULL)
+table itemMerge itemMerge CREATE TABLE "itemMerge" ("itemId" TEXT PRIMARY KEY NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "running" BOOLEAN NOT NULL DEFAULT 0, "failures" INTEGER NOT NULL DEFAULT 0, "lastError" TEXT)
+table kbLease kbLease CREATE TABLE "kbLease" ("pageId" TEXT PRIMARY KEY NOT NULL REFERENCES "kbPage"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT NOT NULL, "itemId" TEXT NOT NULL, "expiresActive" DOUBLE NOT NULL)
+table kbLink kbLink CREATE TABLE "kbLink" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "fromPageId" TEXT NOT NULL REFERENCES "kbPage"("id") ON DELETE CASCADE, "sectionSlug" TEXT NOT NULL, "toPath" TEXT NOT NULL COLLATE NOCASE, "restrictions" TEXT NOT NULL DEFAULT '[]', PRIMARY KEY ("fromPageId", "sectionSlug", "toPath"))
+table kbPage kbPage CREATE TABLE "kbPage" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "path" TEXT NOT NULL, "title" TEXT NOT NULL, "section" TEXT NOT NULL, "body" TEXT NOT NULL, "ownerId" TEXT NOT NULL, "status" TEXT NOT NULL DEFAULT 'active', "autoKind" TEXT, "revision" INTEGER NOT NULL, "lastReviewed" DATETIME, "sources" TEXT NOT NULL DEFAULT '[]', "restriction" TEXT, "tainted" BOOLEAN NOT NULL DEFAULT 0, "taintReason" TEXT, "vouchedAt" DATETIME, "createdAt" DATETIME NOT NULL, "updatedAt" DATETIME NOT NULL)
+table kbRevision kbRevision CREATE TABLE "kbRevision" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "pageId" TEXT NOT NULL REFERENCES "kbPage"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "title" TEXT NOT NULL, "body" TEXT NOT NULL, "status" TEXT NOT NULL, "authorId" TEXT NOT NULL, "itemId" TEXT, "turnId" TEXT, "summary" TEXT, "diffSummary" TEXT NOT NULL, "tainted" BOOLEAN NOT NULL DEFAULT 0, "taintReason" TEXT, "rollbackOf" INTEGER, "createdAt" DATETIME NOT NULL, UNIQUE ("pageId", "number"))
+table labCommit labCommit CREATE TABLE "labCommit" ("agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "sha" TEXT NOT NULL, "turnId" TEXT, "tainted" BOOLEAN NOT NULL, "recordedAt" DATETIME NOT NULL, PRIMARY KEY ("agentId", "sha"))
+table labTaint labTaint CREATE TABLE "labTaint" ("agentId" TEXT PRIMARY KEY NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "source" TEXT NOT NULL, "markedAt" DATETIME NOT NULL)
+table leaseClaim leaseClaim CREATE TABLE "leaseClaim" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT NOT NULL, "itemId" TEXT NOT NULL, "turnId" TEXT, "claimHead" TEXT, "createdAt" DATETIME NOT NULL)
+table machineTaint machineTaint CREATE TABLE "machineTaint" ("id" INTEGER PRIMARY KEY CHECK ("id" = 1), "source" TEXT, "markedAt" DATETIME, "clearedAt" DATETIME)
+table mainSmokeRun mainSmokeRun CREATE TABLE "mainSmokeRun" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "commit" TEXT NOT NULL, "status" TEXT NOT NULL, "exitCode" INTEGER, "outputPath" TEXT, "outputTail" TEXT, "reason" TEXT NOT NULL, "releaseId" TEXT, "createdAt" DATETIME NOT NULL, "startedAt" DATETIME, "finishedAt" DATETIME)
+table memoryCursor memoryCursor CREATE TABLE "memoryCursor" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "source" TEXT NOT NULL, "position" TEXT NOT NULL, PRIMARY KEY ("companyId", "source"))
+table memoryDoc memoryDoc CREATE TABLE "memoryDoc" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "source" TEXT NOT NULL, "sourceId" TEXT NOT NULL, "ref" TEXT NOT NULL, "title" TEXT NOT NULL, "body" TEXT NOT NULL, "accessKind" TEXT NOT NULL, "accessId" TEXT, "readerSet" TEXT, "futureHolders" BOOLEAN NOT NULL DEFAULT 0, "sensitivity" TEXT NOT NULL DEFAULT 'normal', "restrictions" TEXT NOT NULL DEFAULT '[]', "provenance" TEXT NOT NULL, "tainted" BOOLEAN NOT NULL DEFAULT 0, "taintReason" TEXT, "weight" DOUBLE NOT NULL DEFAULT 1.0, "authorId" TEXT, "itemId" TEXT, "createdAt" DATETIME NOT NULL, "updatedAt" DATETIME NOT NULL, "lastRecalledAt" DATETIME, "expiresActive" DOUBLE, "removedAt" DATETIME, UNIQUE ("companyId", "source", "sourceId"))
+table memoryEntry memoryEntry CREATE TABLE "memoryEntry" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "kind" TEXT NOT NULL, "type" TEXT NOT NULL, "key" TEXT, "fact" TEXT NOT NULL, "factHash" TEXT NOT NULL, "accessKind" TEXT NOT NULL, "accessId" TEXT, "confidence" DOUBLE NOT NULL DEFAULT 0.7, "confirmations" INTEGER NOT NULL DEFAULT 0, "authorId" TEXT NOT NULL, "itemId" TEXT, "turnId" TEXT, "provenance" TEXT NOT NULL, "tainted" BOOLEAN NOT NULL DEFAULT 0, "taintReason" TEXT, "contradictsId" TEXT, "contradictedById" TEXT, "inheritedFromId" TEXT, "expiresActive" DOUBLE, "createdAt" DATETIME NOT NULL, "confirmedAt" DATETIME, "removedAt" DATETIME, "purgedAt" DATETIME, "createdActive" DOUBLE, UNIQUE ("companyId", "number"))
+table memoryFts memoryFts CREATE VIRTUAL TABLE memoryFts USING fts5(title, body, content='memoryDoc', content_rowid='id', tokenize='unicode61 remove_diacritics 2')
+table memoryFts_config memoryFts_config CREATE TABLE 'memoryFts_config'(k PRIMARY KEY, v) WITHOUT ROWID
+table memoryFts_data memoryFts_data CREATE TABLE 'memoryFts_data'(id INTEGER PRIMARY KEY, block BLOB)
+table memoryFts_docsize memoryFts_docsize CREATE TABLE 'memoryFts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+table memoryFts_idx memoryFts_idx CREATE TABLE 'memoryFts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+table memoryRead memoryRead CREATE TABLE "memoryRead" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "docId" INTEGER NOT NULL, "agentId" TEXT NOT NULL, "turnId" TEXT, "via" TEXT NOT NULL, "readAt" DATETIME NOT NULL)
+table memoryShadow memoryShadow CREATE TABLE "memoryShadow" ("docId" INTEGER PRIMARY KEY, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "title" TEXT NOT NULL, "body" TEXT NOT NULL)
+table memoryShadowFts memoryShadowFts CREATE VIRTUAL TABLE memoryShadowFts USING fts5(title, body, content='memoryShadow', content_rowid='docId', tokenize='unicode61 remove_diacritics 2')
+table memoryShadowFts_config memoryShadowFts_config CREATE TABLE 'memoryShadowFts_config'(k PRIMARY KEY, v) WITHOUT ROWID
+table memoryShadowFts_data memoryShadowFts_data CREATE TABLE 'memoryShadowFts_data'(id INTEGER PRIMARY KEY, block BLOB)
+table memoryShadowFts_docsize memoryShadowFts_docsize CREATE TABLE 'memoryShadowFts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+table memoryShadowFts_idx memoryShadowFts_idx CREATE TABLE 'memoryShadowFts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+table memoryShadowPending memoryShadowPending CREATE TABLE "memoryShadowPending" ("docId" INTEGER PRIMARY KEY, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE)
+table memoryShadowState memoryShadowState CREATE TABLE "memoryShadowState" ("companyId" TEXT PRIMARY KEY NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "valueKey" TEXT NOT NULL)
+table mergeBatch mergeBatch CREATE TABLE "mergeBatch" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "base" TEXT, "step" TEXT NOT NULL, "requestIds" TEXT NOT NULL, "expectedParent" TEXT, "preparedCommit" TEXT, "candidates" TEXT NOT NULL DEFAULT '{}', "landCommit" TEXT, "landedIds" TEXT NOT NULL DEFAULT '[]', "error" TEXT, "startedAt" DATETIME, "updatedAt" DATETIME, "finishedAt" DATETIME)
+table mergeRequest mergeRequest CREATE TABLE "mergeRequest" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "status" TEXT NOT NULL, "headCommit" TEXT NOT NULL, "checkRevision" INTEGER, "baseCommit" TEXT, "candidateCommit" TEXT, "mergedCommit" TEXT, "batchId" TEXT, "failure" TEXT, "detail" TEXT, "conflictFiles" TEXT NOT NULL DEFAULT '[]', "outputTail" TEXT, "outputPath" TEXT, "attempts" INTEGER NOT NULL DEFAULT 0, "requeues" INTEGER NOT NULL DEFAULT 0, "inconclusive" INTEGER NOT NULL DEFAULT 0, "retryRequestedAt" DATETIME, "enqueuedAt" DATETIME, "startedAt" DATETIME, "finishedAt" DATETIME)
+table mergeRun mergeRun CREATE TABLE "mergeRun" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "batchId" TEXT, "requestId" TEXT REFERENCES "mergeRequest"("id") ON DELETE CASCADE, "prefix" INTEGER, "candidateCommit" TEXT, "kind" TEXT, "itemId" TEXT, "command" TEXT, "scriptHash" TEXT, "status" TEXT, "attempt" INTEGER NOT NULL DEFAULT 1, "flaky" BOOLEAN NOT NULL DEFAULT 0, "exitCode" INTEGER, "outputPath" TEXT, "outputTail" TEXT, "startedAt" DATETIME, "finishedAt" DATETIME)
+table message message CREATE TABLE "message" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "channelId" TEXT NOT NULL REFERENCES "channel"("id") ON DELETE CASCADE, "senderId" TEXT NOT NULL, "text" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, "flag" TEXT, "taintedOrigin" BOOLEAN NOT NULL DEFAULT 0, "kind" TEXT NOT NULL DEFAULT 'text', "fromTaintedSession" BOOLEAN NOT NULL DEFAULT 0, "taintSource" TEXT, "parentId" TEXT, "answerVerified" BOOLEAN)
+table messageFts messageFts CREATE VIRTUAL TABLE messageFts USING fts5(text, content='message', content_rowid='rowid')
+table messageFts_config messageFts_config CREATE TABLE 'messageFts_config'(k PRIMARY KEY, v) WITHOUT ROWID
+table messageFts_data messageFts_data CREATE TABLE 'messageFts_data'(id INTEGER PRIMARY KEY, block BLOB)
+table messageFts_docsize messageFts_docsize CREATE TABLE 'messageFts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+table messageFts_idx messageFts_idx CREATE TABLE 'messageFts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+table messageRef messageRef CREATE TABLE "messageRef" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "messageId" TEXT NOT NULL REFERENCES "message"("id") ON DELETE CASCADE, "position" INTEGER NOT NULL, "canonical" TEXT NOT NULL, "kind" TEXT NOT NULL, "refId" TEXT NOT NULL, "branch" TEXT, "rev" TEXT, "rangeStart" INTEGER, "rangeEnd" INTEGER, "params" TEXT NOT NULL DEFAULT '{}', "accessKind" TEXT NOT NULL, "accessId" TEXT, "sensitivity" TEXT NOT NULL DEFAULT 'normal', "restrictions" TEXT NOT NULL DEFAULT '[]', "readerSet" TEXT, "tainted" BOOLEAN NOT NULL DEFAULT 0, "taintReason" TEXT, "state" TEXT NOT NULL DEFAULT 'ok', "inline" BOOLEAN NOT NULL DEFAULT 0, "createdAt" DATETIME NOT NULL)
+table modeRequest modeRequest CREATE TABLE "modeRequest" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "itemId" TEXT NOT NULL, "agentId" TEXT NOT NULL, "requestId" TEXT, "mode" TEXT NOT NULL, "turnId" TEXT, "createdActive" DOUBLE NOT NULL, "createdAt" DATETIME NOT NULL)
+table orgIssue orgIssue CREATE TABLE "orgIssue" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "kind" TEXT NOT NULL, "agentId" TEXT, "detail" TEXT NOT NULL DEFAULT '', "createdAt" DATETIME NOT NULL, "resolvedAt" DATETIME)
+table orgVacancy orgVacancy CREATE TABLE "orgVacancy" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "role" TEXT NOT NULL, "handle" TEXT NOT NULL, "managerHandle" TEXT, "team" TEXT, "createdAt" DATETIME NOT NULL, "filledAt" DATETIME, "note" TEXT NOT NULL DEFAULT '', "removedAt" DATETIME)
+table ownerDigest ownerDigest CREATE TABLE "ownerDigest" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "periodStart" DATETIME NOT NULL, "periodEnd" DATETIME NOT NULL, "markdown" TEXT NOT NULL, "createdAt" DATETIME NOT NULL)
+table ownerNotice ownerNotice CREATE TABLE "ownerNotice" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT REFERENCES "company"("id") ON DELETE CASCADE, "kind" TEXT NOT NULL, "urgency" TEXT NOT NULL, "title" TEXT NOT NULL, "body" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, "deliveredAt" DATETIME, "pushedAt" DATETIME)
+table ownerPrefs ownerPrefs CREATE TABLE ownerPrefs( id INTEGER PRIMARY KEY CHECK (id = 1), notificationsEnabled BOOLEAN NOT NULL DEFAULT 1, quietEnabled BOOLEAN NOT NULL DEFAULT 1, quietStart TEXT NOT NULL DEFAULT '22:00', quietEnd TEXT NOT NULL DEFAULT '08:00', digestTime TEXT NOT NULL DEFAULT '08:00', preventSleep BOOLEAN NOT NULL DEFAULT 1, "pushProvider" TEXT, "pushServer" TEXT NOT NULL DEFAULT 'https://ntfy.sh', "pushTopic" TEXT, "pushDetail" TEXT NOT NULL DEFAULT 'counts', "pushCredentialsVersion" INTEGER NOT NULL DEFAULT 0, backupTargets TEXT NOT NULL DEFAULT '[]', walShipping TEXT)
+table ownerReadMark ownerReadMark CREATE TABLE "ownerReadMark" ("channelId" TEXT PRIMARY KEY NOT NULL REFERENCES "channel"("id") ON DELETE CASCADE, "lastReadAt" DATETIME NOT NULL)
+table ownerSettings ownerSettings CREATE TABLE "ownerSettings" ("id" INTEGER PRIMARY KEY CHECK ("id" = 1), "timeZone" TEXT NOT NULL, "planTier" TEXT NOT NULL DEFAULT 'max5x', "weeklyShare" DOUBLE NOT NULL DEFAULT 0.7, "pctPerDollar" DOUBLE, "calibUtil" DOUBLE, "calibResetsAt" DATETIME, "calibCost" DOUBLE NOT NULL DEFAULT 0, "calibration" TEXT, "pctPerDollar5h" DOUBLE, "hotPaths" TEXT, "autoMerge" BOOLEAN NOT NULL DEFAULT 1, "autoMergePaths" TEXT)
+table previewDemo previewDemo CREATE TABLE "previewDemo" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "sprintId" TEXT NOT NULL, "surfaceId" TEXT, "surfaceName" TEXT NOT NULL, "commit" TEXT, "ok" BOOLEAN NOT NULL, "line" TEXT NOT NULL, "outputPath" TEXT, "createdAt" DATETIME NOT NULL)
+table previewState previewState CREATE TABLE previewState ( surfaceId TEXT PRIMARY KEY NOT NULL REFERENCES previewSurface(id) ON DELETE CASCADE, companyId TEXT NOT NULL, status TEXT NOT NULL, "commit" TEXT, port INTEGER, resolvedURL TEXT, pid INTEGER, message TEXT, logPath TEXT, exits TEXT NOT NULL DEFAULT '[]', restartRequestedAt DATETIME, startedAt DATETIME, updatedAt DATETIME NOT NULL , "simulatorId" TEXT, "outputPath" TEXT, "smokeResults" TEXT NOT NULL DEFAULT '[]', "pidStart" DOUBLE)
+table previewSurface previewSurface CREATE TABLE previewSurface ( id TEXT PRIMARY KEY NOT NULL, companyId TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL, position INTEGER NOT NULL, build TEXT, run TEXT, url TEXT, smoke TEXT NOT NULL DEFAULT '[]', setById TEXT NOT NULL, createdAt DATETIME NOT NULL, updatedAt DATETIME NOT NULL, "demo" TEXT, "openapiPath" TEXT, "appPath" TEXT, "bundleId" TEXT, "device" TEXT, "outsideSandboxAskId" TEXT, "outsideSandboxApprovedAt" DATETIME, UNIQUE(companyId, name) )
+table probeGate probeGate CREATE TABLE "probeGate" ("cliFingerprint" TEXT NOT NULL, "shape" TEXT NOT NULL, "gate" TEXT NOT NULL, "passed" BOOLEAN NOT NULL, "detail" TEXT, "checkedAt" DATETIME NOT NULL, PRIMARY KEY ("cliFingerprint", "shape", "gate"))
+table purgeLog purgeLog CREATE TABLE "purgeLog" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "canonical" TEXT NOT NULL, "vaultPaths" TEXT NOT NULL, "gitRefs" TEXT NOT NULL, "backupsFlagged" TEXT NOT NULL, "createdAt" DATETIME NOT NULL)
+table pushLog pushLog CREATE TABLE "pushLog" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "sentAt" DATETIME NOT NULL, "ok" BOOLEAN NOT NULL, "status" INTEGER, "detail" TEXT)
+table refCounter refCounter CREATE TABLE "refCounter" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "kind" TEXT NOT NULL, "last" INTEGER NOT NULL, PRIMARY KEY ("companyId", "kind"))
+table refRead refRead CREATE TABLE "refRead" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "readerKind" TEXT NOT NULL, "readerId" TEXT, "canonical" TEXT NOT NULL, "rev" TEXT, "bytes" INTEGER, "tainted" BOOLEAN NOT NULL, "via" TEXT NOT NULL, "turnId" TEXT, "createdAt" DATETIME NOT NULL, "exportPath" TEXT)
+table refSnapshot refSnapshot CREATE TABLE "refSnapshot" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "kind" TEXT NOT NULL, "cacheKey" TEXT NOT NULL, "vaultPath" TEXT NOT NULL, "sha256" TEXT NOT NULL, "bytes" INTEGER NOT NULL, "tainted" BOOLEAN NOT NULL DEFAULT 0, "taintReason" TEXT, "createdAt" DATETIME NOT NULL, "purgedAt" DATETIME, UNIQUE ("companyId", "kind", "cacheKey"))
+table release release CREATE TABLE "release" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "version" TEXT NOT NULL, "status" TEXT NOT NULL, "provider" TEXT NOT NULL, "project" TEXT NOT NULL, "commit" TEXT NOT NULL, "previousReleaseId" TEXT, "build" TEXT, "outputDir" TEXT, "plan" TEXT NOT NULL, "commandsHash" TEXT NOT NULL, "rollbackPlan" TEXT NOT NULL, "notes" TEXT, "askId" TEXT, "proposedById" TEXT NOT NULL, "approvedBy" TEXT, "deployURL" TEXT, "productionURL" TEXT, "smokeStatus" TEXT, "smokeResults" TEXT NOT NULL DEFAULT '[]', "outputTail" TEXT, "failedReason" TEXT, "backupRef" TEXT, "rollbackStatus" TEXT, "rollbackRequestedAt" DATETIME, "rollbackStartedAt" DATETIME, "rolledBackAt" DATETIME, "rollbackOutputTail" TEXT, "createdAt" DATETIME NOT NULL, "approvedAt" DATETIME, "startedAt" DATETIME, "deployedAt" DATETIME, "finishedAt" DATETIME, "deployStartedAt" DATETIME, "smokeCheck" TEXT, "siteSmoke" TEXT NOT NULL DEFAULT '[]', "siteExpectText" TEXT, UNIQUE ("companyId", "number"), UNIQUE ("companyId", "version"))
+table resource resource CREATE TABLE "resource" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "kind" TEXT NOT NULL, "parentId" TEXT, "displayName" TEXT NOT NULL, "ext" TEXT, "fileKind" TEXT, "bytes" INTEGER NOT NULL DEFAULT 0, "sha256" TEXT, "vaultPath" TEXT, "mirrorPath" TEXT, "mirrorSha256" TEXT, "url" TEXT, "scopeKind" TEXT NOT NULL, "scopeId" TEXT, "readerSet" TEXT, "futureHolders" BOOLEAN NOT NULL DEFAULT 0, "provenance" TEXT NOT NULL, "sourceDetail" TEXT, "tainted" BOOLEAN NOT NULL, "taintReason" TEXT, "quarantined" BOOLEAN NOT NULL DEFAULT 0, "secretScan" TEXT NOT NULL DEFAULT 'none', "vouchedAt" DATETIME, "addedVia" TEXT NOT NULL, "channelId" TEXT, "messageId" TEXT, "askId" TEXT, "itemId" TEXT, "textIndexed" BOOLEAN NOT NULL DEFAULT 0, "purgedAt" DATETIME, "purgeReport" TEXT, "removedAt" DATETIME, "createdAt" DATETIME NOT NULL, "updatedAt" DATETIME NOT NULL, UNIQUE ("companyId", "number"))
+table restoreEpoch restoreEpoch CREATE TABLE "restoreEpoch" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "mainCommit" TEXT, "listed" BOOLEAN NOT NULL, "source" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, "clearedBy" TEXT, "clearedAt" DATETIME)
+table restoreEvent restoreEvent CREATE TABLE restoreEvent ( nonce TEXT PRIMARY KEY NOT NULL, snapshot TEXT NOT NULL, restoredAt DATETIME NOT NULL, notes TEXT NOT NULL DEFAULT '', consumedAt DATETIME )
+table restoreMain restoreMain CREATE TABLE restoreMain ( nonce TEXT NOT NULL REFERENCES restoreEvent(nonce) ON DELETE CASCADE, companyId TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE, mainCommit TEXT, PRIMARY KEY (nonce, companyId) )
+table reviewAudit reviewAudit CREATE TABLE "reviewAudit" ("itemId" TEXT PRIMARY KEY NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "sampledActive" DOUBLE NOT NULL, "auditedAt" DATETIME, "verdict" TEXT, "notes" TEXT, "authorId" TEXT, "baseCommit" TEXT, "mergedCommit" TEXT, "auditorId" TEXT, "auditTurnId" TEXT, "batchedActive" DOUBLE, "assigneeId" TEXT, "submitterId" TEXT, "attempts" INTEGER NOT NULL DEFAULT 0, "deferredUntilActive" DOUBLE, "escalated" BOOLEAN NOT NULL DEFAULT 0, "followUpId" TEXT)
+table sandboxCanary sandboxCanary CREATE TABLE "sandboxCanary" ("cliFingerprint" TEXT NOT NULL, "settingsShape" TEXT NOT NULL, "osVersion" TEXT NOT NULL, "cliVersion" TEXT, "passedAt" DATETIME NOT NULL, "detail" TEXT, PRIMARY KEY ("cliFingerprint", "settingsShape", "osVersion"))
+table secret secret CREATE TABLE "secret" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "name" TEXT NOT NULL, "isTest" BOOLEAN NOT NULL DEFAULT 0, "createdAt" DATETIME NOT NULL, "updatedAt" DATETIME NOT NULL, "lastUsedAt" DATETIME, "protectShort" BOOLEAN NOT NULL DEFAULT 0, UNIQUE ("companyId", "name"))
+table secretUse secretUse CREATE TABLE "secretUse" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "secretName" TEXT NOT NULL, "itemId" TEXT, "grantedAt" DATETIME NOT NULL, "endedAt" DATETIME)
+table shareLease shareLease CREATE TABLE "shareLease" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "expiresAt" DATETIME NOT NULL)
+table shareLeaseItem shareLeaseItem CREATE TABLE "shareLeaseItem" ("leaseId" TEXT NOT NULL REFERENCES "shareLease"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL, "kind" TEXT NOT NULL, "ref" TEXT NOT NULL)
+table showMiss showMiss CREATE TABLE "showMiss" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "query" TEXT NOT NULL, "chosen" TEXT NOT NULL, "topScore" DOUBLE, "createdAt" DATETIME NOT NULL)
+table showRequest showRequest CREATE TABLE "showRequest" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "kind" TEXT NOT NULL, "query" TEXT NOT NULL, "attachedRef" TEXT, "target" TEXT NOT NULL, "targetAgentId" TEXT, "routedBy" TEXT NOT NULL, "reason" TEXT NOT NULL, "candidates" TEXT NOT NULL, "status" TEXT NOT NULL, "answerMessageId" TEXT, "turnId" TEXT, "costUSD" DOUBLE, "costShare5h" DOUBLE, "autoOpenedAt" DATETIME, "createdAt" DATETIME NOT NULL, "createdActive" DOUBLE NOT NULL, "requestMessageId" TEXT)
+table sprint sprint CREATE TABLE "sprint" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "team" TEXT, "goal" TEXT NOT NULL DEFAULT '', "cadence" TEXT NOT NULL DEFAULT 'sprint', "status" TEXT NOT NULL, "milestoneItemId" TEXT, "askId" TEXT, "timeboxDays" INTEGER NOT NULL DEFAULT 5, "timeboxTurns" INTEGER NOT NULL DEFAULT 200, "startedActive" DOUBLE, "lastStandupActive" DOUBLE, "createdAt" DATETIME NOT NULL, "startedAt" DATETIME, "closedAt" DATETIME, "summary" TEXT, "leadId" TEXT, "closedById" TEXT, UNIQUE ("companyId", "number"))
+table taintHold taintHold CREATE TABLE "taintHold" ("turnId" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT NOT NULL, "payload" TEXT NOT NULL, "createdAt" DATETIME NOT NULL)
+table taintOrder taintOrder CREATE TABLE "taintOrder" ("seq" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "kind" TEXT NOT NULL, "subject" TEXT NOT NULL)
+table taintedCommit taintedCommit CREATE TABLE "taintedCommit" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "sha" TEXT NOT NULL, "itemId" TEXT, "agentId" TEXT, "turnId" TEXT, "source" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, "clearedBy" TEXT, "clearedAt" DATETIME, "carriedTo" TEXT, "restoreEpoch" TEXT, PRIMARY KEY ("companyId", "sha"))
+table taintedLabCommit taintedLabCommit CREATE TABLE "taintedLabCommit" ("sha" TEXT PRIMARY KEY NOT NULL, "recordedAt" DATETIME NOT NULL)
+table threadStat threadStat CREATE TABLE "threadStat" ("rootId" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "replies" INTEGER NOT NULL DEFAULT 0, "agentRepliesWindow" INTEGER NOT NULL DEFAULT 0, "windowStartActive" DOUBLE, "cappedAt" DATETIME)
+table timer timer CREATE TABLE "timer" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT REFERENCES "company"("id") ON DELETE CASCADE, "name" TEXT NOT NULL, "action" TEXT NOT NULL, "schedule" TEXT NOT NULL, "nextFireAt" DATETIME NOT NULL, "lastFiredAt" DATETIME, "enabled" BOOLEAN NOT NULL DEFAULT 1, "createdAt" DATETIME NOT NULL, UNIQUE ("companyId", "name"))
+table turn turn CREATE TABLE "turn" ("id" TEXT PRIMARY KEY NOT NULL, "agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "startedAt" DATETIME NOT NULL, "endedAt" DATETIME, "outcome" TEXT NOT NULL, "summary" TEXT, "costUSD" DOUBLE, "infra" BOOLEAN NOT NULL DEFAULT 0, "kind" TEXT NOT NULL DEFAULT 'work', "itemId" TEXT, "sessionResetReason" TEXT, "reportedStatus" TEXT, "cacheBreak" TEXT, "sessionId" TEXT, "sessionTotalUSD" DOUBLE, "inputTokens" INTEGER NOT NULL DEFAULT 0, "outputTokens" INTEGER NOT NULL DEFAULT 0, "cacheReadTokens" INTEGER NOT NULL DEFAULT 0, "cacheCreationTokens" INTEGER NOT NULL DEFAULT 0, "toolSignature" TEXT, "mode" TEXT, "rung" INTEGER, "effort" TEXT, "modeReason" TEXT, "stopReason" TEXT, "subagentsSpawned" INTEGER NOT NULL DEFAULT 0, "workflowAgents" INTEGER NOT NULL DEFAULT 0, "costLE" DOUBLE, "modelsUsed" TEXT, "pid" INTEGER, "freshSessionReason" TEXT, "taintedAt" DATETIME, "taintSource" TEXT)
+table turnCommit turnCommit CREATE TABLE "turnCommit" ("companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "sha" TEXT NOT NULL, "itemId" TEXT, "agentId" TEXT NOT NULL, "turnId" TEXT, "createdAt" DATETIME NOT NULL, PRIMARY KEY ("companyId", "sha"))
+table turnCredential turnCredential CREATE TABLE "turnCredential" ("turnId" TEXT PRIMARY KEY NOT NULL REFERENCES "turn"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL, "agentId" TEXT NOT NULL, "kind" TEXT NOT NULL DEFAULT 'work', "itemId" TEXT, "tokenHash" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, "quotas" TEXT)
+table turnQuotaUsage turnQuotaUsage CREATE TABLE "turnQuotaUsage" ("turnId" TEXT NOT NULL REFERENCES "turn"("id") ON DELETE CASCADE, "kind" TEXT NOT NULL, "used" INTEGER NOT NULL DEFAULT 0, PRIMARY KEY ("turnId", "kind"))
+table turnTranscript turnTranscript CREATE TABLE "turnTranscript" ("turnId" TEXT PRIMARY KEY NOT NULL REFERENCES "turn"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL, "agentId" TEXT NOT NULL, "sessionId" TEXT NOT NULL, "path" TEXT NOT NULL, "byteStart" INTEGER NOT NULL, "byteEnd" INTEGER NOT NULL, "codec" TEXT NOT NULL, "sha" TEXT NOT NULL, "capturedAt" DATETIME NOT NULL)
+table ultraReservation ultraReservation CREATE TABLE "ultraReservation" ("turnId" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL, "itemId" TEXT, "variant" TEXT NOT NULL, "capLE" DOUBLE NOT NULL, "approvedBy" TEXT NOT NULL, "askId" TEXT, "createdAt" DATETIME NOT NULL, "releasedAt" DATETIME, "actualLE" DOUBLE)
+table usageState usageState CREATE TABLE "usageState" ("id" INTEGER PRIMARY KEY, "status" TEXT NOT NULL, "resetsAt" DATETIME, "rateLimitType" TEXT, "isUsingOverage" BOOLEAN NOT NULL, "fiveHourUtilization" DOUBLE, "sevenDayUtilization" DOUBLE, "observedAt" DATETIME NOT NULL, "fiveHourResetsAt" DATETIME, "sevenDayResetsAt" DATETIME)
+table verificationRun verificationRun CREATE TABLE "verificationRun" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "checkRevision" INTEGER NOT NULL, "scriptHash" TEXT NOT NULL DEFAULT '', "commit" TEXT NOT NULL, "command" TEXT NOT NULL, "workingDirectory" TEXT NOT NULL DEFAULT '', "timeoutSeconds" INTEGER NOT NULL, "purpose" TEXT NOT NULL, "attempt" INTEGER NOT NULL DEFAULT 1, "status" TEXT NOT NULL, "flaky" BOOLEAN NOT NULL DEFAULT 0, "exitCode" INTEGER, "outputPath" TEXT, "outputTail" TEXT, "requestedBy" TEXT, "notBeforeActive" DOUBLE, "createdAt" DATETIME NOT NULL, "startedAt" DATETIME, "finishedAt" DATETIME)
+table workItem workItem CREATE TABLE "workItem" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "key" TEXT NOT NULL, "type" TEXT NOT NULL, "title" TEXT NOT NULL, "description" TEXT NOT NULL DEFAULT '', "acceptanceCriteria" TEXT NOT NULL DEFAULT '', "checkSpec" TEXT, "checkRevision" INTEGER NOT NULL DEFAULT 0, "reviewFlags" TEXT NOT NULL DEFAULT '[]', "status" TEXT NOT NULL, "blockedReason" TEXT, "blockedSinceActive" DOUBLE, "priority" INTEGER NOT NULL DEFAULT 2, "points" INTEGER, "tier" TEXT NOT NULL DEFAULT 'm', "authorId" TEXT NOT NULL, "ownerId" TEXT, "reviewerId" TEXT, "team" TEXT, "parentId" TEXT REFERENCES "workItem"("id") ON DELETE SET NULL, "sprintId" TEXT, "linkedBranch" TEXT, "notes" TEXT, "everStarted" BOOLEAN NOT NULL DEFAULT 0, "firstClaimedAt" DATETIME, "firstClaimedActive" DOUBLE, "verifiedRevision" INTEGER, "verifiedCommit" TEXT, "reviewRound" INTEGER NOT NULL DEFAULT 0, "reviewedRound" INTEGER NOT NULL DEFAULT 0, "submitSummary" TEXT, "createdAt" DATETIME NOT NULL, "updatedAt" DATETIME NOT NULL, "doneAt" DATETIME, "intensity" TEXT NOT NULL DEFAULT 'auto', "rungFloor" INTEGER NOT NULL DEFAULT 0, "budgetBoostLE" DOUBLE NOT NULL DEFAULT 0, "specConfirmedBy" TEXT, "touchPaths" TEXT NOT NULL DEFAULT '[]', "baseCommit" TEXT, "reviewAttempts" INTEGER NOT NULL DEFAULT 0, "mergeState" TEXT NOT NULL DEFAULT 'none', "mergedCommit" TEXT, "autoApproved" BOOLEAN NOT NULL DEFAULT 0, "tierSetBy" TEXT, "checkSpecSetBy" TEXT, "stopReason" TEXT, "failedChecksSinceClaim" INTEGER NOT NULL DEFAULT 0, "leaseHeadCommit" TEXT, "branchMoved" BOOLEAN NOT NULL DEFAULT 0, "branchMovedHolderId" TEXT, "blockedAskId" TEXT, "blockedAskBy" TEXT, "taintedOrigin" BOOLEAN NOT NULL DEFAULT 0, "statusBeforeBlock" TEXT, UNIQUE ("companyId", "key"))
+table workItemDependency workItemDependency CREATE TABLE "workItemDependency" ("itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "dependsOnId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "linkedBy" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, PRIMARY KEY ("itemId", "dependsOnId"))
+table workItemEvent workItemEvent CREATE TABLE "workItemEvent" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "actorId" TEXT NOT NULL, "kind" TEXT NOT NULL, "text" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, "createdActive" DOUBLE NOT NULL, "taintedOrigin" BOOLEAN NOT NULL DEFAULT 0, "sourceMessageId" TEXT)
+table workLease workLease CREATE TABLE "workLease" ("itemId" TEXT PRIMARY KEY NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "acquiredAt" DATETIME NOT NULL, "expiresActive" DOUBLE NOT NULL, "claimHead" TEXT)
+table workNotice workNotice CREATE TABLE "workNotice" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "eventId" INTEGER NOT NULL REFERENCES "workItemEvent"("id") ON DELETE CASCADE, "deliveredTurnId" TEXT, "wakes" BOOLEAN NOT NULL DEFAULT 0, "wakeAfterActive" DOUBLE)
+trigger memoryDoc_ad memoryDoc CREATE TRIGGER memoryDoc_ad AFTER DELETE ON memoryDoc BEGIN INSERT INTO memoryFts(memoryFts,rowid,title,body) VALUES('delete',old.id,old.title,old.body); END
+trigger memoryDoc_ai memoryDoc CREATE TRIGGER memoryDoc_ai AFTER INSERT ON memoryDoc BEGIN INSERT INTO memoryFts(rowid,title,body) VALUES(new.id,new.title,new.body); END
+trigger memoryDoc_au memoryDoc CREATE TRIGGER memoryDoc_au AFTER UPDATE OF title, body ON memoryDoc BEGIN INSERT INTO memoryFts(memoryFts,rowid,title,body) VALUES('delete',old.id,old.title,old.body); INSERT INTO memoryFts(rowid,title,body) VALUES(new.id,new.title,new.body); END
+trigger memoryDoc_shadow_ad memoryDoc CREATE TRIGGER memoryDoc_shadow_ad AFTER DELETE ON memoryDoc BEGIN DELETE FROM memoryShadow WHERE docId = old.id; DELETE FROM memoryShadowPending WHERE docId = old.id; END
+trigger memoryDoc_shadow_ai memoryDoc CREATE TRIGGER memoryDoc_shadow_ai AFTER INSERT ON memoryDoc BEGIN INSERT INTO memoryShadowPending(docId, companyId) SELECT new.id, new.companyId WHERE NOT EXISTS (SELECT 1 FROM memoryShadowPending WHERE docId = new.id); END
+trigger memoryDoc_shadow_au memoryDoc CREATE TRIGGER memoryDoc_shadow_au AFTER UPDATE OF title, body ON memoryDoc BEGIN DELETE FROM memoryShadow WHERE docId = old.id; INSERT INTO memoryShadowPending(docId, companyId) SELECT new.id, new.companyId WHERE NOT EXISTS (SELECT 1 FROM memoryShadowPending WHERE docId = new.id); END
+trigger memoryShadow_ad memoryShadow CREATE TRIGGER memoryShadow_ad AFTER DELETE ON memoryShadow BEGIN INSERT INTO memoryShadowFts(memoryShadowFts,rowid,title,body) VALUES('delete',old.docId,old.title,old.body); END
+trigger memoryShadow_ai memoryShadow CREATE TRIGGER memoryShadow_ai AFTER INSERT ON memoryShadow BEGIN INSERT INTO memoryShadowFts(rowid,title,body) VALUES(new.docId,new.title,new.body); END
+trigger memoryShadow_au memoryShadow CREATE TRIGGER memoryShadow_au AFTER UPDATE OF title, body ON memoryShadow BEGIN INSERT INTO memoryShadowFts(memoryShadowFts,rowid,title,body) VALUES('delete',old.docId,old.title,old.body); INSERT INTO memoryShadowFts(rowid,title,body) VALUES(new.docId,new.title,new.body); END
+trigger message_ai message CREATE TRIGGER message_ai AFTER INSERT ON message BEGIN INSERT INTO messageFts(rowid, text) VALUES (new.rowid, new.text); END
+trigger taintOrder_clear taintedCommit CREATE TRIGGER taintOrder_clear AFTER UPDATE OF clearedBy ON taintedCommit WHEN OLD.clearedBy IS NULL AND NEW.clearedBy IS NOT NULL BEGIN INSERT INTO taintOrder (companyId, kind, subject) VALUES (NEW.companyId, 'clear', NEW.sha); END
+trigger taintOrder_epochClear restoreEpoch CREATE TRIGGER taintOrder_epochClear AFTER UPDATE OF clearedBy ON restoreEpoch WHEN OLD.clearedBy IS NULL AND NEW.clearedBy IS NOT NULL BEGIN INSERT INTO taintOrder (companyId, kind, subject) VALUES (NEW.companyId, 'clear', 'restore-epoch:' || NEW.id); END
+trigger taintOrder_publish artifact CREATE TRIGGER taintOrder_publish AFTER INSERT ON artifact BEGIN INSERT INTO taintOrder (companyId, kind, subject) VALUES (NEW.companyId, 'publish', NEW.id); END
+trigger taintOrder_status workItemEvent CREATE TRIGGER taintOrder_status AFTER INSERT ON workItemEvent WHEN NEW.kind IN ('statusChanged', 'merged') BEGIN INSERT INTO taintOrder (companyId, kind, subject) VALUES (NEW.companyId, 'status', NEW.itemId); END
+trigger workItem_taint_sticky workItem CREATE TRIGGER workItem_taint_sticky AFTER UPDATE OF taintedOrigin ON workItem WHEN OLD.taintedOrigin = 1 AND NEW.taintedOrigin = 0 AND NEW.status <> 'done' BEGIN UPDATE workItem SET taintedOrigin = 1 WHERE id = NEW.id; END
+# rows
+ownerPrefs: backupTargets="[]", digestTime="08:00", id=1, notificationsEnabled=1, preventSleep=1, pushCredentialsVersion=0, pushDetail="counts", pushProvider=NULL, pushServer="https://ntfy.sh", pushTopic=NULL, quietEnabled=1, quietEnd="08:00", quietStart="22:00", walShipping=NULL

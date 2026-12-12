@@ -12,6 +12,26 @@ public enum StoreError: Error, Equatable {
     case migrationFailed(backup: String, detail: String)
     /// Migrations were pending and the pre-migration snapshot could not be made, so nothing was migrated.
     case preMigrationBackupFailed(String)
+    /// DB-1 (G1): the database has migrations this build does not know (a newer Brahma wrote it), sorted. Nothing was written.
+    case newerSchema(unknown: [String])
+    /// DB-1 (G1): a process that does not migrate (`MigrationPolicy.refuseIfPending`) found this many migrations pending on a
+    /// database that holds data. Nothing was written.
+    case migrationPending(count: Int)
+}
+
+/// Whether `Store.init` may migrate the database (DB-1, G1). The processes with no pre-migration snapshot (`brahma mcp`, the
+/// hooks) pass `.refuseIfPending`: they migrate only a brand-new empty database, which has nothing to protect.
+public enum MigrationPolicy: Sendable {
+    case apply, refuseIfPending
+
+    /// The CLI's policy: an owner's `brahma …` migrates (after its snapshot); any shell inside an agent turn never does, so it
+    /// cannot migrate the database under a running older engine (DB1-R6). Inside a turn is the owner-shell guard's test
+    /// (DB1-R13, `OwnerShellGuard.refusal`): a turn's variable set, or an ancestor that is a running turn's leader, so
+    /// `env -u BRAHMA_AGENT_ID brahma …` from an agent's shell still refuses.
+    public static func forCLI(environment: [String: String], ancestors: [Int32], runningTurnPids: Set<Int32>) -> MigrationPolicy {
+        OwnerShellGuard.refusal(environment: environment, ancestors: ancestors, runningTurnPids: runningTurnPids) == nil
+            ? .apply : .refuseIfPending
+    }
 }
 
 extension StoreError: LocalizedError, CustomStringConvertible {
@@ -23,6 +43,8 @@ extension StoreError: LocalizedError, CustomStringConvertible {
         case .gitRequired(let stderr): "git is required: \(stderr)"
         case .migrationFailed(let backup, let detail): "the database migration failed (\(detail)); your data was backed up first: \(backup)"
         case .preMigrationBackupFailed(let detail): "the database needs a migration and Brahma could not back it up first (\(detail)); nothing was changed"
+        case .newerSchema(let unknown): "the database was written by a newer Brahma (it has migrations this build does not know: \(unknown.joined(separator: ", "))); run the newer build or restore a backup"
+        case .migrationPending(let count): "the database needs \(count) migration(s) and this process does not migrate; open Brahma or run any brahma owner command first"
         }
     }
     public var errorDescription: String? { description }
@@ -53,6 +75,8 @@ public final class Store: Sendable {
     public let redactor = Redactor()
     /// C4a fix round 4 (Ruling 57): what this process last blanked each company's memory shadow for (`MemoryShadow.sync`).
     let memoryShadowMemo = MemoryShadowMemo()
+    /// DB-1: when the engine last refreshed the planner statistics (`optimizeIfDue`).
+    let optimizeClock = OptimizeClock()
 
     /// How long a write waits for another connection's write lock (the engine, every agent's `brahma mcp`, the CLI and the app
     /// share one database) before it fails with "database is locked". SQLite's busy handler is not first-come-first-served:
@@ -61,7 +85,7 @@ public final class Store: Sendable {
     public static let busyTimeout: TimeInterval = 30
 
     public init(path: String, catalog: PackCatalog = .builtin, lifecycleObservers: [any AgentLifecycleObserver] = [],
-                observers: [any WorkItemObserver] = [], backupsDir: URL? = nil) throws {
+                observers: [any WorkItemObserver] = [], backupsDir: URL? = nil, migrations: MigrationPolicy) throws {
         self.catalog = catalog
         self.lifecycleObservers = lifecycleObservers
         self.observers = [OutcomeFactsObserver(catalog: catalog), EpisodeObserver(catalog: catalog), TaintedCommitObserver()] + observers
@@ -70,16 +94,31 @@ public final class Store: Sendable {
         config.busyMode = .timeout(Self.busyTimeout)
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA busy_timeout = \(Int(Self.busyTimeout * 1000))")
+            // DB-1: a checkpoint that resets the log truncates it back to 64 MiB (it does not cap the log during a spike).
+            try db.execute(sql: "PRAGMA journal_size_limit = 67108864")
         }
         let pool = try DatabasePool(path: path, configuration: config)
         writer = pool
         let migrator = Migrations.migrator()
+        // DB-1 (G1), before anything is written: a database a newer build migrated is refused in every process (this build
+        // would write rows its schema does not describe), and a process that does not migrate refuses pending migrations on a
+        // database that holds data. A brand-new database is never refused.
+        // The applied set, not GRDB's `completedMigrations` (the registered prefix that is applied): with a gap, the prefix
+        // would count every migration after it as pending, applied or not (DB1-R16 wave).
+        let completed = try pool.read { db -> Set<String> in
+            let applied = try migrator.appliedIdentifiers(db)
+            if try migrator.hasBeenSuperseded(db) {
+                throw StoreError.newerSchema(unknown: applied.subtracting(Set(migrator.migrations)).sorted())
+            }
+            return applied
+        }
+        let pending = migrator.migrations.filter { !completed.contains($0) }.count
+        if migrations == .refuseIfPending, !completed.isEmpty, pending > 0 { throw StoreError.migrationPending(count: pending) }
         // Pending migrations on a database that already holds data: snapshot it first (verified), so a failed or regretted
         // migration can be undone with `brahma restore`. A brand-new database has nothing to protect.
         var backup: URL?
         if let backupsDir {
-            let completed = try pool.read { db in try migrator.completedMigrations(db) }
-            if !completed.isEmpty, migrator.migrations.contains(where: { !completed.contains($0) }) {
+            if !completed.isEmpty, pending > 0 {
                 let service = BackupService(database: URL(fileURLWithPath: path), backupsDir: backupsDir, writer: pool)
                 do { backup = try service.snapshot(reason: .preMigration) } catch {
                     throw StoreError.preMigrationBackupFailed("\(error)")

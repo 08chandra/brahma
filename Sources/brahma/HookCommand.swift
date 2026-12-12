@@ -49,7 +49,9 @@ struct HookGroup: ParsableCommand {
             case .clean, .tainted: break
             case .refused(let why): FileHandle.standardError.write(Data("brahma hook post-tool: \(why)\n".utf8))
             case .failedClosed(let why): FileHandle.standardError.write(Data("brahma hook post-tool: \(why); the session is marked tainted\n".utf8))
+            case .stoppedTurn(let why): FileHandle.standardError.write(Data("brahma hook post-tool: \(why); the turn is stopped\n".utf8))
             }
+            if let out = PostToolHook.output(outcome) { print(out) }
         }
     }
 }

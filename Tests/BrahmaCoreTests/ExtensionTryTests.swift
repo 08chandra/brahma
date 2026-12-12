@@ -360,7 +360,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let home = owner.url
         let created = try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home)
         try #require(created.status == 0, "\(created.stderr)")
-        let store = try Store(path: home.appending(path: "home/brahma.sqlite").path)
+        let store = try Store(path: home.appending(path: "home/brahma.sqlite").path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let eng = try store.hire(companyId: company.id, name: "eng", role: "engineer", model: "sonnet")
         try store.markTainted(agentId: eng.id, source: "WebFetch")

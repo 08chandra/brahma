@@ -7,7 +7,7 @@ private struct MCPWorld {
     let ceo: Agent, cto: Agent
     let server: MCPServer
     init(path: String? = nil) throws {
-        store = try path.map { try Store(path: $0) } ?? Store.inMemory()
+        store = try path.map { try Store(path: $0, migrations: .apply) } ?? Store.inMemory()
         company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         ceo = try store.hire(companyId: company.id, name: "ceo", role: "ceo", model: "m")
         cto = try store.hire(companyId: company.id, name: "cto", role: "cto", model: "m")

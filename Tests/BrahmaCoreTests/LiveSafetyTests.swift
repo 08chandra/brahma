@@ -14,7 +14,7 @@ struct LiveSafetyTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         var company = try store.createCompany(name: "Taint", goal: "Read a page, then decide.", workspacesRoot: paths.workspaces)
         company.ownerReserve = -1
         try store.updateCompany(company)
@@ -49,7 +49,7 @@ struct LiveSafetyTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         var company = try store.createCompany(name: "Labs", goal: "Write in the house tone.", workspacesRoot: paths.workspaces)
         company.ownerReserve = -1
         try store.updateCompany(company)

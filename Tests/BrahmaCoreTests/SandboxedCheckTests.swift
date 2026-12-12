@@ -344,7 +344,7 @@ import GRDB
     @Test func mergeCheckCannotTouchTheMergeRepo() async throws {
         let home = try tempDir().resolvedForSandbox.appending(path: "home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let store = try Store(path: home.appending(path: "brahma.sqlite").path)
+        let store = try Store(path: home.appending(path: "brahma.sqlite").path, migrations: .apply)
         let s = try S(store: store)
         let item = try s.submitted()
         let queued = try s.latest(item)

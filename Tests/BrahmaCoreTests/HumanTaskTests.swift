@@ -40,7 +40,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
             if fileBacked {
                 let d = try tempDir()
                 dir = d
-                store = try Store(path: d.appending(path: "brahma.db").path)
+                store = try Store(path: d.appending(path: "brahma.db").path, migrations: .apply)
             } else {
                 dir = nil
                 store = try Store.inMemory()
@@ -637,7 +637,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         let created = try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home)
         #expect(created.status == 0, "\(created.stderr)")
         let ask: Ask = try {
-            let store = try Store(path: ownerPaths(home).database.path)
+            let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
             let company = try #require(try store.companies().first)
             _ = try store.fileTemplateTask(companyId: company.id, requesterId: "system", template: .stripeTestKeys)
             return try store.fileTemplateTask(companyId: company.id, requesterId: "system", template: .hostingAccount)
@@ -662,7 +662,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         #expect(done.status == 0, "\(done.stderr)")
         #expect(done.stdout.contains("A-2 done: Create a Cloudflare account and an API token"))
         #expect(done.stdout.contains("saved to the vault: CLOUDFLARE_API_TOKEN")); #expect(!done.stdout.contains("cf-token-123456789"))
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let after = try #require(try store.ask(id: ask.id))
         #expect(after.status == .answered)
         #expect(try store.hosting(companyId: after.companyId)?.accountId == Self.accountId)

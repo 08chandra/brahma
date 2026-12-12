@@ -23,7 +23,7 @@ import GRDB
             let root = try tempDir()
             data = root.appending(path: "data", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-            let store = try Store(path: data.appending(path: "brahma.sqlite").path)
+            let store = try Store(path: data.appending(path: "brahma.sqlite").path, migrations: .apply)
             sandbox = FakeSandbox()
             unsandboxed = FakeSandbox()
             w = try World(store: store, config: config, memory: memory, vault: vault, smokeSandbox: sandbox, smokeUnsandboxed: unsandboxed)

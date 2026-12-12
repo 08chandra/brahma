@@ -16,7 +16,7 @@ import Foundation
             let root = try tempDir()
             paths = BrahmaPaths(home: root.appending(path: "data"), workspaces: root.appending(path: "wss"))
             try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-            store = try Store(path: paths.database.path)
+            store = try Store(path: paths.database.path, migrations: .apply)
             company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             f = GitFixture(existing: URL(fileURLWithPath: company.workspacePath, isDirectory: true))
             try commit(files, message: "files")

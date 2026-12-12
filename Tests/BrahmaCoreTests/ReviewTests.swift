@@ -1340,7 +1340,7 @@ import GRDB
         // A store with a data home of its own, so the engine's merge directory is this test's alone.
         let home = try tempDir().appending(path: "home", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let r = try R(store: try Store(path: home.appending(path: "brahma.db").path))
+        let r = try R(store: try Store(path: home.appending(path: "brahma.db").path, migrations: .apply))
         let a = try await r.approved("a", by: r.eng, file: "src/a.txt")
         let before = try r.mainHead()
         let verified = try #require(try r.fresh(a).verifiedCommit)
@@ -1377,7 +1377,7 @@ import GRDB
     @Test func anUnexportableTreeReturnsTheItemAndTheQueueMoves() async throws {
         let home = try tempDir().appending(path: "home", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let r = try R(store: try Store(path: home.appending(path: "brahma.db").path))
+        let r = try R(store: try Store(path: home.appending(path: "brahma.db").path, migrations: .apply))
         let probe = try tempDir()
         try "x".write(to: probe.appending(path: "Case"), atomically: true, encoding: .utf8)
         let caseInsensitive = FileManager.default.fileExists(atPath: probe.appending(path: "cASE").path)

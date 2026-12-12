@@ -12,7 +12,7 @@ private struct UltraCompileWorld {
         userHome = root.appending(path: "user")
         paths = BrahmaPaths(home: root.appending(path: "data"), workspaces: root.appending(path: "wss"))
         for dir in [userHome, paths.home, paths.workspaces] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
-        store = try Store(path: paths.database.path)
+        store = try Store(path: paths.database.path, migrations: .apply)
         company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         eng = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
         item = try store.createWorkItem(companyId: company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Thing", ownerId: eng.id,

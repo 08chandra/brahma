@@ -295,7 +295,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         init() throws {
             dir = try tempDir()
             path = dir.appending(path: "brahma.sqlite").path
-            let owner = try Store(path: path)
+            let owner = try Store(path: path, migrations: .apply)
             company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
             ceo = try owner.hire(companyId: company.id, name: "ceo", role: "ceo", model: "sonnet")
             _ = try MessageRouter(store: owner).sendDM(companyId: company.id, from: .owner, to: "ceo", text: "please start")
@@ -307,7 +307,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         let f = try FreshProcess()
         let vault = ScriptedVault(inner: f.inner)
         vault.unavailable = true
-        let store = try Store(path: f.path)
+        let store = try Store(path: f.path, migrations: .apply)
         let clock = ManualUptime(); clock.install(on: store)
         // Before any load in this process: held, and every redacting write throws instead of storing unredacted text.
         #expect(store.secretsHeld); #expect(!store.redactor.hasLoaded)
@@ -378,9 +378,9 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(!w.store.secretsHeld); #expect(w.store.redactor.hasLoaded)
         // A fresh process on a database with no secrets is not held either.
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
-        let first = try Store(path: path)
+        let first = try Store(path: path, migrations: .apply)
         _ = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: dir)
-        let fresh = try Store(path: path)
+        let fresh = try Store(path: path, migrations: .apply)
         #expect(!fresh.secretsHeld)
         try fresh.prepareForToolCall(vault: UnavailableVault())
         try w.dm(c, ceo)
@@ -466,9 +466,9 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         // Before any load attempt in this process.
         let fresh = try Store(path: try { () throws -> String in
             let d = try tempDir(); let p = d.appending(path: "b.sqlite").path
-            let o = try Store(path: p); let c = try o.createCompany(name: "X", goal: "g", workspacesRoot: d)
+            let o = try Store(path: p, migrations: .apply); let c = try o.createCompany(name: "X", goal: "g", workspacesRoot: d)
             try o.setSecret(companyId: c.id, name: "X_KEY", value: "x-value-1234567", isTest: false, vault: MemoryVault())
-            return p }())
+            return p }(), migrations: .apply)
         #expect(fresh.secretsHoldText()?.contains("can't read 1 secret(s)") == true, "\(fresh.secretsHoldText() ?? "nil")")
         // Missing value and a value that is not UTF-8: names and reasons, and the fix is not `secret load`.
         try w.vault.delete(companyId: w.company.id, name: "B_KEY")
@@ -505,14 +505,14 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
     @Test func concurrentReloadsNeverLeaveAStaleFailedLoad() throws {
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
-        let owner = try Store(path: path)
+        let owner = try Store(path: path, migrations: .apply)
         let company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: dir)
         let vault = MemoryVault()
         for (n, v) in [("A_KEY", "a-value-1234567"), ("B_KEY", "b-value-1234567"), ("C_KEY", "c-value-1234567")] {
             try owner.setSecret(companyId: company.id, name: n, value: v, isTest: false, vault: vault)
         }
         // One process (the app): its engine's background reload and the owner's Load secrets share this store.
-        let store = try Store(path: path)
+        let store = try Store(path: path, migrations: .apply)
         let background = GatedVault(inner: vault, gated: "B_KEY")
         let bgDone = DispatchSemaphore(value: 0), ownerDone = DispatchSemaphore(value: 0)
         Thread { _ = try? store.reloadRedactorIfNeeded(vault: background, logFailures: false); bgDone.signal() }.start()
@@ -555,7 +555,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
     @Test func lazyLoaderRunsOnceOnTheFirstRedactingWrite() throws {
         let f = try FreshProcess()
-        let store = try Store(path: f.path)
+        let store = try Store(path: f.path, migrations: .apply)
         let loads = HitCounter()
         let vault = ScriptedVault(inner: f.inner)
         store.redactorLoader = { loads.bump(); _ = try? store.reloadRedactorIfNeeded(vault: vault, logFailures: false) }
@@ -570,7 +570,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         _ = try MessageRouter(store: store).post(companyId: f.company.id, channel: "general", from: .owner, text: "again")
         #expect(loads.value == 1)
         // A loader that cannot load: the write still fails closed, and the loader is tried only once.
-        let other = try Store(path: f.path)
+        let other = try Store(path: f.path, migrations: .apply)
         let failing = ScriptedVault(inner: f.inner); failing.unavailable = true
         let tries = HitCounter()
         other.redactorLoader = { tries.bump(); _ = try? other.reloadRedactorIfNeeded(vault: failing, logFailures: false) }
@@ -584,13 +584,13 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
     @Test func ownerLoadSignalsOtherProcessesToRetryAtOnce() throws {
         let f = try FreshProcess()
-        let engine = try Store(path: f.path)
+        let engine = try Store(path: f.path, migrations: .apply)
         let clock = ManualUptime(); clock.install(on: engine)
         let denied = ScriptedVault(inner: f.inner); denied.unavailable = true
         _ = try engine.reloadRedactorIfNeeded(vault: denied)
         #expect(engine.secretsHeld); #expect(try engine.redactorReloadDue() == false)
         // The owner loads interactively in another process (the CLI's `brahma secret load`, or the app's button).
-        let owner = try Store(path: f.path)
+        let owner = try Store(path: f.path, migrations: .apply)
         let report = try owner.ownerLoadSecrets(vault: f.inner)
         #expect(report.loaded == 1); #expect(report.failed.isEmpty); #expect(!owner.secretsHeld)
         // The engine's backoff is reset by the secrets version change and its next background read succeeds.
@@ -599,7 +599,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         _ = try engine.reloadRedactorIfNeeded(vault: denied)
         #expect(!engine.secretsHeld)
         // A failed owner load reports the names and reasons.
-        let broken = try Store(path: f.path)
+        let broken = try Store(path: f.path, migrations: .apply)
         let failing = ScriptedVault(inner: f.inner); failing.unavailable = true
         let bad = try broken.ownerLoadSecrets(vault: failing)
         #expect(bad.failed.map(\.name) == ["API_KEY"]); #expect(bad.failed[0].reason.contains("scripted failure"))
@@ -941,7 +941,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         let paths = ownerPaths(home)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let eng = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
         let ask = try store.requestSecret(companyId: company.id, agentId: eng.id, name: "PROVIDED_KEY", reason: "r", test: true).ask

@@ -4,7 +4,7 @@ import GRDB
 @testable import BrahmaCore
 
 @Test(.scratch) func walModeAndBusyTimeout() throws {
-    let dir = try tempDir(); let s = try Store(path: dir.appending(path: "t.sqlite").path)
+    let dir = try tempDir(); let s = try Store(path: dir.appending(path: "t.sqlite").path, migrations: .apply)
     #expect(try s.pragma("journal_mode") == "wal")
     #expect(try s.pragma("busy_timeout") == "30000")
 }

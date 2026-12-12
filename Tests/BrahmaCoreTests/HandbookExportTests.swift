@@ -547,7 +547,7 @@ import GRDB
         let paths = ownerPaths(owner.url)
         let exportTo = try tempDir().appending(path: "hb", directoryHint: .isDirectory)
         do {
-            let store = try Store(path: paths.database.path)
+            let store = try Store(path: paths.database.path, migrations: .apply)
             let w = try W(store: store)
             try w.write("Engineering/Runbook", "first steps\n\u{1B}[31mred")
             try w.write("Engineering/Runbook", "second steps")
@@ -582,7 +582,7 @@ import GRDB
         #expect(try kbCLI(["kb", "Acme", "status", "Engineering/Runbook", "bogus"], home: owner.url).status != 0)
         #expect(try kbCLI(["kb", "Acme", "frobnicate"], home: owner.url).status != 0)
 
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let c = try #require(try store.companies().first)
         let page = try #require(try store.kbRead(companyId: c.id, reader: .owner, path: "Engineering/Runbook"))
         #expect(page.page.status == .deprecated); #expect(!page.tainted); #expect(page.revision == 3)

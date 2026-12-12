@@ -183,7 +183,7 @@ private final class HTTPSFixture {
         let paths = BrahmaPaths(home: base.appending(path: "home"), workspaces: try tempDir().appending(path: "workspaces"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: paths.workspaces, withIntermediateDirectories: true)
-        return (try Store(path: paths.database.path), paths)
+        return (try Store(path: paths.database.path, migrations: .apply), paths)
     }
 
     /// Staged, the company created over it, an org with a CTO, the onboarding done.
@@ -727,7 +727,7 @@ private final class HTTPSFixture {
         let src = try SourceRepo(files: ["README.md": "hi\n", "config.txt": "AKIAABCDEFGHIJKLMNOP\n"])
         let owner = try OwnerTestHome()
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--from-repo", src.root.path], home: owner.url).status == 0)
-        let store = try Store(path: ownerPaths(owner.url).database.path)
+        let store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let ask = try #require(try store.asks(companyId: company.id).first { $0.kind == .info })
         let preview = try brahma(["company", "trust-import", "Acme"], home: owner.url)
@@ -758,7 +758,7 @@ private final class HTTPSFixture {
         let owner = try OwnerTestHome()
         let made = try brahma(["company", "create", "Acme", "--goal", "g", "--from-repo", src.root.path], home: owner.url)
         #expect(made.status == 0, "\(made.stderr)")
-        let store = try Store(path: ownerPaths(owner.url).database.path)
+        let store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let spike = try #require(try store.workItems(companyId: company.id).first { $0.title == RepoImport.surveyTitle })
         let cto = try #require(try store.agents(companyId: company.id).first { $0.id == spike.ownerId })

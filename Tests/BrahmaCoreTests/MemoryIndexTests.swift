@@ -336,7 +336,7 @@ import GRDB
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         #expect(outcome.warnings.isEmpty)
-        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let hits = try MemoryIndex(store: reopened).search(companyId: w.company.id, scope: .owner, query: "axolotl", now: w.now)
         #expect(hits.map(\.ref) == ["msg:1"])
         try reopened.writer.write { db in try db.execute(sql: "INSERT INTO memoryFts(memoryFts) VALUES('integrity-check')") }

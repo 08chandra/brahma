@@ -552,7 +552,7 @@ extension PushTests {
         let dir = try tempDir()
         let path = dir.appending(path: "b.sqlite").path
         do {
-            let s = try Store(path: path)
+            let s = try Store(path: path, migrations: .apply)
             try s.setOwnerTimeZone("America/New_York")
             let c = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
             let e = try s.hire(companyId: c.id, name: "eng", role: "engineer", model: "sonnet")
@@ -562,7 +562,7 @@ extension PushTests {
             try s.updateOwnerPrefs(p)
             try file(s, c, e, "pay sk_live_abcdef123456 now")
         }
-        let reopened = try Store(path: path)
+        let reopened = try Store(path: path, migrations: .apply)
         #expect(!reopened.redactor.hasLoaded)
         let ch = FakePushChannel()
         await PushDispatcher(store: reopened, vault: MemoryVault(), channel: ch, awake: { 1000 }).tick(now: noon)

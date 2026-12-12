@@ -381,7 +381,7 @@ private final class GroupEvents: @unchecked Sendable {
             let r = try cli(args, home: owner.url, extra: ["BRAHMA_AGENT_ID": a.id])
             #expect(r.status != 0, "\(args) ran from an agent's shell")
         }
-        let db = try Store(path: ownerPaths(owner.url).database.path)
+        let db = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
         #expect(try db.engineStopped() == nil)
     }
 
@@ -390,7 +390,7 @@ private final class GroupEvents: @unchecked Sendable {
     @Test func cliStopKillsPidsWithoutEngine() throws {
         let owner = try OwnerTestHome()
         let paths = ownerPaths(owner.url)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let c = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let a = try store.hire(companyId: c.id, name: "ceo", role: "ceo", model: "sonnet")
         try store.transition(agentId: a.id, to: .ready, now: Date()) { _ in true }
@@ -432,7 +432,7 @@ private final class GroupEvents: @unchecked Sendable {
     @Test func cliStopKillsRecordedCheckAndMergeGroups() throws {
         let owner = try OwnerTestHome()
         let paths = ownerPaths(owner.url)
-        _ = try Store(path: paths.database.path)
+        _ = try Store(path: paths.database.path, migrations: .apply)
         let dir = ChildGroups.directory(runDir: paths.runDir)
         var children: [ProcessGroupChild] = []
         defer { for c in children { _ = c.signalGroup(SIGKILL); c.finish() } }
@@ -451,6 +451,71 @@ private final class GroupEvents: @unchecked Sendable {
         #expect(ChildGroups.liveLeaders(in: dir).isEmpty)
         ChildGroups.removeStale(in: dir)
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".group") }.isEmpty)
+    }
+
+    /// DB1-R16 wave (2): `brahma stop` on a database whose schema is a newer build's cannot record the stop, but still signals
+    /// what the engine recorded, says so plainly, and exits non-zero.
+    @Test func cliStopOnNewerSchemaStillSignalsRecordedGroups() throws {
+        let owner = try OwnerTestHome()
+        let paths = ownerPaths(owner.url)
+        let store = try Store(path: paths.database.path, migrations: .apply)
+        try store.writer.writeWithoutTransaction { db in try db.execute(sql: "INSERT INTO grdb_migrations VALUES ('vZZ-future')") }
+        try store.close()
+        let dir = ChildGroups.directory(runDir: paths.runDir)
+        let child = try ProcessGroupChild.spawn(executable: "/bin/sleep", arguments: ["sleep", "300"], environment: [:],
+                                                workingDirectory: try tempDir(), output: -1)
+        defer { _ = child.signalGroup(SIGKILL); child.finish() }
+        #expect(ChildGroups(dir: dir, kind: "check").record(child.pid) != nil)
+        let stop = try cli(["stop"], home: owner.url)
+        #expect(stop.status != 0)
+        #expect(stop.stdout.contains("cannot record the stop"), "\(stop.stdout)")
+        #expect(stop.stdout.contains("newer Brahma"), "\(stop.stdout)")
+        #expect(stop.stdout.contains("signalled 1 turn, check or merge process group(s)"), "\(stop.stdout)")
+        #expect(child.hasExited(), "a recorded group survived brahma stop")
+    }
+
+    /// DB1-R16 wave (2): only an engine's lock names its holder, and only while it is held; the stop without a database
+    /// sends that engine SIGTERM, never this process.
+    @Test func engineLockHolderIsRecordedAndSignalledWithoutDatabase() throws {
+        let paths = ownerPaths(try tempDir())
+        #expect(OrchestratorLock.holder(paths: paths) == nil)
+        var sent: [(Int32, Int32)] = []
+        do {
+            let lock = try OrchestratorLock.acquire(paths: paths, engine: true)
+            #expect(OrchestratorLock.holder(paths: paths) == getpid())
+            // This process holds it: never signalled.
+            let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0) { sent.append(($0, $1)); return 0 }
+            #expect(out.engine == nil); #expect(sent.isEmpty)
+            withExtendedLifetime(lock) {}
+        }
+        #expect(OrchestratorLock.holder(paths: paths) == nil, "released: no holder")
+        // A non-engine holder (restore, a lab command) empties the file: no holder to signal.
+        do {
+            let lock = try OrchestratorLock.acquire(paths: paths)
+            #expect(OrchestratorLock.holder(paths: paths) == nil)
+            withExtendedLifetime(lock) {}
+        }
+        // An engine in another process: a child holding the lock, its pid and start time written the engine's way.
+        let lockPath = paths.home.appending(path: "orchestrator.lock").path
+        let child = try ProcessGroupChild.spawn(executable: "/usr/bin/lockf", arguments: ["lockf", "-k", lockPath, "/bin/sleep", "300"],
+                                                environment: [:], workingDirectory: try tempDir(), output: -1)
+        defer { _ = child.signalGroup(SIGKILL); child.finish() }
+        var held = false
+        for _ in 0..<200 where !held {
+            let fd = open(lockPath, O_RDONLY)
+            if fd >= 0 { held = flock(fd, LOCK_SH | LOCK_NB) != 0; if !held { flock(fd, LOCK_UN) }; close(fd) }
+            if !held { usleep(20_000) }
+        }
+        #expect(held, "the child never took the lock")
+        let start = try #require(ProcessTable.entry(child.pid)).start
+        try "\(child.pid) \(start)\n".write(toFile: lockPath, atomically: false, encoding: .utf8)
+        #expect(OrchestratorLock.holder(paths: paths) == child.pid)
+        let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0) { sent.append(($0, $1)); return 0 }
+        #expect(out.engine == child.pid)
+        #expect(sent.map(\.0) == [child.pid]); #expect(sent.map(\.1) == [SIGTERM])
+        // A recycled pid (the start time differs) is never the holder.
+        try "\(child.pid) \(start + 1)\n".write(toFile: lockPath, atomically: false, encoding: .utf8)
+        #expect(OrchestratorLock.holder(paths: paths) == nil)
     }
 
     // MARK: Stop notice (M1 ruling)

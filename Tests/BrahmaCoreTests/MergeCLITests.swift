@@ -39,7 +39,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             owner = try OwnerTestHome()
             let made = try brahma(["company", "create", "Acme", "--goal", "g"], home: owner.url)
             #expect(made.status == 0, "\(made.stderr)")
-            store = try Store(path: ownerPaths(owner.url).database.path)
+            store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
             company = try #require(try store.companies().first)
             agent = try #require(try store.agents(companyId: company.id).first)
         }

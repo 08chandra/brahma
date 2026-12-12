@@ -111,7 +111,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         func flag() throws -> Bool? {
-            let store = try Store(path: ownerPaths(home).database.path)
+            let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
             return try store.companies().first { $0.name == "Acme" }?.autoMergeSmall
         }
         #expect(try flag() == false, "a new company starts with auto-merge off")
@@ -146,7 +146,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     @Test func statusShowsPaceAndHold() throws {
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let now = Date()
         try store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
                                               fiveHourUtilization: 0.1, sevenDayUtilization: 0.9, observedAt: now,
@@ -162,7 +162,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     @Test func statusPacesACompanyAgainstItsOwnReserve() throws {
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let now = Date()
         // Halfway through the week at 30% used: on pace at the default reserve, ahead at a 0.8 reserve.
         try store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
@@ -178,7 +178,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     @Test func clockUsesOwnerTimeZoneInStatusLastTurn() throws {
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let c = try #require(try store.companies().first)
         let ceo = try store.hire(companyId: c.id, name: "ceo", role: "ceo", model: "sonnet")
         let noon = Date(timeIntervalSince1970: TimeInterval(Int(1_800_000_000) - Int(1_800_000_000) % 86_400 + 12 * 3600))

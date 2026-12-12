@@ -45,7 +45,7 @@ private func artifactFixture(_ name: String) throws -> URL {
 
         /// `onDisk`: a store with a data home (`<home>/run/taint/<agent>` flag files are read there).
         init(onDisk: Bool = false) throws {
-            store = onDisk ? try Store(path: try tempDir().appending(path: "brahma.sqlite").path) : try Store.inMemory()
+            store = onDisk ? try Store(path: try tempDir().appending(path: "brahma.sqlite").path, migrations: .apply) : try Store.inMemory()
             company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
             designer = try store.hire(companyId: company.id, name: "design-1", role: "designer", model: "m")
             engineer = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "m")
@@ -632,7 +632,7 @@ private func artifactFixture(_ name: String) throws -> URL {
         let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
         let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let ws = URL(fileURLWithPath: company.workspacePath)
         let spec = ws.appending(path: "docs/spec.md")

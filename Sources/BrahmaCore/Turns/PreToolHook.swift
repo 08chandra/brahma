@@ -38,7 +38,7 @@ public enum PreToolHook {
         public static func tainted(flagFile: String?, database: String?, agentId: String?) -> Bool {
             if tainted(flagFile: flagFile) { return true }
             guard let database, !database.isEmpty, let agentId, !agentId.isEmpty else { return false }
-            guard let store = try? Store(path: database), let agent = try? store.agent(id: agentId) else { return true }
+            guard let store = try? Store(path: database, migrations: .refuseIfPending), let agent = try? store.agent(id: agentId) else { return true }
             return agent.sessionTainted
         }
     }
