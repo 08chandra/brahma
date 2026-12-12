@@ -63,8 +63,8 @@ private struct LandingRowView: View {
             HStack(spacing: BrahmaTheme.spaceS) {
                 Text(verbatim: row.key).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                 Text(verbatim: row.prLine).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
-                StatusChip(label: row.state, color: MergeQueueView.toneColor(row.tone), pulse: row.tone == .running)
-                if row.external { ExternalChip(note: row.externalNote) }
+                StatusChip(label: row.state, color: MergeQueueView.toneColor(row.tone), pulse: row.tone == .running).fixedSize()
+                if row.external { ExternalChip(note: row.externalNote).fixedSize() }
                 Spacer(minLength: 4)
                 PRLink(text: row.urlText, url: row.url)
             }
@@ -138,10 +138,10 @@ struct ItemPRSection: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             if let prLine = lines.prLine {
                 HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                    CapsLabel("Pull request")
+                    CapsLabel("Pull request").fixedSize()
                     Text(verbatim: prLine).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                     if let state = lines.state, let tone = lines.tone {
-                        StatusChip(label: state, color: MergeQueueView.toneColor(tone), pulse: tone == .running)
+                        StatusChip(label: state, color: MergeQueueView.toneColor(tone), pulse: tone == .running).fixedSize()
                     }
                     Spacer(minLength: 4)
                     PRLink(text: lines.prURLText, url: lines.prURL)
@@ -153,12 +153,12 @@ struct ItemPRSection: View {
             }
             if lines.originURLText != nil || lines.external {
                 HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                    CapsLabel("Origin")
+                    CapsLabel("Origin").fixedSize()
                     PRLink(text: lines.originURLText, url: lines.originURL)
                     if let author = lines.originAuthor {
                         Text(verbatim: "by " + author).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                     }
-                    if lines.external { ExternalChip(note: lines.externalNote) }
+                    if lines.external { ExternalChip(note: lines.externalNote).fixedSize() }
                 }
                 if let note = lines.externalNote {
                     Text(verbatim: note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
