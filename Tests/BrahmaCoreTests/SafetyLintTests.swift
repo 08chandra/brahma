@@ -44,10 +44,11 @@ enum SafetyLint {
             case .publicBool:
                 return #"\bpublic\s+(?:(?:static|class|final|nonisolated|override|mutating|@\w+)\s+)*func\b[^{]*?->\s*Bool\b"#
             // S9 fix round 2 (Ruling S9-R5): the type's call in any spelling (`CompanyWorkspace(`, `CompanyWorkspace (`,
-            // `CompanyWorkspace.init(`), its label signature with no type name (`.init(companyId:place:)`, a typealias'
-            // call; the first label's value may hold calls two deep), and any typealias of the type.
+            // `CompanyWorkspace.init(`) and any typealias of the type. S9b fix round 1: `CompanyWorkspace.init` unapplied
+            // too (a reference called later through a value). Its label signature with no type name (`.init(companyId:
+            // …, place:`, a typealias' call) is found by `companyWorkspaceLabelHits`, whatever the first label's value nests.
             case .companyWorkspace:
-                return #"\bCompanyWorkspace\s*(?:\.\s*init\s*)?\(|\(\s*companyId\s*:(?:[^()]|\((?:[^()]|\([^()]*\))*\))*?,\s*place\s*:|\btypealias\s+\w+\s*=\s*(?:\w+\s*\.\s*)*CompanyWorkspace\b"#
+                return #"\bCompanyWorkspace\s*(?:\.\s*init\b\s*\(?|\()|\btypealias\s+\w+\s*=\s*(?:\w+\s*\.\s*)*CompanyWorkspace\b"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -152,7 +153,7 @@ enum SafetyLint {
                 let code = EngineGitGuardTests.code(text)
                 for rule in Rule.allCases {
                     if let only = rule.only, !only.contains(where: { path.hasPrefix($0) }) { continue }
-                    let found = rule == .alertScope ? alertScopeHits(in: code) : regexHits(in: code, pattern: rule.pattern)
+                    let found = ruleHits(rule, in: code)
                     out[rule, default: []] += found.map { Hit(path: path, line: $0.line, text: $0.text) }
                 }
             }
@@ -162,7 +163,7 @@ enum SafetyLint {
             for dir in rule.alsoScanned {
                 for (path, text) in try sources(under: dir, root: root) {
                     let code = EngineGitGuardTests.code(text)
-                    let found = rule == .alertScope ? alertScopeHits(in: code) : regexHits(in: code, pattern: rule.pattern)
+                    let found = ruleHits(rule, in: code)
                     out[rule, default: []] += found.map { Hit(path: path, line: $0.line, text: $0.text) }
                 }
             }
@@ -249,6 +250,34 @@ enum SafetyLint {
     }
 
     // MARK: Matching
+
+    /// The hits of `rule` in `code` (comments already blanked).
+    static func ruleHits(_ rule: Rule, in code: String) -> [(line: Int, text: String)] {
+        switch rule {
+        case .alertScope: return alertScopeHits(in: code)
+        case .companyWorkspace: return companyWorkspaceHits(in: code)
+        default: return regexHits(in: code, pattern: rule.pattern)
+        }
+    }
+
+    /// S9b fix round 1: the `companyWorkspace` pattern's hits, and each argument list opened by `(companyId:` that carries a
+    /// `, place:` label (its matching `)` found by `argumentList`, so a first value nested any depth, or a `(` in a string,
+    /// cannot hide it), unless that `(` is a pattern hit's own (`CompanyWorkspace(companyId:…` counts once).
+    static func companyWorkspaceHits(in code: String) -> [(line: Int, text: String)] {
+        let ns = code as NSString
+        let typed = try! NSRegularExpression(pattern: Rule.companyWorkspace.pattern)
+            .matches(in: code, range: NSRange(location: 0, length: ns.length)).map(\.range)
+        var out = typed.map { (offset: $0.location, line: line(of: $0.location, in: ns), text: lineText(at: $0.location, in: ns)) }
+        let chars = Array(code.utf16)
+        let opener = try! NSRegularExpression(pattern: #"\(\s*companyId\s*:"#)
+        for m in opener.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
+            let open = m.range.location
+            if typed.contains(where: { NSLocationInRange(open, $0) }) { continue }
+            guard argumentList(from: open, chars: chars).range(of: #",\s*place\s*:"#, options: .regularExpression) != nil else { continue }
+            out.append((offset: open, line: line(of: open, in: ns), text: lineText(at: open, in: ns)))
+        }
+        return out.sorted { $0.offset < $1.offset }.map { ($0.line, $0.text) }
+    }
 
     static func regexHits(in code: String, pattern: String) -> [(line: Int, text: String)] {
         let regex = try! NSRegularExpression(pattern: pattern)
@@ -440,7 +469,7 @@ enum SafetyLint {
     /// and the type's own declaration. S9 fix round 2 (Ruling S9-R5): each evasion of the first pattern is a hit.
     @Test func companyWorkspaceIsMintedOnlyByTheStore() throws {
         let rule = SafetyLint.Rule.companyWorkspace
-        func hits(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: rule.pattern).count }
+        func hits(_ code: String) -> Int { SafetyLint.ruleHits(.companyWorkspace, in: code).count }
         #expect(hits("let w = CompanyWorkspace(companyId: id, place: p)") == 1)
         #expect(hits("public struct CompanyWorkspace: Hashable {}\nlet x: CompanyWorkspace? = nil") == 0)
         // The evasions (Ruling S9-R5), one each.
@@ -454,6 +483,15 @@ enum SafetyLint {
         #expect(hits("typealias W = CompanyWorkspace\nlet w = W(companyId: id, place: p)") == 2, "the alias and its call")
         #expect(hits("let w: CompanyWorkspace = .init(companyId: String(id.prefix(9)), place: p)") == 1, "calls inside the first label's value")
         #expect(hits("let w = W(companyId: id,\n    place: try Place.verify(u))") == 1, "labels across lines")
+        // S9b fix round 1: an unapplied `init` reference (called later through a value) and a first label's value nested
+        // any depth.
+        #expect(hits("let mk = CompanyWorkspace.init\nlet w = mk(id, p)") == 1, "an unapplied `CompanyWorkspace.init`")
+        #expect(hits("let mk = CompanyWorkspace . init") == 1, "a spaced unapplied `.init`")
+        #expect(hits("let mk: (String, Place) -> CompanyWorkspace = CompanyWorkspace.init(companyId:place:)") == 1, "a named init reference")
+        #expect(hits("let w: CompanyWorkspace = .init(companyId: String(String(String(id.prefix(9)))), place: p)") == 1, "three deep")
+        #expect(hits("let w: CompanyWorkspace = .init(companyId: f(g(h(i(j(id))))), place: p)") == 1, "five deep")
+        #expect(hits("let w: CompanyWorkspace = .init(companyId: \"a(\", place: p)") == 1, "a parenthesis in a string")
+        #expect(hits("let x = CompanyWorkspaceKind.init(1)\nlet y = w.companyId; f(companyId: a)\ng(x, place: b)") == 0, "no mint")
         #expect(hits("let r = HelperReach.of(s, workspace: w) { _ in nil }\nlet id = w.companyId; let p = w.place") == 0)
         // brahma-helper is scanned (Ruling S9-R5).
         #expect(rule.zero.contains("Sources/brahma-helper/") && rule.alsoScanned.contains("Sources/brahma-helper"))
