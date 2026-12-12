@@ -55,10 +55,22 @@ public enum HelperReach {
         return .agent(workspace: workspace, denied: agentDenied.map { ws + "/" + $0 }, own: own.map { ws + "/" + $0 })
     }
 
-    /// The reach of `set` in `workspace` (its company's), bound to `set`; nil when every member is the engine or external
-    /// (their calls reach the purpose's places only). `layout` gives the engine's record of an agent member (nil: unknown to
-    /// the engine).
-    public static func of(_ set: PrincipalSet, workspace: Place, layout: (AgentPrincipal) -> AgentLayout?) -> Reach? {
+    /// The reach of `set` in `company`'s workspace, bound to `set` and that workspace; nil when every member is the engine or
+    /// external (their calls reach the purpose's places only). `layout` gives the engine's record of an agent member (nil:
+    /// unknown to the engine). S8 fix round 4 (Ruling S8-R4): `company` is the store's record (`CompanyWorkspace`); one of
+    /// another company than the set's gives a reach that admits nothing, bound to no workspace.
+    public static func of(_ set: PrincipalSet, workspace company: CompanyWorkspace, layout: (AgentPrincipal) -> AgentLayout?) -> Reach? {
+        let needsReach = set.members.contains { member in
+            switch member {
+            case .agent, .owner, .unknown: return true
+            case .engine, .external: return false
+            }
+        }
+        guard needsReach else { return nil }
+        guard company.companyId == set.companyId else {
+            return Reach.denyAll("the workspace given is not the subjects' company's").bound(to: set, workspace: nil)
+        }
+        let workspace = company.place
         var reaches: [Reach] = []
         for member in set.members {
             switch member {
@@ -77,6 +89,6 @@ public enum HelperReach {
             }
         }
         guard let first = reaches.first else { return nil }
-        return reaches.dropFirst().reduce(first) { $0.intersection($1) }.bound(to: set)
+        return reaches.dropFirst().reduce(first) { $0.intersection($1) }.bound(to: set, workspace: workspace.resolvedPath)
     }
 }

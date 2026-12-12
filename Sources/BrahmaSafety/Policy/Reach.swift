@@ -33,6 +33,10 @@ public struct Reach: Hashable, Sendable {
     /// not yet bound to a set. `SandboxPolicyFactory.decide` accepts a helper call's reach only when this is exactly the
     /// call's `PrincipalSet`, so an agent subject can never be paired with the owner's reach (or another agent's).
     public let subjects: PrincipalSet?
+    /// S8 fix round 4 (Ruling S8-R4): the resolved company workspace the reach was built in (`HelperReach.of`, from a
+    /// `CompanyWorkspace` of the set's own company), or nil for a member reach, or a reach bound to no company's workspace.
+    /// `SandboxPolicyFactory.decide` accepts a helper call's reach only when this is one of the baseline's company workspaces.
+    public let workspace: String?
 
     /// Internal (S7 fix re-review m1; S8 fix round 2): every constructor is internal to the kernel. Production obtains a
     /// `Reach` only from `HelperReach.of`, which builds the members' reaches (`owner`, `agent`, `denyAll`), intersects them
@@ -41,16 +45,19 @@ public struct Reach: Hashable, Sendable {
         self.init(allowed: allowed, denied: denied, alsoWithin: [], problem: nil)
     }
 
-    init(allowed: [String], denied: [String], alsoWithin: [Reach], problem: String?, subjects: PrincipalSet? = nil) {
+    init(allowed: [String], denied: [String], alsoWithin: [Reach], problem: String?, subjects: PrincipalSet? = nil,
+         workspace: String? = nil) {
         self.allowed = allowed; self.denied = denied; self.alsoWithin = alsoWithin; self.problem = problem; self.subjects = subjects
+        self.workspace = workspace
     }
 
     /// The owner's member reach: the company workspace.
     static func owner(workspace: Place) -> Reach { Reach(allowed: [workspace.resolvedPath], denied: []) }
 
-    /// This reach, bound to the subject set it was built for (only `HelperReach.of` calls it).
-    func bound(to set: PrincipalSet) -> Reach {
-        Reach(allowed: allowed, denied: denied, alsoWithin: alsoWithin, problem: problem, subjects: set)
+    /// This reach, bound to the subject set it was built for and the company workspace it was built in (only `HelperReach.of`
+    /// calls it).
+    func bound(to set: PrincipalSet, workspace: String?) -> Reach {
+        Reach(allowed: allowed, denied: denied, alsoWithin: alsoWithin, problem: problem, subjects: set, workspace: workspace)
     }
 
     /// An agent's reach: the company workspace minus `denied` (git internals, engine-only `.brahma` children, other agents'

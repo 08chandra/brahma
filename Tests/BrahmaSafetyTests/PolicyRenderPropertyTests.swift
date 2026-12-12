@@ -161,6 +161,9 @@ import Foundation
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
         func place(_ u: URL) throws -> Place { try Place.verify(u, kind: .directory, under: root) }
         let wsPlace = try place(ws)
+        // Ruling S8-R4: the reach's workspace is one of the engine's company workspaces.
+        var baseline = Self.baseline
+        baseline.companyWorkspaces = [ws]
         let denied = [ws.path + "/.git", ws.path + "/.brahma/labs", ws.path + "/.brahma/notes", ws.path + "/.brahma/trash"]
         func own(_ id: String) -> [String] { [ws.path + "/.brahma/labs/\(id)", ws.path + "/.brahma/notes/\(id)"] }
         func reach(of member: Principal, aliased: Bool) -> Reach? {
@@ -198,7 +201,7 @@ import Foundation
             let aliased = Bool.random(using: &rng)
             let reaches = set.members.compactMap { reach(of: $0, aliased: aliased) }
             // Bound to the set (S8 fix round 2): a reach serves only the set it was made for.
-            let given = reaches.dropFirst().reduce(reaches.first) { acc, r in acc?.intersection(r) }?.bound(to: set)
+            let given = reaches.dropFirst().reduce(reaches.first) { acc, r in acc?.intersection(r) }?.bound(to: set, workspace: wsPlace.resolvedPath)
             let purpose = purposes.randomElement(using: &rng)!
             let picks = (0..<Int.random(in: 1...3, using: &rng)).map { _ in tree.randomElement(using: &rng)! }
             let places: PurposePlaces
@@ -211,7 +214,7 @@ import Foundation
             default: places = .canary(writable: [try place(call)], readable: try picks.map(place))
             }
             let decided = SandboxPolicyFactory.decide(purpose, principals: set, places: places, network: .fixed(["x.example"]),
-                                                      baseline: Self.baseline, reach: given)
+                                                      baseline: baseline, reach: given)
             let spoiled = set.members.contains { m in
                 switch m { case .engine, .external, .unknown: return true; case .agent, .owner: return false }
             }
@@ -242,7 +245,7 @@ import Foundation
             // Member order never matters.
             let shuffled = PrincipalSet(companyId: "c1", members: members.shuffled(using: &rng), ownerProfile: set.ownerProfile)
             #expect(SandboxPolicyFactory.decide(purpose, principals: shuffled, places: places, network: .fixed(["x.example"]),
-                                                baseline: Self.baseline, reach: given) == decided,
+                                                baseline: baseline, reach: given) == decided,
                     "seed \(FuzzConfig.seed) case \(n): the order of \(members) changed the decision")
         }
     }

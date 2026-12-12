@@ -72,10 +72,15 @@ import Foundation
         return v
     }
 
+    /// A reach given is bound as `HelperReach.of` binds it: to the call's set, and (Ruling S8-R4) to its workspace (its first
+    /// allowed entry), which the baseline then lists as a company workspace.
     static func decide(_ purpose: Purpose, _ places: PurposePlaces, principals: PrincipalSet = sandboxedSet,
                        network: NetworkScope = .fixed(domains), reach: Reach? = nil) -> PolicyDecision {
-        SandboxPolicyFactory.decide(purpose, principals: principals, places: places, network: network, baseline: baseline,
-                                    reach: reach?.bound(to: principals))
+        let workspace = reach?.allowed.first
+        var b = baseline
+        if let workspace { b.companyWorkspaces = [URL(fileURLWithPath: workspace, isDirectory: false)] }
+        return SandboxPolicyFactory.decide(purpose, principals: principals, places: places, network: network, baseline: b,
+                                           reach: reach?.bound(to: principals, workspace: workspace))
     }
 
     // MARK: One per purpose: the decided policy is the old site's
@@ -545,7 +550,7 @@ import Foundation
         guard case .sandboxed = try call(a, Self.agentReach(t, ws)) else { Issue.record("an agent's targetless worktree call was refused"); return }
         // An unknown member, with the reach the kernel builds for its set (a deny-all member reach), and with the owner's.
         let unknown = Self.set([.unknown(reason: "deleted agent"), .owner(companyId: "c1")])
-        let built = HelperReach.of(unknown, workspace: ws, layout: { _ in nil })
+        let built = HelperReach.of(unknown, workspace: CompanyWorkspace(companyId: "c1", place: ws), layout: { _ in nil })
         #expect(built != nil)
         guard case .refused = try call(unknown, built) else { Issue.record("an unknown member got engine places through its set's reach"); return }
         guard case .refused = try call(unknown, .owner(workspace: ws)) else { Issue.record("an unknown member got engine places with the owner's reach"); return }

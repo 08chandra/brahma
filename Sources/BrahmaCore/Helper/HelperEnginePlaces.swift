@@ -12,3 +12,14 @@ extension GitWorkspace {
         return HelperEnginePlace(place: try Place.verify(resolved.appending(path: ".git"), kind: .directory, under: resolved))
     }
 }
+
+extension Store {
+    /// The company's workspace as a helper reach takes it (Ruling S8-R4): minted from the company row (`WHERE id = ?`), the
+    /// workspace resolved and verified as a real directory. Nil when there is no such company; a workspace that is not a real
+    /// directory throws.
+    public func companyWorkspace(id companyId: String) throws -> CompanyWorkspace? {
+        guard let company = try company(id: companyId) else { return nil }
+        let resolved = URL(fileURLWithPath: SandboxPath.resolve(company.workspacePath), isDirectory: false)
+        return CompanyWorkspace(companyId: company.id, place: try Place.verify(resolved, kind: .directory, under: resolved))
+    }
+}

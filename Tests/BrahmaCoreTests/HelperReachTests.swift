@@ -113,7 +113,7 @@ import Foundation
         }
         let known: [String: HelperReach.AgentLayout] = ["a1": .init(handle: "ann", itemKeys: []), "b1": .init(handle: "bob", itemKeys: [])]
         func reach(_ members: [Principal]) -> Reach? {
-            HelperReach.of(PrincipalSet(companyId: "c1", members: members, ownerProfile: .workspace), workspace: ws) { known[$0.agentId] }
+            HelperReach.of(PrincipalSet(companyId: "c1", members: members, ownerProfile: .workspace), workspace: CompanyWorkspace(companyId: "c1", place: ws)) { known[$0.agentId] }
         }
         #expect(reach([.engine]) == nil)
         #expect(reach([.external(source: "zip")]) == nil)
@@ -143,7 +143,8 @@ import Foundation
                                            places: .helper(op: .worktreeDiff, targets: [try t.place(target, kind)], call: try t.place(call),
                                                            helperDir: try t.place(helperDir)),
                                            network: .none, baseline: SandboxBaseline(userHome: URL(fileURLWithPath: "/nonexistent-brahma-owner-home"),
-                                                                                     protected: [], darwinUserTemp: nil, darwinUserCache: nil),
+                                                                                     protected: [], darwinUserTemp: nil, darwinUserCache: nil,
+                                                                                     companyWorkspaces: [t.ws]),
                                            reach: reach)
     }
 
@@ -160,7 +161,7 @@ import Foundation
         }
         let known: [String: HelperReach.AgentLayout] = ["a1": .init(handle: "ann", itemKeys: ["K-1"]), "b1": .init(handle: "bob", itemKeys: ["K-2"])]
         func set(_ members: [Principal]) -> PrincipalSet { PrincipalSet(companyId: "c1", members: members, ownerProfile: .workspace) }
-        func reach(_ s: PrincipalSet) -> Reach? { HelperReach.of(s, workspace: ws) { known[$0.agentId] } }
+        func reach(_ s: PrincipalSet) -> Reach? { HelperReach.of(s, workspace: CompanyWorkspace(companyId: "c1", place: ws)) { known[$0.agentId] } }
         let ann = set([agent("a1")]), owner = set([.owner(companyId: "c1")]), bob = set([agent("b1")])
         let merge = try t.make(".brahma/merge"), bobsWorktree = try t.make(".brahma/wt/K-2"), src = t.ws.appending(path: "src")
         // The owner's reach (built for the owner's set) does not serve the agent's call.
@@ -185,12 +186,49 @@ import Foundation
         let ws = try t.place(t.ws)
         let unknown = PrincipalSet(companyId: "c1", members: [.unknown(reason: "no setter")], ownerProfile: .workspace)
         let src = t.ws.appending(path: "src")
-        let r = try #require(HelperReach.of(unknown, workspace: ws) { _ in nil }, "an unknown set gets a reach that denies everything")
+        let r = try #require(HelperReach.of(unknown, workspace: CompanyWorkspace(companyId: "c1", place: ws)) { _ in nil }, "an unknown set gets a reach that denies everything")
         #expect(!Self.admitted(r, try t.place(src)))
         #expect(Self.refused(try Self.decide(t, src, principals: unknown, reach: r)))
         #expect(Self.refused(try Self.decide(t, src, principals: unknown, reach: nil)))
         // An engine set still reaches its purpose's places with no reach (unchanged).
         let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
         #expect(!Self.refused(try Self.decide(t, src, principals: engine, reach: nil)))
+    }
+
+    // MARK: S8 fix round 4 (Ruling S8-R4): the helper's reach is bound to its company
+
+    /// A reach is built only in the workspace the store names for the set's own company (`CompanyWorkspace`, minted by
+    /// `Store.companyWorkspace(id:)`): one of another company gives a reach that admits nothing, and the factory refuses a
+    /// reach built in a workspace that is not one of the baseline's company workspaces.
+    @Test func reachIsBoundToItsCompany() throws {
+        let t = try Tree()
+        let ws = try t.place(t.ws)
+        let src = t.ws.appending(path: "src")
+        let owner = PrincipalSet(companyId: "c1", members: [.owner(companyId: "c1")], ownerProfile: .workspace)
+        // Another company's workspace record: nothing is reached, and the call is refused.
+        let foreign = try #require(HelperReach.of(owner, workspace: CompanyWorkspace(companyId: "c2", place: ws)) { _ in nil })
+        #expect(!Self.admitted(foreign, try t.place(src)))
+        #expect(Self.refused(try Self.decide(t, src, principals: owner, reach: foreign)))
+        // Its own company's: accepted when the workspace is a company workspace of the baseline, refused when it is not.
+        let own = try #require(HelperReach.of(owner, workspace: CompanyWorkspace(companyId: "c1", place: ws)) { _ in nil })
+        #expect(own.workspace == ws.resolvedPath)
+        #expect(!Self.refused(try Self.decide(t, src, principals: owner, reach: own)))
+        // A tree that is no company's (not in the baseline), with a target inside it: refused for that alone.
+        let elsewhereURL = t.root.appending(path: "not-a-company")
+        try FileManager.default.createDirectory(at: elsewhereURL.appending(path: "src"), withIntermediateDirectories: true)
+        let stray = try #require(HelperReach.of(owner, workspace: CompanyWorkspace(companyId: "c1", place: try t.place(elsewhereURL))) { _ in nil })
+        #expect(Self.admitted(stray, try t.place(elsewhereURL.appending(path: "src"))))
+        let strayCall = try Self.decide(t, elsewhereURL.appending(path: "src"), principals: owner, reach: stray)
+        #expect(Self.refused(strayCall), "a reach built in no company workspace of the baseline was accepted")
+    }
+
+    /// The store mints a company's workspace from its own row: its id and its resolved workspace; nil for no such company.
+    @Test func storeMintsTheCompanyWorkspace() throws {
+        let w = try World()
+        let company = try w.company("Acme")
+        let minted = try #require(try w.store.companyWorkspace(id: company.id))
+        #expect(minted.companyId == company.id)
+        #expect(minted.place.resolvedPath == SandboxPath.resolve(company.workspacePath))
+        #expect(try w.store.companyWorkspace(id: "no-such-company") == nil)
     }
 }

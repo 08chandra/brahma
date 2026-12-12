@@ -76,7 +76,7 @@ public enum SandboxPolicyFactory {
             guard engine.isEmpty || HelperOp.worktreeOps.contains(op) else {
                 return .refused("a \(purpose.name) call names no engine place (only the worktree ops read the git common dir)")
             }
-            if case .deny(let why) = inReach(targets, principals: principals, reach: reach) { return .refused(why) }
+            if case .deny(let why) = inReach(targets, principals: principals, reach: reach, baseline: baseline) { return .refused(why) }
             let decidedNetwork: SandboxNetwork
             switch helperNetwork(op, network) {
             case .allow(let decided, _): decidedNetwork = decided
@@ -164,7 +164,10 @@ public enum SandboxPolicyFactory {
     /// so a caller can never pair an agent subject with the owner's reach. A set of engine and external members only reaches
     /// the purpose's places, which its targets are; an agent, owner or unknown member needs the set's reach (an unknown
     /// member's admits nothing), and every target must be in it.
-    private static func inReach(_ targets: [Place], principals: PrincipalSet, reach: Reach?) -> Decision<Void> {
+    /// S8 fix round 4 (Ruling S8-R4): the reach must also have been built in one of the baseline's company workspaces
+    /// (`Reach.workspace`, from the store's `CompanyWorkspace` of the set's company), so it cannot describe a tree that is no
+    /// company's.
+    private static func inReach(_ targets: [Place], principals: PrincipalSet, reach: Reach?, baseline: SandboxBaseline) -> Decision<Void> {
         if let reach, reach.subjects != principals {
             return .deny("the reach given was not built for the helper call's subjects")
         }
@@ -181,6 +184,10 @@ public enum SandboxPolicyFactory {
         // engine places (a worktree op's git common dir) would still be read.
         if principals.hasUnknown { return .deny("a subject of unknown origin reaches nothing") }
         if let problem = reach.firstProblem { return .deny(problem) }
+        guard let workspace = reach.workspace,
+              baseline.companyWorkspaces.contains(where: { SandboxPath.key($0.path) == SandboxPath.key(workspace) }) else {
+            return .deny("the reach given was not built in a company workspace of this engine")
+        }
         for target in targets {
             if case .deny(let why) = reach.admits(target) { return .deny(why) }
         }
