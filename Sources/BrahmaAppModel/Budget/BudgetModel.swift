@@ -82,7 +82,7 @@ extension AppModel {
     /// spend).
     var providerSpend: [BudgetModel.ProviderSpendRow] {
         guard selectedCompanyId != nil else { return [] }
-        if billing.errorMessage == BillingModel.unreadable {
+        if billing.readError != nil {
             return [BudgetModel.ProviderSpendRow(provider: "—", today: BudgetModel.providerSpendUnreadable, month: "", closed: nil)]
         }
         return billing.spendRows

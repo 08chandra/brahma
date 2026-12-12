@@ -39,7 +39,7 @@ struct PacingPanel: View {
                 }
                 Text(verbatim: "Owner-wide: a preset narrows every company's usage mode and never widens it. The engine applies a change on its next tick.")
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
-                SettingsErrorLine(error: billing.errorMessage)
+                SettingsErrorLine(error: billing.error(.pacing))
             }
         })
     }

@@ -62,7 +62,7 @@ struct ModelsPanel: View {
                             let (sc, su, c, t) = (scope, subject, modelClass, target)
                             Task {
                                 await billing.setRoute(scope: sc, subject: su, modelClass: c, target: t)
-                                if billing.errorMessage == nil { target = "" }
+                                if billing.error(.models) == nil { target = "" }
                             }
                         }
                         .buttonStyle(.brahmaPrimary)
@@ -70,7 +70,7 @@ struct ModelsPanel: View {
                     }
                     Text(verbatim: "An agent's route wins over its role's, which wins over the company's. The model must have a price; setting a route queues a capability probe.")
                         .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
-                    SettingsErrorLine(error: billing.errorMessage)
+                    SettingsErrorLine(error: billing.error(.models))
                 }
                 .padding(BrahmaTheme.panelPadding)
                 Hairline()

@@ -23,25 +23,25 @@ import Foundation
         let s = try await World.make()
         #expect(s.billing.mode == .subscription && s.billing.caps.isEmpty)
         await s.billing.setMode(.apiKey, monthlyCap: nil, dailyCap: nil)
-        #expect(s.billing.errorMessage == "api-key needs an anthropic monthly cap first: brahma billing acme api-key --monthly-cap <usd>")
+        #expect(s.billing.error(.billing) == "api-key needs an anthropic monthly cap first: brahma billing acme api-key --monthly-cap <usd>")
         #expect(s.billing.mode == .subscription)
         #expect(try s.w.store.company(id: s.w.company.id)?.billingMode == .subscription, "a refused mode changes nothing")
         // A daily cap alone, with no monthly one yet: the CLI's words.
         await s.billing.setMode(.fallback, monthlyCap: nil, dailyCap: 3)
-        #expect(s.billing.errorMessage == "Acme has no anthropic monthly cap yet: add --monthly-cap <usd>")
+        #expect(s.billing.error(.billing) == "Acme has no anthropic monthly cap yet: add --monthly-cap <usd>")
         // With a cap: set, the daily one defaulting to a twentieth.
         await s.billing.setMode(.apiKey, monthlyCap: 100, dailyCap: nil)
-        #expect(s.billing.errorMessage == nil)
+        #expect(s.billing.error(.billing) == nil)
         #expect(s.billing.mode == .apiKey)
         #expect(s.billing.caps["anthropic"] == ProviderCaps(monthlyUSD: 100, dailyUSD: 5))
         #expect(try s.w.store.company(id: s.w.company.id)?.billingMode == .apiKey)
         // Another provider's caps, validated as `brahma billing <co> caps <provider>` is.
         await s.billing.setCaps(provider: "openai", monthly: 10, daily: 20)
-        #expect(s.billing.errorMessage == "the daily cap cannot be above the monthly cap")
+        #expect(s.billing.error(.billing) == "the daily cap cannot be above the monthly cap")
         await s.billing.setCaps(provider: "nope", monthly: 10, daily: nil)
-        #expect(s.billing.errorMessage == "no such provider: nope (see brahma providers)")
+        #expect(s.billing.error(.billing) == "no such provider: nope (see brahma providers)")
         await s.billing.setCaps(provider: "openai", monthly: 40, daily: 2)
-        #expect(s.billing.errorMessage == nil && s.billing.caps["openai"] == ProviderCaps(monthlyUSD: 40, dailyUSD: 2))
+        #expect(s.billing.error(.billing) == nil && s.billing.caps["openai"] == ProviderCaps(monthlyUSD: 40, dailyUSD: 2))
         let row = try #require(s.billing.capRows.first { $0.provider == "openai" })
         #expect(row.caps == "$2.00/day · $40.00/month" && row.today == "$0.00" && row.month == "$0.00")
         #expect(s.billing.spend["openai"]?.day == 0)
@@ -53,14 +53,14 @@ import Foundation
         let co = s.w.company.id
         let deep = ModelRoute(companyId: co, scope: .company, subject: "", modelClass: "deep", provider: "anthropic", model: "claude-opus-5-5")
         await s.billing.setRoute(deep)
-        #expect(s.billing.errorMessage == nil)
+        #expect(s.billing.error(.models) == nil)
         #expect(s.billing.routes == [deep])
         #expect(try s.w.store.routes(companyId: co) == [deep])
         #expect(try s.w.store.openProbeRequests().map(\.model) == ["claude-opus-5-5"], "setting a route queues its probe")
         #expect(s.billing.routeRows.map { [$0.scope, $0.modelClass, $0.target] } == [["company", "deep", "anthropic/claude-opus-5-5"]])
         // An agent's own route, through the panel's text form; the agent's MODEL row resolves it per class.
         await s.billing.setRoute(scope: .agent, subject: s.w.eng.id, modelClass: .fast, target: "anthropic/claude-haiku-5-5")
-        #expect(s.billing.errorMessage == nil)
+        #expect(s.billing.error(.models) == nil)
         #expect(s.billing.routeRows.last.map { [$0.scope, $0.modelClass, $0.target] } == ["@eng-1", "fast", "anthropic/claude-haiku-5-5"])
         let lines = try #require(s.billing.agentRoutes[s.w.eng.id])
         #expect(lines.map(\.modelClass) == ["deep", "standard", "fast"])
@@ -80,14 +80,14 @@ import Foundation
         #expect(probe.steps.map(\.text) == ["streaming 1/1", "tools 14/20"] && probe.steps.map(\.passed) == [true, false])
         // Refusals are the CLI's.
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .standard, target: "openai/example-model")
-        #expect(s.billing.errorMessage == "openai/example-model has no price, so the gateway would refuse it: "
+        #expect(s.billing.error(.models) == "openai/example-model has no price, so the gateway would refuse it: "
                 + "run `brahma settings model-price openai/example-model <usd-in> <usd-out>` first")
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .standard, target: "claude-sonnet")
-        #expect(s.billing.errorMessage == "name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
+        #expect(s.billing.error(.models) == "name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
         #expect(s.billing.routes.count == 2, "a refused route changes nothing")
         // Back to inheriting.
         await s.billing.clearRoute(try #require(s.billing.routes.first { $0.scope == .agent }))
-        #expect(s.billing.errorMessage == nil && s.billing.routes == [deep])
+        #expect(s.billing.error(.models) == nil && s.billing.routes == [deep])
         #expect(s.billing.agentRoutes[s.w.eng.id]?[2].target == BillingModel.runtimeDefault)
     }
 
@@ -103,7 +103,7 @@ import Foundation
                 || s.billing.currentLines.contains { $0.hasPrefix("  five-hour threshold: 97%") })
         #expect(!s.billing.currentLines.contains { $0.hasPrefix("  concurrent turns: 2") })
         await s.billing.setPreset(.conservative)
-        #expect(s.billing.errorMessage == nil)
+        #expect(s.billing.error(.pacing) == nil)
         #expect(s.billing.preset == .conservative)
         #expect(try s.w.store.pacingPreset() == .conservative)
         #expect(s.billing.currentLines.first == "pacing: conservative (default)")
@@ -120,11 +120,11 @@ import Foundation
         let co = s.w.company.id
         s.w.model.owner = nil
         await s.billing.setMode(.apiKey, monthlyCap: 100, dailyCap: nil)
-        #expect(s.billing.errorMessage == OwnerPrincipal.refusal)
+        #expect(s.billing.error(.billing) == OwnerPrincipal.refusal)
         #expect(try s.w.store.company(id: co)?.billingMode == .subscription)
         #expect(try s.w.store.providerCaps(companyId: co, provider: "anthropic") == nil)
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "anthropic/claude-opus-5-5")
-        #expect(try s.w.store.routes(companyId: co).isEmpty && s.billing.errorMessage == OwnerPrincipal.refusal)
+        #expect(try s.w.store.routes(companyId: co).isEmpty && s.billing.error(.models) == OwnerPrincipal.refusal)
         await s.billing.setPreset(.full)
         #expect(try s.w.store.pacingPreset() == .conservative)
         let settings = s.w.model.settings
@@ -133,6 +133,30 @@ import Foundation
         #expect(await settings.addDomain("example.com", web: false) == false)
         #expect(settings.error == OwnerPrincipal.refusal)
         #expect(try s.w.store.company(id: co)?.allowedDomains.contains("example.com") == false)
+    }
+
+    /// X1-53: each panel shows only its own last refusal (a MODELS refusal is not repeated under BILLING or PACING), a good
+    /// write clears only its own; every probe record has its own row id (two of one model on one day included).
+    @Test func errorsArePerPanelAndProbeRowsUnique() async throws {
+        let s = try await World.make()
+        await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "claude-sonnet")
+        #expect(s.billing.error(.models) == "name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
+        #expect(s.billing.error(.billing) == nil && s.billing.error(.pacing) == nil)
+        await s.billing.setCaps(provider: "nope", monthly: 10, daily: nil)
+        #expect(s.billing.error(.billing) == "no such provider: nope (see brahma providers)")
+        #expect(s.billing.error(.models) == "name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5", "MODELS keeps its own")
+        await s.billing.setPreset(.standard)
+        #expect(s.billing.error(.pacing) == nil && s.billing.error(.billing) != nil && s.billing.error(.models) != nil)
+        await s.billing.setCaps(provider: "openai", monthly: 40, daily: 2)
+        #expect(s.billing.error(.billing) == nil && s.billing.error(.models) != nil, "a good write clears only its panel's refusal")
+        // Two records of one model on one day (another adapter version): two rows, two ids.
+        for v in ["1", "2"] {
+            try s.w.store.saveProbe(ModelProbeRecord(provider: "anthropic", model: "claude-opus-5-5", adapterVersion: v, cliVersion: "2.1.0",
+                                                     level: .agent, steps: [], declaredContext: nil, probedAt: Date()))
+        }
+        await s.billing.reload()
+        #expect(s.billing.probeRows.count == 2)
+        #expect(Set(s.billing.probeRows.map(\.id)).count == 2)
     }
 
     @Test func keyValueNeverInModel() async throws {
@@ -148,7 +172,7 @@ import Foundation
                                                  declaredContext: nil, probedAt: Date()))
         await s.billing.reload()
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "anthropic/\(key)")
-        #expect(s.billing.errorMessage == BillingModel.withheld)
+        #expect(s.billing.error(.models) == BillingModel.withheld)
         #expect(s.billing.capRows.first { $0.provider == "anthropic" }?.key == "set")
         #expect(s.billing.capRows.first { $0.provider == "openai" }?.key == "not set")
         #expect(s.billing.probeRows.first?.steps.first?.detail == BillingModel.withheld)

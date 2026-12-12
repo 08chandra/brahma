@@ -68,7 +68,7 @@ struct BillingPanel: View {
                         }
                         .buttonStyle(.brahma).disabled(capsProvider.isEmpty || Self.dollars(capsMonthly) == nil)
                     }
-                    SettingsErrorLine(error: billing.errorMessage)
+                    SettingsErrorLine(error: billing.error(.billing))
                 }
                 .padding(BrahmaTheme.panelPadding)
             }
