@@ -625,12 +625,18 @@ import Observation
             #expect(ungatedLoad(spaced), Comment(rawValue: spaced))
         }
         #expect(!ungatedLoad("SafeMarkdown.loadText("))
+        // Ruling FW-B6-10 (M4): so is `document(for` however it is spaced.
+        let documentFor = try Regex(#"document\s*\(\s*for"#)
+        for spaced in ["document(for", "document (for", "document( for", "document\n    (for:"] {
+            #expect(spaced.contains(documentFor), Comment(rawValue: spaced))
+        }
+        #expect(!"gatedDocument(for:".contains(documentFor))
         for file in files + modelFiles {
             let text = try String(contentsOf: file, encoding: .utf8)
             // `document(for` is matched broadly on purpose: any method of that name (the removed ungated
             // AppModel.document(for:), or one reintroduced under another type or with other labels) is flagged; the gated
             // render is `gatedDocument(for:)`, whose capital D keeps it out of the match.
-            #expect(!ungatedLoad(text) && !text.contains("document(for"), Comment(rawValue: file.lastPathComponent))
+            #expect(!ungatedLoad(text) && !text.contains(documentFor), Comment(rawValue: file.lastPathComponent))
         }
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
