@@ -29,7 +29,9 @@ case "${1:-}" in
   *) echo "usage: scripts/site-screenshots.sh [--rebuild]" >&2; exit 2 ;;
 esac
 
-APP_BIN=.build/Brahma.app/Contents/MacOS/Brahma
+# Only a freshness check of the bundle: the app is launched by ui-snapshot.sh, through the harness copy (harness-app.sh).
+APP_BUNDLE=.build/Brahma.app
+APP_BIN="$APP_BUNDLE/Contents/MacOS/Brahma"
 if [ "$REBUILD" = 1 ] || [ ! -x "$APP_BIN" ] || [ -n "$(find Sources -type f -newer "$APP_BIN" -print -quit)" ]; then
   echo "site-screenshots: building .build/Brahma.app (debug)"
   timeout 1200 scripts/make-app.sh debug
