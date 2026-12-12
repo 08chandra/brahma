@@ -34,7 +34,8 @@ import GRDB
     @Test func migrationSeedsBuiltins() throws {
         let (store, _, _) = try store()
         let names = Migrations.migrator().migrations
-        #expect(names.last == "vX1-presence", "Task 15 fix round 4 (Ruling 80) appends the presence reading last")
+        #expect(names.last == "vX1-probe-block", "the T16 follow-up (Ruling 85) appends the probe block reading last")
+        #expect(names.firstIndex(of: "vX1-probe-block") == names.firstIndex(of: "vX1-presence").map { $0 + 1 })
         #expect(names.firstIndex(of: "vX1-pacing") == names.firstIndex(of: "vX1-gateway-2").map { $0 + 1 })
         #expect(names.firstIndex(of: "vX1-presence") == names.firstIndex(of: "vX1-pacing").map { $0 + 1 })
         #expect(names.firstIndex(of: "vX1-gateway") == names.firstIndex(of: "vC-short-secret").map { $0 + 1 }, "Plan C's migrations (through its final wave) come first, then Plan X1's")

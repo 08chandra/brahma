@@ -118,7 +118,8 @@ extension Orchestrator {
             case .notVerified: return await modelProbeRequeued(plan, why: "its smoke turn's sandbox shape is not canary-verified yet")
             case .local(let why): return await modelProbeFailed(plan, why: why)
             }
-            let end = await Self.probeAndSmoke(probe: probe, smoke: smoke, plan: plan)
+            let end = await Self.probeAndSmoke(probe: probe, smoke: smoke, plan: plan,
+                                               taintHold: { [self] in await self.modelProbeTaintHold(companyId: plan.companyId) })
             // The scratch is gone before the request is answered (and before the next probe can start).
             smoke.cleanUp()
             switch end {
@@ -135,8 +136,10 @@ extension Orchestrator {
         case stopped, finished([ProbeStepResult]), failed(String), requeued(String)
     }
 
-    /// Steps 1–3, then (only when all three passed) the prepared smoke turn.
-    nonisolated static func probeAndSmoke(probe: ModelProbe, smoke: ProbeSmoke.Prepared, plan: ModelProbePlan) async -> ModelProbeEnd {
+    /// Steps 1–3, then (only when all three passed) the prepared smoke turn. `taintHold`: why the probe's company may start no
+    /// turn now (Ruling 83's taint holds, read again right before the smoke turn; Ruling 85), or nil.
+    nonisolated static func probeAndSmoke(probe: ModelProbe, smoke: ProbeSmoke.Prepared, plan: ModelProbePlan,
+                                          taintHold: @Sendable () async -> String? = { nil }) async -> ModelProbeEnd {
         guard !Task.isCancelled else { return .stopped }  // stopped while the smoke was prepared: nothing is sent
         let run = await probe.run(provider: plan.provider, model: plan.request.model, companyId: plan.companyId)
         guard !Task.isCancelled else { return .stopped }
@@ -150,6 +153,9 @@ extension Orchestrator {
         case .pending: return .requeued("its smoke turn's sandbox shape is no longer canary-verified")
         case .unreadable(let why): return .failed("the smoke turn's sandbox check could not be made: \(why)")
         }
+        // Ruling 85: the taint holds are re-gated here too: a company held (or holds that cannot be read) since the claim runs
+        // no smoke turn; the request goes back to the queue, where the tick's own check keeps it until the hold is cleared.
+        if let why = await taintHold() { return .requeued(why) }
         guard !Task.isCancelled else { return .stopped }
         let outcome = await smoke.run()
         guard !Task.isCancelled else { return .stopped }
@@ -178,6 +184,20 @@ extension Orchestrator {
         modelProbeCanaryWait = key
         scheduleCanary(key)
         return .pending
+    }
+
+    /// Ruling 85: why `companyId` may start no turn now under Plan C's taint holds (Ruling 23) — a hold in memory or latched by a
+    /// turn end, a recorded one, or holds that cannot be read (fail closed) — or nil.
+    func modelProbeTaintHold(companyId: String) -> String? {
+        if taintHoldLatch.companies.contains(companyId) || taintHoldMemory.values.contains(where: { $0.hold.companyId == companyId }) {
+            return "its company is held for an unrecorded taint"
+        }
+        do {
+            if try store.taintHeldCompanies().contains(companyId) { return "its company is held for an unrecorded taint" }
+        } catch {
+            return "the taint holds could not be read (\(error))"
+        }
+        return nil
     }
 
     static func modelProbeTaskName(_ requestId: String) -> String { modelProbeTaskPrefix + requestId }

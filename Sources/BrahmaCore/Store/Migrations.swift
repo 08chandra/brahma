@@ -2190,6 +2190,12 @@ enum Migrations {
             // and `brahma status` name an unattended hold the engine applies.
             try db.alter(table: "ownerSettings") { t in t.add(column: "ownerAwaySince", .datetime) }
         }
+        m.registerMigration("vX1-probe-block") { db in
+            // Plan X1 T16 follow-up (Ruling 85): why the engine holds the model probes' smoke canary (a subscription turn) now —
+            // subscription turns off by provider policy, or the owner away — so `brahma providers probe --wait` stops waiting
+            // with the reason. Nil: not held (or no engine).
+            try db.alter(table: "ownerSettings") { t in t.add(column: "modelProbeBlocked", .text) }
+        }
     }
 }
 

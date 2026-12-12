@@ -363,6 +363,7 @@ public actor Orchestrator {
             let now = clock()
             // T15 follow-up (Ruling 81): an earlier engine's presence reading (it died before its shutdown) is not this one's.
             clearOwnerPresence()
+            clearModelProbeBlock()   // Ruling 85: likewise the model probes' smoke-canary hold
             _ = try store.recoverInterruptedTurns(now: now)
             try await recoverChecks(now: now)
             // Main smokes an earlier engine left running: merge runs at main queued again, the rest `error` (fix I1).
@@ -580,6 +581,7 @@ public actor Orchestrator {
         // T15 follow-up (Ruling 81): the presence reading is the running engine's; a stopped engine reads nobody, so `brahma
         // why`/status name no unattended hold once it is gone (the next engine reads the owner again on its first tick).
         clearOwnerPresence()
+        clearModelProbeBlock()
         if !left.isEmpty {
             let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
             log("shutdown bound of \(EngineShutdown.seconds(bound)) passed; still running: \(left.sorted().joined(separator: ", ")); "

@@ -243,4 +243,22 @@ import GRDB
         let unowned = try brahma(["providers", "probe", "anthropic", "claude-sonnet-5-5", "--company", "Acme"], home: nokey.url)
         #expect(unowned.status == 1 && unowned.stderr.contains("owner key missing or invalid"), "\(unowned.stderr)")
     }
+
+    /// T16 follow-up (Ruling 85): while the engine holds every probe's smoke canary (subscription turns off by policy, or the owner
+    /// away), `--wait` stops waiting at once with the engine's reason; the request stays queued.
+    @Test func probeWaitStopsWithTheEnginesHold() throws {
+        let owner = try OwnerTestHome(); let home = owner.url
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
+        let held = ModelProbe.smokeCanaryHeld("subscription turns are off by provider policy (brahma settings provider-policy)")
+        let store = try Store(path: ownerPaths(home).database.path)
+        try store.setModelProbeBlocked(held)
+        let started = Date()
+        let waited = try brahma(["providers", "probe", "anthropic", "claude-sonnet-5-5", "--company", "Acme", "--wait"], home: home)
+        #expect(Date().timeIntervalSince(started) < 60, "the wait stopped at once")
+        #expect(waited.status == 1, "\(waited.stdout)")
+        #expect(waited.stdout.hasPrefix("probe queued: anthropic/claude-sonnet-5-5"), "\(waited.stdout)")
+        #expect(waited.stderr.contains("probe anthropic/claude-sonnet-5-5 is still queued: \(held) (see the owner notices)"), "\(waited.stderr)")
+        #expect(try store.openProbeRequests().map(\.status) == [.queued])
+        try store.close()
+    }
 }

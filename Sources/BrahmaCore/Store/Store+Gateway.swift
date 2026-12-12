@@ -638,6 +638,26 @@ extension Store {
         }
     }
 
+    /// T16 follow-up (Ruling 85): why the engine holds the model probes' smoke canary now (`ModelProbe.smokeCanaryHeld`), or nil.
+    /// `brahma providers probe --wait` stops waiting with it.
+    public func modelProbeBlocked() throws -> String? {
+        try writer.read { db in try String.fetchOne(db, sql: "SELECT modelProbeBlocked FROM ownerSettings WHERE id = 1") }
+    }
+
+    /// The engine's reading (nil: not held). A new reason (`text` set and `notify`) also posts ONE owner-wide notice in the same
+    /// transaction, so a reason is never recorded without its notice.
+    public func setModelProbeBlocked(_ text: String?, notify: Bool = false, now: Date = Store.now()) throws {
+        try ProcessRole.refuseInAgentProcess()
+        try writer.write { db in
+            try Store.ensureOwnerSettings(db)
+            try db.execute(sql: "UPDATE ownerSettings SET modelProbeBlocked = ? WHERE id = 1", arguments: [text])
+            if let text, notify {
+                try self.notifyOwner(db: db, companyId: nil, kind: .system, urgency: .normal, title: ModelProbe.smokeCanaryHeldTitle, body: text,
+                                now: now)
+            }
+        }
+    }
+
     /// Every probe record, by provider, model, then newest first (`brahma providers`' PROBES section).
     public func probeRecords() throws -> [ModelProbeRecord] {
         try writer.read { db in

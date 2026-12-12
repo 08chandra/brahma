@@ -830,6 +830,7 @@ extension RestoreCarry {
             "pacingPreset": "spend pacing", "dayStartUtil": "spend pacing (the daily share's baseline)",
             "dayStartDate": "spend pacing (the daily share's baseline)",
             "ownerAwaySince": "the engine's presence reading, taken again every tick",
+            "modelProbeBlocked": "the engine's reading of why model probes wait, taken again while they wait",
         ]
 
         /// Plan X1 (Ruling 35): what a restore changes so the owner-added providers follow the live set — a restored one absent

@@ -64,6 +64,13 @@ public struct ModelProbe: Sendable {
 
     // MARK: Refusals and levels
 
+    /// T16 follow-up (Ruling 85): the engine's words for a smoke canary it holds (Ruling 82), in its log line, its owner notice
+    /// and `brahma providers probe --wait`.
+    public static func smokeCanaryHeld(_ why: String) -> String {
+        "the smoke turn's sandbox canary (a subscription turn) is not run: \(why); no probe is claimed until it can run"
+    }
+    public static let smokeCanaryHeldTitle = "Model probes wait"
+
     /// Why `model` on `provider` is not probed at all (Ruling 59: a search-capable model id lets the provider reach the network
     /// behind the tool policy; `RouteRules.isSearchCapable`), or nil.
     public static func refusal(provider: Provider, model: String) -> String? {

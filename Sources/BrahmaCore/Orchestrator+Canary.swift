@@ -162,16 +162,23 @@ extension Orchestrator {
         guard !healthTasks.keys.contains(where: { $0.hasPrefix(Self.canaryTaskPrefix) }) else { return }
         // Ruling 82: the model probe's smoke canary (a key no agent waits on) is a subscription turn: not while subscription
         // turns are off by provider policy (Ruling 7b) or the owner is away. The probe stays queued (`modelProbeCanaryWait`
-        // holds every claim) and the reason is logged once.
+        // holds every claim) and the reason is logged once. Ruling 85: each new reason is also recorded in the store with ONE
+        // owner notice (`brahma providers probe --wait` stops waiting with it), and cleared when the block lifts.
         if key == modelProbeCanaryWait, !canaryWaiting.values.contains(key) {
             if let why = modelProbeCanaryBlock() {
                 if modelProbeCanaryBlockLogged != why {
-                    modelProbeCanaryBlockLogged = why
-                    log("model probe: the smoke turn's sandbox canary (a subscription turn) is not run: \(why); no probe is claimed until it can run")
+                    let text = ModelProbe.smokeCanaryHeld(why)
+                    log("model probe: " + text)
+                    do {
+                        try store.setModelProbeBlocked(text, notify: true, now: clock())
+                        modelProbeCanaryBlockLogged = why
+                    } catch {
+                        log("model probe: the smoke canary's hold could not be recorded (\(error)); retried next tick")
+                    }
                 }
                 return
             }
-            modelProbeCanaryBlockLogged = nil
+            if modelProbeCanaryBlockLogged != nil { clearModelProbeBlock() }
         }
         if let failed = canaryFailedAt[key.text],
            AwakeTime.uptime() - failed < Self.canaryRetryDelay(retryAfter: gate.retryAfter, failures: canaryFailures[key.text] ?? 1) { return }
@@ -194,6 +201,13 @@ extension Orchestrator {
         }
         if ownerPresence.isAway() { return "the owner is away (an unattended subscription turn needs an opt-in)" }
         return nil
+    }
+
+    /// Ruling 85: forgets the smoke canary's hold (the block lifted; engine start and shutdown), so the recorded reason never
+    /// outlives the engine that read it.
+    func clearModelProbeBlock() {
+        modelProbeCanaryBlockLogged = nil
+        do { try store.setModelProbeBlocked(nil) } catch { log("model probe: the smoke canary's hold could not be cleared (\(error))") }
     }
 
     func canaryStopped(_ key: SandboxCanaryKey) {
