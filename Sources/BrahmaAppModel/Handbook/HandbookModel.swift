@@ -70,7 +70,6 @@ public final class HandbookModel {
         view.map { HandbookPresentation.header($0, handles: snapshot.handles, timeZone: snapshot.timeZone) } ?? ""
     }
 
-    /// Ruling FW-B6-6: gated against the stored values read with the page (`gate`).
     /// Ruling FW-B6-6: the stored-value gate read with the page; nil until read, or when unreadable.
     @ObservationIgnored private var gate: GlobalSearch.TextGate?
 
