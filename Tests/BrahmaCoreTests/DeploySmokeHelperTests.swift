@@ -233,6 +233,19 @@ import Darwin
         #expect(probes.all.first?.requests.first?.body == nil && http.requests.first?.body == nil)
     }
 
+    /// S9b fix round 2: a long non-ASCII `Content-Type` is kept to at most `headerValueBytes` UTF-8 bytes (the result
+    /// decoder's cap), so the round still decodes and passes.
+    @Test func longNonASCIIContentTypeFitsTheDecoder() async throws {
+        let long = "text/html; x=" + String(repeating: "é", count: 900)
+        let head = Data("HTTP/1.1 200 OK\r\nContent-Type: \(long)\r\n\r\n".utf8)
+        let kept = try #require(HTTPSProbeOp.contentType(head))
+        #expect(kept.utf8.count <= HelperLimits.LoopbackHTTP.headerValueBytes, "\(kept.utf8.count)")
+        let http = FakeHTTPProbe([FakeHTTPProbe.ok(200, body: "Lumen", contentType: long)])
+        let (ok, results) = await DeploySmoke.run(base: URL(string: "https://lumen.pages.dev")!, requests: [], expectText: "Lumen",
+                                                  transport: .https(host: "lumen.pages.dev"), via: try SmokeHelper.test(http: http), sleep: { _ in })
+        #expect(ok, "\(results)")
+    }
+
     /// S9b fix round 1: a build whose runner sweeps its run (Seatbelt) but reported no sweep is not staged (fail closed):
     /// nothing is uploaded or deployed.
     @Test func sweepingBuildWithNoReportIsNotStaged() async throws {

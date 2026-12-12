@@ -251,14 +251,15 @@ public enum HTTPSProbeOp {
         return heads.last.map { $0.split(separator: "\n") }
     }
 
-    /// The `Content-Type` of the last head in `-D` output (`lastHead`), at most `headerValueBytes`, one line.
+    /// The `Content-Type` of the last head in `-D` output (`lastHead`), one line of at most `headerValueBytes / 4`
+    /// characters, so at most `headerValueBytes` UTF-8 bytes (the result decoder's cap; S9b fix round 2, as `LoopbackHTTP`).
     static func contentType(_ headers: Data?) -> String? {
         guard let last = lastHead(headers) else { return nil }
         for line in last.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             if line[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == "content-type" {
                 return HelperStrict.oneLine(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces),
-                                            max: HelperLimits.LoopbackHTTP.headerValueBytes)
+                                            max: HelperLimits.LoopbackHTTP.headerValueBytes / 4)
             }
         }
         return nil
