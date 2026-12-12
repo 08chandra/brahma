@@ -43,13 +43,11 @@ public struct RefItemCard: Equatable, Sendable {
 }
 
 extension AppModel {
-    /// The stored values for a card, or nil (no principal, or the vault can't be read).
+    /// The gate for a card, or nil (no principal, or the values can't be read). Plan G2: the company's display gate, checked
+    /// for freshness first.
     private func cardGate() async -> GlobalSearch.TextGate? {
         guard let companyId = selectedCompanyId, owner != nil else { return nil }
-        let store = self.store, vault = self.secretVault
-        let task = Task.detached { () throws -> [(name: String, value: String)] in try store.knownSecretValues(companyId: companyId, vault: vault) }
-        guard let known = try? await task.value else { return nil }
-        return GlobalSearch.TextGate(knownValues: known)
+        return await freshDisplayGate(for: companyId).textGate
     }
 
     /// The 3a item sheet's read view of item `itemId` (`ItemReadView`), gated.

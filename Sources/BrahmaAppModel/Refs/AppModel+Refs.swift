@@ -420,12 +420,15 @@ extension AppModel {
     /// Per tick: the waiting chips, the Budget line and the auto-opens (`ShowAnswerRouter`).
     public func refreshCollab() async {
         guard let companyId = selectedCompanyId, let owner else { return }
-        let store = self.store, vault = self.secretVault, now = clock(), tz = ownerTimeZone
+        let store = self.store, now = clock(), tz = ownerTimeZone
         let usage = snapshot.usage, mode = selectedCompany?.company.usageMode ?? .balanced
+        // Plan G2: the company's observed display gate (no vault read per tick); unread refuses as the read did.
+        guard let gate = displayGate(for: companyId).textGate else {
+            waitingChips = []   // nothing can be checked: no chip text is shown (the banner says why, owner decision 2)
+            return
+        }
         do {
             let (chips, usageLine) = try await Task.detached { () -> ([WaitingChip], OwnerRequestUsage) in
-                let known = try store.knownSecretValues(companyId: companyId, vault: vault)
-                let gate = GlobalSearch.TextGate(knownValues: known)
                 var chips: [WaitingChip] = []
                 for r in try store.openShowRequests(companyId: companyId, owner: owner) {
                     // I4: the assembled chip text is what is gated.
@@ -458,7 +461,7 @@ extension AppModel {
     /// never taking focus), then marked opened. Unsolicited answers are cards only and never reach here.
     public func pollAutoOpens() async {
         guard let companyId = selectedCompanyId else { return }
-        let store = self.store, vault = self.secretVault, now = clock()
+        let store = self.store, now = clock()
         let autos = (try? await Task.detached { try store.pendingAutoOpens(companyId: companyId) }.value) ?? []
         for auto in autos {
             guard companyId == selectedCompanyId else { return }
@@ -466,9 +469,11 @@ extension AppModel {
             let decision = ShowAnswerRouter.decide(auto: auto, waitingChipVisible: visible)
             // Item 17: queued (not opened, not marked) while it would disturb an open review draft; the next poll tries again.
             if defersAutoOpen(decision) { continue }
+            // Plan G2: the title is gated by the company's display gate, checked for freshness (unread: no title).
+            let gate = await freshDisplayGate(for: companyId).textGate
             let title = (try? await Task.detached { () -> String? in
-                let known = try store.knownSecretValues(companyId: companyId, vault: vault)
-                return try store.showAnswerTitle(companyId: companyId, messageId: auto.answerMessageId, gate: GlobalSearch.TextGate(knownValues: known))
+                guard let gate else { return nil }
+                return try store.showAnswerTitle(companyId: companyId, messageId: auto.answerMessageId, gate: gate)
             }.value) ?? nil
             await applyAutoOpen(auto, decision: decision, title: title ?? "answered")
             _ = try? await Task.detached { try store.markAutoOpened(companyId: companyId, id: auto.requestId, now: now) }.value
@@ -675,11 +680,10 @@ extension AppModel {
     /// take back as is), gated as a final string; an empty string when it holds a stored value. Off the main actor (M5).
     public func copyRef(_ ref: WorkRef) async -> String {
         guard let companyId = selectedCompanyId else { return "" }
-        let store = self.store, vault = self.secretVault
+        // Plan G2: the company's display gate, checked for freshness (unread: nothing is copied).
+        guard let gate = await freshDisplayGate(for: companyId).textGate else { return "" }
         return await Task.detached {
-            guard let known = try? store.knownSecretValues(companyId: companyId, vault: vault),
-                  let literal = PasteableRef.literal(OpenedRef.stripped(ref).canonical) else { return "" }
-            let gate = GlobalSearch.TextGate(knownValues: known)
+            guard let literal = PasteableRef.literal(OpenedRef.stripped(ref).canonical) else { return "" }
             return gate.holdsSecret(literal) || gate.holdsSecret(ref.canonical) ? "" : literal
         }.value
     }

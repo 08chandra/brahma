@@ -145,11 +145,9 @@
   "privateGate" : {
     "Sources\/BrahmaAppModel\/Changes\/ChangesTabModel.swift" : 2,
     "Sources\/BrahmaAppModel\/Chat\/AttachmentModel.swift" : 2,
-    "Sources\/BrahmaAppModel\/Handbook\/HandbookModel.swift" : 8,
-    "Sources\/BrahmaAppModel\/Owner\/DigestModel.swift" : 2,
     "Sources\/BrahmaAppModel\/Presentation\/SharingRows.swift" : 1,
-    "Sources\/BrahmaAppModel\/Refs\/AppModel+RefCards.swift" : 3,
-    "Sources\/BrahmaAppModel\/Refs\/AppModel+Refs.swift" : 22,
+    "Sources\/BrahmaAppModel\/Refs\/AppModel+RefCards.swift" : 1,
+    "Sources\/BrahmaAppModel\/Refs\/AppModel+Refs.swift" : 16,
     "Sources\/BrahmaAppModel\/Refs\/AppModel+RefViews.swift" : 2,
     "Sources\/BrahmaAppModel\/Refs\/RefBodies.swift" : 4,
     "Sources\/BrahmaAppModel\/Refs\/RefExtras.swift" : 1,

@@ -10,7 +10,10 @@ extension AppModel {
     public func ensureHandbook() -> HandbookModel? {
         guard let companyId = selectedCompanyId else { return nil }
         if let handbook, handbook.companyId == companyId { return handbook }
-        let model = HandbookModel(store: store, companyId: companyId, paths: paths, secretVault: secretVault, owner: owner)
+        // Plan G2: drawn through the app's observed gate of the company, refreshed before a load, a search or an error.
+        let model = HandbookModel(store: store, companyId: companyId, paths: paths, secretVault: secretVault, owner: owner,
+                                  displayGate: { [weak self] in self?.displayGate(for: companyId) ?? .unread },
+                                  refreshGate: { [weak self] in await self?.refreshDisplayGates() })
         model.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         model.memory.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         handbook = model

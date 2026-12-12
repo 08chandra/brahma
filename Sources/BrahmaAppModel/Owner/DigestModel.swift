@@ -7,15 +7,23 @@ import BrahmaCore
 @MainActor @Observable
 public final class DigestModel {
     public private(set) var digest: OwnerDigest?
-    public private(set) var rendered: AttributedString?
+    /// Ruling FW-B6-6: the digest as shown, against the company's observed display gate (Plan G2): storing a value redraws it.
+    public var rendered: AttributedString? {
+        guard let digest else { return nil }
+        let gate = gateNow()
+        return renderMemo.value(fingerprint: gate.fingerprint, raw: digest.markdown) { Self.shown(digest.markdown, gate: gate.textGate) }
+    }
     /// "2026-10-28 08:00 – 2026-10-29 08:00 (owner time)".
     public private(set) var periodLine: String?
     public private(set) var error: String?
     public private(set) var isBuilding = false
     public var companyId: String?
     @ObservationIgnored private let store: Store
-    /// Ruling FW-B6-6: the vault whose stored values the digest is rendered against.
-    @ObservationIgnored private let secretVault: (any SecretVault)?
+    /// Plan G2 (spec §6.4): the company's display gate (the app's, observed), and its freshness check. Set by the app; on its
+    /// own the model reads its vault through a `DisplayGateSource`.
+    @ObservationIgnored var gateNow: @MainActor () -> DisplayGate = { .unread }
+    @ObservationIgnored var refreshGate: @MainActor () async -> Void = {}
+    @ObservationIgnored private let renderMemo = ShownMemo<AttributedString>()
     public nonisolated static let withheld = "(withheld: the digest holds one of your stored values, or they can't be read)"
 
     /// Ruling FW-B6-6: the digest as shown: rendered only when neither its text nor its rendered text holds a stored value.
@@ -28,19 +36,40 @@ public final class DigestModel {
         self.secretVault = secretVault
     }
 
+    /// The vault a model on its own reads (`useOwnGate`).
+    @ObservationIgnored private let secretVault: (any SecretVault)?
+    @ObservationIgnored private var ownSource: DisplayGateSource?
+
+    /// Wires the app's gate (`AppModel.displayGate(for:)`) for the selected company.
+    func useGate(_ now: @escaping @MainActor () -> DisplayGate, refresh: @escaping @MainActor () async -> Void) {
+        gateNow = now
+        refreshGate = refresh
+        ownSource = nil
+        wiredToApp = true
+    }
+
+    /// On its own (no app wired): a `DisplayGateSource` over the vault for `companyId`.
+    private func useOwnGate(companyId: String) {
+        let source = DisplayGateSource(store: store, companyId: companyId, vault: secretVault)
+        ownSource = source
+        ownCompanyId = companyId
+        gateNow = { source.gate }
+        refreshGate = { await source.refresh() }
+    }
+    @ObservationIgnored private var wiredToApp = false
+    @ObservationIgnored private var ownCompanyId: String?
+
     public func reload() async {
-        guard let companyId else { digest = nil; rendered = nil; periodLine = nil; return }
+        guard let companyId else { digest = nil; periodLine = nil; return }
         let store = self.store
-        let vault = self.secretVault
-        struct Read: Sendable { var digest: OwnerDigest?; var zone: TimeZone; var known: [(name: String, value: String)]? }
+        struct Read: Sendable { var digest: OwnerDigest?; var zone: TimeZone }
+        if !wiredToApp, ownCompanyId != companyId { useOwnGate(companyId: companyId) }
         do {
             let read: Read = try await Task.detached {
-                Read(digest: try store.latestDigest(companyId: companyId), zone: store.ownerTimeZone(),
-                     known: vault.flatMap { try? store.knownSecretValues(companyId: companyId, vault: $0) })
+                Read(digest: try store.latestDigest(companyId: companyId), zone: store.ownerTimeZone())
             }.value
+            await refreshGate()
             digest = read.digest
-            let gate = read.known.map { GlobalSearch.TextGate(knownValues: $0) }
-            rendered = read.digest.map { Self.shown($0.markdown, gate: gate) }
             periodLine = read.digest.map { Self.period($0, timeZone: read.zone) }
             error = nil
         } catch {

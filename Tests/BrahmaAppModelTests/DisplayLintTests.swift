@@ -29,6 +29,8 @@ enum DisplayLint {
     /// in its own transaction. Each entry is justified where it is added (G0 seeds the one the spec names; G2 reviews the rest).
     static let writePathAllowlist: Set<String> = [
         "Sources/BrahmaAppModel/Changes/ReviewDraft.swift",   // the review draft's scan before it is written (spec §6.4)
+        // G2: a Handbook page's save checks the owner's text against the values read for that write (FW-B6-3b), and never draws.
+        "Sources/BrahmaAppModel/Handbook/HandbookModel+Save.swift",
     ]
 
     /// A string literal standing alone as an argument: no interpolation, followed by `)` or `,`.
@@ -280,7 +282,10 @@ enum DisplayLint {
         #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/BacklogView.swift"] ?? 0 > 0)
         #expect(counts[.modifier]?["Sources/BrahmaApp/Views/BacklogView.swift"] ?? 0 > 0)
         #expect(counts[.pasteboard]?["Sources/BrahmaApp/Views/HumanTaskCardView.swift"] ?? 0 > 0)
-        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Handbook/HandbookModel.swift"] ?? 0 > 0)
+        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Search/SearchModel.swift"] ?? 0 > 0)
+        // G2: the Handbook and the digest draw through the app's gate; neither builds one of its own.
+        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Handbook/HandbookModel.swift"] == nil)
+        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Owner/DigestModel.swift"] == nil)
         #expect(DisplayLint.escapeCap == 25)
     }
 }

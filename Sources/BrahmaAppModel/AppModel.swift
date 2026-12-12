@@ -20,8 +20,14 @@ public final class AppModel {
     public var errorMessage: String?
     /// A standing startup warning (e.g. the dev/demo owner-key store is in use), shown above the detail pane.
     public var startupNotice: String?
-    /// Shown while this process cannot read every secret (agents are paused): "Load secrets" asks the owner (`loadSecrets`).
+    /// Shown while this process cannot read every secret (agents are paused), or (Plan G2, owner decision 2) while a company's
+    /// stored values can't be read for display: "Load secrets" asks the owner (`loadSecrets`).
     public internal(set) var secretsBanner: String?
+    /// Plan G2 (spec §6.4): each company's display gate (`displayGate(for:)`), observed: a change redraws every screen.
+    public internal(set) var displayGates: [String: DisplayGate] = [:]
+    /// The `Store.secretsVersion()` the gates were built at.
+    @ObservationIgnored var displayGateVersion: String?
+    @ObservationIgnored var displayGateGeneration = 0
     /// The interactive secret store for the owner's Load secrets action, Company › Settings › Secrets and the phone-alert
     /// credentials (set by the app; nil in tests unless given).
     @ObservationIgnored public var ownerSecretVault: (any SecretVault)? {
@@ -188,6 +194,9 @@ public final class AppModel {
         access.companyId = selectedCompanyId
         settings.companyId = selectedCompanyId
         digest.companyId = selectedCompanyId
+        // Plan G2: the digest is drawn through the selected company's observed gate.
+        digest.useGate({ [weak self] in self?.displayGate(for: self?.digest.companyId) ?? .unread },
+                       refresh: { [weak self] in await self?.refreshDisplayGates() })
     }
 
     public var selectedCompany: CompanySummary? {
@@ -684,6 +693,8 @@ public final class AppModel {
         let new = try await Task.detached { try Snapshot.load(store: store, selectedCompanyId: id) }.value
         guard id == selectedCompanyId else { return }  // selection changed mid-load: the stale snapshot is dropped
         if new != snapshot { snapshot = new }
+        // Plan G2: the display gates follow the stored values (and the company set) before anything is drawn from the snapshot.
+        await refreshDisplayGates()
         refreshOpenAPI()
         await checkPinnedArtifact()
         // The deleted-artifact notice lasts until something is selected again (a pick, a tab, or a refresh that left one selected).

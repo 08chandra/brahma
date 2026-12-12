@@ -39,9 +39,14 @@ public final class HandbookModel {
     /// Runs after an owner decision (the app refreshes its snapshot).
     @ObservationIgnored public var afterChange: (@MainActor () async -> Void)?
 
-    @ObservationIgnored private let store: Store
-    @ObservationIgnored private let paths: BrahmaPaths
-    @ObservationIgnored private let secretVault: any SecretVault
+    @ObservationIgnored let store: Store
+    @ObservationIgnored let paths: BrahmaPaths
+    /// The vault an edit's values are read from (the write path, `HandbookModel+Save.swift`); never a display read.
+    @ObservationIgnored let secretVault: any SecretVault
+    /// Plan G2 (spec §6.4): the company's display gate as drawn (`AppModel.displayGate(for:)`, observed: a change redraws
+    /// every string drawn through it), and its freshness check (run before a load, a search or an error is gated).
+    @ObservationIgnored private let gateNow: @MainActor () -> DisplayGate
+    @ObservationIgnored private let refreshGate: @MainActor () async -> Void
     @ObservationIgnored private var searchGeneration = 0
     @ObservationIgnored private var pageGeneration = 0
     @ObservationIgnored private var listGeneration = 0
@@ -49,13 +54,24 @@ public final class HandbookModel {
     /// The owner principal the owner-only decisions take (final wave B1: `kbVouch`); nil: they refuse with the generic text.
     @ObservationIgnored public var owner: OwnerPrincipal?
 
-    public init(store: Store, companyId: String, paths: BrahmaPaths, secretVault: any SecretVault, owner: OwnerPrincipal? = nil) {
+    /// Plan G2: the app's model, drawn through the app's observed gate of `companyId`.
+    public init(store: Store, companyId: String, paths: BrahmaPaths, secretVault: any SecretVault, owner: OwnerPrincipal? = nil,
+                displayGate: @escaping @MainActor () -> DisplayGate, refreshGate: @escaping @MainActor () async -> Void) {
         self.owner = owner
         self.store = store
         self.companyId = companyId
         self.paths = paths
         self.secretVault = secretVault
+        self.gateNow = displayGate
+        self.refreshGate = refreshGate
         self.memory = MemoryBrowserModel(store: store, companyId: companyId)
+    }
+
+    /// A model on its own (no app): its gate is a `DisplayGateSource` over `secretVault`.
+    public convenience init(store: Store, companyId: String, paths: BrahmaPaths, secretVault: any SecretVault, owner: OwnerPrincipal? = nil) {
+        let source = DisplayGateSource(store: store, companyId: companyId, vault: secretVault)
+        self.init(store: store, companyId: companyId, paths: paths, secretVault: secretVault, owner: owner,
+                  displayGate: { source.gate }, refreshGate: { await source.refresh() })
     }
 
     public var pages: [KBPageSummary] { snapshot.pages }
@@ -70,19 +86,10 @@ public final class HandbookModel {
         view.map { shown(HandbookPresentation.header($0, handles: snapshot.handles, timeZone: snapshot.timeZone)) } ?? ""
     }
 
-    /// Ruling FW-B6-6: the stored-value gate read with the page (FW-B6-9: and with the lists and the search); nil until
-    /// read, or when unreadable. Observed (Ruling FW-B6-10 (M1)): every string drawn through it redraws when the values
-    /// change; it is replaced only then (`setGate`), so a poll that reads the same values redraws nothing.
-    private var gate: GlobalSearch.TextGate?
-
-    private func setGate(_ known: [(name: String, value: String)]?) {
-        let new = known.map { GlobalSearch.TextGate(knownValues: $0) }
-        switch (new, gate) {
-        case (nil, nil): return
-        case let (new?, old?) where new.sameValues(as: old): return
-        default: gate = new
-        }
-    }
+    /// Ruling FW-B6-6: the stored-value gate the page, the lists and the search are drawn against; nil when unreadable.
+    /// Plan G2: the company's observed display gate (FW-B6-10 (M1): every string drawn through it redraws when the values
+    /// change; the gate is replaced only then, so a poll that reads the same values redraws nothing).
+    private var gate: GlobalSearch.TextGate? { gateNow().textGate }
 
     /// Ruling FW-B6-10 (N2): the Handbook search's words when the stored values can't be read (no result can be checked).
     public nonisolated static let searchNeedsValues =
@@ -96,10 +103,9 @@ public final class HandbookModel {
     /// message withheld if it still holds a value. Ruling FW-B6-11 (3): gated against the values read now, with the
     /// error (not the last gate drawn); unreadable: `errorNeedsValues`, nothing of the message.
     private func failure(_ message: String, path: String? = nil) async -> String {
-        let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
-        let known = await Task.detached { try? store.knownSecretValues(companyId: companyId, vault: vault) }.value
-        guard let known else { return Self.errorNeedsValues }
-        let gate = GlobalSearch.TextGate(knownValues: known)
+        // Plan G2: the gate is checked for freshness first (`refreshGate`), so it holds the values current with the error.
+        await refreshGate()
+        guard let gate = gateNow().textGate else { return Self.errorNeedsValues }
         var m = message
         if let path, !path.isEmpty {
             m = m.replacingOccurrences(of: path, with: HandbookPresentation.shown(path, gate: gate), options: .caseInsensitive)
@@ -171,14 +177,12 @@ public final class HandbookModel {
     private func refreshLists() async {
         listGeneration += 1
         let gen = listGeneration
-        let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
+        let (store, companyId) = (self.store, self.companyId)
         do {
-            let (snap, known) = try await Task.detached {
-                (try HandbookSnapshot.load(store: store, companyId: companyId), try? store.knownSecretValues(companyId: companyId, vault: vault))
-            }.value
+            let snap = try await Task.detached { try HandbookSnapshot.load(store: store, companyId: companyId) }.value
+            // Ruling FW-B6-9 (1): the lists' titles are drawn against the values current with them.
+            await refreshGate()
             guard gen == listGeneration else { return }
-            // Ruling FW-B6-9 (1): the lists' titles are drawn against the values read with them.
-            setGate(known)
             if snap != snapshot { snapshot = snap }
         } catch {
             let message = await failure("Couldn't read the handbook: \(error)")
@@ -210,18 +214,17 @@ public final class HandbookModel {
         guard let selection else { return }
         pageGeneration += 1
         let gen = pageGeneration
-        let (store, companyId, revision, vault) = (self.store, self.companyId, self.revision, self.secretVault)
+        let (store, companyId, revision) = (self.store, self.companyId, self.revision)
         do {
-            let (view, revisions, known) = try await Task.detached { () -> (KBView?, [KBRevision], [(name: String, value: String)]?) in
-                // Ruling FW-B6-6: the stored values the page is rendered against (nil: unreadable, every section withheld).
-                let known = try? store.knownSecretValues(companyId: companyId, vault: vault)
+            let (view, revisions) = try await Task.detached { () -> (KBView?, [KBRevision]) in
                 guard let view = try store.kbRead(companyId: companyId, reader: .owner, path: selection, revision: revision) else {
-                    return (nil, [], known)
+                    return (nil, [])
                 }
-                return (view, try store.kbRevisions(companyId: companyId, path: view.page.path), known)
+                return (view, try store.kbRevisions(companyId: companyId, path: view.page.path))
             }.value
+            // Ruling FW-B6-6: the page is rendered against the values current with it (unreadable: every section withheld).
+            await refreshGate()
             guard gen == pageGeneration else { return }
-            setGate(known)
             self.view = view
             self.revisions = revisions
             if let view {
@@ -256,21 +259,20 @@ public final class HandbookModel {
         }
         isSearching = true
         defer { if gen == searchGeneration { isSearching = false } }
-        let (store, companyId, vault) = (self.store, self.companyId, self.secretVault)
+        let (store, companyId) = (self.store, self.companyId)
         do {
             // Ruling FW-B6-10 (N2): matched on the vault-blanked text and cut by the gate (`MemoryIndex.gatedSearch`); no
-            // values read, no hits.
-            let (hits, known) = try await Task.detached { () -> ([MemoryHit], [(name: String, value: String)]?) in
-                let known = try? store.knownSecretValues(companyId: companyId, vault: vault)
-                let gate = known.map { GlobalSearch.TextGate(knownValues: $0) }
-                return (try MemoryIndex(store: store).gatedSearch(companyId: companyId, scope: .owner, query: q, sources: [.kb],
-                                                                  limit: MemoryPolicy.maxHits, now: Store.now(), gate: gate), known)
+            // values read, no hits. Plan G2: the company's gate, checked for freshness first.
+            await refreshGate()
+            let gate = self.gate
+            let hits = try await Task.detached { () -> [MemoryHit] in
+                try MemoryIndex(store: store).gatedSearch(companyId: companyId, scope: .owner, query: q, sources: [.kb],
+                                                          limit: MemoryPolicy.maxHits, now: Store.now(), gate: gate)
             }.value
             guard gen == searchGeneration else { return }
-            // Ruling FW-B6-9 (1): the hits are drawn against the values read with them (`hitRows`).
-            setGate(known)
+            // Ruling FW-B6-9 (1): the hits are drawn against the observed gate (`hitRows`).
             searchHits = hits
-            if known == nil { self.error = Self.searchNeedsValues }
+            if gate == nil { self.error = Self.searchNeedsValues }
         } catch {
             let message = await failure("Search failed: \(error)")
             guard gen == searchGeneration else { return }
@@ -279,23 +281,6 @@ public final class HandbookModel {
     }
 
     // MARK: Owner decisions
-
-    /// Owner: saves the whole page as `edit` on `baseRevision`. A conflict (or any refusal) sets `error` to the Store's text,
-    /// exactly, and returns false. The text is checked against the company's stored secret values (`app.secretVault`).
-    public func save(edit: String, baseRevision: Int) async -> Bool {
-        guard let path = selection else { return false }
-        let (store, companyId, paths, vault) = (self.store, self.companyId, self.paths, self.secretVault)
-        return await decide("save kb:\(path)") {
-            let known: [(name: String, value: String)]
-            do {
-                known = try store.knownSecretValues(companyId: companyId, vault: vault)
-            } catch {
-                throw WorkError.invalid("Couldn't read the company's secrets to check this edit, so it was not saved: \(error)")
-            }
-            _ = try store.kbWrite(companyId: companyId, by: .owner, path: path, body: edit, baseRevision: baseRevision,
-                              knownValues: known, paths: paths)
-        }
-    }
 
     /// Owner: restores revision `number` as a new revision, then shows the current one.
     public func rollback(to number: Int) async -> Bool {
@@ -340,7 +325,7 @@ public final class HandbookModel {
     }
 
     /// Runs one owner decision off-main; on success the current revision is shown and the lists refresh.
-    private func decide(_ what: String, _ body: @escaping @Sendable () throws -> Void) async -> Bool {
+    func decide(_ what: String, _ body: @escaping @Sendable () throws -> Void) async -> Bool {
         guard !isWorking else { return false }
         isWorking = true
         defer { isWorking = false }
