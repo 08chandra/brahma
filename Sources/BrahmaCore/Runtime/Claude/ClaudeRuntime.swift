@@ -134,7 +134,7 @@ public struct ClaudeRuntime: AgentRuntime {
     public func canaryShape(for shape: TurnShape) -> CanaryTurnShape {
         CanaryTurnShape(shapeKey: shape.key) { inputs in
             try SandboxCanary.prepare(paths: inputs.paths, environment: inputs.environment, hookExecutable: inputs.hookExecutable,
-                                      spec: inputs.spec)
+                                      spec: inputs.spec, gatewayPort: inputs.gatewayPort)
         }
     }
 

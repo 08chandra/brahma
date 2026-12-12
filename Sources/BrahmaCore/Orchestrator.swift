@@ -83,6 +83,8 @@ public actor Orchestrator {
     var canaryFailures: [String: Int] = [:]
     /// Key text → the compiled settings of the first turn that waited for it: what that key's canary run is given (I3).
     var canarySettings: [String: ClaudeSettings] = [:]
+    /// Plan X1 Task 16: the route a waiting `+gateway` key's canary turn runs through (the triggering agent's), by key text.
+    var canaryGatewayRoutes: [String: CanaryGatewayRoute] = [:]
     /// The CLI fingerprint, re-read at most every `SandboxCanaryGate.fingerprintCacheSeconds`.
     var fingerprintCache: (value: CLIFingerprint, at: Double)?
     /// The canary probe file's digest (`CanaryProbes.digest`), re-read as often as the fingerprint.
@@ -175,6 +177,9 @@ public actor Orchestrator {
     nonisolated let stopPollSleep: @Sendable (Duration) async throws -> Void
     /// Whether the last tick saw the stop, and the stop (its `since`) whose observers already ran: once per stop.
     var engineStoppedNow = false
+    /// A copy of every engine log line (the log itself is stderr, which `brahma run` and the app's host send to the engine
+    /// log). Set by a test before `start` only (Plan X1 Task 16: the key-leak scan reads the engine log).
+    nonisolated(unsafe) var logSink: (@Sendable (String) -> Void)?
     var stopObserved: Date?
     var stopObserverTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
     /// Plan L previews: the runner (one for the engine's life) and its reconcile pass in flight (`previewTick`).
@@ -2336,7 +2341,9 @@ public actor Orchestrator {
     }
 
     nonisolated func log(_ message: String) {
-        FileHandle.standardError.write(Data("brahma orchestrator: \(message)\n".utf8))
+        let line = "brahma orchestrator: \(message)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+        logSink?(line)
     }
 }
 

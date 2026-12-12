@@ -83,9 +83,13 @@ public struct CanaryInputs: Sendable {
     public var environment: SandboxEnvironment
     public var hookExecutable: String
     public var spec: SandboxCanary.TurnSpec
+    /// Plan X1 Task 16: the running model gateway's port, for the `model-gateway` probe (nil: a stand-in listens for the run).
+    public var gatewayPort: UInt16?
 
-    public init(paths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String, spec: SandboxCanary.TurnSpec = .standard) {
+    public init(paths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String, spec: SandboxCanary.TurnSpec = .standard,
+                gatewayPort: UInt16? = nil) {
         self.paths = paths; self.environment = environment; self.hookExecutable = hookExecutable; self.spec = spec
+        self.gatewayPort = gatewayPort
     }
 }
 

@@ -77,19 +77,23 @@ extension Orchestrator {
     /// `CanaryShape.launch`), which has a key of its own. `auth`: a gateway turn's shape is its own key too (`+gateway`, Plan X1
     /// Task 14, spec §8.1.2).
     nonisolated func requireSandboxVerified(gate: SandboxCanaryGate, settings: ClaudeSettings, agent: Agent, company: Company,
-                                            launch: String? = nil, auth: AuthRoute = .subscription) async throws {
+                                            launch: String? = nil, auth: AuthRoute = .subscription,
+                                            gatewayRoute: CanaryGatewayRoute? = nil) async throws {
         let key: SandboxCanaryKey
         do { key = try await canaryKey(gate: gate, shape: Self.canaryShapeKey(settings, launch: launch, auth: auth)) } catch {
             throw SandboxRefusal(reason: "\(error)")
         }
         if try store.sandboxVerified(key) { return }
-        await waitForCanary(key, settings: settings, agent: agent, company: company)
+        await waitForCanary(key, settings: settings, agent: agent, company: company, gatewayRoute: gatewayRoute)
         throw SandboxNotVerified(key: key)
     }
 
-    private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company) {
+    private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company,
+                               gatewayRoute: CanaryGatewayRoute?) {
         canaryWaiting[agent.id] = key
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
+        // Plan X1 Task 16: the latest triggering agent's route runs a `+gateway` key's canary turn.
+        if let gatewayRoute { canaryGatewayRoutes[key.text] = gatewayRoute }
         if canaryLogged.insert(key.text).inserted {
             let text = "sandbox not verified (claude \(key.cliVersion ?? "?"), new settings shape or macOS update); checking"
             attempt {
@@ -134,6 +138,7 @@ extension Orchestrator {
         let live = Set(canaryWaiting.values.map(\.text) + [modelProbeCanaryWait?.text].compactMap { $0 })
         canaryFailedAt = canaryFailedAt.filter { live.contains($0.key) }
         canaryFailures = canaryFailures.filter { live.contains($0.key) }
+        canaryGatewayRoutes = canaryGatewayRoutes.filter { live.contains($0.key) }
     }
 
     /// Whether `agent` still waits for a canary (the backstop in `launch`): until its key passed, or its company no longer runs
@@ -158,8 +163,11 @@ extension Orchestrator {
         if let failed = canaryFailedAt[key.text],
            AwakeTime.uptime() - failed < Self.canaryRetryDelay(retryAfter: gate.retryAfter, failures: canaryFailures[key.text] ?? 1) { return }
         let paths = self.paths, settings = canarySettings[key.text]
+        // Plan X1 Task 16: the engine's gateway (its port for the `model-gateway` probe; a `+gateway` key's route).
+        let gateway = engineGateway.map { CanaryGateway.of($0, route: canaryGatewayRoutes[key.text]) }
         healthTasks[Self.canaryTaskName(key)] = Task.detached { [self] in
-            let run = await gate.canary.run(paths: paths, claudePath: gate.claudePath, runner: gate.runner, key: key, settings: settings)
+            let run = await gate.canary.run(paths: paths, claudePath: gate.claudePath, runner: gate.runner, key: key, settings: settings,
+                                            gateway: gateway)
             // Cut short by the owner's stop (`enforceStop` cancels it): neither a pass nor a failure, it runs again after the resume.
             if Task.isCancelled { await canaryStopped(key) } else { await canaryFinished(key, run: run) }
         }
@@ -194,6 +202,7 @@ extension Orchestrator {
             canaryFailedAt[key.text] = nil
             canaryFailures[key.text] = nil
             canarySettings[key.text] = nil
+            canaryGatewayRoutes[key.text] = nil
             canaryWaiting = canaryWaiting.filter { $0.value != key }
             pruneCanaryFailures()
             // M2: answered only when no key that agents still wait on is failing.
@@ -211,6 +220,7 @@ extension Orchestrator {
         if let verified = run.verified, verified.fingerprint != key.fingerprint || verified.osVersion != key.osVersion {
             canaryWaiting = canaryWaiting.filter { $0.value != key }
             canarySettings[key.text] = nil
+            canaryGatewayRoutes[key.text] = nil
             if modelProbeCanaryWait == key { modelProbeCanaryWait = nil }  // the next probe asks for the current key
             pruneCanaryFailures()
         }

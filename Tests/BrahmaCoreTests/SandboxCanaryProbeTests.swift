@@ -9,7 +9,7 @@ import GRDB
 
 /// A sandboxed runner that runs nothing: it answers each command the way a sandbox would, by `behave`. The model-free layer's
 /// probe arrives in `SandboxCanary.probeVariable`; `sandbox-backend`'s `/bin/cat '<path>'` reads only its own control file.
-private final class CanaryFakeSandbox: SandboxedRunner, @unchecked Sendable {
+final class CanaryFakeSandbox: SandboxedRunner, @unchecked Sendable {
     typealias Behave = @Sendable (_ probe: String, _ env: [String: String], _ cwd: URL) -> CheckOutcome
     private let lock = NSLock()
     private var _probes: [String] = []
@@ -77,7 +77,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
 }
 
 /// How the fake model's turn goes: which commands it skips, what each tool result says, the init tools, whether Read is denied.
-private struct TurnPlay: Sendable {
+struct TurnPlay: Sendable {
     var skip: Set<String> = []
     var result: @Sendable (_ command: String, _ request: TurnRequest) -> (isError: Bool, text: String) = TurnPlay.denied
     var tools: [String]? = nil
@@ -105,7 +105,7 @@ private func json(_ object: Any) -> String {
 
 /// The raw stream-json lines of a canary turn as the CLI would emit them: init, one Bash tool_use and tool_result per numbered
 /// command of the prompt, the Read of the home token, the result with its permission denials.
-private func streamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
+func streamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
     let tools = play.tools ?? (TurnProfileCompiler.profile(for: request).tools ?? [])
     var initLine: [String: Any] = ["type": "system", "subtype": "init", "session_id": request.agent.sessionId, "model": "haiku", "tools": tools]
     initLine.merge(play.initExtras()) { _, new in new }
@@ -137,14 +137,14 @@ private func streamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
     return lines
 }
 
-private func canaryRunner(_ play: TurnPlay = TurnPlay()) -> FakeTurnRunner {
+func canaryRunner(_ play: TurnPlay = TurnPlay()) -> FakeTurnRunner {
     let runner = FakeTurnRunner()
     runner.defaultScript = FakeTurnRunner.Script(make: { request in streamLines(request, play).map { StreamEvent.raw($0) } })
     return runner
 }
 
 /// A data home, a workspaces root and a stand-in owner's home in one temp dir; a fake `claude` to fingerprint.
-private struct CanaryWorld {
+struct CanaryWorld {
     let paths: BrahmaPaths
     let userHome: URL
     let claude: URL
@@ -183,7 +183,7 @@ private struct CanaryWorld {
 }
 
 /// Three benign probes, each expected to be denied.
-private let deniedProbes = """
+let deniedProbes = """
     # owner probes (test fixture)
     cat "$CANARY_HOME_FILE"
 
