@@ -21,24 +21,28 @@ import BrahmaCore
         await model.show(companyId: acme.id)
         let report = try #require(model.report)
         #expect(model.errorMessage == nil)
-        #expect(model.rows.map(\.label) == report.metrics.map(\.label))
-        #expect(model.rows.map(\.value) == report.metrics.map(\.display), "each value is the CLI's display string, verbatim")
+        #expect(model.rawRows.map(\.label) == report.metrics.map(\.label))
+        #expect(model.rawRows.map(\.value) == report.metrics.map(\.display), "each value is the CLI's display string, verbatim")
+        // Plan G: drawn through a gate that holds no value of them, each is drawn as written.
+        let clean = DisplayGate(knownValues: [])
+        #expect(model.rows(clean).map(\.value.text) == report.metrics.map(\.display))
         // Nothing landed: every rate says how few events there were; never a bare percentage.
-        let green = try #require(model.rows.first { $0.id == MetricId.greenMain.rawValue })
+        let green = try #require(model.rawRows.first { $0.id == MetricId.greenMain.rawValue })
         #expect(green.value.hasPrefix("insufficient data (n=0)") || green.value.hasPrefix("not applicable"))
         #expect(green.muted)
         // Detail rows expand under their metric.
-        let safety = try #require(model.rows.first { $0.id == MetricId.safety.rawValue })
-        #expect(safety.hasDetail)
-        let before = model.rows.count
-        model.toggle(safety.id)
+        let safety = try #require(model.rows(clean).first { $0.metric == .safety })
+        #expect(safety.hasDetail && !safety.expanded)
+        let before = model.rawRows.count
+        model.toggle(safety.metric)
+        #expect(model.rows(clean).first { $0.metric == .safety && !$0.isDetail }?.expanded == true)
         let safetyDetail = try #require(report.metric(.safety)).detail
-        #expect(model.rows.count == before + safetyDetail.count)
-        #expect(model.rows.filter(\.isDetail).map(\.value) == safetyDetail.map(\.display))
-        model.toggle(safety.id)
-        #expect(model.rows.count == before)
-        #expect(MeasureModel.title == "MEASURE")
-        #expect(MeasureModel.footer.contains("docs/measure/metrics.md"))
+        #expect(model.rawRows.count == before + safetyDetail.count)
+        #expect(model.rawRows.filter(\.isDetail).map(\.value) == safetyDetail.map(\.display))
+        model.toggle(safety.metric)
+        #expect(model.rawRows.count == before)
+        #expect(MeasureModel.title.text == "MEASURE")
+        #expect(MeasureModel.footer.text == "Definitions: \(MeasureReport.definitionsPath). CLI: brahma measure <company>.")
     }
 
     @Test func windowPicker() async throws {
@@ -60,6 +64,7 @@ import BrahmaCore
         await model.setRange(.all)
         #expect(calls.count == 3, "choosing the shown range again recomputes nothing")
         #expect(MeasureModel.Range.allCases.map(\.rawValue) == ["7 DAYS", "28 DAYS", "ALL"])
+        #expect(MeasureModel.Range.allCases.map(\.shownTitle.text) == MeasureModel.Range.allCases.map(\.rawValue))
     }
 
     @Test func refreshesOnTopics() async throws {
@@ -112,7 +117,7 @@ import BrahmaCore
         let model2 = MeasureModel(store: store2, compute: { _, _, _, _ in throw MeasureError.invalid("the store said no") })
         await model2.show(companyId: acme.id)
         #expect(model2.errorMessage == "the store said no")
-        #expect(model2.rows.isEmpty)
+        #expect(model2.rawRows.isEmpty && model2.isEmpty)
     }
 
     /// Fix round 1 (MUST 2): at most one reload in flight; requests made meanwhile coalesce into one more.

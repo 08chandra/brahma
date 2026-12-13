@@ -44,7 +44,7 @@ struct BudgetView: View {
                     ProviderSpendPanel(rows: budget.shownProviderSpend(model.companyGate))
                     PacingPanel(billing: model.billing, gate: model.companyGate)
                     // Plan X6a Task 8: the company's measure report (spec §5 places it under Insights, which does not exist yet).
-                    if let measure = model.measure { MeasurePanel(measure: measure) }
+                    if let measure = model.measure { MeasurePanel(measure: measure, gate: model.companyGate) }
                 }
                 .padding(BrahmaTheme.spaceS)
             } else {

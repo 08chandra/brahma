@@ -10,25 +10,38 @@ import BrahmaCore
 /// The plan's "work and usage change topics" do not exist here: while the panel is shown, the app's tick marks it stale when
 /// the selected company's new activity includes a work, merge, review, release or turn-usage event (`refreshes(on:)`), and
 /// reloads a stale panel at Billing's cadence (every 4 ticks), detached and coalesced (`requestReload`).
+///
+/// Plan G over X6a: the report's text is company-derived (detail labels, item keys, `role · model`, provider names, note values,
+/// revert pairs, not-green reasons, git's error text in a basis, the error message): the model holds it raw and a view draws
+/// only `rows(_:)` and `shownError(_:)`, each field a line through the company's observed `DisplayGate` at render.
 @MainActor @Observable
 public final class MeasureModel {
-    public nonisolated static let title = "MEASURE"
-    public nonisolated static let noData = "No report yet."
+    public nonisolated static let title: Shown = .engine("MEASURE")
+    public nonisolated static let noData: Shown = .engine("No report yet.")
 
     /// The window picker: the last 7 or 28 days, or since the company was created.
     public enum Range: String, CaseIterable, Sendable, Identifiable {
         case days7 = "7 DAYS", days28 = "28 DAYS", all = "ALL"
-        public var id: String { rawValue }
+        public var id: Self { self }
+        /// The picker's label, as drawn.
+        public var shownTitle: Shown {
+            switch self {
+            case .days7: .engine("7 DAYS")
+            case .days28: .engine("28 DAYS")
+            case .all: .engine("ALL")
+            }
+        }
     }
 
     public typealias Compute = @Sendable (Store, String, MeasureWindow, Date) throws -> MeasureReport
 
-    public private(set) var companyId: String?
+    private(set) var companyId: String?
     public private(set) var report: MeasureReport?
     public private(set) var window: MeasureWindow?
     public private(set) var isLoading = false
-    /// The CLI's words for a failed report (`MeasureError`'s description), or the store's error.
-    public private(set) var errorMessage: String?
+    /// The CLI's words for a failed report (`MeasureError`'s description), or the store's error. Raw (it may carry git's or
+    /// the store's text): drawn only through `shownError(_:)`.
+    private(set) var errorMessage: String?
     public private(set) var range: Range = .days28
     /// Metrics whose detail rows are expanded.
     public var expanded: Set<MetricId> = []
@@ -122,47 +135,81 @@ public final class MeasureModel {
 
     // MARK: Presentation
 
-    public struct Row: Equatable, Sendable, Identifiable {
-        public var id: String
-        public var label: String
+    /// One row, raw (internal: a view draws `ShownMeasureRow`).
+    struct Row: Equatable, Sendable {
+        var id: String
+        var metric: MetricId
+        var label: String
         /// `MetricValue.display`, verbatim: the denominator is always visible.
-        public var value: String
-        public var basis: String
+        var value: String
+        var basis: String
         /// Insufficient data or not applicable: drawn in `text2`.
-        public var muted: Bool
-        public var isDetail: Bool
-        public var hasDetail: Bool
+        var muted: Bool
+        var isDetail: Bool
+        var hasDetail: Bool
     }
 
-    /// One row per metric, each followed by its detail rows when expanded.
-    public var rows: [Row] {
+    /// One row per metric, each followed by its detail rows when expanded (raw).
+    var rawRows: [Row] {
         guard let report else { return [] }
         var rows: [Row] = []
         for m in report.metrics {
-            rows.append(Self.row(m, id: m.id.rawValue, detail: false))
+            rows.append(Self.row(m, id: m.id.rawValue, metric: m.id, detail: false))
             if expanded.contains(m.id) {
-                rows += m.detail.enumerated().map { Self.row($1, id: "\(m.id.rawValue)/\($0)", detail: true) }
+                rows += m.detail.enumerated().map { Self.row($1, id: "\(m.id.rawValue)/\($0)", metric: m.id, detail: true) }
             }
         }
         return rows
     }
 
-    public func toggle(_ id: String) {
-        let metric = MetricId(id)
+    /// Plan G over X6a: the rows as drawn through `gate` (the company's observed gate): the label, the value and the basis each a
+    /// gated line, so a stored value in any of them (an item key, a provider, a note, git's error text) is withheld, and
+    /// everything is while the values can't be read.
+    public func rows(_ gate: DisplayGate) -> [ShownMeasureRow] {
+        rawRows.map { r in
+            ShownMeasureRow(id: EntityID(r.id), metric: r.metric, label: gate.line(r.label, max: 200), value: gate.line(r.value, max: 400),
+                            basis: gate.line(r.basis, max: 600), muted: r.muted, isDetail: r.isDetail, hasDetail: r.hasDetail,
+                            expanded: !r.isDetail && expanded.contains(r.metric))
+        }
+    }
+
+    /// The report could not be made: its error as drawn through `gate` (a multi-line text, withheld when it holds a stored
+    /// value or the values can't be read).
+    public func shownError(_ gate: DisplayGate) -> Shown? { errorMessage.map { gate.show($0) } }
+
+    /// The panel has no rows to draw (a view's decision; never drawn).
+    public var isEmpty: Bool { report?.metrics.isEmpty ?? true }
+
+    public func toggle(_ metric: MetricId) {
         if expanded.contains(metric) { expanded.remove(metric) } else { expanded.insert(metric) }
     }
 
-    private static func row(_ m: MetricValue, id: String, detail: Bool) -> Row {
+    private static func row(_ m: MetricValue, id: String, metric: MetricId, detail: Bool) -> Row {
         let muted: Bool
         switch m.status {
         case .ok: muted = false
         case .insufficient, .notApplicable: muted = true
         }
-        return Row(id: id, label: m.label, value: m.display, basis: m.basis, muted: muted, isDetail: detail, hasDetail: !m.detail.isEmpty)
+        return Row(id: id, metric: metric, label: m.label, value: m.display, basis: m.basis, muted: muted, isDetail: detail,
+                   hasDetail: !m.detail.isEmpty)
     }
 
-    /// The footer: where the definitions live.
-    public nonisolated static let footer = "Definitions: \(MeasureReport.definitionsPath). CLI: brahma measure <company>."
+    /// The footer: where the definitions live (`MeasureReport.definitionsPath`; `MeasurePanelGateTests` pins the literal).
+    public nonisolated static let footer: Shown = .engine("Definitions: docs/measure/metrics.md. CLI: brahma measure <company>.")
+}
+
+/// Plan G over X6a: one MEASURE row as drawn. `id` is identity only, never drawn; `metric` is what the chevron toggles.
+public struct ShownMeasureRow: Equatable, Sendable, Identifiable {
+    public var id: EntityID
+    public var metric: MetricId
+    public var label: Shown
+    public var value: Shown
+    public var basis: Shown
+    public var muted: Bool
+    public var isDetail: Bool
+    public var hasDetail: Bool
+    /// A metric row whose detail rows are shown (the chevron's direction).
+    public var expanded: Bool
 }
 
 extension AppModel {

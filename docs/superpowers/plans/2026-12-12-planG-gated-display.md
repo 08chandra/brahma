@@ -760,3 +760,19 @@ Added by the G6–G9 fix round 1 (review MUST 1). **Ruling G-R7b** (controller, 
 - **S:** G0, G5, G12.
 
 That is roughly 8–11 working days of subagent-driven execution, plus a final review and a fix wave of 1–2 days, or about 2–2.5 calendar weeks with usage pauses. G4 is the riskiest, because it re-routes a whole tab through the ref path. G13 can stop the plan for a ruling if Step 3 finds a leak that no task owns.
+
+## Merge with main (Plan S, X6a measure), 2026-12-13
+
+- **What merged in:** Plan S (byte paths, lints) and X6a's Budget › MEASURE panel, plus main's billing, models, pacing, PR and issues settings panels.
+- **How they are gated:**
+  - The models hold raw state internally and draw `Shown` projections through the company's observed gate.
+  - `MeasureModel.rows(_:)` and `shownError(_:)`, `BillingModel.capRows/routeRows/probeRows/presets(_:)`, `PRModel.landingRows/linkRows/trustedRows(_:)` and `BudgetModel.shownProviderSpend(_:)` are the projections.
+  - The private vault gates in `BillingModel` and `PRModel` are removed.
+  - `MeasurePanelGateTests` shows the withholding for a role or model label, an item title, a git error and `errorMessage`.
+  - `RedTeamModelTests.projections` walks MEASURE, billing, provider spend and PR landing.
+- **Lints:**
+  - Every display rule stays at 0 except escape, which is unchanged at 8 (cap 25).
+  - Plan G's code passes Plan S's `slashLiteral`, `pathSplit` and `pathPrefix` checks (zero scopes).
+  - `pathRemove` goes down: `OpenInHandoff` is now 0, so its baseline entry and its exemption come off.
+  - No baseline count rose.
+- **Migrations:** Plan G registers none, so `registerPlanS` stays last and the golden is unchanged.

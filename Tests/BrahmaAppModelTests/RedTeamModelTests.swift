@@ -39,7 +39,12 @@ import Foundation
             ("memory.rows", handbook.memory.shownRows),
         ]
         if let card = await m.refItemCard(itemId: item.id) { out.append(("refItemCard", card.shown(gate: gate, timeZone: .current))) }
-        // The billing panels and PR landing rows (main's billing/PR settings under Plan G).
+        // Budget › MEASURE and the billing panels (Plan G over X6a and main's billing/PR settings).
+        if let measure = m.ensureMeasure() {
+            await measure.show(companyId: w.company.id)
+            out.append(("measure.rows", measure.rows(gate)))
+            out.append(("measure.error", measure.shownError(gate) as Any))
+        }
         await m.billing.reload()
         out.append(("billing.mode", m.billing.modeLine(gate)))
         out.append(("billing.caps", m.billing.capRows(gate)))
