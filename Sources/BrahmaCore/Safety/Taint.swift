@@ -827,7 +827,8 @@ public enum OwnerImpersonation {
     public static func flags(text: String, sender: Sender) -> Bool {
         switch sender {
         case .owner, .system: return false
-        case .agent:
+        // Plan O: an owner client's text is flagged exactly like an agent's.
+        case .agent, .ownerClient:
             return normalized(text).contains { t in
                 patterns.contains { t.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
             }

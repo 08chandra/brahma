@@ -66,6 +66,11 @@ public actor MergeQueue: EmergencyStopObserver {
     /// Recoveries in a row that threw, per company, and when the next one is due (a backoff, so a persistent fault is not a tick storm).
     private var recoveryFaults: [String: Int] = [:]
     private var recoveryRetryAt: [String: Date] = [:]
+    /// The client-config listing limits (`changeStats`'s raw listing, `linkEntries`' tree listing); lowered only by tests.
+    private var clientLinkLimits = (raw: 1 << 20, tree: GitWorkspace.linkTreeLimit)
+
+    /// Tests only: lower the client-config listing limits to force a cut listing or an oversize tree.
+    func setClientLinkLimits(raw: Int, tree: Int) { clientLinkLimits = (raw, tree) }
     /// PR mode (Plan X8, `MergeQueue+PR.swift`): where a checked commit goes instead of `main`, and the remote `main` a PR batch
     /// is rebased onto. Nil on this tree (Tasks 3 and 6 supply them): a PR-mode company's queue holds instead of landing.
     var prLandingMachine: (any PRLandingBeginning)?
@@ -84,6 +89,20 @@ public actor MergeQueue: EmergencyStopObserver {
          clock: @escaping @Sendable () -> Date, blocking: Blocking, baseEnvironment: [String: String]) {
         self.store = store; self.paths = paths; self.checks = checks; self.knownValues = knownValues; self.clock = clock
         self.blocking = blocking; self.baseEnvironment = baseEnvironment
+    }
+
+    /// Second review item 3: instruction files a client loads (CLAUDE.md, CLAUDE.local.md, AGENTS.md) reach `main`, or a pull
+    /// request in PR mode, with one engine alert per batch. Best effort: the change was already checked and held where needed.
+    func alertInstructionFiles(company: Company, git: GitWorkspace, base: String, head: String, keys: [String]) async {
+        let (store, paths, clock) = (store, paths, clock)
+        guard let changed = try? await blocking.tryRun({
+            try GitLock.withLock(paths: paths, companyId: company.id) { try git.changeStats(base: base, head: head) }
+        }) else { return }
+        let instructions = ClientConfigWatch.alertPaths(changed.paths)
+        guard !instructions.isEmpty else { return }
+        try? await blocking.tryRun {
+            try store.alertInstructionFiles(company: company, keys: keys, paths: instructions, now: clock())
+        }
     }
 
     // MARK: Entry points
@@ -458,12 +477,66 @@ public actor MergeQueue: EmergencyStopObserver {
                     await bounce(r, .conflict, "it conflicts with main in \(files.count) file\(files.count == 1 ? "" : "s")", files: files,
                                  mergeBase: mergeBase, mainSide: mainSide)
                 case .built(_, let value):
+                    let limits = clientLinkLimits
+                    // Client config files (second review item 3): held for the owner, whatever the autonomy or auto-merge.
+                    let changed = try await blocking.tryRun {
+                        try GitLock.withLock(paths: paths, companyId: company.id) { try git.changeStats(base: from, head: value, rawLimit: limits.raw) }
+                    }
+                    // A symlink or submodule named like a client file never lands (its target could change unheld).
+                    // A listing cut short is backed by a full comparison of both trees' links (re-review S1). A tree that can't
+                    // be listed sends back only this request, with the reason (fail closed: it never lands; its batchmates do).
+                    let links: [String]
+                    do {
+                        links = try await blocking.tryRun {
+                            try GitLock.withLock(paths: paths, companyId: company.id) {
+                                try ClientConfigWatch.linksToRefuse(git: git, base: from, head: value, changed: changed, treeLimit: limits.tree)
+                            }
+                        }
+                    } catch is GitError {
+                        await bounce(r, .engineError, "its change is too large to check for symlinks or submodules where an MCP client "
+                                     + "loads its config; split it into smaller changes")
+                        continue
+                    }
+                    if !links.isEmpty {
+                        try? await blocking.tryRun {
+                            try store.alertRefusedClientLinks(company: company, item: item, paths: links, now: clock())
+                        }
+                        await bounce(r, .engineError, "it adds a symlink or submodule where an MCP client loads its config "
+                                     + "(\(links.prefix(3).map { Store.flat($0, max: 80) }.joined(separator: ", "))); use a plain file")
+                        continue
+                    }
+                    let held = ClientConfigWatch.heldForOwner(changed)
+                    if !held.isEmpty || changed.truncated {
+                        let state = try await blocking.tryRun {
+                            try store.configHoldState(companyId: company.id, itemId: item.id, head: r.headCommit)
+                        }
+                        switch state {
+                        case .approved:
+                            break
+                        case .rejected:
+                            await bounce(r, .engineError, "the owner did not approve its change to files an MCP client loads")
+                            continue
+                        case .none, .pending:
+                            ledger.settled.insert(r.id)
+                            do {
+                                try await blocking.tryRun {
+                                    try store.holdForClientConfig(company: company, item: item, request: r,
+                                                                  paths: held.isEmpty ? ["(a change too large to list)"] : held, now: clock())
+                                }
+                                ledger.out.requeued.append(r.id)
+                            } catch {
+                                note("could not hold \(r.ref) for the owner: \(error)")
+                                requeue(r, counts: false)
+                            }
+                            continue
+                        }
+                    }
                     tip = value
                     members.append(Member(request: r, item: item, candidate: value))
                 }
             }
             guard !members.isEmpty else {
-                ledger.batchError = "every request conflicted"
+                ledger.batchError = ledger.out.requeued.isEmpty ? "every request conflicted" : "nothing could land in this batch"
                 return finish()
             }
             try store.advanceBatch(id: batchId, to: .rebased, candidates: Dictionary(uniqueKeysWithValues: members.map { ($0.request.id, $0.candidate) }),
@@ -591,6 +664,8 @@ public actor MergeQueue: EmergencyStopObserver {
                     }
                     for id in ids { ledger.settled.insert(id) }
                     ledger.out.handedToPR = ids
+                    // Post-merge (1): an instruction file handed to a pull request alerts the owner as a landing does.
+                    await alertInstructionFiles(company: company, git: git, base: base, head: landCommit, keys: landSet.map(\.item.key))
                     if let m = inconclusiveMember { inconclusive(owner: m.request.id) }
                     if let c = culprit { await bounce(c.member.request, c.failure, c.detail, tail: c.tail, path: c.path) }
                     return finish()
@@ -657,6 +732,7 @@ public actor MergeQueue: EmergencyStopObserver {
                     for id in ids { ledger.settled.insert(id) }
                     if recorded { ledger.out.merged += ids } else { ledger.out.failed += ids }
                     ledger.out.mainCommit = landCommit
+                    await alertInstructionFiles(company: company, git: git, base: base, head: landCommit, keys: landSet.map(\.item.key))
                     ledger.out.held = held
                     // Landed but neither recorded nor held: nothing runs for this company in this process until a recovery has looked
                     // at it (landing it again is never right).

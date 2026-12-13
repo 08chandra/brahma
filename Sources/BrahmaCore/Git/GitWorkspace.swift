@@ -3339,12 +3339,12 @@ public struct GitWorkspace: Sendable {
     /// The change between two commits as risk-tiered review measures it (no renames: a rename is a delete and an add, so both
     /// names are listed). Three listings of the same diff: `--raw` (paths, modes, deletions), `--numstat` (lines, binaries) and
     /// the zero-context patch (bytes). Any listing cut short sets `truncated`, which makes the change unmeasurable.
-    public func changeStats(base: String, head: String) throws -> ChangeStats {
+    public func changeStats(base: String, head: String, rawLimit: Int = 1 << 20) throws -> ChangeStats {
         try Self.validRef(base); try Self.validRef(head)
         let common = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none"]
         var stats = ChangeStats()
 
-        let raw = try main.run(["diff", "--raw", "-z", "--no-abbrev"] + common + [base, head], maxOutput: 1 << 20)
+        let raw = try main.run(["diff", "--raw", "-z", "--no-abbrev"] + common + [base, head], maxOutput: rawLimit)
         stats.truncated = stats.truncated || raw.cut
         let fields = String(decoding: raw.stdout, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true)
         var i = 0
@@ -3355,7 +3355,12 @@ public struct GitWorkspace: Sendable {
             stats.paths.append(String(fields[i + 1]))
             if status.hasPrefix("D") || new == "000000" { stats.deleted = true }
             // Only plain files may change: no executable bit, symlink or submodule on either side.
-            if ![old, new].allSatisfy({ $0 == "100644" || $0 == "000000" }) { stats.specialMode = true }
+            if ![old, new].allSatisfy({ $0 == "100644" || $0 == "000000" }) {
+                stats.specialMode = true
+                // Which paths: a symlink (120000) or gitlink (160000) on either side (`ClientConfigWatch`).
+                if [old, new].contains(where: { $0 == "120000" || $0 == "160000" }) { stats.linkPaths.append(String(fields[i + 1])) }
+                if [old, new].contains("160000") { stats.gitlinkPaths.append(String(fields[i + 1])) }
+            }
             i += 2
         }
 
@@ -3382,6 +3387,25 @@ public struct GitWorkspace: Sendable {
         return stats
     }
 
+    /// Every symlink (120000) and submodule (160000) entry in `commit`'s tree: path to "mode object". Throws when the listing is
+    /// cut short, so a caller fails closed (`ClientConfigWatch.linksToRefuse`).
+    public func linkEntries(commit: String, limit: Int = GitWorkspace.linkTreeLimit) throws -> [String: String] {
+        try Self.validRef(commit)
+        let out = try main.run(["ls-tree", "-r", "-z", "--full-tree", commit], maxOutput: limit)
+        guard !out.cut else { throw GitError.failed(command: "ls-tree", status: 0, stderr: "the tree of \(commit) is too large to list") }
+        var entries: [String: String] = [:]
+        for record in String(decoding: out.stdout, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true) {
+            let parts = record.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            let meta = parts.first?.split(separator: " ") ?? []
+            guard parts.count == 2, meta.count == 3 else { throw GitError.failed(command: "ls-tree", status: 0, stderr: "an unreadable tree entry in \(commit)") }
+            if meta[0] == "120000" || meta[0] == "160000" { entries[String(parts[1])] = "\(meta[0]) \(meta[2])" }
+        }
+        return entries
+    }
+
+    /// The most tree listing `linkEntries` reads (16 MiB).
+    public static let linkTreeLimit = 1 << 24
+
     /// Patch output read for `changeStats` byte counting; anything longer is far over any cap.
     static let statsPatchLimit = 1 << 18
 
@@ -3406,6 +3430,10 @@ public struct ChangeStats: Sendable, Equatable {
     public var deleted = false
     /// A changed path is (or was) an executable, a symlink or a submodule.
     public var specialMode = false
+    /// The changed paths that are (or were) a symlink or a submodule (gitlink).
+    public var linkPaths: [String] = []
+    /// The changed paths that are (or were) a submodule (gitlink, 160000): a subset of `linkPaths`.
+    public var gitlinkPaths: [String] = []
     /// A listing could not be read in full.
     public var truncated = false
 

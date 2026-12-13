@@ -45,7 +45,7 @@ extension Store {
     static func previewActor(_ db: Database, companyId: String, by: Sender) throws -> String {
         switch by {
         case .owner: return "owner"
-        case .system: throw WorkError.forbidden("not in your company")
+        case .system, .ownerClient: throw WorkError.forbidden("not in your company")
         case .agent(let id):
             guard let agent = try Agent.fetchOne(db, key: id), agent.companyId == companyId, agent.state != .killed else {
                 throw WorkError.forbidden("not in your company")

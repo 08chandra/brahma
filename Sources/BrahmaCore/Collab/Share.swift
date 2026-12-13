@@ -511,6 +511,8 @@ extension Store {
         let reader: Reader
         switch sender {
         case .system: return []
+        // Plan O: a client's text pins no refs (it reads as nobody in the company).
+        case .ownerClient: return []
         case .owner: reader = .owner
         case .agent(let id): reader = .agent(id)
         }

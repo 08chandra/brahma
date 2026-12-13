@@ -85,6 +85,7 @@ extension Store {
             guard agent.state != .killed else { throw WorkError.forbidden("this agent is not active in the company") }
             requesterId = id
         case .owner: throw WorkError.invalid("the owner does not file asks")
+        case .ownerClient: throw WorkError.forbidden("an owner client does not file human tasks")
         }
         var item: WorkItem?
         if let itemId {

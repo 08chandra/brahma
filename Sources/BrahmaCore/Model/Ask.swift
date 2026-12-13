@@ -207,6 +207,17 @@ public struct Ask: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
     public var updatedAt: Date
     public var requestId: String? = nil
     public var decisionClass: DecisionClass = .taste
+    /// Plan O (spec §7): the owner client that filed it (`Store.fileClientAsk`), else nil.
+    public var viaClientId: String? = nil
+    /// Plan O review item 3: set when the ask is filed, from the requester's session taint and the ask's item at that moment
+    /// (`Store.askTaintAtFiling`); never recomputed. A client-filed ask is always tainted.
+    public var taintedOrigin: Bool = false
+    /// Plan O second review item 1: when the owner confirmed a client-filed ask (`Store.confirmClientProposal`).
+    public var clientConfirmedAt: Date? = nil
+    /// Plan O second review item 2: filed by a client while the owner allowed clients on Workspace/Full profiles.
+    public var clientUnauthenticated: Bool = false
+    /// Plan O (M13): the client session's taint, the floor taint source of what it filed (nil: the session had read nothing untrusted).
+    public var clientTaintSource: String? = nil
 
     /// "A-<number>".
     public var ref: String { "A-\(number)" }

@@ -648,6 +648,7 @@ enum Migrations {
         registerPlanDB1(&m)
         registerPlanX8(&m)
         registerPlanX1(&m)
+        registerPlanO(&m)
         return m
     }
 

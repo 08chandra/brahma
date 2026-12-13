@@ -355,9 +355,10 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             (try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('previewSurface')"),
              try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('previewState')"))
         }
-        // L's columns, plus Plan 4a's ("v4a-preview-kinds").
+        // L's columns, plus Plan 4a's ("v4a-preview-kinds") and Plan O's `everRan` ("vO-outcomes").
         #expect(Set(columns.0) == ["id", "companyId", "name", "kind", "position", "build", "run", "url", "smoke", "setById", "createdAt", "updatedAt",
-                                   "demo", "openapiPath", "appPath", "bundleId", "device", "outsideSandboxAskId", "outsideSandboxApprovedAt"])
+                                   "demo", "openapiPath", "appPath", "bundleId", "device", "outsideSandboxAskId", "outsideSandboxApprovedAt",
+                                   "everRan"])
         #expect(Set(columns.1) == ["surfaceId", "companyId", "status", "commit", "port", "resolvedURL", "pid", "message", "logPath", "exits",
                                    "restartRequestedAt", "startedAt", "updatedAt", "simulatorId", "outputPath", "smokeResults", "pidStart"])
         // UNIQUE(companyId, name): the same name in two companies is fine; in one it is an upsert, never a second row.

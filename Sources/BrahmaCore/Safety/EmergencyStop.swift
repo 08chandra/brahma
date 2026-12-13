@@ -60,6 +60,7 @@ extension Store {
             if let current = try EngineStopRow.fetchOne(db, key: 1) { return current }
             let row = EngineStopRow(since: now, by: by, note: note)
             try row.insert(db)
+            try Store.recordSettingChange(db: db, companyId: nil, kind: .stop, from: nil, to: by, now: now)
             for c in try Company.fetchAll(db) {
                 try ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .error,
                                   text: "everything stopped by the owner", createdAt: now).insert(db)
@@ -74,6 +75,7 @@ extension Store {
         try writer.write { db in
             guard try EngineStopRow.fetchOne(db, key: 1) != nil else { return false }
             try db.execute(sql: "DELETE FROM engineStop WHERE id = 1")
+            try Store.recordSettingChange(db: db, companyId: nil, kind: .resume, from: "stopped", to: "running", now: now)
             for c in try Company.fetchAll(db) {
                 try ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
                                   text: "resumed by the owner after a stop", createdAt: now).insert(db)

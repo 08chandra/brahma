@@ -106,7 +106,7 @@ extension Store {
             var c = Caller(company: company, id: "owner", handle: "owner", isAgent: false, worktreeKey: nil, itemId: nil, taint: nil)
             switch sender {
             case .owner: break
-            case .system: throw WorkError.forbidden("only the owner or an agent can publish artifacts")
+            case .system, .ownerClient: throw WorkError.forbidden("only the owner or an agent can publish artifacts")
             case .agent(let id):
                 let actor = try resolveActor(db, sender, companyId: companyId)
                 guard let agent = try Agent.fetchOne(db, key: id),

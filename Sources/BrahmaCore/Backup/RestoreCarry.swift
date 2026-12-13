@@ -99,6 +99,15 @@ struct RestoreCarry {
     var taintHolds: [TaintHoldRow] = []
     /// Agents marked for a full review of every change (`agent.fullReview`): the stricter value (true) wins.
     var fullReviewAgents: [String] = []
+    /// Plan O (post-merge Ruling O-R1, spec §18): the live owner-client state, as raw rows (nil: the live database lacks the
+    /// tables). The pairing rows replace the snapshot's: a revoked or unpaired client never comes back, and a client paired after
+    /// the snapshot keeps the verifier of its key-store token. Sessions (their taint), calls and setting changes are carried
+    /// forward; the "what next" counter keeps the higher count.
+    var ownerClients: [Row]?
+    var ownerClientSessions: [Row] = []
+    var ownerClientCalls: [Row] = []
+    var ownerSettingChanges: [Row] = []
+    var nextRequestDays: [Row] = []
 
     /// What the live database says, or why it could not be read.
     enum Live {
@@ -213,6 +222,13 @@ struct RestoreCarry {
         if agentColumns.contains("fullReview") {
             c.fullReviewAgents = try String.fetchAll(db, sql: "SELECT id FROM agent WHERE fullReview = 1")
         }
+        if try has("ownerClient") {
+            c.ownerClients = try Row.fetchAll(db, sql: "SELECT * FROM ownerClient")
+            c.ownerClientSessions = try Row.fetchAll(db, sql: "SELECT * FROM ownerClientSession")
+            c.ownerClientCalls = try Row.fetchAll(db, sql: "SELECT * FROM ownerClientCall")
+            c.ownerSettingChanges = try Row.fetchAll(db, sql: "SELECT * FROM ownerSettingChange")
+            c.nextRequestDays = try Row.fetchAll(db, sql: "SELECT * FROM nextRequestDay")
+        }
         return c
     }
 
@@ -287,6 +303,14 @@ struct RestoreCarry {
             if try db.tableExists("prActionApproval") { try db.execute(sql: "DELETE FROM prActionApproval") }
             // Plan X8 Task 9: no live comment record to keep; a comment owed again reads the issue for its marker before posting.
             if try db.tableExists("issueComment") { try db.execute(sql: "DELETE FROM issueComment") }
+            // Ruling O-R1: no pairing can be checked against the live database: every owner client is revoked (the owner pairs
+            // again) and every client session counts as tainted.
+            if try db.tableExists("ownerClient") {
+                try db.execute(sql: "UPDATE ownerClient SET revokedAt = ? WHERE revokedAt IS NULL", arguments: [now])
+                try db.execute(sql: """
+                    UPDATE ownerClientSession SET tainted = 1, taintSource = COALESCE(taintSource, 'restore: the previous database could not be read')
+                    """)
+            }
             // Ruling X8-46: no engine login is known any more; the next read-back learns it again (`GET /user`).
             if try db.tableExists("githubLogin") { try db.execute(sql: "DELETE FROM githubLogin") }
             // Ruling X8-49 (e, f): nor any company's; every credential generation moves on, so nothing learned before counts.
@@ -487,6 +511,14 @@ struct RestoreCarry {
             try Store.ensureOwnerSettings(db)
             keptOffOwnerWide = try Store.ownerAutoMerge(db: db)   // the snapshot had it on
             try db.execute(sql: "UPDATE ownerSettings SET autoMerge = 0 WHERE id = 1")
+        }
+        // Plan O: an opt-in that is off live stays off.
+        if try db.tableExists("ownerSettings") {
+            let columns = Set(try db.columns(in: "ownerSettings").map(\.name))
+            for column in Settings.ownerOptInColumns where columns.contains(column) && live.ownerOptIns[column] == false {
+                try Store.ensureOwnerSettings(db)
+                try db.execute(sql: "UPDATE ownerSettings SET \(column) = 0 WHERE id = 1")
+            }
         }
         // Plan X1 (Ruling 7b): subscription turns the owner switched off stay off.
         if live.ownerSubscriptionAllowed == false, try db.tableExists("ownerSettings") {
@@ -736,6 +768,37 @@ struct RestoreCarry {
         try carryTaintHolds(c.taintHolds, into: db)
         try carryFullReview(c.fullReviewAgents, into: db)
         try carryDailyShareClosures(c.dailyShareClosures, into: db)
+        try carryOwnerClients(c, into: db)
+    }
+
+    /// Ruling O-R1 (spec §18): Plan O's tables after a restore. `ownerClient` and `ownerClientSession` are the live rows (the
+    /// pairing state is never rolled back: revoked stays revoked, unpaired stays gone, a newer pairing keeps its verifier);
+    /// `ownerClientCall` and `ownerSettingChange` gain every live row (logs only grow); `nextRequestDay` keeps the higher count.
+    /// `clientConfigReview` stays the snapshot's: an older acknowledgement only makes `doctor` warn again.
+    static func carryOwnerClients(_ c: RestoreCarry, into db: Database) throws {
+        guard let clients = c.ownerClients, try db.tableExists("ownerClient") else { return }
+        func insert(_ row: Row, into table: String, verb: String) throws {
+            let columns = Set(try db.columns(in: table).map(\.name))
+            let names = row.columnNames.filter(columns.contains)
+            let sql = "\(verb) INTO \(table) (\(names.map { "\"\($0)\"" }.joined(separator: ", "))) VALUES (\(names.map { _ in "?" }.joined(separator: ", ")))"
+            try db.execute(sql: sql, arguments: StatementArguments(names.map { row[$0] as DatabaseValue }))
+        }
+        func companyHere(_ row: Row) throws -> Bool {
+            guard let id = row["companyId"] as String? else { return true }
+            return try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM company WHERE id = ?)", arguments: [id]) == true
+        }
+        try db.execute(sql: "DELETE FROM ownerClientSession")
+        try db.execute(sql: "DELETE FROM ownerClient")
+        for row in clients { try insert(row, into: "ownerClient", verb: "INSERT") }
+        for row in c.ownerClientSessions { try insert(row, into: "ownerClientSession", verb: "INSERT OR IGNORE") }
+        for row in c.ownerClientCalls { try insert(row, into: "ownerClientCall", verb: "INSERT OR IGNORE") }
+        for row in c.ownerSettingChanges where try companyHere(row) { try insert(row, into: "ownerSettingChange", verb: "INSERT OR IGNORE") }
+        for row in c.nextRequestDays where try companyHere(row) {
+            try db.execute(sql: """
+                INSERT INTO nextRequestDay (companyId, day, count) VALUES (?, ?, ?)
+                ON CONFLICT(companyId, day) DO UPDATE SET count = MAX(count, excluded.count)
+                """, arguments: [row["companyId"] as String, row["day"] as String, row["count"] as Int])
+        }
     }
 
     /// Final wave B4 item 29 (Ruling 23): every hold the live database records is recorded in the restored one too (a hold the
@@ -997,6 +1060,9 @@ extension RestoreCarry {
         var ownerAutoMerge: Bool?
         /// `ownerSettings.autoMergePaths` (S36): nil is the pack's list (else the default).
         var ownerAutoMergePaths: [String]?
+        /// Plan O: the owner's opt-ins (`notificationActions`, `ownerClientOnWeakProfiles`); off is stricter.
+        var ownerOptIns: [String: Bool] = [:]
+        static let ownerOptInColumns = ["notificationActions", "ownerClientOnWeakProfiles"]
         /// `ownerSettings.subscriptionAllowed` (Plan X1, Ruling 7b): the provider-policy switch for subscription turns.
         var ownerSubscriptionAllowed: Bool?
         /// The owner-added (non-built-in) providers by id (Plan X1, Ruling 35); nil when the database has no `provider` table.
@@ -1068,6 +1134,8 @@ extension RestoreCarry {
         static let ownerSecurityColumns: [String: String] = [
             "autoMerge": "off is stricter: kept off when it is off live",
             "autoMergePaths": "the narrower folder list: both set, their intersection; one set, the live list",
+            "notificationActions": "Plan O: off is stricter: kept off when it is off live",
+            "ownerClientOnWeakProfiles": "Plan O: off is stricter: kept off when it is off live",
             "subscriptionAllowed": "off is stricter: subscription turns kept off when they are off live",
         ]
         static let ownerNotSecurityColumns: [String: String] = [
@@ -1163,6 +1231,12 @@ extension RestoreCarry {
                 s.ownerAutoMerge = try Bool.fetchOne(db, sql: "SELECT autoMerge FROM ownerSettings WHERE id = 1")
                 s.ownerAutoMergePaths = try String.fetchOne(db, sql: "SELECT autoMergePaths FROM ownerSettings WHERE id = 1")
                     .flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+            }
+            if try db.tableExists("ownerSettings") {
+                let columns = Set(try db.columns(in: "ownerSettings").map(\.name))
+                for column in ownerOptInColumns where columns.contains(column) {
+                    s.ownerOptIns[column] = try Bool.fetchOne(db, sql: "SELECT \(column) FROM ownerSettings WHERE id = 1")
+                }
             }
             if try db.tableExists("ownerSettings"), try db.columns(in: "ownerSettings").contains(where: { $0.name == "subscriptionAllowed" }) {
                 s.ownerSubscriptionAllowed = try Bool.fetchOne(db, sql: "SELECT subscriptionAllowed FROM ownerSettings WHERE id = 1")

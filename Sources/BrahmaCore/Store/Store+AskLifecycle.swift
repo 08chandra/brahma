@@ -299,6 +299,8 @@ extension Store {
                       requesterId: "system", title: Store.flat(text, max: Store.maxAskTitle), summary: summary, status: .pendingOwner,
                       createdActive: active, statusSinceActive: active, createdAt: now, updatedAt: now)
         ask.subjectId = key
+        // Plan O review item 3: an engine alert is engine text, filed by the engine about no item: untainted at filing.
+        ask.taintedOrigin = false
         // The raise already DMed the owner and logged the alert; the ask only puts it in the Inbox.
         try ask.insert(db)
     }

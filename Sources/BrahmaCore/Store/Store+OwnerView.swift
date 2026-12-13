@@ -46,6 +46,9 @@ extension Store {
             guard company.autonomy == before.autonomy else { throw WorkError.invalid("autonomy changes only through setAutonomy") }
             guard company.autoMergeSmall == before.autoMergeSmall else { throw WorkError.invalid("auto-merge-small changes only through setAutoMergeSmall") }
             try company.update(db)
+            // Plan O (decision 11): `brahma company mode` comes through here.
+            try Store.recordSettingChange(db: db, companyId: id, kind: .usageMode, from: before.usageMode.rawValue,
+                                          to: company.usageMode.rawValue, now: Store.now())
             return company
         }
     }

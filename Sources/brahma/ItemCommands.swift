@@ -48,7 +48,8 @@ private func handleMap(_ store: Store, _ company: Company) throws -> [String: St
 struct ItemsGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "items", abstract: "List, show and change work items.",
-        subcommands: [List.self, Show.self, Add.self, Edit.self, Depend.self, Confirm.self, Readopt.self], defaultSubcommand: List.self)
+        subcommands: [List.self, Show.self, Add.self, Edit.self, Depend.self, Confirm.self, Readopt.self, ConfirmClient.self],
+        defaultSubcommand: List.self)
 
     /// An item branch the engine found moved outside its holder's turns: the owner takes it as it is, so submits work again.
     struct Readopt: ParsableCommand {
@@ -284,6 +285,24 @@ struct ItemsGroup: ParsableCommand {
             let item = try resolveItem(store, c, key)
             try refusing { _ = try store.confirmSpec(id: item.id, by: .owner) }
             print(safe("confirmed the spec of \(item.key)"))
+        }
+    }
+
+    /// Plan O (second review item 1): the owner confirms what their MCP client filed. (`items confirm` is the spec confirm and
+    /// keeps its meaning: CLI output is frozen, so this is a new subcommand.)
+    struct ConfirmClient: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "confirm-client",
+            abstract: "Confirm an item, ask or comment your MCP client filed, so agents read it as yours (owner only).")
+        @Argument var company: String
+        @Argument(help: "Item key, ask ref (A-n), or KEY#<event id> for one comment.") var ref: String
+
+        func run() throws {
+            let owner = try requireOwnerShell()
+            let (store, _) = try openStore()
+            let c = try resolveCompany(store, company)
+            try refusing { _ = try store.confirmClientProposal(companyId: c.id, ref: ref, owner: owner) }
+            print(safe("confirmed \(ref.uppercased()) as yours"))
         }
     }
 }

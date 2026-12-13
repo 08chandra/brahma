@@ -68,7 +68,7 @@ extension Store {
     private static func requireOwnerOrSystem(_ sender: Sender) throws {
         switch sender {
         case .owner, .system: return
-        case .agent: throw WorkError.forbidden("only the owner can change the merge settings")
+        case .agent, .ownerClient: throw WorkError.forbidden("only the owner can change the merge settings")
         }
     }
 

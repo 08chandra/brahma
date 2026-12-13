@@ -7,10 +7,23 @@ struct Doctor: AsyncParsableCommand {
         commandName: "doctor",
         abstract: "Check the installed Claude Code CLI with real probe turns (uses a little of your plan).")
 
+    @Option(name: .customLong("ack-client-config"),
+            help: "Acknowledge the client config files (.mcp.json, .claude/, CLAUDE.md, AGENTS.md) in a company's main as reviewed.")
+    var ackClientConfig: String?
+
     func run() async throws {
-        try requireOwnerShell()
+        let owner = try requireOwnerShell()
         signal(SIGPIPE, SIG_IGN)
         let (store, paths) = try openStore()
+        // Plan O (spec M8): acknowledging is all this run does.
+        if let slug = ackClientConfig {
+            let company = try resolveCompany(store, slug)
+            let git = GitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true))
+            guard let head = company.mainCommit ?? (try? git.revParse("main")) ?? nil else { throw fail("\(slug) has no main yet") }
+            try store.acknowledgeClientConfig(companyId: company.id, commit: head, owner: owner)
+            print(safe("acknowledged the client config files in main of \(company.slug) at \(String(head.prefix(12)))"))
+            return
+        }
         let hook = Bundle.main.executablePath ?? CommandLine.arguments[0]
         let sandbox = Orchestrator.ownerSandboxRunner(store: store, paths: paths)
         var report = await BrahmaCore.Doctor.run(claudePath: ExtLint.claudePath() ?? "claude", runner: ClaudeProcessRunner(),
@@ -47,7 +60,9 @@ struct Doctor: AsyncParsableCommand {
         }
         let gatewayItems = [readItem("gateway") { try BrahmaCore.Doctor.gatewayItem(store: store, paths: paths) },
                             readItem("model-prices") { try BrahmaCore.Doctor.modelPricesItem(store: store, now: Date()) }]
-        for item in gatewayItems {
+        // Plan O (spec M3, M8): warn-only, printed only when they warn (never fail the doctor).
+        for item in gatewayItems + [BrahmaCore.Doctor.ownerClientWeakProfileItem(store: store)].compactMap({ $0 })
+            + BrahmaCore.Doctor.workspaceClientConfigItems(store: store) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }
         if !report.ok { throw ExitCode.failure }

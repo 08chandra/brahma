@@ -32,6 +32,12 @@ extension Store {
         switch sender {
         case .owner: return WorkActor(id: "owner", kind: .executive, handle: "owner")
         case .system: return WorkActor(id: "system", kind: .executive, handle: "system")
+        case .ownerClient(let clientId):
+            // Plan O: bounded like an individual contributor; a revoked or unknown client is refused.
+            guard let client = try OwnerClient.fetchOne(db, key: clientId), client.revokedAt == nil else {
+                throw WorkError.forbidden("this client is not paired")
+            }
+            return WorkActor(id: Sender.ownerClientActorId(clientId), kind: .individual, handle: "client:\(client.name)")
         case .agent(let id):
             guard let agent = try Agent.fetchOne(db, key: id), agent.companyId == companyId else {
                 throw WorkError.forbidden("not in your company")
@@ -491,7 +497,12 @@ extension Store {
 
     @discardableResult
     public func commentWorkItem(id: String, by sender: Sender, text: String, now: Date = Store.now()) throws -> WorkItemEvent {
-        try writer.write { db in
+        try writer.write { db in try commentWorkItem(db: db, id: id, by: sender, text: text, now: now) }
+    }
+
+    /// `commentWorkItem` in the caller's transaction (Plan O: a client's comment is counted and filed in one write).
+    func commentWorkItem(db: Database, id: String, by sender: Sender, text: String, now: Date) throws -> WorkItemEvent {
+        do {
             guard let item = try WorkItem.fetchOne(db, key: id) else { throw WorkError.notFound("no such work item") }
             let actor = try resolveActor(db, sender, companyId: item.companyId)
             let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -499,7 +510,9 @@ extension Store {
             guard body.count <= Self.maxComment else { throw WorkError.invalid("the comment is longer than \(Self.maxComment) characters") }
             // Only an @mention makes a comment actionable.
             var mentioned: [String] = []
-            for handle in MessageRouter.mentions(in: body) where handle != "owner" {
+            // Plan O: an owner client's @mentions are inert, always.
+            let mentionsWake: Bool = { if case .ownerClient = sender { return false } else { return true } }()
+            for handle in MessageRouter.mentions(in: body) where handle != "owner" && mentionsWake {
                 if let a = try Agent.filter(Column("companyId") == item.companyId && Column("name") == handle).fetchOne(db),
                    a.state != .killed, a.id != actor.id { mentioned.append(a.id) }
             }

@@ -121,6 +121,7 @@ extension Store {
         case .owner: reader = .owner
         case .agent(let id): reader = .agent(id)
         case .system: reader = nil
+        case .ownerClient: throw ThreadError.notInConversation(reference)
         }
         let target = try readableMessage(db: db, companyId: companyId, reference: reference, reader: reader, catalog: catalog)
         guard target.channelId == channelId else { throw ThreadError.notInConversation(target.id) }
@@ -145,7 +146,8 @@ extension Store {
             stat.windowStartActive = nil
         case .system:
             break
-        case .agent:
+        // Plan O: counted like an agent (a client never lifts a cap); it posts no thread replies today.
+        case .agent, .ownerClient:
             let active = try Store.activeNow(db: db, companyId: companyId)
             if let start = stat.windowStartActive, active - start <= ThreadPolicy.capWindow {
                 stat.agentRepliesWindow += 1
