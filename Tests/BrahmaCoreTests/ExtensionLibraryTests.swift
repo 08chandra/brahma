@@ -119,6 +119,34 @@ import GRDB
         #expect(FileManager.default.fileExists(atPath: staged), "only the named path is ever a candidate")
     }
 
+    /// Follow-up (Plan S notes): the stored staged path is built from `paths.home` and the staging area from the store's data
+    /// home; spelled differently (through a symbolic link to the home, with a trailing slash) the declined folder is still
+    /// removed, since the two are compared by identity, not bytes.
+    @Test func declineRemovesStagedFolderSpelledThroughALink() async throws {
+        let w = try ExtWorld()
+        for trailing in ["", "/"] {
+            let ask = try await w.propose(try PluginFixture())
+            let staged = try #require(ExtensionAskPayload.read(ask)?.stagedPath)
+            let leaf = URL(fileURLWithPath: staged).lastPathComponent
+            let link = try tempDir().appending(path: "home-link")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: w.paths.home)
+            var payload = try #require(ExtensionAskPayload.read(ask))
+            payload.stagedPath = link.path + "/extensions/staging/" + leaf + trailing
+            var rewritten = ask
+            rewritten.payload?.details = payload.json()
+            let row = rewritten
+            try await w.store.writer.write { db in try row.update(db) }
+            #expect(FileManager.default.fileExists(atPath: staged))
+            _ = try w.store.ownerDecide(askId: ask.id, approve: false, note: "no", owner: .test)
+            #expect(try w.store.ask(id: ask.id)?.status == .rejected)
+            #expect(!FileManager.default.fileExists(atPath: staged), "the declined staged folder was left behind (\(trailing))")
+        }
+        let staging = w.paths.extensionsDir.staging
+        #expect(ExtensionLibrary.stagedLeaf(staging.path + "/..", staging: staging) == nil)
+        #expect(ExtensionLibrary.stagedLeaf("relative/x", staging: staging) == nil)
+        #expect(ExtensionLibrary.stagedLeaf(staging.path + "/missing", staging: staging) == nil)
+    }
+
     @Test func installerSetsPublisherSourceHash() async throws {
         let w = try ExtWorld()
         // A package claiming to be first-party is refused: `publisher` is not one of the four keys.

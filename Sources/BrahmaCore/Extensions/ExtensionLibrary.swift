@@ -355,11 +355,23 @@ public enum ExtensionLibrary {
         guard let payload = ExtensionAskPayload.read(ask) else { return }
         // Plan S final minors (6): the path is read back from a stored ask, so its root is never taken from it: only
         // `<staging>/<one component>` of the engine's own staging area is ever removed (M8), strictly under that root.
-        if let path = payload.stagedPath, let staging, let leaf = PathBytes.dropping(path, dir: staging.path),
-           !leaf.isEmpty, !PathBytes.hasSlash(leaf), leaf != ".", leaf != "..", SandboxPath.kind(path) == .directory {
+        if let path = payload.stagedPath, let staging, let leaf = stagedLeaf(path, staging: staging) {
             try? BoundedRemoval.remove(staging.appending(path: leaf, directoryHint: .isDirectory), strictlyUnder: staging)
         }
         try Store.recordExtensionEvent(db, companyId: ask.companyId, extId: payload.extId, kind: "declined", detail: "\(ask.ref) \(payload.action)", now: now)
+    }
+
+    /// The one name under the engine's `staging` area that a stored staged `path` names, or nil. The stored path was built
+    /// from `paths.home` and `staging` from the store's data home, which can be spelled differently (a symbolic link, a
+    /// trailing slash), so the folder holding `path` is compared with `staging` by identity (device and inode), never by
+    /// bytes. The leaf must be one plain name, and `<staging>/<leaf>` (the engine's own spelling) a real directory.
+    static func stagedLeaf(_ path: String, staging: URL) -> String? {
+        let trimmed = PathBytes.trimmingTrailingSlashes(path)
+        guard PathBytes.isAbsolute(trimmed), let split = PathBytes.splitAtLastSlash(trimmed), PathBytes.isValidName(split.tail),
+              let held = SandboxPath.identity(split.head.isEmpty ? "/" : split.head),
+              let root = SandboxPath.identity(staging.path), held == root,
+              SandboxPath.kind(staging.appending(path: split.tail, directoryHint: .isDirectory).path) == .directory else { return nil }
+        return split.tail
     }
 
     /// Copies the verified tree into the store (read-only) and the plugin parts into the workspace (read-only, through
