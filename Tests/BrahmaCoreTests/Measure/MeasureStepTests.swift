@@ -116,6 +116,25 @@ import GRDB
         #expect(try counter(f, b, MeasureRecorder.activeSecondsCounter) == 10)
     }
 
+    /// X6a final review should-fix 3: a failed read of the company's active time skips the tick; it never reads as 0, which
+    /// would make the next tick's delta the company's lifetime active time.
+    @Test func failedReadSkipsTheTick() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.agent(c, "dev")
+        try f.exec("INSERT INTO companyActivity (companyId, activeSeconds) VALUES (?, 1000)", [c])
+        var recorder = MeasureRecorder()
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c, decisionClosed: true)], now: MeasureFixtures.now)
+        let tick = try snapshot(f, c, decisionClosed: true)
+        try f.exec("ALTER TABLE companyActivity RENAME TO companyActivityAway")
+        #expect(throws: (any Error).self) { try recorder.record(store: f.store, ticks: [tick], now: MeasureFixtures.now) }
+        try f.exec("ALTER TABLE companyActivityAway RENAME TO companyActivity")
+        try f.exec("UPDATE companyActivity SET activeSeconds = 1010 WHERE companyId = ?", [c])
+        try recorder.record(store: f.store, ticks: [tick], now: MeasureFixtures.now)
+        #expect(try counter(f, c, MeasureRecorder.activeSecondsCounter) == 10)
+        #expect(try counter(f, c, MeasureRecorder.idleCounter) == 10)
+    }
+
     @Test func measureTickIsLast() throws {
         let text = try String(contentsOf: EngineGitGuardTests.packageRoot.appending(path: "Sources/BrahmaCore/Orchestrator.swift"), encoding: .utf8)
         let dispatch = try #require(text.range(of: "dispatchTick(now: now, companies: companies"))

@@ -49,10 +49,12 @@ struct MeasureRecorder {
     private(set) var writes = 0
 
     mutating func record(store: Store, ticks: [CompanyTick], now: Date) throws {
+        // X6a final review should-fix 3: the throwing read. A read that fails skips the tick (it throws before any state
+        // changes); read as 0, it would make the next tick's delta the company's lifetime active time.
+        let actives = try store.writer.read { db in try ticks.map { try Store.activeNow(db: db, companyId: $0.company.id) } }
         var deltas: [(companyId: String, name: String, delta: Double)] = []
-        for tick in ticks {
+        for (tick, active) in zip(ticks, actives) {
             let id = tick.company.id
-            let active = store.activeNow(companyId: id)
             let last = lastActive[id]
             lastActive[id] = active
             guard tick.company.status == .running, let last else { continue }
