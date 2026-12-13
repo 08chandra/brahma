@@ -24,10 +24,11 @@ import GRDB
         let revert = try #require(report.metric(.revertRate))
         #expect(revert.basis.contains("exact-inverse detection not run (git:"), "\(revert.basis)")
         #expect(revert.denominator == 1)
-        // The refusal reached the owner as one engine alert (the write the read used to nest).
+        // X6a final review minor: `measure` is read-only; the refusal is stated in the basis and writes no owner alert (the
+        // engine's own git calls raise it).
         let alerts = try f.store.writer.read { db in
             try Int.fetchOne(db, sql: "SELECT count(*) FROM ask WHERE companyId = ? AND kind = ?", arguments: [c, AskKind.engineAlert.rawValue]) ?? 0
         }
-        #expect(alerts == 1)
+        #expect(alerts == 0)
     }
 }

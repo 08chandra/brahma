@@ -29,8 +29,19 @@ public enum Measure {
     public static func report(store: Store, companyId: String, window: MeasureWindow, now: Date) throws -> MeasureReport {
         guard let company = try store.company(id: companyId) else { throw MeasureError.notFound("no such company") }
         let root = repositoryRoot(company.workspacePath)
-        return try report(store: store, git: root.map { store.gitWorkspace(root: $0, companyId: company.id) },
+        return try report(store: store, git: root.map { readOnlyGit(store: store, root: $0, companyId: company.id) },
                           companyId: companyId, window: window, now: now)
+    }
+
+    /// The company's workspace for the revert scan, read-only (X6a final review minor): `measure` and the MEASURE panel write
+    /// nothing, so a repository git refuses is stated in the revert row's basis and files no owner alert. The engine's own git
+    /// calls (claims, merges, checks) raise that alert.
+    static func readOnlyGit(store: Store, root: URL, companyId: String) -> GitWorkspace {
+        var git = store.gitWorkspace(root: root, companyId: companyId)
+        git.onUnsafeRepository = nil
+        git.onUnsafeEngineFile = nil
+        git.onWorktreeTamper = nil
+        return git
     }
 
     /// The company's workspace repository root, or nil (fix round 2, safety audit): only an absolute path whose `.git` is a
@@ -54,8 +65,9 @@ public enum Measure {
         guard let company = try store.company(id: companyId) else { throw MeasureError.notFound("no such company") }
         // Patch-ids by commit pair, kept for the process (X6a final review should-fix 4): the panel's reloads rescan nothing.
         let detector = git.map { RevertDetector(source: CachedPatchIdSource(source: $0, cache: .shared)) }
-        // Everything from the store in one read; git (the revert scan) only after it, since a refused repository makes the store
-        // write an owner alert and GRDB forbids a write inside a read (fix round 1, MUST 1).
+        // Everything from the store in one read; git (the revert scan) only after it, never inside the read (fix round 1, MUST 1:
+        // a workspace from `store.gitWorkspace` alerts the owner on a refused repository, a write GRDB forbids inside a read;
+        // `report(store:companyId:)` now passes `readOnlyGit`, which writes nothing).
         let (read, revertInputs) = try store.writer.read { db -> ([MetricValue?], ReviewMetrics.RevertInputs) in
             (try rows.map { id in id == .revertRate ? nil : try metric(id, db, companyId: companyId, window: window) },
              try ReviewMetrics.revertInputs(db, companyId: companyId, window: window))
