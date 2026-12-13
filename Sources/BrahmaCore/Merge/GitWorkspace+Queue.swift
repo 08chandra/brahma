@@ -115,19 +115,12 @@ extension GitWorkspace {
             // Re-review minor 3: the root is checked before any ref moves, so a refusal leaves `main` and the foreign refs alone.
             if onMain { try requireCompanyRoot(command: "reset the root checkout") }
             var saved = foreignTip
-            if onMain, try isDirty(in: root) {
-                ensureExclude()
-                try? FileManager.default.createDirectory(at: gitTemp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                let index = gitTemp.appending(path: "brahma-foreign-\(UUID().uuidString).index")
-                defer { _ = try? EngineFiles.removeNoFollow(index, under: gitTemp) }
-                let staged = main.withIndex(index)
-                try staged.run(["read-tree", foreignTip])
-                try stage(staged, in: root, relative: "")
-                try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ".brahma"])
-                let tree = try staged.run(["write-tree"]).text
-                let tipTree = try main.run(["rev-parse", "--verify", "\(foreignTip)^{tree}"]).text
-                if tree != tipTree {
-                    saved = try main.run(["commit-tree", tree, "-p", foreignTip, "-m", "Uncommitted changes found in the main checkout when main was restored"]).text
+            // Plan S combine (final review, should-fix 4): the root's uncommitted work is saved whatever the helper's status
+            // says: the engine snapshots the root itself before the reset and clean below, and keeps it when it differs.
+            if onMain {
+                let snapshot = try rootSnapshot(over: foreignTip)
+                if snapshot.differs {
+                    saved = try main.run(["commit-tree", snapshot.tree, "-p", foreignTip, "-m", "Uncommitted changes found in the main checkout when main was restored"]).text
                     try Self.validCommit(saved)
                 }
             }
@@ -150,6 +143,25 @@ extension GitWorkspace {
         }
     }
 
+    /// The root checkout as the engine itself sees it (Plan S combine, final review should-fix 4): its files staged over `base`
+    /// in a private index (the quarantine's staging: `main`'s index untouched, `.brahma/` left out), the tree written, and
+    /// whether that tree differs from `base`'s. Never the helper's word: what a reset or clean of the root would lose shows
+    /// here even when the helper's status says "clean".
+    func rootSnapshot(over base: String) throws -> (tree: String, differs: Bool) {
+        try Self.validCommit(base)
+        ensureExclude()
+        try? FileManager.default.createDirectory(at: gitTemp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let index = gitTemp.appending(path: "brahma-root-\(UUID().uuidString).index")
+        defer { _ = try? EngineFiles.removeNoFollow(index, under: gitTemp) }
+        let staged = main.withIndex(index)
+        try staged.run(["read-tree", base])
+        try stage(staged, in: root, relative: "")
+        try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ".brahma"])
+        let tree = try staged.run(["write-tree"]).text
+        let baseTree = try main.run(["rev-parse", "--verify", "\(base)^{tree}"]).text
+        return (tree, tree != baseTree)
+    }
+
     /// The owner's `adopt-main <commit>` (Plan 4a Task 3); the caller holds main's lock (`withMainLock`, not re-entrant).
     /// `main` moves from `current` to `commit` by compare-and-swap (false when it is no longer `current`, or is symbolic) and a
     /// root checkout on `main` follows (`reset --hard`); one with uncommitted edits refuses (`GitError`), since they would be
@@ -163,7 +175,9 @@ extension GitWorkspace {
         let onMain = try checkedOutRef() == Self.mainRef
         // Re-review minor 3: checked before `main` moves.
         if onMain { try requireCompanyRoot(command: "reset the root checkout") }
-        if onMain, try isDirty(in: root) {
+        // Plan S combine (final review, should-fix 4): the helper's "clean" is not trusted alone before `reset --hard` and
+        // `clean -fd`: the engine's own snapshot of the root must match `current` too.
+        if onMain, try isDirty(in: root) || rootSnapshot(over: current).differs {
             throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; commit or stash them first")
         }
         guard try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true).status == 0 else { return false }

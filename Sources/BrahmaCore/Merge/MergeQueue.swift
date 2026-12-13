@@ -409,7 +409,9 @@ public actor MergeQueue: EmergencyStopObserver {
                         throw GitError.failed(command: "rev-parse main", status: -1, stderr: "the workspace has no main branch")
                     }
                     let root = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
-                    if try git.isDirty(in: root) {
+                    // Plan S combine (should-fix 4): the engine's own snapshot of the root as well as the helper's status, so a
+                    // helper that says "clean" over uncommitted work still quarantines it (which saves it) before any reset.
+                    if try git.isDirty(in: root) || (git.rootBranch() == GitWorkspace.mainRef && git.rootSnapshot(over: base).differs) {
                         // The owner's stop is read before the root is reset and cleaned (3a's gate, S15); a read error stops it too.
                         store.mergeRefProbe.call("refs/quarantine")
                         if try Task.isCancelled || store.engineStopped() != nil { return .stopped }

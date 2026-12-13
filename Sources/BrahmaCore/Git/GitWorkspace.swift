@@ -1983,7 +1983,8 @@ public struct GitWorkspace: Sendable {
             guard checkedOut == Self.mainRef else {
                 throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout is on \(checkedOut ?? "a detached HEAD"); switch it back to main")
             }
-            guard try !isDirty(in: root) else {
+            // Plan S combine (should-fix 4): the engine's own snapshot too, never the helper's "clean" alone.
+            guard try !isDirty(in: root), try !rootSnapshot(over: mainHead).differs else {
                 throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout has uncommitted changes")
             }
             var next = commit
