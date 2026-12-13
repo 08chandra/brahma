@@ -26,9 +26,8 @@ struct MapHeader: View {
     @State private var info = Info()
 
     struct Info: Equatable {
-        struct Choice: Equatable, Identifiable { var id: String; var handle: String }
         /// The first `maxChoices` living agents by handle.
-        var choices: [Choice] = []
+        var choices: [MapAgentLabel] = []
         var more = 0
         var showFormer = false
     }
@@ -93,7 +92,7 @@ struct MapHeader: View {
             Divider()
             ForEach(info.choices) { choice in
                 // Plan G7: through the observed gate.
-                Button { controller.follow(choice.id) } label: { Text(shown: model.companyGate.line(choice.handle)) }
+                Button { controller.follow(choice.id) } label: { Text(shown: choice.shownHandle(model.companyGate)) }
             }
             if info.more > 0 {
                 Text(shown: Shown.engine("+\(info.more) more: use find"))
@@ -150,9 +149,8 @@ struct MapHeader: View {
     }
 
     private func refreshInfo() {
-        var living = controller.model.agents.values.filter { $0.state != .killed }
-        living.sort { ($0.handle, $0.id) < ($1.handle, $1.id) }
-        let next = Info(choices: living.prefix(Self.maxChoices).map { .init(id: $0.id, handle: $0.handle) },
+        let living = controller.model.livingLabels()
+        let next = Info(choices: Array(living.prefix(Self.maxChoices)),
                         more: Swift.max(0, living.count - Self.maxChoices), showFormer: controller.model.showFormer)
         if next != info { info = next }
     }
@@ -164,10 +162,10 @@ struct MapSearchResults: View {
     /// Plan G7: the observed gate the rows are drawn through; a row holding a stored value is left out (the find is no
     /// oracle for a value's characters).
     let gate: DisplayGate
-    let onPick: (String) -> Void
+    let onPick: (EntityID) -> Void
     @State private var rows: [Row] = []
 
-    struct Row: Equatable, Identifiable { var id: String; var text: Shown }
+    struct Row: Equatable, Identifiable { var id: EntityID; var text: Shown }
     static let limit = 8
 
     var body: some View {
@@ -196,11 +194,8 @@ struct MapSearchResults: View {
         .onChange(of: controller.searchHits, initial: true) { _, hits in refresh(hits) }
     }
 
-    private func refresh(_ hits: [String]) {
-        rows = hits.compactMap { id in
-            controller.model.agents[id].flatMap { a in
-                gate.holds(a.handle + " · " + a.role) ? nil : Row(id: id, text: gate.line("\(a.handle) · \(a.role)"))
-            }
-        }.prefix(Self.limit).map { $0 }
+    private func refresh(_ hits: [EntityID]) {
+        rows = hits.compactMap { id in controller.model.shownSearchRow(id, gate: gate).map { Row(id: id, text: $0) } }
+            .prefix(Self.limit).map { $0 }
     }
 }

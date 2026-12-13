@@ -5,18 +5,27 @@ import BrahmaCore
 public enum MapMode: String, Codable, CaseIterable, Equatable, Sendable {
     case org
 
-    public var title: String {
+    /// Engine text: the mode's name (`shownTitle` as drawn).
+    var title: String { staticTitle.description }
+
+    private var staticTitle: StaticString {
         switch self {
         case .org: "ORG"
         }
     }
+
+    /// G12b: the mode's name as drawn (engine text).
+    public var shownTitle: Shown { .engine(staticTitle) }
 }
 
 /// The department an agent's role belongs to: the group a teamless agent joins, and the color family of a team.
 public enum Department: String, CaseIterable, Equatable, Sendable {
     case csuite, engineering, design, research, sales, operations, finance, people, quality
 
-    public var title: String {
+    /// Engine text: the department's name (`shownTitle` as drawn).
+    var title: String { staticTitle.description }
+
+    private var staticTitle: StaticString {
         switch self {
         case .csuite: "C-SUITE"
         case .engineering: "ENGINEERING"
@@ -29,6 +38,9 @@ public enum Department: String, CaseIterable, Equatable, Sendable {
         case .quality: "QUALITY"
         }
     }
+
+    /// G12b: the department's name as drawn (engine text).
+    public var shownTitle: Shown { .engine(staticTitle) }
 
     /// Substring rules on the lowercased role, first match wins; an executive kind is always the C-suite.
     static let rules: [(needles: [String], department: Department)] = [
@@ -53,7 +65,7 @@ public enum Department: String, CaseIterable, Equatable, Sendable {
 
 /// One end of a flow on the map. 4c adds `group`.
 public enum MapEndpoint: Hashable, Comparable, Sendable {
-    case agent(String)
+    case agent(EntityID)
     case owner
 
     /// `.owner` sorts before every agent; agents sort by id.
@@ -99,8 +111,8 @@ public enum VisualKind: Hashable, Sendable {
     case stateChange(from: AgentState, to: AgentState)
     case hire, leave, reorg
     case promotion(from: String, to: String)
-    case meetingStart(String)
-    case meetingEnd(String)
+    case meetingStart(EntityID)
+    case meetingEnd(EntityID)
 }
 
 /// One animation the scene plays: `start` and `duration` are in map time (seconds).
@@ -110,7 +122,8 @@ public struct VisualEvent: Identifiable, Equatable, Sendable {
     public var from: MapEndpoint
     public var to: MapEndpoint?
     public var count: Int
-    public var label: String?
+    /// A hand-off's item key, or a coalesced "×n": drawn only through `shownLabel(gate:)`.
+    var label: String?
     public var start: TimeInterval
     public var duration: TimeInterval
 
@@ -126,24 +139,27 @@ public enum MeetingKind: String, Equatable, Sendable {
 }
 
 public struct Meeting: Identifiable, Equatable, Sendable {
-    public var id: String
+    public var id: EntityID
     public var kind: MeetingKind
-    public var title: String
-    public var participantIds: [String]
+    /// Drawn only through `MapModel.shownMeetingTitle`.
+    var title: String
+    public var participantIds: [EntityID]
 
     public init(id: String, kind: MeetingKind, title: String, participantIds: [String]) {
-        self.id = id; self.kind = kind; self.title = title; self.participantIds = participantIds
+        self.id = EntityID(id); self.kind = kind; self.title = title; self.participantIds = participantIds.map(EntityID.init)
     }
 }
 
 /// What a click or hover on the map landed on.
 public enum MapHit: Equatable, Sendable {
-    case agent(String)
+    case agent(EntityID)
     case owner
-    case vacancy(String)
-    case stub(String)
+    /// The vacancy's (cleaned) id.
+    case vacancy(EntityID)
+    /// The collapsed node's id.
+    case stub(EntityID)
     /// The manager id of a team band.
-    case team(String)
+    case team(EntityID)
 }
 
 public enum VacancySource: Equatable, Sendable {
@@ -155,25 +171,26 @@ public enum VacancySource: Equatable, Sendable {
 
 /// An open seat on the chart.
 public struct Vacancy: Identifiable, Equatable, Sendable {
-    public var id: String
-    public var role: String
-    public var roleTitle: String
-    public var managerId: String?
-    public var team: String?
-    public var note: String
+    public var id: EntityID
+    /// G12b: the seat's text is internal; the chart draws it through `MapModel.shownVacancy`.
+    var role: String
+    var roleTitle: String
+    public var managerId: EntityID?
+    var team: String?
+    var note: String
     public var source: VacancySource
 
     public init(id: String, role: String, roleTitle: String, managerId: String?, team: String?, note: String,
                 source: VacancySource) {
-        self.id = id; self.role = role; self.roleTitle = roleTitle; self.managerId = managerId; self.team = team
-        self.note = note; self.source = source
+        self.id = EntityID(id); self.role = role; self.roleTitle = roleTitle; self.managerId = managerId.map(EntityID.init)
+        self.team = team; self.note = note; self.source = source
     }
 
     /// Every displayed string through `MapText.clean`: id, role and title 40, team 32 (nil stays nil), note 80 (empty
     /// stays empty). `managerId` is a lookup key, never drawn.
     public func cleaned() -> Vacancy {
         var v = self
-        v.id = MapText.clean(id, max: 40)
+        v.id = EntityID(MapText.clean(id.raw, max: 40))
         v.role = MapText.clean(role, max: 40)
         v.roleTitle = MapText.clean(roleTitle, max: 40)
         v.team = team.map { MapText.clean($0, max: 32) }

@@ -48,7 +48,7 @@ public final class OrgScene: SKScene {
 
     private(set) var layout = OrgLayout()
     private(set) var builtTree: OrgTree?
-    private(set) var builtCollapsed: Set<String> = []
+    private(set) var builtCollapsed: Set<EntityID> = []
     private(set) var builtRevision = -1
     /// G7b: the gate the cards, bands, hulls and particle labels were last drawn through (its token rebuilds them).
     private(set) var builtGate = DisplayGate.unread
@@ -57,9 +57,10 @@ public final class OrgScene: SKScene {
     var frameGate = DisplayGate.unread
     /// Bumped whenever the layout changed: cached routes and the shapes drawn from them are stale.
     private(set) var layoutVersion = 0
-    private(set) var cards: [String: OrgCardNode] = [:]
-    private var stubs: [String: OrgCardNode] = [:]
-    private var targets: [String: CGPoint] = [:]
+    private(set) var cards: [EntityID: OrgCardNode] = [:]
+    /// Keyed by the collapsed node.
+    private var stubs: [EntityID: OrgCardNode] = [:]
+    private var targets: [NodeKey: CGPoint] = [:]
     private var pool: [OrgCardNode] = []
     private var bandSpecs: [BandSpec] = []
     private var dottedSprites: [SKSpriteNode] = []
@@ -71,8 +72,11 @@ public final class OrgScene: SKScene {
 
     private struct Pair: Hashable { var a: CGPoint; var b: CGPoint }
 
+    /// A card or the stub under a collapsed node.
+    private enum NodeKey: Hashable { case card(EntityID), stub(EntityID) }
+
     struct BandSpec: Equatable {
-        var id: String
+        var id: EntityID
         var rect: CGRect
         var title: Shown
         var department: Department
@@ -172,7 +176,7 @@ public final class OrgScene: SKScene {
             for node in cards.values { node.setZoom(z) }
             for node in stubs.values { node.setZoom(z) }
         }
-        cards["owner"]?.setZoom(z)
+        cards[OrgTree.boardId]?.setZoom(z)
         // One screen pixel whatever the zoom.
         connectorShape.lineWidth = Swift.max(1, CGFloat(1 / z))
         layoutGrid()
@@ -230,7 +234,7 @@ public final class OrgScene: SKScene {
 
     /// Recomputes the layout when the tree or the collapsed set changed, then brings the nodes in line with `model`.
     /// G7b: every string is drawn through `gate` (the controller's observed gate).
-    public func rebuild(model: MapModel, collapsed: Set<String>, gate: DisplayGate) {
+    public func rebuild(model: MapModel, collapsed: Set<EntityID>, gate: DisplayGate) {
         builtGate = gate
         frameGate = gate
         let tree = model.tree
@@ -243,10 +247,10 @@ public final class OrgScene: SKScene {
             builtRevision = model.structureRevision
         }
         let counts = Self.subtreeCounts(tree: tree, agents: model.agents)
-        let vacancies = Dictionary(model.vacancies.map { ("vacancy:" + $0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let vacancies = Dictionary(model.vacancies.map { (OrgTree.vacancyNodeId($0.id), $0) }, uniquingKeysWith: { first, _ in first })
         let z = zoom
         var moved = false
-        var kept = Set<String>()
+        var kept = Set<EntityID>()
 
         for (id, rect) in layout.cards {
             let content: OrgCardNode.Content
@@ -261,16 +265,17 @@ public final class OrgScene: SKScene {
                 continue
             }
             kept.insert(id)
-            place(id, content: content, at: Self.center(rect), in: &cards, moved: &moved, zoom: z)
+            place(id, .card(id), content: content, at: Self.center(rect), in: &cards, moved: &moved, zoom: z)
         }
-        for id in cards.keys where !kept.contains(id) { retire(id, from: &cards) }
+        for id in cards.keys where !kept.contains(id) { retire(id, .card(id), from: &cards) }
 
         for (id, rect) in layout.stubs {
             let c = counts[id] ?? Counts()
             let segments = c.segments
-            place("stub:" + id, content: .stub(count: c.total, segments: segments), at: Self.center(rect), in: &stubs, moved: &moved, zoom: z)
+            place(id, .stub(id), content: .stub(count: c.total, segments: segments), at: Self.center(rect), in: &stubs,
+                  moved: &moved, zoom: z)
         }
-        for id in stubs.keys where layout.stubs[String(id.dropFirst(5))] == nil { retire(id, from: &stubs) }
+        for id in stubs.keys where layout.stubs[id] == nil { retire(id, .stub(id), from: &stubs) }
 
         let specs = Self.bands(layout: layout, tree: tree, model: model, gate: gate)
         if layoutChanged || specs != bandSpecs {
@@ -285,9 +290,9 @@ public final class OrgScene: SKScene {
     }
 
     /// Creates, reconfigures or moves the node for `key`.
-    private func place(_ key: String, content: OrgCardNode.Content, at point: CGPoint, in nodes: inout [String: OrgCardNode],
-                       moved: inout Bool, zoom: Double) {
-        if let node = nodes[key] {
+    private func place(_ id: EntityID, _ key: NodeKey, content: OrgCardNode.Content, at point: CGPoint,
+                       in nodes: inout [EntityID: OrgCardNode], moved: inout Bool, zoom: Double) {
+        if let node = nodes[id] {
             node.configure(content, zoom: zoom)
             if targets[key] != point {
                 moved = true
@@ -303,12 +308,12 @@ public final class OrgScene: SKScene {
             node.position = point
             targets[key] = point
             cardLayer.addChild(node)
-            nodes[key] = node
+            nodes[id] = node
         }
     }
 
-    private func retire(_ key: String, from nodes: inout [String: OrgCardNode]) {
-        guard let node = nodes.removeValue(forKey: key) else { return }
+    private func retire(_ id: EntityID, _ key: NodeKey, from nodes: inout [EntityID: OrgCardNode]) {
+        guard let node = nodes.removeValue(forKey: id) else { return }
         node.removeFromParent()
         node.reset()
         targets[key] = nil
@@ -332,20 +337,20 @@ public final class OrgScene: SKScene {
 
     /// The scene rect of a card by node id: an agent id, `"owner"`, or `"vacancy:<id>"`. The layout's target rect, so it is
     /// already the final one while a card is still gliding there.
-    public func cardRect(_ id: String) -> CGRect? { layout.cards[id].map(Self.sceneRect) }
+    public func cardRect(_ id: EntityID) -> CGRect? { layout.cards[id].map(Self.sceneRect) }
 
     /// The scene rect of the stub under a collapsed node.
-    public func stubRect(_ id: String) -> CGRect? { layout.stubs[id].map(Self.sceneRect) }
+    public func stubRect(_ id: EntityID) -> CGRect? { layout.stubs[id].map(Self.sceneRect) }
 
-    var cardIds: Set<String> { Set(cards.keys) }
-    var stubIds: Set<String> { Set(stubs.keys.map { String($0.dropFirst(5)) }) }
-    func cardNode(_ id: String) -> OrgCardNode? { cards[id] }
-    func stubNode(_ id: String) -> OrgCardNode? { stubs["stub:" + id] }
+    var cardIds: Set<EntityID> { Set(cards.keys) }
+    var stubIds: Set<EntityID> { Set(stubs.keys) }
+    func cardNode(_ id: EntityID) -> OrgCardNode? { cards[id] }
+    func stubNode(_ id: EntityID) -> OrgCardNode? { stubs[id] }
     var dottedSpriteNames: [String] { dottedLayer.children.compactMap(\.name) }
-    var bandRects: [String: CGRect] { Dictionary(bandSpecs.map { ($0.id, $0.rect) }, uniquingKeysWith: { first, _ in first }) }
+    var bandRects: [EntityID: CGRect] { Dictionary(bandSpecs.map { ($0.id, $0.rect) }, uniquingKeysWith: { first, _ in first }) }
 
     /// The header strip of a team band: its label, and the part of the band that hits as `.team`.
-    func bandLabelRect(_ managerId: String) -> CGRect? {
+    func bandLabelRect(_ managerId: EntityID) -> CGRect? {
         guard let band = bandSpecs.first(where: { $0.id == managerId })?.rect else { return nil }
         return CGRect(x: band.minX, y: band.maxY - Self.bandHeader, width: band.width, height: Self.bandHeader)
     }
@@ -364,8 +369,8 @@ public final class OrgScene: SKScene {
     /// Vacancy results carry the cleaned id the map shows; mapping it to the raw org handle is the controller's job.
     public func hit(at p: CGPoint) -> MapHit? {
         for (id, r) in layout.cards where Self.sceneRect(r).contains(p) {
-            if id == "owner" { return .owner }
-            if id.hasPrefix("vacancy:") { return .vacancy(String(id.dropFirst("vacancy:".count))) }
+            if id == OrgTree.boardId { return .owner }
+            if let vacancy = OrgTree.vacancyId(ofNode: id) { return .vacancy(vacancy) }
             return .agent(id)
         }
         for (id, r) in layout.stubs where Self.sceneRect(r).contains(p) { return .stub(id) }
@@ -378,7 +383,7 @@ public final class OrgScene: SKScene {
 
     /// True when `p` is on the `▾` of an expanded manager's card (its bottom-right corner), where a click collapses the team
     /// instead of selecting the agent. The marker only shows from `textZoom`.
-    func isExpandMarker(_ id: String, at p: CGPoint) -> Bool {
+    func isExpandMarker(_ id: EntityID, at p: CGPoint) -> Bool {
         guard zoom >= Self.textZoom, case .agent(_, let expanded)? = cards[id]?.content, expanded, let r = cardRect(id) else {
             return false
         }
@@ -394,7 +399,7 @@ public final class OrgScene: SKScene {
             tree.nodes[id]?.tier == .manager && layout.teamBands[id] != nil && layout.stubs[id] == nil
                 && !(tree.nodes[id]?.childIds.isEmpty ?? true)
         })
-        var nested: [String: CGRect] = [:]
+        var nested: [EntityID: CGRect] = [:]
         var specs: [BandSpec] = []
         let pad = bandPadding
         for id in tree.order.reversed() where managers.contains(id) {
@@ -404,9 +409,7 @@ public final class OrgScene: SKScene {
             if let outer = tree.ancestors(id).first(where: managers.contains) {
                 nested[outer] = (nested[outer] ?? .null).union(rect.insetBy(dx: -pad, dy: -pad))
             }
-            let agent = model.agents[id]
-            let department = model.groups.first { $0.id == "team:" + (agent?.team ?? "") }?.department
-                ?? agent?.department ?? .engineering
+            let department = model.bandDepartment(managerId: id)
             let title = model.shownBandTitle(managerId: id, department: department, gate: gate)
             specs.append(BandSpec(id: id, rect: rect, title: title, department: department))
         }
@@ -460,14 +463,16 @@ public final class OrgScene: SKScene {
 
     /// Dashed curves between cards, one batched texture per kind. Ends inside a collapsed subtree attach to the collapsed
     /// node; a link that collapses onto one card is not drawn.
-    private func updateDotted(model: MapModel, collapsed: Set<String>) {
+    private struct DottedKey: Hashable { var a: EntityID, b: EntityID, kind: DottedKind }
+
+    private func updateDotted(model: MapModel, collapsed: Set<EntityID>) {
         var resolved: [DottedKind: [Pair]] = [:]
-        var seen = Set<String>()
+        var seen = Set<DottedKey>()
         for link in model.dotted {
             let a = model.tree.visibleAncestor(link.from, collapsed: collapsed)
             let b = model.tree.visibleAncestor(link.to, collapsed: collapsed)
             guard a != b, let ra = layout.cards[a], let rb = layout.cards[b],
-                  seen.insert("\(a)\u{0}\(b)\u{0}\(link.kind.rawValue)").inserted else { continue }
+                  seen.insert(DottedKey(a: a, b: b, kind: link.kind)).inserted else { continue }
             resolved[link.kind, default: []].append(Pair(a: Self.center(ra), b: Self.center(rb)))
         }
         guard resolved != resolvedDotted else { return }
@@ -511,8 +516,8 @@ public final class OrgScene: SKScene {
     }
 
     /// Per node: the agents below it (not itself, not open seats), by displayed state.
-    static func subtreeCounts(tree: OrgTree, agents: [String: MapAgent]) -> [String: Counts] {
-        var counts: [String: Counts] = [:]
+    static func subtreeCounts(tree: OrgTree, agents: [EntityID: MapAgent]) -> [EntityID: Counts] {
+        var counts: [EntityID: Counts] = [:]
         for id in tree.order.reversed() {
             guard let parent = tree.nodes[id]?.parentId else { continue }
             var own = counts[id] ?? Counts()

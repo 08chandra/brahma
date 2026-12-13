@@ -29,7 +29,7 @@ public struct ShownMapTrust: Equatable, Sendable {
 public struct ShownMapTeamCard: Equatable, Sendable {
     public struct Member: Equatable, Sendable, Identifiable {
         /// The agent's id (an action value: select it), never drawn.
-        public var id: String
+        public var id: EntityID
         public var handle: Shown
         public var label: Shown
         /// The accessibility label (`handle, label`, gated whole).
@@ -89,7 +89,7 @@ public struct ShownMapAgent: Equatable, Sendable {
         public var label: Shown
         public var tier: Int
     }
-    public var id: String
+    public var id: EntityID
     public var state: AgentState
     public var paused: Bool
     public var handle: Shown

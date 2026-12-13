@@ -6,7 +6,7 @@ import BrahmaAppModel
 struct MapTeamCardView: View {
     static let width: CGFloat = 260
     let card: ShownMapTeamCard
-    let onSelect: (String) -> Void
+    let onSelect: (EntityID) -> Void
     let onClose: () -> Void
 
     var body: some View {

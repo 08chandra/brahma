@@ -5,8 +5,8 @@ import BrahmaCore
 /// writing; the Store checks again. There is no fallback pack: a company whose pack is not installed cannot add seats.
 public struct VacancyForm: Equatable, Sendable {
     public var role = ""
-    /// Nil: under the Board.
-    public var managerHandle: String?
+    /// The manager's raw handle (a lookup key); nil: under the Board. G12b: internal; the sheet binds `manager`.
+    var managerHandle: String?
     public var team = ""
     public var note = ""
 
@@ -15,6 +15,24 @@ public struct VacancyForm: Equatable, Sendable {
 
     public init(role: String = "", managerHandle: String? = nil, team: String = "", note: String = "") {
         self.role = role; self.managerHandle = managerHandle; self.team = team; self.note = note
+    }
+
+    /// G12b: the picked manager, as the sheet's picker binds it (the handle's typed key; nil is the Board).
+    public var manager: EntityID? {
+        get { managerHandle.map(EntityID.init) }
+        set { managerHandle = newValue?.raw }
+    }
+
+    /// G12b: the picker's choices: the living agents by handle, each `@handle` cleaned and gated, keyed by the handle.
+    public static func managerChoices(agents: [Agent], gate: DisplayGate) -> [ShownChoice] {
+        agents.filter { $0.state != .killed }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+            .map { ShownChoice(id: EntityID($0.name), shown: gate.line("@" + MapText.clean($0.name, max: 40))) }
+    }
+
+    /// G12b: "Pick a manager who is with the company" when the picked manager is not a living agent of `agents`.
+    public func managerProblem(agents: [Agent]) -> String? {
+        guard let managerHandle, !agents.contains(where: { $0.state != .killed && $0.name == managerHandle }) else { return nil }
+        return "Pick a manager who is with the company"
     }
 
     public func validate(pack: IndustryPack?, packId: String) -> String? {

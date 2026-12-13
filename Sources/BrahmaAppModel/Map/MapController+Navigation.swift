@@ -5,7 +5,7 @@ import BrahmaCore
 /// ancestor of it (`collapsed` passes it as the focus).
 extension MapController {
     /// Keeps `agentId` in view; nil, or an agent not on the map, goes back to the whole chart.
-    public func follow(_ agentId: String?) {
+    public func follow(_ agentId: EntityID?) {
         cameraRequest += 1
         guard let agentId, model.agents[agentId] != nil else {
             self.follow = nil
@@ -46,7 +46,7 @@ extension MapController {
 
     /// Highlights `agentId` for `highlightDuration` of frames (restarting the timer) and moves the camera to it. An agent
     /// not on the map is ignored.
-    public func jump(to agentId: String) {
+    public func jump(to agentId: EntityID) {
         guard model.agents[agentId] != nil else { return }
         cameraRequest += 1
         highlightId = agentId

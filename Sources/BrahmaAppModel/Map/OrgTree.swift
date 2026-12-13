@@ -40,7 +40,7 @@ public enum DottedLinks {
             guard let owner = item.ownerId, let reviewer = item.reviewerId, owner != reviewer,
                   agents.contains(owner), agents.contains(reviewer) else { continue }
             let link = DottedLink(from: reviewer, to: owner, kind: .reviewer, itemKey: item.key)
-            let key = "\(link.from)\u{0}\(link.to)\u{0}\(link.kind.rawValue)"
+            let key = "\(reviewer)\u{0}\(owner)\u{0}\(link.kind.rawValue)"
             if let existing = best[key], !numericallyBefore(item.key, existing.itemKey) { continue }
             best[key] = link
         }
@@ -58,13 +58,13 @@ public enum DottedLinks {
 
 /// One node of the chart: an agent, the owner ("owner") or an open seat ("vacancy:<id>").
 public struct OrgNode: Identifiable, Equatable, Sendable {
-    public var id: String
+    public var id: EntityID
     public var tier: OrgTier
-    public var parentId: String?
-    public var childIds: [String]
+    public var parentId: EntityID?
+    public var childIds: [EntityID]
     public var depth: Int
 
-    public init(id: String, tier: OrgTier, parentId: String?, childIds: [String], depth: Int) {
+    public init(id: EntityID, tier: OrgTier, parentId: EntityID?, childIds: [EntityID], depth: Int) {
         self.id = id; self.tier = tier; self.parentId = parentId; self.childIds = childIds; self.depth = depth
     }
 }
@@ -72,19 +72,32 @@ public struct OrgNode: Identifiable, Equatable, Sendable {
 /// The reporting tree rooted at Board. Built from the agents' `managerId`s; every agent whose manager is missing,
 /// killed or part of a cycle hangs under Board, so the result is always one tree reaching every node.
 public struct OrgTree: Equatable, Sendable {
-    static let boardId = "owner"
+    static let boardText = "owner"
+    /// Board's node id (the owner).
+    public static let boardId = EntityID(boardText)
     /// Above this many active agents the managers start collapsed.
     public static let collapseThreshold = 60
     public static let searchLimit = 20
 
-    public var nodes: [String: OrgNode]
+    public var nodes: [EntityID: OrgNode]
     public let rootId = OrgTree.boardId
     /// DFS pre-order from Board.
-    public var order: [String]
+    public var order: [EntityID]
 
-    public init(nodes: [String: OrgNode], order: [String]) { self.nodes = nodes; self.order = order }
+    public init(nodes: [EntityID: OrgNode], order: [EntityID]) { self.nodes = nodes; self.order = order }
 
-    public static func vacancyNodeId(_ vacancyId: String) -> String { "vacancy:\(vacancyId)" }
+    static let vacancyPrefix = "vacancy:"
+
+    /// The node of an open seat: "vacancy:<id>".
+    public static func vacancyNodeId(_ vacancyId: EntityID) -> EntityID { EntityID(vacancyPrefix + vacancyId.raw) }
+
+    /// The open seat a node stands for (the vacancy's id), or nil for an agent or Board.
+    public static func vacancyId(ofNode id: EntityID) -> EntityID? {
+        id.raw.hasPrefix(vacancyPrefix) ? EntityID(String(id.raw.dropFirst(vacancyPrefix.count))) : nil
+    }
+
+    /// True for an open seat's node.
+    public static func isVacancyNode(_ id: EntityID) -> Bool { id.raw.hasPrefix(vacancyPrefix) }
 
     // MARK: Build
 
@@ -118,7 +131,7 @@ public struct OrgTree: Equatable, Sendable {
         }
 
         // 3. Children, in chart order.
-        let rootId = boardId
+        let rootId = boardText
         var tier: [String: OrgTier] = [rootId: .board]
         for id in ids { tier[id] = OrgTier.of(role: included[id]!.role, pack: pack) }
         var reports: [String: [String]] = [:]
@@ -126,7 +139,7 @@ public struct OrgTree: Equatable, Sendable {
         var seats: [String: [Vacancy]] = [:]
         for v in vacancies {
             let under: String
-            if let m = v.managerId, let manager = included[m], manager.state != .killed { under = m } else { under = rootId }
+            if let m = v.managerId?.raw, let manager = included[m], manager.state != .killed { under = m } else { under = rootId }
             seats[under, default: []].append(v)
         }
         func handle(_ id: String) -> String { included[id]?.name ?? id }
@@ -140,19 +153,21 @@ public struct OrgTree: Equatable, Sendable {
                 let rk = (tier[r]!.rawValue, reportsFirst ? leafRank(r) : 0, handle(r), r)
                 return lk < rk
             }
-            let seatKids = (seats[id] ?? []).map(\.id).sorted().map(vacancyNodeId)
+            let seatKids = (seats[id] ?? []).map(\.id).sorted().map { vacancyPrefix + $0.raw }
             return agentKids + seatKids
         }
 
         // 4. DFS from Board for order and depth.
-        var nodes: [String: OrgNode] = [:]
-        var order: [String] = []
+        var nodes: [EntityID: OrgNode] = [:]
+        var order: [EntityID] = []
         var stack: [(id: String, parent: String?, depth: Int)] = [(rootId, nil, 0)]
         while let top = stack.popLast() {
             let (id, parentId, depth) = top
             let kids = children(of: id)
-            nodes[id] = OrgNode(id: id, tier: tier[id] ?? .ic, parentId: parentId, childIds: kids, depth: depth)
-            order.append(id)
+            let node = EntityID(id)
+            nodes[node] = OrgNode(id: node, tier: tier[id] ?? .ic, parentId: parentId.map(EntityID.init),
+                                  childIds: kids.map(EntityID.init), depth: depth)
+            order.append(node)
             for k in kids.reversed() { stack.append((k, id, depth + 1)) }
         }
         return OrgTree(nodes: nodes, order: order)
@@ -163,7 +178,7 @@ public struct OrgTree: Equatable, Sendable {
     /// Above the threshold every manager-tier node with children starts collapsed, and so does every director whose children
     /// are all ICs or vacancies (it acts as a manager: "collapsed below directors at scale"). Directors with a manager or
     /// director child, executives and Board never do; below the threshold nothing collapses.
-    public func defaultCollapsed(activeCount: Int) -> Set<String> {
+    public func defaultCollapsed(activeCount: Int) -> Set<EntityID> {
         guard activeCount > OrgTree.collapseThreshold else { return [] }
         return Set(nodes.values.filter { node in
             guard !node.childIds.isEmpty else { return false }
@@ -177,7 +192,7 @@ public struct OrgTree: Equatable, Sendable {
 
     /// `overrides` (true = expanded) win over `defaults`; then every ancestor of `focus` is expanded so the focused node
     /// is always reachable.
-    public func collapsed(defaults: Set<String>, overrides: [String: Bool], focus: String?) -> Set<String> {
+    public func collapsed(defaults: Set<EntityID>, overrides: [EntityID: Bool], focus: EntityID?) -> Set<EntityID> {
         var result = defaults
         for (id, expanded) in overrides {
             if expanded { result.remove(id) } else if nodes[id] != nil { result.insert(id) }
@@ -187,15 +202,15 @@ public struct OrgTree: Equatable, Sendable {
     }
 
     /// The node that stands in for `id` on the chart: its topmost collapsed ancestor, or `id` itself.
-    public func visibleAncestor(_ id: String, collapsed: Set<String>) -> String {
+    public func visibleAncestor(_ id: EntityID, collapsed: Set<EntityID>) -> EntityID {
         var result = id
         for a in ancestors(id) where collapsed.contains(a) { result = a }
         return result
     }
 
     /// Parent, grandparent, …, Board. Empty for Board and for an unknown id.
-    public func ancestors(_ id: String) -> [String] {
-        var result: [String] = []
+    public func ancestors(_ id: EntityID) -> [EntityID] {
+        var result: [EntityID] = []
         var cursor = nodes[id]?.parentId
         while let c = cursor, result.count <= nodes.count {
             result.append(c)
@@ -205,7 +220,7 @@ public struct OrgTree: Equatable, Sendable {
     }
 
     /// `a`, its ancestors up to and including the lowest common ancestor, then down to `b`. Empty when either is unknown.
-    public func path(_ a: String, _ b: String) -> [String] {
+    public func path(_ a: EntityID, _ b: EntityID) -> [EntityID] {
         guard nodes[a] != nil, nodes[b] != nil else { return [] }
         let up = [a] + ancestors(a)
         let down = [b] + ancestors(b)
@@ -220,17 +235,19 @@ public struct OrgTree: Equatable, Sendable {
 
     /// A manager-tier node's team, uppercased then `MapText.clean`ed to 32 clusters: the one source of every team title,
     /// band label and team-card title. Nil for other nodes and for a manager without a team.
-    public func teamLabel(_ id: String, agents: [String: Agent]) -> String? {
-        guard nodes[id]?.tier == .manager, let team = agents[id]?.team, !team.isEmpty else { return nil }
+    func teamLabel(_ id: EntityID, agents: [String: Agent]) -> String? {
+        guard nodes[id]?.tier == .manager, let team = agents[id.raw]?.team, !team.isEmpty else { return nil }
         return MapGrouping.teamTitle(team)
     }
 
     /// Case-insensitive: handle-prefix matches first, then handles or roles containing the query; agent ids with a node on the chart only
     /// (a killed or hidden agent in `handles` is skipped), at most `searchLimit`. An empty (or blank) query gives nothing.
-    public func search(_ query: String, handles: [String: String], roles: [String: String]) -> [String] {
+    public func search(_ query: String, handles: [String: String], roles: [String: String]) -> [EntityID] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return [] }
-        func isAgent(_ id: String) -> Bool { id != OrgTree.boardId && !id.hasPrefix("vacancy:") && nodes[id] != nil }
+        func isAgent(_ id: String) -> Bool {
+            id != OrgTree.boardText && !id.hasPrefix(OrgTree.vacancyPrefix) && nodes[EntityID(id)] != nil
+        }
         let candidates = handles.keys.filter(isAgent).sorted { l, r in
             let lh = handles[l]!, rh = handles[r]!
             return lh == rh ? l < r : DottedLinks.numericallyBefore(lh, rh)
@@ -241,6 +258,6 @@ public struct OrgTree: Equatable, Sendable {
         for id in candidates where !matched.contains(id) {
             if handles[id]!.lowercased().contains(q) || (roles[id]?.lowercased().contains(q) ?? false) { result.append(id) }
         }
-        return Array(result.prefix(OrgTree.searchLimit))
+        return result.prefix(OrgTree.searchLimit).map(EntityID.init)
     }
 }
