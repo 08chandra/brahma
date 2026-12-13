@@ -140,6 +140,10 @@ public struct LaunchOptions: Equatable, Sendable {
     /// `--map-bench=<seconds>`: run the map benchmark for that long. It implies `--map-demo` (the bench runs on the demo
     /// company's map window), so `--map-demo` need not be given with it.
     public var mapBench: Double?
+    /// `--ui-text-dump <file>` (Plan G13): once the snapshot is taken (or the smoke hold ends), every string of the app's
+    /// visible windows' accessibility trees (labels, values, titles, help and tooltips), the notices a recording poster was
+    /// handed, and the pasteboard after Select All + Copy, one per line.
+    public var textDump: URL?
 
     public init() {}
 
@@ -180,6 +184,8 @@ public struct LaunchOptions: Equatable, Sendable {
                 if i + 1 < args.count, let v = Double(args[i + 1]) { o.smokeHold = v; i += 1 }
             case "--ui-snapshot":
                 if i + 1 < args.count { o.snapshotPath = args[i + 1]; i += 1 }
+            case "--ui-text-dump":
+                if i + 1 < args.count { o.textDump = URL(fileURLWithPath: args[i + 1]); i += 1 }
             case "--company":
                 if i + 1 < args.count { o.company = args[i + 1]; i += 1 }
             case "--select":

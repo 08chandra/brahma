@@ -48,6 +48,9 @@ if [ -n "$SELECT" ]; then ARGS+=(--select "$SELECT"); fi
 COMPANY="${BRAHMA_SNAPSHOT_COMPANY:-}"
 case "$SELECT" in backlog|board|inbox|grants|digest|settings|resources|handbook|memory|budget|merge|merge-settings|item:*|kb:*|search:*|replay:*|preview:*|artifact:*) [ -n "$COMPANY" ] || COMPANY=Initech ;; esac
 if [ -n "$COMPANY" ]; then ARGS+=(--company "$COMPANY"); fi
+# Plan G13: BRAHMA_SNAPSHOT_TEXT_DUMP=<file> also writes the window's accessibility text, the notices and the copy-all
+# pasteboard there (`--ui-text-dump`).
+if [ -n "${BRAHMA_SNAPSHOT_TEXT_DUMP:-}" ]; then ARGS+=(--ui-text-dump "$BRAHMA_SNAPSHOT_TEXT_DUMP"); fi
 # Order matters: AppKit mis-parses a bare "--flag=value" before a "--flag value" pair as a file to open.
 "$HARNESS_APP" "${ARGS[@]}" --smoke-hold=4
 if [ ! -s "$OUT" ]; then

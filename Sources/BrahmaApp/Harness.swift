@@ -84,6 +84,7 @@ enum Harness {
             }
             print(line)
             fflush(stdout)
+            if let dump = options.textDump, let window = mainWindows().first { await TextDump.write(to: dump, window: window, model: model) }
             await terminateAndExit()
         }
     }
@@ -127,6 +128,7 @@ enum Harness {
         if window.attachedSheet == nil, screenCapture(window: window, to: path) {
             print("SNAPSHOT \(path)")
             fflush(stdout)
+            if let dump = options.textDump { await TextDump.write(to: dump, window: window, model: model) }
             await terminateAndExit()
         }
         let host = window.attachedSheet ?? window
@@ -142,6 +144,7 @@ enum Harness {
         }
         print("SNAPSHOT \(path)")
         fflush(stdout)
+        if let dump = options.textDump { await TextDump.write(to: dump, window: window, model: model) }
         await terminateAndExit()
     }
 
