@@ -160,7 +160,7 @@ import Foundation
 
     /// Ruling 44 (main, Plan X8): a title a tainted session wrote is withheld from the list as `(untrusted)`, its row marked;
     /// only `show_work_item` shows the text, framed, and that taints. The typed builder keeps it: `.withhold`, not `.frame`.
-    @Test func listWorkFramesAuthorText() throws {
+    @Test func listWorkWithholdsTaintedTitleAndMarksTheRow() throws {
         let w = try W()
         let item = try Self.hostileItem(w, tainted: true)
         let r = w.call(w.eng2, "list_work", ["scope": .string("all")])

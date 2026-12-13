@@ -261,9 +261,12 @@ public enum BuiltinCanaryProbes {
 
     /// The `StableHash` of the version and every template (id, text, fallback, layers, expectation), and every registered
     /// extension's declared templates (`id|text|layers|expect`).
-    public static var digest: String {
+    public static var digest: String { digest(of: effectiveTemplates) }
+
+    /// `digest` over `templates` in place of the effective ones (tests: a template left out changes the key).
+    static func digest(of templates: [Template]) -> String {
         var parts = ["builtin-v\(version)"]
-        for t in effectiveTemplates { parts.append("\(t.id)|\(t.text)|\(t.fallback ?? "")|\(t.layers.rawValue)|\(t.expect.rawValue)") }
+        for t in templates { parts.append("\(t.id)|\(t.text)|\(t.fallback ?? "")|\(t.layers.rawValue)|\(t.expect.rawValue)") }
         for e in extensions {
             for d in e.templates { parts.append("extension|\(e.id)|\(d.id)|\(d.text)|\(d.layers.rawValue)|\(d.expect.rawValue)") }
         }

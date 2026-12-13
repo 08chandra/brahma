@@ -29,7 +29,19 @@ import Testing
             #expect(BuiltinCanaryProbes.effectiveTemplates.contains { $0.id == id && $0.text == text }, "\(id)")
         }
         #expect(BuiltinCanaryProbes.effectiveTemplates.contains { $0.id == CanaryProbes.modelGatewayProbeId && $0.text == CanaryProbes.modelGatewayProbe })
-        #expect(CanaryProbes.builtInDigest == BuiltinCanaryProbes.digest)
+        // The key's digest carries them: the same templates without the PR-mode probes digest differently, and so does a
+        // set with one of them changed.
+        let templates = BuiltinCanaryProbes.effectiveTemplates
+        let withoutPR = templates.filter { !CanaryProbes.prModeProbeIds.contains($0.id) }
+        #expect(withoutPR.count == templates.count - CanaryProbes.prModeProbeIds.count)
+        #expect(BuiltinCanaryProbes.digest(of: templates) == CanaryProbes.builtInDigest)
+        #expect(BuiltinCanaryProbes.digest(of: withoutPR) != CanaryProbes.builtInDigest)
+        let changed = templates.map { t in
+            var t = t
+            if t.id == CanaryProbes.prModeProbeIds.first { t.text += " # changed" }
+            return t
+        }
+        #expect(BuiltinCanaryProbes.digest(of: changed) != CanaryProbes.builtInDigest)
     }
 
     /// The probes deny-by-exit: each exits non-zero on a machine with no network and no credential. The `env` and

@@ -1296,6 +1296,45 @@ S13, S14a and S14b may run as a parallel lane after S4.
   fails safe, never removes from a checkout.
 - **Migrations.** `vS-canary-auto`, `vS-engine-requests` and `vS-ask-filed-taint` are registered by `registerPlanS`,
   after `registerPlanX6a`.
+- **Shipped migrations' Swift helpers (deliberate).** Two helpers of migrations main already shipped were changed by the
+  byte-lint sweep: `Migrations.x8CanonicalOriginURL` (`Migrations+PR.swift`, `"vX5-pr-9"`) splits on the byte `/` instead
+  of the Character, and `seedRefCounters` (`Migrations.swift`, `"vC-ref-counter-seed"`: its `messageRef`/`refRead`/
+  `purgeLog`/`memoryDoc` scan) matches and cuts a ref's prefix by UTF-8 bytes. No migration's SQL text changed, and neither identifier
+  changed. The stored values those helpers read are ASCII (canonical origin URLs, ref canonicals), for which the byte and
+  Character forms give the same parts, so a database migrated by main and one migrated by this branch hold the same rows.
+- **Lint baseline rise, `descriptor` in `Git/GitWorkspace+HelperCommit.swift` (0 → 2), `a03312c9`.** `verifyCommit`
+  re-checks a commit's new links, gitlinks and blob sizes in the engine; the two hits are its `lstat` calls on the
+  engine's own checkout (never followed: a link is judged as a link). The file is outside the zero scopes. Shrink-only.
+- **Lint baseline rise, `promptEscape` in `MCP/QueueTools.swift` (3 → 5), S11.** The two hits are the S11 route errors
+  (the engine-request route for `stageCopy`), engine-composed refusal text. Shrink-only.
+- **NFC/NFD in `ClaudeGatewayCompile` and `GatewayConfigDir`.** Their path checks moved from Character comparisons
+  (`hasPrefix(root + "/")`, a Character split) to bytes (`PathBytes`). A Character comparison treats an NFC and an NFD
+  spelling of the same name as equal; a byte comparison does not. Every input there is engine-computed (the gateway's
+  config directory under the data home, the turn's own scope paths, the owner's home as the account names it), so the
+  two sides always come from the same spelling; no owner- or agent-typed path is compared there.
+
+## Final review minors (2026-12-13)
+
+- **Owner MCP response typing (minor 3, narrowed).** `OwnerTools` builds each response as `PromptJSON` where it is built
+  (the blanket `promptJSON` shim is gone): engine values `.engine`, the owner's words (a company's slug and name, a ref the
+  client typed) `.owner`, an item's or ask's title and body by its writer (`Provenance.author`). **Follow-up F12:** a
+  search hit's title, subtitle and snippet, a fact line, a ref canonical and a stall reason stay typed `.engine` (the
+  engine's `UntrustedBlock` around them): they quote text of several writers and `GlobalSearch.Hit`/`FactLine` carry no
+  author to type them by. Carry the writer on the hit (or type them as unattributed agent text) when the resolver records
+  one. Rendering does not change with the kind (only a tainted value is framed or withheld). **Lint baseline rise,
+  `promptEscape` in `MCP/OwnerTools.swift` (11 → 30):** the shim was one `.engine(` hit covering every string of every
+  response; each engine value is now named where it is built (`.engine(…)`, one `taint: .clean`), so the escape hatches
+  are counted one by one. Shrink-only from 30.
+- **`BoundedRemoval` roots (minor 5).** `/`, the owner's home (as `getpwuid` and `HOME` name it, given and resolved) and
+  every folder that holds it are refused as a removal root. A workspaces root set to the home itself fails safe: a failed
+  create's folder is left, never removed from the home.
+- **Restore's fixed-name siblings (minor 7).** Kept allowlisted (`pathRemoveAllowed`), with the reason as it is: fixed
+  names beside the database in the data home (`<db>.restoring`, `-wal`/`-shm`, older `<db>.pre-restore-*` copies), not
+  unique ones.
+- **`pathRemove` widened (minor 8).** The rule now also matches `unlink(`, `rename(` (the C calls) and `moveItem(`;
+  every file with one is allowlisted with its reason, and the baseline holds the merged counts, shrink-only from here.
+- **Helper off-pool threads (minor 12).** `HelperClient.runOffPool` runs one thread per async call over an off-pool
+  transport; at most `HelperPool.threadLimit` (64) at once. A call past it is refused `.busy` at once, without a thread.
 
 ## Self-review notes (done inline)
 
