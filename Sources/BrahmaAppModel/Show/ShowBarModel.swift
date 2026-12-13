@@ -132,9 +132,12 @@ public final class ShowBarModel {
     public var hasFilterChips: Bool { !filterChips.isEmpty }
     public private(set) var result: ShowResult?
     /// The refusal shown instead of results (the stored values couldn't be read, the engine failed).
-    private(set) var error: String?
+    var error: String?
     /// Plan G12b: the search's refusal as drawn.
-    public func shownError(_ gate: DisplayGate) -> Shown? { error.map { gate.line($0, max: 400) } }
+    public func shownError(_ gate: DisplayGate) -> Shown? {
+        // G12b review: as `AppModel.shownError`, the engine's sentence under an unread gate.
+        error.map { gate.isRead ? gate.line($0, max: 400) : EngineLabels.errorHidden }
+    }
     public var hasError: Bool { error != nil }
     public private(set) var isOpen = false
     /// `.explain` when opened from "Ask to explain" on a ref (`attachedRef`).

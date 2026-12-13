@@ -4,14 +4,15 @@ import Foundation
 /// `Cf` code point become a `⟦U+XXXX⟧` span flagged `hidden`, in `CodeView` and `DiffView`. Tabs, spaces and ordinary text stay.
 public enum InvisibleMarkers {
     /// Whether `v` is drawn as a marker: a bidi control, a zero-width character, a soft hyphen, a Mongolian vowel separator, any
-    /// other format (`Cf`) character, or a C0/C1 control other than the tab (a NUL, a CR inside a line, …).
+    /// other format (`Cf`) character, any other Unicode default-ignorable code point (ruling G-R13: U+034F, the variation
+    /// selectors, the Hangul fillers, …), or a C0/C1 control other than the tab (a NUL, a CR inside a line, …).
     public static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
         let v = scalar.value
         if v == 0x09 { return false }
         if v < 0x20 || (0x7F...0x9F).contains(v) { return true }
         if (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) || (0x200B...0x200F).contains(v) { return true }
         if v == 0x2060 || v == 0xFEFF || v == 0x00AD || v == 0x061C || v == 0x180E || v == 0x2028 || v == 0x2029 { return true }
-        return scalar.properties.generalCategory == .format
+        return scalar.properties.generalCategory == .format || scalar.properties.isDefaultIgnorableCodePoint
     }
 
     /// The marker text of a hidden scalar: `⟦U+202E⟧`.

@@ -41,9 +41,12 @@ public final class ChatModel {
     public private(set) var channel: Channel?
     public private(set) var messages: [ChatMessage] = []
     public private(set) var hasEarlier = false
-    private(set) var sendError: String?
+    var sendError: String?
     /// Plan G12b: the send refusal as drawn.
-    public func shownSendError(_ gate: DisplayGate) -> Shown? { sendError.map { gate.line($0, max: 400) } }
+    public func shownSendError(_ gate: DisplayGate) -> Shown? {
+        // G12b review: as `AppModel.shownError`, the engine's sentence under an unread gate.
+        sendError.map { gate.isRead ? gate.line($0, max: 400) : EngineLabels.errorHidden }
+    }
     public var draft = ""
     /// True while a send is in flight; a second Return in that window is ignored instead of posting twice.
     public private(set) var isSending = false

@@ -13,6 +13,11 @@ extension EntityID: CustomStringConvertible {
     public var description: String { "EntityID" }
 }
 
+extension EntityID: CustomReflectable {
+    /// G12b review: no children, so `Mirror` and `dump` never reach the raw text either.
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
 /// Plan G12b: a choice a view draws and acts on: its id (identity, the action's value) and its text as drawn.
 public struct ShownChoice: Hashable, Sendable, Identifiable {
     public let id: EntityID

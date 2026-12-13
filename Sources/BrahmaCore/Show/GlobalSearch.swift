@@ -307,6 +307,17 @@ public struct GlobalSearch: Sendable {
             return inert != s && mayHold(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
         }
 
+        /// G12b review: `holdsSecret` without any G-R8/G-R9 fast path (needle-by-needle scans, the general display and slug
+        /// paths, the skeleton always checked, every `kb:` ref looked for), kept for the end-to-end equivalence test.
+        func holdsSecretByScan(_ s: String) -> Bool {
+            if mayHoldByScan(s), ContentScan.redact(text: s, findings: [], knownValues: expanded) != s { return true }
+            let skeleton = String(String.UnicodeScalarView(s.unicodeScalars.filter { !SecretGate.isInvisible($0) }))
+            if mayHoldByScan(skeleton), ContentScan.redact(text: skeleton, findings: [], knownValues: expanded) != skeleton { return true }
+            if slugHoldsByScan(s) || !shortSlugRefs(s, fastPath: false).isEmpty { return true }
+            let inert = Self.displayScalars(s, inert: true)
+            return inert != s && mayHoldByScan(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
+        }
+
         /// Ruling FW-B6-10 (N1): the text, slug-normalized (`KBMarkdown.slug`, as written and NFKC), holds a value's slug: a
         /// section ref of a heading holding a mixed-case, `_`, space or punctuation value, or the value lowercased.
         /// Ruling G-R9: one pass over each candidate's slug (`NeedleSet`), the same answer as `slugHoldsByScan`
@@ -333,10 +344,10 @@ public struct GlobalSearch: Sendable {
         /// short slug needle as a whole token: each `/`- or `#`-separated segment, slug-normalized (`KBMarkdown.slug`, as
         /// written and NFKC), split on `-`, holds the needle's tokens consecutively. `#hunter2-rotation` matches `hunter2`;
         /// `#hunter22-rotation` and `#xhunter2` don't.
-        private func shortSlugRefs(_ s: String) -> [Range<String.Index>] {
+        private func shortSlugRefs(_ s: String, fastPath: Bool = true) -> [Range<String.Index>] {
             guard !shortSlugNeedles.isEmpty else { return [] }
             // Ruling G-R8 (bench): ASCII text with no `kb:` in any case has no ref (no other spelling of `kb:` is ASCII).
-            if s.utf8.allSatisfy({ $0 < 0x80 }), !Self.hasKBPrefix(s) { return [] }
+            if fastPath, s.utf8.allSatisfy({ $0 < 0x80 }), !Self.hasKBPrefix(s) { return [] }
             var found: [Range<String.Index>] = []
             var searchFrom = s.startIndex
             while let kb = s.range(of: "kb:", options: .caseInsensitive, range: searchFrom..<s.endIndex) {
@@ -347,7 +358,7 @@ public struct GlobalSearch: Sendable {
             }
             // A full-width or otherwise compatibility-spelled `kb:` (or segment): checked as NFKC, the whole text withheld.
             let nfkc = s.precomposedStringWithCompatibilityMapping
-            if found.isEmpty, nfkc != s, !shortSlugRefs(nfkc).isEmpty { found.append(s.startIndex..<s.endIndex) }
+            if found.isEmpty, nfkc != s, !shortSlugRefs(nfkc, fastPath: fastPath).isEmpty { found.append(s.startIndex..<s.endIndex) }
             return found
         }
 

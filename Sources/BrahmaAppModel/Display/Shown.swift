@@ -442,12 +442,13 @@ public struct ShownMarkdown: Sendable, Hashable {
         return ShownMarkdown(attributed: Self.inert(out), isWithheld: isWithheld)
     }
 
-    /// No run links or loads anything.
+    /// No run links or loads anything, or carries an image's alternate description (G12b review).
     static func inert(_ text: AttributedString) -> AttributedString {
         var out = text
-        for run in text.runs where run.link != nil || run.imageURL != nil {
+        for run in text.runs where run.link != nil || run.imageURL != nil || run.alternateDescription != nil {
             out[run.range].link = nil
             out[run.range].imageURL = nil
+            out[run.range].alternateDescription = nil
         }
         return out
     }
