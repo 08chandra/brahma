@@ -44,17 +44,15 @@ public struct StageCopyArgs: Codable, Sendable, Equatable {
     }
 }
 
-/// Advisory verdicts of the helper's parsers (spec §6.4.4: hints, never authorization): whether a zip container's central
-/// directory passed the ratio check (nil: not a zip container), and the glTF siblings it copied.
+/// Advisory notes of the helper's parsers (spec §6.4.4: hints, never authorization): the glTF siblings it copied. (Fix round
+/// 1: the zip-ratio verdict is gone; the engine runs the check on its own staged copy, `Store.zipContainerPasses`.)
 public struct StageHints: Codable, Sendable, Equatable {
-    public let zipRatioOK: Bool?
     public let gltfSiblings: [String]
 
-    public init(zipRatioOK: Bool?, gltfSiblings: [String]) { self.zipRatioOK = zipRatioOK; self.gltfSiblings = gltfSiblings }
+    public init(gltfSiblings: [String]) { self.gltfSiblings = gltfSiblings }
 
     public init(from decoder: any Decoder) throws {
-        let c = try HelperStrict.container(decoder, keys: ["zipRatioOK", "gltfSiblings"], type: "stageCopy hints")
-        zipRatioOK = try c.decodeNil(forKey: HelperKey("zipRatioOK")) ? nil : c.decode(Bool.self, forKey: HelperKey("zipRatioOK"))
+        let c = try HelperStrict.container(decoder, keys: ["gltfSiblings"], type: "stageCopy hints")
         gltfSiblings = try c.decode([String].self, forKey: HelperKey("gltfSiblings"))
         guard gltfSiblings.count <= ArtifactPolicy.maxFiles, gltfSiblings.allSatisfy({ $0.utf8.count <= 255 }) else {
             throw HelperStrict.corrupt(decoder, "too many or too long glTF sibling names")
@@ -63,7 +61,6 @@ public struct StageHints: Codable, Sendable, Equatable {
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: HelperKey.self)
-        if let zipRatioOK { try c.encode(zipRatioOK, forKey: HelperKey("zipRatioOK")) } else { try c.encodeNil(forKey: HelperKey("zipRatioOK")) }
         try c.encode(gltfSiblings, forKey: HelperKey("gltfSiblings"))
     }
 }
@@ -208,7 +205,7 @@ public enum StageCopyOp {
             guard let digest = sha256(fd: fd, expected: size) else { throw Refusal(code: notStored, detail: "a copy cannot be read back") }
             files.append(HelperOutFile(name: name, size: Int(size), sha256: digest))
         }
-        let result = StageCopyResult(kind: kind, entry: entry, hints: StageHints(zipRatioOK: copier.zipRatioOK, gltfSiblings: siblings))
+        let result = StageCopyResult(kind: kind, entry: entry, hints: StageHints(gltfSiblings: siblings))
         return (.ok(result), files)
     }
 
@@ -307,7 +304,6 @@ public enum StageCopyOp {
         var files = 0
         var bytes: Int64 = 0
         var visited = 0
-        var zipRatioOK: Bool?
 
         init(out: Int32, quota: Int64, progress: Progress?) { self.out = out; self.quota = quota; self.progress = progress }
 
@@ -365,7 +361,8 @@ public enum StageCopyOp {
             for name in names.sorted() {
                 visited += 1
                 if visited > maxEntries { throw Refusal(code: folderCap, detail: "entries") }
-                if name == ".DS_Store" || name == ".git" { continue }
+                // APFS folds case: `.GIT` is the same folder as `.git`.
+                if name == ".DS_Store" || name.lowercased() == ".git" { continue }
                 guard isOneName(name) else { throw Refusal(code: notRegular, detail: "a name in the folder is not valid") }
                 var est = stat()
                 guard fstatat(src, name, &est, AT_SYMLINK_NOFOLLOW) == 0 else { throw Refusal(code: notRegular, detail: "") }
@@ -500,10 +497,8 @@ public enum StageCopyOp {
             guard let stats = read, stats.ratio <= Double(ArchiveCaps.maxRatio),
                   stats.uncompressedBytes <= archiveUncompressed, stats.entries <= ArchiveCaps.maxEntries,
                   !stats.hasSymlink, !stats.hasUnsafeName else {
-                zipRatioOK = false
                 throw Refusal(code: archive, detail: "")
             }
-            if zipRatioOK == nil { zipRatioOK = true }
         }
 
         /// At most `limit + 1` bytes from offset 0 of `fd`; nil when a read fails.

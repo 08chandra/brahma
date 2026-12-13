@@ -461,8 +461,10 @@ public final class HelperReply<R: Sendable>: @unchecked Sendable {
     /// `O_EXCL | O_NOFOLLOW`, mode 0644), its sub-folders (a staged folder's relative name) made on the way without following
     /// a link; checked as it is copied: regular, one link, the listed size, the listed SHA-256 (a mismatch removes nothing
     /// for the caller: it throws, and the caller drops its staging folder). Returns the file's first `head` bytes, for the
-    /// caller's own fixed-size checks.
-    public func copy(_ file: HelperOutFile, into dirFd: Int32, head: Int = 64) throws(HelperError) -> Data {
+    /// caller's own fixed-size checks. `inspect`, when given, sees the finished copy (open for reading, its bytes checked)
+    /// before it is kept: false throws, and the caller drops its staging folder (fix round 1: the engine's zip check).
+    public func copy(_ file: HelperOutFile, into dirFd: Int32, head: Int = 64,
+                     inspect: ((_ copyFd: Int32) -> Bool)? = nil) throws(HelperError) -> Data {
         lock.lock()
         defer { lock.unlock() }
         guard !finished else { throw .failed("the call is finished; its files are gone") }
@@ -487,7 +489,7 @@ public final class HelperReply<R: Sendable>: @unchecked Sendable {
             parent = next
         }
         guard let last = parts.last else { throw .failed("the helper's out file \(shown) is not a valid name") }
-        let target = openat(parent, last, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        let target = openat(parent, last, (inspect == nil ? O_WRONLY : O_RDWR) | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard target >= 0 else { throw .failed("\(shown) could not be stored") }
         defer { close(target) }
         var hasher = SHA256.Hasher()
@@ -512,6 +514,7 @@ public final class HelperReply<R: Sendable>: @unchecked Sendable {
         guard SHA256.hex(digest: hasher.finalize()) == file.sha256 else {
             throw .failed("the helper's out file \(shown) does not match its listed SHA-256")
         }
+        if let inspect, !inspect(target) { throw .failed("\(shown) did not pass the caller's check") }
         return first
     }
 

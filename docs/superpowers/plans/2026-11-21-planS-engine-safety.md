@@ -1055,6 +1055,34 @@ Runs after S11 (Ruling S12-R1).
 - A member's CRC mismatch is held until the stream ends, so output past the declared sizes still answers `expands`
   (the more telling refusal) before `unreadable`.
 
+#### As implemented (S11/S12b fix round 1)
+- `recheckStaged` runs the zip-container check itself on the staged copy (`Store.zipContainerPasses`, through
+  `HelperReply.copy(…, inspect:)` on the copy's own descriptor): ratio, `archiveUncompressed`, entries, links, unsafe
+  names, as the op's `checkContent`. The helper's `zipRatioOK` hint is gone from the wire (`StageHints` keeps
+  `gltfSiblings` only). Test: `forgedZipBombRejectedByEngineRatio` (a bomb swapped into `out/`, listed truthfully).
+- The entry is compared byte for byte (Swift's `==` takes an NFD spelling of an NFC name) and the recorded entry is the
+  engine's own (`args.entry`, or `index.html`): `forgedNFDEntryRejected`.
+- The engine re-applies the folder count cap before any copy and the folder bytes cap as the bytes add up; the glTF
+  20 MB cap (`forgedLargeGLTFRejected`); and refuses a `.git` component in any case (`forgedGitEntryRejected`). The op
+  skips `.git` case-insensitively (APFS): `opSkipsGitInAnyCase`.
+- The members read checks each out file's listed size against the directory before reading it, and reads only that
+  size (the result is `Data`, so the bytes are held once; never more than declared).
+- `ArchiveMembersLiveTests.membersReadByTheLiveHelper`: the S12b read through the built helper, gated on
+  `LiveHelperPlace` (not `BRAHMA_BENCH`).
+- Safety-lint rises, each kept (the lint skips comments; none could go without weakening a check):
+  - `descriptor` HelperClient 1→5: `HelperReply.copy` makes the staged file's sub-folders and the file itself by
+    descriptor (`openat` with `O_NOFOLLOW`, 2 hits each): the engine-side half of S11's "never through a link".
+  - `descriptor` ExtractTextOp 2→4: S12b's member out files (`open` … `O_NOFOLLOW` of `out/m<n>`, exclusive), the
+    helper's own call dir.
+  - `descriptor` StageCopyOp 25 and `fileAPI` 1 (new): the helper's copy op is file work by design: the source opened
+    no-follow (file, folder, glTF siblings), the folder walk by `fstatat`/`openat`, the out files and their read-back;
+    the `fileAPI` hit is the Linux `/proc/self/fd` read-link fallback.
+  - `descriptor` ArtifactStaging 5 (new): the staging folder opened relative to the artifacts descriptor (reusing
+    `EngineFiles.openDirectory` would walk from the workspace again and lose the check that it is the folder just made),
+    `fstatat` for a leftover and for stale folders' age, and `Store.realPath` (moved from Store+Artifacts, net zero).
+  - `failOpen` ArtifactStaging 2 (new): best-effort removal of the engine's own staging folder on a failed open, and
+    the stale sweep; a failure leaves a folder the next sweep retries, never a published artifact.
+
 ---
 
 ### Task S13: Typed prompt text and the digest families

@@ -180,3 +180,33 @@ import Testing
                                  callDir: SandboxPath.resolve(call.path))
     }
 }
+
+/// Plan S Task S12b fix round 1: the members read through the built `brahma-helper` under Seatbelt (not bench-gated): an
+/// archive's wanted members come back whole and in archive order, a bomb is refused before anything runs, and the vault's
+/// temp area is left empty.
+@Suite(.scratch, .serialized, .enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"),
+       .enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip))
+struct ArchiveMembersLiveTests {
+    @Test func membersReadByTheLiveHelper() throws {
+        let home = try Scratch.homeDir().resolvedForSandbox
+        let paths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
+        try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
+        let vault = Vault(paths: paths, companyId: "c1", content: ContentVault(paths: paths))
+        let reader = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: { try vault.makeTempDir() },
+                                          helper: try HelperLiveTests.live(paths.home))
+        let big = String(repeating: "token=abc123 ", count: 20_000)
+        let archive = try SecretGateTests.zip {
+            $0.add("b/second.txt", big)
+            $0.add("a/first.env", "API_KEY=sk-live-0000")
+            $0.add("skip.bin", "not wanted")
+        }
+        let members = try reader.members(of: archive, wanted: { !$0.hasSuffix(".bin") }, limits: .standard)
+        #expect(members.map(\.name) == ["b/second.txt", "a/first.env"])
+        #expect(String(decoding: members[0].data, as: UTF8.self) == big)
+        #expect(String(decoding: members[1].data, as: UTF8.self) == "API_KEY=sk-live-0000")
+        // A bomb: refused by the engine's check of the directory, as C2a's "expands" refusal.
+        let bomb = try SecretGateTests.zip { $0.add("a.txt", String(repeating: "a", count: 2000), declaredSize: 2000 * 150 + 100_000) }
+        #expect(throws: ArchiveReadError.expands) { try reader.members(of: bomb, wanted: { _ in true }, limits: .standard) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: paths.tmpDir.path).isEmpty)
+    }
+}

@@ -194,25 +194,31 @@ public struct SandboxedUnzipReader: ArchiveReader {
         for names in batches {
             let expected = chosen.filter { names.contains($0.name) }
             let args = ExtractTextArgs(held: place.resolvedPath, kind: "archive", ext: "zip", members: names, maxBytes: limits.bytes)
-            let read: [String]?, files: [(file: HelperOutFile, bytes: Data)]
+            var bytes: [Data] = []
             do throws(HelperError) {
                 let reply: HelperReply<ExtractTextResult> = try helper.runBlocking(.extractText, args: args, principals: engine,
                                                                                     places: HelperTargets(targets: [place]), network: .none)
                 defer { reply.finish() }
-                guard reply.files.count == expected.count else { throw HelperError.failed("the helper listed other files than the members") }
-                read = reply.result.members
-                var bytes: [(file: HelperOutFile, bytes: Data)] = []
-                for file in reply.files { bytes.append((file, try reply.read(file, limit: limits.bytes))) }
-                files = bytes
+                // Exactly the entries asked for, in archive order; each out file's listed size is the directory's before a
+                // byte of it is read (fix round 1), and it is read only to that size.
+                guard reply.files.count == expected.count, reply.result.members == expected.map(\.name) else {
+                    throw HelperError.failed("the helper read other members than asked")
+                }
+                for (i, entry) in expected.enumerated() {
+                    guard let file = reply.files.first(where: { $0.name == "m\(i)" }), file.size == entry.uncompressedSize else {
+                        throw HelperError.failed("the helper's member \(i) is not the declared size")
+                    }
+                    bytes.append(try reply.read(file, limit: file.size))
+                }
             } catch {
                 throw Self.memberError(error)
             }
-            // Exactly the entries asked for, in archive order, each with the size and CRC-32 the directory declares.
-            guard read == expected.map(\.name) else { throw ArchiveReadError.unreadable }
-            for (i, entry) in expected.enumerated() {
-                guard let got = files.first(where: { $0.file.name == "m\(i)" }), got.bytes.count == entry.uncompressedSize,
-                      EmbeddedContent.crc32(ArraySlice(got.bytes)) == entry.crc else { throw ArchiveReadError.unreadable }
-                result.append((entry.name, got.bytes))
+            // Each with the size and CRC-32 the directory declares.
+            for (entry, data) in zip(expected, bytes) {
+                guard data.count == entry.uncompressedSize, EmbeddedContent.crc32(ArraySlice(data)) == entry.crc else {
+                    throw ArchiveReadError.unreadable
+                }
+                result.append((entry.name, data))
             }
         }
         return result

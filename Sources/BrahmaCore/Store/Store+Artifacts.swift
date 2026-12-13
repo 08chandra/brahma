@@ -395,50 +395,74 @@ extension Store {
 
     /// The engine's re-check of the helper's quiescent copy (spec §6.4.4, §6.4.6), as it streams each listed file into the
     /// staging folder `stagingFd` (`HelperReply.copy`: regular, one link, the listed size and SHA-256). It never trusts the
-    /// helper's verdicts: the result's kind and entry must be the ones the request implies; every name must be valid (one
-    /// name for a file or a glTF set, a relative path for a folder), unique, and none a playlist or an executable type; a
-    /// single file is exactly the entry; a folder holds `index.html`; the per-kind, folder and quota caps hold; and each file
-    /// whose kind is known has first bytes that match its extension (`ArtifactSniffer`). Any mismatch is 4a's refusal.
+    /// helper's verdicts: the result's kind and entry must be the ones the request implies (the entry byte for byte: a
+    /// canonically equal spelling is another name; the entry recorded is the engine's own); every name must be valid (one
+    /// name for a file or a glTF set, a relative path for a folder), unique, none a `.git` in any case, and none a playlist
+    /// or an executable type; a single file is exactly the entry; a folder holds `index.html`; the per-kind, glTF, folder
+    /// (count before any copy, bytes as they add up) and quota caps hold; each file whose kind is known has first bytes that
+    /// match its extension (`ArtifactSniffer`); and a zip container's central directory, read from the staged copy, passes
+    /// the same ratio, size, entry, link and name checks as the helper's (fix round 1: the helper's verdict is not read).
+    /// Any mismatch is 4a's refusal.
     static func recheckStaged(_ reply: HelperReply<StageCopyResult>, args: StageCopyArgs, into stagingFd: Int32) throws -> VerifiedStagedCopy {
         let result = reply.result
         let files = reply.files
         let mismatch = WorkError.invalid(ArtifactSniffer.mismatch(ext: args.mode == .folder ? "html" : args.ext))
         let notStored = WorkError.invalid("the artifact could not be stored")
+        let entry = args.mode == .folder ? "index.html" : args.entry
+        func same(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
         guard let kind = ArtifactKind(rawValue: result.kind) else { throw mismatch }
         switch args.mode {
-        case .folder: guard kind == .html, result.entry == "index.html" else { throw mismatch }
-        case .file, .gltf: guard kind == ArtifactKind.from(ext: args.ext), result.entry == args.entry else { throw mismatch }
+        case .folder: guard kind == .html, same(result.entry, entry) else { throw mismatch }
+        case .file, .gltf: guard kind == ArtifactKind.from(ext: args.ext), same(result.entry, entry) else { throw mismatch }
         case .openapi: throw notStored
         }
-        guard !files.isEmpty, Set(files.map(\.name)).count == files.count, files.contains(where: { $0.name == result.entry }) else {
+        guard !files.isEmpty, Set(files.map(\.name)).count == files.count, files.contains(where: { same($0.name, entry) }) else {
             throw notStored
         }
+        if args.mode != .file, files.count > ArtifactPolicy.maxFiles { throw WorkError.invalid(ArtifactMessages.folderCap) }
         var total: Int64 = 0
         for file in files {
             guard let parts = try? SafeFS.components(file.name) else { throw notStored }
             switch args.mode {
             case .file: guard files.count == 1, parts.count == 1 else { throw notStored }
-            case .gltf: guard parts.count == 1, file.name == result.entry || StageCopyOp.isBareSiblingName(file.name) else { throw notStored }
+            case .gltf: guard parts.count == 1, same(file.name, entry) || StageCopyOp.isBareSiblingName(file.name) else { throw notStored }
             case .folder, .openapi: break
             }
+            if parts.contains(where: { $0.lowercased() == ".git" }) { throw notStored }
             let ext = ArtifactKind.ext(of: file.name)
             if ArtifactKind.playlistExtensions.contains(ext) { throw WorkError.invalid(ArtifactMessages.playlist) }
             if ArtifactKind.executableExtensions.contains(ext) { throw WorkError.invalid(ArtifactMessages.unsupported(ext: ext)) }
+            if ext == "gltf", file.size > StageCopyOp.maxGLTFJSONBytes { throw WorkError.invalid(ArtifactMessages.largeGLTF) }
             let fileKind = ArtifactKind.from(ext: ext)
             let (cap, capMessage) = fileKind == .video ? (Int64(ArtifactPolicy.maxVideoBytes), ArtifactMessages.videoCap)
                 : (Int64(ArtifactPolicy.maxFileBytes), ArtifactMessages.fileCap)
             if Int64(file.size) > cap { throw WorkError.invalid(capMessage) }
             total += Int64(file.size)
             if total > args.remainingQuota { throw WorkError.conflict(ArtifactMessages.quota(usedBytes: ArtifactPolicy.companyQuotaBytes - args.remainingQuota)) }
+            if args.mode != .file, total > Int64(ArtifactPolicy.maxFolderBytes) { throw WorkError.invalid(ArtifactMessages.folderCap) }
+            var archiveRefused = false
+            let inspect: ((Int32) -> Bool)? = ArtifactKind.isZipContainer(ext: ext) ? { fd in
+                archiveRefused = !Self.zipContainerPasses(fd: fd)
+                return !archiveRefused
+            } : nil
             let head: Data
-            do throws(HelperError) { head = try reply.copy(file, into: stagingFd) } catch { throw notStored }
+            do throws(HelperError) { head = try reply.copy(file, into: stagingFd, inspect: inspect) } catch {
+                throw archiveRefused ? WorkError.invalid(ArtifactMessages.archive) : notStored
+            }
             if let fileKind, !ArtifactSniffer.matches(kind: fileKind, ext: ext, head: head) {
                 throw WorkError.invalid(ArtifactSniffer.mismatch(ext: ext))
             }
         }
-        if args.mode != .file, files.count > ArtifactPolicy.maxFiles || total > Int64(ArtifactPolicy.maxFolderBytes) {
-            throw WorkError.invalid(ArtifactMessages.folderCap)
-        }
-        return VerifiedStagedCopy(kind: kind, entryFile: result.entry, bytes: total)
+        return VerifiedStagedCopy(kind: kind, entryFile: entry, bytes: total)
+    }
+
+    /// The staged copy of a zip container (open at `fd`): its central directory claims no more than `ArchiveCaps.maxRatio`
+    /// times its size, nor more than `StageCopyOp.archiveUncompressed` in all or `ArchiveCaps.maxEntries` entries, and holds
+    /// no link and no unsafe name (the helper's `checkContent` rule, run again by the engine on its own copy).
+    static func zipContainerPasses(fd: Int32) -> Bool {
+        let stats: ArchiveStats
+        do { stats = try ArchiveRatio.stats(fd: fd) } catch { return false }
+        return stats.ratio <= Double(ArchiveCaps.maxRatio) && stats.uncompressedBytes <= StageCopyOp.archiveUncompressed
+            && stats.entries <= ArchiveCaps.maxEntries && !stats.hasSymlink && !stats.hasUnsafeName
     }
 }

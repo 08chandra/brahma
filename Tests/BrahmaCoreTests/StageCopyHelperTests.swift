@@ -89,6 +89,104 @@ import Glibc
         #expect(r.stored().isEmpty, "\(r.stored())")
     }
 
+    /// `out/<name>` replaced by `bytes` (created in `out/`, sub-folders made), listed truthfully (size and SHA-256).
+    static func swapOut(_ callDir: URL, _ name: String, _ bytes: Data, response: Data, entry: String? = nil) -> Data {
+        let file = callDir.appending(path: "out/" + name)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: file)
+        try? bytes.write(to: file)
+        let listed = HelperOutFile(name: name, size: bytes.count, sha256: SHA256.hex(bytes))
+        return rewrite(response, files: { files in files.filter { $0.name != name } + [listed] },
+                       result: { r in StageCopyResult(kind: r.kind, entry: entry ?? r.entry, hints: r.hints) })
+    }
+
+    /// Fix round 1 (MUST): a lying helper that copies a zip bomb as the .docx (listed truthfully, every hint fine) is
+    /// refused by the engine's own central-directory check of the staged copy; nothing is published.
+    @Test func forgedZipBombRejectedByEngineRatio() throws {
+        let r = try Rig()
+        let (_, wt) = try r.lease(r.designer)
+        let docx = try Data(contentsOf: try #require(Bundle.module.url(forResource: "sample", withExtension: "docx", subdirectory: "Fixtures/artifacts")))
+        try r.write(docx, "report.docx", in: wt)
+        let bomb = ZipFixture.make([.init(name: "word/document.xml", data: Data(repeating: 65, count: 10_000), claimedUncompressed: 50_000_000)])
+        Self.useTransport(r) { t in
+            t.forge = { op, response, callDir in
+                op == .stageCopy ? Self.swapOut(callDir, "report.docx", bomb, response: response) : response
+            }
+        }
+        #expect(r.refusal(.agent(r.designer.id), "report.docx", base: wt) == ArtifactMessages.archive)
+        #expect(try r.count() == 0)
+        #expect(r.stored().isEmpty, "\(r.stored())")
+    }
+
+    /// Fix round 1: the entry is compared byte for byte (Swift's `==` would take a canonically equivalent NFD spelling),
+    /// and the recorded entry is the engine's own.
+    @Test func forgedNFDEntryRejected() throws {
+        let r = try Rig()
+        let (_, wt) = try r.lease(r.designer)
+        let nfc = "caf\u{E9}.html", nfd = "cafe\u{301}.html"
+        #expect(nfc == nfd && Array(nfc.utf8) != Array(nfd.utf8))
+        try r.write("<h1>x</h1>", nfc, in: wt)
+        Self.useTransport(r) { t in
+            t.forge = { op, response, _ in
+                guard op == .stageCopy else { return response }
+                return Self.rewrite(response, files: { $0.map { HelperOutFile(name: nfd, size: $0.size, sha256: $0.sha256) } },
+                                    result: { StageCopyResult(kind: $0.kind, entry: nfd, hints: $0.hints) })
+            }
+        }
+        #expect(r.refusal(.agent(r.designer.id), nfc, base: wt) == "the file's content doesn't match .html")
+        #expect(try r.count() == 0)
+    }
+
+    /// Fix round 1: a folder copy holding a `.git` entry (any case: APFS folds it) is refused by the engine, which the
+    /// helper should have left out.
+    @Test func forgedGitEntryRejected() throws {
+        for name in [".git/config", ".GIT/config", "sub/.Git/HEAD"] {
+            let r = try Rig()
+            let (_, wt) = try r.lease(r.designer)
+            try r.write("<h1>site</h1>", "site/index.html", in: wt)
+            Self.useTransport(r) { t in
+                t.forge = { op, response, callDir in
+                    op == .stageCopy ? Self.swapOut(callDir, name, Data("x".utf8), response: response) : response
+                }
+            }
+            #expect(r.refusal(.agent(r.designer.id), "site", base: wt) == "the artifact could not be stored", "\(name)")
+            #expect(try r.count() == 0)
+        }
+    }
+
+    /// Fix round 1: a .gltf over 20 MB in the copy is refused by the engine (4a's text), whatever the helper listed.
+    @Test func forgedLargeGLTFRejected() throws {
+        let r = try Rig()
+        let (_, wt) = try r.lease(r.designer)
+        try r.write(#"{"asset":{"version":"2.0"}}"#, "model/chair.gltf", in: wt)
+        let big = Data(#"{"asset":{"version":"2.0"},"x":""#.utf8) + Data(repeating: UInt8(ascii: " "), count: StageCopyOp.maxGLTFJSONBytes)
+            + Data(#""}"#.utf8)
+        Self.useTransport(r) { t in
+            t.forge = { op, response, callDir in
+                op == .stageCopy ? Self.swapOut(callDir, "chair.gltf", big, response: response) : response
+            }
+        }
+        #expect(r.refusal(.agent(r.designer.id), "model/chair.gltf", base: wt) == ArtifactMessages.largeGLTF)
+        #expect(try r.count() == 0)
+    }
+
+    /// Fix round 1: the op leaves `.git` out in any case (APFS is case-insensitive: `.GIT` is the same folder).
+    @Test func opSkipsGitInAnyCase() throws {
+        let root = try tempDir().resolvedForSandbox
+        let site = root.appending(path: "site", directoryHint: .isDirectory)
+        for dir in [".GIT", "sub/.Git"] { try FileManager.default.createDirectory(at: site.appending(path: dir), withIntermediateDirectories: true) }
+        try Data("<h1>x</h1>".utf8).write(to: site.appending(path: "index.html"))
+        try Data("ref".utf8).write(to: site.appending(path: ".GIT/HEAD"))
+        try Data("ref".utf8).write(to: site.appending(path: "sub/.Git/HEAD"))
+        try Data("a".utf8).write(to: site.appending(path: "sub/a.txt"))
+        let dir = try tempDir().resolvedForSandbox
+        try FileManager.default.createDirectory(at: dir.appending(path: "out"), withIntermediateDirectories: true)
+        let (result, files) = StageCopyOp.run(StageCopyArgs(source: site.path, mode: .folder, ext: "", entry: "index.html", remainingQuota: 1 << 30),
+                                              callDir: dir.path)
+        guard case .ok = result else { Issue.record("\(result)"); return }
+        #expect(files.map(\.name).sorted() == ["index.html", "sub/a.txt"], "\(files.map(\.name))")
+    }
+
     /// A helper that cannot be used: the publish is refused with its reason, and nothing is left.
     @Test func failingTransportPublishesNothing() throws {
         let r = try Rig()
