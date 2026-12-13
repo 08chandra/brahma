@@ -41,7 +41,7 @@ struct ShowQueryField: View {
     @State private var text = ""
     @FocusState private var focused: Bool
 
-    static let placeholder = "Search or ask…  ENG-142 · blocked · by @cto · this week · or a question"
+    static let placeholder: Shown = .engine("Search or ask…  ENG-142 · blocked · by @cto · this week · or a question")
 
     private var bar: ShowBarModel { model.showBar }
 
@@ -51,7 +51,7 @@ struct ShowQueryField: View {
             if bar.isOpen, bar.presentation == presentation, bar.kind == .explain, let ref = bar.attachedRef {
                 MonoChip(text: model.companyGate.line("EXPLAIN · " + OpenedRef.kindChip(for: ref)), color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15))
             }
-            TextField(text: $text, prompt: Text(verbatim: Self.placeholder).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)) {
+            TextField(text: $text, prompt: Text(shown: Self.placeholder).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)) {
                 Text("Search or ask")
             }
             .textFieldStyle(.plain)
@@ -149,7 +149,7 @@ struct ShowResultsList: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let error = bar.error {
-                        Text(verbatim: error)
+                        Text(shown: model.companyGate.line(error, max: 400))
                             .font(BrahmaTheme.monoSmall)
                             .foregroundStyle(BrahmaTheme.danger)
                             .padding(BrahmaTheme.spaceS)
@@ -191,7 +191,7 @@ struct ShowResultsList: View {
                 .help(shown: model.companyGate.line(hit.snippet ?? hit.subtitle, max: 1000))
         case .seeAll(let n):
             Button { choose(i) } label: {
-                Text(verbatim: "See all \(n) message results").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                Text(shown: Shown.engine("See all \(n) message results")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             }
             .buttonStyle(.plain)
             .tableRow(index: i, selected: selected, height: BrahmaTheme.denseRowHeight)
@@ -199,7 +199,7 @@ struct ShowResultsList: View {
             Button { choose(i) } label: {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Image(systemName: "arrow.turn.down.left").font(.system(size: 9, weight: .bold))
-                    Text(verbatim: text).font(BrahmaTheme.monoSmall.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                    Text(shown: model.companyGate.line(text)).font(BrahmaTheme.monoSmall.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: BrahmaTheme.spaceS)
                     Text(verbatim: "⇥ WHO · ⌘↩ ASK").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 }
@@ -216,19 +216,19 @@ struct ShowResultsList: View {
 
     private func hitRow(_ hit: ShowHit) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: OpenedRef.kindChip(for: hit.ref))
+            Text(shown: hit.ref.kind.shownChip)
                 .font(BrahmaTheme.monoTiny)
                 .foregroundStyle(BrahmaTheme.text2)
                 .frame(width: 62, alignment: .leading)
-            Text(verbatim: RefStyle.shownCanonical(hit.ref))
+            Text(shown: model.companyGate.line(RefStyle.shownCanonical(hit.ref)))
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(BrahmaTheme.text1)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 150, alignment: .leading)
-            Text(verbatim: hit.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+            Text(shown: model.companyGate.line(hit.title)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
             if !hit.subtitle.isEmpty {
-                Text(verbatim: hit.subtitle).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                Text(shown: model.companyGate.line(hit.subtitle)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -258,8 +258,8 @@ struct OpenedStrip: View {
                         model.sawOpened()
                     } label: {
                         HStack(spacing: 5) {
-                            Text(verbatim: "OPENED · " + opened.kindChip).font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking)
-                            Text(verbatim: opened.title).font(BrahmaTheme.monoTiny).lineLimit(1).truncationMode(.middle)
+                            Text(shown: model.companyGate.line("OPENED · " + opened.kindChip)).font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking)
+                            Text(shown: model.companyGate.line(opened.title, max: 400)).font(BrahmaTheme.monoTiny).lineLimit(1).truncationMode(.middle)
                         }
                         .foregroundStyle(BrahmaTheme.accent)
                         .padding(.horizontal, 6)

@@ -11,6 +11,8 @@ struct CodeView: View {
     var firstLine = 1
     var highlight: LineRange?
     var hasHidden = false
+    /// Plan G12a: the company's gate (from the window's root); each line is gated whole as it is drawn.
+    @Environment(\.displayGate) private var gate
 
     private var gutterWidth: CGFloat {
         let digits = String(firstLine + max(lines.count - 1, 0)).count
@@ -44,13 +46,13 @@ struct CodeView: View {
     private var strip: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             if let highlight {
-                Text(verbatim: highlight.start == highlight.end ? "LINE \(highlight.start)" : "LINES \(highlight.start)–\(highlight.end)")
+                Text(shown: highlight.start == highlight.end ? Shown.engine("LINE \(highlight.start)") : Shown.engine("LINES \(highlight.start)–\(highlight.end)"))
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.accent)
             }
             if hasHidden { WarningChip(label: "Hidden characters") }
             Spacer(minLength: 0)
-            Text(verbatim: "\(lines.count) LINES").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+            Text(shown: Shown.engine("\(lines.count) LINES")).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
         }
         .padding(.horizontal, BrahmaTheme.spaceS)
         .frame(height: BrahmaTheme.denseRowHeight)
@@ -60,12 +62,12 @@ struct CodeView: View {
     private func row(number: Int, spans: [CodeSpan]) -> some View {
         let inRange = highlight.map { number >= $0.start && number <= $0.end } ?? false
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(verbatim: "\(number)")
+            Text(shown: Shown.engine("\(number)"))
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(inRange ? BrahmaTheme.text1 : BrahmaTheme.text2)
                 .frame(width: gutterWidth, alignment: .trailing)
                 .padding(.trailing, BrahmaTheme.spaceS)
-            RefStyle.text(spans)
+            RefStyle.text(spans, gate: gate)
                 .font(BrahmaTheme.mono)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)

@@ -12,6 +12,8 @@ struct StepChips: View {
     /// The answer's note (gated by the model) and who wrote it, when the steps came from a show answer.
     var note: String?
     var from: String?
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
@@ -20,7 +22,7 @@ struct StepChips: View {
                 ForEach(Array(chips.enumerated()), id: \.offset) { i, title in
                     let selected = i == current
                     Button { select(i) } label: {
-                        Text(verbatim: title)
+                        Text(shown: gate.line(title))
                             .font(BrahmaTheme.monoTiny)
                             .foregroundStyle(selected ? BrahmaTheme.text0 : BrahmaTheme.text1)
                             .padding(.horizontal, 6)
@@ -38,8 +40,8 @@ struct StepChips: View {
             }
             if let note, !note.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                    Text(verbatim: "from " + (from ?? "agent")).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
-                    RefStyle.marked(note, color: BrahmaTheme.text1).font(BrahmaTheme.body).lineLimit(2)
+                    Text(shown: gate.line("from " + (from ?? "agent"))).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                    RefStyle.marked(gate.show(note), color: BrahmaTheme.text1).font(BrahmaTheme.body).lineLimit(2)
                 }
             }
         }

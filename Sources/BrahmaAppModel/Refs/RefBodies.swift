@@ -114,6 +114,8 @@ public struct RefRenderContext: Sendable {
 /// `refRead(via:)` row; nothing here runs on the main actor.
 public enum RefBodies {
     public static let unavailableText = "NO LONGER AVAILABLE"
+    /// Plan G12a: as drawn.
+    public static let shownUnavailableText: Shown = .engine("NO LONGER AVAILABLE")
     public static let memoryText = "OPEN THIS IN THE MEMORY BROWSER"
     public static let channelText = "OPEN IN CHAT"
     /// Lines longer than this (UTF-8 bytes) are cut with `…` in `CodeView` (design §4.6).

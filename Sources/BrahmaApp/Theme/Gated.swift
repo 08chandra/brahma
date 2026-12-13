@@ -30,6 +30,11 @@ extension Text {
     }
 }
 
+extension Text {
+    /// Plan G12a: rendered Markdown as its gate passed it (`DisplayGate.markdown`).
+    init(shown: ShownMarkdown) { self.init(shown.attributed) }
+}
+
 /// Plan G12a: the `Shown` modifiers take a `shown:` label, so the display lint can tell a gated argument from a raw one
 /// (`.help(shown: row.titleShown)` against `.help(row.title)`); the unlabelled forms take only a literal (SwiftUI's own).
 extension View {

@@ -117,7 +117,7 @@ struct RefActionHost: ViewModifier {
             .alert("Purged", isPresented: Binding(get: { sheets.purgeReport != nil }, set: { if !$0 { sheets.purgeReport = nil } })) {
                 Button("OK") { sheets.purgeReport = nil }
             } message: {
-                Text(verbatim: Self.reportText(sheets.purgeReport))
+                Text(shown: model.companyGate.show(Self.reportText(sheets.purgeReport)))
             }
     }
 
@@ -183,7 +183,7 @@ struct ShareRefSheet: View {
                 .font(BrahmaTheme.mono)
                 .brahmaField()
             if !isQuote {
-                TextField("Note", text: $note, prompt: Text(verbatim: "A note (optional, \(ShareLimits.noteMax) characters)"), axis: .vertical)
+                TextField("Note", text: $note, prompt: Text(shown: Shown.engine("A note (optional, \(ShareLimits.noteMax) characters)")), axis: .vertical)
                     .lineLimit(2...5)
                     .brahmaField()
             }

@@ -30,13 +30,13 @@ struct FileRequestCardView: View {
                 Spacer(minLength: 0)
             }
             if let card {
-                Text(verbatim: card.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: model.companyGate.line(card.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                     .textSelection(.enabled)
-                Text(verbatim: "from @" + card.requesterHandle.drop { $0 == "@" }).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-                Text(verbatim: card.question).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+                Text(shown: model.companyGate.line("from @" + card.requesterHandle.drop { $0 == "@" })).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                Text(shown: model.companyGate.show(card.question)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let details = card.details, !details.isEmpty {
-                    Text(verbatim: details).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
+                    Text(shown: model.companyGate.show(details)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
                 }
                 if card.status == .pendingOwner {
                     if readOnly || card.withholds {

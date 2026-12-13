@@ -46,7 +46,7 @@ struct ChangesBoardView: View {
         }, content: {
             if changes.rows.isEmpty {
                 if let error = changes.error {
-                    RefUnavailableView(caption: "NOT SHOWN", text: error)
+                    RefUnavailableView(caption: .engine("NOT SHOWN"), text: gate.line(error, max: 400))
                 } else {
                     MonoEmptyState("NO ACTIVE WORKTREES")
                 }

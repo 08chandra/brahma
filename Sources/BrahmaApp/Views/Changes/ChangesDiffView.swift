@@ -192,7 +192,7 @@ struct ChangesDiffView: View {
     @ViewBuilder private var content: some View {
         if let error = model.error {
             // A refusal first: a refused or unverified generation never draws the previous diff, and is never LIVE.
-            RefUnavailableView(caption: "NOT SHOWN", text: error)
+            RefUnavailableView(caption: .engine("NOT SHOWN"), text: app.companyGate.line(error, max: 400))
         } else if let diff = model.diff, let snapshot = model.snapshot {
             if model.files.isEmpty {
                 MonoEmptyState("NO CHANGES", detail: snapshot.target == "worktree" ? "Nothing differs in the worktree yet." : "Nothing differs between these revisions.")
@@ -758,6 +758,8 @@ struct DiffLineView: View {
     var wraps = false
     var isStop = false
     @State private var hovered = false
+    /// Plan G12a: the company's gate (from the window's root), for the line's text.
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -782,13 +784,13 @@ struct DiffLineView: View {
 
     @ViewBuilder private var code: some View {
         if wraps {
-            RefStyle.text(spans)
+            RefStyle.text(spans, gate: gate)
                 .font(BrahmaTheme.mono)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            RefStyle.text(spans)
+            RefStyle.text(spans, gate: gate)
                 .font(BrahmaTheme.mono)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)

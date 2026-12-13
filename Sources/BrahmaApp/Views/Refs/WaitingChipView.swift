@@ -6,11 +6,13 @@ import BrahmaAppModel
 struct WaitingChipView: View {
     let chip: WaitingChip
     let cancel: () -> Void
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         HStack(spacing: 5) {
             ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
-            Text(verbatim: chip.text)
+            Text(shown: gate.line(chip.text, max: 400))
                 .font(BrahmaTheme.monoTiny)
                 .foregroundStyle(BrahmaTheme.text1)
                 .lineLimit(1)

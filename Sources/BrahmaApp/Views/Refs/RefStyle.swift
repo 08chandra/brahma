@@ -31,24 +31,24 @@ enum RefStyle {
         }
     }
 
-    /// One line of spans as a single `Text`: each span verbatim in its token color, a hidden-character marker (`⟦U+202E⟧`) in
-    /// `warning`. An empty line keeps its height.
-    static func text(_ spans: [CodeSpan], plain: Color? = nil) -> Text {
-        guard !spans.isEmpty else { return Text(verbatim: " ") }
-        return spans.reduce(Text(verbatim: "")) { acc, s in
-            acc + Text(verbatim: s.text).foregroundStyle(s.hidden ? BrahmaTheme.warning : (plain ?? token(s.kind)))
+    /// One line of spans as a single `Text`: each span in its token color, a hidden-character marker (`⟦U+202E⟧`) in
+    /// `warning`. Plan G12a: the line's text is gated whole (`DisplayGate.runs`); a line holding a value is drawn withheld. An
+    /// empty line keeps its height.
+    static func text(_ spans: [CodeSpan], gate: DisplayGate, plain: Color? = nil) -> Text {
+        guard !spans.isEmpty else { return Text(shown: .engine(" ")) }
+        guard let runs = gate.runs(spans.map(\.text)) else { return Text(shown: .withheldLine).foregroundStyle(BrahmaTheme.text2) }
+        return zip(spans, runs).reduce(Text(shown: .empty)) { acc, pair in
+            acc + Text(shown: pair.1).foregroundStyle(pair.0.hidden ? BrahmaTheme.warning : (plain ?? token(pair.0.kind)))
         }
     }
 
-    /// Agent-written text verbatim, every line through `InvisibleMarkers` (bidi controls, zero-width and other format characters
-    /// as `warning` markers), never Markdown, never a link.
-    static func marked(_ text: String, color: Color = BrahmaTheme.text0) -> Text {
-        var out = Text(verbatim: "")
-        for (i, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-            if i > 0 { out = out + Text(verbatim: "\n") }
-            out = out + Self.text(InvisibleMarkers.mark(String(line)).spans, plain: color)
+    /// Agent-written text as the gate drew it (every hidden or bidi character its marker, in `warning`), never Markdown, never a
+    /// link. Plan G12a: a `Shown`, cut into its pieces (`Shown.pieces`); withheld, `text2` italic.
+    static func marked(_ shown: Shown, color: Color = BrahmaTheme.text0) -> Text {
+        guard !shown.isWithheld else { return Text(shown: shown).foregroundStyle(BrahmaTheme.text2) }
+        return shown.pieces.reduce(Text(shown: .empty)) { acc, piece in
+            acc + Text(shown: piece.shown).foregroundStyle(piece.kind == .marker ? BrahmaTheme.warning : color)
         }
-        return out
     }
 
     /// A ref as the owner reads it in a list: its canonical through the display pipeline (`TextGate.display`, the form the
@@ -62,13 +62,15 @@ enum RefStyle {
 /// A model chip (`RefChip`) in the status-chip look — the text exactly as the model gated it (not uppercased again); LIVE pulses.
 struct RefChipView: View {
     let chip: RefChip
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let color = RefStyle.tone(chip.tone)
         HStack(spacing: 5) {
             dot(color)
-            Text(verbatim: chip.text)
+            Text(shown: gate.line(chip.text))
                 .font(BrahmaTheme.label)
                 .tracking(BrahmaTheme.labelTracking)
                 .foregroundStyle(color)
@@ -145,16 +147,16 @@ struct FlowLayout: Layout {
 
 /// The engine's refusal or an empty body: a small mono caption over the engine's words (verbatim, never uppercased).
 struct RefUnavailableView: View {
-    var caption = "UNAVAILABLE"
-    let text: String
+    var caption: Shown = .engine("UNAVAILABLE")
+    let text: Shown
 
     var body: some View {
         VStack(spacing: 6) {
-            Text(verbatim: caption)
+            Text(shown: caption)
                 .font(BrahmaTheme.monoSmall.weight(.medium))
                 .tracking(BrahmaTheme.labelTracking)
                 .foregroundStyle(BrahmaTheme.text2)
-            Text(verbatim: text)
+            Text(shown: text)
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(BrahmaTheme.text2.opacity(0.8))
                 .multilineTextAlignment(.center)

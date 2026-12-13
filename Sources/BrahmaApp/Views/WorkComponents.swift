@@ -61,7 +61,7 @@ struct MonoBlock: View {
             // Re-review 2, I-D: hidden and bidi characters as visible markers (deploy commands, alert details, plans). A
             // `Shown` is already marked by its gate.
             Group {
-                if case .shown(let s) = text { Text(shown: s).foregroundStyle(BrahmaTheme.text1) } else { RefStyle.marked(text.string(), color: BrahmaTheme.text1) }
+                if case .shown(let shown) = text { RefStyle.marked(shown, color: BrahmaTheme.text1) } else { text.text().foregroundStyle(BrahmaTheme.text1) }
             }
                 .font(BrahmaTheme.monoSmall)
                 .textSelection(.enabled)

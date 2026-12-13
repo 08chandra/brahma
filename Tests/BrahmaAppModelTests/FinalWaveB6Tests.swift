@@ -525,7 +525,8 @@ import Observation
             let text = try source(file)
             #expect(text.matches(of: helper).count == (file == "InboxView.swift" ? 2 : 1), Comment(rawValue: file))
         }
-        #expect(try source("WorkComponents.swift").contains("RefStyle.marked(text"), "MonoBlock (deploy commands, alert details)")
+        // Plan G12a: MonoBlock draws its gated `Shown` through `RefStyle.marked` (markers in `warning`).
+        #expect(try source("WorkComponents.swift").contains("RefStyle.marked(shown"), "MonoBlock (deploy commands, alert details)")
         let access = try source("AccessCardView.swift")
         #expect(!access.contains("Text(verbatim: row.summary)") && !access.contains("Text(verbatim: details)"), "secret request blocks")
         #expect(!access.contains("value: card.reason"), "the access reason is a marked block, not a grid string")

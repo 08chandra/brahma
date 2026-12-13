@@ -100,8 +100,7 @@
     "Sources\/BrahmaApp\/Views\/DigestView.swift" : 1,
     "Sources\/BrahmaApp\/Views\/Handbook\/KBPageView.swift" : 1,
     "Sources\/BrahmaApp\/Views\/InboxView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/FileBodyView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Refs\/RefBodyView.swift" : 1
+    "Sources\/BrahmaApp\/Views\/Preview\/FileBodyView.swift" : 1
   },
   "themeString" : {
 
@@ -149,16 +148,6 @@
     "Sources\/BrahmaApp\/Views\/Preview\/ModelPreviewView.swift" : 1,
     "Sources\/BrahmaApp\/Views\/Preview\/PreviewPane.swift" : 1,
     "Sources\/BrahmaApp\/Views\/Preview\/TerminalPreviewView.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/Refs\/CodeView.swift" : 3,
-    "Sources\/BrahmaApp\/Views\/Refs\/DiffView.swift" : 5,
-    "Sources\/BrahmaApp\/Views\/Refs\/FileRequestCardView.swift" : 4,
-    "Sources\/BrahmaApp\/Views\/Refs\/RefBodyView.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/Refs\/RefContextMenu.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/Refs\/RefStyle.swift" : 4,
-    "Sources\/BrahmaApp\/Views\/Refs\/RequestFileSheet.swift" : 3,
-    "Sources\/BrahmaApp\/Views\/Refs\/ShowBar.swift" : 10,
-    "Sources\/BrahmaApp\/Views\/Refs\/StepChips.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/Refs\/WaitingChipView.swift" : 1,
     "Sources\/BrahmaApp\/Views\/StartupErrorView.swift" : 1,
     "Sources\/BrahmaApp\/Views\/StoragePanel.swift" : 3
   }

@@ -115,7 +115,7 @@ struct AnswerClaimsView: View {
             }
             ForEach(Array(cited.enumerated()), id: \.offset) { _, claim in
                 VStack(alignment: .leading, spacing: 3) {
-                    RefStyle.marked(claim.text).font(BrahmaTheme.bodyLarge).textSelection(.enabled)
+                    RefStyle.marked(gate.show(claim.text)).font(BrahmaTheme.bodyLarge).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     if !claim.cites.isEmpty {
                         HStack(spacing: BrahmaTheme.spaceXS) {
@@ -133,7 +133,7 @@ struct AnswerClaimsView: View {
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.warning)
                 ForEach(Array(uncited.enumerated()), id: \.offset) { _, claim in
-                    RefStyle.marked(claim.text, color: BrahmaTheme.text1).font(BrahmaTheme.body)
+                    RefStyle.marked(gate.show(claim.text), color: BrahmaTheme.text1).font(BrahmaTheme.body)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, BrahmaTheme.spaceS)
                         .overlay(alignment: .leading) { Rectangle().fill(BrahmaTheme.warning).frame(width: 2) }
@@ -146,7 +146,7 @@ struct AnswerClaimsView: View {
                     HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
                         RefLinkChip(label: gate.line("[\(i + 1)] " + label(i), max: 400)) { open?(ref) }
                         if refNotes.indices.contains(i), let note = refNotes[i] {
-                            RefStyle.marked(note, color: BrahmaTheme.text1).font(BrahmaTheme.body).lineLimit(2)
+                            RefStyle.marked(gate.show(note), color: BrahmaTheme.text1).font(BrahmaTheme.body).lineLimit(2)
                         }
                         Spacer(minLength: 0)
                     }

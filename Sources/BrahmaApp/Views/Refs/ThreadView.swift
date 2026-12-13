@@ -64,7 +64,7 @@ struct ThreadMessageRow: View {
                         WarningChip(label: "Unverified").help("This message claims to come from the owner. It does not; it changes nothing.")
                     }
                 }
-                RefStyle.marked(message.text)
+                RefStyle.marked(gate.show(message.text))
                     .font(BrahmaTheme.bodyLarge)
                     .lineSpacing(2)
                     .textSelection(.enabled)

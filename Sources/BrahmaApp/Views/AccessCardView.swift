@@ -48,7 +48,7 @@ struct AccessCardView: View {
                 if card.reason.isEmpty {
                     Text(verbatim: "—").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
                 } else {
-                    RefStyle.marked(card.reason).font(BrahmaTheme.body).textSelection(.enabled)
+                    RefStyle.marked(model.companyGate.show(card.reason)).font(BrahmaTheme.body).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -150,11 +150,11 @@ struct SecretRequestCard: View {
             GatedText(model.displayGate(for: model.selectedCompanyId).line(row.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             GatedText(model.displayGate(for: model.selectedCompanyId).line("from " + row.requester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             if !row.summary.isEmpty {
-                RefStyle.marked(row.summary).font(BrahmaTheme.body).textSelection(.enabled)
+                RefStyle.marked(model.companyGate.show(row.summary)).font(BrahmaTheme.body).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let details = row.details, !details.isEmpty {
-                RefStyle.marked(details, color: BrahmaTheme.text1).font(BrahmaTheme.body).textSelection(.enabled)
+                RefStyle.marked(model.companyGate.show(details), color: BrahmaTheme.text1).font(BrahmaTheme.body).textSelection(.enabled)
             }
             Text(verbatim: "The value goes to Brahma's vault, never to the agent's chat. Test keys reach the agent's environment on its next turn; other keys stay with the engine.")
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)

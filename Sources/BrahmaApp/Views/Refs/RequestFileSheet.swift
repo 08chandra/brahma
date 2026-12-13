@@ -22,7 +22,7 @@ struct RequestFileSheet: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 CapsLabel("Request a file", font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
-                Text(verbatim: "@" + handle).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: model.companyGate.line("@" + handle)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
             }
             TextField("What you need", text: $text, prompt: Text(verbatim: "What file do you need, and why?"), axis: .vertical)
                 .lineLimit(3...8)
@@ -31,14 +31,14 @@ struct RequestFileSheet: View {
                 CapsLabel("For item")
                 Picker("For item", selection: $itemKey) {
                     Text(verbatim: "None").tag("")
-                    ForEach(openItems, id: \.id) { i in Text(verbatim: i.key).tag(i.key) }
+                    ForEach(openItems, id: \.id) { i in Text(shown: model.companyGate.line(i.key)).tag(i.key) }
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .controlSize(.small)
                 .fixedSize()
                 Spacer()
-                Text(verbatim: "\(text.count)/\(FileAskLimits.descriptionMax)")
+                Text(shown: Shown.engine("\(text.count)/\(FileAskLimits.descriptionMax)"))
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(tooLong ? BrahmaTheme.danger : BrahmaTheme.text2)
             }

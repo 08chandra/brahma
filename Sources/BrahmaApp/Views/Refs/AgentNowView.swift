@@ -30,7 +30,7 @@ struct AgentNowView: View {
                     // Fix round 1 (I-1): the model's verified diff with the model's chips; a refused diff shows the refusal.
                     if !now.liveChips.isEmpty { RefChipRow(chips: now.liveChips) }
                     if let refusal = shown.liveRefusal {
-                        RefUnavailableView(caption: "NOT SHOWN", text: refusal.text).frame(height: 80)
+                        RefUnavailableView(caption: .engine("NOT SHOWN"), text: refusal).frame(height: 80)
                     } else if let diff = now.liveDiff {
                         DiffView(diff: diff, gate: model.companyGate, updatedText: "updated just now")
                             .frame(height: 260)

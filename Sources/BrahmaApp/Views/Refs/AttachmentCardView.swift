@@ -66,7 +66,7 @@ struct AttachmentCardView: View {
         case .code(let lines):
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(Array(lines.prefix(AttachmentCards.previewLines).enumerated()), id: \.offset) { _, spans in
-                    RefStyle.text(spans).font(BrahmaTheme.monoSmall).lineLimit(1).truncationMode(.tail)
+                    RefStyle.text(spans, gate: gate).font(BrahmaTheme.monoSmall).lineLimit(1).truncationMode(.tail)
                 }
             }
             .padding(BrahmaTheme.spaceXS)
@@ -108,7 +108,7 @@ struct AttachmentCardView: View {
                     if !duration.isEmpty { Text(shown: gate.line(duration)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2) }
                 }
                 if let lastFailing, !lastFailing.isEmpty {
-                    RefStyle.marked(lastFailing, color: BrahmaTheme.danger).font(BrahmaTheme.monoSmall).lineLimit(1)
+                    RefStyle.marked(gate.show(lastFailing), color: BrahmaTheme.danger).font(BrahmaTheme.monoSmall).lineLimit(1)
                 }
             }
         case .agent(let state):

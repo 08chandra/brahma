@@ -95,7 +95,7 @@ struct RefBodyView: View {
             if text == "LOADING" {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                RefUnavailableView(text: text)
+                RefUnavailableView(text: model.companyGate.line(text, max: 400))
             }
         }
     }
@@ -135,7 +135,7 @@ struct RefHeaderView: View {
                 actions
             }
             if !header.subtitle.isEmpty {
-                Text(verbatim: header.subtitle).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1).truncationMode(.middle)
+                Text(shown: model.companyGate.line(header.subtitle, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1).truncationMode(.middle)
             }
             if !header.chips.isEmpty { RefChipRow(chips: header.chips) }
         }
@@ -221,21 +221,23 @@ struct OriginalText: Identifiable {
 private struct OriginalSheet: View {
     let original: OriginalText
     @Environment(\.dismiss) private var dismiss
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack {
                 CapsLabel("Original", font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
-                Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(original.data.count), countStyle: .file))
+                Text(shown: Shown.engine("\(EngineToken.byteCount(Int64(original.data.count)))"))
                     .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 Spacer()
                 Button("Done") { dismiss() }.buttonStyle(.brahma)
             }
             if original.data.prefix(8192).contains(0) {
-                RefUnavailableView(caption: "BINARY", text: "Save it with Save As… to open it in another app.")
+                RefUnavailableView(caption: .engine("BINARY"), text: .engine("Save it with Save As… to open it in another app."))
             } else {
                 ScrollView {
-                    RefStyle.marked(String(decoding: original.data.prefix(OriginalText.maxShown), as: UTF8.self))
+                    RefStyle.marked(gate.show(String(decoding: original.data.prefix(OriginalText.maxShown), as: UTF8.self)))
                         .font(BrahmaTheme.monoSmall)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -306,7 +308,7 @@ private struct ItemRefBody: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else if loaded {
-                RefUnavailableView(text: RefBodies.unavailableText)
+                RefUnavailableView(text: RefBodies.shownUnavailableText)
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -408,7 +410,7 @@ private struct KBRefBody: View {
             .background(BrahmaTheme.bg2)
             Hairline()
             ScrollView {
-                Text(SafeMarkdown.renderPrechecked(picked?.markdown ?? markdown))
+                Text(shown: model.companyGate.markdown(SafeMarkdown.renderPrechecked(picked?.markdown ?? markdown)))
                     .font(BrahmaTheme.bodyLarge)
                     .foregroundStyle(BrahmaTheme.text0)
                     .textSelection(.enabled)
@@ -477,7 +479,7 @@ private struct ReleaseRefBody: View {
             if let row = model.refReleaseRow(ref: ref) {
                 ReleaseInspector(model: model, row: row)
             } else {
-                RefUnavailableView(text: RefBodies.unavailableText)
+                RefUnavailableView(text: RefBodies.shownUnavailableText)
             }
             Hairline()
             HStack {

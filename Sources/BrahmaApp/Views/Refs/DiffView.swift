@@ -45,19 +45,19 @@ struct DiffView: View {
 
     private var header: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: diff.statLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+            Text(shown: gate.line(diff.statLine)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
             ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in RefChipView(chip: chip) }
             if diff.truncated {
-                Text(verbatim: "cut at \(DiffModel.defaultMaxLines) lines").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                Text(shown: Shown.engine("cut at \(DiffModel.defaultMaxLines) lines")).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
             }
             Spacer(minLength: 0)
             if let updatedAt {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    Text(verbatim: "updated \(max(0, Int(ctx.date.timeIntervalSince(updatedAt)))) s ago")
+                    Text(shown: Shown.engine("updated \(max(0, Int(ctx.date.timeIntervalSince(updatedAt)))) s ago"))
                         .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 }
             } else if let updatedText {
-                Text(verbatim: updatedText).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                Text(shown: gate.line(updatedText)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
             }
         }
         .padding(.horizontal, BrahmaTheme.spaceS)
@@ -73,7 +73,7 @@ struct DiffView: View {
                 ForEach(Array(diff.files.enumerated()), id: \.offset) { i, file in
                     Button { jump = "file-\(i)" } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: file.displayPath)
+                            Text(shown: gate.line(file.displayPath, max: 400))
                                 .font(BrahmaTheme.monoSmall)
                                 .foregroundStyle(BrahmaTheme.text0)
                                 .lineLimit(1)

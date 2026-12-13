@@ -101,7 +101,7 @@ struct DiffThreadPopover: View {
                             Spacer(minLength: 0)
                         }
                         if !c.text.isEmpty {
-                            RefStyle.marked(c.text)
+                            RefStyle.marked(gate.show(c.text))
                                 .font(BrahmaTheme.body)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)

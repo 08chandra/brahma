@@ -38,6 +38,34 @@ public struct Shown: Sendable, Hashable {
     /// G7b: the first `max` grapheme clusters of the drawn text, the last one `…` when cut: a pure prefix of text the gate
     /// passed (every stretch of it is a stretch of the whole), so the cut shows nothing the whole did not. The map fits labels
     /// with it.
+    /// Plan G12a: the drawn text cut into pieces for styling (a line break, a `⟦U+XXXX⟧` marker the gate drew, plain text
+    /// between): each piece a stretch of text the gate passed (as `clipped`), so no piece shows what the whole did not. A
+    /// withheld text is one piece.
+    public var pieces: [ShownPiece] {
+        guard !isWithheld else { return [ShownPiece(shown: self, kind: .plain)] }
+        var out: [ShownPiece] = []
+        var plain = ""
+        func flush() { if !plain.isEmpty { out.append(ShownPiece(shown: Shown(text: plain, isWithheld: false), kind: .plain)); plain = "" } }
+        var rest = Substring(text)
+        while let c = rest.first {
+            if c == "\n" {
+                flush()
+                out.append(ShownPiece(shown: Shown(text: "\n", isWithheld: false), kind: .lineBreak))
+                rest = rest.dropFirst()
+            } else if c == "\u{27E6}", let end = rest.firstIndex(of: "\u{27E7}"),
+                      rest[rest.index(after: rest.startIndex)..<end].hasPrefix("U+") {
+                flush()
+                out.append(ShownPiece(shown: Shown(text: String(rest[...end]), isWithheld: false), kind: .marker))
+                rest = rest[rest.index(after: end)...]
+            } else {
+                plain.append(c)
+                rest = rest.dropFirst()
+            }
+        }
+        flush()
+        return out
+    }
+
     public func clipped(_ max: Int) -> Shown {
         let max = Swift.max(1, max)
         guard text.count > max else { return self }
@@ -224,6 +252,27 @@ public struct DisplayGate: Sendable, Equatable {
         return RedactedDraft(text: text, placeholders: RedactedDraft.remaining(in: text), heldValue: true)
     }
 
+    // MARK: Styled text (Plan G12a)
+
+    /// Rendered Markdown (`SafeMarkdown`'s output) as drawn: its characters gated whole (`holds`); one holding a value, or the
+    /// values not read, is `RefBodies.withheldText`, italic.
+    public func markdown(_ rendered: AttributedString) -> ShownMarkdown {
+        guard !holds(String(rendered.characters)) else {
+            var out = AttributedString(RefBodies.withheldText)
+            out.inlinePresentationIntent = .emphasized
+            return ShownMarkdown(attributed: out, isWithheld: true)
+        }
+        return ShownMarkdown(attributed: rendered, isWithheld: false)
+    }
+
+    /// One drawn line made of styled runs (highlighter tokens, ANSI runs): the runs' joined text is gated whole, as one line
+    /// (`holds`), and each run is drawn as written (a hidden or bidi character its marker); nil when the line holds a value
+    /// or the values are not read (the caller draws `Shown.withheldLine`).
+    public func runs(_ texts: [String]) -> [Shown]? {
+        guard !holds(texts.joined()) else { return nil }
+        return texts.map { Shown(text: InvisibleMarkers.marked($0), isWithheld: false) }
+    }
+
     // MARK: Tokens
 
     private static let tokenLock = NSLock()
@@ -347,5 +396,31 @@ public struct RedactedDraft: Sendable, Equatable {
     /// The refusal while `placeholders` remain (engine words and the placeholders, which carry names, never values).
     public static func refusal(_ placeholders: [String]) -> String {
         "Remove or replace \(placeholders.joined(separator: ", ")) before saving: the stored value is never put back."
+    }
+}
+
+/// Plan G12a: a piece of a `Shown` (`Shown.pieces`), for a view that styles markers or line breaks on their own.
+public struct ShownPiece: Sendable, Hashable {
+    public enum Kind: Sendable, Hashable { case plain, marker, lineBreak }
+    public let shown: Shown
+    public let kind: Kind
+}
+
+/// Plan G12a: rendered Markdown a view may draw (`DisplayGate.markdown`): made only by a gate, from the rendered characters.
+public struct ShownMarkdown: Sendable, Hashable {
+    public let attributed: AttributedString
+    public let isWithheld: Bool
+
+    fileprivate init(attributed: AttributedString, isWithheld: Bool) {
+        self.attributed = attributed
+        self.isWithheld = isWithheld
+    }
+
+    /// The same text with `transform` applied to its runs' attributes (a view's colors); the characters are never changed.
+    public func styled(_ transform: (inout AttributedString, Range<AttributedString.Index>, AttributeContainer) -> Void) -> ShownMarkdown {
+        var out = attributed
+        for run in attributed.runs { transform(&out, run.range, run.attributes) }
+        guard String(out.characters) == String(attributed.characters) else { return self }
+        return ShownMarkdown(attributed: out, isWithheld: isWithheld)
     }
 }

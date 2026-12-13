@@ -99,9 +99,9 @@ struct ArtifactPreviewView: View {
                 CodeView(lines: lines, firstLine: firstLine, highlight: highlight, hasHidden: hasHidden)
             case .unavailable(let text):
                 // The engine's words, already through the gate (`RefBodies`).
-                RefUnavailableView(text: text)
+                RefUnavailableView(text: model.displayGate(for: artifact.companyId).line(text, max: 400))
             default:
-                RefUnavailableView(text: RefBodies.unavailableText)
+                RefUnavailableView(text: RefBodies.shownUnavailableText)
             }
         } else {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
