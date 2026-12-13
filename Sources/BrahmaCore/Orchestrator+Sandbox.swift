@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// What the engine needs from the owner's machine to compute sandbox scopes: the owner's home (protected paths), the Darwin
 /// per-user temp dir xcrun writes, and the shell the agent's Bash prefix execs. Tests pass their own.
@@ -45,8 +46,8 @@ public struct SandboxEnvironment: Sendable {
                                   shell: ShellPrefix.shell(), claudeTmpRoot: defaultClaudeTmpRoot)
     }
 
-    /// `/private/tmp/b-<uid>`: the root of every sandboxed agent's private Claude temp directory, in every company.
-    public static var defaultClaudeTmpRoot: URL { URL(fileURLWithPath: "/private/tmp/b-\(getuid())", isDirectory: false) }
+    /// `/private/tmp/b-<uid>` (`SandboxBaseline.defaultClaudeTmpRoot`).
+    public static var defaultClaudeTmpRoot: URL { SandboxBaseline.defaultClaudeTmpRoot }
 }
 
 /// A sandboxed turn's prepared places.
@@ -100,7 +101,7 @@ extension Orchestrator {
         if own.isEmpty {
             extensionPlaces.append(reviewDir)
         } else {
-            for name in SandboxPath.entries(reviewDir.resolvedForSandbox.path) where !own.contains("\(ExtensionLibrary.reviewDir)/\(name)") {
+            for name in try SandboxScope.listedEntries(reviewDir.resolvedForSandbox.path) where !own.contains(where: { PathBytes.equal($0, "\(ExtensionLibrary.reviewDir)/\(name)") }) {
                 extensionPlaces.append(reviewDir.appending(path: name))
             }
         }
@@ -162,7 +163,7 @@ extension Orchestrator {
                                           && Column("status") == AskStatus.pendingOwner.rawValue
                                           && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
                 if open == 0 {
-                    try EngineAlerts.raise(store: store, db: db, text: text, now: now, reason: reason, companyId: company.id)
+                    try EngineAlerts.raise(store: store, db: db, text: text, now: now, reason: reason, scope: .company(company.id))
                 } else {
                     try ActivityEvent(companyId: company.id, agentId: agent.id, turnId: nil, kind: .error, text: try store.redact(text),
                                       createdAt: now).insert(db)
@@ -190,7 +191,7 @@ extension Orchestrator {
             throw SandboxRefusal(reason: "cannot see sandboxed processes on this Mac (the containment self-test failed), so no "
                                  + "sandboxed turn starts")
         }
-        let store = self.store, paths = self.paths, mcp = mcpExecutable
+        let store = self.store, paths = self.paths, mcp = mcpExecutable, engineGit = self.engineGit
         let others = try store.companies().filter { $0.id != company.id }.map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false) }
         let layout = SandboxLayout(paths: paths, company: company, agentHandle: agent.name, trialRoot: trialRoot)
         let now = clock()
@@ -216,7 +217,7 @@ extension Orchestrator {
                 let prefix = try ShellPrefix.write(layout: layout, paths: paths, shell: env.shell, keepNames: keep,
                                                    mcpServer: ShellPrefix.MCPServer(executable: mcp, database: paths.database.path,
                                                                                     companyId: company.id, agentId: agent.id,
-                                                                                    ownerHome: env.userHome.path))
+                                                                                    ownerHome: env.userHome.path, git: engineGit))
                 // The owner's grants that apply to this turn (Task 9). A read path that no longer is what was approved (a link,
                 // an alias or a file is where the directory was) is revoked and the owner told; one that is missing for now or
                 // newly overlaps a protected place is only left out of this turn. The turn runs either way.
@@ -330,12 +331,17 @@ extension Orchestrator {
         }
         let ws = layout.workspace.resolvedForSandbox
         let roots = [layout.workspace, ws]
-        // `path` as a path under the resolved workspace, whichever spelling reported it.
+        // `path` as a path under the resolved workspace, whichever spelling reported it. By bytes: the first `base` bytes of
+        // `path`, case-folded, are `base`, and the rest is `path`'s own spelling (a Character count is off by one when the `/`
+        // after the root is fused with a combining mark; a case fold that changes the byte length matches nothing).
+        let bytes = Array(path.utf8)
         guard let relative = roots.lazy.compactMap({ root -> String? in
-            let base = SandboxPath.key(root.path) + "/", p = SandboxPath.key(path)
-            return p.hasPrefix(base) ? String(path.dropFirst(base.count)) : nil
+            let base = Array((PathBytes.trimmingTrailingSlashes(SandboxPath.key(root.path)) + "/").utf8)
+            guard bytes.count > base.count,
+                  SandboxPath.key(String(decoding: bytes[..<base.count], as: UTF8.self)).utf8.elementsEqual(base) else { return nil }
+            return String(decoding: bytes[base.count...], as: UTF8.self)
         }).first else { return false }
-        guard own.contains(where: { relative == $0 || relative.hasPrefix($0 + "/") }) else { return false }
+        guard own.contains(where: { PathBytes.equal(relative, $0) || PathBytes.hasPrefix(relative, dir: $0) }) else { return false }
         let target = ws.appending(path: relative)
         let removal: EngineFiles.Removal?
         switch SandboxPath.kind(target.path) {

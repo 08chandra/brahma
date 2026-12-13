@@ -4,14 +4,16 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// A backend preview (Plan 4a Task 5): L's web start (`WebAdapter.startServer`: build, server, readiness, loopback-only), then
 /// the surface's smoke requests, each once with its own `requestTimeout`, against the preview's own origin: always
 /// `http://127.0.0.1:<c.port>`, the engine's port, which L's start verified listens on the loopback only (fix round 1, I1).
 /// When the surface's URL names another port (a literal port), no smoke request is sent at all (`ownPortOnly`): the engine
 /// runs unsandboxed, and agent-chosen methods, paths and bodies must never reach another local service. A request whose path
-/// would leave the origin is never sent, and a redirect is the answer (`HTTPProbing` follows none). A request is ok when it got a status, and that status is
-/// its `expectStatus`, or below 400 when it has none. The result is `running` with `"<ok>/<n> smoke requests ok"`; the
+/// would leave the origin is never sent, and a redirect is the answer (the helper's `LoopbackHTTP` follows none). Plan S Task
+/// S9: all of a start's (or demo's) requests go in one `brahma-helper` call to that port only (`PreviewLoopback`). A request
+/// is ok when it got a status, and that status is its `expectStatus`, or below 400 when it has none. The result is `running` with `"<ok>/<n> smoke requests ok"`; the
 /// requests run again on every start (so every restart) and for every `demo`.
 ///
 /// URLs, response bodies and errors are agent-controlled text: each result keeps at most `SmokeRequest.bodyKept` characters
@@ -47,9 +49,7 @@ public struct BackendAdapter: PreviewAdapter {
             Self.removeOpenAPICopy(c)
             return PreviewUpdate(status: .failed, message: Self.foreignPort)
         }
-        var routed = deps
-        routed.sandbox = deps.runner(for: c)
-        var update = await WebAdapter.startServer(c, deps: routed, onSpawn: c.onSpawn)
+        var update = await WebAdapter.startServer(c, deps: deps, onSpawn: c.onSpawn)
         guard update.status == .running, let resolved = update.resolvedURL else {
             Self.removeOpenAPICopy(c)
             return update
@@ -58,16 +58,16 @@ public struct BackendAdapter: PreviewAdapter {
         if !c.surface.smoke.isEmpty {
             guard let base = Self.origin(resolvedURL: resolved, port: c.port) else {
                 notes.append(Self.ownPortOnly)
-                if let refusal = Self.copyOpenAPI(c) { notes.append(refusal) }
+                if let refusal = await Self.copyOpenAPI(c, helper: deps.helper) { notes.append(refusal) }
                 update.message = notes.joined(separator: "; ")
                 return update
             }
-            let results = await Self.smoke(c, base: base, http: deps.http)
+            let results = await Self.smoke(c, base: base, deps: deps, group: update.process)
             if Task.isCancelled { return PreviewUpdate(status: .stopped, message: nil, process: update.process) }
             update.smokeResults = results
             notes.append(Self.summary(results))
         }
-        if let refusal = Self.copyOpenAPI(c) { notes.append(refusal) }
+        if let refusal = await Self.copyOpenAPI(c, helper: deps.helper) { notes.append(refusal) }
         update.message = notes.isEmpty ? nil : notes.joined(separator: "; ")
         return update
     }
@@ -85,7 +85,7 @@ public struct BackendAdapter: PreviewAdapter {
         guard let base = Self.origin(resolvedURL: resolved, port: c.port) else {
             return DemoCapture(ok: false, line: "\(name): \(Self.ownPortOnly)")
         }
-        let results = await Self.smoke(c, base: base, http: deps.http)
+        let results = await Self.smoke(c, base: base, deps: deps, group: PreviewLoopback.provenGroup(state))
         return DemoCapture(ok: results.allSatisfy(\.ok), line: "\(name): \(Self.summary(results))")
     }
 
@@ -114,37 +114,60 @@ public struct BackendAdapter: PreviewAdapter {
         return URL(string: "http://127.0.0.1:\(port)")
     }
 
-    /// Each request once, in order; cancellation stops before the next one.
-    static func smoke(_ c: PreviewContext, base: URL, http: any HTTPProbing) async -> [SmokeResult] {
-        var results: [SmokeResult] = []
-        for request in c.surface.smoke {
-            if Task.isCancelled { break }
-            results.append(await probe(base: base, request: request, http: http, redactor: c.redactor))
+    /// Every request once, in order, in ONE helper call to the preview's own port (Plan S Task S9, `PreviewLoopback`; B4, B6),
+    /// only once its listener is proved the preview's own (`group`, the server's process group; Ruling S9-R1: otherwise every
+    /// request fails `"refused: …"` and none is sent).
+    /// A request whose path would leave the origin is never sent (`offOrigin`, decided here, before the call). A helper error
+    /// fails every request that was to be sent with `"unavailable (helper: …)"`: never an empty or ok result. Cancelled before
+    /// the call: no request is sent.
+    static func smoke(_ c: PreviewContext, base: URL, deps: PreviewDependencies, group: Int32?) async -> [SmokeResult] {
+        if Task.isCancelled { return [] }
+        let urls = c.surface.smoke.map { request in DeploySmoke.url(base: base, path: request.path).flatMap { $0.user == nil ? $0 : nil } }
+        var sent: [(index: Int, url: URL)] = []
+        for (i, url) in urls.enumerated() { if let url { sent.append((i, url)) } }
+        let requests = sent.map { i, url in
+            let r = c.surface.smoke[i]
+            return LoopbackRequest(method: r.method, path: PreviewLoopback.target(url), body: r.body, timeoutMs: PreviewLoopback.millis(requestTimeout))
         }
-        return results
+        var answers: [Int: Result<LoopbackResponse, PreviewLoopbackError>] = [:]
+        if !requests.isEmpty {
+            do {
+                let responses = try await PreviewLoopback.send(c, deps: deps, group: group, requests)
+                for (k, response) in responses.enumerated() { answers[sent[k].index] = .success(response) }
+            } catch {
+                for s in sent { answers[s.index] = .failure(error) }
+            }
+        }
+        return c.surface.smoke.enumerated().map { i, request in
+            guard let url = urls[i], let answer = answers[i] else {
+                return SmokeResult(url: redacted(Store.flat(request.path, max: 200), c.redactor) ?? "", method: request.method, status: nil,
+                                   millis: 0, bodyPrefix: "", ok: false, error: offOrigin)
+            }
+            return result(request, url: url, answer: answer, redactor: c.redactor)
+        }
     }
 
-    /// One request: ok = `status != nil && (expectStatus.map { $0 == status } ?? status! < 400)`.
-    static func probe(base: URL, request: SmokeRequest, http: any HTTPProbing, redactor: Redactor?) async -> SmokeResult {
-        guard let url = DeploySmoke.url(base: base, path: request.path), url.user == nil else {
-            return SmokeResult(url: redacted(Store.flat(request.path, max: 200), redactor) ?? "", method: request.method, status: nil,
-                               millis: 0, bodyPrefix: "", ok: false, error: offOrigin)
+    /// One request's result: ok = `status != nil && (expectStatus.map { $0 == status } ?? status! < 400)`; a helper error is
+    /// the request's error (`"unavailable (helper: …)"`), never ok.
+    static func result(_ request: SmokeRequest, url: URL, answer: Result<LoopbackResponse, PreviewLoopbackError>, redactor: Redactor?) -> SmokeResult {
+        let response: LoopbackResponse
+        switch answer {
+        case .success(let r): response = r
+        case .failure(let error):
+            return SmokeResult(url: redacted(url.absoluteString, redactor) ?? "", method: request.method, status: nil, millis: 0, bodyPrefix: "",
+                               ok: false, error: redacted(error.description, redactor) ?? "withheld (secrets not loaded)")
         }
-        let started = AwakeTime.now
-        let answer = await http.send(method: request.method, url: url, body: request.body.map { Data($0.utf8) }, timeout: requestTimeout)
-        let elapsed = started.duration(to: AwakeTime.now)
-        let millis = Int(elapsed.components.seconds) * 1000 + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
         let ok: Bool
-        if let status = answer.status { ok = request.expectStatus.map { $0 == status } ?? (status < 400) } else { ok = false }
-        var error = answer.error
-        if error == nil, let status = answer.status, !ok {
+        if let status = response.status { ok = request.expectStatus.map { $0 == status } ?? (status < 400) } else { ok = false }
+        var error = response.error
+        if error == nil, let status = response.status, !ok {
             error = request.expectStatus.map { "expected \($0), got \(status)" } ?? "got \(status)"
-        } else if error == nil, answer.status == nil {
+        } else if error == nil, response.status == nil {
             error = "no response"
         }
-        let body = String(String(decoding: answer.body.prefix(SmokeRequest.bodyKept * 4), as: UTF8.self).prefix(SmokeRequest.bodyKept))
-        return SmokeResult(url: redacted(url.absoluteString, redactor) ?? "", method: request.method, status: answer.status, millis: millis,
-                           bodyPrefix: redacted(body, redactor) ?? "", ok: ok,
+        let body = String(response.bodyPrefix.prefix(SmokeRequest.bodyKept))
+        return SmokeResult(url: redacted(url.absoluteString, redactor) ?? "", method: request.method, status: response.status,
+                           millis: response.millis, bodyPrefix: redacted(body, redactor) ?? "", ok: ok,
                            error: error.map { redacted($0, redactor) ?? "withheld (secrets not loaded)" })
     }
 
@@ -161,12 +184,14 @@ public struct BackendAdapter: PreviewAdapter {
     /// Copies the surface's OpenAPI file to `EngineLayout.previewOpenAPI(name:)`; the refusal message when it cannot (and then
     /// no copy is left), nil when it was copied or the surface has none.
     ///
-    /// The path is resolved (`realpath`) and must lie inside the resolved run. The file is then read by a descriptor walk
-    /// from the resolved run, every part opened with `O_NOFOLLOW` (`EngineFiles.readNoFollow`), and checked on the opened
-    /// descriptor (a regular file, one link, this user's), at most `openapiMaxBytes + 1` bytes: a part swapped for a link
-    /// between the check and the read is refused, never followed. The copy is written by the engine (`EngineFiles.replace`,
-    /// atomic, never through a link) and scrubbed with the context's redactor (removed when it cannot be).
-    static func copyOpenAPI(_ c: PreviewContext) -> String? {
+    /// The path is resolved and must lie inside the resolved run; it is then a verified file `Place` there (a link on the way
+    /// or at it, or anything but a regular file, refuses). Plan S Task S11: the bytes are read by the helper's `stageCopy`
+    /// (`.openapi`: regular, one link, at most `openapiMaxBytes`, opened without following a link), whose one readable place
+    /// is that file. The run is an engine-made export of the commit under the data home, outside every agent's reach, so the
+    /// call's subject is the engine (its places only: the file). The engine reads the quiescent copy (size and SHA-256 as
+    /// listed), writes its own (`EngineFiles.replace`, atomic, never through a link) and scrubs it with the context's
+    /// redactor (removed when it cannot be).
+    static func copyOpenAPI(_ c: PreviewContext, helper: HelperClient) async -> String? {
         let name = c.surface.name
         let logs = ".brahma/preview/logs"
         let copyName = c.layout.previewOpenAPI(name: name).lastPathComponent
@@ -177,11 +202,27 @@ public struct BackendAdapter: PreviewAdapter {
             return openapiRefusal
         }
         guard let relative = c.surface.openapiPath else { return nil }
-        guard PreviewSurface.isRelativePath(relative), let run = realpath(c.run.path),
-              let real = realpath(c.run.appending(path: relative).path), real.hasPrefix(run + "/") else { return refuse() }
-        guard let data = EngineFiles.readNoFollow(URL(fileURLWithPath: real), under: URL(fileURLWithPath: run, isDirectory: true),
-                                                  limit: openapiMaxBytes + 1),
-              data.count <= openapiMaxBytes else { return refuse() }
+        let run = SandboxPath.resolve(c.run.path)
+        let real = SandboxPath.resolve(c.run.appending(path: relative).path)
+        guard PreviewSurface.isRelativePath(relative), PathBytes.hasPrefix(real, dir: run) else { return refuse() }
+        let place: Place
+        do { place = try Place.verify(URL(fileURLWithPath: real), kind: .file, under: URL(fileURLWithPath: run, isDirectory: true)) } catch {
+            return refuse()
+        }
+        let args = StageCopyArgs(source: place.resolvedPath, mode: .openapi, ext: "", entry: "openapi.json", remainingQuota: 0)
+        let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
+        let data: Data
+        do throws(HelperError) {
+            let reply: HelperReply<StageCopyResult> = try await helper.run(.stageCopy, args: args, principals: engine,
+                                                                           places: HelperTargets(targets: [place]), network: .none)
+            defer { reply.finish() }
+            guard reply.files.count == 1, let file = reply.files.first, file.name == args.entry, file.size <= openapiMaxBytes else {
+                return refuse()
+            }
+            data = try reply.read(file, limit: openapiMaxBytes)
+        } catch {
+            return refuse()
+        }
         do {
             _ = try EngineFiles.directory(workspace: c.layout.workspace, logs)
             try EngineFiles.replace(data, workspace: c.layout.workspace, dir: logs, name: copyName)
@@ -191,8 +232,12 @@ public struct BackendAdapter: PreviewAdapter {
         // Scrubbed like every engine-kept output; when it cannot be, the copy is gone (`seal` removed it). A redaction that
         // took it over the limit the app accepts removes it too.
         guard CLIAdapter.seal(c.layout.previewOpenAPI(name: name), redactor: c.redactor, cap: .max).kept else { return openapiWithheld }
-        var st = stat()
-        guard lstat(c.layout.previewOpenAPI(name: name).path, &st) == 0, Int(st.st_size) <= openapiMaxBytes else { return refuse() }
+        do {
+            guard let kept = try EngineFiles.read(workspace: c.layout.workspace, dir: logs, name: copyName, limit: openapiMaxBytes + 1),
+                  kept.count <= openapiMaxBytes else { return refuse() }
+        } catch {
+            return refuse()
+        }
         return nil
     }
 
@@ -200,15 +245,5 @@ public struct BackendAdapter: PreviewAdapter {
     static func removeOpenAPICopy(_ c: PreviewContext) {
         try? EngineFiles.remove(workspace: c.layout.workspace, dir: ".brahma/preview/logs",
                                 name: c.layout.previewOpenAPI(name: c.surface.name).lastPathComponent)
-    }
-
-    private static func realpath(_ path: String) -> String? {
-        #if canImport(Darwin)
-        guard let p = Darwin.realpath(path, nil) else { return nil }
-        #else
-        guard let p = Glibc.realpath(path, nil) else { return nil }
-        #endif
-        defer { free(p) }
-        return String(cString: p)
     }
 }

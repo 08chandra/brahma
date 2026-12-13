@@ -17,9 +17,14 @@ nonisolated(unsafe) var cliTimeZone: TimeZone = .current
 /// `lazySecrets: false` for the engine (`brahma run`): it reloads the secrets in its own Blocking bodies, never through the
 /// CLI's loader (which would read the vault on the Orchestrator actor).
 func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
-    let paths = BrahmaPaths.fromEnvironment()
+    // Ruling S15-R6: the owner's workspaces root canonical (nothing made: a missing one through its nearest existing
+    // ancestor); never in a turn's environment, judged by every variable a turn carries (`OwnerShellGuard.turnVariables`).
+    let environment = ProcessInfo.processInfo.environment
+    let paths = BrahmaPaths.forOwnerCommand(environment: environment)
     // The secret store is chosen before anything else: a refused choice fails the command, never falls back.
     do { try PlatformSecretVault.refuseMemory(try PlatformSecretVault.resolve(paths: paths)) } catch { throw fail("\(error)") }
+    // Plan S step 0: the data home and the workspaces folder are never a source tree; refused before anything is created.
+    if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") { throw fail(why) }
     try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
     let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
     let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
@@ -28,17 +33,32 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
                                                              runningTurnPids: Store.recordedTurnLeaders(paths: paths)))
     cliTimeZone = store.ownerTimeZone()
     // The data home must lie outside every workspace, its private directories 0700 (Task 3).
-    do { try DataHomeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath)) } catch {
+    let workspacePaths: [String]
+    do {
+        workspacePaths = try store.companies().map(\.workspacePath)
+        try DataHomeGuard.validate(paths: paths, workspacePaths: workspacePaths)
+        try SourceTreeGuard.validate(paths: paths, workspacePaths: workspacePaths)
+    } catch {
         throw fail("\(error)")
     }
+    // B9: the tools this command starts (git, claude, tar …) by absolute path, from the safe PATH directories outside every
+    // workspace and the data home, resolved once (`ToolPaths`).
+    ToolPaths.installForEngine(paths: paths, workspacePaths: workspacePaths)
+    // Plan S Task S10: this command's worktree status checks and diffs run in the helper beside this executable (the engine
+    // replaces it with its own, `brahma run`).
+    let tools: ToolPaths?
+    if case .success(let resolved) = ToolPaths.engine() { tools = resolved } else { tools = nil }
+    store.useHelper(Orchestrator.liveHelper(store: store, paths: paths, executable: Bundle.main.executablePath ?? CommandLine.arguments[0],
+                                            companyWorkspaces: workspacePaths, tools: tools,
+                                            log: { FileHandle.standardError.write(Data("brahma: \($0)\n".utf8)) }).1)
     // A data-home directory that is not private is fixed; one that cannot be (a link, a file) is reported, never followed.
     do { try DataHomeGuard.lockDown(paths: paths) } catch {
         FileHandle.standardError.write(Data("brahma: \(safe("\(error)"))\n".utf8))
     }
     // Every write of redactable text fails closed until the redactor has loaded the secrets (`Store.secretsHeld`). The load
     // is lazy: it runs once, non-interactively, on the first redacting write, so read-only commands never touch the vault.
-    // An agent's shell (BRAHMA_AGENT_ID) never reads secret values: its writes keep failing closed.
-    if lazySecrets, ProcessInfo.processInfo.environment["BRAHMA_AGENT_ID"] == nil {
+    // An agent's shell (any turn variable) never reads secret values: its writes keep failing closed.
+    if lazySecrets, !OwnerShellGuard.isTurnEnvironment(environment) {
         store.redactorLoader = { [store] in
             guard let vault = try? cliSecretVault(interactive: false) else { return }
             _ = try? store.reloadRedactorIfNeeded(vault: vault, logFailures: false)

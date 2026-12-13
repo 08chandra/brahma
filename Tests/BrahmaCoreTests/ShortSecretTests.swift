@@ -40,7 +40,7 @@ import GRDB
         }
         // The redactor (what is stored) does the same.
         let r = Redactor()
-        r.install(loaded: ["c:PIN": Redactor.Loaded(name: "PIN", updatedAt: Date(), value: Self.pin, protectShort: true)], failed: [], version: "1:1")
+        try r.install(loaded: ["c:PIN": Redactor.Loaded(name: "PIN", updatedAt: Date(), value: Self.pin, protectShort: true)], failed: [], version: "1:1")
         #expect(r.apply("the pin is \(Self.pin).") == "the pin is [redacted PIN].")
         #expect(r.apply("x\(Self.pin)y stays") == "x\(Self.pin)y stays")
         // Display forms: the search blanks the token; a snippet never shows it.
@@ -163,7 +163,7 @@ import GRDB
         // An agent asks for DOOR_KEY first (a request names a secret that does not exist yet); the owner then stores it protected,
         // and answers the request — the provide must keep the protection.
         _ = try CompanyTools(store: store, companyId: cId, agentId: cf.fx.eng1.id).call(name: "request_secret", arguments: [
-            "name": .string("DOOR_KEY"), "reason": .string("the door")])
+            "name": .string("DOOR_KEY"), "reason": .string("the door")]).text
         let ask = try #require(try store.asks(companyId: cId).last { $0.title == "Secret DOOR_KEY" })
         // The owner protects the short secret.
         try store.setSecret(companyId: cId, name: "DOOR_KEY", value: "zq51", isTest: false, protectShort: true, vault: vault)

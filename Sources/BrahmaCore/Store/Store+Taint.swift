@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// One commit of an agent's lab and the taint state of the turn that first recorded it (Task 10, read by Task 10b).
 public struct LabCommit: Codable, Equatable, Sendable, FetchableRecord, PersistableRecord {
@@ -606,7 +607,7 @@ public enum LabProvenance {
         }
         let packed = packedData.flatMap { $0 }.map { String(decoding: $0, as: UTF8.self) } ?? ""
         if SandboxPath.kind(replace) != .missing, !((try? FileManager.default.contentsOfDirectory(atPath: replace)) ?? ["?"]).isEmpty
-            || packed.contains("refs/replace/") {
+            || PathBytes.contains(packed, "refs/replace/") {
             return .refused("the lab has replace refs")
         }
         return .ok(lab)
@@ -644,9 +645,15 @@ public enum LabProvenance {
             default: throw refuse("\(dir) is not a real directory (a link or a file)")
             }
         }
+        // A directory that cannot be listed could hide a repository: refused, never walked past (spec §6.7).
+        func entries(_ rel: String) throws -> [String] {
+            do { return try SandboxPath.entries(rel.isEmpty ? ws.path : ws.appending(path: rel).path) } catch {
+                throw refuse("\(rel.isEmpty ? "the workspace" : Store.flat(rel, max: 200)) cannot be listed")
+            }
+        }
         var out: [String] = []
         for (dir, suffix) in [(".brahma/labs", ""), (".brahma/ext-try", "/lab")] {
-            for name in SandboxPath.entries(ws.appending(path: dir).path) {
+            for name in try entries(dir) {
                 guard !SandboxPath.isUnsafe(name) else {
                     throw refuse("\(dir)/\(Store.flat(name.debugDescription, max: 120)) has a name Brahma cannot handle safely")
                 }
@@ -659,8 +666,7 @@ public enum LabProvenance {
         var stack = [""]
         var seen = 0
         while let rel = stack.popLast() {
-            let url = rel.isEmpty ? ws : ws.appending(path: rel)
-            let names = SandboxPath.entries(url.path)
+            let names = try entries(rel)
             // A bare repository: HEAD, objects and refs side by side (the known `.git` dirs are never entered).
             if names.contains("HEAD"), names.contains("objects"), names.contains("refs"), !rel.isEmpty {
                 throw refuse("\(Store.flat(rel, max: 200)) is a git repository outside the known layout")
@@ -676,7 +682,7 @@ public enum LabProvenance {
                 if name == ".git" {
                     if knownGitDirs.contains(child), kind == .directory { continue }
                     // An item worktree's `.git` is a pointer file to the main repository's own worktree record.
-                    let parts = child.split(separator: "/")
+                    let parts = PathBytes.components(child)
                     if kind == .file, parts.count == 4, parts[0] == ".brahma", parts[1] == "wt" { continue }
                     throw refuse("\(Store.flat(child, max: 200)) is a git repository outside the known layout")
                 }
@@ -757,7 +763,7 @@ public enum LabProvenance {
                                    + "nothing was cleared")
             }
             try store.recordTaintedLabCommits(shas, now: now)
-            if relative.hasPrefix(".brahma/labs/"), let owner = agents.first(where: { ".brahma/labs/\($0.name)" == relative }) {
+            if PathBytes.hasPrefix(relative, ".brahma/labs/"), let owner = agents.first(where: { PathBytes.equal(".brahma/labs/\($0.name)", relative) }) {
                 _ = try store.recordLabCommits(agentId: owner.id, turnId: nil, shas: shas, tainted: true, now: now)
             }
         }
@@ -780,17 +786,17 @@ public enum LabProvenance {
             n += 1
             if n > limit { return "too many entries" }
             let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey])
-            if values?.isSymbolicLink != false { return String(url.path.dropFirst(dir.path.count)) }
+            if values?.isSymbolicLink != false { return PathBytes.dropping(url.path, prefix: dir.path) ?? url.path }
             if failed.path != nil { break }
         }
-        if let path = failed.path { return "unreadable: " + String(path.dropFirst(dir.path.count)) }
+        if let path = failed.path { return "unreadable: " + (PathBytes.dropping(path, prefix: dir.path) ?? path) }
         return nil
     }
 
     private static func refuse(store: Store, companyId: String, agentId: String, handle: String, why: String, now: Date) -> Outcome {
         try? store.markTainted(agentId: agentId, source: "lab-git: refused", now: now)
         try? EngineAlerts.raise(store: store, text: "@\(handle)'s lab could not be read for provenance (\(Store.flat(why, max: 200))); "
-                                + "its session is treated as tainted.", now: now, reason: alertReason, companyId: companyId)
+                                + "its session is treated as tainted.", now: now, reason: alertReason, scope: .company(companyId))
         return .refused(why)
     }
 }

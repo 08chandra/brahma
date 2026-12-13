@@ -110,7 +110,7 @@ public enum IssueImport {
     /// scheme, host, owner and name lowercased (GitHub's are case-insensitive) and the rest — `issues/<number>` — kept as is.
     /// Anything not of that shape is returned unchanged.
     public static func canonicalOriginURL(_ url: String) -> String {
-        var parts = url.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        var parts = PathBytes.components(url, omittingEmpty: false)
         guard parts.count >= 5, parts[0].hasSuffix(":"), parts[1].isEmpty else { return url }
         for i in [0, 2, 3, 4] { parts[i] = parts[i].lowercased() }
         return parts.joined(separator: "/")

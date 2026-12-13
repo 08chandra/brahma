@@ -33,7 +33,16 @@ import Testing
         var launching: [String] = []
         for name in names where name != "make-app.sh" && name != "harness-app.sh" {
             let text = try String(contentsOf: scripts.appending(path: name), encoding: .utf8)
-            #expect(!text.contains(".build/Brahma.app/Contents/MacOS/Brahma"), "\(name) starts the owner's bundle")
+            // site-screenshots.sh names the bundle's binary only as a freshness stamp (`find -newer`, `-x`) and takes its shots
+            // through ui-snapshot.sh, which launches the copy (checked below); every other script must not name it at all.
+            #expect(name == "site-screenshots.sh" || !text.contains(".build/Brahma.app/Contents/MacOS/Brahma"), "\(name) starts the owner's bundle")
+            if name == "site-screenshots.sh" {
+                let launches = text.split(separator: "\n").contains { line in
+                    let l = line.trimmingCharacters(in: .whitespaces)
+                    return l.hasPrefix("\"$APP_BIN\"") || l.hasPrefix("$APP_BIN") || l.hasPrefix("exec \"$APP_BIN") || l.contains("open .build/Brahma.app")
+                }
+                #expect(!launches && text.contains("scripts/ui-snapshot.sh"), "site-screenshots.sh launches the owner's bundle")
+            }
             guard ["--smoke-test", "--ui-snapshot", "--map-demo", "--map-bench"].contains(where: text.contains) else { continue }
             launching.append(name)
             let usesCopy = text.contains(". scripts/harness-app.sh") && text.contains("harness_app_prepare") && text.contains("harness_app_cleanup")

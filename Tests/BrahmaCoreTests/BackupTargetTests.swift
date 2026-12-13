@@ -63,6 +63,18 @@ import GRDB
         #expect(FileManager.default.fileExists(atPath: drive.appending(path: "studio/db/\(second.lastPathComponent)").path))
     }
 
+    /// Slash sweep fix round 1: a folder at `<home>/\u{301}x` is inside the data home (a Character `hasPrefix(home + "/")`
+    /// missed the fused `/`), at add time and at each sync.
+    @Test func folderUnderAFusedNameInTheHomeIsRefused() throws {
+        let env = try BackupEnv()
+        let bad = URL(fileURLWithPath: SandboxPath.resolve(env.paths.home.path) + "/\u{301}x", isDirectory: true)
+        try FileManager.default.createDirectory(at: bad, withIntermediateDirectories: true)
+        #expect(throws: BackupTargetError.self) { try BackupTargets.validate(.folder(path: bad.path), paths: env.paths) }
+        let outcome = BackupTargets.recheck(folder: bad.path, paths: env.paths, workspaces: [], volumesRoot: URL(fileURLWithPath: "/Volumes"))
+        guard case .failed(let why)? = outcome else { Issue.record("not refused: \(String(describing: outcome))"); return }
+        #expect(why.contains("inside (or holds) Brahma's own data"), "\(why)")
+    }
+
     @Test func folderTargetIsProtectedFromAgents() throws {
         let env = try BackupEnv()
         let drive = try folder()
@@ -192,6 +204,44 @@ import GRDB
         }
         _ = try env.service().snapshot(reason: .manual)
         #expect(BackupTargets.sync(.rclone(remote: "secret"), paths: env.paths, tools: none) == .unavailable("rclone is not installed"))
+    }
+
+    /// Ruling S5-7 (S5 fix 4): rclone and litestream are found through `ToolPaths` under its rules, never by a PATH walk of
+    /// their own. One planted in a company workspace (a forbidden root) is never used, even first on PATH. The safe one
+    /// after it is used, and with only the planted one the caller says the tool is not installed. Before the process
+    /// installed its tools with the real roots, nothing is looked up at all (Ruling S-c1).
+    @Test func plantedRcloneUnderAForbiddenRootIsNeverUsed() throws {
+        let env = try BackupEnv()
+        let marks = try tempDir()
+        let workspace = try tempDir()
+        let crypt = "printf '[secret]\\ntype = crypt\\n'"
+        for name in ["rclone", "litestream"] {
+            try FakeTools.install(at: workspace.appending(path: "bin/\(name)"), "touch \"$TMPDIR/planted-ran\"\n" + crypt)
+        }
+        let safe = try FakeTools.bin(["rclone": crypt, "litestream": "exit 0"])
+        let planted = workspace.appending(path: "bin").path
+        let tools = BackupTools(searchPath: planted + ":" + safe.path + ":/usr/bin:/bin", environment: ["TMPDIR": marks.path])
+        let onlyPlanted = BackupTools(searchPath: planted + ":/usr/bin:/bin", environment: ["TMPDIR": marks.path])
+        ToolPaths.withIsolatedSlot {
+            #expect(throws: ToolPathsError.notInstalled) { try tools.find("rclone") }
+            #expect(tools.rclone == nil)
+            #expect(tools.litestream == nil)
+        }
+        try ToolPaths.withIsolatedSlot { () throws in
+            ToolPaths.install(forbiddenRoots: [workspace], path: "/usr/bin:/bin")
+            #expect(tools.rclone == safe.appending(path: "rclone").path)
+            #expect(tools.litestream == safe.appending(path: "litestream").path)
+            #expect(onlyPlanted.rclone == nil)
+            #expect(onlyPlanted.litestream == nil)
+            #expect(throws: BackupTargetError.invalid("rclone is not installed (it is not on PATH)")) {
+                try BackupTargets.validate(.rclone(remote: "secret"), paths: env.paths, tools: onlyPlanted)
+            }
+            #expect(throws: WALShippingError.unavailable) {
+                try WALShipping.restoreFile(paths: env.paths, replica: "/x", timestamp: Date(), tools: onlyPlanted)
+            }
+            #expect(try BackupTargets.validate(.rclone(remote: "secret"), paths: env.paths, tools: tools) == .rclone(remote: "secret"))
+        }
+        #expect(!FileManager.default.fileExists(atPath: marks.appending(path: "planted-ran").path), "a planted tool ran")
     }
 
     @Test func rcloneSyncRunsWithTheExactArguments() throws {
@@ -414,6 +464,21 @@ import GRDB
         #expect(try WALShipping.validateReplica(drive.path, paths: env.paths) == drive.resolvingSymlinksInPath().path)
         #expect(try WALShipping.validateReplica("s3://bucket/brahma", paths: env.paths) == "s3://bucket/brahma")
         #expect(try WALShipping.validateReplica("sftp://user@host/brahma", paths: env.paths) == "sftp://user@host/brahma")
+    }
+
+    /// Plan S combine (`://` call sites, `WALShipping.validateReplica` and `BackupTargets.protectedFolders`): the replica is
+    /// split at the bytes `://`. `s3://\u{301}host/…` is a URL litestream can't use (refused), never a folder; a `file://`
+    /// replica protects its folder, and a remote one or one fused at `://` protects none.
+    @Test func walReplicaSchemeSplitByBytes() throws {
+        let env = try BackupEnv()
+        #expect(throws: WALShippingError.self) { _ = try WALShipping.validateReplica("s3://\u{301}host/brahma", paths: env.paths) }
+        #expect(try WALShipping.validateReplica("s3://bucket/brahma", paths: env.paths) == "s3://bucket/brahma")
+        let drive = try folder("wal-bytes")
+        let resolved = drive.resolvingSymlinksInPath().path
+        #expect(BackupTargets.protectedFolders(targets: [], walReplica: "file://\(drive.path)").map { $0.resolvingSymlinksInPath().path } == [resolved])
+        #expect(BackupTargets.protectedFolders(targets: [], walReplica: drive.path).map { $0.resolvingSymlinksInPath().path } == [resolved])
+        #expect(BackupTargets.protectedFolders(targets: [], walReplica: "s3://bucket/brahma").isEmpty)
+        #expect(BackupTargets.protectedFolders(targets: [], walReplica: "file://\u{301}\(drive.path)").isEmpty)
     }
 
     @Test func walReplicaProtected() throws {
@@ -725,12 +790,66 @@ import GRDB
         #expect(!pidAlive(pid))
     }
 
+    /// KERN_PROCARGS2 fails (EIO) for a live process while it is mid-exec, longer under load. A stale litestream proven ours
+    /// (pid and start time recorded) whose argv read fails a few times is still stopped, never spared as "not litestream" with a
+    /// second one started beside it; one whose argv never reads is not signalled, its record is kept (the only proof it is ours),
+    /// nothing is started and the owner is told; a relaunch that can read it stops it.
+    @Test func staleLitestreamWithUnreadableArgv() async throws {
+        let env = try BackupEnv()
+        let marks = try tempDir()
+        let (_, tools) = try fakeBin(["litestream": "touch '\(marks.path)/ready-'$$\n" + Self.longLoop])
+        let litestream = try #require(tools.litestream)
+        try BrahmaPaths.ensurePrivateDirectory(env.paths.runDir)
+        let config = WALShipping.configURL(paths: env.paths).path
+        func recordedStale() async throws -> OutsideChild {
+            let child = try OutsideChild(executable: litestream, arguments: WALShipping.replicateArguments(paths: env.paths))
+            try await waitUntil { FileManager.default.fileExists(atPath: marks.appending(path: "ready-\(child.pid)").path) }
+            let start = try #require(ProcessTable.entry(child.pid)?.start)
+            try Data("\(child.pid)\n\(config)\n\(start)\n".utf8).write(to: WALShipper.pidFile(paths: env.paths))
+            return child
+        }
+
+        // Transient: the stale one's first three reads fail (reapStale's, then each launch check's).
+        let stale = try await recordedStale()
+        defer { stale.end() }
+        let flaky = FlakyArgv(pid: stale.pid, failures: 3)
+        let first = WALShipper(executable: litestream, paths: env.paths, tools: tools, grace: 0.5, argvProbe: { flaky.read($0) })
+        first.start()
+        try await waitUntil { !stale.isRunning }
+        try #require(!stale.isRunning, "a stale litestream proven ours was spared on an unreadable argv")
+        #expect(stale.endedBySignal == true)
+        first.stop()
+
+        // Persistent: never signalled, record kept, nothing started, the owner told.
+        let stuck = try await recordedStale()
+        defer { stuck.end() }
+        let paused = Paused(), stuckPID = stuck.pid
+        let blind = WALShipper(executable: litestream, paths: env.paths, tools: tools, grace: 0.5, onPaused: { paused.set($0) },
+                               argvProbe: { $0 == stuckPID ? nil : ProcessArguments.once($0) })
+        blind.start()
+        #expect(paused.reason == .argvUnreadable(pid: stuck.pid))
+        #expect(!blind.isSupervising, "no second litestream was started")
+        #expect(stuck.isRunning && pidAlive(stuck.pid), "a process whose argv could not be read was signalled")
+        #expect(FileManager.default.fileExists(atPath: WALShipper.pidFile(paths: env.paths).path), "the record was kept")
+        #expect(WALShipper.pausedNotice(.argvUnreadable(pid: stuck.pid)).body.contains("Relaunch Brahma"))
+        blind.stop()
+        let relaunch = WALShipper(executable: litestream, paths: env.paths, tools: tools, grace: 0.5)
+        relaunch.start()
+        try await waitUntil { !stuck.isRunning }
+        #expect(!stuck.isRunning, "the relaunch stopped it through the kept record")
+        relaunch.stop()
+    }
+
     @Test func stalePidHandled() async throws {
         let env = try BackupEnv()
         // Both children must stay alive until the test itself ends them, however slow the suite runs (a child that ended by
         // itself would make "killed" and "never killed" pass or fail by timing).
-        let (_, tools) = try fakeBin(["litestream": Self.longLoop])
+        // Each fake marks `ready-<its pid>` from inside the script: argv already reads as litestream while macOS's /bin/sh
+        // launcher is still exec'ing bash, and KERN_PROCARGS2 fails during that exec; the scenario starts after it.
+        let marks = try tempDir()
+        let (_, tools) = try fakeBin(["litestream": "touch '\(marks.path)/ready-'$$\n" + Self.longLoop])
         let litestream = try #require(tools.litestream)
+        func ran(_ child: OutsideChild) -> Bool { FileManager.default.fileExists(atPath: marks.appending(path: "ready-\(child.pid)").path) }
         try BrahmaPaths.ensurePrivateDirectory(env.paths.runDir)
         /// The record this engine writes: pid, config, and the leader's start time (`start` nil: the two-line form of older engines).
         func writePID(_ pid: Int32, start: Double?) throws {
@@ -745,7 +864,7 @@ import GRDB
         // The scenario needs a stale process that IS litestream for this config by the time the shipper looks: wait on that
         // event (its argv), not on time.
         let config = WALShipping.configURL(paths: env.paths).path
-        try await waitUntil { ProcessArguments.of(stale.pid).map { WALShipper.isLitestream($0, config: config) } ?? false }
+        try await waitUntil { ran(stale) }
         try #require(ProcessArguments.of(stale.pid).map { WALShipper.isLitestream($0, config: config) } == true)
         try writePID(stale.pid, start: try #require(ProcessTable.entry(stale.pid)?.start))
         // An unrelated process whose pid sits in the file is never killed.
@@ -765,7 +884,7 @@ import GRDB
         // owner is told (`onPaused`). The same for a record whose start time is not that process's.
         let unproven = try OutsideChild(executable: litestream, arguments: WALShipping.replicateArguments(paths: env.paths))
         defer { unproven.end() }
-        try await waitUntil { ProcessArguments.of(unproven.pid).map { WALShipper.isLitestream($0, config: config) } ?? false }
+        try await waitUntil { ran(unproven) }
         for start in [nil, (try #require(ProcessTable.entry(unproven.pid)?.start)) - 7] as [Double?] {
             try writePID(unproven.pid, start: start)
             let paused = Paused()
@@ -780,6 +899,9 @@ import GRDB
         let notice = WALShipper.pausedNotice(.foreign(pid: unproven.pid))
         #expect(notice.title == "WAL shipping paused" && notice.body.contains("pid \(unproven.pid)") && notice.body.contains("relaunch Brahma"))
         #expect(!notice.body.contains("settings"))
+        // The unproven litestream has been checked: it goes now, or it would block the launch below as foreign (the wait on
+        // the new record then ran its whole 120 s).
+        unproven.end()
 
         try await waitUntil { ProcessArguments.of(unrelated.pid)?.first == "/bin/sleep" }
         try writePID(unrelated.pid, start: nil)
@@ -804,8 +926,12 @@ import GRDB
         defer { foreign.end() }
         try await waitUntil { ProcessArguments.of(foreign.pid).map { WALShipper.isLitestream($0, config: config) } ?? false }
         #expect(!FileManager.default.fileExists(atPath: WALShipper.pidFile(paths: env.paths).path), "no pid file names it")
-        #expect(WALShipper.foreignLitestream(paths: env.paths, excluding: nil) == foreign.pid)
+        #expect(WALShipper.foreignLitestream(paths: env.paths, excluding: nil) == .foreign(pid: foreign.pid))
         #expect(WALShipper.foreignLitestream(paths: env.paths, excluding: foreign.pid) == nil, "a shipper's own child is not foreign")
+        // S4 fix round 1 (I2): a process table that cannot be read rules no foreign litestream out: launching is refused.
+        #expect(WALShipper.foreignLitestream(paths: env.paths, excluding: foreign.pid, table: { nil }) == .tableUnreadable)
+        let blind = WALShipper.pausedNotice(.tableUnreadable)
+        #expect(blind.title == "WAL shipping paused" && blind.body.contains("process table"), "\(blind.body)")
 
         let paused = Paused()
         let first = WALShipper(executable: litestream, paths: env.paths, tools: tools, grace: 0.5, onPaused: { paused.set($0) })
@@ -912,6 +1038,18 @@ private final class Probed: @unchecked Sendable {
     private var _pids: [Int32] = []
     func add(_ pid: Int32) { lock.withLock { _pids.append(pid) } }
     var pids: [Int32] { lock.withLock { _pids } }
+}
+
+/// An argv reader whose reads of `pid` fail `failures` times first (as KERN_PROCARGS2 does mid-exec).
+private final class FlakyArgv: @unchecked Sendable {
+    private let lock = NSLock()
+    private let pid: Int32
+    private var left: Int
+    init(pid: Int32, failures: Int) { self.pid = pid; left = failures }
+    func read(_ p: Int32) -> [String]? {
+        let fail: Bool = lock.withLock { guard p == pid, left > 0 else { return false }; left -= 1; return true }
+        return fail ? nil : ProcessArguments.once(p)
+    }
 }
 
 /// What `WALShipper` reported through `onPaused`.

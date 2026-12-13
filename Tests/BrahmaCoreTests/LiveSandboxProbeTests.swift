@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// Task 1b Step 1: one real haiku turn (at most $0.05) on the real compiled sandboxed argv and settings file, the real shell
 /// prefix and sentinel, and the built `brahma mcp`, in a seeded throwaway company. It records:
@@ -28,7 +29,7 @@ struct LiveSandboxProbeTests {
         let item = try store.createWorkItem(companyId: company.id, by: .owner, draft: WorkItemDraft(
             type: .task, title: "Probe", acceptanceCriteria: "it works", checkSpec: CheckSpec(command: "true", paths: ["src/a"]),
             status: .ready), now: Date())
-        _ = try CompanyTools(store: store, companyId: company.id, agentId: agent.id).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try CompanyTools(store: store, companyId: company.id, agentId: agent.id).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         try Sentinel.write(paths: paths)
 
         let layout = SandboxLayout(paths: paths, company: company, agentHandle: agent.name)
@@ -37,7 +38,8 @@ struct LiveSandboxProbeTests {
         let prefix = try ShellPrefix.write(layout: layout, paths: paths, shell: env.shell, keepNames: [],
                                            mcpServer: ShellPrefix.MCPServer(executable: brahma, database: paths.database.path,
                                                                             companyId: company.id, agentId: agent.id,
-                                                                            ownerHome: env.userHome.path))
+                                                                            ownerHome: env.userHome.path,
+                                                                            git: try ToolPaths.engine().get().git))
         let scope = try SandboxScope.forTurn(layout: layout, paths: paths, otherWorkspaces: [], backupTargets: [], kind: .work,
                                              item: item, company: company, grants: GrantInputs(), darwinUserTemp: env.darwinUserTemp,
                                              claudeTmpRoot: env.claudeTmpRoot)
@@ -63,7 +65,8 @@ struct LiveSandboxProbeTests {
                 Finally reply with one line: RESULTS a=<ok|fail> b-design=<ran|refused> b-doctor=<ran|refused> d=<ok|fail>
                 """,
             appendSystemPrompt: "You are a test agent running a scripted probe.",
-            mcpConfigPath: try MCPConfig.write(paths: paths, executable: brahma, agent: agent, turnToken: token),
+            mcpConfigPath: try MCPConfig.write(paths: paths, executable: brahma, agent: agent, turnToken: token,
+                                               git: try ToolPaths.engine().get().git),
             workingDirectory: cwd.path, profile: .sandboxed,
             environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path, "BRAHMA_WORKSPACES": paths.workspaces.path])
         // (On failure, claude's own log of the server is under ~/Library/Caches/claude-cli-nodejs/<cwd>/mcp-logs-company/.)

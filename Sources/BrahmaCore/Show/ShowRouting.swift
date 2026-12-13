@@ -63,7 +63,7 @@ public enum ShowRouting {
     static var concierge: RoutedTarget { RoutedTarget(target: .concierge, reason: conciergeReason, busy: false) }
 
     /// Whether the owner chose this target (`routedBy = owner`): the explicit-handle reason.
-    static func isOwnerRouted(_ t: RoutedTarget) -> Bool { t.reason.hasPrefix(explicitPrefix) }
+    static func isOwnerRouted(_ t: RoutedTarget) -> Bool { PathBytes.hasPrefix(t.reason, explicitPrefix) }
 
     static func explains(result: ShowResult, kind: ShowKind) -> Bool {
         if kind == .explain { return true }

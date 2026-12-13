@@ -77,7 +77,7 @@ struct GitCredentialCall {
     /// The `-c` flags that hand git the one-shot helper (written now, in the call directory), and for a test's loopback server
     /// (`http://127.0.0.1:<port>` standing in for `https://github.com`) the URL rewrite and `protocol.http.allow`.
     func credentialFlags(loopback: String?) throws -> [String] {
-        if let loopback { precondition(loopback.hasPrefix("http://127.0.0.1:"), "the loopback seam is for tests on 127.0.0.1") }
+        if let loopback { precondition(PathBytes.hasPrefix(loopback, "http://127.0.0.1:"), "the loopback seam is for tests on 127.0.0.1") }
         let helper = callDir.appending(path: "credential-helper")
         try Self.writeHelper(helper, loopback: loopback)
         var args = ["-c", Self.helperConfig(helper), "-c", "credential.useHttpPath=false"]
@@ -98,9 +98,9 @@ struct GitCredentialCall {
     /// reading nothing (Ruling X8-36); any other action is ignored.
     static func writeHelper(_ url: URL, loopback: String?) throws {
         var protocolName = "https", host = "github.com"
-        if let loopback, let rest = loopback.split(separator: "/", omittingEmptySubsequences: true).dropFirst().first {
+        if let loopback, let rest = PathBytes.components(loopback).dropFirst().first {
             protocolName = "http"
-            host = String(rest)
+            host = rest
         }
         let script = """
             #!/bin/sh

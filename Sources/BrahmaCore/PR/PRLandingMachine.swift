@@ -201,7 +201,7 @@ public actor PRLandingMachine: PRLandingBeginning {
     /// when the branch is in the `brahma/` namespace and Brahma opened the PR on it (it has the PR's number and the digest of what
     /// it sent, Ruling 28). Anything else is a plain push, never forced.
     static func lease(_ landing: PRLanding) -> String? {
-        guard let lease = landing.leaseSHA, lease != landing.pushedSHA, landing.branch.hasPrefix(PRBranch.prefix),
+        guard let lease = landing.leaseSHA, lease != landing.pushedSHA, PathBytes.hasPrefix(landing.branch, PRBranch.prefix),
               landing.prNumber != nil, landing.openDigest != nil else { return nil }
         return lease
     }

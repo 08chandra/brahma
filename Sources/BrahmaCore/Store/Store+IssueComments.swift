@@ -23,7 +23,7 @@ extension Store {
             if let itemId { items = items.filter(Column("id") == itemId) }
             for item in try items.order(Column("number")).fetchAll(db) {
                 let url = IssueImport.canonicalOriginURL(item.originURL ?? "")
-                guard url.hasPrefix(prefix), let number = Int(url.dropFirst(prefix.count)), number > 0 else { continue }
+                guard let number = PathBytes.dropping(url, prefix: prefix).flatMap({ Int($0) }), number > 0 else { continue }
                 var due: [(IssueComment.Kind, Int?)] = []
                 if item.everStarted { due.append((.pickedUp, nil)) }
                 if let prRepo, Self.issueRepoSlug(prRepo) == slug, let pr = try PRLanding.fetchOne(db, key: item.id)?.prNumber {
@@ -203,7 +203,7 @@ extension Store {
                 + "since Brahma's status comment for \(key) was recorded, so Brahma cannot tell whether it already posted it. The "
                 + "comment is held (never posted blind) and read again on a backoff of up to 6 hours until the issue's comments fit "
                 + "again. To drop it: `brahma issues \(slug) skip-comment \(comment.requestId)`, or Skip on the item's inspector."
-            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: comment.companyId)
+            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, scope: .company(comment.companyId))
         }
     }
 }

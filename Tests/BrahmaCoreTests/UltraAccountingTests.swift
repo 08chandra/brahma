@@ -40,7 +40,7 @@ struct UltraWorld {
         try g.store.writer.write { db in
             try db.execute(sql: "UPDATE workItem SET tier = 'l', specConfirmedBy = 'owner:owner' WHERE id = ?", arguments: [item.id])
         }
-        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         item = try #require(try g.store.workItem(id: item.id))
         self.item = item
     }
@@ -347,7 +347,13 @@ enum BrahmaToolsForUltra {
         let r = try #require(u.g.requests().last)
         #expect(r.mode?.mode != .ultra); #expect(r.mode?.subagents == .off)
         #expect(!(TurnProfileCompiler.profile(for: r).tools ?? []).contains("Task"))
-        #expect(try u.store.events(afterId: 0, companyId: u.company.id).contains { $0.text.hasPrefix("sandbox not verified for the task shape") })
+        // B14 (Plan S Task S7c): the fan-out shape's wait is in the engine log only, never an activity line.
+        #expect(!(try u.store.events(afterId: 0, companyId: u.company.id)).contains { $0.text.hasPrefix("sandbox not verified") })
+        // S7c fix round 1 (M9): the Task shape's canary was asked for in the background (a Task turn's settings equal the plain
+        // turn's: its tools travel in argv).
+        try await u.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        let taskShape = CanaryShape.key(TurnProfileCompiler.profile(for: r).settings, launch: "task")
+        #expect(u.g.canary.shapes.contains(taskShape), "the fake canary was asked for the task shape: \(u.g.canary.shapes)")
     }
 
     @Test func refusedUltraRunsTheComputedRungAndKeepsTheApproval() async throws {

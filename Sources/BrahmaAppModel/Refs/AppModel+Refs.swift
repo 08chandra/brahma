@@ -53,8 +53,8 @@ extension AppModel {
     func cleanRenderScratch(prefix: String = "open-tab", all: Bool = false) {
         let dir = renderScratch
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
-        for name in names where all || name.hasPrefix(prefix + "-") {
-            try? FileManager.default.removeItem(at: dir.appending(path: name))
+        for name in names where all || PathBytes.hasPrefix(name, prefix + "-") {
+            try? BoundedRemoval.remove(dir.appending(path: name), strictlyUnder: dir)
         }
     }
 

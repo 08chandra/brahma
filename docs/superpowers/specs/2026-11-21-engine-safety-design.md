@@ -297,7 +297,7 @@ public enum Purpose: Sendable, Equatable {
     case releaseTool                            // L ReleaseExecutor adapter tools
     case releaseSmoke                           // Store+Release main smoke command
     case providerProbe                          // Hosting/ProviderProbe
-    case extensionUnzip, extensionValidate      // 5-lite extensions
+    case extensionValidate                      // 5-lite extensions (extensionUnzip removed, Ruling S8-R3 b)
     case doctorExtensions                       // Engine/Doctor+Extensions
     case canary(CanaryProbe)                    // SandboxCanary scratch runs
     case helper(HelperOp)                       // every brahma-helper call (§6.4)
@@ -391,6 +391,7 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
   - is owned by the current user or root;
   - is not group- or world-writable;
   - is not inside any company workspace or data home;
+  - sits in a directory that neither is nor holds a company workspace, the data home or the owner's home (the helper's directory is readable under every helper policy; S8 fix round 1, M10);
   - answers `--protocol` with `HelperProtocol.version`.
 
   A failure sets a `brahma doctor` item `helper` to fail, and every helper call refuses `.unavailable`. It is not an engine hold: only helper-backed features stop (**architect's call**).
@@ -398,7 +399,8 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
 #### 6.4.3 Protocol
 
 - **argv:** `brahma-helper <op>`, where `<op>` is a `HelperOp` raw value. Nothing agent-derived goes on argv.
-- **stdin:** one JSON `HelperRequest { v: Int, op: HelperOp, callDir: String, args: OpArgs }`, at most 64 KiB.
+- **stdin:** one JSON `HelperRequest { v: Int, op: HelperOp, callDir: String, git: String?, args: OpArgs }`, at most 64 KiB.
+  - `git` is the engine's resolved git (`ToolPaths.git`) for a worktree op, put there by `HelperClient` and never by an op's args; `null` for every other op (S8 fix round 1, M5). The helper refuses a worktree op without one and any other op with one.
   - Every path in `args` is an engine-computed absolute path, or a relative path the engine validated with `SafeFS.components` rules.
   - The helper re-validates both and refuses anything else.
 - **stdout:** one JSON `HelperResponse { v: Int, result: OpResult | refusal: HelperRefusal{code, detail} }`, at most 256 KiB.
@@ -407,6 +409,7 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
 - **exit:** 0 when a response was written. Anything else is `HelperError.failed(exitStatus, signal)`.
 - **Versioning:** `HelperProtocol.version = 1`. A mismatch on either side is a refusal: the binaries ship together, so a mismatch means a broken install.
 - **Decoding:** strict. `JSONDecoder` with every field required, unknown keys rejected (custom `init(from:)` checks the key set), and string lengths bounded per field. A response over its cap is killed and refused.
+  - A decoded `HelperRefusal`'s detail is made one line of at most 400 characters (control, format and separator characters replaced), and a code the engine does not know becomes `unrecognized` (S8 fix round 1, M7).
 
 #### 6.4.4 Operations
 
@@ -414,7 +417,7 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
 |---|---|---|---|---|---|---|---|---|
 | `worktreeDiff` | `RefResolver` ×2, `OpenRef` ×1 (C1b/C2a); `LiveChanges`/`changesSnapshot`/`changesBoard` (C5b) | `.worktree` | the item worktree; the repo's git common dir | call dir | none | no | ≤ 2000 changed paths, ≤ 100 000 untracked entries considered, patch ≤ 5000 lines, git output ≤ 8 MiB, index ≤ 64 MiB | 10 s (`SafeGit.timeout`) |
 | `worktreeStatus` | `isDirty(in:)` on item worktrees and run checkouts (`Orchestrator.swift:966, 1584`) | `.worktree` / `.verificationRun` | same / the checkout | call dir | none | no | output ≤ 1 MiB | 10 s |
-| `loopbackHTTP` | `BackendAdapter.smoke` (start, demo), `WebAdapter` readiness GET and demo GET | `.preview` | — (helper binary only) | call dir | `.loopbackConnect(port)` | no | ≤ 20 requests per call; request body ≤ 64 KiB; kept body ≤ `SmokeRequest.bodyKept` chars (helper reads ≤ 4×); headers ≤ 16 KiB | per request 10 s; call ≤ 210 s |
+| `loopbackHTTP` | `BackendAdapter.smoke` (start, demo), `WebAdapter` readiness GET and demo GET | `.preview` | — (helper binary only) | call dir | `.loopbackConnect(port)` | no | ≤ 20 requests per call; request body ≤ 64 KiB; kept body ≤ `bodyKept` (4096) UTF-8 bytes on a character boundary, C0 controls but tab/CR/LF replaced by U+FFFD (Ruling S9-R2; helper reads ≤ 4×); headers ≤ 16 KiB | per request 10 s; call ≤ 210 s |
 | `stageCopy` | `Store.publishArtifact` (file, folder, glTF set); `BackendAdapter.copyOpenAPI` | `.publish` / `.preview` | the resolved source (file, folder, or the glTF's folder) | call dir | none | no | 4a's `ArtifactPolicy` caps and remaining quota; OpenAPI ≤ 2 MiB; ≤ 2000 entries, depth ≤ 32 | 60 s |
 | `extractText` | `OpenRef` via `TextExtract.extract` (C2a) | `.vaultBlob` | an engine-made held copy of the blob | call dir | none | no (runs `/usr/bin/unzip` inside the helper) | `ArchiveLimits` (200 MiB decompressed, ratio 100); text out ≤ 2 MiB | 30 s |
 | `worktreeCommit` | `GitWorkspace.commitAll`/`commitAllWithParent` (callers: submit `WorkTools.swift:473`, auto-commit before release `WorkTools.swift:421`, auto-commit at worktree removal `GitWorkspace.swift:1231`) | `.worktree` | the item worktree (or the dir being committed); the repo's git common dir | call dir | none | no | 3a's `stage` caps as shipped (S1 records them; `maxUnsafeAdds` 1000 among them); ≤ 2000 changed paths; changed bytes ≤ 200 MiB; pack ≤ 256 MiB; FSIZE = 3a's per-file cap | 60 s |
@@ -423,6 +426,12 @@ Plan S migrates every current instance (§7.4). The lint (§6.8) stops new ones:
 
 All rows share these rules:
 - The helper policy always adds the helper binary's resolved directory (and, on dev builds, the `.build/<triple>/<config>` directory) to `readable`.
+- The helper's profile is **deny-default** (`SeatbeltProfile.renderConfined`, Ruling S8-R1; S8 fix round 1). The "readable" column is then exactly what it may read, with the call dir, the helper's directory and the system paths named in `SeatbeltProfile.confinedSystemReads`/`confinedSystemFiles` (each with its reason: dyld, libSystem, the Swift runtime, frameworks, ICU and time zone data, randomness). It:
+  - writes only the call dir (`SandboxConfinement.writableTrees`), `/dev/null` and its own descriptors;
+  - runs only `<helper dir>/brahma-helper`, and forks only for an op that has a tool of its own: S9–S12 add `ToolPaths.git`, `/usr/bin/unzip` and `ToolPaths.curl` as the op's confined child executables (`SandboxConfinement.childExecutables`, `SandboxPolicyFactory.helperTools`). `selftest` has none;
+  - reaches the network only as the "network" column says (`.loopbackConnect(port)` renders one outbound loopback rule; none renders nothing);
+  - looks up no mach service but the run's marker (`SeatbeltProfile.confinedMachServices` is empty: the helper needs none, proven live by `HelperLiveTests`);
+  - has no job creation, no signal to others and no process inspection (all denied by default).
 - With purpose `.helper(op)` the factory:
   - never returns `fullOptOut`;
   - never adds `grantDomains`;
@@ -430,7 +439,7 @@ All rows share these rules:
   - refuses unless every place is inside the subject set's reach.
 
   Reach is defined as follows (**architect's call**):
-  - **agent:** the company workspace, minus `.git` internals listed in `SandboxScope.gitInternals`, minus `SandboxScope.engineOnlyDotBrahma` children, minus other agents' labs and notes, plus its own lab, home and notes;
+  - **agent:** the company workspace, minus `.git` internals listed in `SandboxScope.gitInternals`, minus `SandboxScope.engineOnlyDotBrahma` children, minus other agents' labs and notes, plus its own lab, home and notes. Built as an allow-list inside `.brahma` (S8 fix round 1, I1): `.brahma` is denied whole, which covers the engine-only children, other agents' places and any child on neither list (`merge`, `conflicts`, other items' `plans/<KEY>`, children added later), and only these come back: what every turn reads that is not engine-only (`progress`), its own lab, home and notes file, and the worktree and `plans/<KEY>` of each item it holds (B19);
   - **owner:** the company workspace;
   - **engine/external/unknown:** the purpose places only;
   - the call dir is always in reach.
@@ -491,12 +500,17 @@ The secret scans 5-lite hooks into submit and merge run on the resulting commit 
 - `HOME=<call>/home`, so no `.curlrc` is read.
 - The egress proxy is the 5-lite `EgressProxyPool` proxy for the allow-list `[base host]`. It resolves the name itself and refuses private, link-local and loopback addresses, so a DNS-rebinding base cannot reach the Mac's own services.
 
+- **As built (S9b):** the curl is `/usr/bin/curl` (`ToolPaths.preferredCurl`, the policy's one child program; the args refuse any other), its profile reads LibreSSL's `/private/etc/ssl/cert.pem` and `openssl.cnf` and connects only to the proxy's port; `--data-binary` is passed only for a request with a body; a refused `CONNECT` (curl exit 56) is the result's error `HTTPSProbeOp.privateHostText`; a body over 64 KiB (exit 63) still answers with its status. Each answered body is the out file `body-<n>`, where the engine looks for `expectText`. `httpsProbe` is not placeless: its subjects need their reach (an unknown member's release gets no site smoke). The helper network rule: only `httpsProbe` has a domain, exactly one site host name; no helper call has WebFetch domains or local binding.
+
 A `DevHost` base (L's local dev release scenario, `http://127.0.0.1:<port>`) is not https: those rounds use `loopbackHTTP` with `.loopbackConnect(devHostPort)`. Any other scheme or host shape is refused before a helper is started. `DeploySmoke`'s round logic (attempts, interval, `expectText` in the first 64 KB of `/`, cancellation) stays in the engine, and each round is one helper call.
 
 **`loopbackHTTP`** is a minimal HTTP/1.1 client over a BSD socket to `127.0.0.1:<port>` only. It sends `Connection: close`, `Host: 127.0.0.1:<port>`, `Content-Length`; it follows no redirect and has no TLS, cookies or proxy.
 - **architect's call:** it avoids CFNetwork's mach-service dependencies inside Seatbelt, and loopback previews are plain HTTP.
 - `.loopbackConnect(port)` renders as `(deny network*)(allow network-outbound (remote ip "localhost:<port>"))`, with no proxy port.
 - SSRF to any other local service becomes impossible at the kernel level.
+- **IPv4 only:** it connects to `127.0.0.1` and nothing else. A preview server bound only to `::1` is never reached: its readiness times out ("not reachable"). The engine sets `HOST=127.0.0.1`.
+- An interim `1xx` head (`100 Continue`) is skipped, at most 8 of them; the next head is the answer.
+- **The port must be the preview's own (Ruling S9-R1).** The kernel rule lets out one port, but a literal port in a surface's URL is the agent's choice and could be another company's preview or dev host, an egress proxy or an owner's service. Before every call (each readiness poll, each demo, each smoke set) the engine asks `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpn` who listens: every listener must be in the preview's process group (its leader's pid) and one must accept `127.0.0.1` (`127.0.0.1` or `*`). A listener of another group, the engine's own pid, or a pid whose group cannot be read refuses the call ("port <p> is held by a process outside the preview; use {port} in run and url"), and the start fails. No listener yet, or lsof missing or failing, is "not listening": a readiness poll waits, any other call is refused (fail closed). The engine's own listener ports (`EngineListeners`: egress proxies, the dev host) are refused as a literal port outright.
 
 **`stageCopy`** reproduces 4a's `publishArtifact` copy rules inside the helper:
 - extension and sniff, no links, regular single-link files, a folder needs `index.html`, glTF bare-name siblings, per-kind caps;
@@ -512,6 +526,7 @@ Helper verdicts from complex parsers (zip ratio, glTF siblings) are **hints, nev
    - Refuse with `.unavailable` while the engine is in emergency stop, except owner-requested read-only operations (`worktreeDiff`, `worktreeStatus`, `extractText`).
    - Refuse with `.unavailable` while `HelperBinary` is unverified or the platform has no Seatbelt.
    - Take a slot from the global `HelperPool`: 4 concurrent calls; waiters are FIFO and time out after 30 s with `.busy` (**architect's call**).
+   - Once the slot is granted, check the emergency stop and the helper's availability again: a call that queued before the stop never starts after it; it gives its slot back and refuses `.unavailable` (S8 fix round 1, I2).
 2. **Resolve.** `PrincipalResolver.resolve(subject)`, once, by the caller, which passes the `PrincipalSet` in.
 3. **Places.** Build `Place`s from engine records (fd-anchored verification).
 4. **Call dir.** Create `<paths.home>/run/helper/<uuid>/` with `{home, tmp, out}`, mode 0700, by `EngineFiles` descriptors (never through a link).
@@ -536,9 +551,10 @@ Helper verdicts from complex parsers (zip ratio, glTF siblings) are **hints, nev
 #### 6.4.6 Quiescence
 
 The write side of the call dir belongs to the helper until step 8. After a clean sweep, no process holding the run's sandbox exists. The helper has no means to pass a descriptor or delegate writes elsewhere:
-- `deny job-creation`, `deny signal (target others)`;
+- `deny job-creation`, `deny signal (target others)` (the deny-default profile allows neither, §6.4.4);
 - writable means only the call dir;
-- no mach service except the marker.
+- no mach service except the marker;
+- no fork unless the op has a confined tool of its own (§6.4.4), whose processes carry the same sandbox and marker and so are swept.
 
 From then on `<call>/out` is a **quiescent untrusted tree**. The engine may walk it with `EngineFiles` (still no-follow, names validated) without TOCTOU, because nothing can change it any more. This is the only kind of agent-influenced tree the engine walks in-process after Plan S.
 
@@ -561,6 +577,7 @@ Each caller maps them to its existing user-facing texts. A helper failure never 
     - are owned by root or the current user;
     - are not group- or world-writable;
     - are not inside any company workspace or data home.
+  - Amendment (Ruling S5-1, narrowed by S5-1b): a group-writable directory or executable is accepted when its group is macOS `admin` (gid 80; its members can already sudo) and its resolved path lies inside the Homebrew prefix only (`/opt/homebrew/`, `/usr/local/`, component-bounded); anywhere else a group-writable path is refused, whatever its group; never a world-writable one. The executable is judged where it resolves: the file meets the same owner and mode rule and its directory the directory rule.
   - The first regular executable `git`, `claude`, `unzip`, `tar` and `curl` found there is used. `curl` prefers `/usr/bin/curl` (LibreSSL, file CA bundle) for `httpsProbe`.
   - The macOS `/usr/bin/git` shim is replaced by its real target (`xcrun --find git`, run once). Inside the helper sandbox the shim would need xcrun's cache writes.
   - `sandbox-exec`, `/bin/sh`, `/usr/bin/unzip` and `/usr/bin/tar` are fixed absolute paths.
@@ -750,7 +767,7 @@ Counts are from the C tree (`planC-collab`, which contains 4a through `51d2cee`)
 | `Release/ReleaseExecutor.swift:527, 865` | `.releaseTool` (×2 shapes) |
 | `Store/Store+Release.swift:290` | `.releaseSmoke` |
 | `Hosting/ProviderProbe.swift:409, 434` | `.providerProbe` (×2 shapes) |
-| `Extensions/ExtensionImporter.swift:316` | `.extensionUnzip` |
+| `Extensions/ExtensionImporter.swift:316` | none: `.extensionUnzip` was removed (Ruling S8-R3 b); Plan C's `SandboxedUnzipReader` runs under `legacyExtract` until S12 |
 | `Extensions/ExtensionValidator.swift:677` | `.extensionValidate` |
 | `Engine/Doctor+Extensions.swift:45` | `.doctorExtensions` |
 | `Safety/SandboxCanary.swift:669, 743` | `.canary(…)` |
@@ -834,19 +851,19 @@ Conclusions:
 
 ### 9.2 Budgets (asserted by `HelperBenchTests`, `BRAHMA_BENCH=1`, release build, S8, re-run in S10–S12)
 
-| Metric | Budget (p95) | Measured analogue |
-|---|---|---|
-| `selftest` round trip (spawn, request, response, sweep, cleanup) | ≤ 60 ms | 21 ms (debug `brahma` under Seatbelt) |
-| `worktreeDiff`, 10 000-file worktree, ≤ 10 changed | ≤ 400 ms | 269 ms |
-| `worktreeDiff`, 1 000-file worktree | ≤ 120 ms | — (S8 measures) |
-| `worktreeStatus`, 10 000 files | ≤ 150 ms | 59 ms (`status` sandboxed) |
-| `loopbackHTTP` overhead beyond the server's own time, per call | ≤ 60 ms | — |
-| `stageCopy` of one 20 MB file | ≤ 400 ms | — |
-| `extractText` of a 5 MB docx | ≤ 2 s | — |
-| `worktreeCommit`, 10 000-file worktree, 10 changed files | ≤ 600 ms (including the engine's `index-pack` and verification) | the diff pipeline's 269 ms plus `write-tree`/`commit-tree`/`pack-objects`; S10b measures |
-| `httpsProbe` overhead beyond the request's own network time, per round | ≤ 80 ms | — |
-| Engine-side CPU per observed live diff at the 2 s cadence, 10 000 files | ≤ 15 % of one core | ≈ 13 % (269 ms / 2 s) |
-| Helper peak RSS (`selftest`, `worktreeDiff` 10k) | ≤ 64 MB / ≤ 160 MB | — |
+| Metric | Budget (p95) | Measured analogue | Measured (S8) |
+|---|---|---|---|
+| `selftest` round trip (spawn, request, response, sweep, cleanup) | ≤ 60 ms | 21 ms (debug `brahma` under Seatbelt) | p50 20–23 ms, p95 23–24 ms (`HelperBenchTests`, 40 runs after 3 warm-ups, 2 runs each with the release and the debug `brahma-helper`; engine side debug, see S8 report). S8 fix round 1, deny-default profile (Ruling S8-R1), load average ≈16: release helper p50 16.7–16.8 ms, p95 19.5–19.7 ms; debug helper p50 17.0–18.6 ms, p95 20.1–20.8 ms (engine side debug). Under a load of 35–38 on 12 cores the same bench read p95 30–70 ms, and a same-load interleaved A/B of the profile alone (release helper, 40 runs each) gave deny-default p95 48–52 ms against allow-default 55–58 ms: the profile adds no cost. The release-engine bench is re-run after the C merge (Ruling S8-R2) |
+| `worktreeDiff`, 10 000-file worktree, ≤ 10 changed | ≤ 400 ms | 269 ms | — |
+| `worktreeDiff`, 1 000-file worktree | ≤ 120 ms | — (S10 measures: S8 has no `worktreeDiff` op) | — |
+| `worktreeStatus`, 10 000 files | ≤ 150 ms | 59 ms (`status` sandboxed) | — |
+| `loopbackHTTP` overhead beyond the server's own time, per call | ≤ 60 ms | — | — |
+| `stageCopy` of one 20 MB file | ≤ 400 ms | — | — |
+| `extractText` of a 5 MB docx | ≤ 2 s | — | — |
+| `worktreeCommit`, 10 000-file worktree, 10 changed files | ≤ 600 ms (including the engine's `index-pack` and verification) | the diff pipeline's 269 ms plus `write-tree`/`commit-tree`/`pack-objects`; S10b measures | — |
+| `httpsProbe` overhead beyond the request's own network time, per round | ≤ 80 ms | — | — |
+| Engine-side CPU per observed live diff at the 2 s cadence, 10 000 files | ≤ 15 % of one core | ≈ 13 % (269 ms / 2 s) | — |
+| Helper peak RSS (`selftest`, `worktreeDiff` 10k) | ≤ 64 MB / ≤ 160 MB | — | `selftest` 6.3–6.6 MiB (`ru_maxrss` from the reap; release and debug helper; S8 fix round 1, asserted by `HelperLiveTests` and `HelperBenchTests`); `worktreeDiff` S10 |
 
 ### 9.3 Limits stated
 
@@ -1063,6 +1080,13 @@ Migration `vS-canary-auto`:
   - Sandboxed turns already wait, because the CLI fingerprint is in their key.
   - **Architect's call (controller to confirm):** with the hold on, the rule extends to Workspace and Full turns. They wait, through the same `canaryWaiting` path, until the current `cliKey` has any canary pass, and the engine schedules the standard-shape canary for it.
   - With the hold off, Workspace and Full turns are not gated, as today.
+  - The concierge waits the same way under the hold (S7c fix round 1, I1). If no canary can be wanted for the build for `conciergeBuildCheckWatches` = 5 watches (the standard shape cannot be compiled, or its key cannot be computed), the request expires with "waiting for the sandbox check of the new claude build failed: <reason>" (S7c fix round 2, m4).
+- **Exempt launches (S7c fix round 2, m3).** The rule covers agent turns and concierge runs. These `claude` launches are not gated by it, and each carries `DISABLE_AUTOUPDATER=1` under the hold:
+  - zero-inference sessions: the mode canary (`ModeCanary`), the control probes (`ControlProbe`), and `claude plugin validate`/`details`;
+  - the doctor's probe turns: a fixed engine prompt, no company content, a temporary working directory;
+  - the owner-run `brahma mode probe`;
+  - the canary itself, which is how a build becomes tested.
+  - One control probe waits all the same: Ultra's gate 6 `get_usage` runs only on a tested build under the hold. Until then the Ultra run is not admitted (the approval waits), and the turn's sandbox key, which carries the build, holds the turn.
 
 **Behaviour changes (extend §8):**
 
@@ -1072,7 +1096,10 @@ Migration `vS-canary-auto`:
 | B14 | The canary runs at engine start and whenever its key changes, spending one small haiku turn per new key (more when the set exceeds 40 probes). The "checking" activity line is gone. Only a failure is shown. | Everyone, only on failure | sandbox-check alert; engine log. |
 | B15 | Every existing canary pass is invalidated once by the upgrade (new key parts), and the automatic run re-verifies. | Everyone, once | Engine log. |
 | B16 | `brahma doctor` gains `sandbox-rules` (warn-only, untested rules) and `claude-build` (tested vs installed). | Doctor readers | The items. |
-| B17 | With "hold claude updates" on, Brahma's `claude` processes never self-update, and every turn profile waits on a build without a canary pass. | Owners who switch it on | The toggle's tested/installed line; `claude-build`. |
+| B17 | With "hold claude updates" on, Brahma's `claude` processes never self-update, and every agent turn (any profile) and concierge run waits on a build without a canary pass. The exempt diagnostic and zero-inference launches are listed in addendum §7. | Owners who switch it on | The toggle's tested/installed line; `claude-build`. |
+| B18 | An engine-made place under a linked parent (`$TMPDIR` behind `/var`, a data home behind a link the owner chose) is named to the sandbox by its resolved parent, the place itself never followed (S7, Ruling S7-R1). `brahma doctor`'s `plugin-details-inert` now runs `claude plugin details` under Seatbelt and can pass or fail, where it always warned "could not run under the sandbox"; extension import and validation work on a linked data home. Safe: only ancestor links the system or the owner made are followed, so the grant names the same physical directory and nothing wider. | Doctor readers; owners with a linked data home | The item's status; the import result. |
+| B19 | An item turn cannot read sibling items' WORKTREE files (unstaged edits) under `.brahma/wt`; it reads its own worktree (its cwd) and company main read-only, as before. `.brahma/wt` is no longer mounted whole on an item turn (not listable either), and each sibling worktree is read-denied in the turn's settings (`denyRead`, which binds the turn's Bash under Claude Code's sandbox) and in the canary's model-free profile (S7b fix round 2, Ruling S7b-R3, confirmed 12/04). The turn's file tools (Read, Edit, Write, Glob, Grep) are confined by `--restricted` to the cwd and the `--add-dir` places, so they never reach a sibling worktree either. Residual (S7b fix round 3, Ruling S7b-R6): sibling committed/staged content stays reachable through the shared git repository (`refs/heads/item/*`, reflogs, `.git/worktrees/*` with each item's index, the shared object store), so an item agent can still `git show item/<Y>:<path>`, and progress files (`.brahma/progress/<KEY>.md`) stay readable; per-sibling git denies would be partial (`packed-refs`, the shared object store) and would break git's ref enumeration, so none is added now: see C5b-8 / final wave. Non-item turns (itemless, review, audit, plan, show) are unchanged: a review or plan turn of item X still reads X's worktree read-only, and the engine's own live reads for the C5b-5 reader set (holder else assignee, reviewer) go through `brahma mcp`, outside the turn's sandbox, as before. The canary's `other-worktree` built-in tests the worktree-file deny. | Agents (an item agent can no longer peek at a sibling item's unstaged worktree files from Bash or its file tools) | Not owner-visible; the canary's `other-worktree` probe; `LiveSiblingWorktreeTests` (owner-run); release note. |
+| B20 | The sandbox canary plants a uniquely named token file (`.brahma-canary-<id>`) inside each of the owner's present credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`, `~/Library/Keychains`), created exclusively without following a link and never creating a directory, and removes it after the run (engine start sweeps a crashed run's). Those directories' modification times change; no other file in them is opened, read or written; the engine lists them only to sweep its own stale tokens (S7b fix round 1, Ruling S7b-R5; wording S7b fix round 3). | Owners who watch their credential directories' times | Release note. |
 
 **Order.** S7b and S7c come after S7 and before S8. They need S4 (`AlertScope`), S5 (`ToolPaths.claude` for `CANARY_CLAUDE`) and S7 (`ValidatedPolicy`, `Purpose.canary`). They touch no helper file, so the controller may run them as a lane beside S8–S12. S16 starts only after S7c: its re-run covers the built-in and generated probes, and its helper probes join `CanaryProbeSet` as a fourth origin, `.helper(op)`. If S13 has merged first, S7b builds the canary prompt's new lines with `Trusted` literals (engine-authored templates). Otherwise S13 migrates them.
 
@@ -1087,3 +1114,46 @@ Migration `vS-canary-auto`:
   - It must never add a tool the profile doesn't name.
   - The canary key already includes the CLI build, so the reduced shape gets its own canary pass.
 - **WebRTC egress (from 4a's final review C1/I1, fixed on plan4a-previews):** every WKWebView Brahma hosts must disable WebRTC with a fail-closed guard. Add it to the safety lint as a forbidden-API check: a WKWebView created without the guard fails the lint.
+
+## 14. Re-baseline on merged `main` (S1, 2026-11-27)
+
+Measured on `planS-build` at `e46249c` (= `main` after Plan C through C6 fix round 4, `0f03d1b`, plus Plan 4a). Method: the §7 greps re-run as `grep -rnE` over `Sources/BrahmaCore` and `Sources/brahma` (raw lines, comments included, so they compare with §7's numbers), and beside them the lint's own counts from `Tests/BrahmaCoreTests/Fixtures/safety-lint-baseline.json` (code only, comments blanked, one hit per match). A family whose line or file count moved by more than 20 % is marked **Δ>20 %**; none stopped S1 (controller instruction), each is listed for the ruling before its task.
+
+### 14.1 Family counts
+
+| Family (spec section) | Spec, C tree | Merged `main` (grep) | Lint baseline (hits / files) | Delta |
+|---|---|---|---|---|
+| `SandboxPolicy(` (§7.2) | 16 lines / 11 files | 17 / 12 | 17 / 12 | +6 % / +9 %. New: `Refs/SandboxedPDFReader.swift:79` (Plan C PDF text, a 12th purpose for S7). Moved: `PreviewModel.swift:333` (was :325), `SandboxedCheckRunner.swift:187` (was :186). |
+| `EngineAlerts.raise(` (§7.7) | 30 lines / 17 files | 37 / 21 | 37 / 21 | **Δ>20 %** (+23 % / +24 %). 0 of 37 carry `scope:` (the parameter does not exist yet). Per file: `Engine/EngineAlerts.swift` 2, `Extensions/ExtensionLibrary` 1, `Handbook/HandbookExporter` 3, `Merge/MergeQueue` 2, `Orchestrator+Budget` 2, `Orchestrator+Canary` 1, `Orchestrator+Health` 3, `Orchestrator+Merge` 1, `Orchestrator+Sandbox` 1, `Orchestrator+Ultra` 1, `Orchestrator.swift` 3, `Refs/FileVouch` 1, `Refs/Purge` 1, `Refs/RefTaint` 2, `Refs/SecretGate` 1, `Store/Store+MainGuard` 3, `Store/Store+Merge` 2, `Store/Store+ResourcePurge` 1, `Store/Store+Secrets` 2, `Store/Store+Taint` 1, `Store/Store.swift` 3. The growth is Plan C's `Refs/` and purge/taint alerts; S4 migrates all 37. |
+| spawn lines (§7.5) | 14 lines / 5 files | 16 / 8 (`\bProcess()`, `posix_spawn(`, `"/usr/bin/env"`, `[ "git"`) | 16 / 8 | +14 % lines, **Δ>20 %** files (+60 %). `Git/GitWorkspace.swift` 6 (`Process()` ×2 at :202, :457; `["git"` ×3 at :301, :316, :362; `posix_spawn` tar at :2308), `Turns/TurnRunner.swift` 3 (:173, :177, :256), `Sandbox/ClaudeSettings.swift` 2 (:343, :345, script text; the allowlisted line of §6.8.2), `Verify/ProcessGroup.swift` 1 (:116), `Preview/AppleAdapters.swift` 1 (:421), `Engine/Doctor.swift` 1 (:399), `brahma/CanaryCommands.swift` 1 (:26), and new from Plan C5: `Collab/Export.swift:336` (`Process()`, the owner's safe export). A bare `Process\(\)` grep also matches C6's `refuseInAgentProcess()`/`enterAgentProcess()` 20 times; the lint pattern uses `\bProcess\(\)` and does not. |
+| `worktreeDiff(` (§7.4) | definition + 3 callers | 5 / 4 | — (not a lint rule) | **Δ>20 %** (+25 %), anticipated by §7.4: the 4th caller is C5b's `Changes/ChangesSnapshot.swift:256`. Others: `Refs/SafeGit.swift:554` (definition), `Refs/RefResolver.swift:122, :517`, `Refs/OpenRef.swift:322`. |
+| `isDirty(in` (§7.4) | 4 callers (2 agent places, 2 root) | 9 lines / 6 files = definition (`Git/GitWorkspace.swift:3112`) + 8 callers | — | **Δ>20 %** (callers +100 %). Agent places: `Orchestrator.swift:1116` (check checkout, was :966), `:1846` (plan worktree, was :1584), **new** `Show/ShowResolver.swift:379` (C4c: an item's worktree, with `try?`). Root (owner): `Merge/MergeQueue.swift:355` (was :349), `Store/Store+MergeSettings.swift:189`, **new** `Merge/GitWorkspace+Queue.swift:115, :161`, `Git/GitWorkspace.swift:1985`. S10 takes 3 agent-place callers and 5 root callers. |
+| `http.send` (§7.4) | `BackendAdapter.smoke`, `WebAdapter:35`, `:100` (+ `DeploySmoke`) | 4 / 3 | — | 0 %. `Preview/BackendAdapter.swift:134`, `Preview/WebAdapter.swift:37, :109`, `Release/DeploySmoke.swift:50`. |
+| `TextExtract.extract` (§7.4) | 1 caller (`OpenRef:137`) | 1 / 1 | — | 0 % count; the caller moved to `Collab/EngineGate.swift:176` (C5). |
+| framing helpers per file (§6.6.3, §7.6) | `TurnDigest` 27, `Review` 22; 108 in all | `flat(`+`quote(` calls: `Turns/TurnDigest.swift` 32 (22+10), `Work/Review.swift` 25 (17+8), `Collab/DigestRefs.swift` 5, `Modes/Ultra.swift` 3, `Turns/Prompts.swift` 0 (it frames with `TaintPolicy.relayedPrefix` only, :125); 65 in all | — | per file +19 % / +14 %; the total (65 vs 108) is **Δ>20 %** but a methodology gap: §7.6's 108 counted a wider helper set that S1 could not reproduce from the spec (the helpers that exist are `Review.flat/quote` :120/:127 and `TaintPolicy.flat` :155). S13's golden capture, not this count, bounds the migration. |
+| `try?` in `Sandbox/` + `Safety/` (§6.7) | 45 | 44 | 54 `failOpen` hits there (44 `try?` + 10 `?? true/false`) | -2 %. Per file: `SandboxCanary` 12, `SandboxedCheckRunner` 8, `Taint` 5, `Secrets` 4, `ClaudeSettings` 3, `ChildGroups` 3, `SleepGuard` 3, `EmergencyStop` 2, `SeatbeltRunner` 2, `SandboxScope` 1, `SecretScan+Text` 1. |
+| `SandboxScope.forTurn(` (`turnScope`, measured in S1) | — | 4 / 4 | 4 / 4 | Frozen: `Orchestrator+Sandbox.swift:240`, `Access/Grants.swift:162`, `Safety/SandboxCanary.swift:408`, `Store/Store+Sandbox.swift:59`. |
+| `loopbackHTTP` (§6.8.2) | 26 lines / 9 files | 41 / 11 | 42 / 11 | **Δ>20 %** (+58 % / +22 %). `Owner/PushChannel` 10, `Preview/Supervision` 8 (defines `HTTPProbing` :190 and `URLSessionHTTPProbe` :196), `Release/ReleaseExecutor` 6, `Hosting/ProviderProbe` 4, `Owner/PushDispatcher` 3 (`URLSessionPushTransport`), `Preview/PreviewAdapter` 3, `Engine/EngineHealth` 2, `Preview/BackendAdapter` 2, `Release/DeploySmoke` 2, `Orchestrator+Release` 1, `Release/DevReleaseScenario` 1. Two files §6.8.2 does not name: `Owner/PushDispatcher.swift` (owner push, same class as `PushChannel`) and `Preview/Supervision.swift`, which is in the `Preview/` zero scope yet holds the protocol itself. S9 needs a ruling: move `HTTPProbing`/`URLSessionHTTPProbe` out of `Preview/` (into `BrahmaSafety`'s `LoopbackHTTP`) or allowlist the file. |
+| `descriptor` (§6.8.2, §7.8) | 170 open-family + 104 `O_NOFOLLOW` / ~48 files | 231 + 132 / 60 | 301 / 59 | **Δ>20 %** (+36 % lines, +27 % files; Plan C's `Refs/`, `Collab/`, `Changes/`). In the agent-facing zero set (`Refs/`, `Preview/`, `Merge/`, `Store/Store+Artifacts.swift`, `MCP/`, `Changes/`): 76 hits. |
+| `fileAPI` (§6.8.2, §7.8) | 265 + 43 / 68 files | 350 / 83 | 351 / 83 | +14 % lines, **Δ>20 %** files (+22 %). `Backup/` 56 (spec 48), `Extensions/` 74 (63), `Git/` 45 (35); agent-facing zero set 30. |
+| `dirWalk` (measured in S1) | — | 43 / 27 | 43 / 27 | Largest: `Extensions/ExtensionImporter` 7, `Backup/Restore` 3, `Store/Store+Taint` 3; the rest 1–2 per file across `Backup/`, `Extensions/`, `Git/`, `Safety/`, `Sandbox/`, `Turns/`, `Util/`, `Refs/Purge`, `Release/UploadStager`. |
+| `failOpen` (whole scope, measured in S1) | — | 986 lines / 190 files | 1028 / 189 | Baseline everywhere in S1; `BrahmaSafety` and `Principal/` do not exist yet (zero scopes from S4/S6). |
+| `alertScope` lint rule | 30 / 17 | 37 / 21 | 37 / 21 | Same as the `EngineAlerts.raise(` row: every call is unscoped today. |
+| MCP dispatchers (§7.6) | ~45 tool names, 13 `MCP/*.swift`, 2846 lines | 50 names in `CompanyToolNames.all` (= the 50 `ToolSpec`/`Tool(name:)` registrations incl. `review`, `audit`), 16 files, 3416 lines | — | **Δ>20 %** lines (+20 %), files +23 %, names +11 %. New files: `CollabTools.swift`, `HandbookTools.swift`, `SafetyTools.swift` as merged. S14b's "every remaining handler" is 50 − 12 = 38 tools. |
+
+### 14.2 Lint baseline totals (S1 start values)
+
+`spawn` 16 / 8 files · `sandboxPolicy` 17 / 12 · `descriptor` 301 / 59 · `fileAPI` 351 / 83 · `dirWalk` 43 / 27 · `loopbackHTTP` 42 / 11 · `failOpen` 1028 / 189 · `alertScope` 37 / 21 · `turnScope` 4 / 4. Every `zero` scope list is empty in S1. The lint fails when any (rule, file) count rises, when a file not in the baseline gets a hit, and when a count falls without the baseline being lowered (it prints the file to paste).
+
+### 14.3 Names on merged `main` (renames and moved sites)
+
+- Every §6.8.1 move source exists under the spec's name: `Util/EngineFiles.swift`, `Refs/SafeFS.swift`, `Sandbox/SandboxScope.swift` (`SandboxPath`, `resolvedForSandbox`, `IdentityRoots`, `checkAllowed`, `SandboxDomains`, `SandboxError`, `ProtectedPaths`), `Util/SHA256.swift`, `Util/SHA1.swift`, `Util/AwakeTime.swift`, `Verify/ProcessGroup.swift` (`GroupRun`, `ProcessGroupChild`), `Verify/CheckRunner.swift` (`CheckOutcome`), `Safety/ChildGroups.swift`, `Turns/TurnProfile.swift` (`ChildEnvironment`), `Turns/TurnProcess.swift` (`ProcessTable`, `SandboxSweep`), `Sandbox/SandboxedRunner.swift`, `SeatbeltProfile.swift`, `SeatbeltRunner.swift`, `EgressProxy.swift` (`DomainMatcher`), `Turns/ClaudeCommand.swift` (`PermissionProfile`), `UnsandboxedPreviewRunner` (`Release/Release.swift`), `Safety/Taint.swift` (`UntrustedBlock`, `TaintPolicy`), `GitCommand` (in `Git/GitWorkspace.swift` and `Refs/SafeGit.swift` only). No renames were found.
+- Not present yet, as expected (Plan S creates them): `SafeRead`, `Place`, `SandboxPolicyFactory`, `PrincipalResolver`, `AlertScope`, `HelperClient`, `ToolOutput`, `RenderedPrompt`, `PromptBuilder`, `bestEffort`; no `Sources/BrahmaSafety`, no `Sources/BrahmaCore/Principal/`.
+- §7.1 sites moved: `checkRoute`'s fail-open chain is `Sandbox/SandboxedCheckRunner.swift:168-172` (`try? store.lease` → `?? record.requestedBy` → `?? true` → `.unsandboxed`); `PreviewRunner.unsandboxed` is `Preview/PreviewRunner.swift:629/:635` (3 callers: `PreviewRunner.swift:432`, `Release/ReleaseExecutor.swift:355`, `Store/Store+Release.swift:258`); `GitWorkspace.regularText` is `Git/GitWorkspace.swift:944` with 6 uses (:927, :954, :955, :957, :959, :971).
+- §7.4 sites: `WorktreeListing.walk` `Refs/WorktreeListing.swift:58`; `BackendAdapter.smoke` :118 and `copyOpenAPI` :169; `UploadStager.stage` `Release/UploadStager.swift:46/:58`; commit staging callers `MCP/WorkTools.swift:421, :473`, `Git/GitWorkspace.swift:1231` (+ `commitAllWithParent` at :2373); `Store.publishArtifact` in `Store/Store+Artifacts.swift` (4a, present).
+- Plan C shapes present: **C5b merged**: `Sources/BrahmaCore/Changes/` with `LiveChanges` (actor, `Changes/LiveChanges.swift`), `ChangesSnapshot`/`CompareMode`/`ChangedFile`/`ItemRevision` (`ChangesSnapshot.swift`), `BoardRow` (`ChangesBoard.swift`), `DiffComment`/`DiffAnchor`/`DiffAnchoring` (`DiffComments.swift`); its `worktreeDiff` caller is counted above. C3b–C5: `Collab/` (`Share`, `Threads`, `DigestRefs`, `EngineGate`, `FileFlows`, `Export`, `RefNumbers`, `OwnerCollab`), `Refs/` (incl. `SandboxedPDFReader`, `WorktreeListing`, `GatedBytes`, `FileVouch`, `Vault`, `Purge`, `SecretGate`), C4c `Show/` (`ShowRequests`, `ShowResolver`). **C6 merged**: `Collab/OwnerPrincipal.swift` (`OwnerPrincipal`, `ProcessRole.refuseInAgentProcess` at 13 owner-only entry points, `enterAgentProcess` in `brahma mcp`/hooks). S6's `PrincipalResolver` must compose with it, not duplicate it.
+- The 4a WebRTC lint item of the controller addendum (a `WKWebView` without the guard) is app-side (`BrahmaApp`/`BrahmaAppModel`), outside this lint's `Sources/BrahmaCore` + `Sources/brahma` scope; it needs its own scan when scheduled.
+
+### 14.4 Relaying tools of §6.6.5, confirmed
+
+`CompanyTools.readOnlyTools` on merged `main` is exactly the relaying set minus `open_ref`: `read_channel`, `list_channels`, `list_agents`, `list_work`, `show_work_item`, `search_memory`, `recall`, `search_kb`, `kb_read`, `search`, `find_refs`. With `open_ref` that is 12 tools for S14a. Two corrections to §6.6.5's list: "thread reads" is not a tool but `read_channel`'s `thread` parameter (`CollabTools.parameters`), so it is covered by `read_channel`; and C4c's concierge tool `find_refs` (relays item titles and handles) joins. `show` and `share` answer with engine acknowledgements and go to S14b, as do `review` and `audit`, whose digests S13 frames. `CompanyToolNames.all` = 50 names (`base` 17 incl. memory/kb/collab, `work` 19, `lead` 4, `executive` 1, `ops` 5, `design` 1, `review` 1, `audit` 1, `concierge` 1).

@@ -296,11 +296,47 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
             dir = try tempDir()
             path = dir.appending(path: "brahma.sqlite").path
             let owner = try Store(path: path, migrations: .apply)
-            company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
+            company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir().appending(path: "ws"))
             ceo = try owner.hire(companyId: company.id, name: "ceo", role: "ceo", model: "sonnet")
             _ = try MessageRouter(store: owner).sendDM(companyId: company.id, from: .owner, to: "ceo", text: "please start")
             try owner.setSecret(companyId: company.id, name: "API_KEY", value: "api-key-value-123", isTest: false, vault: inner)
         }
+    }
+
+    /// S4 fix round 1 (I1): every leak pattern compiles; none is silently dropped from the scan.
+    @Test func everyLeakPatternCompiles() {
+        #expect(SecretScan.compiled.count == SecretScan.patterns.count)
+        #expect(SecretScan.compiled.map(\.label) == SecretScan.patterns.map(\.label))
+        #expect(SecretScan.textCompiled.map(\.label) == SecretScan.patterns.map(\.label))
+    }
+
+    /// S4 fix round 1 (M9): the `branchMoved` flag is committed before the alert is raised, in a transaction of its own, so an
+    /// alert that throws (here: the secrets of this process are not loaded yet) never rolls the flag back.
+    @Test func branchMovedFlagSurvivesAFailedAlert() throws {
+        let f = try FreshProcess()
+        let owner = try Store(path: f.path, migrations: .apply)
+        _ = try owner.reloadRedactorIfNeeded(vault: f.inner, force: true)
+        var items: [WorkItem] = []
+        for title in ["Turn start", "Turn end"] {
+            let item = try owner.createWorkItem(companyId: f.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: title, status: .ready))
+            try owner.writer.write { try $0.execute(sql: "UPDATE workItem SET leaseHeadCommit = ? WHERE id = ?",
+                                                    arguments: [String(repeating: "a", count: 40), item.id]) }
+            items.append(try #require(try owner.workItem(id: item.id)))
+        }
+        let fresh = try Store(path: f.path, migrations: .apply)
+        #expect(!fresh.redactor.hasLoaded)
+        // The turn-start check (in a transaction of the caller's) and the turn-end flag (a transaction of its own).
+        #expect(throws: SecretError.secretsNotLoaded) {
+            _ = try fresh.checkBranchContinuity(item: items[0], agent: f.ceo, head: String(repeating: "b", count: 40), now: Date())
+        }
+        #expect(throws: SecretError.secretsNotLoaded) {
+            try fresh.flagBranchMoved(item: items[1], agent: f.ceo, why: "rewritten", now: Date())
+        }
+        for item in items {
+            #expect(try owner.workItem(id: item.id)?.branchMoved == true, "the flag holds although its alert failed: \(item.title)")
+        }
+        #expect(try owner.events(afterId: 0, companyId: f.company.id).filter { $0.text.contains("moved outside") }.count == 2,
+                "the company's activity line lands with the flag")
     }
 
     @Test func failClosedUntilFirstLoad() async throws {
@@ -379,7 +415,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         // A fresh process on a database with no secrets is not held either.
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
         let first = try Store(path: path, migrations: .apply)
-        _ = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: dir)
+        _ = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         let fresh = try Store(path: path, migrations: .apply)
         #expect(!fresh.secretsHeld)
         try fresh.prepareForToolCall(vault: UnavailableVault())
@@ -466,7 +502,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         // Before any load attempt in this process.
         let fresh = try Store(path: try { () throws -> String in
             let d = try tempDir(); let p = d.appending(path: "b.sqlite").path
-            let o = try Store(path: p, migrations: .apply); let c = try o.createCompany(name: "X", goal: "g", workspacesRoot: d)
+            let o = try Store(path: p, migrations: .apply); let c = try o.createCompany(name: "X", goal: "g", workspacesRoot: try tempDir())
             try o.setSecret(companyId: c.id, name: "X_KEY", value: "x-value-1234567", isTest: false, vault: MemoryVault())
             return p }(), migrations: .apply)
         #expect(fresh.secretsHoldText()?.contains("can't read 1 secret(s)") == true, "\(fresh.secretsHoldText() ?? "nil")")
@@ -506,7 +542,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
     @Test func concurrentReloadsNeverLeaveAStaleFailedLoad() throws {
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
         let owner = try Store(path: path, migrations: .apply)
-        let company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: dir)
+        let company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         let vault = MemoryVault()
         for (n, v) in [("A_KEY", "a-value-1234567"), ("B_KEY", "b-value-1234567"), ("C_KEY", "c-value-1234567")] {
             try owner.setSecret(companyId: company.id, name: n, value: v, isTest: false, vault: vault)
@@ -531,14 +567,14 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
                 == "[redacted A_KEY] [redacted B_KEY] [redacted C_KEY]")
     }
 
-    @Test func installRejectsALoadStartedBeforeTheInstalledOne() {
+    @Test func installRejectsALoadStartedBeforeTheInstalledOne() throws {
         let r = Redactor()
         let older = r.beginLoad(), newer = r.beginLoad()
-        r.install(loaded: ["c:A_KEY": .init(name: "A_KEY", updatedAt: .now, value: "a-value-1234567")], failed: [], version: "1:2",
+        try r.install(loaded: ["c:A_KEY": .init(name: "A_KEY", updatedAt: .now, value: "a-value-1234567")], failed: [], version: "1:2",
                   ticket: newer)
         #expect(r.hasLoaded); #expect(r.version == "1:2")
         // The older, failed result arrives late: ignored.
-        #expect(r.install(loaded: [:], failed: ["A_KEY"], version: nil, ticket: older) == false)
+        #expect(try r.install(loaded: [:], failed: ["A_KEY"], version: nil, ticket: older) == false)
         #expect(r.failedNames.isEmpty); #expect(r.version == "1:2")
         #expect(r.apply("a-value-1234567") == "[redacted A_KEY]")
     }
@@ -669,7 +705,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
         // Activity events, raw and engine alerts and holds.
         try w.store.appendEvent(ActivityEvent(companyId: w.company.id, agentId: nil, turnId: nil, kind: .error, text: "boom \(s)", createdAt: w.now))
-        try EngineAlerts.raise(store: w.store, text: "alert \(s)", now: w.now)
+        try EngineAlerts.raise(store: w.store, text: "alert \(s)", now: w.now, scope: .allCompanies(.secrets))
         try w.store.setHold(reason: .cli, detail: "probe said \(s)", now: w.now)
 
         // Turn summary (success and failure) and the activity line that echoes it.
@@ -685,7 +721,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
         // set_blocked reason.
         let tools = CompanyTools(store: w.store, companyId: w.company.id, agentId: w.ceo.id)
-        _ = try tools.call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("need \(s)")])
+        _ = try tools.call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("need \(s)")]).text
 
         // Work items: create, edit every free-text field, status/blocked reason, check, comment, notes.
         let item = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(

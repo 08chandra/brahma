@@ -31,26 +31,29 @@ extension Store {
                                     now: Date = Store.now()) throws -> String {
         let token = Store.newTurnToken()
         let encoded = try quotas.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
-        try writer.write { db in
+        let issuedTo = try writer.write { db -> (companyId: String, agentId: String) in
             guard let turn = try Turn.fetchOne(db, key: turnId) else { throw StoreError.notFound }
             try db.execute(sql: """
                 INSERT OR REPLACE INTO turnCredential(turnId, companyId, agentId, kind, itemId, tokenHash, createdAt, quotas)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [turnId, turn.companyId, turn.agentId, kind, itemId, SHA256.hex(token), now, encoded])
+            return (turn.companyId, turn.agentId)
         }
         pruneGateTokens()
         gateTokens.record(GateTokenRing.turnKey(turnId), token: token)
+        // Plan S Task S10a: the engine keeps the raw token for the turn's life, to prove its engine requests (`EngineProof`).
+        pruneEngineTokens()
+        engineTokens.record(turnId: turnId, token: token, companyId: issuedTo.companyId, agentId: issuedTo.agentId)
         return token
     }
 
     /// Forgets the raw tokens of credentials that are no longer live (gate proof): their turns or runs ended.
     func pruneGateTokens() {
         gateTokens.prune { key in
-            if key.hasPrefix("turn:") {
-                return (try? turnCredentialIsLive(turnId: String(key.dropFirst("turn:".count)))) ?? true
+            if let turnId = PathBytes.dropping(key, prefix: "turn:") {
+                return (try? turnCredentialIsLive(turnId: turnId)) ?? true
             }
-            if key.hasPrefix("concierge:") {
-                let id = String(key.dropFirst("concierge:".count))
+            if let id = PathBytes.dropping(key, prefix: "concierge:") {
                 return (try? writer.read { db in
                     try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM conciergeRun WHERE requestId = ? AND endedAt IS NULL)", arguments: [id])
                 }) ?? true

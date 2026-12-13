@@ -60,7 +60,7 @@ public enum GatewayStall {
     /// The failed steps with their scores: `tools 14/20, needs 19`; `smoke failed`.
     static func shortfall(_ steps: [ProbeStepResult]) -> String {
         let failed = steps.filter { !$0.passed }.map { s -> String in
-            if s.step == ProbeStepName.tools, let single = s.score.split(separator: "/").first.flatMap({ Int($0) }) {
+            if s.step == ProbeStepName.tools, let single = PathBytes.components(s.score).first.flatMap({ Int($0) }) {
                 // Below the single-call threshold: the score says it; otherwise the multi-step count failed (the detail).
                 return single < ModelProbe.thresholds.toolPasses ? "tools \(s.score), needs \(ModelProbe.thresholds.toolPasses)" : "tools: \(s.detail)"
             }

@@ -184,7 +184,7 @@ public enum OpenInHandoff {
     /// nothing is left), a short unique token, and the original's extension when it is a plain one (ASCII letters and digits,
     /// at most 16) so the right app opens it.
     static func copyName(for original: String, ext: String) -> String {
-        let stem = ext.isEmpty ? original : String(original.dropLast(ext.count + 1))
+        let stem = ext.isEmpty ? original : PathBytes.around(original, ".", last: true)?.before ?? original
         var base = String(stem.unicodeScalars.map { scalar -> Character in
             let c = Character(scalar)
             return c.isASCII && (c.isLetter || c.isNumber || c == "-" || c == "_") ? c : "-"

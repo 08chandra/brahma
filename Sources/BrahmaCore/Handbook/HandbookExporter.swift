@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// What one mirror refresh did.
 public struct MirrorResult: Equatable, Sendable {
@@ -76,7 +77,7 @@ public enum HandbookExporter {
         let real = resolvedPath(target)
         for ws in workspaces {
             guard let w = realpathString(ws) else { continue }
-            if real.lowercased() == w.lowercased() || real.lowercased().hasPrefix(w.lowercased() + "/") {
+            if real.lowercased() == w.lowercased() || PathBytes.hasPrefix(real.lowercased(), dir: w.lowercased()) {
                 throw WorkError.invalid("export the handbook to a folder outside the company workspaces: agents can read those")
             }
         }
@@ -102,7 +103,7 @@ public enum HandbookExporter {
         defer { for (k, fd) in opened where !k.isEmpty { close(fd) } }
         func directory(_ relative: String) throws -> Int32 {
             if let fd = opened[relative] { return fd }
-            let parts = relative.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(relative)
             let parent = try directory(parts.dropLast().joined(separator: "/"))
             let name = parts.last ?? ""
             guard mkdirat(parent, name, 0o700) == 0 else {
@@ -114,7 +115,7 @@ public enum HandbookExporter {
             return fd
         }
         for (relative, data) in files {
-            let parts = relative.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(relative)
             let dfd = try directory(parts.dropLast().joined(separator: "/"))
             let fd = openat(dfd, parts.last ?? "", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else {
@@ -169,7 +170,7 @@ public enum HandbookExporter {
             if outcome != .removed {
                 alertOnce(store: store, companyId: companyId, key: "cleared \(problem.description) \(outcome)") { db in
                     try EngineAlerts.raise(store: store, db: db, text: clearedText(because: problem, outcome), now: now,
-                                           reason: mirrorAlertReason, companyId: companyId)
+                                           reason: mirrorAlertReason, scope: .company(companyId))
                 }
             }
             return result
@@ -199,7 +200,7 @@ public enum HandbookExporter {
                 leftoversClear = false
                 alertOnce(store: store, companyId: companyId, key: "leftover \(leftover)") { db in
                     try EngineAlerts.raise(store: store, db: db, text: leftoverText(leftover), now: now, reason: mirrorAlertReason,
-                                           companyId: companyId)
+                                           scope: .company(companyId))
                 }
             }
         } catch let problem as UnsafeEngineFile {
@@ -226,7 +227,7 @@ public enum HandbookExporter {
                         default:
                             if kind == .link, dirKeys.contains(key) || fileKeys.contains(key) {
                                 flag(UnsafeEngineFile(path: workspace.appending(path: "\(base(relative))/\(name)").path,
-                                                      problem: "is a symbolic link"))
+                                                      problem: "is a symbolic link", kind: .link))
                             }
                             try fault?(.sweep, child)
                             try EngineFiles.remove(workspace: workspace, dir: base(relative), name: name)
@@ -242,8 +243,8 @@ public enum HandbookExporter {
             // Writes. A link or odd file in the way is planted; the engine's own failure is not.
             for dir in content.dirs { try EngineFiles.directory(workspace: workspace, base(dir)) }
             for (relative, data) in content.files.sorted(by: { $0.key < $1.key }) {
-                let parent = relative.contains("/") ? String(relative[..<relative.lastIndex(of: "/")!]) : ""
-                let name = String(relative.split(separator: "/").last ?? "")
+                let parent = PathBytes.splitAtLastSlash(relative)?.head ?? ""
+                let name = String(PathBytes.components(relative).last ?? "")
                 var current: Data?
                 switch try EngineFiles.entry(workspace: workspace, dir: base(parent), name: name) {
                 case .missing: current = nil
@@ -359,7 +360,7 @@ public enum HandbookExporter {
         let reason = Store.flat("\(error)", max: 300)
         let text = "The handbook mirror in .brahma/kb could not be rebuilt (\(reason)); \(outcomeText(outcome)). The next refresh tries again."
         alertOnce(store: store, companyId: companyId, key: "failed \(reason) \(outcome)") { db in
-            try EngineAlerts.raise(store: store, db: db, text: text, now: now, reason: mirrorAlertReason, companyId: companyId)
+            try EngineAlerts.raise(store: store, db: db, text: text, now: now, reason: mirrorAlertReason, scope: .company(companyId))
         }
     }
 
@@ -464,10 +465,10 @@ public enum HandbookExporter {
                 return path
             }
             let sorted = pages.sorted { $0.path.lowercased() < $1.path.lowercased() }
-            for page in sorted { _ = dirPath(page.path.split(separator: "/").map(String.init).dropLast()) }
+            for page in sorted { _ = dirPath(PathBytes.components(page.path).dropLast()) }
             var taken = Set(dirs.map(Self.fold)).union(Self.reserved)
             for page in sorted {
-                let parts = page.path.split(separator: "/").map(String.init)
+                let parts = PathBytes.components(page.path)
                 let dir = dirPath(parts.dropLast())
                 let stem = Self.capped(parts.last ?? page.path)
                 var n = 1
@@ -502,7 +503,7 @@ public enum HandbookExporter {
         let root = Node("")
         for p in pages {
             var node = root
-            for part in p.path.split(separator: "/").map(String.init) {
+            for part in PathBytes.components(p.path) {
                 let key = Layout.fold(part)
                 if let next = node.children[key] { node = next } else {
                     let next = Node(part)

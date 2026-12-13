@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 // Plan X1 Task 12: a `claude` turn compiled for the model gateway (`ClaudeGatewayCompile`, through `ClaudeRuntime.compile`). The
 // gateway golden `work-sandboxed-gateway-routed` is recorded and compared by `ClaudeParityGoldenTests` with every subscription

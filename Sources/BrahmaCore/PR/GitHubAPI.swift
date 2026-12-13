@@ -15,11 +15,11 @@ public struct GitHubRepoRef: Hashable, Codable, Sendable {
     /// single inner `-`, at most 39); name: letters, digits, `.`, `_`, `-`, at most 100, never `.` or `..`.
     public static func parse(pushURL url: String) -> GitHubRepoRef? {
         let prefix = "https://github.com/", suffix = ".git"
-        guard url.hasPrefix(prefix), url.hasSuffix(suffix), url.utf8.count <= 200 else { return nil }
-        let middle = url.dropFirst(prefix.count).dropLast(suffix.count)
-        let parts = middle.split(separator: "/", omittingEmptySubsequences: false)
+        guard url.utf8.count <= 200,
+              let middle = PathBytes.dropping(url, prefix: prefix).flatMap({ PathBytes.dropping($0, suffix: suffix) }) else { return nil }
+        let parts = PathBytes.components(middle, omittingEmpty: false)
         guard parts.count == 2 else { return nil }
-        let owner = String(parts[0]), name = String(parts[1])
+        let owner = parts[0], name = parts[1]
         guard owner.range(of: "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$", options: .regularExpression) != nil,
               name.range(of: "^[A-Za-z0-9._-]{1,100}$", options: .regularExpression) != nil, name != ".", name != "..",
               !name.lowercased().hasSuffix(".git") else { return nil }
@@ -29,7 +29,7 @@ public struct GitHubRepoRef: Hashable, Codable, Sendable {
     /// The repository `<owner>/<name>` names (what `brahma issues <co> link github` takes), under exactly `parse(pushURL:)`'s
     /// rules; nil for anything else (a URL, a path, a `.git` suffix, a third part).
     public static func parse(slug: String) -> GitHubRepoRef? {
-        guard !slug.contains("://"), !slug.hasSuffix("/"), !slug.hasPrefix("/"), slug.utf8.count <= 150 else { return nil }
+        guard PathBytes.splitScheme(slug) == nil, !PathBytes.hasTrailingSlash(slug), !PathBytes.isAbsolute(slug), slug.utf8.count <= 150 else { return nil }
         return parse(pushURL: "https://github.com/\(slug).git")
     }
 }

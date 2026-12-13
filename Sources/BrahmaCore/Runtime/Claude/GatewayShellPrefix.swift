@@ -33,7 +33,7 @@ import Glibc
 
 public enum GatewayShellPrefix {
     /// The engine's cache directory under the owner's home, a `ProtectedPaths` entry (denied to every turn).
-    public static let engineCacheRelative = "Library/Caches/dev.brahma.engine"
+    public static let engineCacheRelative = ProtectedPaths.engineCacheRelative
     /// The area's directory name under it; `ClaudeGatewayCompile.isGatewayShellPrefix` requires it.
     public static let areaName = "gateway-prefix"
     /// The reason keying the engine alert of a failed per-turn verification.
@@ -52,7 +52,7 @@ public enum GatewayShellPrefix {
     /// The owner's home as the filesystem resolves it (the owner's choice, outside every sandbox).
     static func resolvedHome(_ userHome: URL?) throws(Refusal) -> URL {
         guard let userHome else { throw Refusal(reason: "no owner home for the gateway shell prefix area") }
-        guard userHome.path.hasPrefix("/"), !SandboxPath.isUnsafe(userHome.path) else {
+        guard PathBytes.isAbsolute(userHome.path), !SandboxPath.isUnsafe(userHome.path) else {
             throw Refusal(reason: "the owner home \(userHome.path.prefix(120)) is not a plain absolute path")
         }
         guard let real = realpath(userHome.path, nil) else { throw Refusal(reason: "the owner home cannot be resolved (errno \(errno))") }
@@ -121,7 +121,7 @@ public enum GatewayShellPrefix {
 
     /// The components below the home, and whether the engine owns them (mode 0700 required).
     static func components() -> [(String, Bool)] {
-        let cache = engineCacheRelative.split(separator: "/").map(String.init)   // Library, Caches, dev.brahma.engine
+        let cache = PathBytes.components(engineCacheRelative)   // Library, Caches, dev.brahma.engine
         return cache.dropLast().map { ($0, false) } + [(cache[cache.count - 1], true), (areaName, true)]
     }
 
@@ -201,9 +201,9 @@ public enum GatewayShellPrefix {
     /// The area's descriptor after the whole check: every component below the home, then the directory itself against what
     /// was established. `storedName` is the name the kernel holds for the open directory (`F_GETPATH`; a test seam).
     static func verifiedDescriptor(_ e: Established, storedName: (Int32) throws(Refusal) -> String) throws(Refusal) -> Int32 {
-        let base = e.area.path.count > 1 && e.area.path.hasSuffix("/") ? String(e.area.path.dropLast()) : e.area.path
+        let base = e.area.path.utf8.count > 1 ? PathBytes.dropping(e.area.path, suffix: "/") ?? e.area.path : e.area.path
         let depth = components().count
-        var parts = base.split(separator: "/").map(String.init)
+        var parts = PathBytes.components(base)
         guard parts.count > depth else { throw Refusal(reason: "\(base) is not a gateway shell prefix area") }
         let below = Array(parts.suffix(depth))
         parts.removeLast(depth)
@@ -236,7 +236,7 @@ public enum GatewayShellPrefix {
             throw Refusal(reason: "\(e.area.path) is not the directory established at engine start (device or inode changed)")
         }
         let name = try storedName(fd)
-        let expected = e.area.path.count > 1 && e.area.path.hasSuffix("/") ? String(e.area.path.dropLast()) : e.area.path
+        let expected = e.area.path.utf8.count > 1 ? PathBytes.dropping(e.area.path, suffix: "/") ?? e.area.path : e.area.path
         guard name == expected else {
             throw Refusal(reason: "\(expected) is stored as \(name): not the established area (a different spelling or place)")
         }

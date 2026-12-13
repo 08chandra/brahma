@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaCore
 
 /// The languages `CodeHighlighter` knows (collab design §1.4); everything else is `.plain` mono.
 public enum CodeLanguage: Equatable, Sendable {
@@ -6,7 +7,7 @@ public enum CodeLanguage: Equatable, Sendable {
 
     /// By the path's extension (case-insensitive): `.swift`; `.ts .tsx .js .jsx .mjs .cjs`; `.py`; `.json .yaml .yml`.
     public static func detect(path: String) -> CodeLanguage {
-        let name = path.split(separator: "/").last.map(String.init) ?? path
+        let name = PathBytes.components(path).last ?? path
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return .plain }
         switch name[name.index(after: dot)...].lowercased() {
         case "swift": return .swift

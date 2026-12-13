@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// Why a release step refused (Plan L Task 7). The text is what the release records as its failure.
 public enum ReleaseError: Error, Equatable, CustomStringConvertible {
@@ -42,8 +43,15 @@ public enum UploadStager {
     /// The one dot entry that is staged (RFC 8615 metadata such as `security.txt`).
     static let keptDotEntry = ".well-known"
 
+    /// Plan S Task S9b: a build whose sandbox sweep left a process alive (or could not read the process table) may still be
+    /// writing its output: nothing is staged.
+    static let uncleanBuild = "the build left processes running; output not staged"
+
     /// Stages `dirs` (export-relative; `"."` is the whole export) of `export` into `upload`, which must not exist yet.
-    public static func stage(from export: URL, dirs: [String], into upload: URL) throws {
+    /// Plan S Task S9b: only after the build's run reported a clean sweep (`buildSweep`: none left, or every one killed; nil
+    /// when no sandboxed build ran, or its runner sweeps nothing); otherwise `ReleaseError.stage(uncleanBuild)`.
+    public static func stage(from export: URL, dirs: [String], into upload: URL, buildSweep: StragglerReport?) throws {
+        if let buildSweep, buildSweep.inconclusive { throw ReleaseError.stage(uncleanBuild) }
         try stage(from: export, dirs: dirs, into: upload, maxBytes: maxBytes, maxFiles: maxFiles)
     }
 
@@ -72,8 +80,8 @@ public enum UploadStager {
     /// The export-relative folder `dir` names ("" for the export itself), checked part by part without following a link.
     static func root(of dir: String, in export: URL) throws -> String {
         let missing = ReleaseError.stage("output_dir \(dir) was not produced by the build")
-        let parts = dir.split(separator: "/", omittingEmptySubsequences: true).map(String.init).filter { $0 != "." }
-        guard !parts.contains(".."), !dir.hasPrefix("/") else { throw missing }
+        let parts = PathBytes.components(dir).filter { $0 != "." }
+        guard !parts.contains(".."), !PathBytes.isAbsolute(dir) else { throw missing }
         var rel = ""
         for part in parts {
             rel = rel.isEmpty ? part : rel + "/" + part

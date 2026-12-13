@@ -260,7 +260,11 @@ enum QueryPlans {
     /// every row as it was. Running the migration body again (as `IF NOT EXISTS`) changes nothing.
     @Test func existingDatabaseUpgradesWithSnapshotAndKeepsRows() throws {
         let root = try tempDir()
-        let path = root.appending(path: "brahma.sqlite").path
+        // Plan S combine: the data home (the database's folder) and the workspaces are siblings; a workspace inside the data
+        // home is refused once both are compared resolved (`/private/var` and `/var` are one place).
+        let home = root.appending(path: "home", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let path = home.appending(path: "brahma.sqlite").path
         let backups = root.appending(path: "backups")
         let all = Migrations.migrator().migrations
         do {

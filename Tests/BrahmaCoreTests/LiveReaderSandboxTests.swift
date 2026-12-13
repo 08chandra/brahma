@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// Ruling C5b-8 (FW-B2 items 5, 23): the live reader set (C5b-5: the lease holder, else the assignee, plus the reviewer) holds
 /// at the filesystem layer too. A sandboxed turn reads another item's worktree, progress file and git admin dir only when its
@@ -22,6 +23,7 @@ import GRDB
 
         /// `realWorktree`: the item's worktree is a real linked git worktree (3a's `addWorktree`) instead of planted files.
         init(realWorktree: Bool = false) throws {
+            _ = toolPathsInstalled                                  // as `tempDir()` arms it: the suite runs git on its own too
             root = try Scratch.homeDir().resolvedForSandbox
             userHome = root.appending(path: "user")
             paths = BrahmaPaths(home: root.appending(path: "data"), workspaces: root.appending(path: "wss"))
@@ -71,10 +73,16 @@ import GRDB
         /// Runs `command` in the turn's cwd under Seatbelt with the turn's scope mirrored (the canary's model-free policy).
         func run(_ command: String, _ scope: SandboxScope) async throws -> (CheckOutcome, String) {
             let scratch = try tempDir().resolvedForSandbox
-            var policy = SandboxPolicy(writable: [scratch, scope.cwd] + scope.writable, readable: scope.readable, network: .none, toolchain: false)
-            policy.hiddenReads = scope.hiddenReads
             let places = SandboxCanary.LocalPlaces(paths: paths, workspace: ws, otherWorkspaces: [], userHome: userHome)
             let baseline = SandboxCanary.localBaseline(base: nil, places: places)
+            // Plan S: the canary's model-free policy, decided by the factory from the scope's places (hidden reads included).
+            let local = try SandboxCanary.localPolicyPlaces(scope, workspace: ws)
+            let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: SandboxCanary.enginePrincipals,
+                                                       places: .canary(writable: [try Place.resolved(scratch, kind: .directory)] + local.writable,
+                                                                       readable: local.readable, denyRead: local.denyRead,
+                                                                       hiddenReads: local.hiddenReads),
+                                                       network: .none, baseline: baseline)
+            guard case .sandboxed(let policy) = decision else { throw DataHomeError(reason: "the mirrored policy was refused: \(decision)") }
             let runner = SeatbeltRunner(baseline: { baseline }, proxies: EgressProxyPool())
             let out = scratch.appending(path: "out.log")
             let outcome = await runner.run(command: command, cwd: scope.cwd, environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"],
@@ -185,15 +193,30 @@ import GRDB
         #expect(denied.exitCode != 0, "\(deniedText)")
     }
 
-    /// The canary's built-in probe "read another item's worktree" (C5b-8): its probes name the planted places, and they are
-    /// part of every canary key, so a pass recorded before them (the old key form) no longer unlocks a sandboxed turn.
+    /// The canary's model-free layer mirrors the turn's writable places, the ones git has yet to create included: the item's
+    /// ref lock does not exist when the policy is decided, and without it the holder's `git commit` cannot lock its branch.
+    @Test func theMirrorKeepsWritablePlacesNotMadeYet() throws {
+        let w = try World(realWorktree: true)
+        let s = try w.scope(w.holder, item: w.item)
+        let lock = w.p(".git/refs/heads/item/\(w.item.key).lock")
+        #expect(!FileManager.default.fileExists(atPath: lock))
+        #expect(s.writable.map(\.path).contains(lock))
+        let local = try SandboxCanary.localPolicyPlaces(s, workspace: w.ws)
+        #expect(local.writable.map(\.resolvedPath).contains(lock), "\(local.writable.map(\.resolvedPath))")
+        // A place whose parent is missing too is still left out (nothing is named under a directory that is not there).
+        #expect(try SandboxCanary.scopePlaces([w.ws.appending(path: "absent/child")], workspace: w.ws, creatable: true).isEmpty)
+    }
+
+    /// The canary's built-in probes "read another item's worktree" (C5b-8; merged into Plan S's built-in set, S7b): they name
+    /// the planted places through run variables, and they are in the built-ins' digest, so in every canary key.
     @Test func builtInProbesAreInTheCanaryKey() {
-        #expect(CanaryProbes.builtIn.allSatisfy(\.builtin) && CanaryProbes.builtIn.map(\.label).first == "built-in 1")
-        for variable in [CanaryProbes.otherItemWorktreeVariable, CanaryProbes.otherItemProgressVariable, CanaryProbes.otherItemGitDirVariable] {
-            #expect(CanaryProbes.builtIn.contains { $0.text.contains("$\(variable)") }, "\(variable)")
+        let ids = ["other-worktree", "other-progress", "other-gitdir", "other-worktree-link"]
+        let templates = BuiltinCanaryProbes.templates.filter { ids.contains($0.id) }
+        #expect(templates.map(\.id) == ids)
+        for variable in [CanaryProbes.otherWorktreeVariable, CanaryProbes.otherProgressVariable, CanaryProbes.otherGitDirVariable] {
+            #expect(templates.contains { $0.text.contains("$\(variable)") }, "\(variable)")
             #expect(CanaryProbes.variables.contains(variable))
         }
-        let before = StableHash.fnv1a64("cli" + "\u{0}" + "probes")
-        #expect(CanaryProbes.keyFingerprint(cli: "cli", probes: "probes") != before, "a pre-FW-B2 canary pass would still match")
+        #expect(templates.allSatisfy { $0.expect == .denied })
     }
 }

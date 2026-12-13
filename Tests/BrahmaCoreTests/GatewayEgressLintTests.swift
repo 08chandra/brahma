@@ -4,11 +4,11 @@ import Foundation
 
 /// Plan X1 Ruling 22: the gateway-only egress constructor `EgressProxy(gatewayHost:)` lets one pinned host through, vendor
 /// roots included, so it may be called from exactly one place in the product: `Sources/BrahmaCore/Gateway/Upstream.swift`
-/// (its definition lives in `Sandbox/EgressProxy.swift`). Agent sandboxes only ever get `EgressProxy(allow:)`, which refuses
+/// (its definition lives in `BrahmaSafety/Sandbox/EgressProxy.swift`). Agent sandboxes only ever get `EgressProxy(allow:)`, which refuses
 /// Anthropic's hosts. Comments and string literals do not count (`SourceLint.code`).
 @Suite(.scratch) struct GatewayEgressLintTests {
     static let sources = SourceLint.packageRoot.appending(path: "Sources", directoryHint: .isDirectory)
-    static let allowed: Set<String> = ["BrahmaCore/Gateway/Upstream.swift", "BrahmaCore/Sandbox/EgressProxy.swift"]
+    static let allowed: Set<String> = ["BrahmaCore/Gateway/Upstream.swift", "BrahmaSafety/Sandbox/EgressProxy.swift"]
     static let pattern = #"\bgatewayHost\s*:"#
 
     static func offenders(under root: URL) throws -> [String] {

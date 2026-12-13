@@ -72,7 +72,7 @@ import GRDB
 
     @Test func engineAlertIsUntainted() throws {
         let r = try Rig()
-        try EngineAlerts.raise(store: r.store, text: "an engine alert", now: r.now, reason: "test", companyId: r.company.id)
+        try EngineAlerts.raise(store: r.store, text: "an engine alert", now: r.now, reason: "test", scope: .company(r.company.id))
         let alert = try #require(try r.store.asks(companyId: r.company.id).first { $0.kind == .engineAlert })
         #expect(alert.taintedOrigin == false)
     }

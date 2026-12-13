@@ -126,7 +126,7 @@ public enum GatewayConfigDir {
     /// `prepare` with the engine alert for the agent's company (`EngineAlerts.raise`, reason `alertReason`).
     public static func prepare(paths: BrahmaPaths, agent: Agent, store: Store, now: Date = Date()) throws(Refusal) -> Prepared {
         try prepare(paths: paths, agentId: agent.id, agentName: agent.name, now: now) { text in
-            try EngineAlerts.raise(store: store, text: text, now: now, reason: alertReason, companyId: agent.companyId)
+            try EngineAlerts.raise(store: store, text: text, now: now, reason: alertReason, scope: .company(agent.companyId))
         }
     }
 
@@ -154,11 +154,14 @@ public enum GatewayConfigDir {
     /// Every component from `home` (exclusive) to `leaf` (inclusive) is a real directory (never a link) owned by this user.
     /// Paths are taken as written (never standardized, which on macOS swaps `/private/var` for the link `/var`).
     static func requireRealDirectories(from home: URL, to leaf: URL) throws(Refusal) {
-        let base = home.path.count > 1 && home.path.hasSuffix("/") ? String(home.path.dropLast()) : home.path
-        let target = leaf.path.count > 1 && leaf.path.hasSuffix("/") ? String(leaf.path.dropLast()) : leaf.path
-        guard target == base || target.hasPrefix(base + "/") else { throw Refusal(reason: "\(target) is outside the data home") }
+        // By bytes: a Character `hasPrefix(base + "/")` and split miss `<home>/\u{301}x`.
+        let base = home.path.utf8.count > 1 ? PathBytes.dropping(home.path, suffix: "/") ?? home.path : home.path
+        let target = leaf.path.utf8.count > 1 ? PathBytes.dropping(leaf.path, suffix: "/") ?? leaf.path : leaf.path
+        guard let below = PathBytes.equal(target, base) ? "" : PathBytes.dropping(target, prefix: base + "/") else {
+            throw Refusal(reason: "\(target) is outside the data home")
+        }
         var current = URL(fileURLWithPath: base, isDirectory: true)
-        for part in target.dropFirst(base.count).split(separator: "/") {
+        for part in PathBytes.components(below) {
             guard part != ".", part != ".." else { throw Refusal(reason: "\(target) has a . or .. component") }
             current = current.appending(path: String(part), directoryHint: .isDirectory)
             var st = stat()

@@ -50,7 +50,7 @@ struct KeyRedactor: Sendable {
             let tail = (offset + key.count) % 3 == 0 ? 0 : 4
             guard encoded.count - head - tail >= base64PieceLength else { return [] }
             let standard = String(encoded[head..<(encoded.count - tail)])
-            let url = standard.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            let url = PathBytes.replacing(standard.replacingOccurrences(of: "+", with: "-"), "/", with: "_")
             return standard == url ? [standard] : [standard, url]
         }
     }

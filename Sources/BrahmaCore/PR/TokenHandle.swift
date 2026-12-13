@@ -113,7 +113,7 @@ public final class TokenHandle: @unchecked Sendable, CustomStringConvertible, Cu
                 }
             }
         }
-        forms.insert(json); forms.insert(value.replacingOccurrences(of: "/", with: "\\/"))
+        forms.insert(json); forms.insert(PathBytes.replacing(value, "/", with: "\\/"))
         // Base64 at each alignment: the characters that depend on the value's bytes alone.
         for k in 0..<3 {
             let encoded = Data(Array(repeating: 0, count: k) + bytes).base64EncodedString()
@@ -125,7 +125,7 @@ public final class TokenHandle: @unchecked Sendable, CustomStringConvertible, Cu
             guard dataChars - skip >= 16 else { continue }
             let core = String(chars[skip..<dataChars])
             forms.insert(core)
-            forms.insert(core.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_"))
+            forms.insert(PathBytes.replacing(core.replacingOccurrences(of: "+", with: "-"), "/", with: "_"))
         }
         return forms.sorted { $0.count > $1.count }
     }

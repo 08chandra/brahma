@@ -5,38 +5,9 @@ import Darwin
 import Glibc
 #endif
 
-/// The settings file: `<runDir>/<agentId>.settings.json`, written atomically at 0600 (a temporary file created `O_EXCL` 0600
-/// and renamed over the target, so a link planted there is replaced, never followed). The run directory is the data home's,
-/// which no turn can read or write.
-public enum SettingsFile {
+/// The settings file's place (`SettingsFile` itself, the atomic 0600 writer, is in BrahmaSafety).
+extension SettingsFile {
     public static func path(paths: BrahmaPaths, agentId: String) -> URL { paths.runDir.appending(path: "\(agentId).settings.json") }
-
-    public static func write(_ text: String, to url: URL) throws {
-        try writePrivate(Data(text.utf8), to: url)
-    }
-
-    /// `data` to `url` atomically at 0600; its directory is created 0700 when missing.
-    static func writePrivate(_ data: Data, to url: URL) throws {
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let temp = dir.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString)")
-        let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temp.path]) }
-        let bytes = [UInt8](data)
-        var written = 0
-        while written < bytes.count {
-            let n = bytes[written...].withUnsafeBytes { Foundation.write(fd, $0.baseAddress, $0.count) }
-            if n < 0, errno == EINTR { continue }
-            guard n > 0 else { break }
-            written += n
-        }
-        let synced = fsync(fd) == 0
-        close(fd)
-        guard written == bytes.count, synced, rename(temp.path, url.path) == 0 else {
-            unlink(temp.path)
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
-        }
-    }
 }
 
 /// `<home>/run/.sentinel`: a file only an unsandboxed process can read. The engine writes it when it starts; the shell prefix
@@ -56,7 +27,7 @@ public enum Sentinel {
 public enum ShellPrefix {
     /// The owner's `$SHELL` when it is `/bin/zsh` or `/bin/bash`, else `/bin/zsh` (macOS) or `/bin/bash` (Linux).
     public static func shell(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
-        if let s = environment["SHELL"], s == "/bin/zsh" || s == "/bin/bash" { return s }
+        if let s = environment["SHELL"], PathBytes.equal(s, "/bin/zsh") || PathBytes.equal(s, "/bin/bash") { return s }
         #if os(macOS)
         return "/bin/zsh"
         #else
@@ -82,17 +53,20 @@ public enum ShellPrefix {
         public var companyId: String
         public var agentId: String
         public var ownerHome: String
+        /// `git` is the engine's resolved git (`ToolPaths.git`, Ruling S5-4), passed as `--git`: the server runs that one, re-checked,
+        /// and never looks one up; nil (the engine has none) passes no `--git`, so the server's git refuses.
+        public var git: String?
 
-        public init(executable: String, database: String, companyId: String, agentId: String, ownerHome: String) {
+        public init(executable: String, database: String, companyId: String, agentId: String, ownerHome: String, git: String?) {
             self.executable = executable; self.database = database; self.companyId = companyId; self.agentId = agentId
-            self.ownerHome = ownerHome
+            self.ownerHome = ownerHome; self.git = git
         }
     }
 
     /// The script: the brief's body, with these changes (live probes, Step 1; fix round 1):
     /// - Claude Code starts stdio MCP servers through the prefix too, outside the sandbox. A process carrying the per-turn
     ///   `BRAHMA_TURN_TOKEN` (only the company server's env block has it; never claude's own environment) is either the engine's
-    ///   own server, started by the FIXED argv `<exe> mcp --db <db> --company <c> --agent <a>` under `env -i` with a fixed
+    ///   own server, started by the FIXED argv `<exe> mcp --db <db> --company <c> --agent <a> --git <git>` under `env -i` with a fixed
     ///   allowlist (PATH, the owner's HOME, the engine's BRAHMA_AGENT_ID/HOME/WORKSPACES, and from the block only the token, a
     ///   `file` secret store, the review item and the audit flag, which the credential checks), or refused (126). The line Claude
     ///   hands over is only compared, never evaluated. Without `mcpServer` every token-carrying line is refused.
@@ -109,9 +83,11 @@ public enum ShellPrefix {
         let home = ws.appending(path: layout.homeRelative).path
         let cache = ws.appending(path: "\(layout.homeRelative)/cache").path
         let sentinel = paths.sentinel.path
-        let serverPaths = mcpServer.map { [$0.executable, $0.database, $0.ownerHome, paths.home.path, paths.workspaces.path] } ?? []
+        let serverPaths = mcpServer.map { m in
+            [m.executable, m.database, m.ownerHome, paths.home.path, paths.workspaces.path] + [m.git].compactMap { $0 }
+        } ?? []
         for value in [home, cache, sentinel, shell] + serverPaths
-        where SandboxPath.isUnsafe(value) || !value.hasPrefix("/") || value.contains("$") || value.contains("`") {
+        where SandboxPath.isUnsafe(value) || !PathBytes.isAbsolute(value) || value.contains("$") || value.contains("`") {
             throw SandboxError.unsafePathCharacter(value)
         }
         if let mcpServer {
@@ -123,6 +99,7 @@ public enum ShellPrefix {
         let keep = keepNames.filter { $0.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil }
         let serverCase = mcpServer.map { m in
             let exe = m.executable
+            let git = m.git.map { " --git '\($0)'" } ?? ""
             let forms = ["\"\(exe) mcp\"", "\"\(exe) mcp \"*", "\"'\(exe)' mcp\"", "\"'\(exe)' mcp \"*", "\"'\(exe)' 'mcp'\"",
                          "\"'\(exe)' 'mcp' \"*"].joined(separator: "|")
             return """
@@ -131,7 +108,7 @@ public enum ShellPrefix {
                     if [ "${BRAHMA_SECRET_STORE:-}" = file ]; then set -- "$@" BRAHMA_SECRET_STORE=file; fi
                     if [ -n "${BRAHMA_MCP_REVIEW_ITEM:-}" ]; then set -- "$@" "BRAHMA_MCP_REVIEW_ITEM=$BRAHMA_MCP_REVIEW_ITEM"; fi
                     if [ "${BRAHMA_MCP_AUDIT:-}" = 1 ]; then set -- "$@" BRAHMA_MCP_AUDIT=1; fi
-                    exec "$@" '\(exe)' mcp --db '\(m.database)' --company '\(m.companyId)' --agent '\(m.agentId)';;
+                    exec "$@" '\(exe)' mcp --db '\(m.database)' --company '\(m.companyId)' --agent '\(m.agentId)'\(git);;
                   esac
 
                 """
@@ -183,7 +160,7 @@ public enum ShellPrefix {
     /// the shell's path), so no value can inject code; `GatewayShellPrefix` writes it fresh per turn in the engine's run area
     /// (X1-40).
     public static func gatewayScript(shell: String) throws -> String {
-        guard shell.hasPrefix("/"), !SandboxPath.isUnsafe(shell), !shell.contains("$"), !shell.contains("`") else {
+        guard PathBytes.isAbsolute(shell), !SandboxPath.isUnsafe(shell), !shell.contains("$"), !shell.contains("`") else {
             throw SandboxError.unsafePathCharacter(shell)
         }
         return """

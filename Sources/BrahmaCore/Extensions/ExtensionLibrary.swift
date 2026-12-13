@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 // The install pipeline and the per-role mounts (Task 5a): validate → one pending `extension` ask (owner-only under every
 // preset) → materialize read-only (the whole tree in the data home, the plugin parts in the workspace) → bind. Mounts come
@@ -210,7 +211,7 @@ public enum ExtensionLibrary {
     /// The tree hash of the plugin parts alone (what the workspace copy holds).
     static func pluginTreeHash(root: URL) throws -> String {
         let entries = try ExtensionLock.entries(root: root).filter { e in
-            guard let top = e.path.split(separator: "/").first.map(String.init) else { return false }
+            guard let top = PathBytes.components(e.path).first else { return false }
             return workspaceParts.contains(top)
         }
         return ExtensionLock.treeHash(entries: entries)
@@ -254,7 +255,7 @@ public enum ExtensionLibrary {
             out += "\n## Lint flags\n\n" + payload.lintSummary.map { "- \(Store.flat($0, max: 400))" }.joined(separator: "\n") + "\n"
         }
         for part in ["skills", "commands", "agents"] {
-            let files = try PackageWalk.files(root: staged.dir).filter { $0.relative.hasPrefix(part + "/") && $0.relative.hasSuffix(".md") && $0.kind == .regular }
+            let files = try PackageWalk.files(root: staged.dir).filter { PathBytes.hasPrefix($0.relative, dir: part) && $0.relative.hasSuffix(".md") && $0.kind == .regular }
             guard !files.isEmpty else { continue }
             out += "\n## \(part)\n"
             for f in files {
@@ -287,7 +288,7 @@ public enum ExtensionLibrary {
                 throw WorkError.conflict("\(ask.ref): the staged package is gone; propose it again")
             }
             let staged = URL(fileURLWithPath: stagedPath, isDirectory: true)
-            guard staged.standardizedFileURL.path.hasPrefix(paths.extensionsDir.staging.standardizedFileURL.path + "/") else {
+            guard PathBytes.hasPrefix(staged.standardizedFileURL.path, dir: paths.extensionsDir.staging.standardizedFileURL.path) else {
                 throw WorkError.invalid("\(ask.ref): the staged path is not under the staging area")
             }
             let hash = try ExtensionLock.treeHash(root: staged)
@@ -318,7 +319,9 @@ public enum ExtensionLibrary {
                 try Store.recordExtensionEvent(db, companyId: company.id, extId: id, kind: "installed",
                                                detail: "\(hash) for \(chosen.isEmpty ? "no role" : chosen.joined(separator: ", "))", now: now)
             }
-            try? FileManager.default.removeItem(at: staged)
+            // Plan S final minors (6): the staged folder (checked above to lie under the staging area) goes only strictly
+            // under the engine's own staging root.
+            try? BoundedRemoval.remove(staged, strictlyUnder: paths.extensionsDir.staging)
         case "remove":
             try remove(companyId: company.id, id: id, store: store, paths: paths, now: now, deciding: ask, owner: owner)
         case "rollback":
@@ -346,14 +349,15 @@ public enum ExtensionLibrary {
     }
 
     /// A rejected install (plain `ownerDecide(approve: false)`): the staged tree is removed and the event written. Called inside
-    /// the owner's decision transaction.
-    static func declined(_ db: Database, ask: Ask, now: Date) throws {
+    /// the owner's decision transaction. `staging` is the engine's own staging area (`<data home>/extensions/staging`, from the
+    /// store's data home; nil for a store without one: nothing is removed).
+    static func declined(_ db: Database, ask: Ask, staging: URL?, now: Date) throws {
         guard let payload = ExtensionAskPayload.read(ask) else { return }
-        // Only `<…>/extensions/staging/<one component>` is ever removed (M8): the staging root is known exactly from the path's shape.
-        if let path = payload.stagedPath, let staging = path.range(of: "/extensions/staging/"),
-           !path[staging.upperBound...].isEmpty, !path[staging.upperBound...].contains("/"),
-           SandboxPath.kind(path) == .directory, SandboxPath.linkedComponent(path, under: String(path[..<staging.lowerBound]) + "/extensions") == nil {
-            try? FileManager.default.removeItem(atPath: path)
+        // Plan S final minors (6): the path is read back from a stored ask, so its root is never taken from it: only
+        // `<staging>/<one component>` of the engine's own staging area is ever removed (M8), strictly under that root.
+        if let path = payload.stagedPath, let staging, let leaf = PathBytes.dropping(path, dir: staging.path),
+           !leaf.isEmpty, !PathBytes.hasSlash(leaf), leaf != ".", leaf != "..", SandboxPath.kind(path) == .directory {
+            try? BoundedRemoval.remove(staging.appending(path: leaf, directoryHint: .isDirectory), strictlyUnder: staging)
         }
         try Store.recordExtensionEvent(db, companyId: ask.companyId, extId: payload.extId, kind: "declined", detail: "\(ask.ref) \(payload.action)", now: now)
     }
@@ -366,7 +370,7 @@ public enum ExtensionLibrary {
         try BrahmaPaths.ensurePrivateDirectory(paths.extensionsDir.store)
         let storeDir = paths.extensionsDir.store.appending(path: "\(id)/\(hash12)", directoryHint: .isDirectory)
         if staged.standardizedFileURL.path != storeDir.standardizedFileURL.path {
-            if fm.fileExists(atPath: storeDir.path) { makeWritable(storeDir); try fm.removeItem(at: storeDir) }
+            if fm.fileExists(atPath: storeDir.path) { makeWritable(storeDir); try BoundedRemoval.remove(storeDir, strictlyUnder: paths.extensionsDir.store) }
             try ExtensionImporter.copyTree(from: staged, to: storeDir)
             makeReadOnly(storeDir)
         }
@@ -390,7 +394,7 @@ public enum ExtensionLibrary {
     static func writePluginParts(from staged: URL, workspace: URL, relative: String) throws {
         _ = try EngineFiles.directory(workspace: workspace, relative)
         for f in try PackageWalk.files(root: staged) where f.kind == .regular {
-            let parts = f.relative.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(f.relative)
             guard let top = parts.first, workspaceParts.contains(top) else { continue }
             let dir = relative + (parts.count > 1 ? "/" + parts.dropLast().joined(separator: "/") : "")
             _ = try EngineFiles.directory(workspace: workspace, dir)
@@ -583,7 +587,7 @@ public enum ExtensionLibrary {
                       + "Roll it back or install it again."
                     : "Extension \(id) in \(company.name) was changed on disk after it was approved; Brahma stopped mounting it. "
                       + "Remove it and install it again from a trusted source."
-                try EngineAlerts.raise(store: store, db: db, text: text, now: now, reason: reason, companyId: company.id)
+                try EngineAlerts.raise(store: store, db: db, text: text, now: now, reason: reason, scope: .company(company.id))
             }
         }
     }
@@ -625,7 +629,7 @@ enum HostTools {
 
     static func isAvailable(_ spec: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
         let name = String(spec.prefix { $0 != ">" })
-        guard !name.isEmpty, !name.contains("/") else { return false }
+        guard !name.isEmpty, !PathBytes.hasSlash(name) else { return false }
         var dirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
         dirs += ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"]
         return dirs.contains { FileManager.default.isExecutableFile(atPath: "\($0)/\(name)") }

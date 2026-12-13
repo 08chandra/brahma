@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 // Plan C Task C2b (design §4.5): the one secret gate every byte C shares, snapshots, opens, copies or renders goes through.
 // The streaming scan is ML's `ContentScan` (chunked, with an overlap of at least the longest needle; findings never carry
@@ -41,7 +42,7 @@ public enum EncodedForms {
             for offset in 0...2 {
                 guard let interior = base64Interior(bytes, offset: offset) else { continue }
                 encoded(interior)
-                encoded(interior.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_"))
+                encoded(PathBytes.replacing(interior.replacingOccurrences(of: "+", with: "-"), "/", with: "_"))
             }
             if short { Redactor.protectDerivedForms(of: value, derived) }
         }
@@ -195,7 +196,7 @@ public enum ArchiveMemberScan {
 
     /// A real directory entry: the name ends in `/` and it holds nothing (ruling 30). Anything else is a file.
     static func isDirectoryEntry(_ e: ZipInventory.Entry) -> Bool {
-        e.name.hasSuffix("/") && e.compressedSize == 0 && e.uncompressedSize == 0
+        PathBytes.hasTrailingSlash(e.name) && e.compressedSize == 0 && e.uncompressedSize == 0
     }
 
     /// Every finding in the members of the archive `data` (ML's `ContentScan` with `EncodedForms.expand(knownValues)`, and
@@ -426,8 +427,8 @@ public enum SecretGate {
             return WorkError.invalid(reason + vouchHint(store: store, companyId: companyId, canonical: canonical, shown: name, sha256: sha))
         }
         if let version, let refused = ScanCache.shared.refusal(sha256: sha, version: version) {
-            if refused.hasPrefix(structureMark) {
-                throw structural(String(refused.dropFirst(structureMark.count)).replacingOccurrences(of: refToken, with: name))
+            if let detail = PathBytes.dropping(refused, prefix: structureMark) {
+                throw structural(detail.replacingOccurrences(of: refToken, with: name))
             }
             throw WorkError.invalid(refused.replacingOccurrences(of: refToken, with: name))
         }
@@ -715,7 +716,7 @@ extension Store {
     /// Tells the owner (once while the alert is open) that `canonical` holds the value of a stored secret: its ref and the
     /// secret's name, never the value. Best effort: the refusal stands whether or not the alert could be written.
     func alertStoredSecret(companyId: String, canonical: String, shown: String, label: String, now: Date) {
-        let name = label.hasPrefix("stored secret ") ? String(label.dropFirst("stored secret ".count)) : label
+        let name = PathBytes.dropping(label, prefix: "stored secret ") ?? label
         let reason = Self.storedSecretAlertReason(canonical)
         let text = "\(shown) holds the value of stored secret \(name); it was refused and not shown. "
             + "Remove the value from it, and rotate the secret if it was shared."
@@ -725,7 +726,7 @@ extension Store {
                                           && Column("status") == AskStatus.pendingOwner.rawValue
                                           && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
                 guard open == 0 else { return }
-                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: companyId)
+                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, scope: .company(companyId))
             }
         } catch {
             FileHandle.standardError.write(Data("brahma: could not alert the owner that a ref holds a stored secret: \(error)\n".utf8))

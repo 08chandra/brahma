@@ -34,11 +34,10 @@ public struct LivePushRunner: GitPushRunning {
         guard env["GIT_DIR"] != nil, let workTree = env["GIT_WORK_TREE"], workTree != "." else {
             throw GitError.failed(command: "push", status: -1, stderr: "git environment without GIT_DIR or with an anchored work tree")
         }
-        guard let executable = GitCommand.resolveGit(path: env["PATH"]) else {
-            throw GitError.failed(command: "push", status: -1, stderr: "no git executable on an absolute PATH entry")
-        }
+        // The engine's git (`ToolPaths.git`, B9), as `GitCommand.run` starts it: never a lookup on the child's PATH.
+        let executable = try GitCommand.executable(command: args.contains("fetch") ? "fetch" : "push")
         EngineGitGuard.willRunGit(args.contains("fetch") ? "git fetch" : "git push")
-        let baseline = sizeWatch.map { EngineFiles.treeBytes($0.directory) }
+        let baseline = try sizeWatch.map { try EngineFiles.treeBytes($0.directory) }
         var environment = env
         for (name, value) in traceEnvironment { environment[name] = value }
         let argv = [executable] + args
@@ -67,7 +66,7 @@ public struct LivePushRunner: GitPushRunning {
             } else {
                 child = try spawn([:])
             }
-        } catch let e as ProcessGroupChild.SpawnFailure {
+        } catch let e as Spawn.Failure {
             throw GitError.failed(command: "push", status: -1, stderr: e.message)
         }
         // Awake time: a Mac that sleeps through the push does not time it out with git merely frozen.
@@ -79,7 +78,8 @@ public struct LivePushRunner: GitPushRunning {
             if let sizeWatch, let baseline, AwakeTime.now >= nextWatch {
                 nextWatch = AwakeTime.deadline(after: GitSizeWatch.interval)
                 let ceiling = baseline + sizeWatch.limit
-                if EngineFiles.treeBytes(sizeWatch.directory, stopAbove: ceiling) > ceiling {
+                // A tree that cannot be measured counts as over the cap (fail closed: git is stopped).
+                if ((try? EngineFiles.treeBytes(sizeWatch.directory, stopAbove: ceiling)) ?? .max) > ceiling {
                     oversize = true
                 } else if Self.size(errURL) > GitSizeWatch.maxOutputBytes || Self.size(outURL) > Int64(outputCap) + GitSizeWatch.maxOutputBytes {
                     flooded = true
@@ -103,7 +103,7 @@ public struct LivePushRunner: GitPushRunning {
         let status = ProcessGroupChild.exitCode(child.finish())
         // A last look once git is gone: a fetch faster than the watch's interval is held to the cap too (the caller undoes it).
         if let sizeWatch, let baseline, !oversize, !flooded, !timedOut,
-           EngineFiles.treeBytes(sizeWatch.directory, stopAbove: baseline + sizeWatch.limit) > baseline + sizeWatch.limit {
+           ((try? EngineFiles.treeBytes(sizeWatch.directory, stopAbove: baseline + sizeWatch.limit)) ?? .max) > baseline + sizeWatch.limit {
             oversize = true
         }
         let stdout = Self.read(outURL, cap: outputCap)

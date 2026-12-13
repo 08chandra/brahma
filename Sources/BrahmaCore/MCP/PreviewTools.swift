@@ -34,26 +34,26 @@ extension CompanyTools {
     }
 
     /// Runs a preview tool, or returns nil when `name` is not one.
-    func dispatchPreview(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchPreview(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         do {
             switch name {
             case "set_preview_command": return try setPreviewCommand(args)
             default: return nil
             }
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         }
     }
 
     // MARK: Tools
 
-    private func setPreviewCommand(_ args: [String: JSONValue]) throws -> String {
+    private func setPreviewCommand(_ args: [String: JSONValue]) throws -> ToolOutput {
         let name = try string(args, "name").trimmingCharacters(in: .whitespaces)
         if let remove = args["remove"], remove != .null {
             guard let flag = remove.boolValue else { throw ToolError(message: "argument remove must be a boolean") }
             if flag {
                 let gone = try store.removePreviewSurface(companyId: companyId, name: name, by: .agent(agentId))
-                return "Preview \(gone.name) removed."
+                return out("Preview \(echo(gone.name)) removed.")
             }
         }
         let kind = try string(args, "kind").trimmingCharacters(in: .whitespaces).lowercased()
@@ -63,7 +63,7 @@ extension CompanyTools {
                                  appPath: try optionalString(args, "app_path"), bundleId: try optionalString(args, "bundle_id"),
                                  device: try optionalString(args, "device"))
         let surface = try store.upsertPreviewSurface(companyId: companyId, by: .agent(agentId), draft)
-        return "Preview \(surface.name) (\(surface.kind)) set; the engine builds it from main."
+        return out("Preview \(echo(surface.name)) (\(engine: surface.kind)) set; the engine builds it from main.")
     }
 
     /// An optional array-of-strings argument; absent or null is empty.

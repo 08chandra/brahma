@@ -7,6 +7,7 @@ import PDFKit
 import Compression
 #endif
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// Builds real PDFs for the gate's tests: objects numbered from 1 with a classic cross-reference table whose offsets are
 /// right, so every reader opens them without a repair.
@@ -187,6 +188,8 @@ enum PDFBuild {
 /// A sandboxed runner stand-in for the PDF reader (round 4: the helper runs as a program, never a shell command): writes
 /// `parts` as the helper's standard output and reports `outcome` (whose exit code is the helper's own).
 struct ScriptedRunner: SandboxedRunner {
+    func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
+
     /// What the reader asked for.
     final class Record: @unchecked Sendable {
         let lock = NSLock()
@@ -200,19 +203,19 @@ struct ScriptedRunner: SandboxedRunner {
     var record: Record? = nil
 
     func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-             policy: SandboxPolicy) async -> CheckOutcome {
+             policy: ValidatedPolicy) async -> CheckOutcome {
         record?.lock.withLock { record?.commands += 1 }
         return GroupRun.fail("a shell command was run", outputURL: outputURL)
     }
 
     func runProgramBlocking(arguments: [String], cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-                            stdoutURL: URL, stdoutCap: Int, policy: SandboxPolicy) -> CheckOutcome {
+                            stdoutURL: URL, stdoutCap: Int, policy: ValidatedPolicy) -> CheckOutcome {
         record?.lock.withLock { record?.arguments = arguments; record?.stdoutCap = stdoutCap }
         if let parts { try? parts.write(to: stdoutURL) }
         return outcome
     }
 
-    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: SandboxPolicy) throws -> any SandboxedProcess {
+    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: ValidatedPolicy) throws -> any SandboxedProcess {
         throw SandboxError.unavailable
     }
 }
@@ -254,19 +257,21 @@ struct SeededBytes {
 
     /// The helper SwiftPM built next to the test bundle.
     static var helper: URL {
-        Bundle.module.bundleURL.deletingLastPathComponent().appending(path: SandboxedPDFReader.helperName).resolvedForSandbox
+        builtProduct(SandboxedPDFReader.helperName).resolvedForSandbox
     }
 
     static var helperReady: Bool { Toolchain.seatbeltAvailable && FileManager.default.isExecutableFile(atPath: helper.path) }
 
-    /// The real reader: Seatbelt, a data home under the owner's home (as the engine's is), unzip and the PDF helper.
+    /// The real reader: Seatbelt, a data home under the owner's home (as the engine's is), the PDF helper, and (S12b) the
+    /// in-process helper for zip members.
     static func reader(_ cf: CollabFixture, helper: URL? = EmbeddedContentTests.helper) throws -> SandboxedUnzipReader {
         let home = try Scratch.homeDir().resolvedForSandbox
         let sbPaths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
         let sbVault = Vault(paths: sbPaths, companyId: cf.c.id, content: ContentVault(paths: sbPaths))
         return SandboxedUnzipReader(runner: SeatbeltRunner(baseline: {
             SandboxBaseline.current(paths: sbPaths, otherWorkspaces: [], backupTargets: [])
-        }, proxies: EgressProxyPool()), scratch: { try sbVault.makeTempDir() }, pdfHelper: helper)
+        }, proxies: EgressProxyPool()), scratch: { try sbVault.makeTempDir() }, pdfHelper: helper,
+           helper: WorktreeTestHelper.client(WorktreeTestHelper.transport(workspaces: { [:] })))   // S12b: zip members
     }
 
     /// The gate's verdict; a structure refusal without the owner's vouch command when it names exactly the command for
@@ -808,7 +813,7 @@ struct SeededBytes {
         let cf = try CollabFixture()
         let held = URL(fileURLWithPath: "/private/tmp/held"), out = URL(fileURLWithPath: "/private/tmp/out")
         let policy = SandboxedPDFReader.policy(helper: URL(fileURLWithPath: "/opt/h/brahma-pdf"), held: held, out: out, memoryLimit: 1 << 30)
-        let profile = SeatbeltProfile.render(policy: policy, baseline: SandboxBaseline.current(paths: cf.paths, otherWorkspaces: [], backupTargets: []),
+        let profile = SeatbeltProfile.render(try #require(policy), baseline: SandboxBaseline.current(paths: cf.paths, otherWorkspaces: [], backupTargets: []),
                                              proxyPort: nil, marker: "dev.brahma.run.test")
         #expect(profile.contains("(deny default)") && !profile.contains("(allow default)"))
         #expect(!profile.contains("network-outbound") && !profile.contains("network-bind"))
@@ -816,7 +821,7 @@ struct SeededBytes {
         #expect(profile.components(separatedBy: "mach-lookup").count == 2)
         #expect(profile.contains("(literal \"/opt/h/brahma-pdf\")") && !profile.contains("/private/tmp/out/parts"))
         #expect(!profile.contains("(allow file-write* (subpath"))
-        #expect(policy.memoryLimit == 1 << 30)
+        #expect(policy?.memoryLimit == 1 << 30)
         guard Toolchain.seatbeltAvailable else { return }
         let home = try Scratch.homeDir().resolvedForSandbox
         let sbPaths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
@@ -953,7 +958,7 @@ struct SeededBytes {
         let cf = try CollabFixture()
         let held = URL(fileURLWithPath: "/private/tmp/held"), out = URL(fileURLWithPath: "/private/tmp/out")
         let policy = SandboxedPDFReader.policy(helper: URL(fileURLWithPath: "/opt/h/brahma-pdf"), held: held, out: out, memoryLimit: 1 << 30)
-        let profile = SeatbeltProfile.render(policy: policy, baseline: SandboxBaseline.current(paths: cf.paths, otherWorkspaces: [], backupTargets: []),
+        let profile = SeatbeltProfile.render(try #require(policy), baseline: SandboxBaseline.current(paths: cf.paths, otherWorkspaces: [], backupTargets: []),
                                              proxyPort: nil, marker: "dev.brahma.run.test")
         #expect(profile.contains("(allow process-exec (literal \"/opt/h/brahma-pdf\"))"))
         #expect(!profile.contains("process-fork") && !profile.contains("/bin/sh") && !profile.contains("/usr/bin/head")
@@ -962,11 +967,14 @@ struct SeededBytes {
         // The reader hands the runner the helper's own argv and the cap; nothing is a shell command.
         let recorder = ScriptedRunner.Record()
         let good = Self.framed([(0x44, Data("BT (hello) Tj ET".utf8))])
+        // Plan S Task S7: the policy names the helper as a verified place, so the stand-in helper is a real file.
+        let standIn = try tempDir().resolvedForSandbox.appending(path: "brahma-pdf")
+        try Data("#!/bin/sh\n".utf8).write(to: standIn)
         let scripted = SandboxedPDFReader(runner: ScriptedRunner(parts: good, outcome: CheckOutcome(exitCode: 0, timedOut: false, tail: ""), record: recorder),
-                                          helper: URL(fileURLWithPath: "/opt/h/brahma-pdf"), scratch: { try cf.vault.makeTempDir() })
+                                          helper: standIn, scratch: { try cf.vault.makeTempDir() })
         #expect(try scripted.parts(of: PDFBuild.flate("hello"), maxBytes: 5000).count == 1)
         let argv = recorder.arguments
-        #expect(argv.count == 4 && argv.first == "/opt/h/brahma-pdf" && argv.last == String(SandboxedPDFReader.memoryLimit))
+        #expect(argv.count == 4 && argv.first == standIn.path && argv.last == String(SandboxedPDFReader.memoryLimit))
         #expect(argv.count == 4 && argv[1].hasSuffix("/held/input.pdf") && argv[2] == "5000")
         #expect(recorder.stdoutCap == 5000 && recorder.commands == 0)
 
@@ -998,102 +1006,8 @@ struct SeededBytes {
         #expect(try FileManager.default.contentsOfDirectory(atPath: sbPaths.tmpDir.path).isEmpty)
     }
 
-    /// R4-6 (a), ruling 35: the sandboxed unzip runs as the PDF helper does: `/usr/bin/unzip -p` itself (no shell, no
-    /// `head`), the leader of its own session, under the same deny-default profile (nothing else runs, nothing forks, no
-    /// network, no file written, only the held copy read), a memory watchdog on its own pid, and its output read by the engine
-    /// up to the byte cap. All members come out of one run, in archive order, split by the sizes the central directory
-    /// declares and each checked against its CRC-32. A stand-in run under the reader's own policy shows each denial.
-    @Test func unzipRunsAloneInItsOwnSession() throws {
-        let cf = try CollabFixture()
-        let held = URL(fileURLWithPath: "/private/tmp/held"), out = URL(fileURLWithPath: "/private/tmp/out")
-        let unzip = URL(fileURLWithPath: SandboxedUnzipReader.unzip)
-        let policy = SandboxedUnzipReader.policy(unzip: unzip, held: held, out: out)
-        let profile = SeatbeltProfile.render(policy: policy, baseline: SandboxBaseline.current(paths: cf.paths, otherWorkspaces: [], backupTargets: []),
-                                             proxyPort: nil, marker: "dev.brahma.run.test")
-        #expect(profile.contains("(deny default)") && !profile.contains("(allow default)"))
-        #expect(profile.contains("(allow process-exec (literal \"/usr/bin/unzip\"))"))
-        #expect(!profile.contains("process-fork") && !profile.contains("/bin/sh") && !profile.contains("/usr/bin/head"))
-        #expect(!profile.contains("(allow file-write*") && !profile.contains("network-outbound"))
-        #expect(policy.memoryLimit == SandboxedUnzipReader.memoryLimit)
-        // One run: the argv, the cap, nothing through a shell; members split by size and checked by CRC.
-        let zip = try SecretGateTests.zip { z in z.add("a.txt", "alpha"); z.add("b/[c].txt", "bravo charlie") }
-        func scripted(_ parts: Data?, _ outcome: CheckOutcome, _ record: ScriptedRunner.Record? = nil) -> SandboxedUnzipReader {
-            SandboxedUnzipReader(runner: ScriptedRunner(parts: parts, outcome: outcome, record: record), scratch: { try cf.vault.makeTempDir() })
-        }
-        let ok = CheckOutcome(exitCode: 0, timedOut: false, tail: "")
-        let recorder = ScriptedRunner.Record()
-        let members = try scripted(Data("alphabravo charlie".utf8), ok, recorder).members(of: zip, wanted: { _ in true }, limits: .standard)
-        #expect(members.map(\.name) == ["a.txt", "b/[c].txt"] && members.map { String(decoding: $0.data, as: UTF8.self) } == ["alpha", "bravo charlie"])
-        let argv = recorder.arguments
-        #expect(argv.count == 5 && argv[0] == "/usr/bin/unzip" && argv[1] == "-p" && argv[2].hasSuffix("/held/archive.zip"))
-        #expect(argv.count == 5 && argv[3] == "a.txt" && argv[4] == "b/[[]c].txt")
-        #expect(recorder.stdoutCap == ArchiveLimits.standard.bytes && recorder.commands == 0)
-        // The members out of order (same total, the split lands elsewhere: CRC), short, long, a failed unzip: unreadable;
-        // past the cap: expands; out of time, no run.
-        for (name, parts, outcome) in [("out of order", "bravo charlie" + "alpha", ok), ("one byte changed", "alphAbravo charlie", ok), ("short", "alphabravo", ok), ("long", "alphabravo charlie!", ok),
-                                       ("failed", "alphabravo charlie", CheckOutcome(exitCode: 1, timedOut: false, tail: ""))] {
-            #expect(throws: ArchiveReadError.unreadable, "\(name)") {
-                try scripted(Data(parts.utf8), outcome).members(of: zip, wanted: { _ in true }, limits: .standard)
-            }
-        }
-        #expect(throws: ArchiveReadError.expands) {
-            try scripted(nil, CheckOutcome(exitCode: nil, timedOut: false, tail: GroupRun.outputExceeded)).members(of: zip, wanted: { _ in true }, limits: .standard)
-        }
-        #expect(throws: SandboxedUnzipReader.tooLong) {
-            try scripted(nil, CheckOutcome(exitCode: nil, timedOut: true, tail: "")).members(of: zip, wanted: { _ in true }, limits: .standard)
-        }
-        #expect(throws: SandboxedUnzipReader.couldNotRun) {
-            try scripted(nil, CheckOutcome(exitCode: nil, timedOut: false, tail: "")).members(of: zip, wanted: { _ in true }, limits: .standard)
-        }
-
-        guard Toolchain.seatbeltAvailable else { return }
-        // Real zips and Office files still read through the real reader.
-        let reader = try Self.reader(cf)
-        let real = try reader.members(of: zip, wanted: { _ in true }, limits: .standard)
-        #expect(real.map(\.name) == ["a.txt", "b/[c].txt"] && real.map { String(decoding: $0.data, as: UTF8.self) } == ["alpha", "bravo charlie"])
-        let docx = try SecretGateTests.zip { z in
-            z.add("[Content_Types].xml", "<Types/>")
-            z.add("word/document.xml", "<w:document><w:body><w:p><w:r><w:t>Hello docx</w:t></w:r></w:p></w:body></w:document>")
-        }
-        #expect(try TextExtract.extract(kind: nil, ext: "docx", data: docx, archives: reader).contains("Hello docx"))
-        if FileManager.default.isExecutableFile(atPath: "/usr/bin/zip") {
-            let dir = try tempDir()
-            for i in 0..<5 { try Data(String(repeating: "line \(i) of a deflated member\n", count: 40).utf8).write(to: dir.appending(path: "m\(i).txt")) }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-            p.currentDirectoryURL = dir
-            p.arguments = ["-q", "-X", "-9", "out.zip"] + (0..<5).map { "m\($0).txt" }
-            try p.run(); p.waitUntilExit()
-            let deflated = try reader.members(of: try Data(contentsOf: dir.appending(path: "out.zip")), wanted: { _ in true }, limits: .standard)
-            #expect(deflated.count == 5 && deflated.allSatisfy { $0.data.count == 40 * "line 0 of a deflated member\n".utf8.count })
-        }
-        // The reader's own policy with a stand-in in unzip's place: each of these is denied (the stand-in exits 0).
-        guard let probe = HelperProbe.binary() else { return }
-        let home = try Scratch.homeDir().resolvedForSandbox
-        let sbPaths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
-        let sbVault = Vault(paths: sbPaths, companyId: cf.c.id, content: ContentVault(paths: sbPaths))
-        let runner = SeatbeltRunner(baseline: { SandboxBaseline.current(paths: sbPaths, otherWorkspaces: [], backupTargets: []) }, proxies: EgressProxyPool())
-        let outside = home.appending(path: "outside.txt")
-        try Data("not for unzip\n".utf8).write(to: outside)
-        func run(_ orders: String) throws -> CheckOutcome {
-            let dir = try sbVault.makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let heldDir = dir.appending(path: "held", directoryHint: .isDirectory), outDir = dir.appending(path: "out", directoryHint: .isDirectory)
-            for d in [heldDir, outDir] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: false) }
-            let ordersFile = heldDir.appending(path: "archive.zip")
-            try Data((orders + "\n").utf8).write(to: ordersFile)
-            let p = SandboxedUnzipReader.policy(unzip: probe, held: heldDir.resolvedForSandbox, out: outDir.resolvedForSandbox)
-            return runner.runProgramBlocking(arguments: [probe.path, ordersFile.resolvedForSandbox.path], cwd: outDir.resolvedForSandbox,
-                                             environment: [:], timeout: .seconds(30), outputURL: dir.appending(path: "log"),
-                                             stdoutURL: outDir.resolvedForSandbox.appending(path: "members"), stdoutCap: 10_000, policy: p)
-        }
-        #expect(try run("read /System/Library/CoreServices/SystemVersion.plist").exitCode == 1, "the stand-in sees what is allowed")
-        for orders in ["fork", "exec /bin/sh", "exec /usr/bin/unzip", "spawn /bin/sh", "setsid", "connect 22", "read \(outside.path)",
-                       "read /private/etc/hosts", "write \(home.appending(path: "unzip-wrote.txt").path)"] {
-            #expect(try run(orders).exitCode == 0, "\(orders) was not denied")
-        }
-        #expect(!FileManager.default.fileExists(atPath: home.appending(path: "unzip-wrote.txt").path))
-    }
+    // R4-6 (a), ruling 35's sandboxed unzip (`unzipRunsAloneInItsOwnSession`) is gone with the engine's unzip: Plan S Task
+    // S12b reads archive members in the helper (`ArchiveMembersHelperTests`; the helper's own sandbox: `HelperLiveTests`).
 
     /// R4-4 (R3-3): the memory watchdog follows the run's own process, not only its process group: a child that moved itself
     /// into another group (its parent's) and then grows is still stopped.

@@ -379,9 +379,11 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
                                             hookExecutable: brahma.path)
         #expect(scratch.notesBefore.hasPrefix("Smoke fixture notes"))
         #expect(scratch.paths.home.path.hasPrefix(paths.runDir.path) && scratch.paths.database.path != paths.database.path)
-        // The workspace lives under the dot-named root (no slug can produce it); its worktree holds the notes.
-        let root = URL(fileURLWithPath: paths.workspaces.path).appending(path: ".brahma-probe-" + scratch.workspace.deletingLastPathComponent().lastPathComponent.dropFirst(".brahma-probe-".count))
-        #expect(scratch.workspace.deletingLastPathComponent().path == root.path && root.lastPathComponent.hasPrefix(".brahma-probe-"))
+        // The workspace lives under the dot-named root (no slug can produce it); its worktree holds the notes. Plan S: the store
+        // keeps a company's workspace resolved (`/private/var`), so the places compare resolved.
+        let root = URL(fileURLWithPath: paths.workspaces.path).appending(path: ".brahma-probe-" + scratch.id)
+        #expect(same(scratch.workspace.deletingLastPathComponent().path, root.path), "\(scratch.workspace.path)")
+        #expect(scratch.workspace.deletingLastPathComponent().lastPathComponent == ".brahma-probe-" + scratch.id)
         #expect(scratch.worktree.path == scratch.workspace.appending(path: ".brahma/wt/\(scratch.item.key)").path)
         #expect(scratch.notes.path == scratch.worktree.appending(path: "notes.txt").path && FileManager.default.fileExists(atPath: scratch.notes.path))
         let provider = AnthropicFixture.provider()
@@ -437,7 +439,10 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         let e = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         p.waitUntilExit()
         #expect(p.terminationStatus == 0, "\(e)")
-        #expect(o.hasPrefix("args:mcp --db \(scratch.paths.database.path) --company \(scratch.company.id) --agent \(scratch.agent.id)\n"), "\(o)")
+        // Ruling S5-4 (Plan S lane A): the scratch server gets the engine's git as every turn's does; none resolved, no `--git`.
+        var git = ""
+        if case .success(let tools) = ToolPaths.engine() { git = " --git \(tools.git)" }
+        #expect(o.hasPrefix("args:mcp --db \(scratch.paths.database.path) --company \(scratch.company.id) --agent \(scratch.agent.id)\(git)\n"), "\(o)")
         // The judge: unchanged, then the exact line and a post, then an extra line.
         #expect(scratch.judge() == "notes.txt was not changed")
         try Rig.passingSmoke(request)
@@ -629,7 +634,7 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         for _ in 0..<3 { try await rig.cycle() }
         #expect(try rig.store.modelProbeBlocked() != nil, "the hold is recorded")
         let key = try #require(await rig.world.orchestrator.modelProbeCanaryWait)
-        try rig.store.recordCanary(key, detail: "passed for an agent of the same shape")
+        try rig.store.recordCanary(key, cliKey: key.fingerprint, detail: "passed for an agent of the same shape")
         try await rig.cycle()
         #expect(await rig.world.orchestrator.modelProbeCanaryWait == nil)
         #expect(try rig.store.modelProbeBlocked() == nil, "the wait ended, so its recorded reason is cleared")

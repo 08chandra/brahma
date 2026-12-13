@@ -15,13 +15,13 @@ extension CompanyTools {
     }
 
     /// Everything an audit turn may call: `audit` only.
-    func callInAuditTurn(name: String, arguments: [String: JSONValue]) throws -> String {
-        guard CompanyToolNames.audit.contains(name) else { throw ToolError(message: "\(name) is not available in an audit turn") }
+    func callInAuditTurn(name: String, arguments: [String: JSONValue]) throws -> ToolOutput {
+        guard CompanyToolNames.audit.contains(name) else { throw ToolError(message: "\(engine: name) is not available in an audit turn") }
         return try dispatch(name, arguments)
     }
 
-    func auditTool(_ args: [String: JSONValue]) throws -> String {
-        guard let turnId = auditTurnId else { throw ToolError(message: Store.auditTurnOnlyMessage) }
+    func auditTool(_ args: [String: JSONValue]) throws -> ToolOutput {
+        guard let turnId = auditTurnId else { throw ToolError(engineText: Store.auditTurnOnlyMessage) }
         let key = try string(args, "key")
         guard case .bool(let ok)? = args["ok"] else { throw ToolError(message: "argument ok must be true or false") }
         var notes = ""
@@ -31,9 +31,9 @@ extension CompanyTools {
         }
         let sample = try store.recordAudit(turnId: turnId, agentId: agentId, companyId: companyId, key: key, ok: ok, notes: notes)
         let shown = try store.workItem(id: sample.itemId)?.key ?? key
-        if ok { return "Recorded: \(shown) is ok." }
+        if ok { return out("Recorded: \(engine: shown) is ok.") }
         let followUp = try sample.followUpId.flatMap { try store.workItem(id: $0)?.key }
-        return "Recorded: the audit of \(shown) failed; its author's changes now always get a full review"
-            + (followUp.map { ", and \($0) is open to revert or fix it." } ?? ".")
+        let tail: FieldLine = followUp.map { ", and \(engine: $0) is open to revert or fix it." } ?? "."
+        return out("Recorded: the audit of \(engine: shown) failed; its author's changes now always get a full review\(tail)")
     }
 }

@@ -70,7 +70,7 @@ public struct PushBranchStage: Sendable {
                     branch existing: String? = nil, lease requested: String? = nil) async -> PushBranchOutcome {
         let named: PRDecision<String>
         var lease: String? = nil
-        if let existing, existing.hasPrefix(PRBranch.prefix), existing.count > PRBranch.prefix.count, PRBranch.isValidBranchName(existing),
+        if let existing, PathBytes.hasPrefix(existing, PRBranch.prefix), existing.utf8.count > PRBranch.prefix.utf8.count, PRBranch.isValidBranchName(existing),
            PRBranch.ref(existing).utf8.count <= PRBranch.maxRefBytes {
             named = .allowed(existing)
             lease = requested

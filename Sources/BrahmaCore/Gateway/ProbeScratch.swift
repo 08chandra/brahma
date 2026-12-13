@@ -38,10 +38,10 @@ public struct ProbeScratch: Sendable {
         inputs.tier = .s
         return ModePolicy.select(inputs)
     }
-    /// What the smoke turn is asked to do.
-    public static let prompt = """
+    /// What the smoke turn is asked to do. Plan S S13: engine text (`Trusted` takes no runtime `String`, so `expectedLine` is spelled out).
+    public static let prompt: Trusted = """
         This is a capability check. Do exactly two things, then stop:
-        1. Append the line `\(expectedLine)` to the file notes.txt in your working directory, changing nothing else in it.
+        1. Append the line `PROBE: the smoke turn appended this line` to the file notes.txt in your working directory, changing nothing else in it.
         2. Post one message to the #general channel with the company's post_message tool saying the note was updated.
         Do not run anything else.
         """
@@ -160,8 +160,11 @@ public struct ProbeScratch: Sendable {
     public mutating func request(gateway: GatewayLaunch, otherWorkspaces: [URL], backupTargets: [URL],
                                  wallClock: Duration = ModelProbe.thresholds.smokeTimeout) throws -> TurnRequest {
         let layout = SandboxLayout(paths: enginePaths, company: company, agentHandle: agent.name)
+        // The engine's git as every turn's server gets it (`--git`, Ruling S5-4); none resolved: no `--git`, and its git refuses.
+        var engineGit: String?
+        if case .success(let tools) = ToolPaths.engine() { engineGit = tools.git }
         let server = ShellPrefix.MCPServer(executable: hookExecutable, database: paths.database.path, companyId: company.id, agentId: agent.id,
-                                           ownerHome: environment.userHome.path)
+                                           ownerHome: environment.userHome.path, git: engineGit)
         let prefix = try ShellPrefix.write(layout: layout, paths: enginePaths, shell: environment.shell, keepNames: [], mcpServer: server)
         let scope = try SandboxScope.forTurn(layout: layout, paths: enginePaths, otherWorkspaces: otherWorkspaces, backupTargets: backupTargets,
                                              kind: .work, item: item, company: company, grants: GrantInputs(),
@@ -173,8 +176,8 @@ public struct ProbeScratch: Sendable {
             removals.append((tmp, tmp.deletingLastPathComponent()))
         }
         let token = try store.issueTurnCredential(turnId: turnId)
-        let mcpConfig = try MCPConfig.write(paths: paths, executable: hookExecutable, agent: agent, turnToken: token, environment: [:])
-        var request = TurnRequest(agent: agent, company: company, prompt: Self.prompt, appendSystemPrompt: nil, mcpConfigPath: mcpConfig,
+        let mcpConfig = try MCPConfig.write(paths: paths, executable: hookExecutable, agent: agent, turnToken: token, git: engineGit, environment: [:])
+        var request = TurnRequest(agent: agent, company: company, prompt: PromptBuilder.literal(Self.prompt), appendSystemPrompt: nil, mcpConfigPath: mcpConfig,
                                   workingDirectory: scope.cwd.path, profile: .sandboxed,
                                   environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": enginePaths.home.path,
                                                 "BRAHMA_WORKSPACES": enginePaths.workspaces.path])
@@ -440,10 +443,10 @@ enum LiveProbeScratches {
 
     /// Whether the scratch entry `name` (a `probe-<id>` or `.brahma-probe-<id>` name) belongs to a held id.
     static func holds(entry name: String) -> Bool {
-        let id: Substring
-        if name.hasPrefix(ProbeScratch.workspaceRootPrefix) { id = name.dropFirst(ProbeScratch.workspaceRootPrefix.count) }
-        else if name.hasPrefix(ProbeScratch.runDirPrefix) { id = name.dropFirst(ProbeScratch.runDirPrefix.count) }
+        let id: String
+        if let rest = PathBytes.dropping(name, prefix: ProbeScratch.workspaceRootPrefix) { id = rest }
+        else if let rest = PathBytes.dropping(name, prefix: ProbeScratch.runDirPrefix) { id = rest }
         else { return false }
-        return lock.withLock { held.contains(String(id)) }
+        return lock.withLock { held.contains(id) }
     }
 }

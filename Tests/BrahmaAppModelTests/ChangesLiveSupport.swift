@@ -22,11 +22,11 @@ final class LiveHarness: @unchecked Sendable {
     init(store: Store) {
         store.refHooks.setGitTimeout(Self.gitTimeout)
         let source = self.source
-        source.useLive { try store.changesRaw(companyId: $0, key: $1, compare: $2) }
+        source.useLive { try store.changesRaw(companyId: $0, key: $1, compare: $2, caller: .owner) }
         // The board's reload reads the same scripted readings (no git of its own under a loaded machine).
         store.refHooks.setBoardRaw { try source.read(companyId: $0, key: $1, compare: $2, counted: false) }
         engine = LiveChanges(store: store, interval: Self.cadence, idle: Self.cadence, clock: loopClock,
-                             source: { try source.read(companyId: $0, key: $1, compare: $2) })
+                             source: { companyId, key, compare, _ in try source.read(companyId: companyId, key: key, compare: compare) })
     }
 
     /// The model's sleeps: on `modelClock`.
@@ -171,7 +171,7 @@ extension ChangesWorld {
     @discardableResult
     func publish(compare: CompareMode = .main) async throws -> RawChanges {
         let (store, companyId, key) = (w.store, w.company.id, key)
-        let raw = try await Task.detached { try store.changesRaw(companyId: companyId, key: key, compare: compare) }.value  // scope-escape: git off the main actor; makes no scratch dirs (captures under the store's data home)
+        let raw = try await Task.detached { try store.changesRaw(companyId: companyId, key: key, compare: compare, caller: .owner) }.value  // scope-escape: git off the main actor; makes no scratch dirs (captures under the store's data home)
         live.source.set(raw)
         return raw
     }

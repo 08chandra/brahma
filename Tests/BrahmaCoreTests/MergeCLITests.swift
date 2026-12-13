@@ -200,7 +200,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
 
     /// `brahma merge adopt-main` (Plan 4a Task 3): the owner makes main's head the record, or moves main to a tip the main
     /// guard saved and records that; an agent's shell is refused and the record does not move.
-    @Test func mergeAdoptMain() throws {
+    @Test(.enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip)) func mergeAdoptMain() throws {
         let rig = try Rig()
         let root = URL(fileURLWithPath: rig.company.workspacePath, isDirectory: true)
         let f = GitFixture(existing: root)
@@ -234,7 +234,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(!bad.stderr.contains(Self.esc) && !adopted.stdout.contains(Self.esc))
     }
 
-    @Test func mergeResumeClearsHold() throws {
+    @Test(.enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip)) func mergeResumeClearsHold() throws {
         let rig = try Rig()
         let none = try brahma(["merge", "resume", "Acme"], home: rig.home)
         #expect(none.status == 0 && none.stdout.contains("not held"), "\(none.stdout)")

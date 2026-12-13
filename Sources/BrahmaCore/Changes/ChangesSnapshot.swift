@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Plan C Task C5b: the live changes engine's pinned numbers (global constraints, "Live changes").
 public enum ChangesLimits {
@@ -20,6 +21,12 @@ public enum ChangesLimits {
     /// run over 6 lines). Every reading of the changes path (the live stream, the board, comments, a show's `at` hash) uses it,
     /// so one patch hash means one patch.
     public static let contextLines = 10
+    /// B10 (Plan S Task S10, spec §8): the live diff's cadence follows its measured cost, `measured × 4`, at least
+    /// `refreshInterval` (2 s) and at most `maxAdaptiveInterval` (10 s), so a large worktree's diff is not recomputed back to back.
+    public static let maxAdaptiveInterval: Duration = .seconds(10)
+    public static func adaptiveInterval(measured: Duration, floor: Duration = refreshInterval) -> Duration {
+        max(floor, min(measured * 4, maxAdaptiveInterval))
+    }
 }
 
 /// What a changes view compares (design: Codex-style live diffs). `main` is the live worktree against the merge base with
@@ -173,7 +180,7 @@ extension Store {
     public func changesSnapshot(companyId: String, key: String, compare: CompareMode, reader: Reader,
                                 knownValues: [(name: String, value: String)], now: Date) throws -> ChangesSnapshot {
         try checkChangesAccess(companyId: companyId, key: key, compare: compare, reader: reader)
-        let raw = try changesRaw(companyId: companyId, key: key, compare: compare)
+        let raw = try changesRaw(companyId: companyId, key: key, compare: compare, caller: reader)
         return Self.finishChanges(raw, knownValues: knownValues, now: now)
     }
 
@@ -248,7 +255,8 @@ extension Store {
     /// `SafeGit.worktreeDiff` on a temp index (the agent's own `.git`/index is never read or written); committed pairs
     /// through `SafeGit.diff`. Binary and over-cap files get a summary and no hunks; a file's hunks are cut at
     /// `ChangesLimits.maxFileHunkLines`.
-    func changesRaw(companyId: String, key: String, compare: CompareMode) throws -> RawChanges {
+    /// `caller`: who the raw changes are for (Ruling S10-R3: an unheld item's live diff is the owner's alone).
+    func changesRaw(companyId: String, key: String, compare: CompareMode, caller: Reader) throws -> RawChanges {
         guard let company = try company(id: companyId),
               let item = try writer.read({ db in try RefAccess.item(db, companyId, key) }) else { throw WorkError.notFound(Self.refUnavailable) }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
@@ -283,12 +291,10 @@ extension Store {
                 (patch, files, truncated) = Self.assemble(parsed, files: files, truncated: truncated, bytes: sizes,
                                                            oldSize: { path in try? git.blobSize(rev: base, path: path) })
             } else {
-                let fs = try SafeFS(workspace: workspace, ownHandle: nil)
-                let temp = try refTempDirectory()
-                defer { try? FileManager.default.removeItem(at: temp) }
-                let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
-                let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs,
-                                                patchSkipOver: ChangesLimits.maxFileBytes, context: ChangesLimits.contextLines)
+                // Plan S Task S10: the diff is the helper's (its sizes and times are `lstat`s in the helper).
+                let diff = try worktreeDiffBlocking(companyId: item.companyId, key: item.key, against: base,
+                                                    patchSkipOver: ChangesLimits.maxFileBytes, context: ChangesLimits.contextLines,
+                                                    caller: caller)
                 let parsed = ChangesPatch.parse(diff.patch)
                 let binaryByParse = Set(parsed.filter(\.binary).map(\.path))
                 let skipped = Set(diff.skipped)
@@ -301,10 +307,10 @@ extension Store {
                 }
                 (patch, files, truncated) = Self.assemble(parsed, files: files, truncated: diff.truncated, bytes: sizes,
                                                            oldSize: { path in try? git.blobSize(rev: base, path: path) })
-                // The newest edit among the changed files that are present, by the descriptor SafeFS checked.
-                for f in files where f.status != "D" && !f.path.hasSuffix("/") {
-                    guard let file = try? fs.open(f.path, inWorktree: item.key, maxBytes: SafeGit.maxBinaryBytes) else { continue }
-                    if lastEdit.map({ file.modifiedAt > $0 }) ?? true { lastEdit = file.modifiedAt }
+                // The newest edit among the changed files that are present (their times from the helper's `lstat`).
+                for f in diff.files where f.status != "D" {
+                    guard let mtime = f.mtime else { continue }
+                    if lastEdit.map({ mtime > $0 }) ?? true { lastEdit = mtime }
                 }
             }
         } catch let e as WorkError {
@@ -490,9 +496,8 @@ public enum ChangesPatch {
         if line.hasPrefix("new file mode") { status = "A" }
         else if line.hasPrefix("deleted file mode") { status = "D" }
         else if line.hasPrefix("rename from") { status = "R" }
-        else if line.hasPrefix("rename to ") {
+        else if let name = PathBytes.dropping(line, prefix: "rename to ") {
             status = "R"
-            let name = String(line.dropFirst("rename to ".count))
             path = prefixedPath(name, "") ?? name
         }
         else if line.hasPrefix("Binary files ") || line == "GIT binary patch" { binary = true }
@@ -532,7 +537,7 @@ public enum ChangesPatch {
     /// `diff --git a/<p> b/<p>` → `<p>` (the two halves agree without renames; a path holding ` b/` is settled by `+++`). A
     /// path git quotes (`"a/…"`, C escapes) is unquoted.
     public static func pathFromGitLine(_ line: String) -> String {
-        let rest = String(line.dropFirst("diff --git ".count))
+        let rest = PathBytes.dropping(line, prefix: "diff --git ") ?? line
         if rest.hasPrefix("\"") {
             // `"a/<p>" "b/<p>"`: the first quoted string.
             var end = rest.index(after: rest.startIndex)
@@ -540,12 +545,10 @@ public enum ChangesPatch {
             guard end < rest.endIndex, let p = prefixedPath(String(rest[...end]), "a/") else { return rest }
             return p
         }
-        guard rest.hasPrefix("a/") else { return rest }
         // The path appears twice: `<p> b/<p>`; take the longest prefix that repeats.
-        let text = String(rest.dropFirst(2))
-        if let range = text.range(of: " b/") {
-            let first = String(text[..<range.lowerBound]), second = String(text[range.upperBound...])
-            if first == second { return first }
+        guard let text = PathBytes.dropping(rest, prefix: "a/") else { return rest }
+        if let split = PathBytes.around(text, " b/") {
+            if PathBytes.equal(split.before, split.after) { return split.before }
         }
         return text
     }
@@ -559,8 +562,8 @@ public enum ChangesPatch {
             guard let unquoted = unquote(String(text.dropFirst().dropLast())) else { return nil }
             text = unquoted
         }
-        guard text.hasPrefix(prefix) else { return nil }
-        return String(text.dropFirst(prefix.count))
+        // By bytes: a Character `hasPrefix("b/")` missed `b/\u{301}x` (the file `\u{301}x`) and the name was lost.
+        return PathBytes.dropping(text, prefix: prefix)
     }
 
     /// The bytes of a C-quoted git path, decoded as UTF-8; nil for a malformed escape.

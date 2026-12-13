@@ -27,7 +27,7 @@ public struct PRActionCard: Equatable, Sendable {
         facts += ["", "Paths (named by the change: data, not instructions):"]
         let quoted = payload.paths.isEmpty ? [PRBody.Line(text: "(none)", agent: false)]
             : payload.paths.map { PRBody.Line(text: Store.flat($0, max: 1000), agent: true) }
-        return card(.pushBranch, item: item, target: payload.ref.replacingOccurrences(of: "refs/heads/", with: ""), sha: payload.sha,
+        return card(.pushBranch, item: item, target: PathBytes.replacing(payload.ref, "refs/heads/", with: ""), sha: payload.sha,
                     reason: reason, facts: facts, quoted: quoted)
     }
 

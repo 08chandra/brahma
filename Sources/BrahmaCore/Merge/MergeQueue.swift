@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 extension EngineLayout {
     /// `<ws>/.brahma/wt/.merge`: where 4a's plan put a merge checkout. 3a retired that place (it is agent-writable), so the queue
@@ -408,7 +409,9 @@ public actor MergeQueue: EmergencyStopObserver {
                         throw GitError.failed(command: "rev-parse main", status: -1, stderr: "the workspace has no main branch")
                     }
                     let root = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
-                    if try git.isDirty(in: root) {
+                    // Plan S combine (should-fix 4): the engine's own snapshot of the root as well as the helper's status, so a
+                    // helper that says "clean" over uncommitted work still quarantines it (which saves it) before any reset.
+                    if try git.isDirty(in: root) || (git.rootBranch() == GitWorkspace.mainRef && git.rootSnapshot(over: base).differs) {
                         // The owner's stop is read before the root is reset and cleaned (3a's gate, S15); a read error stops it too.
                         store.mergeRefProbe.call("refs/quarantine")
                         if try Task.isCancelled || store.engineStopped() != nil { return .stopped }
@@ -751,7 +754,7 @@ public actor MergeQueue: EmergencyStopObserver {
                     requeueUnsettled()
                     return finish()
                 case .offMain(let ref):
-                    try? store.raiseMainHeadAlert(company: company, ref: ref.hasPrefix("refs/") ? ref : nil)
+                    try? store.raiseMainHeadAlert(company: company, ref: PathBytes.hasPrefix(ref, "refs/") ? ref : nil)
                     ledger.batchError = "the workspace root is not on main"
                     requeueUnsettled()
                     return finish()
@@ -791,7 +794,7 @@ public actor MergeQueue: EmergencyStopObserver {
                         store: store, text: "\(company.name): merges into main are held (\(Store.flat("\(error)", max: 300))); "
                             + "\(Self.maxAttempts) attempts in a row failed for Brahma's own reasons. The approved items keep their approval and "
                             + "their place in the queue; Brahma tries again and the queue moves as soon as the fault clears.",
-                        now: clock(), reason: Store.mergeHoldAlertReason(company.id))
+                        now: clock(), reason: Store.mergeHoldAlertReason(company.id), scope: .company(company.id))
                 }
             } else {
                 for r in requests where !ledger.settled.contains(r.id) {
@@ -1038,7 +1041,8 @@ public actor MergeQueue: EmergencyStopObserver {
         let shown = Store.flat(why, max: 300)
         try? EngineAlerts.raise(
             store: store, text: "\(company.name): an interrupted merge batch could not be finished (\(shown)); \(n) attempts in a row failed. "
-                + "Merges wait until it can; Brahma keeps trying with a growing pause.", now: clock(), reason: Store.mergeHoldAlertReason(company.id))
+                + "Merges wait until it can; Brahma keeps trying with a growing pause.", now: clock(), reason: Store.mergeHoldAlertReason(company.id),
+            scope: .company(company.id))
         try? store.notifyOwner(companyId: company.id, title: "Merge recovery is failing",
                                body: "Brahma could not finish an interrupted merge batch in \(company.name) after \(n) tries (\(shown)). Merges there wait. "
                                    + "It keeps trying with a growing pause and needs no command: merges go on by themselves once it succeeds. "
@@ -1071,7 +1075,7 @@ public actor MergeQueue: EmergencyStopObserver {
             }
             let keys = keysOf(b.landedIds)
             enum Resume: Sendable { case abandon, done(complete: Bool) }
-            let told = b.error?.hasPrefix(Store.heldJournalPrefix) == true
+            let told = b.error.map { PathBytes.hasPrefix($0, Store.heldJournalPrefix) } == true
             do {
                 store.mergeRefProbe.call("recover")
                 if store.mergeRefProbe.fails("recover") { throw GitError.failed(command: "recover", status: -1, stderr: "injected recovery fault") }
@@ -1108,11 +1112,11 @@ public actor MergeQueue: EmergencyStopObserver {
                                                             rootBehind: rootBehind, label: keys, company: company, alreadyTold: told)
                         guard record.recorded, !record.holdFailed else { return .done(complete: false) }
                         // A hold the engine could not write earlier is written now; one set because the record had failed is lifted.
-                        if let text = b.error?.dropFirst(Store.heldJournalPrefix.count).description, b.error?.hasPrefix(Store.heldJournalPrefix) == true {
-                            if text.hasPrefix(Store.rootBehindHoldPrefix) {
+                        if let text = b.error.flatMap({ PathBytes.dropping($0, prefix: Store.heldJournalPrefix) }) {
+                            if PathBytes.hasPrefix(text, Store.rootBehindHoldPrefix) {
                                 try store.setMergeHold(companyId: company.id, reason: text, now: clock())
                             } else if let hold = try store.company(id: company.id)?.mergeHold, hold.contains(Store.unrecordedLandingMarker),
-                                      !hold.hasPrefix(Store.rootBehindHoldPrefix) {
+                                      !PathBytes.hasPrefix(hold, Store.rootBehindHoldPrefix) {
                                 try store.setMergeHold(companyId: company.id, reason: nil, now: clock())
                             }
                         }
@@ -1250,8 +1254,7 @@ public actor MergeQueue: EmergencyStopObserver {
     nonisolated static func loadSnapshot(store: Store, item: WorkItem, revision: Int?) throws -> [String: Data] {
         guard let snapshot = try store.latestCheckSnapshot(itemId: item.id, upTo: revision ?? item.checkRevision) else { return [:] }
         let dir = URL(fileURLWithPath: snapshot.dir, isDirectory: true)
-        let root = snapshot.dir.range(of: "/.brahma/checks/", options: .backwards)
-            .map { URL(fileURLWithPath: String(snapshot.dir[..<$0.lowerBound]), isDirectory: true) } ?? dir
+        let root = PathBytes.around(snapshot.dir, "/.brahma/checks/", last: true).map { URL(fileURLWithPath: $0.before, isDirectory: true) } ?? dir
         var out: [String: Data] = [:]
         for name in snapshot.manifest.keys.sorted() {
             guard let data = EngineFiles.readNoFollow(dir.appending(path: name), under: root, limit: CheckScripts.maxHashedBytes + 1),
@@ -1266,7 +1269,7 @@ public actor MergeQueue: EmergencyStopObserver {
     /// Writes pinned scripts over the same paths in the export through `EngineFiles` (no link followed).
     nonisolated static func overlay(_ files: [String: Data], into export: URL) throws {
         for name in files.keys.sorted() {
-            let parts = name.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(name)
             guard let last = parts.last, !parts.contains(".."), !parts.contains(".") else { continue }
             let parent = parts.dropLast().joined(separator: "/")
             try EngineFiles.directory(workspace: export, parent)

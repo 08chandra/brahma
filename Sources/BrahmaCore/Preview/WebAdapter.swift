@@ -21,20 +21,24 @@ public struct WebAdapter: PreviewAdapter {
     public func availability() -> String? { nil }
     /// Through the runner `deps.runner(for: c)` picks (PR-5), telling `c.onSpawn` the server's pid.
     public func start(_ c: PreviewContext) async -> PreviewUpdate {
-        var routed = deps
-        routed.sandbox = deps.runner(for: c)
-        return await Self.startServer(c, deps: routed, onSpawn: c.onSpawn)
+        await Self.startServer(c, deps: deps, onSpawn: c.onSpawn)
     }
 
     /// One request's own timeout for a demo.
     static let demoTimeout: Duration = .seconds(10)
 
     /// One GET of the running preview's URL: ok when it answers below 400, `"<name>: HTTP <status>"`; no answer is
-    /// `"<name>: not reachable"`, no URL `"<name>: not running"`. Never the body.
+    /// `"<name>: not reachable"`, no URL `"<name>: not running"`. Never the body. Plan S Task S9: the GET is one helper call
+    /// to the preview's own port (`PreviewLoopback`); a helper error is `"<name>: unavailable (helper: …)"`. S9 fix round 2
+    /// (m-b): the group asked about is the recorded pid only while it is still started at its recorded `pidStart`
+    /// (`PreviewLoopback.provenGroup`), else the demo is refused and nothing sent.
     public func demo(_ c: PreviewContext, state: PreviewState) async -> DemoCapture {
         let name = c.surface.name
         guard let text = state.resolvedURL, let url = URL(string: text) else { return DemoCapture(ok: false, line: "\(name): not running") }
-        let answer = await deps.http.send(method: "GET", url: url, body: nil, timeout: Self.demoTimeout)
+        let answer: LoopbackResponse
+        do { answer = try await PreviewLoopback.get(c, deps: deps, group: PreviewLoopback.provenGroup(state), url, timeout: Self.demoTimeout) } catch {
+            return DemoCapture(ok: false, line: "\(name): \(error.description)")
+        }
         guard let status = answer.status else { return DemoCapture(ok: false, line: "\(name): not reachable") }
         return DemoCapture(ok: status < 400, line: "\(name): HTTP \(status)")
     }
@@ -50,13 +54,18 @@ public struct WebAdapter: PreviewAdapter {
     }
 
     /// The start, in order:
-    /// 1. `build`, if set, through `deps.sandbox.run` in `c.run` under `c.policy` with `c.timeouts.build` (output to the log):
+    /// 1. `build`, if set, through `deps.runner(for: c)` in `c.run` (the sandbox under `c.policy`, or a Full company's
+    ///    unsandboxed runner with its opt-out, PR-5) with `c.timeouts.build` (output to the log):
     ///    a non-zero exit is `failed("build failed (exit <n>)")`, a timeout `failed("build timed out")`, a run that could not
     ///    happen at all `failed("build could not run")`;
     /// 2. `run` with `{port}` substituted, spawned the same way (its process is put in `deps.processes`; `onSpawn` hears its
     ///    pid); a missing sandbox is `unavailable`;
-    /// 3. `GET` of the resolved URL every `poll` until any status answers; an exit first is `failed("exited during start
-    ///    (exit <n>)")`, `ready` elapsing is `failed("not reachable at <url> after <s> s")`;
+    /// 3. `GET` of the resolved URL's target on the preview's own port (`c.port`) every `poll`, each one helper call (Plan S
+    ///    Task S9), until any status answers; each poll first proves the port's listener is the server's own process group
+    ///    (`PortOwnership`, Ruling S9-R1): none yet is polled again, another process's fails the start with the
+    ///    engine's reason and no request sent; an exit first is `failed("exited during start (exit <n>)")`, `ready` elapsing
+    ///    is `failed("not reachable at <url> after <s> s")`, a helper error other than busy or timed out is
+    ///    `unavailable("unavailable (helper: …)")`;
     /// 4. any listen address on the port that is not the loopback is `failed("listens on <addr>; bind to 127.0.0.1 (the
     ///    engine sets HOST and PORT)")`; none known after `listenProbes` asks fails closed the same way ("could not tell");
     /// 5. otherwise `running` at the resolved URL.
@@ -66,8 +75,8 @@ public struct WebAdapter: PreviewAdapter {
             return PreviewUpdate(status: .failed, message: "a web preview needs run and url")
         }
         if let build = c.surface.build {
-            let outcome = await deps.sandbox.run(command: build, cwd: c.run, environment: c.environment, timeout: c.timeouts.build,
-                                                 outputURL: c.logURL, policy: c.policy)
+            let outcome = await deps.runner(for: c).run(command: build, cwd: c.run, environment: c.environment, timeout: c.timeouts.build,
+                                                        outputURL: c.logURL)
             if Task.isCancelled { return PreviewUpdate(status: .stopped, message: nil) }
             if outcome.timedOut { return PreviewUpdate(status: .failed, message: "build timed out") }
             guard let code = outcome.exitCode else { return PreviewUpdate(status: .failed, message: "build could not run") }
@@ -76,7 +85,7 @@ public struct WebAdapter: PreviewAdapter {
         let command = run.replacingOccurrences(of: LoopbackURL.placeholder, with: String(c.port))
         let process: any SandboxedProcess
         do {
-            process = try deps.sandbox.spawn(command: command, cwd: c.run, environment: c.environment, logURL: c.logURL, policy: c.policy)
+            process = try deps.runner(for: c).spawn(command: command, cwd: c.run, environment: c.environment, logURL: c.logURL)
         } catch SandboxError.unavailable {
             return PreviewUpdate(status: .unavailable, message: UnavailableSandboxRunner.tail)
         } catch {
@@ -106,8 +115,24 @@ public struct WebAdapter: PreviewAdapter {
                 deps.processes.remove(process.pid)
                 return PreviewUpdate(status: .failed, message: "exited during start (exit \(code))")
             }
-            let answer = await deps.http.send(method: "GET", url: url, body: nil, timeout: probeTimeout)
-            if answer.status != nil { break }
+            // Ruling S9-R1: each poll first asks whose listener the port is. Nothing of the preview's own yet: poll again,
+            // no request sent; another process's (a literal port another company, the engine or the owner listens on):
+            // the start fails, no request ever sent there.
+            var answered = false
+            switch await PreviewLoopback.ownership(c, deps: deps, group: process.pid) {
+            case .foreign(let why): return await fail(why)
+            case .notListening: break
+            case .own:
+                // Plan S Task S9: one helper call with one GET to the preview's own port. A helper that is busy or ran out of
+                // time is asked again at the next poll; any other helper error ends the start (never a ready).
+                do { answered = try await PreviewLoopback.get(c, deps: deps, group: process.pid, url, timeout: probeTimeout).status != nil } catch {
+                    switch error {
+                    case .helper(.busy), .helper(.timedOut), .notOwnListener: answered = false
+                    case .helper: return await fail(error.description, status: .unavailable)
+                    }
+                }
+            }
+            if answered { break }
             if AwakeTime.now >= deadline {
                 return await fail("not reachable at \(url.absoluteString) after \(c.timeouts.ready.components.seconds) s")
             }
@@ -121,7 +146,7 @@ public struct WebAdapter: PreviewAdapter {
             addresses = await offPool { deps.listen.listenAddresses(port: c.port) }
             if !addresses.isEmpty { break }
         }
-        let refusalTail = "bind to 127.0.0.1 (the engine sets HOST and PORT)"
+        let refusalTail = PortOwnership.bindLoopback
         if addresses.isEmpty { return await fail("could not tell where it listens on port \(c.port); \(refusalTail)") }
         if let outside = addresses.first(where: { !LoopbackURL.isLoopback(host: $0) }) {
             return await fail("listens on \(Store.flat(outside, max: 60)); \(refusalTail)")

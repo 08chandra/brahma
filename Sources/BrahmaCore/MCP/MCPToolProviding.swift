@@ -7,7 +7,8 @@ public protocol MCPToolProviding {
     /// `serverInfo.name` in the `initialize` result.
     var serverName: String { get }
     func specs() -> [ToolSpec]
-    func call(name: String, arguments: [String: JSONValue]) throws -> String
+    /// Plan S Task S14a: built only by the renderer (`ToolOutput`).
+    func call(name: String, arguments: [String: JSONValue]) throws -> ToolOutput
     /// The client's `initialize` params arrived; the provider may remember its capabilities.
     func clientInitializing(params: [String: JSONValue])
     /// A client notification (`notifications/initialized`, `notifications/roots/list_changed`, …): the requests (method and

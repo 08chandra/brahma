@@ -70,10 +70,10 @@ struct MergeFixture {
     @discardableResult
     func claimAndSubmit(_ i: WorkItem, _ a: Agent? = nil, file: String = "src/work.txt") throws -> URL {
         let a = a ?? eng
-        _ = try tools(a).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        _ = try tools(a).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         let wt = ws.worktreePath(key: i.key)
         try write(file, "work for \(i.key)", in: wt)
-        _ = try tools(a).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did the work")])
+        _ = try tools(a).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did the work")]).text
         return wt
     }
 
@@ -89,7 +89,7 @@ struct MergeFixture {
     func resubmit(_ i: WorkItem, by a: Agent? = nil, file: String) async throws {
         let wt = ws.worktreePath(key: i.key)
         try write(file, "second try for \(i.key)", in: wt)
-        _ = try tools(a ?? eng).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("fixed it")])
+        _ = try tools(a ?? eng).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("fixed it")]).text
         try await cycle()
     }
 
@@ -105,7 +105,7 @@ struct MergeFixture {
     func approve(_ i: WorkItem, flags: Bool = false) throws -> String {
         try reviewTurn(rev, i)
         return try reviewTools(rev, i).call(name: "review", arguments: [
-            "key": .string(i.key), "decision": .string("approve"), "notes": .string("ok"), "approve_flags": .bool(flags)])
+            "key": .string(i.key), "decision": .string("approve"), "notes": .string("ok"), "approve_flags": .bool(flags)]).text
     }
 
     /// Verified, then approved through the tool: the item's merge request is queued.

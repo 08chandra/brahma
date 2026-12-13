@@ -78,8 +78,8 @@ public enum PrePushScan {
     public static func touchesWorkflows(_ paths: [String]) -> Bool {
         paths.contains { path in
             var p = path.lowercased()
-            while p.hasPrefix("./") { p.removeFirst(2) }
-            return p.hasPrefix(".github/")
+            while let rest = PathBytes.dropping(p, prefix: "./") { p = rest }
+            return PathBytes.hasPrefix(p, ".github/")
         }
     }
 

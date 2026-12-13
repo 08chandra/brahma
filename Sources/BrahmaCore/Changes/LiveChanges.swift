@@ -34,11 +34,19 @@ public actor LiveChanges {
         var lastRaw: RawChanges?
         var stats = Stats()
         var loop: Task<Void, Never>?
+        /// B10: the cadence in force after the last recompute (the CHANGES header's "refreshing every N s").
+        var cadence: Duration?
+    }
+
+    /// B10 (Plan S Task S10): the refresh cadence of a watched stream after its last recompute, nil when it is not watched.
+    public func cadence(companyId: String, key: String, compare: CompareMode) -> Duration? {
+        watches[Key(companyId: companyId, key: key, compare: compare)]?.cadence
     }
 
     /// Final wave B5 (item 14, C6b-3): where one recompute's raw changes come from. The app's is `Store.changesRaw` (real git under
     /// `SafeGit.timeout`); tests script it, so what a yield carries and when it comes depend on nothing but the test.
-    typealias Source = @Sendable (_ companyId: String, _ key: String, _ compare: CompareMode) throws -> RawChanges
+    /// `caller` (Ruling S10-R3): `.owner` only while every observer is the owner, else the first other reader.
+    typealias Source = @Sendable (_ companyId: String, _ key: String, _ compare: CompareMode, _ caller: Reader) throws -> RawChanges
 
     private let store: Store
     private let interval: Duration
@@ -50,7 +58,7 @@ public actor LiveChanges {
     public init(store: Store, interval: Duration = ChangesLimits.refreshInterval, idle: Duration = ChangesLimits.idleInterval,
                 clock: any Clock<Duration> = SuspendingClock()) {
         self.init(store: store, interval: interval, idle: idle, clock: clock,
-                  source: { companyId, key, compare in try store.changesRaw(companyId: companyId, key: key, compare: compare) })
+                  source: { companyId, key, compare, caller in try store.changesRaw(companyId: companyId, key: key, compare: compare, caller: caller) })
     }
 
     init(store: Store, interval: Duration, idle: Duration, clock: any Clock<Duration>, source: @escaping Source) {
@@ -121,11 +129,15 @@ public actor LiveChanges {
 
     private func run(_ id: Key) async {
         while let watch = watches[id], !watch.observers.isEmpty {
+            let started = clock.now()
             await recompute(id, watch: watch)
+            let measured = clock.now() - started
             watch.nudged = false
             // Sleep until the next due time; a nudge wakes the sleep early, but the recompute waits out `interval` since the
-            // last one (the rate limit), whatever the cadence in force.
-            let cadence = holderRunning(id) ? interval : idle
+            // last one (the rate limit), whatever the cadence in force. B10 (Plan S Task S10): while the holder runs, the
+            // cadence is at least the measured cost × 4 (at most 10 s), `ChangesLimits.adaptiveInterval`.
+            let cadence = holderRunning(id) ? ChangesLimits.adaptiveInterval(measured: measured, floor: interval) : idle
+            watch.cadence = cadence
             let computed = clock.now()
             var remaining = cadence
             while remaining > .zero {
@@ -150,9 +162,10 @@ public actor LiveChanges {
 
     private func recompute(_ id: Key, watch: Watch) async {
         let source = self.source
+        let caller = watch.observers.map(\.reader).first { $0 != .owner } ?? .owner
         // Off this actor and free of any engine task-local: a detached task runs the git work.
         let result = await Task.detached(priority: .utility) { () -> Result<RawChanges, any Error> in
-            do { return .success(try source(id.companyId, id.key, id.compare)) }
+            do { return .success(try source(id.companyId, id.key, id.compare, caller)) }
             catch { return .failure(error) }
         }.value
         watch.stats.recomputes += 1

@@ -82,7 +82,7 @@ extension Store {
             let pr = landing.prNumber.map { "PR #\($0)" } ?? "pull request"
             try EngineAlerts.raise(store: self, db: db, text: Self.prHoldAlertText(company: company, item: item, pr: pr, why: why,
                                                                                   remote: landing.holdOrigin == .remote),
-                                   now: now, reason: reason, companyId: company.id)
+                                   now: now, reason: reason, scope: .company(company.id))
             return true
         }
     }
@@ -109,7 +109,7 @@ extension Store {
         return try String.fetchAll(db, sql: """
             SELECT subjectId FROM ask WHERE kind = ? AND status = ? AND substr(subjectId, 1, ?) = ?
             """, arguments: [AskKind.engineAlert.rawValue, AskStatus.pendingOwner.rawValue, prefix.count, prefix])
-            .map { String($0.dropFirst(Store.engineAlertKey("").count)) }
+            .map { PathBytes.dropping($0, prefix: Store.engineAlertKey("")) ?? $0 }
     }
 
     // MARK: Why

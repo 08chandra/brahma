@@ -242,7 +242,8 @@ extension Migrations {
     /// `IssueImport.canonicalOriginURL` as it shipped with `"vX5-pr-9"`: scheme, host, owner and name lowercased; anything
     /// that is not `scheme://host/owner/name…` unchanged.
     static func x8CanonicalOriginURL(_ url: String) -> String {
-        var parts = url.split(separator: "/", omittingEmptySubsequences: false).map { String($0) }
+        // Split on the byte `/` (migration-local: no live code); the same parts for the ASCII URLs it stored.
+        var parts = url.utf8.split(separator: 0x2F, omittingEmptySubsequences: false).map { String($0) ?? "" }   // `/` is 0x2F
         guard parts.count >= 5, parts[0].hasSuffix(":"), parts[1].isEmpty else { return url }
         for i in [0, 2, 3, 4] { parts[i] = parts[i].lowercased() }
         return parts.joined(separator: "/")

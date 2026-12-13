@@ -5,8 +5,9 @@ import Foundation
 public enum RuntimeCatalog {
     public static let claude = RuntimeId(rawValue: "claude")
 
-    /// Every registered runtime, configured for a launcher: the Claude CLI it starts (a command name looked up through
-    /// `/usr/bin/env`, or an absolute path) and the environment its children's environments are filtered from.
+    /// Every registered runtime, configured for a launcher: the Claude CLI it starts (a bare command name the runner resolves
+    /// to its absolute path through `ToolPaths`, B9, never `/usr/bin/env`; or an absolute path) and the environment its
+    /// children's environments are filtered from.
     public static func all(claudePath: String, baseEnvironment: [String: String]) -> [any AgentRuntime] {
         [ClaudeRuntime(executable: claudePath, baseEnvironment: baseEnvironment)]
     }

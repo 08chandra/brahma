@@ -2,7 +2,7 @@ import Testing
 import Foundation
 import CryptoKit
 
-// Shared by BrahmaCoreTests, BrahmaAppModelTests and BrahmaMapKitTests: the three copies are byte-identical (TempHygieneTests checks). Both targets
+// Shared by BrahmaCoreTests, BrahmaAppModelTests, BrahmaMapKitTests and BrahmaSafetyTests: the copies are byte-identical (TempHygieneTests checks). All targets
 // run in one test process; each module keeps its own registry, so each works in its own subroot (`Scratch.moduleTag`).
 
 /// Test scratch space, structural. One root per test process (`$TMPDIR/brahma-test-<pid>/<TestTarget>/`), one directory
@@ -15,12 +15,21 @@ import CryptoKit
 /// one of its directories survives removal (after retries) or holds an executable the test made outside the shared tool
 /// dir; `tempDir()` outside a scope records an issue against the running test. `ScratchHygieneTests` re-checks the
 /// process-level lists, and the exit hook prints them.
+/// `realpath` only (this file is shared by modules that do not all import BrahmaSafety).
+enum SandboxPathLite {
+    static func resolve(_ path: String) -> String {
+        guard let r = realpath(path, nil) else { return path }
+        defer { free(r) }
+        return String(cString: r)
+    }
+}
+
 enum Scratch {
     static let pid = getpid()
     static let rootName = "brahma-test-\(pid)"
     fileprivate static let temporaryBase = FileManager.default.temporaryDirectory
     fileprivate static let homeBase = FileManager.default.homeDirectoryForCurrentUser
-    /// The test target this copy is compiled into (`BrahmaCoreTests`, `BrahmaAppModelTests`, `BrahmaMapKitTests`).
+    /// The test target this copy is compiled into (`BrahmaCoreTests`, `BrahmaAppModelTests`, `BrahmaMapKitTests`, `BrahmaSafetyTests`).
     static let moduleTag = String(#fileID.prefix { $0 != "/" })
 
     /// `$TMPDIR/brahma-test-<pid>/<TestTarget>/`, created on first use; stale roots are swept first.
@@ -29,6 +38,12 @@ enum Scratch {
     /// `~/.brahma-test-<pid>/<TestTarget>/`, for the Seatbelt tests (a home denial has to be the real one); same sweep and
     /// exit removal. Reached only through `homeDir()`, so every directory under it is scoped.
     fileprivate static let homeRoot: URL = makeRoot(in: homeBase, prefix: ".brahma-test-")
+
+    /// Plan S step 0: `GIT_CEILING_DIRECTORIES` for a test's own git: the parents of this process's scratch roots, so git run
+    /// in a scratch directory whose `.git` is missing never discovers a repository above it.
+    static var gitCeilings: String {
+        [temporaryBase, homeBase].map { URL(fileURLWithPath: SandboxPathLite.resolve($0.path)).path + ":" + $0.path }.joined(separator: ":")
+    }
 
     /// A fresh directory for the current test case under the owner's real home (Seatbelt tests), removed when the case ends.
     static func homeDir() throws -> URL { try dir(under: homeRoot) }
@@ -152,7 +167,46 @@ enum Scratch {
     /// One attempt, no chmod pass, no sleep: the sweep (under the base lock), the stale own-pid root and the exit hook. What
     /// it cannot remove is left for the next process's sweep.
     static func removeOnce(_ url: URL) {
+        guard mayRemove(url) else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Whether a removal may reach `url` (safety audit): by text alone, with `.` and `..` folded, it lies inside a root of
+    /// this suite: the first part below `$TMPDIR` or the home is `brahma-test-<digits>` / `.brahma-test-<digits>` (or the old
+    /// `<prefix><UUID>` layout), never the base itself, its parent, or anything beside the roots (`~/brahma` included).
+    static func mayRemove(_ url: URL) -> Bool {
+        let target = lexicalParts(url.path)
+        for (base, prefix) in [(temporaryBase, "brahma-test-"), (homeBase, ".brahma-test-")] {
+            let parts = lexicalParts(base.path)
+            guard target.count > parts.count, Array(target.prefix(parts.count)) == parts else { continue }
+            let first = target[parts.count]
+            guard first.hasPrefix(prefix) else { continue }
+            let suffix = first.dropFirst(prefix.count)
+            if pidNumber(suffix) != nil || isOldFormat(suffix) { return true }
+        }
+        return false
+    }
+
+    /// A directory `dir(under:)` made for a running case under a parent of the test's choosing (`/tmp`, say): registered
+    /// live, named `t<digits>`, at least two parts deep, and no `.` or `..` in its spelling (split on the byte `/`: `/\u{301}` is
+    /// one Character, so a Character split would hide a `..` behind a combining mark).
+    static func isOwnCaseDir(_ url: URL) -> Bool {
+        let parts = lexicalParts(url.path), name = url.lastPathComponent
+        return state.isLive(url.path) && parts.count >= 2 && parts.last == name && name.hasPrefix("t")
+            && pidNumber(name.dropFirst()) != nil
+            && !Array(url.path.utf8).split(separator: UInt8(ascii: "/")).contains { $0.elementsEqual([0x2e]) || $0.elementsEqual([0x2e, 0x2e]) }
+    }
+
+    /// `path`'s parts split on the byte `/`, with `.` dropped and `..` folded by text.
+    static func lexicalParts(_ path: String) -> [String] {
+        var out: [String] = []
+        for bytes in Array(path.utf8).split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: true) {
+            let part = String(decoding: bytes, as: UTF8.self)
+            if part == "." { continue }
+            if part == ".." { if !out.isEmpty { out.removeLast() }; continue }
+            out.append(part)
+        }
+        return out
     }
 
     /// Removes a test's directory (`ScratchScope.finish` only): a tree the test left unwritable is made writable, and a
@@ -161,6 +215,10 @@ enum Scratch {
     @discardableResult
     static func remove(_ url: URL, recordLeak: Bool = true) -> Bool {
         let fm = FileManager.default
+        guard mayRemove(url) || isOwnCaseDir(url) else {
+            if recordLeak { state.lock.withLock { state.leaks.append(url.path) } }
+            return false
+        }
         func gone() -> Bool { (try? fm.removeItem(at: url)) != nil || !fm.fileExists(atPath: url.path) }
         if gone() { return true }
         if let e = fm.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: []) {
@@ -362,18 +420,33 @@ enum FakeTools {
         #expect(Scratch.isOldFormat("3B02DE0E-11AE-4E61-AF53-731D7180DB90") && !Scratch.isOldFormat("home-3B02DE0E") && !Scratch.isOldFormat("12"))
     }
 
-    /// This target's subroots hold only `tools/` and the directories of tests still running: a finished test's directory is
+    /// This target's subroots hold only `tools/`, `preview-helper/` (the fake previews' helper call dirs, S9) and the directories of tests still running: a finished test's directory is
     /// gone, none could not be removed, none was made outside a test scope, none held a stray executable.
     @Test func finishedTestsLeaveNothingInTheRoot() throws {
         #expect(Scratch.state.leakedPaths == [], "scratch directories that could not be removed")
         #expect(Scratch.state.orphanPaths == [], "tempDir() called outside a test scope")
         #expect(Scratch.state.strayExecutablePaths == [], "executables written outside the shared fake-tool dir")
         for root in [Scratch.root, Scratch.homeRoot] {
-            for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where name != "tools" && name != "orphan" {
+            for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where name != "tools" && name != "orphan" && name != "preview-helper" {
                 let path = root.appending(path: name).path
                 if Scratch.state.isLive(path) { continue }                   // a test still running
                 #expect(!FileManager.default.fileExists(atPath: path), "\(path) outlived its test")
             }
+        }
+    }
+
+    /// Safety audit: the suite's removals reach only its own roots. Never the bases, the home, the repository's folder (on a
+    /// case-insensitive volume `~/Brahma` is `~/brahma`) or a path that climbs out of a root.
+    @Test func removalsStayInsideTheSuitesRoots() {
+        let home = Scratch.homeBase.path, tmp = Scratch.temporaryBase.path
+        for path in [tmp, home, "/", home + "/brahma", home + "/Brahma", home + "/.brahma-test-", home + "/.brahma-test-x1",
+                     home + "/.brahma-test-12/..", home + "/.brahma-test-12/../brahma", tmp + "/brahma-test-12/../../x",
+                     tmp + "/../brahma-test-12", home + "/brahma-test-12", tmp + "/.brahma-test-12"] {
+            #expect(!Scratch.mayRemove(URL(fileURLWithPath: path)), "\(path)")
+        }
+        for path in [Scratch.root.path, Scratch.homeRoot.path, home + "/.brahma-test-12", tmp + "/brahma-test-12/BrahmaCoreTests/t3",
+                     home + "/.brahma-test-3B02DE0E-11AE-4E61-AF53-731D7180DB90"] {
+            #expect(Scratch.mayRemove(URL(fileURLWithPath: path)), "\(path)")
         }
     }
 

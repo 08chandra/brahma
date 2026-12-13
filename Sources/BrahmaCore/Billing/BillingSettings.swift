@@ -16,10 +16,10 @@ public enum BillingSettings {
 
     /// `<provider>/<model>`, split at the first `/` (a model id may hold more, as `openrouter/vendor/model-1` does).
     public static func splitTarget(_ text: String) throws -> (provider: String, model: String) {
-        guard let slash = text.firstIndex(of: "/"), slash != text.startIndex, text.index(after: slash) != text.endIndex else {
+        guard let split = PathBytes.splitAtFirstSlash(text), !split.head.isEmpty, !split.tail.isEmpty else {
             throw SettingsError.invalid("name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
         }
-        return (String(text[..<slash]), String(text[text.index(after: slash)...]))
+        return (split.head, split.tail)
     }
 
     /// Sets `provider`'s caps for the company. Refused: an unknown provider, a negative or non-finite cap, a daily cap above

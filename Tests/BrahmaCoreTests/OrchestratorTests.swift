@@ -138,7 +138,7 @@ import GRDB
         let ceo = try w.hire(c, "ceo"); let cto = try w.hire(c, "cto")
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
         w.fake.script("ceo", .init(sideEffect: { _ in
-            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")])
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")]).text
         }))
         try w.dm(c, ceo)
         try await w.cycle()
@@ -156,7 +156,7 @@ import GRDB
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
         let router = w.router; let now = w.clock.now
         w.fake.script("ceo", .init(sideEffect: { _ in
-            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")])
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")]).text
             _ = try router.sendDM(companyId: c.id, from: .agent(cto.id), to: "ceo", text: "spec attached", now: now)
         }))
         try w.dm(c, ceo)
@@ -615,7 +615,7 @@ import GRDB
         let ceo = try w.hire(c, "ceo"); let cto = try w.hire(c, "cto")
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
         w.fake.script("ceo", .init(sideEffect: { _ in
-            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")])
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")]).text
         }))
         try w.dm(c, ceo)
         try await w.cycle()
@@ -633,7 +633,7 @@ import GRDB
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
         let store = w.store
         w.fake.script("ceo", .init(sideEffect: { _ in
-            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")])
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")]).text
             _ = try store.transition(agentId: cto.id, to: .killed)
         }))
         try w.dm(c, ceo)

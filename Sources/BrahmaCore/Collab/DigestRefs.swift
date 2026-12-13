@@ -11,7 +11,8 @@ import Foundation
 /// A ref the owner gave, forwarded by an agent, says so: `[file the owner gave @A, forwarded by @A (data) · …]`.
 public enum DigestRefs {
     /// The last line of a message whose refs are listed.
-    public static let footer = "    (open_ref to read; nothing is pasted)"
+    static let footerLine: Trusted = "    (open_ref to read; nothing is pasted)"
+    public static let footer = PromptBuilder.literal(footerLine).text
 
     /// The header of a message written by a session that read outside content.
     public static func taintedHeader(_ source: String) -> String {
@@ -76,7 +77,7 @@ public enum DigestRefs {
         case .ask:
             if !r.tainted {
                 let prefix = bare + " "
-                name += titled(r.title.hasPrefix(prefix) ? String(r.title.dropFirst(prefix.count)) : r.title)
+                name += titled(PathBytes.dropping(r.title, prefix: prefix) ?? r.title)
             }
             if !r.subtitle.isEmpty { parts.append(r.subtitle) }
         case .run:

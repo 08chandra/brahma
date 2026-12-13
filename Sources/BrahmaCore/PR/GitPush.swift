@@ -152,8 +152,8 @@ public struct GitPush: Sendable {
         guard r.sha.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil else {
             return .refused("the pushed commit must be a full 40-character sha (no +, no delete)")
         }
-        let branch = r.ref.hasPrefix("refs/heads/") ? String(r.ref.dropFirst("refs/heads/".count)) : ""
-        guard branch.hasPrefix(PRBranch.prefix), branch.count > PRBranch.prefix.count, PRBranch.isValidBranchName(branch),
+        let branch = PathBytes.dropping(r.ref, prefix: "refs/heads/") ?? ""
+        guard PathBytes.hasPrefix(branch, PRBranch.prefix), branch.utf8.count > PRBranch.prefix.utf8.count, PRBranch.isValidBranchName(branch),
               r.ref.utf8.count <= PRBranch.maxRefBytes else {
             return .refused("the engine pushes only to refs/heads/\(PRBranch.prefix)*, one valid branch")
         }
@@ -214,7 +214,7 @@ public struct GitPush: Sendable {
         // (taken only with the lease: the branch held exactly the commit Brahma last pushed).
         let mine = lines.first { line in
             let fields = line.split(separator: "\t")
-            return fields.count >= 2 && fields[1].hasSuffix(":" + ref)
+            return fields.count >= 2 && PathBytes.hasSuffix(fields[1], ":" + ref)
         }
         if let flag = mine?.first, [" ", "*", "="].contains(flag) || (leased && flag == "+") {
             // Git reported the ref taken but exited non-zero: what GitHub holds is read back, never assumed either way.

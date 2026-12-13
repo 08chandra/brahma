@@ -50,7 +50,9 @@ import Foundation
             #expect(Measure.repositoryRoot(path) == nil, "\(path)")
         }
         let real = try GitFixture(files: ["app.txt": "one\n"])
-        #expect(Measure.repositoryRoot(real.root.path)?.path == real.root.standardizedFileURL.path)
+        // As stored, never standardized (`/private/var` stays itself: the workspace's `core.hooksPath` names that spelling).
+        #expect(Measure.repositoryRoot(real.root.path).map { PathBytes.equal($0.path, real.root.path) } == true)
+        #expect(Measure.repositoryRoot(real.root.path + "/../" + real.root.lastPathComponent) == nil, "a `..` part is refused")
         // A `gitdir:` file (a linked worktree) and a symlinked `.git` are refused.
         let linked = try tempDir()
         try "gitdir: \(real.root.appending(path: ".git").path)\n".write(to: linked.appending(path: ".git"), atomically: true, encoding: .utf8)

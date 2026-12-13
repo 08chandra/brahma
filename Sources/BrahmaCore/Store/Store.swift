@@ -1,6 +1,15 @@
 import Foundation
 import GRDB
 
+/// `Store.createCompany` found a folder (not empty) where the new company's workspace would go: it is never adopted.
+public struct WorkspaceFolderExists: Error, Equatable, CustomStringConvertible {
+    public var path: String
+    public var description: String {
+        "the workspace folder \(Store.flat(path, max: 300)) already exists and is not empty; Brahma will not adopt it as a company "
+            + "workspace: move it away, pick another company name, or set BRAHMA_WORKSPACES to a folder of its own"
+    }
+}
+
 public enum StoreError: Error, Equatable {
     case duplicateName
     case notFound
@@ -56,8 +65,22 @@ public final class Store: Sendable {
     public let catalog: PackCatalog
     /// The directory holding the database (nil for an in-memory store): where the engine keeps its own locks.
     let dataHome: URL?
+    /// The workspaces folder of the environment's paths, when this store is the environment's own database (its data home is
+    /// `BRAHMA_HOME`): the engine's reset and clean of a company root require the root to be a folder of exactly it.
+    var workspacesRoot: URL? {
+        guard let dataHome else { return nil }
+        let env = BrahmaPaths.fromEnvironment()
+        return SourceTree.resolve(env.home.path) == SourceTree.resolve(dataHome.path) ? env.workspaces : nil
+    }
     /// How long engine git waits for an item's lock before skipping the item (tests shorten it).
     let gitLockTimeout = GitLockTimeout()
+    /// An in-memory store's extension staging area (`extensionStaging`), set by its owner.
+    let inMemoryExtensionStaging = ExtensionStagingRoot()
+    /// The engine's own extension staging area: `<data home>/extensions/staging`, else `inMemoryExtensionStaging`.
+    var extensionStaging: URL? {
+        dataHome.map { BrahmaPaths.ExtensionDirs(root: $0.appending(path: "extensions", directoryHint: .isDirectory)).staging }
+            ?? inMemoryExtensionStaging.url
+    }
     let mergeRefProbe = MergeRefProbe()
     let journalProbe = JournalProbe()
     /// The raw tokens of the credentials this engine issued, in memory only: what proves and seals gate requests (gate proof).
@@ -79,6 +102,13 @@ public final class Store: Sendable {
     let memoryShadowMemo = MemoryShadowMemo()
     /// DB-1: when the engine last refreshed the planner statistics (`optimizeIfDue`).
     let optimizeClock = OptimizeClock()
+    /// Plan S Task S10: the helper this store's worktree diffs and status checks go through (`Store.helper`); the engine sets
+    /// its own (`useHelper`), any other process has none (every such call is unavailable).
+    let helperSlot = StoreHelperSlot()
+    /// Plan S Task S10a: the engine route this store's helper work takes instead (a turn's `brahma mcp`), else none.
+    let routeSlot = StoreRouteSlot()
+    /// Plan S Task S10a: the raw tokens of the turn credentials this process issued (the engine), in memory only.
+    let engineTokens = EngineTokenRing()
 
     /// How long a write waits for another connection's write lock (the engine, every agent's `brahma mcp`, the CLI and the app
     /// share one database) before it fails with "database is locked". SQLite's busy handler is not first-come-first-served:
@@ -188,6 +218,7 @@ public final class Store: Sendable {
         var git = GitWorkspace(root: root, lockDirectory: engineDir("locks", fallback: "brahma-locks"),
                                mergeDirectory: engineDir("merge", fallback: "brahma-merge"), exportHome: exportHome)
         git.lockTimeout = gitLockTimeout.seconds
+        git.workspacesRoot = workspacesRoot
         git.followProbe = { [probe = mergeRefProbe] in
             probe.call("follow")
             if probe.fails("follow") { throw GitError.failed(command: "read-tree", status: -1, stderr: "the root checkout could not follow main") }
@@ -199,9 +230,16 @@ public final class Store: Sendable {
             try? EngineAlerts.raise(
                 store: self, text: "The worktree of \(key) in \(name) was repointed (\(detail)). Brahma refused to commit, merge or reset "
                 + "there and put it back from its own records. An agent probably rewrote it; look at what \(key) is doing.",
-                now: Store.now(), reason: "worktree:\(companyId):\(key)")
+                now: Store.now(), reason: "worktree:\(companyId):\(key)", scope: .company(companyId))
         }
         git.onUnsafeEngineFile = { [self] problem in alertEngineFile(problem, companyId: companyId) }
+        // Plan S Task S10: a checkout's status is the helper's.
+        // The engine's own checks (merge queue, plans, the show view): the owner's (Ruling S10-R3's fallback applies).
+        git.dirtyCheck = { [self] subject, head in try worktreeIsDirtyBlocking(companyId: companyId, subject: subject, head: head, caller: .owner) }
+        // Plan S Task S10b: a checkout's commit is staged by the helper.
+        git.commitStager = { [self] subject, tip, message, roots, caps in
+            try worktreeCommitBlocking(companyId: companyId, subject: subject, tip: tip, message: message, roots: roots, caps: caps)
+        }
         git.onUnsafeRepository = { [self] detail in
             let name = (try? company(id: companyId))?.name ?? companyId
             let reason = "gitconfig:\(companyId)"
@@ -214,7 +252,7 @@ public final class Store: Sendable {
                                           && Column("status") == AskStatus.pendingOwner.rawValue
                                           && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
                 guard open == 0 else { return }
-                try EngineAlerts.raise(store: self, db: db, text: text, now: Store.now(), reason: reason)
+                try EngineAlerts.raise(store: self, db: db, text: text, now: Store.now(), reason: reason, scope: .company(companyId))
             }
         }
         return git
@@ -247,11 +285,34 @@ public final class Store: Sendable {
     /// workspace (the staging area is on the same volume), `ensureRepo` adopts its `main`, the company records where it came
     /// from, and the import taint mark (`import: <host>`) is set in the same transaction, so no turn of the company ever runs
     /// without it. A workspace folder already at the company's path refuses the import (nothing is merged into one).
+    /// S14 fix round 1, ruling R2: the company's name and goal reach every agent's role prompt (flattened there); they are
+    /// capped where they are stored.
+    public static let maxCompanyName = 200
+    public static let maxCompanyGoal = 4000
+
+    static func checkCompanyText(name: String, goal: String) throws {
+        guard name.count <= maxCompanyName else { throw WorkError.invalid("the company name is at most \(maxCompanyName) characters") }
+        guard goal.count <= maxCompanyGoal else { throw WorkError.invalid("the company goal is at most \(maxCompanyGoal) characters") }
+    }
+
     public func createCompany(name: String, goal: String, workspacesRoot: URL, packId: String = "software",
                               packVersion: Int? = nil, importing staged: RepoImport.Staged? = nil) throws -> Company {
+        // Plan S step 0: a workspaces folder that is (in, or holds) a source tree Brahma does not manage is refused, not created.
+        // Plan S combine (should-fix 9): judged first, before anything else and before the root is made, on its owner-canonical
+        // spelling (`BrahmaPaths.ownerCanonical`: a link on the way resolved, a missing tail kept) as well as as given.
+        let planned = BrahmaPaths.ownerCanonical(workspacesRoot)
+        try SourceTreeGuard.validateWorkspacesRoot(planned)
+        try SourceTreeGuard.validateWorkspacesRoot(workspacesRoot)
         guard let pack = catalog.pack(packId) else { throw OrgError.unknownPack }
+        try Store.checkCompanyText(name: name, goal: goal)
         let base = Store.slug(for: name).isEmpty ? "company" : Store.slug(for: name)
         let createdAt = Store.now()
+        // Ruling S15-R6: the owner's workspaces root, made and then canonical (realpath), so a root behind the owner's own link
+        // is stored as the real place; the slug is appended after and the leaf is never resolved.
+        try FileManager.default.createDirectory(at: workspacesRoot, withIntermediateDirectories: true)
+        let root = try Store.canonicalWorkspacesRoot(workspacesRoot)
+        // The root as made: a link swapped in since the check above is judged again before anything goes into it.
+        if !PathBytes.equal(root.path, planned.path) { try SourceTreeGuard.validateWorkspacesRoot(root) }
         return try writer.write { db in
             var slug = base
             var n = 2
@@ -259,7 +320,9 @@ public final class Store: Sendable {
                 slug = "\(base)-\(n)"
                 n += 1
             }
-            let dir = workspacesRoot.appending(path: slug, directoryHint: .isDirectory)
+            let dir = root.appending(path: slug, directoryHint: .isDirectory)
+            try Store.checkWorkspacePlacement(dir.path, others: try String.fetchAll(db, sql: "SELECT workspacePath FROM company"),
+                                              dataHome: dataHome)
             var company = Company(
                 id: UUID().uuidString, name: name, slug: slug, goal: goal, workspacePath: dir.path,
                 status: .running, usageMode: .balanced, priorityWeight: 1, createdAt: createdAt,
@@ -280,9 +343,19 @@ public final class Store: Sendable {
                 guard !existed else {
                     throw RepoImportError(message: "the workspace folder \(dir.path) already exists; move it away or pick another name")
                 }
-                try FileManager.default.createDirectory(at: workspacesRoot, withIntermediateDirectories: true)
                 try FileManager.default.moveItem(at: staged.directory, to: dir)
             } else {
+                // Fix round 1 (Plan S step 0): a folder already there with something in it is never adopted as a workspace
+                // (it may be a checkout the owner keeps beside the companies; the engine would reset and clean it). The one
+                // exception is a repository Brahma made itself (`SourceTree.isBrahmaManaged`: its exclude lists `.brahma/`),
+                // the workspace of a company whose row is gone (a fresh database over the same folder), which is taken back.
+                // Either way it must be a real folder (re-review minor 5: a link at `<ws>/<slug>` is refused).
+                if existed, SandboxPath.kind(dir.path) != .directory { throw WorkspaceFolderExists(path: dir.path) }
+                if existed, !SourceTree.isBrahmaManaged(dir.path) {
+                    let entries: [String]
+                    do { entries = try SandboxPath.entries(dir.path) } catch { entries = [".unreadable"] }
+                    if !entries.isEmpty { throw WorkspaceFolderExists(path: dir.path) }
+                }
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             }
             do {
@@ -296,7 +369,9 @@ public final class Store: Sendable {
                     company.mainCommit = head
                 }
             } catch {
-                if !existed { RepoImport.remove(dir) }
+                // Plan S final minors (4): under the canonical root `dir` was built from, so a root behind the owner's link
+                // is cleaned up too (the root as given would name another path: refused, the folder left behind).
+                if !existed { RepoImport.remove(dir, under: root) }
                 let detail: String
                 if case GitError.failed(_, _, let stderr) = error { detail = stderr } else { detail = "\(error)" }
                 throw StoreError.gitRequired(detail)
@@ -311,7 +386,7 @@ public final class Store: Sendable {
                 try ensureHandbookSkeleton(db: db, companyId: company.id, now: createdAt)
             } catch {
                 // The insert rolls back; an adopted import does not stay behind as a workspace no company owns.
-                if staged != nil { RepoImport.remove(dir) }
+                if staged != nil { RepoImport.remove(dir, under: root) }
                 throw error
             }
             return company
@@ -336,8 +411,10 @@ public final class Store: Sendable {
         try writer.write { db in
             var kept = c
             let row = try Row.fetchOne(db, sql: """
-                SELECT mainCommit, pendingMainCommit, autoMergeCount, autoMergeSmall FROM company WHERE id = ?
+                SELECT mainCommit, pendingMainCommit, autoMergeCount, autoMergeSmall, name, goal FROM company WHERE id = ?
                 """, arguments: [c.id])
+            // A name or goal this update changes is capped (an older over-cap value it leaves alone stays).
+            if (row?["name"] as String?) != c.name || (row?["goal"] as String?) != c.goal { try Store.checkCompanyText(name: c.name, goal: c.goal) }
             kept.mainCommit = row?["mainCommit"]
             kept.pendingMainCommit = row?["pendingMainCommit"]
             kept.autoMergeCount = row?["autoMergeCount"] ?? 0
@@ -431,7 +508,7 @@ public final class Store: Sendable {
             try? EngineAlerts.raise(store: self, text: "Before @\(handle) was hired in \(company.name), something had already created its "
                                     + "places.\(what)\(refusal) Check what put them there: on the Workspace and Full profiles any agent can "
                                     + "write another's places.", now: now, reason: "pre-hire-places:\(company.id):\(handle):\(batch)",
-                                    companyId: company.id)
+                                    scope: .company(company.id))
         }
         if let failed { throw WorkError.conflict("\(failed) already exists and could not be moved aside; nothing was hired") }
         guard !moved.isEmpty else { return }
@@ -547,6 +624,15 @@ final class MergeRefProbe: @unchecked Sendable {
     /// Tests only: the named step reports a failure the next time it asks (`fails`), as if git could not run there.
     func failOn(_ steps: Set<String>) { lock.withLock { failing = steps } }
     func fails(_ step: String) -> Bool { lock.withLock { failing.contains(step) } }
+}
+
+/// Plan S final minors (6): the engine's extension staging area a declined ask's staged folder may be removed from:
+/// `<data home>/extensions/staging`, or for an in-memory store (no data home) the one its owner names (tests: their world's
+/// paths); nil, nothing is removed. Never taken from the path being removed.
+final class ExtensionStagingRoot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: URL?
+    var url: URL? { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
 }
 
 final class GitLockTimeout: @unchecked Sendable {

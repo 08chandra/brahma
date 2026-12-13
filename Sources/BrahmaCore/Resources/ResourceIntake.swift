@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// The fail-closed inspection of an owner drop (§3.5, ML-4): nothing is copied here, every file is opened without following a
 /// link, checked against the drop rules, given its default trust and secret-scanned through the descriptor its identity is
@@ -56,7 +57,7 @@ public enum ResourceIntake {
         let std = url.standardizedFileURL
         let name = std.lastPathComponent
         let shown = sanitizeName(name)
-        guard !name.isEmpty, name != "/", name != ".", name != "..", !name.contains("/") else {
+        guard PathBytes.isValidName(name) else {
             plan.refusals.append((shown, notFileRefusal)); return
         }
         let parent = std.deletingLastPathComponent()
@@ -233,7 +234,7 @@ public enum ResourceIntake {
     /// link, a missing part, a bad name). The caller closes the result.
     static func openBeneath(_ dirFd: Int32, _ components: [String]) -> Int32 {
         guard !components.isEmpty,
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") && !$0.contains("\0") })
+              components.allSatisfy(PathBytes.isValidName)
         else { return -1 }
         var current = dirFd
         for (i, part) in components.enumerated() {

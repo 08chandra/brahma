@@ -6,7 +6,7 @@ import Foundation
 /// fresh export; the engine captures the demo's output (redacted, capped at 1 MB) and the result is `ran`. FakeSandbox runs
 /// real commands (unsandboxed, the policy recorded).
 @Suite(.scratch) struct CLIAdapterTests {
-    static let policy = SandboxPolicy(writable: [URL(fileURLWithPath: "/nowhere")], readable: [], network: .none, toolchain: false)
+    static let policy = ValidatedPolicy.fixture(writable: [URL(fileURLWithPath: "/nowhere")])
 
     struct Setup {
         let dir: URL
@@ -89,7 +89,7 @@ import Foundation
         // No sandbox on this platform: unavailable, nothing ran.
         var u = try Self.setup()
         u = Setup(dir: u.dir, context: u.context, sandbox: u.sandbox,
-                  deps: PreviewDependencies(sandbox: UnavailableSandboxRunner(), http: FakeHTTPProbe(), listen: FakeListenProbe(),
+                  deps: PreviewDependencies(sandbox: UnavailableSandboxRunner(), listen: FakeListenProbe(),
                                             processes: SpawnedProcesses()), redactor: u.redactor)
         let off = await u.adapter.start(u.context)
         #expect(off.status == .unavailable && off.message == UnavailableSandboxRunner.tail, "\(off)")
@@ -161,7 +161,7 @@ import Foundation
                                    clock: w.clock.function)
         let tools = CompanyTools(store: store, companyId: company.id, agentId: devops.id)
         _ = try tools.call(name: "set_preview_command", arguments: ["name": .string("tool"), "kind": .string("cli"),
-                                                                   "demo": .string("cat README.md; ls -a")])
+                                                                   "demo": .string("cat README.md; ls -a")]).text
         let lag = Date().timeIntervalSince(w.clock.now); if lag > -1 { w.clock.advance(lag + 1) }
         func settle() async { for _ in 0..<6 { await runner.reconcile(now: w.clock.now); await runner.waitForStarts() } }
         func state() throws -> PreviewState { try #require(try store.previewStates(companyId: company.id).values.first) }

@@ -101,10 +101,9 @@ public struct OpenAICompatibleAdapter: ProviderAdapter {
               DomainMatcher.isHostName(provider.host), base.scheme == "https", base.host?.lowercased() == provider.host,
               base.user == nil, base.password == nil, base.port == nil || base.port == 443, base.query == nil, base.fragment == nil,
               let parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw invalid }
-        var path = parts.percentEncodedPath
-        while path.hasSuffix("/") { path.removeLast() }
-        let segments = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
-        guard path.isEmpty || path.hasPrefix("/"),
+        let path = PathBytes.trimmingTrailingSlashes(parts.percentEncodedPath, keepingRoot: false)
+        let segments = PathBytes.components(path, omittingEmpty: false).dropFirst()
+        guard path.isEmpty || PathBytes.isAbsolute(path),
               segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               path.utf8.allSatisfy({ isPathByte($0) }) else { throw invalid }
         var out = URLComponents()
@@ -396,7 +395,7 @@ public struct OpenAICompatibleAdapter: ProviderAdapter {
         guard (200...299).contains(status) else {
             throw await AnthropicAdapter.upstreamError(status: status, body: body, redact: redact)
         }
-        let isEventStream = headers["content-type"]?.lowercased().hasPrefix("text/event-stream") == true
+        let isEventStream = headers["content-type"].map { PathBytes.hasPrefix($0.lowercased(), "text/event-stream") } == true
         if streamed {
             guard isEventStream else { throw .upstream(status: 502, message: "Brahma: the provider did not stream its reply") }
             return try await relay(body, into: reply, redact: redact)

@@ -23,55 +23,38 @@ extension GitCommand {
         let label = args.joined(separator: " ")
         let (argv, environment) = try commandLine(args)
         EngineGitGuard.willRunGit("git \(label)")
-        guard let executable = Self.resolveGit(path: environment["PATH"]) else {
-            throw GitError.failed(command: label, status: -1, stderr: "no git executable on an absolute PATH entry")
-        }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = argv
-        process.environment = environment
+        // The engine's git (`ToolPaths.git`, B9), as `run` starts it: never a lookup on the child's PATH.
+        let executable = try Self.executable(command: label)
+        // Plan S combine (spawn rule): started through `Spawn` like every engine child (its own process group, in
+        // `engineDirectory`, `.data` stdin fed by Spawn's own thread), never a Foundation `Process`.
         let out = Pipe(), err = Pipe()
-        let input = stdin.map { _ in Pipe() }
-        // Never inherited by another child spawned meanwhile: only git's own copies (dup'ed onto 0 and 1) stay open in it.
         for fd in [out.fileHandleForReading.fileDescriptor, out.fileHandleForWriting.fileDescriptor,
-                   err.fileHandleForReading.fileDescriptor, err.fileHandleForWriting.fileDescriptor]
-            + (input.map { [$0.fileHandleForReading.fileDescriptor, $0.fileHandleForWriting.fileDescriptor] } ?? []) {
+                   err.fileHandleForReading.fileDescriptor, err.fileHandleForWriting.fileDescriptor] {
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         }
-        process.standardOutput = out
-        process.standardError = err
-        if let input { process.standardInput = input } else { process.standardInput = FileHandle.nullDevice }
-        do { try process.run() } catch {
+        let child: Spawn.Child
+        do {
+            child = try Spawn.start(executable, argv, cwd: engineDirectory, env: environment, stdin: stdin.map { .data($0) } ?? .none,
+                                    stdout: .descriptor(out.fileHandleForWriting.fileDescriptor),
+                                    stderr: .descriptor(err.fileHandleForWriting.fileDescriptor))
+        } catch {
+            for h in [out.fileHandleForReading, out.fileHandleForWriting, err.fileHandleForReading, err.fileHandleForWriting] { closeQuietly(h) }
             throw GitError.failed(command: label, status: -1, stderr: "\(error)")
         }
-        // Our copies of git's ends: git alone holds the write end of stdout (end of file when it exits) and the read end of stdin.
+        // Our copies of git's ends: git alone holds the write end of stdout (end of file when it exits).
         closeQuietly(out.fileHandleForWriting)
         closeQuietly(err.fileHandleForWriting)
         let errors = StderrTail(err.fileHandleForReading)
-        if let input, let stdin {
-            closeQuietly(input.fileHandleForReading)
-            let writer = input.fileHandleForWriting
-            // A git that exits early makes the write fail (EPIPE), not raise SIGPIPE in this process.
-            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
-            let done = DispatchSemaphore(value: 0)
-            Thread {
-                defer { done.signal() }
-                do { try writer.write(contentsOf: stdin) } catch { /* git stopped reading: its status says what happened */ }
-                closeQuietly(writer)
-            }.start()
-            defer { done.wait() }
-            return try collect(process, out: out, errors: errors, maxOutput: maxOutput, timeout: timeout)
-        }
-        return try collect(process, out: out, errors: errors, maxOutput: maxOutput, timeout: timeout)
+        return try collect(child, out: out, errors: errors, maxOutput: maxOutput, timeout: timeout)
     }
 
-    private func collect(_ process: Process, out: Pipe, errors: StderrTail, maxOutput: Int, timeout: TimeInterval) throws -> BoundedGitOutput {
+    private func collect(_ child: Spawn.Child, out: Pipe, errors: StderrTail, maxOutput: Int, timeout: TimeInterval) throws -> BoundedGitOutput {
         let fd = out.fileHandleForReading.fileDescriptor
         let deadline = AwakeTime.uptime() + timeout   // awake time, like every engine timeout
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         var cut = false, timedOut = false
-        func stop() { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        func stop() { if child.isAlive() { _ = child.signal(SIGKILL) } }
         reading: while true {
             let left = deadline - AwakeTime.uptime()
             if left <= 0 { timedOut = true; stop(); break }
@@ -83,7 +66,7 @@ extension GitCommand {
             }
             if ready == 0 {
                 // Nothing to read: git may have exited while something else still holds the pipe; what it wrote is drained.
-                if !process.isRunning { break }
+                if !child.isAlive() { break }
                 continue
             }
             let want = min(buffer.count, maxOutput - data.count + 1)
@@ -101,12 +84,13 @@ extension GitCommand {
                 break
             }
         }
-        process.waitUntilExit()
+        let raw = child.waitStatus()
         // X6a re-review minor 3: git may write its last bytes and exit between an empty poll and the `isRunning` check; one
         // final non-blocking read to end of file keeps them (never past the cap). Not after a kill: that output is cut anyway.
         if !cut, !timedOut { cut = Self.drainRemaining(fd, into: &data, maxOutput: maxOutput) }
         closeQuietly(out.fileHandleForReading)
-        return BoundedGitOutput(status: process.terminationReason == .uncaughtSignal ? -1 : process.terminationStatus, stdout: data,
+        let signalled = raw & 0x7f != 0 || child.lostTrack
+        return BoundedGitOutput(status: signalled ? -1 : ProcessGroupChild.exitCode(raw), stdout: data,
                                 cut: cut, timedOut: timedOut, stderr: errors.text())
     }
 }

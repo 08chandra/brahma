@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "BrahmaCore", targets: ["BrahmaCore"]),
         .executable(name: "brahma", targets: ["brahma"]),
         .executable(name: "brahma-pdf", targets: ["brahma-pdf"]),
+        .executable(name: "brahma-helper", targets: ["brahma-helper"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
@@ -16,9 +17,12 @@ let package = Package(
     targets: [
         // The one caller of the variadic `sandbox_check` (what another process's sandbox allows); a stub off macOS.
         .target(name: "CSandboxCheck"),
+        // The safety kernel (Plan S): the path layer, the process primitives and the Seatbelt runtime. No GRDB, no engine types;
+        // `CSandboxCheck` for `SandboxCheck` (what another process's sandbox allows). BrahmaCore re-exports it (`Exports.swift`).
+        .target(name: "BrahmaSafety", dependencies: ["CSandboxCheck"]),
         .target(
             name: "BrahmaCore",
-            dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "CSandboxCheck"]
+            dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "BrahmaSafety"]
         ),
         // Platform owner-key hash store (macOS Keychain); kept out of BrahmaCore so the core stays portable.
         .target(name: "BrahmaKeychain", dependencies: ["BrahmaCore"]),
@@ -36,9 +40,14 @@ let package = Package(
         // The sandboxed PDF extraction helper (C2b, ruling 33): PDFKit and CoreGraphics decode a PDF outside the engine, under
         // Seatbelt; BrahmaCore never parses a PDF. Foundation, PDFKit and CoreGraphics only (nothing of Brahma's own).
         .executableTarget(name: "brahma-pdf"),
+        // Plan S Task S8: the sandboxed helper (spec §6.4.2) runs the engine's operations on agent-controlled data under
+        // Seatbelt. It depends on the safety kernel alone, so no Store, no GRDB and no engine code ever runs inside the sandbox
+        // (`KernelBoundaryTests.helperDependsOnlyOnKernel`).
+        .executableTarget(name: "brahma-helper", dependencies: ["BrahmaSafety"]),
+        .testTarget(name: "BrahmaSafetyTests", dependencies: ["BrahmaSafety"]),
         .testTarget(
             name: "BrahmaCoreTests",
-            dependencies: ["BrahmaCore", "BrahmaKeychain"],
+            dependencies: ["BrahmaCore", "BrahmaSafety", "BrahmaKeychain"],
             resources: [.copy("Fixtures")]
         ),
         .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaKeychain"]),

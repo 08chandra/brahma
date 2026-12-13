@@ -2,18 +2,21 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// Engine-run checks through the sandbox: the route the Orchestrator builds (company, purpose and place from the engine's
 /// own record of the run), the policy it gets, and the fallbacks. A fake `SandboxedRunner` records what it is asked.
 @Suite(.scratch, .serialized) struct SandboxedCheckTests {
     final class FakeSandbox: SandboxedRunner, @unchecked Sendable {
+        func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
+
         struct Call: Sendable {
             var command: String
             var cwd: URL
             var environment: [String: String]
             var timeout: Duration
             var outputURL: URL
-            var policy: SandboxPolicy
+            var policy: ValidatedPolicy
         }
         private let lock = NSLock()
         private var _calls: [Call] = []
@@ -21,14 +24,14 @@ import GRDB
         var outcome = CheckOutcome(exitCode: 0, timedOut: false, tail: "sandboxed pass")
 
         func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-                 policy: SandboxPolicy) async -> CheckOutcome {
+                 policy: ValidatedPolicy) async -> CheckOutcome {
             lock.withLock { _calls.append(Call(command: command, cwd: cwd, environment: environment, timeout: timeout,
                                                outputURL: outputURL, policy: policy)) }
             return outcome
         }
 
         func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL,
-                   policy: SandboxPolicy) throws -> any SandboxedProcess {
+                   policy: ValidatedPolicy) throws -> any SandboxedProcess {
             throw SandboxError.unavailable
         }
     }
@@ -83,9 +86,9 @@ import GRDB
             let item = try store.createWorkItem(companyId: company.id, by: .owner, draft: WorkItemDraft(
                 type: .task, title: "Do it \(n)", checkSpec: CheckSpec(command: command, paths: ["src/p\(n)"]), status: .ready),
                 now: world.clock.now)
-            _ = try tools(holder).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+            _ = try tools(holder).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
             try write("src/work\(n).txt", "work", in: git.worktreePath(key: item.key))
-            _ = try tools(holder).call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("did it")])
+            _ = try tools(holder).call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("did it")]).text
             return item
         }
 
@@ -192,6 +195,9 @@ import GRDB
         let probe = SandboxProbe(machMarker: "dev.brahma.run.test")
         let empty = SandboxSweep.run(probe: probe, since: 0, rounds: 1, snapshot: { [] }, classify: { _ in .notMine })
         #expect(empty.tableUnreadable && empty.inconclusive)
+        // S4 fix round 1 (I2): a table that could not be read at all.
+        let unread = SandboxSweep.run(probe: probe, since: 0, rounds: 1, snapshot: { nil }, classify: { _ in .notMine })
+        #expect(unread.tableUnreadable && unread.inconclusive)
         let withoutMe = SandboxSweep.run(probe: probe, since: 0, rounds: 1, snapshot: { [Self.entry(99_999)] }, classify: { _ in .notMine })
         #expect(withoutMe.tableUnreadable && withoutMe.inconclusive)
         let table = [Self.entry(getpid(), start: 0), Self.entry(99_998)]
@@ -289,7 +295,7 @@ import GRDB
 
     @Test func unavailableRunnerFailsClosed() async throws {
         let dir = try tempDir().resolvedForSandbox
-        let policy = SandboxPolicy(writable: [dir], readable: [], network: .none, toolchain: false)
+        let policy = ValidatedPolicy.fixture(writable: [dir])
         let fallback = FakeCheckRunner()
         let runner = SandboxedCheckRunner(sandbox: UnavailableSandboxRunner(), route: { _ in .sandboxed(policy) }, fallback: fallback)
         let out = dir.appending(path: "out.log")
@@ -387,13 +393,13 @@ import GRDB
         let env = ["PATH": "/usr/bin:/bin"]
         let repo = mergeRepo.resolvedForSandbox.path
         let ok = await seatbelt.run(command: "touch built && cat f.txt", cwd: export, environment: env, timeout: .seconds(30),
-                                    outputURL: out, policy: SandboxPolicy(writable: policy.writable, readable: policy.readable,
-                                                                          network: .none, toolchain: false))
+                                    outputURL: out, policy: ValidatedPolicy.fixture(writable: policy.writable.map { URL(fileURLWithPath: $0) },
+                                                                                    readable: policy.readable.map { URL(fileURLWithPath: $0) }))
         #expect(ok.exitCode == 0, "\(ok.tail)"); #expect(ok.tail.contains("exported"))
         for command in ["cat '\(repo)/config'", "echo x >> '\(repo)/config'", "touch '\(repo)/objects/planted'", "ls '\(repo)'"] {
             let outcome = await seatbelt.run(command: command, cwd: export, environment: env, timeout: .seconds(30), outputURL: out,
-                                             policy: SandboxPolicy(writable: policy.writable, readable: policy.readable, network: .none,
-                                                                   toolchain: false))
+                                             policy: ValidatedPolicy.fixture(writable: policy.writable.map { URL(fileURLWithPath: $0) },
+                                                                                             readable: policy.readable.map { URL(fileURLWithPath: $0) }))
             #expect(outcome.exitCode != 0, "\(command) reached the merge repository")
         }
         #expect(try String(contentsOf: mergeRepo.appending(path: "config"), encoding: .utf8) == "[core]\n\tbare = true\n")

@@ -146,6 +146,7 @@ import Glibc
         #expect(back.rollbackRequestedAt == nil); #expect(back.rollbackStartedAt != nil)
         // Rows are not Sendable: copy the columns out inside the write.
         let writes = try await fx.store.writer.write { db in
+            // Plain values cross the await (GRDB's `Row` is not Sendable).
             try Row.fetchAll(db, sql: "SELECT status, requestedAt, startedAt FROM rollbackWrites ORDER BY rowid").map {
                 (status: $0["status"] as String?, requestedAt: $0["requestedAt"] as String?, startedAt: $0["startedAt"] as String?)
             }

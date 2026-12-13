@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Plan C Task C4b (controller ruling, carried from C4a): who made a commit comes only from the engine's own record of what
 /// each turn did, never from a commit's author email (which an agent sets) nor from who holds the branch's lease now. At the
@@ -54,7 +55,7 @@ extension Store {
                 // its first-parent walk would be the foreign commits. Not on the chain (or a check that fails or runs past its
                 // bound): nothing is recorded.
                 guard (try? git.isOnFirstParentChain(start, of: head)) == true else { continue }
-                let others = [main] + branches.filter { $0.key != "item/\(item.key)" }.map(\.value)
+                let others = [main] + branches.filter { !PathBytes.equal($0.key, "item/\(item.key)") }.map(\.value)
                 // Fix round 2 (Ruling 59): only the turn's first-parent chain from its start; what a merge brought in keeps its
                 // first recorder, or stays unverified (the merge commit itself is the turn's).
                 let shas = try git.revList(start, head, excluding: others, firstParent: true)

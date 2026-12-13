@@ -54,9 +54,11 @@ extension Orchestrator {
     /// (the turn runs the computed rung and records it). Nothing is written here: the reservation is made only once the turn
     /// passed the sandbox gate (`reserveUltraRun`).
     /// `relayedTaint`: the turn reads what a tainted session wrote, so it is tainted at launch (fix round 1, I2: gate 10 counts it).
+    /// `holdClaudeUpdates`: the owner's hold as the launch read it once for this turn (S7c fix round 1, M4), for the probe's
+    /// `claude`; held, the probe runs only on a build with a canary pass (S7c fix round 2, m2).
     nonisolated func ultraPreflight(kind: TurnKind, itemBudget: Bool, facts: ItemModeFacts?, inputs: ModeInputs, agent: Agent,
                                     company: Company, profile: PermissionProfile,
-                                    relayedTaint: Bool = false) async -> (plan: UltraPlan?, refusal: String?, trigger: Bool) {
+                                    relayedTaint: Bool = false, holdClaudeUpdates: Bool) async -> (plan: UltraPlan?, refusal: String?, trigger: Bool) {
         guard kind == .work, itemBudget, let f = facts, let run = try? store.pendingUltraRun(itemId: f.item.id) else { return (nil, nil, false) }
         var i = inputs
         i.ultraTrigger = run.origin == .failurePath
@@ -65,8 +67,14 @@ extension Orchestrator {
         if relayedTaint { g.sessionTainted = true }
         g.roleMaxRung = inputs.roleMaxRung
         if let first = UltraGate.failures(run.variant, g, skipFresh: true).first { return (nil, first.reason, i.ultraTrigger) }
+        // S7c fix round 2 (m2): under the hold the probe never starts a claude build without a canary pass. The run is not
+        // admitted now (the approval waits); the turn's sandbox key, which carries the build, holds the turn until it passed.
+        if holdClaudeUpdates, await !claudeBuildTestedForProbe() {
+            return (nil, "claude updates are held and this claude build has no sandbox canary pass yet", i.ultraTrigger)
+        }
         // Gate 6, from a reading taken now (zero inference): only once everything cheaper passed.
-        let fresh = await ControlProbe.getUsage(runner: runner, paths: paths, hookExecutable: mcpExecutable)
+        let fresh = await ControlProbe.getUsage(runner: runner, paths: paths, hookExecutable: mcpExecutable,
+                                                holdClaudeUpdates: holdClaudeUpdates)
         g.freshFiveHourUtil = fresh?.fiveHourUtil
         g.extraUsageEnabled = fresh?.extraUsageEnabled
         switch UltraGate.admit(run.variant, g) {
@@ -77,6 +85,15 @@ extension Orchestrator {
             return (UltraPlan(run: run, admission: UltraAdmission(variant: variant, approver: run.approver, workflowAgents: caps.workflowAgents,
                                                                   basis: basis), caps: caps), nil, i.ultraTrigger)
         }
+    }
+
+    /// Whether the running claude build has a canary pass (any shape), for the probe under the hold. A CLI that cannot be
+    /// fingerprinted has none (fail closed); without a canary gate (no CLI to verify) nothing is gated, as for turns.
+    func claudeBuildTestedForProbe() -> Bool {
+        guard let gate = sandboxCanary else { return true }
+        let fp: CLIFingerprint
+        do { fp = try cliFingerprint(gate: gate) } catch { return false }
+        return store.claudeBuildTested(cliKey: fp.key)
     }
 
     /// Everything the hard gates read except the fresh reading (design §3.6): the store's part, this CLI build's Ultra probe
@@ -98,7 +115,8 @@ extension Orchestrator {
                 let open = try Ask.filter(Column("kind") == AskKind.engineAlert && Column("status") == AskStatus.pendingOwner.rawValue
                                           && Column("subjectId") == EngineAlerts.askSubject(reason: Self.planTierAlertReason)).fetchCount(db)
                 guard open == 0 else { return }
-                try EngineAlerts.raise(store: store, db: db, text: "Plan tier: \(text).", now: now, reason: Self.planTierAlertReason)
+                try EngineAlerts.raise(store: store, db: db, text: "Plan tier: \(text).", now: now, reason: Self.planTierAlertReason,
+                                       scope: .allCompanies(.cli))
             }
         }
     }
@@ -207,16 +225,12 @@ extension Orchestrator {
         log("the sandbox canary does not verify the \(launch) shape yet; those turns run without fan-out")
     }
 
-    /// Schedules a canary run for a key no agent waits on (a fan-out shape's), logged once per key.
+    /// Schedules a canary run for a key no agent waits on (a fan-out shape's), logged once per key in the engine log (Plan S
+    /// Task S7c, B14: the owner sees nothing unless the canary fails).
     func requestCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, company: Company, launch: String) {
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
         if canaryLogged.insert(key.text).inserted {
-            attempt {
-                try store.appendEvent(ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .usage,
-                                                    text: "sandbox not verified for the \(launch) shape (claude \(key.cliVersion ?? "?")); "
-                                                        + "checking; until then those turns run without it",
-                                                    createdAt: clock()))
-            }
+            log("sandbox not verified for the \(launch) shape (claude \(key.cliVersion ?? "?")); checking; until then those turns run without it")
         }
         scheduleCanary(key)
     }

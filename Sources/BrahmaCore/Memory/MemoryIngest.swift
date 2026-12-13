@@ -381,7 +381,7 @@ public enum MemoryIngest {
                 try batch.ingest(MemoryIngestDoc(
                     companyId: companyId, source: .decision, sourceId: String(id), ref: "decision:\(id)",
                     title: "Recorded decision \(stamp(createdAt, zone: batch.zone, format: "yyyy-MM-dd"))",
-                    body: String(text.dropFirst(prefix.count)), access: .company, provenance: batch.provenance(author),
+                    body: PathBytes.dropping(text, prefix: prefix) ?? text, access: .company, provenance: batch.provenance(author),
                     tainted: taint != nil, taintReason: taint, authorId: author, createdAt: createdAt))
             }
             return rows.count
@@ -390,7 +390,7 @@ public enum MemoryIngest {
 
     /// The requester of an agent-less `Recorded: <kind> by @<handle>: <title>` line: `owner` or `system`.
     static func decisionAuthor(text: String, prefix: String) -> String {
-        let head = text.dropFirst(prefix.count)
+        let head = PathBytes.dropping(text, prefix: prefix) ?? text
         guard let by = head.range(of: " by @"), let colon = head[by.upperBound...].firstIndex(of: ":") else { return "system" }
         return head[by.upperBound..<colon] == "owner" ? "owner" : "system"
     }

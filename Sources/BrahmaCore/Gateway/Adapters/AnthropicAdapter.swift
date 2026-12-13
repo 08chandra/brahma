@@ -54,7 +54,7 @@ public struct AnthropicAdapter: ProviderAdapter {
         var out: [String: String] = [:]
         for h in client {
             let name = h.name.lowercased()
-            guard !neverForwarded.contains(name), forwardedHeaders.contains(name) || name.hasPrefix(forwardedPrefix),
+            guard !neverForwarded.contains(name), forwardedHeaders.contains(name) || PathBytes.hasPrefix(name, forwardedPrefix),
                   out[name] == nil, isPrintable(h.value) else { continue }
             if name == "anthropic-beta", !isBetaList(h.value) { continue }
             out[name] = h.value
@@ -101,7 +101,7 @@ public struct AnthropicAdapter: ProviderAdapter {
         guard (200...299).contains(status) else {
             throw await Self.upstreamError(status: status, body: body, redact: redact)
         }
-        if streamed, headers["content-type"]?.lowercased().hasPrefix("text/event-stream") == true {
+        if streamed, headers["content-type"].map { PathBytes.hasPrefix($0.lowercased(), "text/event-stream") } == true {
             return try await relayEvents(body, into: reply, redact: redact)
         }
         let whole = try await Self.collect(body, limit: Self.maxResponseBytes)

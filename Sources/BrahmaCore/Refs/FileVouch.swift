@@ -40,7 +40,7 @@ extension Store {
 
     /// Whether `ask` is the alert about a file refused for its structure (the Inbox then offers the owner's vouch).
     public static func isFileVouchAlert(_ ask: Ask) -> Bool {
-        ask.kind == .engineAlert && (ask.subjectId ?? "").hasPrefix(engineAlertKey(fileVouchReasonPrefix))
+        ask.kind == .engineAlert && PathBytes.hasPrefix(ask.subjectId ?? "", engineAlertKey(fileVouchReasonPrefix))
     }
 
     /// The SHA-256 a ref's name is kept by.
@@ -98,7 +98,7 @@ extension Store {
                     + "A vouch skips only this check. For a PDF, what Brahma then shares is a flattened re-render of its visible "
                     + "pages, checked again like any file (the original is never shared); for other files Brahma still scans what "
                     + "it can read and refuses a stored secret or a secret pattern in it. Any change to the file ends the vouch."
-                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reasonKey, companyId: companyId)
+                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reasonKey, scope: .company(companyId))
             }
         } catch {
             FileHandle.standardError.write(Data("brahma: could not record a file refused for its structure: \(error)\n".utf8))
@@ -209,8 +209,8 @@ extension Store {
     /// colliding file. Nil for any other ask.
     public func fileVouchChoice(alertAskId: String) throws -> (file: FileVouch, colliding: [FileVouch])? {
         try writer.read { db in
-            guard let ask = try Ask.fetchOne(db, key: alertAskId), Self.isFileVouchAlert(ask), let subject = ask.subjectId else { return nil }
-            let id = String(subject.dropFirst(Store.engineAlertKey(Self.fileVouchReasonPrefix).count))
+            guard let ask = try Ask.fetchOne(db, key: alertAskId), Self.isFileVouchAlert(ask),
+                  let id = ask.subjectId.flatMap({ PathBytes.dropping($0, prefix: Store.engineAlertKey(Self.fileVouchReasonPrefix)) }) else { return nil }
             guard let row = try FileVouch.fetchOne(db, key: id), row.companyId == ask.companyId else { return nil }
             return (row, try Self.collisions(db, target: row, typed: nil))
         }
@@ -225,10 +225,10 @@ extension Store {
         try ProcessRole.refuseInAgentProcess()  // Ruling C6-4: never from an agent process; final wave B1: the owner principal too
         let zone = ownerTimeZone()
         return try writer.write { db in
-            guard let ask = try Ask.fetchOne(db, key: alertAskId), Self.isFileVouchAlert(ask), let subject = ask.subjectId else {
+            guard let ask = try Ask.fetchOne(db, key: alertAskId), Self.isFileVouchAlert(ask),
+                  let id = ask.subjectId.flatMap({ PathBytes.dropping($0, prefix: Store.engineAlertKey(Self.fileVouchReasonPrefix)) }) else {
                 throw WorkError.invalid("only the alert about a file refused for its structure can vouch for that file")
             }
-            let id = String(subject.dropFirst(Store.engineAlertKey(Self.fileVouchReasonPrefix).count))
             guard var row = try FileVouch.fetchOne(db, key: id), row.companyId == ask.companyId,
                   let company = try Company.fetchOne(db, key: row.companyId) else {
                 throw WorkError.notFound("the file this alert is about is no longer recorded")

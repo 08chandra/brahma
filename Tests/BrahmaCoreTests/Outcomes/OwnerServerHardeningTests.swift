@@ -15,7 +15,7 @@ import GRDB
         let paths = BrahmaPaths(home: home, workspaces: home)
         var configs: [String] = []
         for (review, audit) in [(nil as String?, false), ("ACME-1", false), (nil, true)] {
-            let path = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: agent, turnToken: "tok",
+            let path = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: agent, turnToken: "tok", git: nil,
                                            reviewItem: review, audit: audit, environment: [:])
             configs.append(try String(contentsOfFile: path, encoding: .utf8))
         }

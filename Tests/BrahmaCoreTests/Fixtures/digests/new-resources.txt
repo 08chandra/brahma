@@ -1,0 +1,7 @@
+## New resources (7)
+- F-1 "doc 1" · md
+- F-2 "doc 2" · md
+- F-3 "doc 3" · md
+- F-4 "doc 4" · md
+- F-5 "doc 5" · md
+- … and 2 more (search_memory)

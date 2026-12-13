@@ -33,7 +33,7 @@
 
 Copied from Plans 3a, 5-lite, 4a and C (as amended) and still binding, except where Plan S amends them (marked **S**):
 - Prefix every `swift`, `xcrun` and `codesign` command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. The manifest stays `swift-tools-version: 6.0` and `.macOS(.v14)`.
-- `BrahmaCore` **and `BrahmaSafety`** stay Linux-portable. Neither may use AppKit, SwiftUI, Observation, UserNotifications, CryptoKit or `Bundle.module`. Darwin-only APIs sit behind `#if canImport(Darwin)`. Security-framework code sits only inside `#if canImport(Security)`.
+- `BrahmaCore` **and `BrahmaSafety`** stay Linux-portable. Neither may use AppKit, SwiftUI, Observation, UserNotifications, CryptoKit or `Bundle.module`, with one exception: CryptoKit for the engine's proofs and seals in `BrahmaCore` (`Engine/EngineProof.swift`, and `gateRequest`'s proof from fix-gate-proof; controller ruling on S10a deviation 1). Darwin-only APIs sit behind `#if canImport(Darwin)`. Security-framework code sits only inside `#if canImport(Security)`.
 - **S:** Child processes are started only by `BrahmaSafety.Spawn`, with an absolute executable from `ToolPaths`. Never use `/usr/bin/env` and never inherit `PATH` lookup. This amends the old "`git` (via `/usr/bin/env git`) is fine" rule.
 - **Every engine git call uses 3a's hardened `GitCommand`.** **S:** its flags and environment come from `BrahmaSafety.GitHardening`, and its executable from `ToolPaths.git`. The engine's own git never runs with an agent place as `cwd`.
 - **S:** Every Seatbelt policy comes from `SandboxPolicyFactory.decide`. `SandboxPolicy.init` is internal to `BrahmaSafety`.
@@ -777,6 +777,124 @@ Owner decision 5, spec controller addendum §5–§7 and B14, B15 and B17. This 
 
 ---
 
+### Task S10a: Engine route for helper work requested from inside a turn
+
+Controller-approved design (added after S10; work order: S12, S10 fix round 1, S10a, S10b through the route, S11 through
+the route). `brahma mcp` runs inside the turn's Seatbelt sandbox and cannot start the helper (Ruling 48's precedent), so
+agent-originated worktree diffs and status, commits (submit, release) and publishes go to the engine through a request
+queue that generalizes Ruling 48's `gateRequest`. The HMAC proof code is self-contained, so it can be shared with branch
+`fix-gate-proof` (Ruling S10a-R1) once that lands; `gateRequest`'s own auth is not changed here.
+
+Problem: inside a turn's MCP process Store.helper is .unavailable; wt: diffs/status refuse, S10b commitAll and S11 publish_artifact would refuse (S10-R2, S10b-R4).
+
+Chosen: Option A — DB request queue generalizing Ruling 48 (QueuedRefGate / gateRequest / gateTick). Rejected: per-turn unix socket (new sandbox surface); moving whole tools into engine (option C — later follow-up, note in plan).
+
+#### Ops
+- commitWorktree{key, purpose: submit|release} → helper staging + index-pack + verify + update-ref CAS → (parent, commit)?
+- worktreeDiff{ref}, worktreeStatus{key}
+- publishArtifact{sourcePath (relative to agent cwd, engine-derived base), title, itemKey} → engine runs Store.publishArtifact (stageCopy, recheck, txn)
+- removeWorktree{key} (fire-and-forget)
+
+#### Auth
+- proof = HMAC-SHA256(turnToken, id|op|argsDigest); engine keeps turnId→token in memory for turn life; checks HMAC + turnCredentialIsLive(turn, company, agent). Raw token never in DB.
+- Engine derives agent from credential row, never from request. Every op rechecks lease holder == agent; commits require item inProgress.
+
+#### Taint / content
+- Taint computed by engine at service time (taintAt/currentTaint incl. flag file), never from request. Commit messages built by engine from purpose + DB. Diff results through existing RefTaint marking.
+
+#### Ordering
+- Run under GitWorkspace.withKeyLock(key); recheck status inside lock; inReview/merging refuses; CAS against engine-resolved tip is the final guard.
+
+#### Idempotency / recovery
+- Commit idempotent (retry finds nothing to commit; submit falls back to branch head). Crash leaves unreferenced objects only.
+- `working` rows older than op timeout + pool wait swept to `unavailable` at engine start.
+- Publish deduped per turn on (turnId, op, argsDigest, staged sha256) → returns earlier artifact.
+- Withdrawn-after-take completes; row kept until turn ends for dedupe.
+
+#### Timing
+- Dedicated requestPump every 50 ms while any turn live (separate from gateTask). HelperPool max wait 30 s. MCP waits 120 s awake time then withdraws and refuses (B11 text / "unavailable"); never empty diff / "no changes". Budget: ≤150 ms p95 overhead.
+- Engine not running → dead credential + timeout → fail closed. Owner CLI (outside sandbox) uses its own local HelperClient (Orchestrator.liveHelper).
+
+#### Stays in MCP
+- arg/summary validation, lease/status prechecks, secret scan, weakening flags, submitForReview (on committed objects), reply text.
+
+#### Tasks (size M, between S10 and S10b)
+1. Migration vS-engine-requests (literal SQL, append-only): id, companyId, agentId, turnId, op, args JSON, argsDigest, proof, status, result blob, message, createdAt, takenAt, finishedAt; index (status, createdAt).
+2. Sources/BrahmaCore/Engine/EngineRoute.swift: EngineOp (Codable args/results), protocol EngineRoute; DirectEngineRoute (engine/owner); QueuedEngineRoute (MCP: enqueue, HMAC, poll, withdraw — factor poll/withdraw out of QueuedRefGate).
+3. Store+EngineRequests.swift: serveEngineRequests(helper:paths:now:limit:) — take, authenticate, dispatch with re-derived subjects, write result, sweep stale.
+4. Orchestrator: token map where issueTurnCredential is called; requestPump task; startup useHelper + DirectEngineRoute.
+5. MCPCommand.swift: QueuedEngineRoute(store, turnId, token) threaded through CompanyTools → WorkTools/QueueTools/RefResolver/OpenRef.
+6. Callers: Store.worktreeDiff*/worktreeIsDirty* via route when no helper (closes S10-R2); S10b points commitAll (WorkTools:421, :473) at the route (closes R4); MCP removeItemWorktree → removeWorktree fire-and-forget; S11 publish_artifact via route.
+7. Tests EngineRequestTests: forgedTurnIdRejected, endedTurnRefused, otherAgentsItemRefused, timeoutWithdrawsAndRefuses, withdrawnAfterTakeIsHarmless, publishDedupedWithinTurn, staleWorkingSwept, taintFromEngineNotRequest, messageAndIdentityEngineBuilt, inReviewItemNotCommitted, failingRouteNeverEmptyDiffOrNoChanges; e2e submit/release/publish via queued route with in-test pump + InProcessHelperTransport; live-sandbox submit (gated); HelperBenchTests.engineRouteOverhead (BRAHMA_BENCH).
+8. Lint: no useHelper in Sources/brahma/MCPCommand.swift.
+
+#### Controller rulings (S10a-R1..R5)
+- R1: HMAC proof also on Ruling 48 gateRequest — being fixed on main separately (branch fix-gate-proof); S10a reuses its helper once merged (rebase).
+- R2: owner CLI uses its own helper (liveHelper); agent-originated paths need the engine and fail closed.
+- R3: per-turn publish dedupe accepted.
+- R4: option C (whole submit into engine) recorded as a later follow-up in the plan, not now.
+- R5: MCP stops removing worktrees; engine removeWorktree fire-and-forget.
+
+#### As implemented (S10a)
+- The route is a slot on `Store` (`useEngineRoute`, set once in `MCPCommand.swift`), not a parameter threaded through
+  `CompanyTools` → `WorkTools`/`QueueTools`/`RefResolver`/`OpenRef`: every helper-backed `Store` call (`worktreeDiff*`,
+  `worktreeIsDirty*`, and S10b/S11's commit and publish) checks it first, so no call site can miss it. The engine's side
+  never takes a route (`Store.servingEngineRequest`).
+- Proof and seal use CryptoKit in `BrahmaCore` (`Engine/EngineProof.swift`), as branch `fix-gate-proof` does for
+  `gateRequest` (Ruling S10a-R1), so the two can be unified: a controller-sanctioned exception to the "no CryptoKit in
+  BrahmaCore" constraint, like that branch's.
+- The answer is sealed (ChaChaPoly under an HKDF key of the token, the request id authenticated) and the row's status is the
+  constant `answered`: another turn's process reading the shared database learns nothing of a diff or a commit.
+- Per-turn publish dedupe (R3) and served-once request ids are kept in the engine's memory with the tokens
+  (`EngineTokenRing`), not in the rows: a turn never outlives its engine.
+- Worktree status through the route takes only the item key (or the root): the engine resolves the head itself.
+- The engine checks a routed diff's base is reachable from the item's branch or `main`.
+- Worktree removal through the route (R5, after the S10a re-review) is the item owner's only: a holder's release has
+  given the lease up by the time it asks, so another agent's request does nothing and its released worktree goes to the
+  orchestrator's orphan-worktree sweep. The pump serves requests in the order it first saw them (its own counter, never a
+  row's date or rowid), at most 5 per company and 20 per tick, and deletes and sweeps on every tick.
+- Accepted deviations (controller, after 89519e21): (2) the route is a `Store` slot, not threaded through `CompanyTools`;
+  (3) per-turn publish dedupe and served-once request ids are kept in engine memory, not in `engineRequest`; (4) the
+  concierge's process has no route (it has no worktree); (5) one safety-lint baseline entry, `descriptor` +1 in
+  `Engine/EngineProof.swift`, because the pattern also matches CryptoKit's `ChaChaPoly.open(`; (6) no fail-first run of
+  `EngineRequestTests`: they exercise new APIs only.
+
+#### As implemented (S10b)
+- `worktreeCommit` moves 3a's engine-fed staging into the helper (`Helper/Ops/WorktreeCommitOp.swift`) rather than the
+  spec's `add -A` after an `lstat` pre-check: each candidate is still reached through descriptors (`EngineFiles.staged`)
+  and fed from the descriptor it checked to `fast-import`, so there is no swap race between a check and git's read, and the
+  parity fixtures stay exact. Fresh index, call objects, filters off; the engine imports the pack (`index-pack --strict`)
+  and verifies the commit (one parent = tip, the tree, the engine identity and message, the object count, no changed path
+  under an engine directory or `.git`) before the compare-and-swap.
+- Ruling S10b-R5: `GitWorkspace.stage` stays for the engine's root-checkout staging; only `commitAll`/
+  `commitAllWithParent` (submit, auto-commit before release, auto-commit at worktree removal, and the root's commitAll) go
+  through the helper. The remaining callers, each with `GitHardening.flags`, the engine's `info/attributes` override
+  (`* -filter …`, `GitCommand.prepare`) and descriptor-fed blobs (no git reads the tree, no filter runs):
+  - `ensureRepo` (first import of the owner's existing workspace): the owner's tree, staged before any agent has run there.
+  - `quarantineRoot`: the root checkout's uncommitted work moved to `refs/brahma/quarantine/*`; the root is reachable by
+    turns that write there, so it may be agent-written (follow-up F11).
+  - the merge queue's `restoreMain` (a dirty root saved before `main` is restored): the same tree, so agent-written
+    content too (follow-up F11).
+- `symlinkOutside` reconciled: the commit is right to leave a link pointing outside the checkout out (3a S11.1 / NB3; the
+  owner is told), and the live diff, a view of the checkout rather than a preview of the commit, lists it as `A`
+  (`symlinkOutsideLeftOutOfTheCommitAndListedInTheDiff`).
+
+- As implemented (S11, the route half): `publish_artifact` inside a turn goes through `EngineOp.publishArtifact`; the
+  engine takes only path, title and item from the request, checks the path (relative, no NUL, no `.`/`..` part, split on
+  bytes), derives the base from the lease, and runs `Store.publishArtifact`, whose taint (`taintAt`/`currentTaint`, flag
+  file included), rate and quota are read at service time. Per-turn dedupe (R3) keys on op, the arguments digest and the
+  staged copy's SHA-256 (`StagedArtifactDigest`, read by descriptor), kept in `EngineTokenRing`, one engine publish at a
+  time. The helper `stageCopy` op (the rest of S11) is still to come. Tests: `taintFromEngineNotRequest`,
+  `publishDedupedWithinTurn`.
+
+Safety-lint baseline note (source-tree guard, step 0 and its fix rounds; accepted by the controller): `descriptor` rises
+by one in `Safety/BoundedRemoval.swift` (2: the root and the target's folder are opened and placed by `F_GETPATH`) and
+by one in `BrahmaSafety/Path/EngineFiles.swift` (64: a directory's root opened and placed before a recursive removal).
+Descriptor opens are the safe API these checks need; no path-based file API was added. New files carry their own
+entries: `BrahmaSafety/Path/SourceTree.swift` (`descriptor` 2: `open(O_NOFOLLOW)`/`fstat` of small marker files).
+
+---
+
 ### Task S10b: Commit staging in the helper (`worktreeCommit`)
 
 **Files:**
@@ -846,6 +964,28 @@ Owner decision 5, spec controller addendum §5–§7 and B14, B15 and B17. This 
 - [ ] **Step 4: Run the focused tests, the full suite and the bench (`stageCopy` of 20 MB ≤ 400 ms).**
 - [ ] **Step 5: Commit.** `git commit -m "feat(core,safety): artifact and OpenAPI copies staged by the helper, re-checked on the quiescent copy"`
 
+#### As implemented (S11, the helper half)
+- `StageCopyArgs { source; mode; ext; entry; remainingQuota }`: the engine names the staged entry (`entry`: the sanitized
+  file name, `artifact.<ext>` for a tainted caller's neutral name, `index.html` for a folder) instead of `neutralName`, so
+  the helper never decides a name. `StageCopyResult { kind; entry; hints }`: the files are the response envelope's own list
+  (`HelperResponse.files`), not a second copy in the result.
+- The engine never reads the helper's `out/` whole: `HelperClient` checks each listed file's shape (one name, regular, one
+  link, the listed size) and `HelperReply.copy` streams it into the staging folder, checking size and SHA-256 as it copies;
+  `Store.recheckStaged` then re-checks kind, entry, names, per-kind/folder caps, quota and the magic bytes from the head.
+- A file source is opened by its path with `O_NOFOLLOW_ANY` (its policy place is the file, not its folder); a folder by
+  `O_DIRECTORY | O_NOFOLLOW_ANY` and walked by descriptor (at most `HelperLimits.StageCopy.maxEntries` = 2000 entries,
+  32 levels); a glTF's place is its folder (siblings read from it).
+- `copyOpenAPI` stages with the engine as its only subject (`PrincipalSet(members: [.engine])`): the preview's run folder
+  is under the data home, outside every agent's reach.
+- 4a's `ArtifactKind`/`ArtifactSniffer`/`ArtifactPolicy` moved into `BrahmaSafety/Artifacts/ArtifactKinds.swift` (BrahmaCore
+  re-exports the kernel). The engine's staging folder (`.brahma/artifacts/.staging-<uuid>`) is
+  `Store/ArtifactStaging.swift`, baseline-bounded; `Store+Artifacts.swift` and `Preview/BackendAdapter.swift` are zero
+  for `descriptor`, `fileAPI` and `dirWalk`. `Preview/`'s other adapters (Apple, CLI) keep their bundle and log opens,
+  baseline-bounded (not zero as the plan's "`Preview/`" read).
+- `artifactsCLI` and the live swap test run where the built helper can (`LiveHelperPlace.outsideClaudeTemp`); the CLI test's
+  home moved out of the temp folder, which every helper profile denies. A swap that lands before the profile is written is
+  refused by the policy's own check of the target (`policy`), one after it by the helper's no-follow open (`artifactNotRegular`).
+
 ---
 
 ### Task S12: Helper op `extractText`
@@ -868,6 +1008,80 @@ Owner decision 5, spec controller addendum §5–§7 and B14, B15 and B17. This 
 - [ ] **Step 3: Implement the op and migrate the caller.**
 - [ ] **Step 4: Run the focused tests, the full suite and the bench (5 MB docx ≤ 2 s).**
 - [ ] **Step 5: Commit.** `git commit -m "feat(core,safety): archive text extraction in the helper; the engine receives capped text only"`
+
+---
+
+> **Ruling S12-R1 (controller):** `SandboxedUnzipReader.members` and the `legacyExtract` policy stay for now. SecretGate and ExtensionImporter still read zip members to scan them for secrets. S12b removes both. The 5 MB docx bench moves to S12b.
+
+---
+
+### Task S12b: Secret scan of archive members via the helper
+
+Runs after S11 (Ruling S12-R1).
+
+**Files:**
+- Modify: `Sources/BrahmaSafety/Helper/Ops/ExtractTextOp.swift` (or a sibling op; its form is the implementer's call, with a ruling request if it needs a new `HelperOp`), `Sources/BrahmaCore/Refs/SecretGate.swift`, `Sources/BrahmaCore/Extensions/ExtensionImporter.swift`, `Sources/BrahmaCore/Refs/TextExtract.swift`, `Sources/BrahmaCore/Collab/EngineGate.swift`.
+- Delete: `SandboxedUnzipReader.members`, `ArchiveReader.members` (when no caller is left), and S7's `SandboxPolicyFactory.legacyExtract` exception. Update `SafetyLintTests` (the `sandboxPolicy` exception is removed).
+
+**Interfaces:**
+- The helper reads the wanted members of the held archive and runs the same checks as `extractText`: central directory, caps, sizes and CRCs. It returns the member bytes, capped as `ArchiveLimits` caps them today, as out files. The secret scan itself keeps the engine's patterns and runs on those bytes.
+- The secret-scan refusals keep C2a's texts (`expands`, `unsafe`, `unreadable`, `couldNotRun`, `tooLong`).
+
+- [ ] **Step 1: Write the failing tests.** Re-point SecretGate's zip cases (`secretInZipMemberRefused`, `nestedArchivesShareOneBudget`, `directoryFlaggedEntriesScanned`, `deflateThatFailsAfterOutputIsAnArchive`, `readerLaunchesCappedAndRefusalsCached`) and ExtensionImporter's zip cases at the helper path. Add a lint expectation that `legacyExtract` is gone.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement it, migrate SecretGate and ExtensionImporter, and delete the legacy reader and policy.**
+- [ ] **Step 4: Run the focused tests, the full suite and the bench (S12's: a 5 MB docx through `extractText` ≤ 2 s, `BRAHMA_BENCH`-gated).**
+- [ ] **Step 5: Commit.** `git commit -m "feat(core,safety): S12b — secret scan of archive members in the helper; the legacy unzip reader removed"`
+
+#### As implemented (S12b)
+- No new `HelperOp`: `extractText` takes an optional `members` (the plain names wanted, 1–200, each ≤ 512 bytes) with
+  `maxBytes` (their declared total at most); a text request's wire form is unchanged. A members read answers no text and
+  `members` (the names read, archive order), the n-th member being the out file `m<n>`, streamed straight from one
+  `unzip -p` into it (never a member in memory), cut at its declared size, its CRC-32 and SHA-256 taken as it is written.
+  The same held-copy and central-directory checks as the text read (`ExtractTextOp.held`); ruling 30's directory rule.
+- `ArchiveReader.members` stays (SecretGate's recursion, `EngineGateArchives`, the test stubs call it);
+  `SandboxedUnzipReader.members` is now the helper read: the engine checks the directory against `ArchiveLimits` first
+  (nothing runs for a refused archive), batches names within `ExtractTextOp.maxNameTotal` (the 64 KiB request cap), and
+  re-checks every member (names in order, size, CRC-32) after the call. No helper, unavailable or busy: `couldNotRun`; out
+  of time: `tooLong` (neither cached); refusals keep C2a's texts. The engine's unzip, its `legacyExtract` policy and the
+  lint exemption are gone (the lint still matches the name, so it cannot return).
+- `ExtensionImporter.stage(…, helper:)` replaces `sandbox:` (only a zip source used it); a zip source with no helper is
+  refused. The CLI passes `store.helper`.
+- The 5 MB docx bench runs both in process (`ExtractTextHelperTests.fiveMBDocxBench`) and through the built helper
+  (`HelperBenchTests.extractText5MBDocx`, which also times the member read).
+  Release (`swift test -c release`, load ~7): in process 116 ms; built helper p50 173 ms, p95 177 ms (budget ≤ 2 s);
+  the member read of the same docx p50 334 ms, p95 413 ms. A debug engine under load misses the budget (p50 ~3.7 s):
+  its pure-Swift SHA-256 of ~9 MiB dominates, so the budget is a release number.
+- A member's CRC mismatch is held until the stream ends, so output past the declared sizes still answers `expands`
+  (the more telling refusal) before `unreadable`.
+
+#### As implemented (S11/S12b fix round 1)
+- `recheckStaged` runs the zip-container check itself on the staged copy (`Store.zipContainerPasses`, through
+  `HelperReply.copy(…, inspect:)` on the copy's own descriptor): ratio, `archiveUncompressed`, entries, links, unsafe
+  names, as the op's `checkContent`. The helper's `zipRatioOK` hint is gone from the wire (`StageHints` keeps
+  `gltfSiblings` only). Test: `forgedZipBombRejectedByEngineRatio` (a bomb swapped into `out/`, listed truthfully).
+- The entry is compared byte for byte (Swift's `==` takes an NFD spelling of an NFC name) and the recorded entry is the
+  engine's own (`args.entry`, or `index.html`): `forgedNFDEntryRejected`.
+- The engine re-applies the folder count cap before any copy and the folder bytes cap as the bytes add up; the glTF
+  20 MB cap (`forgedLargeGLTFRejected`); and refuses a `.git` component in any case (`forgedGitEntryRejected`). The op
+  skips `.git` case-insensitively (APFS): `opSkipsGitInAnyCase`.
+- The members read checks each out file's listed size against the directory before reading it, and reads only that
+  size (the result is `Data`, so the bytes are held once; never more than declared).
+- `ArchiveMembersLiveTests.membersReadByTheLiveHelper`: the S12b read through the built helper, gated on
+  `LiveHelperPlace` (not `BRAHMA_BENCH`).
+- Safety-lint rises, each kept (the lint skips comments; none could go without weakening a check):
+  - `descriptor` HelperClient 1→5: `HelperReply.copy` makes the staged file's sub-folders and the file itself by
+    descriptor (`openat` with `O_NOFOLLOW`, 2 hits each): the engine-side half of S11's "never through a link".
+  - `descriptor` ExtractTextOp 2→4: S12b's member out files (`open` … `O_NOFOLLOW` of `out/m<n>`, exclusive), the
+    helper's own call dir.
+  - `descriptor` StageCopyOp 25 and `fileAPI` 1 (new): the helper's copy op is file work by design: the source opened
+    no-follow (file, folder, glTF siblings), the folder walk by `fstatat`/`openat`, the out files and their read-back;
+    the `fileAPI` hit is the Linux `/proc/self/fd` read-link fallback.
+  - `descriptor` ArtifactStaging 5 (new): the staging folder opened relative to the artifacts descriptor (reusing
+    `EngineFiles.openDirectory` would walk from the workspace again and lose the check that it is the folder just made),
+    `fstatat` for a leftover and for stale folders' age, and `Store.realPath` (moved from Store+Artifacts, net zero).
+  - `failOpen` ArtifactStaging 2 (new): best-effort removal of the engine's own staging folder on a failed open, and
+    the stale sweep; a failure leaves a folder the next sweep retries, never a published artifact.
 
 ---
 
@@ -977,6 +1191,32 @@ S13, S14a and S14b may run as a parallel lane after S4.
   - remaining agent-facing raw-API hits named by the lint baseline in `Refs/`, `Preview/`, `Merge/`, `MCP/`, `Changes/`, `Store/Store+Artifacts.swift`, replaced by `SafeFS`, `SafeRead` or `Place`-rooted calls;
   - `SafetyLintTests` (set the `zero` scopes of `descriptor`, `fileAPI` and `dirWalk` per spec §6.8.2).
 
+**S15 split (controller ruling S15-R1, 2026-12-12).** S15 ran on `planS-prompt` before S10–S12 existed, so it is cut in two:
+- **Done now:**
+  - `UnsafeEngineFile.kind`, with `SafeFS.map` switching on it;
+  - the sole-link re-check after an open:
+    - 9c5e9eae added it only in the kernel's readers (`EngineFiles`, `SafeFS`, `SafeRead`);
+    - S15-R2 extends it to the engine's reads of agent-reachable paths: backup copy sources, the resource mirror hash, transcript capture, the extension validator and importer, and the artifact copy;
+    - S15-R2 round 2 walks those path reads by descriptor (`EngineFiles.openFileNoFollow`: every directory on the way `O_NOFOLLOW | O_DIRECTORY`, then the `openedAt:` re-check): the extension package walk and import, `ext lint --fix`, transcript capture, an ask's document (`Store.readDocument`) and the plan barrier's admin-dir capture. The path-only `copyIssue(_:openedPath:)` is gone;
+    - S15-R2 round 3 anchors them to a root descriptor opened once (`EngineFiles.openAnchored`, `PackageRoot`): the import, and `ext lint --fix/--lock` in place (every read, the bin rename by `renameat`, the lock written to a fresh file and renamed over), so a root swapped for a link after the walk is never followed. The plan barrier captures through the git dir's descriptor, keeps a file it will not read with its stamp (a change is found), and fails closed on a capture error;
+    - S15-R2 round 4: the stamp carries the change time (a same-length edit with the modification time put back is found); the skill check names files from the walk; `replaceFile` sets the exact mode (the round's workspace-anchored opener is gone with ruling S15-R5, and so is `ExtensionValidator.openOwnRegular(under:)`); `renameat2(RENAME_NOREPLACE)` on Linux;
+    - ruling S15-R5 (replacing rounds 4–5's workspace matching): every owner-given path (ext try, ext lint in every mode, a folder or bare-skill import, the plan barrier's git dir) is opened by a descriptor walk from `/` (`EngineFiles.openRealPath`, `PackageRoot(ownerPath:)`), `O_NOFOLLOW | O_DIRECTORY` on every part; only macOS's fixed system links (`/var`, `/tmp`, `/etc`) are taken, by prefix; any other link anywhere refuses ("the path goes through a link (<part>); give the real path"). No workspace list, alias or containment check remains;
+    - ruling S15-R6 (final fix wave): a workspace behind the owner's own link no longer refuses plan turns. The workspaces ROOT is canonicalised (realpath, `SandboxPath.canonical`) only on the owner's path: company creation (`Store.createCompany` makes the root, canonicalises it, then appends the slug; the leaf is never resolved) and the engine's start (`BrahmaPaths.ownerCanonical`: the app's boot and the owner CLI's `openStore`, never in an agent's shell). The new workspace is refused when it overlaps the data home or another company's workspace (by spelling, resolved, and by identity). Nothing canonicalises at turn time or as a fallback when `openRealPath` refuses (unchanged), so a link put on the way later still refuses. `brahma doctor` warns (warn-only, `workspace-path`) about a stored row whose path goes through a link; the owner fixes such rows with the new `brahma workspaces repair-paths` (owner shell, refused in an agent process, prints `old -> new` per row and changes nothing without `--yes`; engine stopped; each new path re-checked for overlap). No migration. With roots stored canonical (`/private/var/…` for a temp dir), `EngineFiles.removeNoFollow`/`moveNoFollow`/`readNoFollow` compare paths by text (`lexicalPath`), not `standardizedFileURL` (which drops `/private` only from a path that exists);
+    - final fix wave (8): the `FileStamp` change-time and link-count fields also cover the plan barrier's ignored checkout files (`ignoredFiles`), so it fails closed on a metadata-only change there too (a `chmod`, `touch`, or a hard link added or dropped is reported as a `changed ignored file` and the plan turn fails its barrier). Accepted as is; no code change;
+    - controller ruling S15-R3: the `descriptor` baseline of `BrahmaSafety/Path/EngineFiles.swift` rose 55 → 68 with the round-3 anchored-root helpers (67 after ruling S15-R5), accepted: raw descriptor calls belong in that kernel file and nowhere else (every other count only shrinks);
+  - `testHookAfterComponent` under `#if DEBUG` (`SafeGit.testOnlyRun` no longer exists: its successors `spawnObserver` and `hashChunkProbe` are internal);
+  - `PathFuzzTests`, without the `recheckStaged` leg;
+  - the `descriptor`/`fileAPI`/`dirWalk` zero scopes for `Refs/`, `Preview/` and `MCP/`. The files still holding raw APIs are exempt by name and reason, and stay baseline-bounded.
+- **After `planS-next`'s S10–S12 land and the branches are combined:**
+  - `Changes/`, the `Merge/` diff path and `Store/Store+Artifacts.swift` (zero scope and conversion);
+  - the exempt `Refs/`/`Preview/` files (conversions);
+  - the `Store.recheckStaged` leg of `concurrentSwapsYieldOriginalOrRefusal`;
+  - the rest of the agent publish path in `Store/Store+Artifacts.swift`, which moves to `stageCopy`. The unlink-race sites the S15 review named (the folder walk's and the glTF siblings' `copyMember`, and `copyArtifactFile`) already have the sole-link re-check (S15-R2).
+  - item 3 of spec §6.9 (URL-variant `EngineFiles` entry points made `internal`: their callers include S9b–S12 files);
+  - the `dirWalk` allowlist outside `BrahmaSafety`;
+  - three path-opening reads that pass no sole-link re-check yet (S15-R2 round 2 review, deferred): `BrahmaAppModel/Inbox/SafeMarkdown.swift` (the inbox's markdown read, `open` of a resolved path), `BrahmaAppModel/Preview/RendererCaps.swift` (`openRegularFile`) and `BrahmaCore/Preview/AppleAdapters.swift` (`readRegular`): each to a descriptor walk plus `copyIssue(_:openedAt:name:)`.
+- S16 follows that.
+
 **Interfaces:**
 - Produces: `UnsafeEngineFile.kind`, and `FuzzConfig.cases` (500, or 10 000 with `BRAHMA_FUZZ=1`) with a fixed seed printed on failure.
 
@@ -1027,6 +1267,75 @@ S13, S14a and S14b may run as a parallel lane after S4.
 
 ---
 
+## Combine notes (lanes A and B onto main, 2026-12-13)
+
+- **Lint baseline rise, `descriptor` in `Store/Store+ArtifactDigest.swift` (0 → 5), S11.** The file is new in S11. It
+  hashes the engine's own staged artifact copy, read by descriptor (`open`/`fstat`/`read` with `O_NOFOLLOW` under the
+  engine's staging folder, never an agent place) so the digest the publish checks is the copy's, not a path's. It sits
+  outside the zero scopes (`agentFacing`, `Changes/`, `Store+Artifacts.swift`); the five hits are those descriptor calls.
+  The count can only shrink from here.
+- **Main's code under the Plan S lints.** Main's X1/X8/O/X6a code was never scanned by the lane A/B rules. The combine
+  converts every byte-lint hit (`pathSplit`, `slashLiteral` and `pathPrefix` stay at 0) and every zero-scope hit. Its
+  other hits (`failOpen`, `descriptor`, `fileAPI`, `dirWalk`, `loopbackHTTP`, `turnScope` and `promptEscape`, outside
+  the zero scopes) enter the baseline at their merged counts, shrink-only from here.
+- **`pathRemove` (final review, should-fix 5).** A raw `removeItem(` is zero everywhere but the allowlisted files
+  (`SafetyLint.Rule.pathRemoveAllowed`, each with its reason). Their counts are baseline-bounded. Removals of folders the
+  engine did not make in that call (backup pruning, home snapshots, the extension store, a declined extension's staged
+  path read back from an ask, the app's render scratch) go through `BoundedRemoval`.
+- **Lint baseline rise, `descriptor` in `BrahmaSafety/Path/EngineFiles.swift` (64 → 65).** Each lane left it at 64, with
+  different additions since their common base: lane A's directory-root `open` in `removeNoFollow` (guard re-review
+  minor 4, `e5e40e2a`: a whole directory goes only from a root that is no source tree, judged by its descriptor's path)
+  and lane B's anchored-root helpers. The merged file holds both; the kernel is where raw descriptor calls belong
+  (ruling S15-R3). Shrink-only from 65.
+- **Main's file moves.** `Sandbox/ClaudeSettings.swift` → `Sandbox/SettingsFile.swift` (its `spawn` zero exemption, its
+  `descriptor` and `failOpen` counts move with it) and `Turns/StreamParser.swift` → `Runtime/Claude/StreamParser.swift`:
+  the same counts under the new paths, not rises.
+- **Backup pruning inside a source checkout (intended).** Pruning old database snapshots, home snapshots and the owner's
+  backup-target bundles now goes through `BoundedRemoval`, which refuses a root that is or lies in a source tree. An
+  owner whose backup target sits inside a git checkout keeps every bundle (pruning is skipped, nothing is removed): it
+  fails safe, never removes from a checkout.
+- **Migrations.** `vS-canary-auto`, `vS-engine-requests` and `vS-ask-filed-taint` are registered by `registerPlanS`,
+  after `registerPlanX6a`.
+- **Shipped migrations' Swift helpers (deliberate).** Two helpers of migrations main already shipped were changed by the
+  byte-lint sweep: `Migrations.x8CanonicalOriginURL` (`Migrations+PR.swift`, `"vX5-pr-9"`) splits on the byte `/` instead
+  of the Character, and `seedRefCounters` (`Migrations.swift`, `"vC-ref-counter-seed"`: its `messageRef`/`refRead`/
+  `purgeLog`/`memoryDoc` scan) matches and cuts a ref's prefix by UTF-8 bytes. No migration's SQL text changed, and neither identifier
+  changed. The stored values those helpers read are ASCII (canonical origin URLs, ref canonicals), for which the byte and
+  Character forms give the same parts, so a database migrated by main and one migrated by this branch hold the same rows.
+- **Lint baseline rise, `descriptor` in `Git/GitWorkspace+HelperCommit.swift` (0 → 2), `a03312c9`.** `verifyCommit`
+  re-checks a commit's new links, gitlinks and blob sizes in the engine; the two hits are its `lstat` calls on the
+  engine's own checkout (never followed: a link is judged as a link). The file is outside the zero scopes. Shrink-only.
+- **Lint baseline rise, `promptEscape` in `MCP/QueueTools.swift` (3 → 5), S11.** The two hits are the S11 route errors
+  (the engine-request route for `stageCopy`), engine-composed refusal text. Shrink-only.
+- **NFC/NFD in `ClaudeGatewayCompile` and `GatewayConfigDir`.** Their path checks moved from Character comparisons
+  (`hasPrefix(root + "/")`, a Character split) to bytes (`PathBytes`). A Character comparison treats an NFC and an NFD
+  spelling of the same name as equal; a byte comparison does not. Every input there is engine-computed (the gateway's
+  config directory under the data home, the turn's own scope paths, the owner's home as the account names it), so the
+  two sides always come from the same spelling; no owner- or agent-typed path is compared there.
+
+## Final review minors (2026-12-13)
+
+- **Owner MCP response typing (minor 3, narrowed).** `OwnerTools` builds each response as `PromptJSON` where it is built
+  (the blanket `promptJSON` shim is gone): engine values `.engine`, the owner's words (a company's slug and name, a ref the
+  client typed) `.owner`, an item's or ask's title and body by its writer (`Provenance.author`). **Follow-up F12:** a
+  search hit's title, subtitle and snippet, a fact line, a ref canonical and a stall reason stay typed `.engine` (the
+  engine's `UntrustedBlock` around them): they quote text of several writers and `GlobalSearch.Hit`/`FactLine` carry no
+  author to type them by. Carry the writer on the hit (or type them as unattributed agent text) when the resolver records
+  one. Rendering does not change with the kind (only a tainted value is framed or withheld). **Lint baseline rise,
+  `promptEscape` in `MCP/OwnerTools.swift` (11 → 30):** the shim was one `.engine(` hit covering every string of every
+  response; each engine value is now named where it is built (`.engine(…)`, one `taint: .clean`), so the escape hatches
+  are counted one by one. Shrink-only from 30.
+- **`BoundedRemoval` roots (minor 5).** `/`, the owner's home (as `getpwuid` and `HOME` name it, given and resolved) and
+  every folder that holds it are refused as a removal root. A workspaces root set to the home itself fails safe: a failed
+  create's folder is left, never removed from the home.
+- **Restore's fixed-name siblings (minor 7).** Kept allowlisted (`pathRemoveAllowed`), with the reason as it is: fixed
+  names beside the database in the data home (`<db>.restoring`, `-wal`/`-shm`, older `<db>.pre-restore-*` copies), not
+  unique ones.
+- **`pathRemove` widened (minor 8).** The rule now also matches `unlink(`, `rename(` (the C calls) and `moveItem(`;
+  every file with one is allowlisted with its reason, and the baseline holds the merged counts, shrink-only from here.
+- **Helper off-pool threads (minor 12).** `HelperClient.runOffPool` runs one thread per async call over an off-pool
+  transport; at most `HelperPool.threadLimit` (64) at once. A call past it is refused `.busy` at once, without a thread.
+
 ## Self-review notes (done inline)
 
 **Spec coverage:**
@@ -1049,6 +1358,9 @@ S13, S14a and S14b may run as a parallel lane after S4.
 | Controller addendum, owner decision "the sandbox canary runs itself": §1–§4 probe set, untested rules, owner extras | S7b |
 | same, §5 key (macOS build, probe-set digest, migration), §6 automatic runs, §7 hold claude updates, B13–B17 | S7c (B13, B16 `sandbox-rules`: S7b) |
 | same, docs follow-up F8 | not a Plan S task: the site is updated when S7b/S7c ship |
+| Ruling S10b-R5, follow-up F11: quarantine and merge-queue root staging in the helper | `quarantineRoot` and `restoreMain` stage the root checkout, which turns can write, in the engine (descriptor-fed, `GitHardening`, `* -filter`); move them to `worktreeCommit` with the `.companyRoot` subjects |
+| Ruling S10a-R4, follow-up F10: whole submit in the engine (option C) | not a Plan S task: S10a/S10b route only the commit; the submit's scans, flags and `submitForReview` stay in the MCP server |
+| Ruling S10-R4, follow-up F9: Git LFS in live diffs and status checks | not a Plan S task: the helper refuses a changed LFS file (`lfsUnsupported`); support (running git-lfs's clean filter under the helper's policy, or comparing LFS objects) comes later |
 
 The owner decisions of 2026-11-21 are reflected in the header, S9b, S10b, S14a/S14b and (decision 5) S7b/S7c. The non-goals have no task.
 

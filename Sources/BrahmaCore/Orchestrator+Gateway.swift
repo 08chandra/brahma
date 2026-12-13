@@ -312,7 +312,7 @@ extension Orchestrator {
         if request.profile != .sandboxed {
             let store = self.store, companyId = agent.companyId
             let prefix = try gatewayPrefix.write(agentId: agent.id, turnId: turnId, shell: sandboxEnvironment.shell) { text in
-                do { try EngineAlerts.raise(store: store, text: text, now: Store.now(), reason: EngineAlerts.gatewayPrefixReason, companyId: companyId) }
+                do { try EngineAlerts.raise(store: store, text: text, now: Store.now(), reason: EngineAlerts.gatewayPrefixReason, scope: .company(companyId)) }
                 catch { FileHandle.standardError.write(Data("brahma: the gateway prefix alert was not raised: \(error)\n".utf8)) }
             }
             made?.prefixWritten = true

@@ -18,8 +18,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
     p.standardInput = stdin == nil ? FileHandle.nullDevice : input
     try p.run()
     if let stdin {
-        input.fileHandleForWriting.write(Data(stdin.utf8))
-        try input.fileHandleForWriting.close()
+        feedChildInput(input, Data(stdin.utf8))
     }
     let o = out.fileHandleForReading.readDataToEndOfFile(), r = err.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
@@ -54,7 +53,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
 
         func call(_ a: Agent, _ args: [String: JSONValue]) -> (ok: Bool, text: String) {
             let tools = CompanyTools(store: store, companyId: a.companyId, agentId: a.id)
-            do { return (true, try tools.call(name: "request_human_task", arguments: args)) }
+            do { return (true, try tools.call(name: "request_human_task", arguments: args).text) }
             catch let e as ToolError { return (false, e.message) } catch { return (false, "\(error)") }
         }
 
@@ -507,7 +506,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         #expect(try h.fresh(ask).status == .pendingOwner)
         // No agent tool decides it either: `decide` is for internal approvers.
         let tools = CompanyTools(store: h.store, companyId: h.acme.id, agentId: try #require(try h.store.agents(companyId: h.acme.id).first { $0.name == "ceo" }).id)
-        #expect((try? tools.call(name: "decide", arguments: ["ref": .string(ask.ref), "decision": .string("approve"), "note": .string("ok")])) == nil)
+        #expect((try? tools.call(name: "decide", arguments: ["ref": .string(ask.ref), "decision": .string("approve"), "note": .string("ok")]).text) == nil)
         #expect(try h.fresh(ask).status == .pendingOwner)
     }
 
@@ -550,7 +549,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         TaintFlag.write(home: home, agentId: flagged.eng.id, source: "hook-error")
         let tools = CompanyTools(store: flagged.store, companyId: flagged.acme.id, agentId: flagged.eng.id,
                                  taintFlag: TaintFlag.url(home: home, agentId: flagged.eng.id))
-        do { _ = try tools.call(name: "request_human_task", arguments: ["title": .string("x"), "reason": .string("r")]); Issue.record("filed") }
+        do { _ = try tools.call(name: "request_human_task", arguments: ["title": .string("x"), "reason": .string("r")]).text; Issue.record("filed") }
         catch let e as ToolError { #expect(e.message == HumanTaskPolicy.taintedRefusal) }
     }
 
@@ -651,9 +650,10 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
         #expect(show.status == 0, "\(show.stderr)")
         #expect(show.stdout.contains("API tokens — dash.cloudflare.com  https://dash.cloudflare.com/profile/api-tokens"))
         #expect(show.stdout.contains("CLOUDFLARE_API_TOKEN (secretEngine, required)"))
-        // Owner-write: refused in an agent's shell; a secret is never taken from argv.
+        // Owner-write: refused in an agent's shell; a secret is never taken from argv. The refusal comes before stdin would be
+        // read, so none is passed (S5 fix round 2, C1: no late write racing the child's exit).
         let inAgent = try brahma(["task", "done", "Acme", "A-2", "--secret", "CLOUDFLARE_API_TOKEN", "--field", "account_id=\(Self.accountId)"],
-                                 home: home, env: ["BRAHMA_AGENT_ID": "a1"], stdin: "cf-token-123456789\n")
+                                 home: home, env: ["BRAHMA_AGENT_ID": "a1"])
         #expect(inAgent.status == 1); #expect(inAgent.stderr.contains("owner commands can't run inside an agent turn"))
         let argv = try brahma(["task", "done", "Acme", "A-2", "--field", "CLOUDFLARE_API_TOKEN=cf-token-123456789"], home: home)
         #expect(argv.status != 0); #expect(argv.stderr.contains("CLOUDFLARE_API_TOKEN is a secret: pass --secret CLOUDFLARE_API_TOKEN"))

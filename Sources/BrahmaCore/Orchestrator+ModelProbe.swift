@@ -48,7 +48,7 @@ extension Orchestrator {
     /// (`taintUnknown`, fail closed), and a request of a held company (`taintHeld`) stays queued without blocking the others.
     func modelProbeTick(now: Date, held: Bool, taintUnknown: Bool = false, taintHeld: Set<String> = []) {
         guard let gate = modelProbe, !engineStoppedNow, !held, !taintUnknown else { return }
-        guard !healthTasks.keys.contains(where: { $0.hasPrefix(Self.modelProbeTaskPrefix) }) else { return }
+        guard !healthTasks.keys.contains(where: { PathBytes.hasPrefix($0, Self.modelProbeTaskPrefix) }) else { return }
         // Engine start (Ruling 70, Minor 2): a request left `running` by a crash or a kill goes back to the queue, as
         // `Store.requeueOrError` does for a merge smoke; this engine has no probe in flight yet.
         if !modelProbeRecovered {
@@ -204,7 +204,7 @@ extension Orchestrator {
 
     /// The owner's stop: every running probe is cancelled (its request goes back to the queue, `modelProbeStopped`).
     func cancelModelProbes() {
-        for (name, task) in healthTasks where name.hasPrefix(Self.modelProbeTaskPrefix) { task.cancel() }
+        for (name, task) in healthTasks where PathBytes.hasPrefix(name, Self.modelProbeTaskPrefix) { task.cancel() }
     }
 
     /// Everything a run needs settled before anything is sent: the company (a probe always names the company whose key and caps

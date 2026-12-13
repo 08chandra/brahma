@@ -55,7 +55,7 @@ public enum SharingRows {
                 row.from = "owner"
                 row.to = "disk"
                 row.result = "exported"
-                if e.text.hasPrefix("ownerExport ") { row.ref = String(e.text.dropFirst("ownerExport ".count)) }
+                if let ref = PathBytes.dropping(e.text, prefix: "ownerExport ") { row.ref = ref }
             case .show:
                 row.from = "owner"
                 row.result = "show request"

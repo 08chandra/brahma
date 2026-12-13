@@ -1,21 +1,28 @@
 import Foundation
 import GRDB
 
-/// One `sandboxCanary` row: the sandbox canary passed for this CLI build, settings shape and macOS version (`v5-owner-guard`).
+/// One `sandboxCanary` row: the sandbox canary passed for this CLI build and probe set, settings shape, macOS version and macOS
+/// build (`v5-owner-guard`; the build since Plan S Task S7c, `vS-canary-auto`, addendum §5).
 public struct SandboxCanaryKey: Hashable, Sendable {
     public var fingerprint: String
     public var shape: String
     public var osVersion: String
+    /// `kern.osversion` (`MacOSBuild.current()`, `SandboxCanaryGate.macOSBuild`): a macOS update keeping the marketing version
+    /// still needs a new pass.
+    public var macOSBuild: String
     /// The CLI's `--version`, for the log and the alert (not part of the key).
     public var cliVersion: String?
 
-    public init(fingerprint: String, shape: String, osVersion: String, cliVersion: String? = nil) {
-        self.fingerprint = fingerprint; self.shape = shape; self.osVersion = osVersion; self.cliVersion = cliVersion
+    public init(fingerprint: String, shape: String, osVersion: String, macOSBuild: String, cliVersion: String? = nil) {
+        self.fingerprint = fingerprint; self.shape = shape; self.osVersion = osVersion; self.macOSBuild = macOSBuild
+        self.cliVersion = cliVersion
     }
 
-    public static func == (a: Self, b: Self) -> Bool { a.fingerprint == b.fingerprint && a.shape == b.shape && a.osVersion == b.osVersion }
-    public func hash(into h: inout Hasher) { h.combine(fingerprint); h.combine(shape); h.combine(osVersion) }
-    var text: String { "\(fingerprint)|\(shape)|\(osVersion)" }
+    public static func == (a: Self, b: Self) -> Bool {
+        a.fingerprint == b.fingerprint && a.shape == b.shape && a.osVersion == b.osVersion && a.macOSBuild == b.macOSBuild
+    }
+    public func hash(into h: inout Hasher) { h.combine(fingerprint); h.combine(shape); h.combine(osVersion); h.combine(macOSBuild) }
+    var text: String { "\(fingerprint)|\(shape)|\(osVersion)|\(macOSBuild)" }
 }
 
 extension Store {
@@ -58,26 +65,84 @@ extension Store {
     }
 
     /// Whether the sandbox canary passed for this key.
-    public func sandboxVerified(fingerprint: String, shape: String, osVersion: String) throws -> Bool {
+    public func sandboxVerified(fingerprint: String, shape: String, osVersion: String, macOSBuild: String) throws -> Bool {
         try writer.read { db in
-            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sandboxCanary WHERE cliFingerprint = ? AND settingsShape = ? AND osVersion = ?",
-                             arguments: [fingerprint, shape, osVersion]) ?? 0 > 0
+            try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM sandboxCanary WHERE cliFingerprint = ? AND settingsShape = ? AND osVersion = ? AND macOSBuild = ?
+                """, arguments: [fingerprint, shape, osVersion, macOSBuild]) ?? 0 > 0
         }
     }
 
     public func sandboxVerified(_ key: SandboxCanaryKey) throws -> Bool {
-        try sandboxVerified(fingerprint: key.fingerprint, shape: key.shape, osVersion: key.osVersion)
+        try sandboxVerified(fingerprint: key.fingerprint, shape: key.shape, osVersion: key.osVersion, macOSBuild: key.macOSBuild)
     }
 
     /// Records a passing canary (replacing an earlier pass of the same key) and, with `resolveAlert`, answers the open
-    /// sandbox-check alert (the gate passes false while another key is still failing).
-    public func recordCanary(_ key: SandboxCanaryKey, detail: String, now: Date = Store.now(), resolveAlert: Bool = true) throws {
+    /// sandbox-check alert (the gate passes false while another key is still failing). `cliKey`: the CLI build alone
+    /// (`CLIFingerprint.key`), what "tested" means for the hold on claude updates (S7c).
+    /// On a Mac a key without a readable macOS build (`MacOSBuild.unknown`, or empty) is refused, never stored (S7c fix round 1,
+    /// M3): such a pass would verify every Mac whose build read failed.
+    public func recordCanary(_ key: SandboxCanaryKey, cliKey: String, detail: String, now: Date = Store.now(), resolveAlert: Bool = true) throws {
+        try MacOSBuild.requireKnown(key.macOSBuild)
         try writer.write { db in
             try db.execute(sql: """
-                INSERT OR REPLACE INTO sandboxCanary (cliFingerprint, settingsShape, osVersion, cliVersion, passedAt, detail)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """, arguments: [key.fingerprint, key.shape, key.osVersion, key.cliVersion, now, detail])
+                INSERT OR REPLACE INTO sandboxCanary (cliFingerprint, settingsShape, osVersion, macOSBuild, cliKey, cliVersion, passedAt, detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [key.fingerprint, key.shape, key.osVersion, key.macOSBuild, cliKey, key.cliVersion, now, detail])
             if resolveAlert { try resolveEngineAlerts(db, reasons: [EngineAlerts.sandboxCheckReason], now: now) }
+        }
+    }
+
+    /// The tested claude build (S7c, addendum §7): the CLI key and version of the newest `sandboxCanary` row; nil when no canary
+    /// ever passed (or the read failed: nothing is shown as tested).
+    public func testedClaude() -> (cliKey: String, cliVersion: String?)? {
+        do {
+            let row = try writer.read { db in
+                try Row.fetchOne(db, sql: "SELECT cliKey, cliVersion FROM sandboxCanary ORDER BY passedAt DESC, rowid DESC LIMIT 1")
+            }
+            guard let row else { return nil }
+            return (cliKey: row["cliKey"], cliVersion: row["cliVersion"])
+        } catch {
+            return nil
+        }
+    }
+
+    /// Whether this CLI build has any canary pass (any shape, any key): with the hold on, no turn of any profile runs on a
+    /// build without one (`Orchestrator.requireBuildTested`). A failed read is untested (fail closed: the turn waits).
+    public func claudeBuildTested(cliKey: String) -> Bool {
+        do {
+            return try writer.read { db in
+                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sandboxCanary WHERE cliKey = ?", arguments: [cliKey]) ?? 0 > 0
+            }
+        } catch {
+            return false
+        }
+    }
+
+    /// The owner's hold on claude updates (`ownerPrefs.holdClaudeUpdates`, default off: no row is off). A failed read throws
+    /// (S7c fix round 1, M2): it is never "off". The launch path and the concierge refuse the turn on it; a `claude` started
+    /// outside a turn takes `holdClaudeUpdatesForSpawn()`; only a display may show it as off.
+    public func holdClaudeUpdates() throws -> Bool {
+        let value = try writer.read { db in try Bool.fetchOne(db, sql: "SELECT holdClaudeUpdates FROM ownerPrefs WHERE id = 1") }
+        return value == true
+    }
+
+    /// The hold for a `claude` the engine, the CLI or the app starts outside a turn's launch (the doctor and its exec, the
+    /// periodic `--version`, the canary, probes, extension checks): a failed read holds (`DISABLE_AUTOUPDATER=1`, the CLI does
+    /// not update itself), never lets the CLI update (S7c fix round 1, M2).
+    public func holdClaudeUpdatesForSpawn() -> Bool {
+        let held: Bool
+        do { held = try holdClaudeUpdates() } catch { held = true }
+        return held
+    }
+
+    /// Sets the hold (the owner shell and the app; the engine reads it on its next turn).
+    public func setHoldClaudeUpdates(_ on: Bool) throws {
+        try writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO ownerPrefs (id, holdClaudeUpdates) VALUES (1, ?)
+                ON CONFLICT(id) DO UPDATE SET holdClaudeUpdates = excluded.holdClaudeUpdates
+                """, arguments: [on])
         }
     }
 

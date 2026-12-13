@@ -32,8 +32,7 @@ public enum PreviewTabID {
     public static func surface(_ id: String) -> String { surfacePrefix + id }
 
     public static func surfaceId(_ tabId: String) -> String? {
-        guard tabId.hasPrefix(surfacePrefix) else { return nil }
-        let id = String(tabId.dropFirst(surfacePrefix.count))
+        guard let id = PathBytes.dropping(tabId, prefix: surfacePrefix) else { return nil }
         return id.isEmpty ? nil : id
     }
 }

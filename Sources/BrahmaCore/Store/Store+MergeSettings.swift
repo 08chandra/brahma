@@ -61,7 +61,7 @@ extension Store {
     /// The holds the engine lifts itself when their cause is gone.
     static func liftsItself(_ hold: String?) -> Bool {
         guard let hold else { return false }
-        return hold == redMainHold || (hold.contains(unrecordedLandingMarker) && !hold.hasPrefix(rootBehindHoldPrefix))
+        return hold == redMainHold || (hold.contains(unrecordedLandingMarker) && !PathBytes.hasPrefix(hold, rootBehindHoldPrefix))
             || isPRUnavailableHold(hold)
     }
 
@@ -187,7 +187,7 @@ extension Store {
         // half-clear of the hold with the engine still stuck.
         let repaired = try repairUnrecordedLandings(companyId: companyId, now: now)
         guard let hold = company.mergeHold else { return repaired > 0 }
-        if hold.hasPrefix(Self.rootBehindHoldPrefix) {
+        if PathBytes.hasPrefix(hold, Self.rootBehindHoldPrefix) {
             let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: companyId)
             let matches: Bool
             do { matches = try git.rootBranch() == GitWorkspace.mainRef && !git.isDirty(in: URL(fileURLWithPath: company.workspacePath, isDirectory: true)) }

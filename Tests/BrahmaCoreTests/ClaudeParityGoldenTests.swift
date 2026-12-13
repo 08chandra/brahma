@@ -257,7 +257,7 @@ struct GoldenWorld {
     /// The cell's request as `Orchestrator.performTurn`'s `turnRequest` builds it.
     func request(_ cell: ParityCell) throws -> TurnRequest {
         let company = company(cell.network)
-        let mcpPath = try MCPConfig.write(paths: paths, executable: hookExe, agent: eng, turnToken: turnToken,
+        let mcpPath = try MCPConfig.write(paths: paths, executable: hookExe, agent: eng, turnToken: turnToken, git: nil,
                                           reviewItem: cell.kind == .review ? item.key : nil, audit: cell.kind == .audit, environment: [:])
         var r = TurnRequest(agent: eng, company: company, prompt: "P", appendSystemPrompt: "ROLE", mcpConfigPath: mcpPath,
                             workingDirectory: company.workspacePath, profile: cell.profile,

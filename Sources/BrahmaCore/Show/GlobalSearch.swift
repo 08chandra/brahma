@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// The Show bar's result groups, in display order (C6 renders one header per non-empty group).
 public enum ShowGroup: String, CaseIterable, Codable, Sendable {
@@ -175,7 +176,7 @@ public struct GlobalSearch: Sendable {
                 + expanded.map { "\($0.name)\u{0}\($0.value)" }.joined(separator: "\u{1}"))
             if SecretScan.patterns.map(\.ere) == Self.patternTriggers.patterns {
                 needles = Self.patternTriggers.triggers
-                    + expanded.filter { Redactor.gates($0.value) }.flatMap { Redactor.forms(of: $0.value) }.filter { !$0.isEmpty }
+                    + expanded.filter { Redactor.gates($0.value) }.flatMap { Redactor.scanForms(of: $0.value) }.filter { !$0.isEmpty }
             } else {
                 needles = nil
             }
@@ -262,7 +263,7 @@ public struct GlobalSearch: Sendable {
         }
 
         private func refHoldsShortSlug(_ body: String) -> Bool {
-            let segments = body.split(whereSeparator: { $0 == "/" || $0 == "#" })
+            let segments = PathBytes.components(body, separators: [PathBytes.slash, UInt8(ascii: "#")])
             return segments.contains { segment in
                 let tokens = KBMarkdown.slug(String(segment)).split(separator: "-").map(String.init)
                 return shortSlugNeedles.contains { needle in
@@ -586,8 +587,7 @@ public struct GlobalSearch: Sendable {
     private func memoryRef(_ hit: MemoryHit, companyId: String) throws -> (WorkRef, SearchKind)? {
         let r = hit.ref
         func number(_ prefix: String) -> String? {
-            guard r.hasPrefix(prefix) else { return nil }
-            return RefGrammar.number(String(r.dropFirst(prefix.count)))
+            PathBytes.dropping(r, prefix: prefix).flatMap(RefGrammar.number)
         }
         switch hit.source {
         case .message:
@@ -597,13 +597,13 @@ public struct GlobalSearch: Sendable {
             let key = r.hasPrefix("item:") ? String(r.dropFirst(5)) : r
             return (WorkRef(kind: .item, id: key), .item)
         case .handoff:
-            guard r.hasPrefix("handoff:"), let slash = r.firstIndex(of: "/") else { return nil }
-            return (WorkRef(kind: .item, id: String(r[r.index(r.startIndex, offsetBy: 8)..<slash])), .item)
+            guard r.hasPrefix("handoff:"), let split = PathBytes.splitAtFirstSlash(r.dropFirst(8)) else { return nil }
+            return (WorkRef(kind: .item, id: split.head), .item)
         case .ask:
             return number("A-").map { (WorkRef(kind: .ask, id: $0), .ask) }
         case .decision:
             // The decision's activity line names its ask, if any.
-            guard let id = Int64(r.dropFirst("decision:".count)) else { return nil }
+            guard let id = PathBytes.dropping(r, prefix: "decision:").flatMap({ Int64($0) }) else { return nil }
             let line = try store.writer.read { db in
                 try String.fetchOne(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND id = ?", arguments: [companyId, id])
             }
@@ -690,7 +690,8 @@ public struct GlobalSearch: Sendable {
         var heads: [String: String] = ["main": main]
         if !leased.isEmpty, let items = try? git.branchHeads(prefix: "item/") {
             let set = Set(leased)
-            for (branch, head) in items where set.contains(String(branch.dropFirst(5))) { heads[branch] = head }
+            // By bytes: `item/\u{301}K` is not item K's branch (a Character `dropFirst(5)` gave `K`).
+            for (branch, head) in items where PathBytes.dropping(branch, prefix: "item/").map(set.contains) == true { heads[branch] = head }
         }
         files.heads.put(cacheKey, FileIndexCache.TimedHeads(at: Date(), heads: heads))
         return GitState(git: git, heads: heads, authorsVersion: version)
@@ -714,7 +715,7 @@ public struct GlobalSearch: Sendable {
         var heads: [String: String] = ["main": main]
         for (branch, head) in state.heads where branch != "main" {
             let readable = try store.writer.read { db in
-                try RefAccess.canRead(reader, WorkRef(kind: .item, id: String(branch.dropFirst(5))), companyId: company.id, db: db,
+                try RefAccess.canRead(reader, WorkRef(kind: .item, id: PathBytes.dropping(branch, prefix: "item/") ?? branch), companyId: company.id, db: db,
                                       catalog: store.catalog)
             }
             if case .allowed = readable { heads[branch] = head }
@@ -765,8 +766,7 @@ public struct GlobalSearch: Sendable {
                 cand.light = true
                 out.append(cand)
                 // An item-branch commit also offers the item's diff.
-                if c.branch.hasPrefix("item/"), diffs.insert(c.branch).inserted {
-                    let key = String(c.branch.dropFirst(5))
+                if let key = PathBytes.dropping(c.branch, prefix: "item/"), diffs.insert(c.branch).inserted {
                     var diff = Candidate(ref: WorkRef(kind: .diff, id: key), kind: .commit, score: max(0, score - 0.01))
                     diff.title = "\(key) diff"
                     diff.subtitle = "main…\(c.branch)"
@@ -780,7 +780,7 @@ public struct GlobalSearch: Sendable {
     }
 
     private func fileCandidate(path: String, branch: String?, score: Double, time: Int, filters: SearchFilters) -> Candidate {
-        let key = branch.map { String($0.dropFirst(5)) }
+        let key = branch.map { PathBytes.dropping($0, prefix: "item/") ?? $0 }
         var c = Candidate(ref: WorkRef(kind: .file, id: path, branch: branch), kind: .file, score: score)
         c.title = path
         c.subtitle = key.map { "\($0) · item/\($0)" } ?? "main"
@@ -1039,7 +1039,7 @@ public struct GlobalSearch: Sendable {
                     for request in surface.smoke {
                         let path = String(request.path.prefix { $0 != "?" && $0 != "#" })
                         guard paths.insert(path).inserted, let params = PreviewRefParams.validate(path: path, viewport: nil) else { continue }
-                        let ps = FuzzyScorer.words(folded, gate.matchText(path).split(whereSeparator: { $0 == "/" || $0 == "-" || $0 == "_" || $0 == " " })
+                        let ps = FuzzyScorer.words(folded, PathBytes.components(gate.matchText(path), separators: Set("/-_ ".utf8))
                             .map { FuzzyScorer.Folded(String($0)) })
                         if ps > 0 { out.append(Candidate(ref: WorkRef(kind: .preview, id: surface.name, params: params), kind: .preview, score: ps)) }
                     }

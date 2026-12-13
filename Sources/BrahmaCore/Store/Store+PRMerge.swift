@@ -117,7 +117,7 @@ extension Store {
                 let text = "\(company.name): \(item.key)'s \(pr) was merged on GitHub, but Brahma does not record it as landed: \(shown). "
                     + (released ? "The item went back to its holder" : "The item stays with its holder")
                     + "; its verified commit is not recorded on main. Check what reached the default branch on GitHub."
-                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: company.id)
+                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, scope: .company(company.id))
             }
             return true
         }

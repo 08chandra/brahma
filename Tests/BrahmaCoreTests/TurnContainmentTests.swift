@@ -140,6 +140,39 @@ private let perl = "/usr/bin/perl"
         #expect(await gone(escapee), "a descendant without the marker outlived its turn")
     }
 
+    /// Ruling S5-5 (S5 fix 4): a setsid'd escapee whose parent exits before any poll saw it. Once its parent is gone, XNU
+    /// reparents it to launchd (ppid 1), and it is in neither the turn's group nor its session, so nothing visible in the
+    /// process table ties it to the turn. Its lineage still does: `p_puniqueid` survives the reparenting. Nothing polls here
+    /// (no `startWatching`), so the watcher can never win the race it may lose under load, and the test does not depend on
+    /// the machine's load.
+    @Test func escapeeWhoseParentExitedBetweenPollsIsSwept() async throws {
+        let dir = try tempDir()
+        let pidFile = dir.appending(path: "escapee.pid")
+        let since = ProcessTable.startStamp(slack: 1)
+        // The pause comes first, so the containment is built while its leader still runs, as `TurnChild.spawn` builds it.
+        let script = """
+            sleep 0.3
+            \(perl) -e 'use POSIX; POSIX::setsid(); open(F, ">", $ARGV[0]); print F "$$\\n"; close F; exec "/bin/sleep", "300"' '\(pidFile.path)' &
+            while [ ! -s '\(pidFile.path)' ]; do sleep 0.05; done
+            """
+        let leader = try ProcessGroupChild.spawn(executable: "/bin/sh", arguments: ["sh", "-c", script],
+                                                 environment: ["PATH": "/usr/bin:/bin"], workingDirectory: dir, output: -1, newSession: true)
+        let containment = TurnContainment(leader: leader.pid, markerValue: "m", since: since)
+        let escapee = try await pid(in: pidFile)
+        let escapeeStart = ProcessTable.entry(escapee)?.start
+        defer {
+            // Never a pid that is someone else's by now.
+            if let escapeeStart, ProcessTable.entry(escapee)?.start == escapeeStart { kill(escapee, SIGKILL) }
+            _ = leader.finish()
+        }
+        _ = leader.waitForExit()
+        let row = try #require(ProcessTable.entry(escapee), "the escapee is running")
+        #expect(row.ppid == 1, "reparented to launchd once the shell exited")
+        #expect(row.pgid == escapee && ProcessTable.session(row) == escapee, "out of the turn's group and session")
+        #expect(containment.sweep() == [])
+        #expect(await gone(escapee), "a setsid'd escapee whose parent exited between polls outlived its turn")
+    }
+
     /// The escape every other channel misses: a double fork into a new session, faster than any poll, with the turn's marker
     /// variable removed. On a sandboxed turn its sandbox still gives it away: it allows the turn's unique mach name (Task 2's
     /// unremovable marker). It also deletes the agent's home first (the old write-shape probe's blind spot, B-I2).
@@ -274,6 +307,52 @@ private let perl = "/usr/bin/perl"
         let left = try TurnRecords.reap(agentId: "a1", in: records, snapshot: { [] })
         #expect(left.survivors == [-1])
         #expect(try TurnRecords.load(agentId: "a1", in: records) == [record])
+        // S4 fix round 1 (I2): a table that could not be read at all (nil, not empty) is the same.
+        let unread = try TurnRecords.reap(agentId: "a1", in: records, snapshot: { nil })
+        #expect(unread.survivors == [-1])
+        #expect(try TurnRecords.load(agentId: "a1", in: records) == [record])
+    }
+
+    /// S4 fix round 1 (I2): a finished turn's sweep that cannot read the process table is inconclusive (`-1`), never "nothing
+    /// left".
+    @Test func sweepWithUnreadableTableIsInconclusive() {
+        let containment = TurnContainment(leader: 4242, markerValue: "m", since: 0)
+        #expect(containment.sweep(rounds: 2, snapshot: { nil }) == [-1])
+        #expect(containment.sweep(rounds: 1, snapshot: { ProcessTable.snapshot() }).isEmpty, "a readable table with nothing of the turn")
+    }
+
+    /// S5 fix round 5 (Ruling S5-11): the marker in a process's environment is the last resort, read with KERN_PROCARGS2,
+    /// which fails for a live process while it is mid-exec. A process started since the turn whose environment cannot be read
+    /// is never "not ours": the sweep is inconclusive (`-1`), and the process is not killed (nothing proves it is the turn's).
+    /// One whose environment reads after a few failures is decided on what it then reads.
+    @Test func unreadableEnvironmentIsNeverNotOurs() throws {
+        let since = ProcessTable.startStamp(slack: 1)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sleep"); p.arguments = ["30"]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        try p.run()
+        defer { if p.isRunning { p.terminate() } }
+        let pid = p.processIdentifier
+        // A leader no process has: only the environment can tie `p` to the turn. Every other process reads without the marker.
+        let containment = TurnContainment(leader: 999_999, markerValue: "m", since: since)
+        let marked = ["\(TurnContainment.markerVariable)=m"]
+
+        #expect(containment.sweep(rounds: 2, environment: { _ in [] }) == [], "readable, without the marker: not the turn's")
+        #expect(kill(pid, 0) == 0)
+
+        #expect(containment.sweep(rounds: 2, environment: { $0 == pid ? nil : [] }) == [-1],
+                "an unreadable environment was taken for \"not ours\"")
+        #expect(kill(pid, 0) == 0, "a process whose environment could not be read was killed")
+
+        var failures = 3
+        let found = containment.sweep(rounds: 50, environment: { q in
+            guard q == pid else { return [] }
+            if failures > 0 { failures -= 1; return nil }
+            return marked
+        })
+        #expect(found == [])
+        p.waitUntilExit()
+        #expect(p.terminationReason == .uncaughtSignal, "a marked process whose first reads failed outlived its turn")
     }
 
     /// Fix round 2 (B-N5): a record that cannot be read is moved aside (never left to block the agent forever); the caller is
@@ -444,8 +523,24 @@ private let perl = "/usr/bin/perl"
     @Test func processTableSeesThisProcess() throws {
         let me = try #require(ProcessTable.entry(getpid()))
         #expect(me.pid == getpid()); #expect(me.ppid == getppid()); #expect(me.uid == getuid())
-        #expect(ProcessTable.snapshot().contains { $0.pid == getpid() })
+        #expect(ProcessTable.snapshot()?.contains { $0.pid == getpid() } == true)
         #expect(ProcessTable.entry(-5) == nil)
+    }
+
+    /// Ruling S5-5: a child's `p_puniqueid` is this process's `p_uniqueid`, and two processes never share a unique id.
+    @Test func processTableReadsLineage() throws {
+        #if canImport(Darwin)
+        let mine = try #require(ProcessTable.lineage(getpid()))
+        let child = try ProcessGroupChild.spawn(executable: "/bin/sleep", arguments: ["sleep", "30"], environment: ["PATH": "/usr/bin:/bin"],
+                                                workingDirectory: try tempDir(), output: -1)
+        defer { child.signalGroup(SIGKILL); _ = child.finish() }
+        let ids = try #require(ProcessTable.lineage(child.pid))
+        #expect(ids.parent == mine.unique)
+        #expect(ids.unique != mine.unique)
+        #expect(ProcessTable.lineage(-5) == nil)
+        #else
+        #expect(ProcessTable.lineage(getpid()) == nil)
+        #endif
     }
 }
 

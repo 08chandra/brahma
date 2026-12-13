@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 // Grants widen one agent's (or a role's, an item's, the company's) sandbox: a Bash egress domain, a WebFetch domain, or a
 // read-only path. An agent asks with `request_access` (a `grant` ask); only the owner approves one (`Store.approveAccess`,
@@ -129,7 +130,7 @@ public enum Grants {
                     throw WorkError.invalid("a network_domain grant is one exact host name; ask for each host you need")
                 }
                 let base = String(domain.dropFirst(2))
-                if multiTenantSuffixes.contains(where: { base == $0 || base.hasSuffix("." + $0) }) {
+                if multiTenantSuffixes.contains(where: { base == $0 || PathBytes.hasSuffix(base, "." + $0) }) {
                     throw WorkError.invalid("\(domain) would cover names anyone can register; ask for exact host names")
                 }
             }
@@ -140,7 +141,7 @@ public enum Grants {
             return ref.key
         case .readPath:
             if SandboxPath.isUnsafe(value) { throw SandboxError.unsafePathCharacter(value) }
-            guard value.hasPrefix("/") else { throw WorkError.invalid("a read path must be absolute: \(Store.flat(value, max: 200))") }
+            guard PathBytes.isAbsolute(value) else { throw WorkError.invalid("a read path must be absolute: \(Store.flat(value, max: 200))") }
             let resolved = URL(fileURLWithPath: value, isDirectory: false).resolvedForSandbox
             guard isPinned(resolved.path) else {
                 throw WorkError.invalid("a read path must be an existing directory reached without a link: \(Store.flat(value, max: 200))")
@@ -192,7 +193,7 @@ public enum Grants {
         let agentRootName = SandboxEnvironment.defaultClaudeTmpRoot.lastPathComponent
         var current = ""
         var parentIsTmp = SandboxPath.identity("/") == tmp
-        for part in path.split(separator: "/") {
+        for part in PathBytes.components(path) {
             if parentIsTmp, part.lowercased().hasPrefix("claude") || part == agentRootName { return true }
             current += "/" + part
             parentIsTmp = SandboxPath.identity(current) == tmp
@@ -217,7 +218,7 @@ public enum Grants {
         guard grant.kind == .readPath else { return .ok }
         let value = grant.value
         var current = ""
-        for part in value.split(separator: "/") {
+        for part in PathBytes.components(value) {
             current += "/" + part
             switch SandboxPath.kind(current) {
             case .directory: continue

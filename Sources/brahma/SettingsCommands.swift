@@ -5,8 +5,10 @@ import BrahmaCore
 struct SettingsGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "settings", abstract: "Owner-wide settings: time zone, plan tier and weekly share.",
+        // Plan S final minors (11): the abstract is main's frozen text (SettingsCLITests); the hold is named after it.
+        discussion: "Also the hold on claude updates: 'brahma settings claude-updates hold|allow'.",
         subcommands: [TimeZoneSetting.self, Plan.self, Share.self, HotPaths.self, AutoMerge.self, AutoMergePaths.self, UltraShare.self,
-                      ModelPrice.self, ProviderPolicy.self, Pacing.self])
+                      ModelPrice.self, ProviderPolicy.self, Pacing.self, ClaudeUpdates.self])
 
     /// Plan X1 Ruling 7b: the owner-wide provider-policy switch. Off, no company runs a subscription turn (api-key turns and a
     /// fallback company's key turns go on). Showing refuses inside an agent turn; setting needs the owner shell.
@@ -146,6 +148,30 @@ extension SettingsGroup {
             let (store, _) = try openStore()
             let company = try store.companies().first
             for p in store.autoMergePaths(companyId: company?.id ?? "") { print(safe(p)) }
+        }
+    }
+
+    enum UpdateHold: String, ExpressibleByArgument, CaseIterable { case hold, allow }
+
+    /// Plan S Task S7c (addendum §7, B17): the hold on claude updates. Held, every `claude` Brahma starts carries
+    /// `DISABLE_AUTOUPDATER=1`, and no agent turn of any profile or concierge run starts on a CLI build without a sandbox canary
+    /// pass (the exempt diagnostic and zero-inference launches are listed in the spec's addendum §7, S7c fix round 2, m3).
+    struct ClaudeUpdates: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "claude-updates",
+            abstract: "Show or set the hold on claude updates: held, Brahma's claude processes never update the CLI themselves (a manual 'claude update' still works) and no agent or concierge turn runs on a claude build the sandbox canary has not passed.")
+        @Argument(help: "hold or allow; omit to show the current setting.") var value: UpdateHold?
+
+        func run() throws {
+            if let value {
+                try requireOwnerShell()
+                let (store, _) = try openStore()
+                try store.setHoldClaudeUpdates(value == .hold)
+            }
+            let (store, _) = try openStore()
+            let held: Bool
+            do { held = try store.holdClaudeUpdates() } catch { throw fail("could not read the hold on claude updates: \(error)") }
+            print("claude updates: \(held ? "held" : "allowed")")
         }
     }
 }

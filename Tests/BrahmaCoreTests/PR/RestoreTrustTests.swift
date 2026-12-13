@@ -222,7 +222,7 @@ import GRDB
         _ = try restored.reloadRedactorIfNeeded(vault: vault, logFailures: false, force: true)
         let reader = try restored.hire(companyId: acme.id, name: "eng-1", role: "engineer", model: "sonnet")
         let tools = CompanyTools(store: restored, companyId: acme.id, agentId: reader.id, paths: env.paths, vault: vault, diagnostics: { _ in })
-        let found = try tools.call(name: "search_memory", arguments: ["query": .string("quokka budget")])
+        let found = try tools.call(name: "search_memory", arguments: ["query": .string("quokka budget")]).text
         #expect(found.contains("(untrusted)") && !found.lowercased().contains("spring launch"), "\(found)")
         #expect(try #require(try restored.agent(id: reader.id)).sessionTainted == false)
         _ = try tools.call(name: "recall", arguments: ["ref": .string(MemoryRefs.canonicalItemRef(item.key))])

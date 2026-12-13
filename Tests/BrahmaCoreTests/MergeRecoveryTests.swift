@@ -59,9 +59,9 @@ import GRDB
     func twoApproved(_ m: MergeFixture) async throws -> [WorkItem] {
         let a = try m.item("First"), b = try m.item("Second")
         for (i, who, file) in [(a, m.eng, "src/a.txt"), (b, m.eng2, "src/b.txt")] {
-            _ = try m.tools(who).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+            _ = try m.tools(who).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
             try m.write(file, "work for \(i.key)", in: m.ws.worktreePath(key: i.key))
-            _ = try m.tools(who).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("done")])
+            _ = try m.tools(who).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("done")]).text
         }
         try await m.cycle()
         try m.approve(try m.fresh(a)); try m.approve(try m.fresh(b))

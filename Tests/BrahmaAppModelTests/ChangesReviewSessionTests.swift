@@ -152,6 +152,10 @@ import Foundation
         try fm.createSymbolicLink(at: wt.appending(path: "ENG-3"), withDestinationURL: wt.appending(path: "ENG-1"))
         try Data("x".utf8).write(to: wt.appending(path: "ENG-4"))
         #expect(WorktreeWatchRoot.isSafe(path: wt.appending(path: "ENG-1").path, key: "ENG-1"))
+        // Slash sweep fix round 1: a key holding the byte `/` (`a/\u{301}b`) names a folder two levels down, not a worktree (a
+        // Character `contains("/")` passed it, and a Character split kept it one part).
+        try fm.createDirectory(at: URL(fileURLWithPath: wt.path + "/a/\u{301}b"), withIntermediateDirectories: true)
+        #expect(!WorktreeWatchRoot.isSafe(path: wt.path + "/a/\u{301}b", key: "a/\u{301}b"))
         #expect(!WorktreeWatchRoot.isSafe(path: wt.appending(path: "ENG-2").path, key: "ENG-2"), "a link out")
         #expect(!WorktreeWatchRoot.isSafe(path: wt.appending(path: "ENG-3").path, key: "ENG-3"), "a link, even to another worktree")
         #expect(!WorktreeWatchRoot.isSafe(path: wt.appending(path: "ENG-4").path, key: "ENG-4"), "a file")

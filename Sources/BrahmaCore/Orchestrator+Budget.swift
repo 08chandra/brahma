@@ -224,7 +224,7 @@ extension Store {
     func releaseDoctorHeldAgents(now: Date) throws {
         try writer.write { db in
             for a in try Agent.filter(Column("state") == AgentState.blocked.rawValue).fetchAll(db) {
-                guard case .owner(let reason, _)? = a.blocker, reason.hasPrefix(Store.doctorHoldPrefix) else { continue }
+                guard case .owner(let reason, _)? = a.blocker, PathBytes.hasPrefix(reason, Store.doctorHoldPrefix) else { continue }
                 try Store.transition(db: db, agentId: a.id, to: a.paused ? .sleeping : .ready, now: now)
             }
         }
@@ -253,15 +253,16 @@ extension Orchestrator {
             attempt {
                 try EngineAlerts.raise(store: store, text: "Fast mode is not off for @\(agent.name) (\(fast)). Fast mode bills outside "
                                        + "your usage windows; check ~/.claude/settings.json, then run `brahma doctor`.",
-                                       now: now, reason: "fast-mode")
+                                       now: now, reason: "fast-mode", scope: .allCompanies(.cli))
             }
         }
         if !f.unexpectedModels.isEmpty {
             let models = f.unexpectedModels.joined(separator: ", ")
+            // The hold first, on its own (S4 fix round 1, M9): an alert that throws never skips it.
+            attempt { try store.holdForDoctor(agentId: agent.id, reason: "unexpected model \(models)", now: now) }
             attempt {
                 try EngineAlerts.raise(store: store, text: "A turn of @\(agent.name) billed an unexpected model (\(models)). Its next turn "
-                                       + "waits until `brahma doctor` passes again.", now: now, reason: "model")
-                try store.holdForDoctor(agentId: agent.id, reason: "unexpected model \(models)", now: now)
+                                       + "waits until `brahma doctor` passes again.", now: now, reason: "model", scope: .allCompanies(.cli))
             }
         }
         if !f.safetyFallbacks.isEmpty {

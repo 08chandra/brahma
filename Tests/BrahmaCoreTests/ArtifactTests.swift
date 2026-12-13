@@ -88,7 +88,7 @@ private func artifactFixture(_ name: String) throws -> URL {
 
         /// (ok, text) of one tool call.
         func publishTool(_ agent: Agent, _ args: [String: JSONValue]) -> (ok: Bool, text: String) {
-            do { return (true, try tools(agent).call(name: "publish_artifact", arguments: args)) } catch let e as ToolError {
+            do { return (true, try tools(agent).call(name: "publish_artifact", arguments: args).text) } catch let e as ToolError {
                 return (false, e.message)
             } catch { return (false, "\(error)") }
         }
@@ -97,6 +97,14 @@ private func artifactFixture(_ name: String) throws -> URL {
                      hooks: ArtifactPublishHooks = ArtifactPublishHooks()) throws -> Artifact {
             try store.publishArtifact(companyId: company.id, by: by, sourcePath: path, title: title, itemKey: item,
                                       baseDirectory: base ?? ws, now: Store.now(), hooks: hooks)
+        }
+
+        /// Plan S Task S11: the store's helper, with `progress` seeing `stageCopy`'s bytes as it copies them (the in-process
+        /// helper runs the real op code).
+        func useHelper(progress: @escaping StageCopyOp.Progress) {
+            var transport = WorktreeTestHelper.transport(workspaces: { [company.id: ws] })
+            transport.stageProgress = progress
+            store.useHelper(WorktreeTestHelper.client(transport))
         }
 
         /// The refusal message, or "published".
@@ -309,8 +317,10 @@ private func artifactFixture(_ name: String) throws -> URL {
         let me = Sender.agent(r.designer.id)
         let small = try r.write(String(repeating: "a", count: 4096), "grows.txt", in: wt)
         // The file grows past 50 MB while it is copied: the copy stops there and nothing is left.
-        let hooks = ArtifactPublishHooks(duringCopy: { _ in _ = truncate(small.path, 60 << 20) })
-        #expect(r.refusal(me, "grows.txt", base: wt, hooks: hooks) == "artifact files are limited to 50 MB")
+        let grows = small.path
+        r.useHelper(progress: { _ in _ = truncate(grows, 60 << 20) })
+        #expect(r.refusal(me, "grows.txt", base: wt) == "artifact files are limited to 50 MB")
+        r.useHelper(progress: { _ in })
         #expect(try r.count() == 0)
         #expect(r.stored().isEmpty, "\(r.stored())")
         // Already over before the copy.
@@ -436,7 +446,7 @@ private func artifactFixture(_ name: String) throws -> URL {
         // An agent of another company cannot publish into this one.
         #expect(r.refusal(.agent(spy.id), wt.appending(path: "x.html").path) == "not in your company")
         let tools = CompanyTools(store: r.store, companyId: r.company.id, agentId: spy.id)
-        do { _ = try tools.call(name: "publish_artifact", arguments: ["path": .string("x.html"), "title": .string("T")]); Issue.record("published") }
+        do { _ = try tools.call(name: "publish_artifact", arguments: ["path": .string("x.html"), "title": .string("T")]).text; Issue.record("published") }
         catch let e as ToolError { #expect(e.message == "this agent is not active in the company") }
         // Another company's item is not found here.
         #expect(r.refusal(.agent(r.designer.id), "x.html", item: betaItem.key, base: wt) == "no such work item")
@@ -579,10 +589,10 @@ private func artifactFixture(_ name: String) throws -> URL {
         try r.write("<h1>x</h1>", "site/index.html", in: wt)
         try r.write("body{}", "site/app.css", in: wt)
         try r.insertRow(number: 1, by: "owner", bytes: ArtifactPolicy.companyQuotaBytes - 5, ago: 86_400)
-        var copiedBytes: Int64 = 0
-        let hooks = ArtifactPublishHooks(duringCopy: { copiedBytes = $0 })
-        #expect(r.refusal(.agent(r.designer.id), "site", base: wt, hooks: hooks) == "this company's artifacts use 2.0 GB of 2 GB; delete old ones first")
-        #expect(copiedBytes == 0)
+        let copiedBytes = CanaryBox<Int64>(0)
+        r.useHelper(progress: { n in copiedBytes.value = n })
+        #expect(r.refusal(.agent(r.designer.id), "site", base: wt) == "this company's artifacts use 2.0 GB of 2 GB; delete old ones first")
+        #expect(copiedBytes.value == 0)
         #expect(r.stored().isEmpty)
     }
 
@@ -628,11 +638,15 @@ private func artifactFixture(_ name: String) throws -> URL {
         #expect(seen.contains { $0.ref == "AR-3" && $0.tainted })
     }
 
-    @Test func artifactsCLI() throws {
-        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
-        let home = owner.url
+    /// S11: the CLI's publish copies through the live helper (`stageCopy`), so this runs where the built helper can.
+    @Test(.enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"), .enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip))
+    func artifactsCLI() throws {
+        // A home the helper's sandbox may read (never the temp folder, which every helper profile denies).
+        let home = try Scratch.homeDir().resolvedForSandbox
+        try #require(try initOwnerKey(home: home) == 0, "brahma owner init failed under script")
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
+        store.useHelper(WorktreeTestHelper.client(for: store))   // the test's own publish below (the CLI runs the built helper)
         let company = try #require(try store.companies().first)
         let ws = URL(fileURLWithPath: company.workspacePath)
         let spec = ws.appending(path: "docs/spec.md")
@@ -690,5 +704,69 @@ private func artifactFixture(_ name: String) throws -> URL {
         let columns = try r.store.writer.read { db in try db.columns(in: "artifact").map(\.name) }
         #expect(Set(columns) == ["id", "companyId", "number", "title", "kind", "storedPath", "entryFile", "sourcePath",
                                  "publishedById", "itemId", "bytes", "createdAt", "tainted", "taintReason"])
+    }
+
+    // MARK: Plan S Task S11: publish_artifact through the engine route
+
+    /// The designer's live turn and its route; the store plays both sides (the engine's side never takes a route).
+    private func routed(_ r: Rig) throws -> QueuedEngineRoute {
+        let turn = try r.store.startTurn(agentId: r.designer.id, now: Store.now())
+        let token = try r.store.issueTurnCredential(turnId: turn.id)
+        return QueuedEngineRoute(store: r.store, companyId: r.company.id, agentId: r.designer.id, turnId: turn.id, token: token,
+                                 timeout: .seconds(20))
+    }
+
+    /// Arguments with taint fields a request could carry: the engine reads only path, title and item.
+    private struct ForgedPublishArgs: Encodable {
+        var path: String, title: String, item: String?
+        var tainted: Bool, taint: String?, taintReason: String?
+    }
+
+    /// The taint is the engine's, read at service time: a tainted session's request saying "untainted" publishes tainted, and
+    /// a clean session's request saying "tainted" publishes clean.
+    @Test func taintFromEngineNotRequest() throws {
+        let r = try Rig()
+        let (_, wt) = try r.lease(r.designer)
+        try r.write("<h1>a</h1>", "a.html", in: wt)
+        try r.write("<h1>b</h1>", "b.html", in: wt)
+        try r.store.markTainted(agentId: r.designer.id, source: "WebFetch")
+        let route = try routed(r)
+        let tainted = try EngineRequestTests.Pump.around(r.store) {
+            try route.call(.publishArtifact, ForgedPublishArgs(path: "a.html", title: "A", item: nil, tainted: false, taint: nil, taintReason: nil),
+                           as: EnginePublishResult.self)
+        }
+        #expect(try #require(try r.store.artifact(companyId: r.company.id, number: tainted.number)).tainted)
+        try r.clearTaint(r.designer)
+        let clean = try EngineRequestTests.Pump.around(r.store) {
+            try route.call(.publishArtifact, ForgedPublishArgs(path: "b.html", title: "B", item: nil, tainted: true, taint: "WebFetch",
+                                                               taintReason: "forged"), as: EnginePublishResult.self)
+        }
+        let b = try #require(try r.store.artifact(companyId: r.company.id, number: clean.number))
+        #expect(!b.tainted && b.taintReason == nil)
+    }
+
+    /// Within one turn the same request over the same bytes publishes once (the earlier artifact is the answer); changed bytes
+    /// or another turn publish anew. The MCP tool goes through the route when one is set, and refuses a path with `..`.
+    @Test func publishDedupedWithinTurn() throws {
+        let r = try Rig()
+        let (_, wt) = try r.lease(r.designer)
+        try r.write("<h1>one</h1>", "page.html", in: wt)
+        let route = try routed(r)
+        r.store.useEngineRoute(route)
+        let (first, second, escape) = EngineRequestTests.Pump.around(r.store) {
+            (r.publishTool(r.designer, ["path": .string("page.html"), "title": .string("Page")]),
+             r.publishTool(r.designer, ["path": .string("page.html"), "title": .string("Page")]),
+             r.publishTool(r.designer, ["path": .string("../x.html"), "title": .string("Page")]))
+        }
+        #expect(first.ok && second.ok && first.text == second.text, "\(first) \(second)")
+        #expect(try r.store.artifacts(companyId: r.company.id).count == 1)
+        #expect(!escape.ok, "\(escape)")
+        try r.write("<h1>two</h1>", "page.html", in: wt)
+        let changed = EngineRequestTests.Pump.around(r.store) { r.publishTool(r.designer, ["path": .string("page.html"), "title": .string("Page")]) }
+        #expect(changed.ok && changed.text != first.text, "\(changed)")
+        r.store.useEngineRoute(try routed(r))
+        let nextTurn = EngineRequestTests.Pump.around(r.store) { r.publishTool(r.designer, ["path": .string("page.html"), "title": .string("Page")]) }
+        #expect(nextTurn.ok && nextTurn.text != changed.text, "\(nextTurn)")
+        #expect(try r.store.artifacts(companyId: r.company.id).count == 3)
     }
 }

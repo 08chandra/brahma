@@ -88,7 +88,7 @@ import BrahmaKeychain
         }
 
         func recall(_ a: Agent, _ ref: String) -> String {
-            do { return try tools(a).call(name: "recall", arguments: ["ref": .string(ref)]) } catch let e as ToolError {
+            do { return try tools(a).call(name: "recall", arguments: ["ref": .string(ref)]).text } catch let e as ToolError {
                 return "refused: \(e.message)"
             } catch { return "error: \(error)" }
         }
@@ -396,7 +396,7 @@ import BrahmaKeychain
         try w.store.addLink(companyId: w.company.id, url: "https://wiki.example.com/acquisition-target", drop: try w.drop(.item(id: i.id)),
                             contentVault: w.contentVault, owner: .test)
         // A company agent outside the reader set reads the item.
-        let shown = try w.tools(w.eng3).call(name: "show_work_item", arguments: ["key": .string(i.key)])
+        let shown = try w.tools(w.eng3).call(name: "show_work_item", arguments: ["key": .string(i.key)]).text
         #expect(shown.contains("[file F-1]") && shown.contains("[link F-4]"), "\(shown)")
         for leak in ["HERONSWAN", "PIPIT", "list.md", "acquisition-target", "wiki.example.com", "markdown", "B ·", ".brahma/resources"] {
             #expect(!shown.contains(leak), "\(leak) in \(shown)")

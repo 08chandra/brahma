@@ -86,6 +86,8 @@ struct World {
         let root = try tempDir()
         let worldPaths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         paths = worldPaths
+        // An in-memory store has no data home: the world's paths name its extension staging area.
+        if self.store.dataHome == nil { self.store.inMemoryExtensionStaging.url = worldPaths.extensionsDir.staging }
         userHome = root.appending(path: "user")
         try FileManager.default.createDirectory(at: userHome, withIntermediateDirectories: true)
         orchestrator = Orchestrator(store: self.store, runner: runner ?? fake, paths: paths, config: config,
@@ -118,6 +120,7 @@ struct World {
     /// companies) has its own tests (`SandboxTurnTests`).
     func company(_ name: String, mode: UsageMode = .low, profile: PermissionProfile = .workspace) throws -> Company {
         var c = try store.createCompany(name: name, goal: "Ship it", workspacesRoot: paths.workspaces)
+        TestCompanyWorkspaces.shared.add(URL(fileURLWithPath: c.workspacePath, isDirectory: true), id: c.id)
         c.usageMode = mode
         try store.updateCompany(c)
         if profile != c.permissionProfile {

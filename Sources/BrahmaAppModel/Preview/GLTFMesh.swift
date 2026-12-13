@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaCore
 
 /// Why a glTF asset is not shown.
 public enum GLTFError: Error, Equatable, Sendable {
@@ -117,7 +118,7 @@ public struct GLTFMesh: Equatable, Sendable {
     static func siblingName(_ uri: String) -> String? {
         guard let name = uri.removingPercentEncoding, !name.isEmpty, name.utf8.count <= 255,
               name != ".", name != "..", !name.hasPrefix("."),
-              !name.contains(where: { $0 == "/" || $0 == "\\" || $0 == ":" || $0.asciiValue.map({ $0 < 0x20 || $0 == 0x7F }) == true })
+              !PathBytes.hasSlash(name), !name.contains(where: { $0 == "\\" || $0 == ":" || $0.asciiValue.map({ $0 < 0x20 || $0 == 0x7F }) == true })
         else { return nil }
         return name
     }

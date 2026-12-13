@@ -273,7 +273,7 @@ public struct MemoryIndex: Sendable {
                         for (i, s) in KBMarkdown.sections(page.body, page: nil).enumerated() { order[s.slug] = i }
                         pageTitle = page.title
                     }
-                    func position(_ doc: StoredDoc) -> Int { order[String(doc.ref.dropFirst(canonical.count + 1))] ?? Int.max }
+                    func position(_ doc: StoredDoc) -> Int { PathBytes.dropping(doc.ref, prefix: canonical).map { String($0.dropFirst()) }.flatMap { order[$0] } ?? Int.max }
                     let sections = full.sorted { (position($0), $0.id) < (position($1), $1.id) }
                     let text = sections.map(\.body).joined(separator: "\n\n")
                     var hit = newest.hit(level: .full, score: 0)

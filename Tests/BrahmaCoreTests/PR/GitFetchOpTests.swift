@@ -280,7 +280,7 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
         func listing() -> Set<String> {
             Set((FileManager.default.enumerator(atPath: objects.path)?.allObjects as? [String]) ?? [])
         }
-        let before = listing(), bytes = EngineFiles.treeBytes(objects)
+        let before = listing(), bytes = try EngineFiles.treeBytes(objects)
         var fetch = GitFetch(runner: LivePushRunner(), tempRoot: try tempDir())
         fetch.loopbackRemote = server.base
         fetch.maxGrowth = 256 << 10
@@ -288,7 +288,7 @@ final class RecordingFetchRunner: GitPushRunning, @unchecked Sendable {
             let outcome = try fetch.run(Self.request(fx), token: try #require(TokenHandle(value: token)))
             guard case .overCap = outcome else { Issue.record("round \(round): \(outcome)"); return }
             #expect(listing() == before, "round \(round): \(listing().subtracting(before))")
-            #expect(EngineFiles.treeBytes(objects) == bytes)
+            #expect(try EngineFiles.treeBytes(objects) == bytes)
             #expect(try fx.git(["for-each-ref", "refs/brahma/"]).isEmpty, "no engine ref moved")
         }
         // The temporary repository a crashed fetch left: swept by the next one (this engine's names only).

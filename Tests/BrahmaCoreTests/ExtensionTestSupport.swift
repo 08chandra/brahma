@@ -92,7 +92,7 @@ struct ExtWorld {
     var ws: URL { URL(fileURLWithPath: company.workspacePath, isDirectory: false) }
 
     func stage(_ fixture: PluginFixture) async throws -> StagedExtension {
-        try await ExtensionImporter.stage(source: .folder(fixture.root), paths: paths, sandbox: RecordingRunner())
+        try await ExtensionImporter.stage(source: .folder(fixture.root), paths: paths, helper: nil)
     }
 
     func propose(_ fixture: PluginFixture, roles: [String] = ["engineer"], claude: ClaudeCheck? = nil) async throws -> Ask {
@@ -136,13 +136,14 @@ struct ExtWorld {
 
 /// Runs the command unsandboxed (tests only) and records what the validator asked for.
 final class RecordingRunner: SandboxedRunner, @unchecked Sendable {
-    struct Call { var command: String; var cwd: URL; var environment: [String: String]; var policy: SandboxPolicy }
+    struct Call { var command: String; var cwd: URL; var environment: [String: String]; var policy: ValidatedPolicy }
+    func policyBaseline() -> SandboxBaseline { SandboxBaseline.owner() }
     private let lock = NSLock()
     private var _calls: [Call] = []
     var calls: [Call] { lock.withLock { _calls } }
 
     func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-             policy: SandboxPolicy) async -> CheckOutcome {
+             policy: ValidatedPolicy) async -> CheckOutcome {
         lock.withLock { _calls.append(Call(command: command, cwd: cwd, environment: environment, policy: policy)) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -158,17 +159,17 @@ final class RecordingRunner: SandboxedRunner, @unchecked Sendable {
         return CheckOutcome(exitCode: p.terminationStatus, timedOut: false, tail: String(decoding: data, as: UTF8.self))
     }
 
-    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: SandboxPolicy) throws -> any SandboxedProcess {
+    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: ValidatedPolicy) throws -> any SandboxedProcess {
         throw SandboxError.unavailable
     }
 
     /// Final wave B1, Ruling 39: the programs run as themselves (no shell), unsandboxed (tests only), with the output cap.
-    struct ProgramCall { var arguments: [String]; var policy: SandboxPolicy; var stdoutCap: Int }
+    struct ProgramCall { var arguments: [String]; var policy: ValidatedPolicy; var stdoutCap: Int }
     private var _programCalls: [ProgramCall] = []
     var programCalls: [ProgramCall] { lock.withLock { _programCalls } }
 
     func runProgramBlocking(arguments: [String], cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-                            stdoutURL: URL, stdoutCap: Int, policy: SandboxPolicy) -> CheckOutcome {
+                            stdoutURL: URL, stdoutCap: Int, policy: ValidatedPolicy) -> CheckOutcome {
         lock.withLock { _programCalls.append(ProgramCall(arguments: arguments, policy: policy, stdoutCap: stdoutCap)) }
         guard let program = arguments.first else { return CheckOutcome(exitCode: nil, timedOut: false, tail: "no program") }
         let p = Process()

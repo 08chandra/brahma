@@ -70,7 +70,7 @@ import Testing
                                  quotas: ModeQuotas(posts: 10, itemsCreated: 3, comments: 20, highRisk: 0))
         #expect(throws: ToolError.self) {
             try tools.call(name: "request_mode", arguments: ["key": .string(item.key), "mode": .string("deep"),
-                                                             "reason": .string("x"), "request_id": .string("h1")])
+                                                             "reason": .string("x"), "request_id": .string("h1")]).text
         }
         #expect(try r.store.workItem(id: item.id)?.rungFloor == 0)
     }
