@@ -79,7 +79,7 @@ import Foundation
     @Test func createCompanyRefusesAnExistingFolder() throws {
         let dir = try tempDir()
         let ws = dir.appending(path: "ws")
-        let store = try Store(path: dir.appending(path: "db.sqlite").path, migrations: .apply)
+        let store = try Store(path: try tempDir().appending(path: "db.sqlite").path, migrations: .apply)
         _ = try checkout(ws.appending(path: "acme"))
         try Data("keep\n".utf8).write(to: ws.appending(path: "acme/README"))
         #expect { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: ws) } throws: { error in
@@ -134,7 +134,7 @@ import Foundation
     @Test func createCompanyRefusesCheckoutRootAndCreatesNothing() throws {
         let dir = try tempDir()
         let repo = try checkout(dir.appending(path: "brahma"))
-        let store = try Store(path: dir.appending(path: "db.sqlite").path, migrations: .apply)
+        let store = try Store(path: try tempDir().appending(path: "db.sqlite").path, migrations: .apply)
         #expect(throws: SourceTreeError.self) { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: repo) }
         #expect(!FileManager.default.fileExists(atPath: repo.appending(path: "acme").path))
         #expect(try store.companies().isEmpty)
@@ -242,8 +242,26 @@ import Foundation
         try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
         let fx = try GitFixture(files: ["a.txt": "a\n"])
         try FileManager.default.createSymbolicLink(at: ws.appending(path: "acme"), withDestinationURL: fx.root)
-        let store = try Store(path: dir.appending(path: "db.sqlite").path, migrations: .apply)
+        let store = try Store(path: try tempDir().appending(path: "db.sqlite").path, migrations: .apply)
         #expect(throws: WorkspaceFolderExists.self) { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: ws) }
+    }
+
+    /// Plan S combine (should-fix 9): `createCompany` judges the workspaces root first, on its owner-canonical spelling,
+    /// before the root is made: a root reached through the owner's link into a source checkout is refused, and nothing is
+    /// created inside the checkout (no row either).
+    @Test func createCompanyJudgesTheCanonicalRootBeforeMakingIt() throws {
+        let dir = try tempDir()
+        let source = try checkout(dir.appending(path: "src"))
+        let link = dir.appending(path: "link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: source)
+        let root = link.appending(path: "companies/ws")
+        #expect(BrahmaPaths.ownerCanonical(root).path.hasSuffix("/src/companies/ws"), "\(BrahmaPaths.ownerCanonical(root).path)")
+        let store = try Store(path: try tempDir().appending(path: "db.sqlite").path, migrations: .apply)
+        #expect(throws: SourceTreeError.self) { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: root) }
+        #expect(!FileManager.default.fileExists(atPath: source.appending(path: "companies").path), "nothing was made in the checkout")
+        #expect(try store.companies().isEmpty)
+        // Judged before the name: a bad name over a refused root is refused for the root.
+        #expect(throws: SourceTreeError.self) { try store.createCompany(name: String(repeating: "x", count: 10_000), goal: "g", workspacesRoot: root) }
     }
 
     /// The attributes marker counts only when it is the engine's override, whole.

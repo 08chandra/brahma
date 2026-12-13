@@ -82,19 +82,24 @@ public struct BrahmaPaths: Sendable, Equatable {
     /// its nearest existing ancestor canonical with the missing parts appended as spelled, which is the path
     /// `createCompany`'s realpath gives once it has made it, so `workspaces` matches the stored rows from the first start.
     public func ownerCanonical() -> BrahmaPaths {
-        var existing = workspaces.standardizedFileURL
+        BrahmaPaths(home: home, workspaces: Self.ownerCanonical(workspaces))
+    }
+
+    /// `ownerCanonical`'s spelling of one folder that may not exist yet: its deepest existing ancestor canonical (realpath),
+    /// the missing tail appended as given; `folder` itself when an ancestor cannot be judged or resolved.
+    public static func ownerCanonical(_ folder: URL) -> URL {
+        var existing = folder.standardizedFileURL
         var tail: [String] = []
         // Only `ENOENT` is missing: a part `lstat` cannot judge (`EACCES` under a directory the owner cannot search) keeps
         // the configured paths, as an unresolvable ancestor does, never a canonical spelling guessed past it.
         while !PathBytes.equal(existing.path, "/") {
-            guard let kind = SandboxPath.judgedKind(existing.path) else { return self }
+            guard let kind = SandboxPath.judgedKind(existing.path) else { return folder }
             guard kind == .missing else { break }
             tail.insert(existing.lastPathComponent, at: 0)
             existing = existing.deletingLastPathComponent()
         }
-        guard let real = SandboxPath.canonical(existing.path) else { return self }
-        let url = tail.reduce(URL(fileURLWithPath: real, isDirectory: true)) { $0.appending(path: $1, directoryHint: .isDirectory) }
-        return BrahmaPaths(home: home, workspaces: url)
+        guard let real = SandboxPath.canonical(existing.path) else { return folder }
+        return tail.reduce(URL(fileURLWithPath: real, isDirectory: true)) { $0.appending(path: $1, directoryHint: .isDirectory) }
     }
 
     /// The paths an owner command opens with (the CLI's `openStore`): `ownerCanonical()` unless `environment` carries any

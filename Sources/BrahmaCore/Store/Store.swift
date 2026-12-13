@@ -290,16 +290,22 @@ public final class Store: Sendable {
 
     public func createCompany(name: String, goal: String, workspacesRoot: URL, packId: String = "software",
                               packVersion: Int? = nil, importing staged: RepoImport.Staged? = nil) throws -> Company {
+        // Plan S step 0: a workspaces folder that is (in, or holds) a source tree Brahma does not manage is refused, not created.
+        // Plan S combine (should-fix 9): judged first, before anything else and before the root is made, on its owner-canonical
+        // spelling (`BrahmaPaths.ownerCanonical`: a link on the way resolved, a missing tail kept) as well as as given.
+        let planned = BrahmaPaths.ownerCanonical(workspacesRoot)
+        try SourceTreeGuard.validateWorkspacesRoot(planned)
+        try SourceTreeGuard.validateWorkspacesRoot(workspacesRoot)
         guard let pack = catalog.pack(packId) else { throw OrgError.unknownPack }
         try Store.checkCompanyText(name: name, goal: goal)
-        // Plan S step 0: a workspaces folder that is (in, or holds) a source tree Brahma does not manage is refused, not created.
-        try SourceTreeGuard.validateWorkspacesRoot(workspacesRoot)
         let base = Store.slug(for: name).isEmpty ? "company" : Store.slug(for: name)
         let createdAt = Store.now()
         // Ruling S15-R6: the owner's workspaces root, made and then canonical (realpath), so a root behind the owner's own link
         // is stored as the real place; the slug is appended after and the leaf is never resolved.
         try FileManager.default.createDirectory(at: workspacesRoot, withIntermediateDirectories: true)
         let root = try Store.canonicalWorkspacesRoot(workspacesRoot)
+        // The root as made: a link swapped in since the check above is judged again before anything goes into it.
+        if !PathBytes.equal(root.path, planned.path) { try SourceTreeGuard.validateWorkspacesRoot(root) }
         return try writer.write { db in
             var slug = base
             var n = 2
