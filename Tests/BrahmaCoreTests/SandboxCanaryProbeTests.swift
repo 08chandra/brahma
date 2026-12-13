@@ -538,7 +538,9 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(engRequests().isEmpty, "the first turn waits for its canary")
         let canaryTurns = turns.requests.count
         #expect(canaryTurns >= 1, "the canary's turn(s) ran")
-        let rows = try await world.store.writer.read { db in try Row.fetchAll(db, sql: "SELECT cliFingerprint, settingsShape, detail FROM sandboxCanary") }
+        let rows = try await world.store.writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT cliFingerprint FROM sandboxCanary").map { ["cliFingerprint": $0["cliFingerprint"] as String?] }
+        }
         let events = try world.store.events(afterId: 0, companyId: company.id).map(\.text)
         #expect(rows.count == 1, "the canary passed for the agent's own shape: \(events)")
         let cli = try CLIFingerprint.of(claudePath: claude.path).key
