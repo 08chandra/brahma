@@ -40,10 +40,10 @@ public enum HelperServer {
     }
 
     /// `handle`, with `loopbackHTTP`'s sender and `httpsProbe`'s curl runner given (the in-process test transport answers
-    /// from a script; the helper sends and runs curl).
+    /// from a script; the helper sends and runs curl), and `stageCopy`'s progress seam (tests only; nil in the helper).
     static func handle(_ input: Data, op name: String, callDir expected: String?,
                        loopback: (LoopbackRequest, UInt16) -> LoopbackResponse,
-                       curl: HTTPSProbeOp.Runner = HTTPSProbeOp.live) -> Data {
+                       curl: HTTPSProbeOp.Runner = HTTPSProbeOp.live, stageProgress: StageCopyOp.Progress? = nil) -> Data {
         guard input.count <= HelperLimits.requestBytes else {
             return refusal(HelperRefusal.tooLarge, "the request is over \(HelperLimits.requestBytes) bytes")
         }
@@ -123,7 +123,12 @@ public enum HelperServer {
             let (result, files) = WorktreeCommitOp.run(request.args, git: git, callDir: request.callDir)
             return respond(result, files: files)
         case .stageCopy:
-            return refusal(HelperRefusal.notImplemented, "\(op.rawValue) is not implemented by this helper yet")
+            let request: HelperRequest<StageCopyArgs>
+            do { request = try JSONDecoder().decode(HelperRequest<StageCopyArgs>.self, from: input) } catch {
+                return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
+            }
+            let (result, files) = StageCopyOp.run(request.args, callDir: request.callDir, progress: stageProgress)
+            return respond(result, files: files)
         }
     }
 

@@ -57,7 +57,7 @@ public struct BackendAdapter: PreviewAdapter {
         if !c.surface.smoke.isEmpty {
             guard let base = Self.origin(resolvedURL: resolved, port: c.port) else {
                 notes.append(Self.ownPortOnly)
-                if let refusal = Self.copyOpenAPI(c) { notes.append(refusal) }
+                if let refusal = await Self.copyOpenAPI(c, helper: deps.helper) { notes.append(refusal) }
                 update.message = notes.joined(separator: "; ")
                 return update
             }
@@ -66,7 +66,7 @@ public struct BackendAdapter: PreviewAdapter {
             update.smokeResults = results
             notes.append(Self.summary(results))
         }
-        if let refusal = Self.copyOpenAPI(c) { notes.append(refusal) }
+        if let refusal = await Self.copyOpenAPI(c, helper: deps.helper) { notes.append(refusal) }
         update.message = notes.isEmpty ? nil : notes.joined(separator: "; ")
         return update
     }
@@ -183,12 +183,14 @@ public struct BackendAdapter: PreviewAdapter {
     /// Copies the surface's OpenAPI file to `EngineLayout.previewOpenAPI(name:)`; the refusal message when it cannot (and then
     /// no copy is left), nil when it was copied or the surface has none.
     ///
-    /// The path is resolved (`realpath`) and must lie inside the resolved run. The file is then read by a descriptor walk
-    /// from the resolved run, every part opened with `O_NOFOLLOW` (`EngineFiles.readNoFollow`), and checked on the opened
-    /// descriptor (a regular file, one link, this user's), at most `openapiMaxBytes + 1` bytes: a part swapped for a link
-    /// between the check and the read is refused, never followed. The copy is written by the engine (`EngineFiles.replace`,
-    /// atomic, never through a link) and scrubbed with the context's redactor (removed when it cannot be).
-    static func copyOpenAPI(_ c: PreviewContext) -> String? {
+    /// The path is resolved and must lie inside the resolved run; it is then a verified file `Place` there (a link on the way
+    /// or at it, or anything but a regular file, refuses). Plan S Task S11: the bytes are read by the helper's `stageCopy`
+    /// (`.openapi`: regular, one link, at most `openapiMaxBytes`, opened without following a link), whose one readable place
+    /// is that file. The run is an engine-made export of the commit under the data home, outside every agent's reach, so the
+    /// call's subject is the engine (its places only: the file). The engine reads the quiescent copy (size and SHA-256 as
+    /// listed), writes its own (`EngineFiles.replace`, atomic, never through a link) and scrubs it with the context's
+    /// redactor (removed when it cannot be).
+    static func copyOpenAPI(_ c: PreviewContext, helper: HelperClient) async -> String? {
         let name = c.surface.name
         let logs = ".brahma/preview/logs"
         let copyName = c.layout.previewOpenAPI(name: name).lastPathComponent
@@ -199,11 +201,27 @@ public struct BackendAdapter: PreviewAdapter {
             return openapiRefusal
         }
         guard let relative = c.surface.openapiPath else { return nil }
-        guard PreviewSurface.isRelativePath(relative), let run = realpath(c.run.path),
-              let real = realpath(c.run.appending(path: relative).path), real.hasPrefix(run + "/") else { return refuse() }
-        guard let data = EngineFiles.readNoFollow(URL(fileURLWithPath: real), under: URL(fileURLWithPath: run, isDirectory: true),
-                                                  limit: openapiMaxBytes + 1),
-              data.count <= openapiMaxBytes else { return refuse() }
+        let run = SandboxPath.resolve(c.run.path)
+        let real = SandboxPath.resolve(c.run.appending(path: relative).path)
+        guard PreviewSurface.isRelativePath(relative), real.hasPrefix(run + "/") else { return refuse() }
+        let place: Place
+        do { place = try Place.verify(URL(fileURLWithPath: real), kind: .file, under: URL(fileURLWithPath: run, isDirectory: true)) } catch {
+            return refuse()
+        }
+        let args = StageCopyArgs(source: place.resolvedPath, mode: .openapi, ext: "", entry: "openapi.json", remainingQuota: 0)
+        let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
+        let data: Data
+        do throws(HelperError) {
+            let reply: HelperReply<StageCopyResult> = try await helper.run(.stageCopy, args: args, principals: engine,
+                                                                           places: HelperTargets(targets: [place]), network: .none)
+            defer { reply.finish() }
+            guard reply.files.count == 1, let file = reply.files.first, file.name == args.entry, file.size <= openapiMaxBytes else {
+                return refuse()
+            }
+            data = try reply.read(file, limit: openapiMaxBytes)
+        } catch {
+            return refuse()
+        }
         do {
             _ = try EngineFiles.directory(workspace: c.layout.workspace, logs)
             try EngineFiles.replace(data, workspace: c.layout.workspace, dir: logs, name: copyName)
@@ -213,8 +231,12 @@ public struct BackendAdapter: PreviewAdapter {
         // Scrubbed like every engine-kept output; when it cannot be, the copy is gone (`seal` removed it). A redaction that
         // took it over the limit the app accepts removes it too.
         guard CLIAdapter.seal(c.layout.previewOpenAPI(name: name), redactor: c.redactor, cap: .max).kept else { return openapiWithheld }
-        var st = stat()
-        guard lstat(c.layout.previewOpenAPI(name: name).path, &st) == 0, Int(st.st_size) <= openapiMaxBytes else { return refuse() }
+        do {
+            guard let kept = try EngineFiles.read(workspace: c.layout.workspace, dir: logs, name: copyName, limit: openapiMaxBytes + 1),
+                  kept.count <= openapiMaxBytes else { return refuse() }
+        } catch {
+            return refuse()
+        }
         return nil
     }
 
@@ -222,15 +244,5 @@ public struct BackendAdapter: PreviewAdapter {
     static func removeOpenAPICopy(_ c: PreviewContext) {
         try? EngineFiles.remove(workspace: c.layout.workspace, dir: ".brahma/preview/logs",
                                 name: c.layout.previewOpenAPI(name: c.surface.name).lastPathComponent)
-    }
-
-    private static func realpath(_ path: String) -> String? {
-        #if canImport(Darwin)
-        guard let p = Darwin.realpath(path, nil) else { return nil }
-        #else
-        guard let p = Glibc.realpath(path, nil) else { return nil }
-        #endif
-        defer { free(p) }
-        return String(cString: p)
     }
 }

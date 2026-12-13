@@ -26,6 +26,10 @@ struct InProcessHelperTransport: HelperTransport {
     var curl: HTTPSProbeOp.Runner?
     /// Sees each `httpsProbe` call's args (one call per smoke round).
     var onHTTPS: (@Sendable (HTTPSProbeArgs) -> Void)?
+    /// Plan S Task S11: sees `stageCopy`'s bytes counted so far after each chunk it copies (nil: none).
+    var stageProgress: StageCopyOp.Progress?
+    /// Plan S Task S11: rewrites a reply before the client sees it (a forged manifest or kind); nil: the op's own.
+    var forge: (@Sendable (HelperOp, Data, URL) -> Data)?
     /// The egress proxy port it reports for any allow-list (nil: none, `.unavailable`).
     var proxyPort: UInt16? = 47_998
 
@@ -46,8 +50,9 @@ struct InProcessHelperTransport: HelperTransport {
         if let loopbackArgs = args as? LoopbackHTTPArgs { onLoopback?(loopbackArgs) }
         if let httpsArgs = args as? HTTPSProbeArgs { onHTTPS?(httpsArgs) }
         let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
-        let response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,
-                                           curl: curl ?? HTTPSProbeOp.live)
+        var response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,
+                                           curl: curl ?? HTTPSProbeOp.live, stageProgress: stageProgress)
+        if let forge { response = forge(op, response, callDir) }
         return try HelperWire.reply(response)
     }
 
@@ -58,8 +63,9 @@ struct InProcessHelperTransport: HelperTransport {
         onGit?(git)
         defer { onReturn?(op) }
         let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
-        let response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,
-                                           curl: curl ?? HTTPSProbeOp.live)
+        var response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,
+                                           curl: curl ?? HTTPSProbeOp.live, stageProgress: stageProgress)
+        if let forge { response = forge(op, response, callDir) }
         return try HelperWire.reply(response)
     }
 

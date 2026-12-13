@@ -107,10 +107,12 @@ public struct HelperRefusal: Codable, Sendable, Equatable, CustomStringConvertib
     /// its bytes would only ever compare against its pointer. Refused, never reported as modified.
     public static let lfsUnsupported = "lfsUnsupported"
     /// Every code a helper may send. S9–S12, S9b and S10b add their ops' codes here as they implement them.
-    public static let known: Set<String> = [notImplemented, badRequest, badVersion, tooLarge, badPath, responseTooLarge, badGit,
+    public static let known: Set<String> = Set<String>([notImplemented, badRequest, badVersion, tooLarge, badPath, responseTooLarge, badGit,
                                             policy, limits, notInPlace, tooManyChanges, gitFailed, timedOut, lfsUnsupported,
                                             // S12: `extractText`'s archive refusals (each one of C2a's texts in the engine).
-                                            ExtractTextOp.expands, ExtractTextOp.unsafe, ExtractTextOp.unreadable, ExtractTextOp.tooLong]
+                                            ExtractTextOp.expands, ExtractTextOp.unsafe, ExtractTextOp.unreadable, ExtractTextOp.tooLong])
+        // S11: `stageCopy`'s refusals (each one of 4a's texts in the engine).
+        .union(StageCopyOp.codes)
 }
 
 /// An op's result or its refusal.

@@ -101,8 +101,13 @@ enum SafetyLint {
             // S10: live worktree reads are the helper's; `Changes/` holds no descriptor, file API or walk, and the walker
             // (`Refs/WorktreeListing.swift`) is gone. `Refs/` keeps its committed-object and `SafeFS` reads until S11/S12
             // (`dirWalk` there: only `Purge`'s), so its counts are baseline-bounded (lowered here).
-            case .descriptor, .fileAPI: return ["Sources/BrahmaCore/Changes/", "Sources/BrahmaCore/Refs/WorktreeDiffs.swift"]
+            // S11: the artifact copy and the OpenAPI copy are the helper's (`stageCopy`): the publish and the backend adapter
+            // open no agent file, use no file API and walk no folder (the engine's own staging folder lives in
+            // `Store/ArtifactStaging.swift`). `Preview/`'s other adapters keep their app-bundle and log-file opens (baseline).
+            case .descriptor, .fileAPI: return ["Sources/BrahmaCore/Changes/", "Sources/BrahmaCore/Refs/WorktreeDiffs.swift",
+                                                "Sources/BrahmaCore/Store/Store+Artifacts.swift", "Sources/BrahmaCore/Preview/BackendAdapter.swift"]
             case .dirWalk: return ["Sources/BrahmaCore/Changes/", "Sources/BrahmaCore/Refs/WorktreeDiffs.swift",
+                                   "Sources/BrahmaCore/Store/Store+Artifacts.swift", "Sources/BrahmaCore/Preview/BackendAdapter.swift",
                                    "Sources/BrahmaCore/Refs/SafeGit.swift", "Sources/BrahmaCore/Refs/RefResolver.swift",
                                    "Sources/BrahmaCore/Refs/OpenRef.swift"]
             case .turnScope:

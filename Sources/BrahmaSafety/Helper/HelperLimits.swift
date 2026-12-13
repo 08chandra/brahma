@@ -86,6 +86,14 @@ public enum HelperLimits {
         public static let maxListingBytes = 8 << 20
     }
 
+    /// `stageCopy` (Plan S Task S11, spec §6.4.4): a folder walk visits at most 2000 entries, 32 levels deep; an OpenAPI file
+    /// is at most 2 MiB (`BackendAdapter.openapiMaxBytes`, pinned equal by a test). 4a's `ArtifactPolicy` caps the rest.
+    public enum StageCopy {
+        public static let maxEntries = 2000
+        public static let maxDepth = 32
+        public static let openapiBytes = 2_097_152
+    }
+
     /// The limits of `op` (spec §6.4.4's time column). S8 owns `selftest`'s; the rest are the spec's values, which the task
     /// implementing each op (S9–S12, S9b, S10b) re-pins with its caps.
     public static func forOp(_ op: HelperOp) -> Op {
@@ -97,7 +105,8 @@ public enum HelperLimits {
         // 30 s to spare (310 s), so the wall never ends a round that is within its own bounds.
         case .httpsProbe:
             return Op(wall: HTTPSProbeOp.requestWorstCase * LoopbackHTTP.maxRequests + .seconds(30), fileSize: 8 * mebibyte)
-        case .stageCopy: return Op(wall: .seconds(60), fileSize: 200 * mebibyte)
+        // S11: FSIZE is the largest per-kind artifact cap (a video's, `ArtifactPolicy.maxVideoBytes`).
+        case .stageCopy: return Op(wall: .seconds(60), fileSize: Int64(ArtifactPolicy.maxVideoBytes))
         case .extractText: return Op(wall: .seconds(30), fileSize: 200 * mebibyte)
         case .selftest: return Op(wall: .seconds(5), fileSize: 1 * mebibyte)
         }
@@ -119,4 +128,6 @@ public enum HelperBudgets {
     public static let worktreeStatus10k: Duration = .milliseconds(150)
     /// `worktreeCommit` of a 10 000-file worktree with a few changes, p95 (Plan S Task S10b; spec §9.2: ≤ 600 ms).
     public static let worktreeCommit10k: Duration = .milliseconds(600)
+    /// `stageCopy` of a 20 MB file, copied, hashed and handed back, p95 (Plan S Task S11; spec §9.2: ≤ 400 ms).
+    public static let stageCopy20MB: Duration = .milliseconds(400)
 }

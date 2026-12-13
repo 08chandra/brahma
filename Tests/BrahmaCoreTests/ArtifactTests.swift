@@ -99,6 +99,14 @@ private func artifactFixture(_ name: String) throws -> URL {
                                       baseDirectory: base ?? ws, now: Store.now(), hooks: hooks)
         }
 
+        /// Plan S Task S11: the store's helper, with `progress` seeing `stageCopy`'s bytes as it copies them (the in-process
+        /// helper runs the real op code).
+        func useHelper(progress: @escaping StageCopyOp.Progress) {
+            var transport = WorktreeTestHelper.transport(workspaces: { [company.id: ws] })
+            transport.stageProgress = progress
+            store.useHelper(WorktreeTestHelper.client(transport))
+        }
+
         /// The refusal message, or "published".
         func refusal(_ by: Sender, _ path: String, title: String = "Thing", item: String? = nil, base: URL? = nil,
                      hooks: ArtifactPublishHooks = ArtifactPublishHooks()) -> String {
@@ -309,8 +317,10 @@ private func artifactFixture(_ name: String) throws -> URL {
         let me = Sender.agent(r.designer.id)
         let small = try r.write(String(repeating: "a", count: 4096), "grows.txt", in: wt)
         // The file grows past 50 MB while it is copied: the copy stops there and nothing is left.
-        let hooks = ArtifactPublishHooks(duringCopy: { _ in _ = truncate(small.path, 60 << 20) })
-        #expect(r.refusal(me, "grows.txt", base: wt, hooks: hooks) == "artifact files are limited to 50 MB")
+        let grows = small.path
+        r.useHelper(progress: { _ in _ = truncate(grows, 60 << 20) })
+        #expect(r.refusal(me, "grows.txt", base: wt) == "artifact files are limited to 50 MB")
+        r.useHelper(progress: { _ in })
         #expect(try r.count() == 0)
         #expect(r.stored().isEmpty, "\(r.stored())")
         // Already over before the copy.
@@ -579,10 +589,10 @@ private func artifactFixture(_ name: String) throws -> URL {
         try r.write("<h1>x</h1>", "site/index.html", in: wt)
         try r.write("body{}", "site/app.css", in: wt)
         try r.insertRow(number: 1, by: "owner", bytes: ArtifactPolicy.companyQuotaBytes - 5, ago: 86_400)
-        var copiedBytes: Int64 = 0
-        let hooks = ArtifactPublishHooks(duringCopy: { copiedBytes = $0 })
-        #expect(r.refusal(.agent(r.designer.id), "site", base: wt, hooks: hooks) == "this company's artifacts use 2.0 GB of 2 GB; delete old ones first")
-        #expect(copiedBytes == 0)
+        let copiedBytes = CanaryBox<Int64>(0)
+        r.useHelper(progress: { n in copiedBytes.value = n })
+        #expect(r.refusal(.agent(r.designer.id), "site", base: wt) == "this company's artifacts use 2.0 GB of 2 GB; delete old ones first")
+        #expect(copiedBytes.value == 0)
         #expect(r.stored().isEmpty)
     }
 
@@ -628,11 +638,15 @@ private func artifactFixture(_ name: String) throws -> URL {
         #expect(seen.contains { $0.ref == "AR-3" && $0.tainted })
     }
 
-    @Test func artifactsCLI() throws {
-        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
-        let home = owner.url
+    /// S11: the CLI's publish copies through the live helper (`stageCopy`), so this runs where the built helper can.
+    @Test(.enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"), .enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip))
+    func artifactsCLI() throws {
+        // A home the helper's sandbox may read (never the temp folder, which every helper profile denies).
+        let home = try Scratch.homeDir().resolvedForSandbox
+        try #require(try initOwnerKey(home: home) == 0, "brahma owner init failed under script")
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         let store = try Store(path: ownerPaths(home).database.path)
+        store.useHelper(WorktreeTestHelper.client(for: store))   // the test's own publish below (the CLI runs the built helper)
         let company = try #require(try store.companies().first)
         let ws = URL(fileURLWithPath: company.workspacePath)
         let spec = ws.appending(path: "docs/spec.md")

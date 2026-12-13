@@ -153,4 +153,32 @@ struct HelperBenchTests {
     @Test func worktreeDiff1k() async throws { try await measure(.worktreeDiff, dirs: 10, budget: HelperBudgets.worktreeDiff1k) }
     @Test func worktreeStatus10k() async throws { try await measure(.worktreeStatus, dirs: 100, budget: HelperBudgets.worktreeStatus10k) }
     @Test func worktreeCommit10k() async throws { try await measure(.worktreeCommit, dirs: 100, budget: HelperBudgets.worktreeCommit10k) }
+
+    /// Plan S Task S11 (spec §9.2): a 20 MB file staged through the built helper (`stageCopy`: open by descriptor, copy into
+    /// `out/`, sniff, hash) and the reply's shape checked by the client: p95 ≤ 400 ms.
+    @Test func stageCopy20MB() async throws {
+        let scratch = try Scratch.homeDir().resolvedForSandbox
+        let dataHome = scratch.appending(path: "home"), ws = scratch.appending(path: "ws")
+        for dir in [dataHome, ws] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let line = Data("a line of a twenty-megabyte benchmark document, plain text\n".utf8)
+        var body = Data(capacity: 20 << 20)
+        while body.count < 20 << 20 { body.append(line) }
+        try body.prefix(20 << 20).write(to: ws.appending(path: "big.txt"))
+        let client = try HelperLiveTests.live(dataHome)
+        let place = try Place.verify(ws.appending(path: "big.txt"), kind: .file, under: ws)
+        let args = StageCopyArgs(source: place.resolvedPath, mode: .file, ext: "txt", entry: "big.txt", remainingQuota: 1 << 30)
+        var samples: [Double] = []
+        for i in 0..<(Self.warmUps + Self.runs) {
+            let start = AwakeTime.uptime()
+            let reply: HelperReply<StageCopyResult> = try await client.run(.stageCopy, args: args, principals: HelperLiveTests.engineSet,
+                                                                           places: HelperTargets(targets: [place]), network: .none)
+            #expect(reply.files.first?.size == 20 << 20)
+            reply.finish()
+            if i >= Self.warmUps { samples.append((AwakeTime.uptime() - start) * 1000) }
+        }
+        let sorted = samples.sorted()
+        let p50 = Self.percentile(sorted, 0.5), p95 = Self.percentile(sorted, 0.95), budget = Self.ms(HelperBudgets.stageCopy20MB)
+        print("| stageCopy 20 MB | ≤ \(Int(budget)) ms | \(String(format: "%.1f", p50)) ms | \(String(format: "%.1f", p95)) ms |")
+        #expect(p95 <= budget, "stageCopy 20 MB p95 \(p95) ms is over its \(budget) ms budget")
+    }
 }

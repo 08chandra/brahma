@@ -229,7 +229,7 @@ import Glibc
             #expect(u.status == .running && u.message == refusal, "\(path): \(u)")
             #expect(!FileManager.default.fileExists(atPath: r.context.layout.previewOpenAPI(name: "api").path), "\(path)")
             await r.stop(u)
-            #expect(BackendAdapter.copyOpenAPI(r.context) == refusal)
+            #expect(await BackendAdapter.copyOpenAPI(r.context, helper: r.deps.helper) == refusal)
         }
         // A link out of the run.
         try await refused({ run in
@@ -257,7 +257,7 @@ import Glibc
         let edge = try Self.setup(openapiPath: "link.json", http: FakeHTTPProbe([FakeHTTPProbe.ok()]))
         try Data(repeating: UInt8(ascii: " "), count: BackendAdapter.openapiMaxBytes).write(to: edge.context.run.appending(path: "full.json"))
         try FileManager.default.createSymbolicLink(atPath: edge.context.run.appending(path: "link.json").path, withDestinationPath: "full.json")
-        #expect(BackendAdapter.copyOpenAPI(edge.context) == nil)
+        #expect(await BackendAdapter.copyOpenAPI(edge.context, helper: edge.deps.helper) == nil)
         let edgeCopy = try FileManager.default.attributesOfItem(atPath: edge.context.layout.previewOpenAPI(name: "api").path)
         #expect(edgeCopy[.size] as? Int == BackendAdapter.openapiMaxBytes)
     }

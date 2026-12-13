@@ -274,7 +274,10 @@ public final class HelperClient: Sendable {
     private func complete<R: Codable & Sendable>(_ op: HelperOp, _ reply: HelperTransportReply<R>, dir: CallDir) throws(HelperError) -> HelperReply<R> {
         let single = op != .stageCopy
         for file in reply.files {
-            if case .deny(let why) = dir.check(file, singleName: single, limit: limits(op).fileSize) {
+            // S11: a staged copy may be hundreds of MB, so it is checked here by its shape on the opened descriptor (a valid
+            // name, regular, one link, the listed size); its SHA-256 is checked as the caller streams it out (`copy`).
+            let verdict = op == .stageCopy ? dir.checkShape(file, limit: limits(op).fileSize) : dir.check(file, singleName: single, limit: limits(op).fileSize)
+            if case .deny(let why) = verdict {
                 dir.remove(log: log)
                 throw .failed("the helper's out file \(HelperStrict.oneLine(file.name, max: 120)) \(why)")
             }
@@ -389,6 +392,35 @@ struct CallDir: Sendable {
         return .allow(data, because: "regular, single-link, size and SHA-256 as listed")
     }
 
+    /// `file` opened through `EngineFiles` (no link followed on the way or at it; regular, one link, this user's), with its
+    /// size checked against the listing and `limit`. The caller closes the descriptor.
+    func openListed(_ file: HelperOutFile, singleName: Bool, limit: Int64) -> Decision<Int32> {
+        guard Int64(file.size) <= limit else { return .deny("is larger than the op may write (\(file.size) bytes)") }
+        let at: (dir: String, name: String)
+        switch location(file, singleName: singleName) {
+        case .allow(let found, _): at = found
+        case .deny(let why): return .deny(why)
+        }
+        let fd: Int32?
+        do { fd = try EngineFiles.openFileNoFollow(under: url, at.dir + "/" + at.name, flags: O_RDONLY) } catch {
+            return .deny("cannot be opened safely: \(error)")
+        }
+        guard let fd else { return .deny("is missing") }
+        var st = stat()
+        guard fstat(fd, &st) == 0, Int64(st.st_size) == Int64(file.size) else {
+            close(fd)
+            return .deny("is not the \(file.size) bytes listed")
+        }
+        return .allow(fd, because: "regular, single-link, the listed size")
+    }
+
+    func checkShape(_ file: HelperOutFile, limit: Int64) -> Decision<Void> {
+        switch openListed(file, singleName: false, limit: limit) {
+        case .allow(let fd, _): close(fd); return .allow((), because: "its shape is as listed")
+        case .deny(let why): return .deny(why)
+        }
+    }
+
     func check(_ file: HelperOutFile, singleName: Bool, limit: Int64) -> Decision<Void> {
         switch read(file, singleName: singleName, limit: limit) {
         case .allow: return .allow((), because: "verified")
@@ -423,6 +455,64 @@ public final class HelperReply<R: Sendable>: @unchecked Sendable {
         case .allow(let data, _): return data
         case .deny(let why): throw .failed("the helper's out file \(HelperStrict.oneLine(file.name, max: 120)) \(why)")
         }
+    }
+
+    /// Plan S Task S11: the listed `file` streamed into a new file `name` (one name) of the directory open at `dirFd` (created
+    /// `O_EXCL | O_NOFOLLOW`, mode 0644), its sub-folders (a staged folder's relative name) made on the way without following
+    /// a link; checked as it is copied: regular, one link, the listed size, the listed SHA-256 (a mismatch removes nothing
+    /// for the caller: it throws, and the caller drops its staging folder). Returns the file's first `head` bytes, for the
+    /// caller's own fixed-size checks.
+    public func copy(_ file: HelperOutFile, into dirFd: Int32, head: Int = 64) throws(HelperError) -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { throw .failed("the call is finished; its files are gone") }
+        guard files.contains(file) else { throw .failed("\(HelperStrict.oneLine(file.name, max: 120)) is not a file of this call") }
+        let shown = HelperStrict.oneLine(file.name, max: 120)
+        let fd: Int32
+        switch dir.openListed(file, singleName: singleName, limit: .max) {
+        case .allow(let opened, _): fd = opened
+        case .deny(let why): throw .failed("the helper's out file \(shown) \(why)")
+        }
+        defer { close(fd) }
+        let parts: [String]
+        do { parts = try SafeFS.components(file.name) } catch { throw .failed("the helper's out file \(shown) is not a valid name") }
+        var parent = dirFd
+        var opened: [Int32] = []
+        defer { for d in opened { close(d) } }
+        for part in parts.dropLast() {
+            if mkdirat(parent, part, 0o755) != 0, errno != EEXIST { throw .failed("a folder for \(shown) could not be made") }
+            let next = openat(parent, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard next >= 0 else { throw .failed("a folder for \(shown) could not be opened") }
+            opened.append(next)
+            parent = next
+        }
+        guard let last = parts.last else { throw .failed("the helper's out file \(shown) is not a valid name") }
+        let target = openat(parent, last, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard target >= 0 else { throw .failed("\(shown) could not be stored") }
+        defer { close(target) }
+        var hasher = SHA256.Hasher()
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        var total = 0
+        var first = Data()
+        while true {
+            let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(total)) }
+            if n < 0 { if errno == EINTR { continue }; throw .failed("the helper's out file \(shown) cannot be read") }
+            if n == 0 { break }
+            total += n
+            guard total <= file.size else { throw .failed("the helper's out file \(shown) is longer than listed") }
+            buffer.withUnsafeBytes { raw in
+                let chunk = UnsafeRawBufferPointer(rebasing: raw[0..<n])
+                hasher.update(chunk)
+                if first.count < head { first.append(contentsOf: chunk.prefix(head - first.count)) }
+            }
+            let failed = buffer.withUnsafeBytes { Spawn.writeAll(target, UnsafeRawBufferPointer(rebasing: $0[0..<n])) } != 0
+            if failed { throw .failed("\(shown) could not be stored") }
+        }
+        guard total == file.size else { throw .failed("the helper's out file \(shown) is \(total) bytes, not the \(file.size) listed") }
+        guard SHA256.hex(digest: hasher.finalize()) == file.sha256 else {
+            throw .failed("the helper's out file \(shown) does not match its listed SHA-256")
+        }
+        return first
     }
 
     /// Removes the call dir (once).

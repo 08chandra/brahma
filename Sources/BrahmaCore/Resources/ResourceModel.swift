@@ -9,10 +9,7 @@ import Glibc
 /// The fixed rules for what an owner can drop as a resource (file caps live in `ArtifactPolicy`).
 public enum ResourcePolicy {
     /// Extensions refused as executables (or installers, scripts that run on open, and code bundles).
-    public static let refusedExt: Set<String> = [
-        "app", "pkg", "dmg", "exe", "msi", "dylib", "so", "bundle", "kext", "command", "tool", "workflow", "scpt",
-        "applescript", "jar", "apk", "ipa", "deb", "rpm",
-    ]
+    public static let refusedExt: Set<String> = ArtifactKind.executableExtensions
     /// Executable magic in a file's first bytes: Mach-O (both widths, both byte orders), fat Mach-O, ELF and PE.
     public static let executableMagic: [[UInt8]] = [
         [0xFE, 0xED, 0xFA, 0xCE], [0xFE, 0xED, 0xFA, 0xCF], [0xCE, 0xFA, 0xED, 0xFE], [0xCF, 0xFA, 0xED, 0xFE],

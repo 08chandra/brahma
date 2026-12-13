@@ -964,6 +964,28 @@ entries: `BrahmaSafety/Path/SourceTree.swift` (`descriptor` 2: `open(O_NOFOLLOW)
 - [ ] **Step 4: Run the focused tests, the full suite and the bench (`stageCopy` of 20 MB ≤ 400 ms).**
 - [ ] **Step 5: Commit.** `git commit -m "feat(core,safety): artifact and OpenAPI copies staged by the helper, re-checked on the quiescent copy"`
 
+#### As implemented (S11, the helper half)
+- `StageCopyArgs { source; mode; ext; entry; remainingQuota }`: the engine names the staged entry (`entry`: the sanitized
+  file name, `artifact.<ext>` for a tainted caller's neutral name, `index.html` for a folder) instead of `neutralName`, so
+  the helper never decides a name. `StageCopyResult { kind; entry; hints }`: the files are the response envelope's own list
+  (`HelperResponse.files`), not a second copy in the result.
+- The engine never reads the helper's `out/` whole: `HelperClient` checks each listed file's shape (one name, regular, one
+  link, the listed size) and `HelperReply.copy` streams it into the staging folder, checking size and SHA-256 as it copies;
+  `Store.recheckStaged` then re-checks kind, entry, names, per-kind/folder caps, quota and the magic bytes from the head.
+- A file source is opened by its path with `O_NOFOLLOW_ANY` (its policy place is the file, not its folder); a folder by
+  `O_DIRECTORY | O_NOFOLLOW_ANY` and walked by descriptor (at most `HelperLimits.StageCopy.maxEntries` = 2000 entries,
+  32 levels); a glTF's place is its folder (siblings read from it).
+- `copyOpenAPI` stages with the engine as its only subject (`PrincipalSet(members: [.engine])`): the preview's run folder
+  is under the data home, outside every agent's reach.
+- 4a's `ArtifactKind`/`ArtifactSniffer`/`ArtifactPolicy` moved into `BrahmaSafety/Artifacts/ArtifactKinds.swift` (BrahmaCore
+  re-exports the kernel). The engine's staging folder (`.brahma/artifacts/.staging-<uuid>`) is
+  `Store/ArtifactStaging.swift`, baseline-bounded; `Store+Artifacts.swift` and `Preview/BackendAdapter.swift` are zero
+  for `descriptor`, `fileAPI` and `dirWalk`. `Preview/`'s other adapters (Apple, CLI) keep their bundle and log opens,
+  baseline-bounded (not zero as the plan's "`Preview/`" read).
+- `artifactsCLI` and the live swap test run where the built helper can (`LiveHelperPlace.outsideClaudeTemp`); the CLI test's
+  home moved out of the temp folder, which every helper profile denies. A swap that lands before the profile is written is
+  refused by the policy's own check of the target (`policy`), one after it by the helper's no-follow open (`artifactNotRegular`).
+
 ---
 
 ### Task S12: Helper op `extractText`
