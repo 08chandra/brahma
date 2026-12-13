@@ -82,4 +82,18 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(r.status == 0, "\(r.stdout)\(r.stderr)")
         #expect(r.stdout.hasPrefix("landings verified: none to verify (0/0); owner-accepted 0; imported 1"), "\(r.stdout)")
     }
+
+    /// Plan X6a Task 7: `--mission` prints the mission subset (spec §10 row 5 (2)) and nothing else.
+    @Test func missionPrintsSubset() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: owner.url).status == 0)
+        let r = try brahma(["measure", "Acme", "--mission", "--format", "json"], home: owner.url)
+        #expect(r.status == 0, "\(r.stderr)")
+        let report = try MeasureReport.decode(json: Data(r.stdout.utf8))
+        #expect(report.metrics.map(\.label) == ["items landed", "owner touches per landed item", "usage per landed item", "green-main rate",
+                                                "wasted rate-limit turns", "reserve breaches", "idle-while-actionable"])
+        let md = try brahma(["measure", "Acme", "--mission"], home: owner.url)
+        #expect(md.status == 0); #expect(md.stdout.contains("| items landed | 0 |"))
+        #expect(!md.stdout.contains("review catch"))
+    }
 }

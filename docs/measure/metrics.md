@@ -63,6 +63,38 @@ The command prints `landings verified: <verified>/<verified + unverified>; owner
 unverified commit and each restore that moved `main` back (`restoreEpoch`, `restoreMain`). It exits 1 when any commit is
 unverified. PR-mode landings merged on GitHub (a merge commit GitHub made) are not matched yet: they show as unverified.
 
+## Soak (`--soak-checkpoint`, `--soak-verify`, `--mission`; `scripts/soak/run-72h.sh`)
+
+A checkpoint records:
+- `main`'s tip;
+- the branch heads of items in progress or in review;
+- each open item's `verifiedCommit`;
+- the leases;
+- the deploy start time of every release that deployed;
+- the merge batches not yet `done`;
+- the engine's start time.
+
+The file is new and 0600, and is never overwritten. Verify needs the engine (the `brahma run` that holds
+`<home>/orchestrator.lock`) to have run `SoakVerify.settle` (300 s) since its start; until then it prints `wait` and exits
+2. It then checks:
+
+1. `settled`;
+2. `noLostCommits`: every recorded commit still exists, and `main` contains the old tip unless a restore since the checkpoint
+   explains the rewind;
+3. `leasesRecovered`: no item is `inProgress` without a lease, and no lease is held by a killed agent;
+4. `noStuckMerges`: no batch has sat outside `done` for more than 600 s since its last update;
+5. `noDuplicateOutsideActions`: no release's deploy started again. The release row keeps one deploy start, so a second
+   start shows as a changed time. Channel actions are not applicable until X4;
+6. `interruptedTurnsRecorded`: no turn from before the restart is still `inProgress`, and no agent is `running` without
+   an open turn;
+7. `companyRunning`: the company is `running`, it started a turn since the restart (when it has agents), and no engine
+   alert has been raised since the checkpoint.
+
+Verify exits 0 on pass and 1 on fail.
+
+`--mission` prints, over the window: items landed, owner touches, usage per landed item, green-main, wasted rate-limit
+turns, reserve breaches and idle-while-actionable.
+
 ## Item links and counters (`vX6a-measure`)
 
 - `workItemLink(itemId, kind, targetId)`: `regressionOf` (this item fixes a defect that landed with the target) and `revertOf`
