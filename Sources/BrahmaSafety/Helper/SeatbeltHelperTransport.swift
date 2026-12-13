@@ -29,6 +29,9 @@ public struct SeatbeltHelperTransport: HelperTransport {
     /// S8 fix round 1 (M2): sees the helper's peak resident size in bytes (`ru_maxrss` from its reap; nil when it was not
     /// reaped here), for the budget tests and the bench (spec §9.2).
     var onReap: (@Sendable (_ peakRSSBytes: Int?) -> Void)?
+    /// Called on the run's own thread when the run is over, just before the awaiting task is resumed: the transport's
+    /// return, apart from the cooperative pool's delay in picking the task up (the timeout tests hold it to the kill bound).
+    var onReturn: (@Sendable () -> Void)?
 
     /// Plan S Task S9b: the egress proxies an `httpsProbe` call connects through (the proxy for its policy's one host; the
     /// profile lets out that proxy's port only). Nil: a policy with domains does not run.
@@ -68,7 +71,9 @@ public struct SeatbeltHelperTransport: HelperTransport {
         let outcome: Result<Data, HelperError> = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Result<Data, HelperError>, Never>) in
                 let thread = Thread { [self] in
-                    continuation.resume(returning: runBlocking(op, request: request, policy: policy, callDir: callDir, limits: limits, cancel: cancel))
+                    let result = runBlocking(op, request: request, policy: policy, callDir: callDir, limits: limits, cancel: cancel)
+                    onReturn?()
+                    continuation.resume(returning: result)
                 }
                 thread.name = "brahma-helper-call"
                 thread.start()
@@ -234,7 +239,9 @@ final class HelperStreamReader: @unchecked Sendable {
     func finish(drain: TimeInterval) -> (Data, Bool) {
         if done.wait(timeout: .now() + drain) == .timedOut {
             lock.withLock { stopFlag = true }
-            done.wait()
+            // The reader sees the flag within one 50 ms poll; a second bounded wait so a stuck read can never hold the
+            // run (the reader keeps the fd and closes it when it does end; `kept` is read under the lock).
+            _ = done.wait(timeout: .now() + 1)
         }
         return lock.withLock { (kept, ended && !over) }
     }

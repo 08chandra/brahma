@@ -49,10 +49,12 @@ import Glibc
 
     /// A client over the real Seatbelt transport running `executable`.
     static func seatbeltClient(_ executable: URL, home: URL, wall: Duration = .seconds(5), log: Lines = Lines(),
-                               sweep: (@Sendable (String, Double) -> SweepResult)? = nil) -> HelperClient {
+                               sweep: (@Sendable (String, Double) -> SweepResult)? = nil,
+                               onReturn: (@Sendable () -> Void)? = nil) -> HelperClient {
         var transport = SeatbeltHelperTransport(executable: executable, tools: nil, baseline: { baseline(home) }, groups: nil,
                                                 log: { log.add($0) })
         if let sweep { transport.sweep = sweep }
+        transport.onReturn = onReturn
         return HelperClient(transport: transport, home: home, pool: HelperPool(), gate: { _ in .allow((), because: "test") },
                             limits: { op in var l = HelperLimits.forOp(op); l.wall = wall; return l }, log: { log.add($0) })
     }
@@ -73,8 +75,43 @@ import Glibc
     /// time, measured at the transport's sweep (Ruling S8-7: within the wall, the kill escalation and 2 s); the error's
     /// arrival in this task also waits on the test process's own scheduling, which a loaded full-suite run has delayed by
     /// far more than the old 13 s bound (110 s seen, beside a 198 s `demoTimeout`; 3/3 alone). As in
-    /// `PreviewSupervisionTests.stopKillsProcessGroup`, this only catches a call that never comes back.
-    static let deliveryHangGuard: Double = 120
+    /// `PreviewSupervisionTests.stopKillsProcessGroup`, this only catches a call that never comes back. The transport's own
+    /// return (its `onReturn` stamp, on the run thread before the continuation resumes) is held to the bound below; what
+    /// is left past it is the cooperative pool picking the task up again, which a starved pool (a full suite at load ~60)
+    /// delayed past the old 120 s guard, hence 600.
+    static let deliveryHangGuard: Double = 600
+
+    /// Slack on the return stamp past the kill bound: the sweep, the reader's drain and the call dir's removal.
+    static let returnSlack: Double = 3
+
+    /// The bound holds on the transport when the cooperative pool is starved: the run is on its own thread, so a pool whose
+    /// every thread is blocked delays only the task's resumption, never the kill or the transport's return.
+    @Test(.enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
+    func helperBoundHoldsWhilePoolStarved() async throws {
+        let home = try Self.home()
+        let returned = Lines()
+        let client = Self.seatbeltClient(try HelperFake.install("sleeps"), home: home, wall: .seconds(1),
+                                         onReturn: { returned.add("\(AwakeTime.uptime())") })
+        let call = Task { () -> HelperError? in
+            do throws(HelperError) { _ = try await Self.selftest(client); return nil } catch { return error }
+        }
+        // Measured from the run's call dir (made just before the transport starts its thread, no suspension between):
+        // a loaded suite may schedule the call late, which is the pool's delay, not the transport's.
+        var waited = 0
+        while try Self.callDirs(home).isEmpty, waited < 60_000 { usleep(10_000); waited += 10 }
+        let start = AwakeTime.uptime()
+        // ~300 ms into the run, block every pool thread (and two more) for ~6 s, past the whole bound.
+        usleep(300_000)
+        for _ in 0..<(ProcessInfo.processInfo.activeProcessorCount + 2) {
+            Task.detached { usleep(6_000_000) } // scope-escape: only sleeps; makes no scratch dir
+        }
+        let error = await call.value
+        #expect(error == .timedOut, "\(String(describing: error))")
+        let bound = 1 + Double(HelperLimits.killGrace.components.seconds) + 2
+        let returnedAfter = try #require(returned.all.first.flatMap(Double.init), "the transport never returned") - start
+        #expect(returnedAfter < bound + Self.returnSlack, "the transport returned only after \(returnedAfter) s (bound \(bound) s)")
+        #expect(try Self.callDirs(home).isEmpty)
+    }
 
     @Test(.enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
     func misbehavingHelperNeverYieldsSuccess() async throws {
@@ -83,11 +120,13 @@ import Glibc
             let home = try Self.home()
             // When the helper was gone: the transport sweeps right after the run's leader exited (or was killed).
             let gone = Lines()
+            let returned = Lines()
             let client = Self.seatbeltClient(try HelperFake.install(mode), home: home, wall: .seconds(1),
                                              sweep: { marker, since in
                                                  gone.add("\(AwakeTime.uptime())")
                                                  return SandboxSweep.run(probe: SandboxProbe(machMarker: marker), since: since)
-                                             })
+                                             },
+                                             onReturn: { returned.add("\(AwakeTime.uptime())") })
             let start = AwakeTime.uptime()
             do {
                 let value = try await Self.selftest(client)
@@ -100,6 +139,10 @@ import Glibc
             let killedAfter = try #require(gone.all.first.flatMap(Double.init), "\(mode): the run was never swept") - start
             let bound = 1 + Double(HelperLimits.killGrace.components.seconds) + 2
             #expect(killedAfter < bound, "\(mode): the helper was gone only after \(killedAfter) s (bound \(bound) s)")
+            // The transport handed its answer back promptly once the run was swept (the drain and the call dir's removal).
+            let sweptAt = try #require(gone.all.first.flatMap(Double.init))
+            let returnedAfterSweep = try #require(returned.all.first.flatMap(Double.init), "\(mode): the transport never returned") - sweptAt
+            #expect(returnedAfterSweep < Self.returnSlack, "\(mode): the transport returned \(returnedAfterSweep) s after the sweep")
             #expect(AwakeTime.uptime() - start < Self.deliveryHangGuard, "\(mode): the call hung (\(AwakeTime.uptime() - start) s)")
             #expect(try Self.callDirs(home).isEmpty)
         }
