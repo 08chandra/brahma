@@ -6,7 +6,7 @@ import Foundation
 /// Plan G12a: the styled-text primitives the views draw through instead of `Text(verbatim:)`: a `Shown` cut into pieces
 /// (markers and line breaks styled on their own), rendered Markdown gated on its characters, and a line of styled runs
 /// gated whole.
-@Suite struct ShownPiecesTests {
+@Suite(.scratch) struct ShownPiecesTests {
     static let value = "QzK7p2Lm9Xw4" + "Rt8B"
     let gate = DisplayGate(knownValues: [("K", ShownPiecesTests.value)])
 
