@@ -32,7 +32,13 @@ extension AppModel {
     }
 
     /// Plan G11 (D1): the last error as drawn: withheld when it holds any company's stored value, or the values can't be read.
-    public var shownError: Shown? { errorMessage.map { appWideGate.show($0) } }
+    /// G12a review: under an unread gate (or a message holding a value) the engine's sentence, never a withheld line.
+    public var shownError: Shown? {
+        errorMessage.map { raw in
+            let gate = appWideGate
+            return gate.isRead && !gate.holds(raw) ? gate.show(raw) : EngineLabels.errorHidden
+        }
+    }
 
     /// Reports an error to the owner (drawn through `shownError`). For text from outside the model (a view's failure).
     public func report(_ message: String) { errorMessage = message }
@@ -41,7 +47,12 @@ extension AppModel {
     public func dismissError() { errorMessage = nil }
 
     /// Plan G11: the startup notice, the secrets banner and the plan-mismatch alert as drawn (app-wide gate).
-    public var shownStartupNotice: Shown? { startupNotice.map { appWideGate.show($0) } }
+    public var shownStartupNotice: Shown? {
+        startupNotice.map { raw in
+            let gate = appWideGate
+            return gate.isRead && !gate.holds(raw) ? gate.show(raw) : EngineLabels.startupNoticeHidden
+        }
+    }
     /// G10–G12a fix round 1 (MUST 1): the banner is drawn when it is needed most, while some company's values can't be read
     /// (the app-wide gate is then `.unread`): the engine's own sentences are `Shown.engine`; a banner naming secrets is gated,
     /// and when the gate can't pass it the engine's sentence without the names is drawn instead.

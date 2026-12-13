@@ -35,9 +35,6 @@ public struct Shown: Sendable, Hashable {
     /// that draws pack text makes one (`OrgPreview.shownLines`).
     static func packText(_ s: String) -> Shown { Shown(text: InvisibleMarkers.marked(s), isWithheld: false) }
 
-    /// G7b: the first `max` grapheme clusters of the drawn text, the last one `…` when cut: a pure prefix of text the gate
-    /// passed (every stretch of it is a stretch of the whole), so the cut shows nothing the whole did not. The map fits labels
-    /// with it.
     /// Plan G12a: the drawn text cut into pieces for styling (a line break, a `⟦U+XXXX⟧` marker the gate drew, plain text
     /// between): each piece a stretch of text the gate passed (as `clipped`), so no piece shows what the whole did not. A
     /// withheld text is one piece.
@@ -66,6 +63,9 @@ public struct Shown: Sendable, Hashable {
         return out
     }
 
+    /// G7b: the first `max` grapheme clusters of the drawn text, the last one `…` when cut: a pure prefix of text the gate
+    /// passed (every stretch of it is a stretch of the whole), so the cut shows nothing the whole did not. The map fits labels
+    /// with it.
     public func clipped(_ max: Int) -> Shown {
         let max = Swift.max(1, max)
         guard text.count > max else { return self }
@@ -256,20 +256,32 @@ public struct DisplayGate: Sendable, Equatable {
 
     /// Rendered Markdown (`SafeMarkdown`'s output) as drawn: its characters gated whole (`holds`); one holding a value, or the
     /// values not read, is `RefBodies.withheldText`, italic.
+    /// G12a review: the characters are gated as written AND with any `⟦U+XXXX⟧` marker drawn before the gate undone
+    /// (`holdsDrawn`: `renderPrechecked` marks before this check). A link's or an image's URL is gated too, and never drawn:
+    /// the Markdown is inert.
     public func markdown(_ rendered: AttributedString) -> ShownMarkdown {
-        guard !holds(String(rendered.characters)) else {
+        let urls = rendered.runs.flatMap { [$0.link, $0.imageURL].compactMap { $0?.absoluteString } }
+        guard !holdsDrawn(String(rendered.characters)), !urls.contains(where: { holds($0) || holds($0.removingPercentEncoding ?? $0) }) else {
             var out = AttributedString(RefBodies.withheldText)
             out.inlinePresentationIntent = .emphasized
             return ShownMarkdown(attributed: out, isWithheld: true)
         }
-        return ShownMarkdown(attributed: rendered, isWithheld: false)
+        return ShownMarkdown(attributed: ShownMarkdown.inert(rendered), isWithheld: false)
+    }
+
+    /// G12a review: whether text that may carry `⟦U+XXXX⟧` markers (drawn before the gate) holds a value: as written, with
+    /// each marker turned back into its character, and with each marker removed (a value split by a hidden character).
+    func holdsDrawn(_ text: String) -> Bool {
+        guard text.contains("\u{27E6}") else { return holds(text) }
+        let (restored, stripped) = InvisibleMarkers.unmarked(text)
+        return holds(text) || holds(restored) || holds(stripped)
     }
 
     /// One drawn line made of styled runs (highlighter tokens, ANSI runs): the runs' joined text is gated whole, as one line
     /// (`holds`), and each run is drawn as written (a hidden or bidi character its marker); nil when the line holds a value
     /// or the values are not read (the caller draws `Shown.withheldLine`).
     public func runs(_ texts: [String]) -> [Shown]? {
-        guard !holds(texts.joined()) else { return nil }
+        guard !holdsDrawn(texts.joined()) else { return nil }
         return texts.map { Shown(text: InvisibleMarkers.marked($0), isWithheld: false) }
     }
 
@@ -421,6 +433,17 @@ public struct ShownMarkdown: Sendable, Hashable {
         var out = attributed
         for run in attributed.runs { transform(&out, run.range, run.attributes) }
         guard String(out.characters) == String(attributed.characters) else { return self }
-        return ShownMarkdown(attributed: out, isWithheld: isWithheld)
+        // G12a review: a view's styling adds no link or image URL either.
+        return ShownMarkdown(attributed: Self.inert(out), isWithheld: isWithheld)
+    }
+
+    /// No run links or loads anything.
+    static func inert(_ text: AttributedString) -> AttributedString {
+        var out = text
+        for run in text.runs where run.link != nil || run.imageURL != nil {
+            out[run.range].link = nil
+            out[run.range].imageURL = nil
+        }
+        return out
     }
 }

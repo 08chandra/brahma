@@ -53,6 +53,8 @@ public enum EngineToken: Sendable, Hashable {
     case artifactKind(ArtifactKind)
     /// Plan G11: a byte count as the file system formats it (`ByteCountFormatter`, `.file`, always numeric).
     case byteCount(Int64)
+    /// G12a review: a plan tier's name (`Pro`, `Max 5x`, `Max 20x`).
+    case planTier(PlanTier)
 
     public var text: String {
         switch self {
@@ -65,6 +67,7 @@ public enum EngineToken: Sendable, Hashable {
         case .ref(let prefix, let number): prefix == .mem ? "mem:\(number)" : "\(prefix.rawValue)-\(number)"
         case .artifactKind(let kind): kind.rawValue.uppercased()
         case .byteCount(let bytes): EngineText.byteCount(bytes)
+        case .planTier(let tier): PlanTierText.name(tier)
         }
     }
 }

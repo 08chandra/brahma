@@ -23,7 +23,8 @@ extension AppModel {
             return gate.isRead && !gate.holds(raw) ? gate.show(raw) : EngineLabels.sandboxBanner
         }
     }
-    public var shownPlanMismatchAlert: Shown? { planMismatchAlert.map { appWideGate.show($0) } }
+    /// G12a review: engine text only (two plan tiers), drawn whatever the gate.
+    public var shownPlanMismatchAlert: Shown? { work.planMismatchTiers.map(PlanTierText.shownMismatch) }
     public var shownSprintLine: Shown? { sprintLine.map { selectedGate.line($0, max: 400) } }
     public var shownSprintLines: [Shown] { sprintLines.map { selectedGate.line($0, max: 400) } }
     /// Upper case as the top bar draws it (cased before the gate, never after).

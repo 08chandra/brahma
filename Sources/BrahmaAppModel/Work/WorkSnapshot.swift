@@ -53,6 +53,8 @@ public struct WorkSnapshot: Equatable, Sendable {
     var ultraAllowance: String?
     /// Set when the CLI reports a plan other than the configured one (the owner is asked to confirm).
     var planMismatch: String?
+    /// G12a review: the same alert as its two tiers (`PlanTierText.shownMismatch`).
+    var planMismatchTiers: PlanMismatch?
     /// The owner's time zone for every calendar-facing string.
     public var timeZone: TimeZone = .current
     /// The company's workspace, where documents named by asks live.
@@ -116,6 +118,7 @@ public struct WorkSnapshot: Equatable, Sendable {
         if let reported = try store.latestProbe()?.reportedSubscription, let tier = PlanTier(reportedSubscription: reported),
            tier != store.planTier() {
             w.planMismatch = PlanTierText.mismatch(reported: tier, configured: store.planTier())
+            w.planMismatchTiers = PlanMismatch(reported: tier, configured: store.planTier())
         }
         return w
     }
@@ -129,7 +132,18 @@ public enum UltraAllowanceText {
     }
 }
 
+/// G12a review: the plan the account reports and the one Brahma is set to.
+public struct PlanMismatch: Equatable, Sendable {
+    public var reported: PlanTier
+    public var configured: PlanTier
+}
+
 public enum PlanTierText {
+    /// The alert as drawn: engine words and two tier names (`EngineToken.planTier`).
+    public static func shownMismatch(_ m: PlanMismatch) -> Shown {
+        .engine("Claude reports a \(EngineToken.planTier(m.reported)) plan, but Brahma is set to \(EngineToken.planTier(m.configured)). Brahma keeps the lower plan's limits until you confirm your plan in Settings.")
+    }
+
     public static func name(_ tier: PlanTier) -> String {
         switch tier {
         case .pro: "Pro"

@@ -23,6 +23,9 @@ public enum EngineLabels {
     public static let valuesUnreadBanner: Shown = .engine("Stored values can't be read — company text is hidden until they can.")
     public static let noSecretStoreBanner: Shown = .engine("Brahma can't read its secrets: no secret store is available in this app.")
     public static let secretsHeldBanner: Shown = .engine("Brahma can't read some of its secrets; agents are paused. Run `brahma secret load` or press Load secrets in the app.")
+    /// G12a review: the startup notice and an error when their words can't be shown (the values unread, or holding one).
+    public static let startupNoticeHidden: Shown = .engine("Brahma started with a warning. Its details are hidden until your stored values can be checked.")
+    public static let errorHidden: Shown = .engine("Something failed. The details are hidden until your stored values can be checked.")
     public static let sandboxBanner: Shown = .engine("Sandbox check failed or pending — see Inbox")
     public static let fullAccessLabel: Shown = .engine("Full access: Full lets agents do anything your account can, including installing software and reading your files.")
 }

@@ -19,6 +19,15 @@ public enum InvisibleMarkers {
         "\u{27E6}U+" + String(format: "%04X", scalar.value) + "\u{27E7}"
     }
 
+    /// G12a review: `text` with every marker undone: `restored` puts each marked character back, `stripped` drops it.
+    static func unmarked(_ text: String) -> (restored: String, stripped: String) {
+        let re = /\u{27E6}U\+([0-9A-F]{4,6})\u{27E7}/
+        let restored = text.replacing(re) { m in
+            UInt32(m.1, radix: 16).flatMap(Unicode.Scalar.init).map { String(Character($0)) } ?? String(m.0)
+        }
+        return (restored, text.replacing(re, with: ""))
+    }
+
     /// `line` as plain text, every hidden character its marker (Ruling FW-B6-8 (1): a Handbook section heading).
     public static func marked(_ line: String) -> String { split(line, kind: .plain).map(\.text).joined() }
 
