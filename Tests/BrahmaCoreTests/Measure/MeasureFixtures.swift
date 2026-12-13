@@ -1,0 +1,177 @@
+import Foundation
+import GRDB
+@testable import BrahmaCore
+
+/// Plan X6a: store-only builders for `measure` tests (companies, items, landings, runs, facts, events, audits). Every row is
+/// written with plain SQL at fixed times, so a test states exactly the history it measures. No git, no process.
+final class MeasureFixtures: @unchecked Sendable {
+    let store: Store
+    /// A fixed "now" for windows: 2026-06-30 12:00 UTC.
+    static let now = Date(timeIntervalSince1970: 1_782_820_800)
+    static let day: TimeInterval = 86_400
+    private var counter = 0
+    private var numbers: [String: Int] = [:]
+
+    init(store: Store? = nil) throws { self.store = try store ?? Store.inMemory() }
+
+    static func at(daysAgo: Double) -> Date { now.addingTimeInterval(-daysAgo * day) }
+    /// The last 28 days before `now`.
+    static var window: MeasureWindow { MeasureWindow(since: at(daysAgo: 28), until: now) }
+
+    /// Sets when links began (the record `vX6a-measure` writes), so the fixture's past counts as linked history.
+    func linksSince(_ date: Date) throws {
+        try exec("UPDATE measureMeta SET value = ? WHERE key = 'linksSince'", [String(date.timeIntervalSince1970)])
+    }
+
+    func exec(_ sql: String, _ args: StatementArguments = []) throws {
+        try store.writer.write { try $0.execute(sql: sql, arguments: args) }
+    }
+
+    /// A deterministic 40-hex commit id.
+    func sha() -> String {
+        counter += 1
+        return String(format: "%040x", counter)
+    }
+
+    private func next(_ scope: String) -> Int {
+        numbers[scope, default: 0] += 1
+        return numbers[scope] ?? 1
+    }
+
+    @discardableResult
+    func company(_ name: String, createdAt: Date = at(daysAgo: 400), mainCheck: String? = "make check", smokeCheck: String? = nil)
+        throws -> String {
+        let id = "co-\(name.lowercased())"
+        try exec("""
+            INSERT INTO company (id, name, slug, goal, workspacePath, status, usageMode, priorityWeight, createdAt, mainCheck, smokeCheck)
+            VALUES (?, ?, ?, 'g', ?, 'running', 'balanced', 1, ?, ?, ?)
+            """, [id, name, name.lowercased(), "/nonexistent/\(name.lowercased())", createdAt, try mainCheck.map(Self.check),
+                  try smokeCheck.map(Self.check)])
+        return id
+    }
+
+    /// A check as the company row stores it (JSON).
+    static func check(_ command: String) throws -> String {
+        String(decoding: try JSONEncoder().encode(CheckSpec(command: command)), as: UTF8.self)
+    }
+
+    struct Item { let id: String; let key: String }
+
+    @discardableResult
+    func item(_ companyId: String, type: String = "task", at: Date = at(daysAgo: 30)) throws -> Item {
+        let n = next("item:\(companyId)")
+        let prefix = companyId.replacingOccurrences(of: "co-", with: "").uppercased()
+        let item = Item(id: "\(companyId)-item-\(n)", key: "\(prefix)-\(n)")
+        try exec("""
+            INSERT INTO workItem (id, companyId, number, key, type, title, status, authorId, createdAt, updatedAt)
+            VALUES (?, ?, ?, ?, ?, ?, 'ready', 'system', ?, ?)
+            """, [item.id, companyId, n, item.key, type, "Item \(n)", at, at])
+        return item
+    }
+
+    /// How a landing's main check went on the landed candidate.
+    enum MainRun { case none, passed, passedOnRetry, failedFirstThenNothing }
+
+    struct Landing {
+        let batchId: String
+        let number: Int
+        let landCommit: String
+        let base: String
+        let requestIds: [String]
+        let landed: [Item]
+    }
+
+    /// One landing: a batch of `items` (all landed unless `notLanded` names some), its main run(s) and, when given, its merge
+    /// smoke. `enqueued` gives each request's `enqueuedAt` (default: one hour before the landing).
+    @discardableResult
+    func land(_ companyId: String, _ items: [Item], at: Date, mainRun: MainRun = .passed, smoke: String? = nil,
+              enqueued: [Date]? = nil, notLanded: Set<String> = [], chain: (base: String, candidates: [String])? = nil) throws -> Landing {
+        let n = next("batch:\(companyId)")
+        let batchId = "\(companyId)-batch-\(n)"
+        let base = chain?.base ?? sha()
+        var requestIds: [String] = [], candidates: [String: String] = [:], landedIds: [String] = [], landed: [Item] = []
+        var landCommit = base
+        for (index, item) in items.enumerated() {
+            let r = next("request:\(companyId)")
+            let requestId = "\(companyId)-request-\(r)"
+            let candidate = chain?.candidates[index] ?? sha()
+            requestIds.append(requestId)
+            candidates[requestId] = candidate
+            let isLanded = !notLanded.contains(item.id)
+            if isLanded { landedIds.append(requestId); landed.append(item); landCommit = candidate }
+            let queued = enqueued?[index] ?? at.addingTimeInterval(-3600)
+            try exec("""
+                INSERT INTO mergeRequest (id, companyId, itemId, number, status, headCommit, baseCommit, candidateCommit, mergedCommit,
+                batchId, enqueuedAt, startedAt, finishedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, [requestId, companyId, item.id, r, isLanded ? "merged" : "bounced", sha(), base, candidate,
+                      isLanded ? candidate : nil, batchId, queued, queued, at])
+            if isLanded {
+                try exec("UPDATE workItem SET status = 'done', mergedCommit = ?, baseCommit = ?, doneAt = ? WHERE id = ?",
+                         [candidate, base, at, item.id])
+            }
+        }
+        let json: (Any) throws -> String = { String(decoding: try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]), as: UTF8.self) }
+        try exec("""
+            INSERT INTO mergeBatch (id, companyId, number, base, step, requestIds, candidates, landCommit, landedIds, startedAt, updatedAt, finishedAt)
+            VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, ?)
+            """, [batchId, companyId, n, base, try json(requestIds), try json(candidates), landedIds.isEmpty ? nil : landCommit,
+                  try json(landedIds), at.addingTimeInterval(-600), at, at])
+        let owner = requestIds[max(0, (requestIds.firstIndex(of: landedIds.last ?? "") ?? 0))]
+        switch mainRun {
+        case .none: break
+        case .passed:
+            try run(companyId, batchId: batchId, requestId: owner, candidate: landCommit, kind: "main", status: "passed", attempt: 1, at: at)
+        case .passedOnRetry:
+            try run(companyId, batchId: batchId, requestId: owner, candidate: landCommit, kind: "main", status: "failed", attempt: 1, at: at)
+            try run(companyId, batchId: batchId, requestId: owner, candidate: landCommit, kind: "main", status: "passed", attempt: 2,
+                    flaky: true, at: at)
+        case .failedFirstThenNothing:
+            try run(companyId, batchId: batchId, requestId: owner, candidate: landCommit, kind: "main", status: "failed", attempt: 1, at: at)
+        }
+        if let smoke {
+            try exec("""
+                INSERT INTO mainSmokeRun (id, companyId, "commit", status, reason, createdAt, finishedAt) VALUES (?, ?, ?, ?, 'merge', ?, ?)
+                """, ["smoke-\(batchId)", companyId, landCommit, smoke, at, at])
+        }
+        return Landing(batchId: batchId, number: n, landCommit: landCommit, base: base, requestIds: requestIds, landed: landed)
+    }
+
+    func run(_ companyId: String, batchId: String?, requestId: String?, candidate: String?, kind: String, status: String,
+             attempt: Int = 1, flaky: Bool = false, at: Date) throws {
+        try exec("""
+            INSERT INTO mergeRun (id, companyId, batchId, requestId, candidateCommit, kind, status, attempt, flaky, startedAt, finishedAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, ["run-\(sha())", companyId, batchId, requestId, candidate, kind, status, attempt, flaky, at, at])
+    }
+
+    func verificationRun(_ companyId: String, _ item: Item, status: String, flaky: Bool = false, at: Date) throws {
+        try exec("""
+            INSERT INTO verificationRun (id, companyId, itemId, checkRevision, "commit", command, timeoutSeconds, purpose, status, flaky,
+            createdAt, finishedAt) VALUES (?, ?, ?, 1, ?, 'make check', 60, 'submit', ?, ?, ?, ?)
+            """, ["vrun-\(sha())", companyId, item.id, sha(), status, flaky, at, at])
+    }
+
+    func fact(_ companyId: String, _ item: Item, firstPass: Bool, reviewRejections: Int = 0, at: Date) throws {
+        try exec("""
+            INSERT INTO itemFact (itemId, companyId, type, tier, firstPass, reviewRejections, completedAt) VALUES (?, ?, 'task', 'm', ?, ?, ?)
+            """, [item.id, companyId, firstPass, reviewRejections, at])
+    }
+
+    func event(_ companyId: String, _ item: Item, _ kind: WorkEventKind, at: Date) throws {
+        try exec("""
+            INSERT INTO workItemEvent (companyId, itemId, actorId, kind, text, createdAt, createdActive) VALUES (?, ?, 'system', ?, '', ?, 0)
+            """, [companyId, item.id, kind.rawValue, at])
+    }
+
+    /// A link as `create_work_item`, the owner or the engine made it (`by`: `owner`, `system` or an agent id).
+    func link(_ companyId: String, _ item: Item, _ kind: ItemLinkKind, _ target: Item, by: String = "owner", at: Date) throws {
+        try exec("INSERT INTO workItemLink (companyId, itemId, kind, targetId, createdBy, createdAt) VALUES (?, ?, ?, ?, ?, ?)",
+                 [companyId, item.id, kind.rawValue, target.id, by, at])
+    }
+
+    func audit(_ companyId: String, _ item: Item, verdict: String, at: Date, followUp: Item? = nil) throws {
+        try exec("""
+            INSERT INTO reviewAudit (itemId, companyId, sampledActive, auditedAt, verdict, followUpId) VALUES (?, ?, 0, ?, ?, ?)
+            """, [item.id, companyId, at, verdict, followUp?.id])
+    }
+}

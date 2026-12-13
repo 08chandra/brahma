@@ -548,6 +548,8 @@ extension Store {
         try db.execute(sql: "INSERT OR IGNORE INTO workItemDependency (itemId, dependsOnId, linkedBy, createdAt) VALUES (?, ?, 'system', ?)",
                        arguments: [created.id, item.id, now])
         try recordItemEvent(db: db, item: created, actor: "system", kind: .dependencyAdded, text: "depends on \(item.key)", now: now)
+        // Plan X6a Task 2: the follow-up is a regression of the audited (auto-merged, so landed) item, for `measure`'s escape rate.
+        try Self.insertLink(db, companyId: item.companyId, itemId: created.id, kind: .regressionOf, targetId: item.id, by: "system", now: now)
         return created
     }
 }

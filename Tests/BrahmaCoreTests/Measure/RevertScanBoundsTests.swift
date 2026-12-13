@@ -1,0 +1,52 @@
+import Testing
+import Foundation
+@testable import BrahmaCore
+
+/// X6a fix round 1, should-fix 5: the revert scan's bounds hold at the source. Git's output is read from a pipe and git is
+/// killed past the cap; each call and the whole scan have a time limit. Spawns git (the plan's `.processTier`; Ruling X6a-R1).
+@Suite(.scratch) struct RevertScanBoundsTests {
+    /// A repository whose second commit adds a large file: its diff is megabytes long.
+    private func bigRepo() throws -> (ws: GitWorkspace, base: String, big: String) {
+        let fixture = try GitFixture(files: ["app.txt": "one\n"])
+        let base = try fixture.git(["rev-parse", "HEAD"])
+        try fixture.write("big.txt", (0..<200_000).map { "line \($0) of a large generated file\n" }.joined())
+        try fixture.git(["add", "-A"]); try fixture.git(["commit", "-q", "-m", "big"])
+        return (GitWorkspace(root: fixture.root), base, try fixture.git(["rev-parse", "HEAD"]))
+    }
+
+    private func range(_ key: String, _ base: String, _ merged: String) -> LandedRange {
+        LandedRange(itemId: key, key: key, base: base, merged: merged, landedAt: Date(timeIntervalSince1970: 1_780_000_000))
+    }
+
+    @Test func outputCappedAtTheSource() throws {
+        let repo = try bigRepo()
+        let out = try repo.ws.main.runBounded(["diff", "--no-ext-diff", "--no-color", "--binary", repo.base, repo.big], maxOutput: 1000, timeout: 10)
+        #expect(out.cut, "status \(out.status) bytes \(out.stdout.count) timedOut \(out.timedOut): \(out.stderr)")
+        #expect(out.stdout.count == 1000)
+        #expect(!out.timedOut)
+        let whole = try repo.ws.main.runBounded(["diff", "--stat", "--no-color", repo.base, repo.big], maxOutput: 1 << 20, timeout: 10)
+        #expect(!whole.cut); #expect(whole.status == 0); #expect(whole.text.contains("big.txt"))
+    }
+
+    @Test func realGitTimeoutStopsTheScan() throws {
+        let repo = try bigRepo()
+        let quick = RevertDetector.Limits(maxItems: 10, gitTimeout: 0.001, maxOutput: 64 << 20)
+        let (pairs, stopped) = try RevertDetector(git: repo.ws, limits: quick).inversePairs([range("L", repo.base, repo.big)])
+        #expect(pairs.isEmpty)
+        #expect(stopped == "a git call over 0.001 s")
+    }
+
+    private struct Instant: PatchIdSource {
+        func patchId(from: String, to: String, limits: RevertDetector.Limits, timeout: TimeInterval) throws -> String? { "p" }
+    }
+
+    @Test func totalBudgetStopsTheScan() throws {
+        let ranges = [range("A", "a0", "a1"), range("B", "b0", "b1")]
+        let spent = RevertDetector(source: Instant(), limits: .init(maxItems: 10, gitTimeout: 10, maxOutput: 1 << 20, totalTime: 0))
+        let (pairs, stopped) = try spent.inversePairs(ranges)
+        #expect(pairs.isEmpty)
+        #expect(stopped == "the scan's 0 s budget")
+        let (_, unbounded) = try RevertDetector(source: Instant()).inversePairs(ranges)
+        #expect(unbounded == nil)
+    }
+}

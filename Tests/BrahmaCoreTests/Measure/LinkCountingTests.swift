@@ -1,0 +1,71 @@
+import Testing
+import Foundation
+import GRDB
+@testable import BrahmaCore
+
+/// X6a fix round 1, should-fix 2: which links count. An agent's link counts once its own item has landed (an agent cannot
+/// mark landed work as escaped or reverted on its say-so alone); a linked revert counts only within 14 days of the target's
+/// landing, like a detected one; every counted link says who made it.
+@Suite(.scratch) struct LinkCountingTests {
+    private func escapeRate(_ f: MeasureFixtures, _ c: String) throws -> MetricValue {
+        try f.store.writer.read { db in try ReviewMetrics.escapeRate(db, companyId: c, window: MeasureFixtures.window) }
+    }
+
+    private func revertRate(_ f: MeasureFixtures, _ c: String) throws -> MetricValue {
+        let inputs = try f.store.writer.read { db in try ReviewMetrics.revertInputs(db, companyId: c, window: MeasureFixtures.window) }
+        return ReviewMetrics.revertRate(inputs, detector: nil)
+    }
+
+    @Test func agentLinkCountsOnceItsItemLands() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.linksSince(MeasureFixtures.at(daysAgo: 365))
+        let target = try f.item(c)
+        try f.land(c, [target], at: MeasureFixtures.at(daysAgo: 20))
+        let fix = try f.item(c)
+        try f.link(c, fix, .regressionOf, target, by: "agent-1", at: MeasureFixtures.at(daysAgo: 10))
+        let waiting = try escapeRate(f, c)
+        #expect(waiting.numerator == 0)
+        #expect(waiting.basis.contains("agent links count once their item lands (1 waiting)"), "\(waiting.basis)")
+        try f.land(c, [fix], at: MeasureFixtures.at(daysAgo: 8))
+        let landed = try escapeRate(f, c)
+        #expect(landed.numerator == 1)
+        #expect(landed.detail.map(\.display) == ["\(fix.key) regressionOf \(target.key) (agent)"])
+        #expect(landed.basis.contains("links: owner 0, agents 1, engine 0"), "\(landed.basis)")
+    }
+
+    @Test func ownerLinkSaysSo() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.linksSince(MeasureFixtures.at(daysAgo: 365))
+        let target = try f.item(c)
+        try f.land(c, [target], at: MeasureFixtures.at(daysAgo: 20))
+        let fix = try f.item(c)
+        try f.link(c, fix, .regressionOf, target, by: "owner", at: MeasureFixtures.at(daysAgo: 10))
+        let v = try escapeRate(f, c)
+        #expect(v.numerator == 1)
+        #expect(v.detail.map(\.display) == ["\(fix.key) regressionOf \(target.key) (owner)"])
+        #expect(v.basis.contains("links: owner 1, agents 0, engine 0"))
+    }
+
+    @Test func linkedRevertCountsWithinFourteenDaysOnly() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.linksSince(MeasureFixtures.at(daysAgo: 365))
+        let early = try f.item(c), late = try f.item(c)
+        try f.land(c, [early], at: MeasureFixtures.at(daysAgo: 25))
+        try f.land(c, [late], at: MeasureFixtures.at(daysAgo: 12))
+        let tooLate = try f.item(c), inTime = try f.item(c)
+        try f.land(c, [tooLate], at: MeasureFixtures.at(daysAgo: 5))   // 20 days after `early`
+        try f.land(c, [inTime], at: MeasureFixtures.at(daysAgo: 4))    // 8 days after `late`
+        try f.link(c, tooLate, .revertOf, early, at: MeasureFixtures.at(daysAgo: 5))
+        try f.link(c, inTime, .revertOf, late, at: MeasureFixtures.at(daysAgo: 4))
+        let v = try revertRate(f, c)
+        #expect(v.numerator == 1)
+        #expect(v.detail.map(\.display) == ["\(inTime.key) reverts \(late.key) (linked, owner)"])
+        // An agent's revert that has not landed yet does not count.
+        let pending = try f.item(c)
+        try f.link(c, pending, .revertOf, early, by: "agent-1", at: MeasureFixtures.at(daysAgo: 24))
+        #expect(try revertRate(f, c).numerator == 1)
+    }
+}

@@ -280,6 +280,53 @@ import GRDB
         #expect(items.map { $0["title"] as? String } == ["urgent", "low"])
         #expect(try t.error(t.eng, "list_work", ["scope": .string("everything")]).contains("scope"))
     }
+
+    // MARK: Plan X6a Task 2: regression_of / revert_of
+
+    private func landed(_ t: T, _ title: String) throws -> WorkItem {
+        let i = try t.store.createWorkItem(companyId: t.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: title))
+        try t.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET status = 'done', mergedCommit = ? WHERE id = ?", arguments: [String(repeating: "b", count: 40), i.id])
+        }
+        return i
+    }
+
+    @Test func createWithRegressionOf() throws {
+        let t = try T()
+        let target = try landed(t, "Login"), other = try landed(t, "Signup")
+        let out = try t.create(t.mgr, ["type": .string("bug"), "title": .string("Login drops the session"),
+                                       "regression_of": .string(target.key.lowercased()), "revert_of": .string(other.key)])
+        #expect(out == "Created ACME-3: Login drops the session (backlog).\nLinked: ACME-3 regressionOf \(target.key); ACME-3 revertOf \(other.key).")
+        let all = MeasureWindow(since: Date(timeIntervalSince1970: 0), until: Date().addingTimeInterval(3600))
+        let bug = try t.item("ACME-3")
+        let regressions = try t.store.itemLinks(companyId: t.company.id, kind: .regressionOf, in: all)
+        #expect(regressions.map(\.itemId) == [bug.id]); #expect(regressions.map(\.targetId) == [target.id])
+        #expect(regressions.first?.createdBy == t.mgr.id)
+        #expect(try t.store.itemLinks(companyId: t.company.id, kind: .revertOf, in: all).map(\.targetId) == [other.id])
+        // "none" is no link; the plain form is unchanged.
+        #expect(try t.create(t.mgr, ["regression_of": .string("none")]) == "Created ACME-4: Build login (backlog).")
+        let schema = try #require(t.tools(t.mgr).specs().first { $0.name == "create_work_item" })
+        let text = String(decoding: try JSONEncoder().encode(schema.inputSchema), as: UTF8.self)
+        #expect(text.contains("regression_of") && text.contains("revert_of"))
+    }
+
+    @Test func refusedLinkCreatesNothing() throws {
+        let t = try T()
+        let open = try t.store.createWorkItem(companyId: t.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Open"))
+        let before = try t.store.workItems(companyId: t.company.id).count
+        #expect(try t.error(t.mgr, "create_work_item", ["type": .string("bug"), "title": .string("x"), "regression_of": .string(open.key)])
+                == "\(open.key) has not landed; only landed items can regress or be reverted")
+        #expect(try t.error(t.mgr, "create_work_item", ["type": .string("bug"), "title": .string("x"), "revert_of": .string("ACME-99")])
+                == "no such work item ACME-99")
+        let zeta = try t.store.createCompany(name: "Zeta", goal: "g", workspacesRoot: try tempDir())
+        let foreign = try t.store.createWorkItem(companyId: zeta.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Theirs"))
+        try t.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET status = 'done', mergedCommit = ? WHERE id = ?", arguments: [String(repeating: "c", count: 40), foreign.id])
+        }
+        #expect(try t.error(t.mgr, "create_work_item", ["type": .string("bug"), "title": .string("x"), "revert_of": .string(foreign.key)])
+                == "no such work item \(foreign.key)")
+        #expect(try t.store.workItems(companyId: t.company.id).count == before)
+    }
 }
 
 infix operator ∪: AdditionPrecedence

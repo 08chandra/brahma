@@ -1,0 +1,75 @@
+import Testing
+import Foundation
+@testable import BrahmaCore
+
+/// Runs the built `brahma` binary against a throwaway data home.
+private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) throws -> (status: Int32, stdout: String, stderr: String) {
+    let url = brahmaExecutableURL()
+    try #require(FileManager.default.isExecutableFile(atPath: url.path), "build the brahma product first")
+    let p = Process()
+    p.executableURL = url
+    p.arguments = args
+    var e = cliEnvironment(home: home)
+    e.merge(env) { _, new in new }
+    p.environment = e
+    let out = Pipe(), err = Pipe()
+    p.standardOutput = out; p.standardError = err
+    p.standardInput = FileHandle.nullDevice
+    try p.run()
+    let o = out.fileHandleForReading.readDataToEndOfFile(), r = err.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: r, as: UTF8.self))
+}
+
+/// Plan X6a Task 1: `brahma measure <co> [--since <date|all>] [--format md|json]`, read-only, refused inside an agent turn.
+@Suite(.scratch) struct MeasureCommandTests {
+    @Test func markdownAndJSON() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: owner.url).status == 0)
+        let md = try brahma(["measure", "Acme"], home: owner.url)
+        #expect(md.status == 0, "\(md.stderr)")
+        #expect(md.stdout.contains("# Measure: Acme"))
+        #expect(md.stdout.contains("| Metric | Value | Basis |"))
+        #expect(md.stdout.contains("| green-main rate |"))
+        #expect(md.stdout.contains(MeasureReport.definitionsPath))
+        let json = try brahma(["measure", "Acme", "--format", "json"], home: owner.url)
+        #expect(json.status == 0, "\(json.stderr)")
+        let report = try MeasureReport.decode(json: Data(json.stdout.utf8))
+        #expect(report.company == "Acme")
+        #expect(Array(report.metrics.map(\.id).prefix(MetricId.spec.count)) == MetricId.spec)
+        #expect(try MeasureReport.decode(json: report.json()) == report)
+        // Nothing landed: every rate is insufficient or not applicable, never a percentage.
+        #expect(!md.stdout.contains("%"))
+    }
+
+    @Test func sinceParses() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: owner.url).status == 0)
+        for since in ["all", "2026-01-01"] {
+            let r = try brahma(["measure", "Acme", "--since", since, "--format", "json"], home: owner.url)
+            #expect(r.status == 0, "\(since): \(r.stderr)")
+        }
+        let bad = try brahma(["measure", "Acme", "--since", "last-week"], home: owner.url)
+        #expect(bad.status != 0)
+        #expect(bad.stderr.contains("brahma: --since takes a date as YYYY-MM-DD, or all"))
+        let future = try brahma(["measure", "Acme", "--since", "2999-01-01"], home: owner.url)
+        #expect(future.status != 0); #expect(future.stderr.contains("in the future"))
+        #expect(try brahma(["measure", "Acme", "--format", "csv"], home: owner.url).status != 0)
+    }
+
+    @Test func refusedInsideAgentTurn() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: owner.url).status == 0)
+        let r = try brahma(["measure", "Acme"], home: owner.url, env: ["BRAHMA_AGENT_ID": "a1"])
+        #expect(r.status != 0)
+        #expect(r.stderr.contains("owner commands can't run inside an agent turn"))
+        #expect(r.stdout.isEmpty)
+    }
+
+    @Test func unknownCompanyIsActionable() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        let r = try brahma(["measure", "Nope"], home: owner.url)
+        #expect(r.status != 0)
+        #expect(r.stderr.contains("brahma: no company named 'Nope'"))
+    }
+}
