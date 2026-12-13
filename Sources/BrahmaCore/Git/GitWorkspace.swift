@@ -936,7 +936,7 @@ public struct GitWorkspace: Sendable {
         var problems: [String] = []
         if Self.regularText("HEAD", under: admin) != "ref: \(branchRef(key: key))\n" { problems.append("HEAD is not \(branchRef(key: key))") }
         let commondir = Self.regularText("commondir", under: admin)?.trimmingCharacters(in: .newlines)
-        if commondir != "../.." { problems.append("commondir was changed") }
+        if commondir.map({ PathBytes.equal($0, "../..") }) != true { problems.append("commondir was changed") }
         let gitdir = Self.regularText("gitdir", under: admin)?.trimmingCharacters(in: .newlines)
         if gitdir.map({ !Self.forms(tree).map { "\($0)/.git" }.contains($0) }) ?? true { problems.append("gitdir was changed") }
         let link = Self.regularText(".git", under: tree)?.trimmingCharacters(in: .newlines)
@@ -1298,7 +1298,7 @@ public struct GitWorkspace: Sendable {
                 let url = URL(fileURLWithPath: p)
                 let key = url.lastPathComponent
                 if !key.hasPrefix("."), (try? Self.validKey(key)) != nil, Self.resolved(url.deletingLastPathComponent()) == wt,
-                   line == "branch refs/heads/item/\(key)" {
+                   PathBytes.equal(line, "branch refs/heads/item/\(key)") {
                     found.append((key, worktreePath(key: key)))
                 }
             } else if line.isEmpty {
@@ -2848,7 +2848,7 @@ public struct GitWorkspace: Sendable {
         do { captured = try repoFiles(key: key); after = captured.files } catch {
             failures.append("repository files: \(error)")
         }
-        func known(_ rel: String) -> Bool { before.files[rel] != nil || before.files.keys.contains { $0.hasPrefix(rel + "/") } }
+        func known(_ rel: String) -> Bool { before.files[rel] != nil || before.files.keys.contains { PathBytes.hasPrefix($0, dir: rel) } }
         func put(_ rel: String, _ file: RepoFile) {
             do { try Self.restore(file, at: gitDir.appending(path: rel), under: root) } catch { failures.append("restore \(Self.shown(rel)): \(error)") }
         }
@@ -2976,7 +2976,7 @@ public struct GitWorkspace: Sendable {
     /// the barrier must never put back: `main` (protected by the exact main guard, `checkMain`), `refs/brahma/*` (the
     /// engine's quarantine refs) and other items' branches. This item's branch, tags and everything else are covered.
     static func engineManaged(_ ref: String, ownBranch: String) -> Bool {
-        ref == mainRef || ref.hasPrefix("refs/brahma/") || (ref.hasPrefix("refs/heads/item/") && ref != ownBranch)
+        ref == mainRef || PathBytes.hasPrefix(ref, "refs/brahma/") || (PathBytes.hasPrefix(ref, "refs/heads/item/") && ref != ownBranch)
     }
 
     private func refList(_ git: GitCommand, key: String) throws -> (refs: [String: RefValue], itemBranches: Set<String>) {
@@ -2986,12 +2986,12 @@ public struct GitWorkspace: Sendable {
         var itemBranches: Set<String> = []
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             let parts = line.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 3, parts[0].hasPrefix("refs/") else {
+            guard parts.count == 3, PathBytes.hasPrefix(parts[0], "refs/") else {
                 throw GitError.failed(command: "for-each-ref", status: -1, stderr: "unexpected line")
             }
             try Self.validRef(parts[0])
             if parts[2].isEmpty { try Self.validCommit(parts[1]) } else { try Self.validRef(parts[2]) }
-            if parts[0].hasPrefix("refs/heads/item/") { itemBranches.insert(parts[0]) }
+            if PathBytes.hasPrefix(parts[0], "refs/heads/item/") { itemBranches.insert(parts[0]) }
             if Self.engineManaged(parts[0], ownBranch: own) { continue }
             refs[parts[0]] = RefValue(oid: parts[1], symref: parts[2])
         }
@@ -3044,7 +3044,7 @@ public struct GitWorkspace: Sendable {
         case .file(let fd, let st):
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             let mode = UInt16(st.st_mode & 0o7777)
-            let limit = rel.hasPrefix("worktrees/") && rel.hasSuffix("/index") && PathBytes.components(rel).count == 3 ? indexFileLimit : repoFileLimit
+            let limit = PathBytes.hasPrefix(rel, "worktrees/") && PathBytes.hasSuffix(rel, "/index") && PathBytes.components(rel).count == 3 ? indexFileLimit : repoFileLimit
             if st.st_size > limit { capture.oversize.append(rel); return }
             let data = try handle.read(upToCount: limit + 1) ?? Data()
             if data.count > limit { capture.oversize.append(rel); return }
@@ -3672,9 +3672,9 @@ extension GitWorkspace {
             guard parts.count == 2, parts[1] == "HEAD" else { continue }
             if parts[0].hasPrefix("ref: ") {
                 let named = String(parts[0].dropFirst(5))
-                guard named.hasPrefix("refs/heads/"), (try? validRef(named)) != nil else { continue }
+                guard let name = PathBytes.dropping(named, prefix: "refs/heads/"), (try? validRef(named)) != nil else { continue }
                 ref = named
-                branch = String(named.dropFirst("refs/heads/".count))
+                branch = name
             } else {
                 sawHead = true
             }
@@ -3746,7 +3746,7 @@ extension GitWorkspace {
             files += 1
             bytes += size
             sizes[path] = size
-            if path == ".gitattributes" || path.hasSuffix("/.gitattributes") { attributes.append((String(fields[2]), size)) }
+            if path == ".gitattributes" || PathBytes.hasSuffix(path, "/.gitattributes") { attributes.append((String(fields[2]), size)) }
         }
         if files > caps.maxFiles { throw RepoImportError(message: RepoImport.filesMessage(caps.maxFiles)) }
         let gitBytes: Int64

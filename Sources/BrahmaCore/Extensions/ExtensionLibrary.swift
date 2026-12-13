@@ -255,7 +255,7 @@ public enum ExtensionLibrary {
             out += "\n## Lint flags\n\n" + payload.lintSummary.map { "- \(Store.flat($0, max: 400))" }.joined(separator: "\n") + "\n"
         }
         for part in ["skills", "commands", "agents"] {
-            let files = try PackageWalk.files(root: staged.dir).filter { $0.relative.hasPrefix(part + "/") && $0.relative.hasSuffix(".md") && $0.kind == .regular }
+            let files = try PackageWalk.files(root: staged.dir).filter { PathBytes.hasPrefix($0.relative, dir: part) && $0.relative.hasSuffix(".md") && $0.kind == .regular }
             guard !files.isEmpty else { continue }
             out += "\n## \(part)\n"
             for f in files {
@@ -288,7 +288,7 @@ public enum ExtensionLibrary {
                 throw WorkError.conflict("\(ask.ref): the staged package is gone; propose it again")
             }
             let staged = URL(fileURLWithPath: stagedPath, isDirectory: true)
-            guard staged.standardizedFileURL.path.hasPrefix(paths.extensionsDir.staging.standardizedFileURL.path + "/") else {
+            guard PathBytes.hasPrefix(staged.standardizedFileURL.path, dir: paths.extensionsDir.staging.standardizedFileURL.path) else {
                 throw WorkError.invalid("\(ask.ref): the staged path is not under the staging area")
             }
             let hash = try ExtensionLock.treeHash(root: staged)
@@ -351,9 +351,9 @@ public enum ExtensionLibrary {
     static func declined(_ db: Database, ask: Ask, now: Date) throws {
         guard let payload = ExtensionAskPayload.read(ask) else { return }
         // Only `<…>/extensions/staging/<one component>` is ever removed (M8): the staging root is known exactly from the path's shape.
-        if let path = payload.stagedPath, let staging = path.range(of: "/extensions/staging/"),
-           !path[staging.upperBound...].isEmpty, !PathBytes.hasSlash(path[staging.upperBound...]),
-           SandboxPath.kind(path) == .directory, SandboxPath.linkedComponent(path, under: String(path[..<staging.lowerBound]) + "/extensions") == nil {
+        if let path = payload.stagedPath, let staging = PathBytes.around(path, "/extensions/staging/"),
+           !staging.after.isEmpty, !PathBytes.hasSlash(staging.after),
+           SandboxPath.kind(path) == .directory, SandboxPath.linkedComponent(path, under: staging.before + "/extensions") == nil {
             try? FileManager.default.removeItem(atPath: path)
         }
         try Store.recordExtensionEvent(db, companyId: ask.companyId, extId: payload.extId, kind: "declined", detail: "\(ask.ref) \(payload.action)", now: now)

@@ -28,7 +28,7 @@ public enum RepoSource: Equatable, Sendable {
             guard scheme == "https" else { throw generic }
             guard !s.contains(where: \.isWhitespace), let parts = URLComponents(string: s), parts.scheme?.lowercased() == "https",
                   let host = parts.host, !host.isEmpty, let url = parts.url else { throw generic }
-            if parts.user != nil || parts.password != nil || s[colon.upperBound...].prefix(while: { $0 != "/" }).contains("@") {
+            if parts.user != nil || parts.password != nil || (PathBytes.splitAtFirstSlash(s[colon.upperBound...])?.head ?? String(s[colon.upperBound...])).contains("@") {
                 throw RepoImportError(message: RepoImport.credentialsMessage)
             }
             // A query is where a token goes (`?access_token=`); a fragment means nothing to git.

@@ -229,7 +229,7 @@ public enum ExtensionValidator {
     /// Whether a relative path is a plugin-part Markdown file (skills, commands, agents; `.md` matched case-insensitively).
     static func isPluginPartMarkdown(_ relative: String) -> Bool {
         let lower = relative.lowercased()
-        return lower.hasSuffix(".md") && (lower.hasPrefix("skills/") || lower.hasPrefix("commands/") || lower.hasPrefix("agents/"))
+        return lower.hasSuffix(".md") && (PathBytes.hasPrefix(lower, "skills/") || PathBytes.hasPrefix(lower, "commands/") || PathBytes.hasPrefix(lower, "agents/"))
     }
 
     public static func validate(staged root: URL, options: ValidationOptions = ValidationOptions()) -> ValidationResult {
@@ -368,7 +368,7 @@ public enum ExtensionValidator {
         // 4. Install scripts, binaries outside assets/, modes (setuid/setgid/sticky included), bin names.
         for f in regular {
             let name = f.url.lastPathComponent, lower = name.lowercased()
-            let inBin = f.relative.hasPrefix("bin/"), inAssets = f.relative.hasPrefix("assets/")
+            let inBin = PathBytes.hasPrefix(f.relative, "bin/"), inAssets = PathBytes.hasPrefix(f.relative, "assets/")
             if lower == "package.json", let text = text(of: f, in: package), let scripts = installScripts(in: text) {
                 issue(.installScript, f.relative, "package.json runs \(scripts.joined(separator: ", ")) on install; nothing is installed at runtime")
             }
@@ -404,7 +404,7 @@ public enum ExtensionValidator {
                     issue(.binCollision, f.relative, "bin/\(name) collides with the installed extension '\(owner)'")
                 }
             }
-            if f.relative.hasPrefix("skills/"), f.relative.contains("/scripts/") { r.lintFacts.executes.scripts = true }
+            if PathBytes.hasPrefix(f.relative, "skills/"), PathBytes.contains(f.relative, "/scripts/") { r.lintFacts.executes.scripts = true }
         }
         r.lintFacts.executes.bin = !binNames.isEmpty
 
@@ -436,12 +436,12 @@ public enum ExtensionValidator {
                 }
             }
         }
-        for (path, fm) in parsed where path.hasPrefix("agents/") {
+        for (path, fm) in parsed where PathBytes.hasPrefix(path, "agents/") {
             if let name = fm.value("name") { agentNames.insert(name) }
             agentNames.insert(String(URL(fileURLWithPath: path).lastPathComponent.dropLast(3)))
         }
         for (path, fm) in parsed.sorted(by: { $0.key < $1.key }) {
-            let isAgent = path.hasPrefix("agents/")
+            let isAgent = PathBytes.hasPrefix(path, "agents/")
             for entry in fm.entries {
                 let key = entry.key
                 switch key {
@@ -499,7 +499,7 @@ public enum ExtensionValidator {
             }
             for h in Scans.hosts(in: text) { hosts.insert(h) }
             // B-M14 (10b): only the plugin parts are mounted, never `assets/`; a part that reads it would break at run time.
-            if isPluginPartMarkdown(f.relative) || f.relative.hasPrefix("bin/"), let line = Scans.firstLine(Scans.assetsReference, in: text) {
+            if isPluginPartMarkdown(f.relative) || PathBytes.hasPrefix(f.relative, "bin/"), let line = Scans.firstLine(Scans.assetsReference, in: text) {
                 issue(.assetsUnmounted, f.relative, line: line,
                       "reads ${CLAUDE_PLUGIN_ROOT}/assets, which is not mounted in this release; put what the skill reads under skills/<name>/",
                       severity: .warning)
@@ -648,7 +648,7 @@ public enum ExtensionValidator {
             guard let data = try package.read(f.relative), let raw = String(data: data, encoding: .utf8) else {
                 throw ExtensionError.message("\(f.relative) is not UTF-8")
             }
-            let allowed = f.relative.hasPrefix("agents/") ? agentKeys : skillKeys
+            let allowed = PathBytes.hasPrefix(f.relative, "agents/") ? agentKeys : skillKeys
             guard let canonical = Frontmatter.canonical(raw, allowed: allowed) else {
                 throw ExtensionError.message("\(f.relative): the frontmatter does not parse under the strict subset")
             }
@@ -663,7 +663,7 @@ public enum ExtensionValidator {
         let package = try PackageRoot(root)
         for f in try package.files() where f.kind == .regular && isPluginPartMarkdown(f.relative) {
             guard let data = package.readIfPlain(f.relative), let raw = String(data: data, encoding: .utf8),
-                  let canonical = Frontmatter.canonical(raw, allowed: f.relative.hasPrefix("agents/") ? agentKeys : skillKeys),
+                  let canonical = Frontmatter.canonical(raw, allowed: PathBytes.hasPrefix(f.relative, "agents/") ? agentKeys : skillKeys),
                   Data(canonical.utf8) == data else { return false }
         }
         return true
@@ -750,9 +750,9 @@ public enum ExtensionValidator {
     static func readableClaudeDirectory(_ claudePath: String, userHome: URL) -> [URL]? {
         guard PathBytes.isAbsolute(claudePath) else { return nil }
         let dir = URL(fileURLWithPath: claudePath).resolvedForSandbox.deletingLastPathComponent()
-        if dir.path == "/" { return [] }
+        if PathBytes.equal(dir.path, "/") { return [] }
         let home = userHome.resolvedForSandbox.path
-        if dir.path == home || home.hasPrefix(dir.path + "/") { return nil }
+        if dir.path == home || PathBytes.hasPrefix(home, dir: dir.path) { return nil }
         for protected in ProtectedPaths.defaults(userHome: userHome) where SandboxPath.overlaps(dir.path, protected.resolvedForSandbox.path) { return nil }
         return [dir]
     }
@@ -774,7 +774,7 @@ public enum ExtensionValidator {
             let target = dest.appending(path: f.relative)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             guard let data = try package.read(f.relative) else { throw ExtensionError.message("cannot read \(f.relative)") }
-            let mode = f.relative.hasPrefix("bin/") ? 0o755 : 0o644
+            let mode = PathBytes.hasPrefix(f.relative, "bin/") ? 0o755 : 0o644
             try data.write(to: target)
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path)
         }

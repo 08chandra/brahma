@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 extension BrahmaPaths {
     /// The data home with every symlink resolved (realpath of the deepest existing ancestor plus the rest). The
@@ -12,11 +13,11 @@ extension BrahmaPaths {
         while true {
             var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
             if realpath(url.path, &buffer) != nil { base = String(cString: buffer); break }
-            if url.path == "/" || url.pathComponents.count <= 1 { break }
+            if PathBytes.equal(url.path, "/") || url.pathComponents.count <= 1 { break }
             tail.insert(url.lastPathComponent, at: 0)
             url.deleteLastPathComponent()
         }
-        return tail.isEmpty ? base : (base == "/" ? "" : base) + "/" + tail.joined(separator: "/")
+        return tail.isEmpty ? base : (PathBytes.equal(base, "/") ? "" : base) + "/" + tail.joined(separator: "/")
     }
 }
 
@@ -204,7 +205,7 @@ public enum OwnerKey {
         var info = stat()
         guard lstat(db, &info) == 0 else { return true }
         if (info.st_mode & S_IFMT) == S_IFLNK { return false }
-        return BrahmaPaths.canonicalPath(db).hasPrefix(paths.canonicalHomePath + "/")
+        return PathBytes.hasPrefix(BrahmaPaths.canonicalPath(db), dir: paths.canonicalHomePath)
     }
 
     public static func constantTimeEqual(_ a: String, _ b: String) -> Bool {

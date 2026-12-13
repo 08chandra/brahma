@@ -150,7 +150,7 @@ public enum WorkPolicy {
             if c == "*" {
                 if next < pattern.endIndex, pattern[next] == "*" {
                     let after = pattern.index(after: next)
-                    if after < pattern.endIndex, pattern[after] == "/" {
+                    if after < pattern.endIndex, PathBytes.equal(String(pattern[after]), "/") {
                         re += "(?:.*/)?"
                         i = pattern.index(after: after)
                     } else {

@@ -259,7 +259,7 @@ public enum LoopbackHTTP {
             let lines = text.components(separatedBy: "\r\n")
             guard let statusLine = lines.first else { return nil }
             let parts = statusLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard parts.count >= 2, parts[0].hasPrefix("HTTP/1."), parts[1].count == 3, let status = Int(parts[1]),
+            guard parts.count >= 2, PathBytes.hasPrefix(parts[0], "HTTP/1."), parts[1].count == 3, let status = Int(parts[1]),
                   (100...599).contains(status) else { return nil }
             var contentType: String?, contentLength: Int?, chunked = false
             for line in lines.dropFirst() {

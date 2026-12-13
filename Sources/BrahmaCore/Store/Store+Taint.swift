@@ -580,7 +580,7 @@ public enum LabProvenance {
         }
         let packed = packedData.flatMap { $0 }.map { String(decoding: $0, as: UTF8.self) } ?? ""
         if SandboxPath.kind(replace) != .missing, !((try? FileManager.default.contentsOfDirectory(atPath: replace)) ?? ["?"]).isEmpty
-            || packed.contains("refs/replace/") {
+            || PathBytes.contains(packed, "refs/replace/") {
             return .refused("the lab has replace refs")
         }
         return .ok(lab)
@@ -736,7 +736,7 @@ public enum LabProvenance {
                                    + "nothing was cleared")
             }
             try store.recordTaintedLabCommits(shas, now: now)
-            if relative.hasPrefix(".brahma/labs/"), let owner = agents.first(where: { ".brahma/labs/\($0.name)" == relative }) {
+            if PathBytes.hasPrefix(relative, ".brahma/labs/"), let owner = agents.first(where: { PathBytes.equal(".brahma/labs/\($0.name)", relative) }) {
                 _ = try store.recordLabCommits(agentId: owner.id, turnId: nil, shas: shas, tainted: true, now: now)
             }
         }

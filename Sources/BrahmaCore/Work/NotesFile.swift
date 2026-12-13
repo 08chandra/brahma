@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// A team's notes file (`<workspace>/.brahma/notes/<team|company>.md`): retro lessons appended as `## ` sections. It never
 /// grows past `cap` bytes: the oldest sections go first, and the first line then says how many were trimmed and when.
@@ -33,7 +34,7 @@ public enum NotesFile {
             if let data = try EngineFiles.read(workspace: workspace, dir: directory, name: name, limit: readLimit) {
                 existing = String(decoding: data, as: UTF8.self)
             }
-        } catch let problem as UnsafeEngineFile where problem.path.hasSuffix("/" + name) {
+        } catch let problem as UnsafeEngineFile where PathBytes.hasSuffix(problem.path, "/" + name) {
             found = problem
         }
         var (trimmed, preamble, sections) = parse(existing)

@@ -269,7 +269,7 @@ extension Store {
         try removeMemoryDoc(companyId: artifact.companyId, source: .artifact, sourceId: artifact.id, now: now)
         guard let company = try company(id: artifact.companyId) else { return }
         let name = (artifact.storedPath as NSString).lastPathComponent
-        guard artifact.storedPath == ".brahma/artifacts/\(name)", !name.isEmpty, !name.hasPrefix(".") else { return }
+        guard PathBytes.equal(artifact.storedPath, ".brahma/artifacts/\(name)"), !name.isEmpty, !name.hasPrefix(".") else { return }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let fd: Int32
         do { fd = try EngineFiles.openDirectory(workspace: workspace, ".brahma/artifacts") } catch let e as UnsafeEngineFile {
@@ -347,7 +347,7 @@ extension Store {
             guard let key = ownWorktreeKey, parts.count >= 3, parts[1] == "wt", parts[2] == key,
                   let worktree = realPath(GitWorkspace(root: workspace).worktreePath(key: key).path),
                   worktree.lowercased() == (root + "/.brahma/wt/" + key).lowercased(),
-                  resolved == worktree || resolved.hasPrefix(worktree + "/") else {
+                  resolved == worktree || PathBytes.hasPrefix(resolved, dir: worktree) else {
                 throw WorkError.forbidden(ArtifactMessages.engineFolder)
             }
         }

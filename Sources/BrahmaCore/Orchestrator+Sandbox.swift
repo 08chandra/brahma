@@ -4,6 +4,7 @@ import GRDB
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// What the engine needs from the owner's machine to compute sandbox scopes: the owner's home (protected paths), the Darwin
@@ -100,7 +101,7 @@ extension Orchestrator {
         if own.isEmpty {
             extensionPlaces.append(reviewDir)
         } else {
-            for name in try SandboxScope.listedEntries(reviewDir.resolvedForSandbox.path) where !own.contains("\(ExtensionLibrary.reviewDir)/\(name)") {
+            for name in try SandboxScope.listedEntries(reviewDir.resolvedForSandbox.path) where !own.contains(where: { PathBytes.equal($0, "\(ExtensionLibrary.reviewDir)/\(name)") }) {
                 extensionPlaces.append(reviewDir.appending(path: name))
             }
         }
@@ -335,7 +336,7 @@ extension Orchestrator {
             let base = SandboxPath.key(root.path) + "/", p = SandboxPath.key(path)
             return p.hasPrefix(base) ? String(path.dropFirst(base.count)) : nil
         }).first else { return false }
-        guard own.contains(where: { relative == $0 || relative.hasPrefix($0 + "/") }) else { return false }
+        guard own.contains(where: { PathBytes.equal(relative, $0) || PathBytes.hasPrefix(relative, dir: $0) }) else { return false }
         let target = ws.appending(path: relative)
         let removal: EngineFiles.Removal?
         switch SandboxPath.kind(target.path) {

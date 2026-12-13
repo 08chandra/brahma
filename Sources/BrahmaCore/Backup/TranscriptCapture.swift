@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// Where the Claude CLI keeps its session transcripts: `<configDir>/projects/<encoded cwd>/<sessionId>.jsonl`.
@@ -290,7 +291,7 @@ public struct TranscriptCapture: Sendable {
 
     static func isInside(_ url: URL, root: URL) -> Bool {
         let path = url.standardizedFileURL.path, base = root.standardizedFileURL.path
-        return path.hasPrefix(base + "/") && !path.contains("/../")
+        return PathBytes.hasPrefix(path, dir: base) && !PathBytes.contains(path, "/../")
     }
 }
 

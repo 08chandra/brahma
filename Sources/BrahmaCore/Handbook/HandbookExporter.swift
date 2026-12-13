@@ -77,7 +77,7 @@ public enum HandbookExporter {
         let real = resolvedPath(target)
         for ws in workspaces {
             guard let w = realpathString(ws) else { continue }
-            if real.lowercased() == w.lowercased() || real.lowercased().hasPrefix(w.lowercased() + "/") {
+            if real.lowercased() == w.lowercased() || PathBytes.hasPrefix(real.lowercased(), dir: w.lowercased()) {
                 throw WorkError.invalid("export the handbook to a folder outside the company workspaces: agents can read those")
             }
         }

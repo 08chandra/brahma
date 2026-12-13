@@ -199,13 +199,13 @@ extension Store {
             }
             if ref.kind == .file, ref.itemKey == nil {
                 guard let rev = ref.rev else {
-                    if ref.id.hasPrefix(".brahma/") { return try onDiskBrahmaTaint(ref, companyId: companyId) }
+                    if PathBytes.hasPrefix(ref.id, ".brahma/") { return try onDiskBrahmaTaint(ref, companyId: companyId) }
                     // `main`'s head went through the review gate, but not past a restore epoch's `main` (Ruling 25).
                     return try restoreEpochSource(companyId: companyId, tip: nil, path: ref.id).map { (true, Self.sessionReason($0)) } ?? (false, nil)
                 }
                 // Ruling 8: a `.brahma/…` path at any rev but `main`'s engine-recorded head is tainted (it can be force-added on
                 // an item branch, and a pinned blob of a live `.brahma` file carries no record of who wrote it).
-                if ref.id.hasPrefix(".brahma/") {
+                if PathBytes.hasPrefix(ref.id, ".brahma/") {
                     let main = try company(id: companyId)?.mainCommit
                     guard let main, rev == main else { return (true, Self.brahmaRevReason) }
                     return try restoreEpochSource(companyId: companyId, tip: main, path: ref.id).map { (true, Self.sessionReason($0)) } ?? (false, nil)
@@ -272,7 +272,7 @@ extension Store {
             return try itemSource(item).map { (true, Self.sessionReason($0)) } ?? (false, nil)
         case "handoffs":
             guard let item = try item(parts[2]) else { return unknown }
-            let handoffs = try handoffs(itemId: item.id).filter { $0.companyId == companyId && $0.path.hasSuffix("/" + ref.id) }
+            let handoffs = try handoffs(itemId: item.id).filter { $0.companyId == companyId && PathBytes.hasSuffix($0.path, "/" + ref.id) }
             guard let handoff = handoffs.last else { return unknown }
             if handoff.taintedOrigin { return (true, Self.sessionReason("outside content")) }
             return try itemSource(item).map { (true, Self.sessionReason($0)) } ?? (false, nil)
@@ -307,7 +307,7 @@ extension Store {
                 return (true, Self.sessionReason(source))
             }
             guard let company = try company(id: a.companyId), let root = Self.realPath(company.workspacePath),
-                  a.sourcePath.hasPrefix(root + "/") else { return unverified }
+                  PathBytes.hasPrefix(a.sourcePath, dir: root) else { return unverified }
             let rel = String(a.sourcePath.dropFirst(root.count + 1))
             let parts = PathBytes.components(rel, omittingEmpty: false)
             guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else { return unverified }
@@ -414,7 +414,7 @@ extension Store {
         if isFile {
             guard a.entryFile == (rel as NSString).lastPathComponent else { return unverified }
         } else {
-            guard listed.entries.allSatisfy({ $0.path.hasPrefix(rel + "/") }) else { return unverified }
+            guard listed.entries.allSatisfy({ PathBytes.hasPrefix($0.path, dir: rel) }) else { return unverified }
         }
         let base = isFile ? (rel as NSString).deletingLastPathComponent : rel
         let stored = try ArtifactCopyListing.files(workspace: workspace, folder: folder)

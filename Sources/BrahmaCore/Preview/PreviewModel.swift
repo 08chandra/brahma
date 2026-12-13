@@ -281,7 +281,7 @@ public enum LoopbackURL {
     public static func withPath(_ base: URL, path: String, port: Int) throws -> URL {
         guard (1...65535).contains(port), base.scheme == "http", let baseHost = base.host, isLoopback(host: baseHost),
               base.port == nil || base.port == port else { throw pathRefusal }
-        guard path.count <= 2048, PathBytes.isAbsolute(path), !PathBytes.hasPrefix(path, "//"), !path.contains("//"), !path.contains("\\"),
+        guard path.count <= 2048, PathBytes.isAbsolute(path), !PathBytes.hasPrefix(path, "//"), !PathBytes.contains(path, "//"), !path.contains("\\"),
               !path.contains("@"), !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f || (0x80...0x9f).contains($0.value) }) else {
             throw pathRefusal
         }

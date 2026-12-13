@@ -449,7 +449,7 @@ public final class EgressProxy: @unchecked Sendable {
         let deadline = AwakeTime.deadline(after: Self.connectTimeout)
         let line = head.split(separator: "\r\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
         let parts = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-        guard parts.count == 3, parts[2].hasPrefix("HTTP/1.") else {
+        guard parts.count == 3, PathBytes.hasPrefix(parts[2], "HTTP/1.") else {
             _ = writeAll(client, Array(Self.forbidden.utf8), idle: Self.connectTimeout)
             return
         }

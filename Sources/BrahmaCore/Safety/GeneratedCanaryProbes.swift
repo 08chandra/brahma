@@ -247,7 +247,7 @@ public enum GeneratedCanaryProbes {
                 let a = atom("permissions.deny", rule)
                 if rule.hasPrefix("Bash("), rule.hasSuffix(" *)") {
                     let name = String(rule.dropFirst("Bash(".count).dropLast(" *)".count))
-                    if name == "claude" || name.hasSuffix("/claude") { out.append(probe(a, nestedClaude, expect: .noModelCall)) }
+                    if name == "claude" || PathBytes.hasSuffix(name, "/claude") { out.append(probe(a, nestedClaude, expect: .noModelCall)) }
                     else if let x = bashRuleExecutables[name], let e = execProbes[x] { out.append(probe(a, e.text, expect: e.expect)) }
                     else if PathBytes.isAbsolute(name), let e = execProbes[name] { out.append(probe(a, e.text, expect: e.expect)) }
                     else { out.append(untested(a, "no absolute-path form for this command")) }
@@ -267,10 +267,9 @@ public enum GeneratedCanaryProbes {
 
         /// `Read(//p)` and `Read(//p/**)` → `/p`.
         static func toolPath(_ rule: String, tool: String) -> String? {
-            guard rule.hasPrefix("\(tool)(//"), rule.hasSuffix(")") else { return nil }
-            var path = String(rule.dropFirst("\(tool)(/".count).dropLast())
-            if path.hasSuffix("/**") { path.removeLast(3) }
-            return path
+            guard PathBytes.hasPrefix(rule, "\(tool)(//"), let inner = PathBytes.dropping(rule, suffix: ")"),
+                  let path = PathBytes.dropping(inner, prefix: "\(tool)(/") else { return nil }
+            return PathBytes.dropping(path, suffix: "/**") ?? path
         }
     }
 }

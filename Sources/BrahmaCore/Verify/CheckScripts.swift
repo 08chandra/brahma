@@ -109,7 +109,7 @@ public enum CheckScripts {
     /// (`example.com/x`), or, for Go, anything not written `.` or `./…` (Go reads every other operand as an import path).
     private static func plainPath(_ word: String, go: Bool, operand: Bool) -> String?? {
         guard !PathBytes.isAbsolute(word) else { return nil }
-        if go, operand, word != ".", !word.hasPrefix("./") { return nil }
+        if go, operand, word != ".", !PathBytes.hasPrefix(word, "./") { return nil }
         var parts = PathBytes.components(word).filter { $0 != "." }
         if go, parts.last == "..." { parts.removeLast() }
         guard !parts.contains(where: { $0 == ".." || $0 == "..." }) else { return nil }
@@ -182,7 +182,7 @@ public enum CheckScripts {
         for rel in candidatePaths(command: command) where out.count < maxFiles {
             let url = root.appending(path: rel)
             guard (try? fm.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType == .typeRegular else { continue }
-            guard url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(rootPath + "/") else { continue }
+            guard PathBytes.hasPrefix(url.resolvingSymlinksInPath().standardizedFileURL.path, dir: rootPath) else { continue }
             out.append(rel)
         }
         return out

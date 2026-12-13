@@ -299,7 +299,7 @@ public enum Sentinel {
 public enum ShellPrefix {
     /// The owner's `$SHELL` when it is `/bin/zsh` or `/bin/bash`, else `/bin/zsh` (macOS) or `/bin/bash` (Linux).
     public static func shell(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
-        if let s = environment["SHELL"], s == "/bin/zsh" || s == "/bin/bash" { return s }
+        if let s = environment["SHELL"], PathBytes.equal(s, "/bin/zsh") || PathBytes.equal(s, "/bin/bash") { return s }
         #if os(macOS)
         return "/bin/zsh"
         #else

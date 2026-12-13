@@ -385,15 +385,14 @@ public struct SafeGit: Sendable {
     public func branchHeads(prefix: String) throws -> [String: String] {
         guard PathBytes.hasTrailingSlash(prefix) else { throw SafeGitError.badRef }
         let qualified = try Self.qualifiedRef(String(prefix.dropLast()))
-        guard qualified.hasPrefix("refs/heads/") else { throw SafeGitError.badRef }
+        guard PathBytes.hasPrefix(qualified, "refs/heads/") else { throw SafeGitError.badRef }
         var heads: [String: String] = [:]
         // The pattern matches `<qualified>/…` (and `<qualified>` itself, left out below).
         for line in Self.lines(try output(["for-each-ref", "--format=%(objectname) %(refname)", qualified])) {
             let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
-            guard parts.count == 2, let sha = Self.fullSha(Data(parts[0].utf8)), parts[1].hasPrefix("refs/heads/") else {
+            guard parts.count == 2, let sha = Self.fullSha(Data(parts[0].utf8)), let name = PathBytes.dropping(parts[1], prefix: "refs/heads/") else {
                 throw SafeGitError.git("git for-each-ref gave an unexpected line")
             }
-            let name = String(parts[1].dropFirst("refs/heads/".count))
             if name.hasPrefix(prefix) { heads[name] = sha }
         }
         return heads
@@ -1018,7 +1017,7 @@ public struct SafeGit: Sendable {
               name.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || [0x2E, 0x2D, 0x5F, 0x2F].contains($0) }),
               PathBytes.components(name, omittingEmpty: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasPrefix(".") })
         else { throw SafeGitError.badRef }
-        return name.hasPrefix("refs/") ? name : "refs/heads/\(name)"
+        return PathBytes.hasPrefix(name, "refs/") ? name : "refs/heads/\(name)"
     }
 
     /// `refs/brahma/shares/<id>`: the id a single component, `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, no `..`, not `.lock`.

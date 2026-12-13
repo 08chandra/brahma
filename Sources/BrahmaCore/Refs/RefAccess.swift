@@ -105,7 +105,7 @@ public enum RefAccess {
             // Ruling C5b-6: `.brahma/progress/<KEY>.md` read from disk is the item's live content (the live worktree rule); any
             // other name under `progress/`, or a key of no item, is refused for everyone (fail closed). A pinned blob of it keeps
             // the company class (and Ruling 8's taint).
-            if ref.branch == nil, ref.rev == nil, ref.params["share"] == nil, ref.id.hasPrefix(".brahma/progress/") {
+            if ref.branch == nil, ref.rev == nil, ref.params["share"] == nil, PathBytes.hasPrefix(ref.id, ".brahma/progress/") {
                 guard let item = try progressItem(db, companyId, path: ref.id) else { return Subject(forbiddenPlace: true, record: .file(place: nil)) }
                 return try liveDiffSubject(db, companyId, item, record: .file(place: nil))
             }
@@ -258,9 +258,9 @@ public enum RefAccess {
     /// A `.brahma/…` path that is neither under one of `SafeFS.brahmaAllowlist`'s children nor a private place (a lab or an
     /// agent's notes file): `home`, `checks`, team notes, `wt`, the vault-like rest.
     static func isForbiddenPlace(_ path: String) -> Bool {
-        guard path == ".brahma" || path.hasPrefix(".brahma/") else { return false }
-        let rest = String(path.dropFirst(".brahma/".count))
-        if SafeFS.brahmaAllowlist.contains(where: { rest.hasPrefix($0 + "/") }) { return false }
+        guard path == ".brahma" || PathBytes.hasPrefix(path, ".brahma/") else { return false }
+        let rest = PathBytes.dropping(path, prefix: ".brahma/") ?? ""
+        if SafeFS.brahmaAllowlist.contains(where: { PathBytes.hasPrefix(rest, dir: $0) }) { return false }
         return privatePlace(WorkRef(kind: .file, id: path)) == nil
     }
 
@@ -307,7 +307,7 @@ public enum RefAccess {
     static func artifactFolder(_ a: Artifact) -> String? {
         let folder = (a.storedPath as NSString).lastPathComponent
         let entry = PathBytes.components(a.entryFile, omittingEmpty: false)
-        guard a.storedPath == ".brahma/artifacts/\(folder)", !folder.isEmpty, !folder.hasPrefix("."), !entry.isEmpty,
+        guard PathBytes.equal(a.storedPath, ".brahma/artifacts/\(folder)"), !folder.isEmpty, !folder.hasPrefix("."), !entry.isEmpty,
               entry.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
         return folder
     }

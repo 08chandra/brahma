@@ -11,7 +11,7 @@ import Foundation
 enum SafetyLint {
     enum Rule: String, CaseIterable {
         case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject, prompt,
-             trustedToken, promptEscape, pathSplit, nameSlash
+             trustedToken, promptEscape, pathSplit, slashLiteral
 
         /// The code-only pattern (spec §6.8.2). `alertScope` is matched by `alertScopeHits` instead, which reads the argument
         /// list up to the matching `)`. `failOpen` also holds spec §6.7's two other bans (S4): a `catch` with an empty body
@@ -67,15 +67,20 @@ enum SafetyLint {
             case .pathSplit:
                 return #"\.split\(\s*separator\s*:\s*(?:"/"|Character\(\s*"/"\s*\))|\.split\(\s*whereSeparator\s*:\s*\{[^}\n]*"/"|"#
                     + #"\bcomponents\(\s*separatedBy\s*:\s*(?:"/"|Character\(\s*"/"\s*\))"#
-            // A `/` looked for by Character (`contains("/")`, `firstIndex(of: "/")`, `lastIndex(of: "/")`, `range(of: "/")`,
-            // also with `Character("/")`): each misses `/\u{301}`, so a name check passes `a/\u{301}b` and an index split
-            // keeps it whole. Every such look is on the byte (`PathBytes.hasSlash`, `isValidName`, `splitAt…Slash`,
-            // `directChild`). So is a slash at either end (`hasPrefix("/")`, `hasPrefix("//")`, `hasSuffix("/")`,
-            // `starts(with: "/")`, `.first == "/"`, `.last == "/"`): `PathBytes.isAbsolute`, `hasPrefix`, `hasTrailingSlash`.
-            case .nameSlash:
-                return #"\.(?:contains|firstIndex\(\s*of\s*:|lastIndex\(\s*of\s*:|range\(\s*of\s*:)\(?\s*(?:"/"|Character\(\s*"/"\s*\))\s*\)|"#
-                    + #"\.(?:hasPrefix|hasSuffix)\(\s*"//?"\s*\)|\.starts\(\s*with\s*:\s*"/"\s*\)|"#
-                    + #"\.(?:first|last)\s*==\s*(?:"/"|Character\(\s*"/"\s*\))"#
+            // Any String comparison against a literal holding `/` (`contains`, `hasPrefix`, `hasSuffix`, `starts(with:)`,
+            // `range(of:)`, `firstRange(of:)`, `firstIndex`/`lastIndex(of:)`, `replacingOccurrences(of:)`,
+            // `components(separatedBy:)`, `split(separator:)`, `==`/`!=`, also with a prefix built as `root + "/"`): each
+            // compares Characters, and `/` followed by a combining mark is one Character, so `a/\u{301}b`, `/\u{301}etc`,
+            // `//\u{301}x` or `root/\u{301}x` slip past it. Every such comparison is on the bytes (`PathBytes`). A literal
+            // followed by `.utf8` is a byte comparison and is not matched. Matched on code with comments blanked but string
+            // literals kept (`slashLiteralCode`), so `"https://…"` and `"//"` are seen. Group 1 is the literal; exemptions:
+            // `slashLiteralExempt` (by literal) and `slashLiteralRegexExempt` (a regular-expression line).
+            case .slashLiteral:
+                let lit = #""((?:[^"\\\n]|\\.)*/(?:[^"\\\n]|\\.)*)"(?!\s*\.utf8)"#
+                return #"\.(?:contains|hasPrefix|hasSuffix|starts\(\s*with\s*:|range\(\s*of\s*:|firstRange\(\s*of\s*:|"#
+                    + #"firstIndex\(\s*of\s*:|lastIndex\(\s*of\s*:|replacingOccurrences\(\s*of\s*:|components\(\s*separatedBy\s*:|"#
+                    + #"split\(\s*separator\s*:)\(?\s*(?:[^"()\n]*\+\s*)?(?:Character\(\s*)?"# + lit
+                    + #"|[!=]=\s*(?:Character\(\s*)?"# + lit + #"|"# + lit + #"\s*[!=]="#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -86,7 +91,7 @@ enum SafetyLint {
         var only: [String]? {
             switch self {
             case .publicBool: return Self.policyAndPrincipal
-            case .pathSplit, .nameSlash: return Self.pathCode
+            case .pathSplit, .slashLiteral: return Self.pathCode
             case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject,
                  .prompt, .trustedToken, .promptEscape:
                 return nil
@@ -97,6 +102,17 @@ enum SafetyLint {
         /// `BrahmaSafety/Principal/` (not created yet; S6 may put the principal model there).
         /// The kernel and the engine: every path the engine opens, checks or compares is split here (`pathSplit`).
         static let pathCode = ["Sources/BrahmaSafety/", "Sources/BrahmaCore/"]
+
+        /// `slashLiteral` literals that are not paths, each with its reason (the hit's group 1 must equal one).
+        static let slashLiteralExempt: [String: String] = [
+            "https://": "a URL scheme: an owner-configured endpoint is checked to be HTTPS (HumanTask, Hosting, ProviderProbe); not a path",
+            "file://": "a URL scheme: a backup target given as a file URL (BackupTargets); the path after it goes through PathBytes",
+            "://": "a URL scheme separator: a backup or WAL target, or a repository given as a URL (WALShipping, BackupTargets, RepoImport); not a path",
+        ]
+
+        /// `slashLiteral` hits on a line that matches with `.regularExpression`: not a Character comparison
+        /// (`NSRegularExpression` matches UTF-16 code units, where `/` is always its own unit).
+        static let slashLiteralRegexExempt = "options: .regularExpression"
 
         static let policyAndPrincipal = ["Sources/BrahmaSafety/Policy/", "Sources/BrahmaSafety/Principal/", "Sources/BrahmaCore/Principal/"]
 
@@ -113,7 +129,7 @@ enum SafetyLint {
             case .alertScope, .idSubject, .prompt: return SafetyLint.scanned.map { $0 + "/" }
             case .trustedToken: return (SafetyLint.scanned + Self.appAndHelpers).map { $0 + "/" }
             case .publicBool: return Self.policyAndPrincipal
-            case .pathSplit, .nameSlash: return Self.pathCode
+            case .pathSplit, .slashLiteral: return Self.pathCode
             // S7: every Seatbelt policy comes from `SandboxPolicyFactory` (spec §6.3.4): a policy literal (or the one legacy
             // entry) appears only in the kernel's `Policy/`, everywhere else none: the app, its model, the Keychain and
             // MapKit modules and the PDF helper included (S7 fix round 1, M8: `alsoScanned`).
@@ -137,7 +153,7 @@ enum SafetyLint {
             switch self {
             case .sandboxPolicy, .trustedToken: return Self.appAndHelpers
             case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject,
-                 .prompt, .promptEscape, .pathSplit, .nameSlash:
+                 .prompt, .promptEscape, .pathSplit, .slashLiteral:
                 return []
             }
         }
@@ -210,7 +226,7 @@ enum SafetyLint {
             // ref id, a URL path, a handbook page, a glob): a byte split is never wrong for `/`, and one rule with no
             // exemption cannot be satisfied by a filesystem split that was judged "not a path". `PathBytes.swift` itself
             // splits `[UInt8]` on `slash`, which the pattern does not match.
-            case .pathSplit, .nameSlash:
+            case .pathSplit, .slashLiteral:
                 return [:]
             }
         }
@@ -235,7 +251,9 @@ enum SafetyLint {
                 let code = EngineGitGuardTests.code(text)
                 for rule in Rule.allCases {
                     if let only = rule.only, !only.contains(where: { path.hasPrefix($0) }) { continue }
-                    let found = rule == .alertScope ? alertScopeHits(in: code) : regexHits(in: code, pattern: rule.pattern)
+                    let found = rule == .alertScope ? alertScopeHits(in: code)
+                        : rule == .slashLiteral ? slashLiteralHits(in: slashLiteralCode(text))
+                        : regexHits(in: code, pattern: rule.pattern)
                     out[rule, default: []] += found.map { Hit(path: path, line: $0.line, text: $0.text) }
                 }
             }
@@ -341,6 +359,38 @@ enum SafetyLint {
         return regex.matches(in: code, range: NSRange(location: 0, length: ns.length)).map { m in
             (line(of: m.range.location, in: ns), lineText(at: m.range.location, in: ns))
         }
+    }
+
+    /// `slashLiteral` hits less the exempt ones (a URL-scheme literal, a regular-expression line).
+    static func slashLiteralHits(in code: String) -> [(line: Int, text: String)] {
+        let regex = try! NSRegularExpression(pattern: Rule.slashLiteral.pattern)
+        let ns = code as NSString
+        return regex.matches(in: code, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            let literal = (0..<m.numberOfRanges).dropFirst().compactMap { i -> String? in
+                m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i))
+            }.first ?? ""
+            let text = lineText(at: m.range.location, in: ns)
+            if Rule.slashLiteralExempt[literal] != nil || text.contains(Rule.slashLiteralRegexExempt) { return nil }
+            return (line(of: m.range.location, in: ns), text)
+        }
+    }
+
+    /// `text` with `//` comments blanked outside string literals (`EngineGitGuardTests.code` blanks from the first `//`,
+    /// a URL's included). Block comments are not blanked.
+    static func slashLiteralCode(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            let chars = Array(line)
+            var inString = false, i = 0
+            while i < chars.count {
+                if chars[i] == "\\" && inString { i += 2; continue }
+                if chars[i] == "\"" { inString.toggle() }
+                if !inString, chars[i] == "/", i + 1 < chars.count, chars[i + 1] == "/" {
+                    return String(chars[..<i]) + String(repeating: " ", count: chars.count - i)
+                }
+                i += 1
+            }
+            return String(line)
+        }.joined(separator: "\n")
     }
 
     /// `EngineAlerts.raise(` calls whose argument list, up to the matching `)`, carries no `scope:` label (in code: a `scope:`
@@ -641,14 +691,19 @@ enum SafetyLint {
         #expect(pathSplit(#"Array(p.utf8).split(separator: UInt8(ascii: "/")); b.split(separator: 0x2f); PathBytes.components(p)"#) == 0)
         #expect(pathSplit(#"t.split(separator: "\n"); t.components(separatedBy: ","); t.split(separator: ":")"#) == 0)
         #expect(try SafetyLint.hits(root: Self.root)[.pathSplit]?.isEmpty == true, "a path split on Character in the kernel or the engine")
-        // `nameSlash`: every Character look for `/`; never a byte look or another character.
-        func nameSlash(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.nameSlash.pattern).count }
-        #expect(nameSlash(#"!name.contains("/"); s.contains(Character("/")); p.firstIndex(of: "/"); p.lastIndex( of : "/")"#) == 4)
-        #expect(nameSlash(#"t.range(of: "/"); x[a...].contains("/")"#) == 2)
-        #expect(nameSlash(#"!p.hasPrefix("/"); p.hasSuffix( "/" ); p.hasPrefix("//"); p.starts(with: "/"); p.first == "/"; s.last == Character("/")"#) == 6)
-        #expect(nameSlash(#"p.hasPrefix("./"); p.hasSuffix(".lock"); PathBytes.isAbsolute(p); b.first == PathBytes.slash"#) == 0)
-        #expect(nameSlash(#"PathBytes.hasSlash(n); b.firstIndex(of: PathBytes.slash); s.contains("-"); s.lastIndex(of: "."); s.contains("//")"#) == 0)
-        #expect(try SafetyLint.hits(root: Self.root)[.nameSlash]?.isEmpty == true, "a Character look for / in the kernel or the engine")
+        // `slashLiteral`: every Character comparison against a literal holding `/`; never a byte one or another literal.
+        func slash(_ code: String) -> Int { SafetyLint.slashLiteralHits(in: SafetyLint.slashLiteralCode(code)).count }
+        #expect(slash(#"!name.contains("/"); s.contains(Character("/")); p.firstIndex(of: "/"); p.lastIndex( of : "/")"#) == 4)
+        #expect(slash(#"t.range(of: "/x/", options: .backwards); x[a...].contains("/../"); t.firstRange(of: "a/")"#) == 3)
+        #expect(slash(#"!p.hasPrefix("/"); p.hasSuffix( "/" ); p.hasPrefix("//"); p.starts(with: "b/"); p.first == "/"; s.last != Character("/")"#) == 6)
+        #expect(slash(#"p.hasPrefix(root + "/"); p.hasPrefix(a.path + "/x/"); s.replacingOccurrences(of: "/", with: "_"); s == "\(a)/b""#) == 4)
+        #expect(slash(#"s.components(separatedBy: "a/"); s.split(separator: "/"); ".brahma/\(n)" == rel"#) == 3)
+        #expect(slash(#"p.hasPrefix("./x") // p.hasPrefix("/")"#) == 1, "a comment is blanked, a literal holding // is not")
+        #expect(slash(#"p.hasPrefix("./"); n.starts(with: "b/".utf8); PathBytes.hasPrefix(p, "/"); s.contains("-"); s.hasSuffix(".lock")"#) == 1)
+        #expect(slash(#"u.hasPrefix("https://"); t.contains("://"); u.hasPrefix("file://")"#) == 0, "URL schemes are exempt")
+        #expect(slash(#"s.range(of: "^[^/]+$", options: .regularExpression)"#) == 0, "a regular expression is not a Character comparison")
+        #expect(SafetyLint.Rule.slashLiteralExempt.values.allSatisfy { !$0.isEmpty })
+        #expect(try SafetyLint.hits(root: Self.root)[.slashLiteral]?.isEmpty == true, "a Character comparison with a / literal in the kernel or the engine")
 
         // The matcher: no `scope:` → a hit; `scope:` anywhere in the argument list, across lines and nested calls → none;
         // parentheses in string literals and interpolations do not end the list early.

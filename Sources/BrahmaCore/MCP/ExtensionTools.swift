@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// `propose_extension` (Task 10b): an agent hands an extension it built in its lab to the company. High risk (refused while
 /// tainted, `TaintPolicy.reviewedHighRisk`) and counted by `AskQuota`. Only a folder in the caller's own lab, only as committed
@@ -53,7 +54,7 @@ extension CompanyTools {
             guard let lab = labs.first(where: { PathBytes.isInside(path, $0) }) else { throw ToolError(engineText: proposeOutsideLab) }
             path = PathBytes.trimmingLeadingSlashes(String(decoding: path.utf8.dropFirst(lab.utf8.count), as: UTF8.self))
         }
-        while path.hasPrefix("./") { path.removeFirst(2) }
+        while let rest = PathBytes.dropping(path, prefix: "./") { path = rest }
         path = PathBytes.trimmingTrailingSlashes(path, keepingRoot: false)
         guard GitWorkspace.isLabFolderPath(path) else { throw ToolError(engineText: proposeOutsideLab) }
         return path

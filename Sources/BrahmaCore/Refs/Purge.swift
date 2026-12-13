@@ -4,6 +4,7 @@ import GRDB
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// What the owner's purge of a ref (`Store.purge`) removed and what may still hold it. Named apart from ML's `PurgeReport
@@ -63,7 +64,7 @@ extension Store {
         let canonical = Self.unpinned(ref).canonical
         let shown = (try? redact(SecretGate.shown(canonical, knownValues: knownValues))) ?? "a shared ref"
         let vault = Vault(paths: paths, companyId: companyId, content: contentVault)
-        let blobPin = ref.kind == .file && (ref.isWorktree || (ref.branch == nil && ref.id.hasPrefix(".brahma/")))
+        let blobPin = ref.kind == .file && (ref.isWorktree || (ref.branch == nil && PathBytes.hasPrefix(ref.id, ".brahma/")))
 
         // 1. What carries it.
         let rows = try writer.read { db in

@@ -75,10 +75,9 @@ enum RefGrammar {
         // Plan C Task C5b: `<KEY>:changes` is `<KEY>:diff@worktree` (live, vs main).
         if rest == "changes" { return WorkRef(kind: .diff, id: key, branch: "worktree:\(key)") }
         let (body, suffix) = splitSuffix(rest)
-        if body == "diff" || body.hasPrefix("diff/") {
+        if body == "diff" || PathBytes.hasPrefix(body, "diff/") {
             var ref = WorkRef(kind: .diff, id: key)
-            if body.hasPrefix("diff/") {
-                let path = String(body.dropFirst(5))
+            if let path = PathBytes.dropping(body, prefix: "diff/") {
                 guard isPath(path) else { return nil }
                 ref.params["file"] = path
             }

@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// What the engine finds in a held item worktree, enumerated by descriptors only (`EngineFiles.OpenDirectory`: every

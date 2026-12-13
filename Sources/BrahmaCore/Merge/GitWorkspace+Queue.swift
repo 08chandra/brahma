@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// The git methods the merge queue uses (Plan 4a Task 1b). Every one goes through 3a's hardened command (`GitWorkspace`'s `main`
 /// for the workspace repository, `engineCommand` for the engine's own merge repository): forced `-c` overrides, no global config,
@@ -63,7 +64,7 @@ extension GitWorkspace {
     /// Writes one of the engine's own refs (`refs/brahma/...`): the pre-merge marker, say. Nothing else is accepted.
     public func updateRef(_ ref: String, to commit: String) throws {
         try Self.validRef(ref); try Self.validCommit(commit)
-        guard ref.hasPrefix("refs/brahma/"), !ref.contains("..") else {
+        guard PathBytes.hasPrefix(ref, "refs/brahma/"), !ref.contains("..") else {
             throw GitError.failed(command: "update-ref \(ref.prefix(60))", status: -1, stderr: "only refs/brahma/ refs are written here")
         }
         try main.run(["update-ref", "--no-deref", ref, commit])

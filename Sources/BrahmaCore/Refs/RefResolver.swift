@@ -51,7 +51,7 @@ extension Store {
         switch subject.record {
         case .file(let place) where place != nil:
             throw WorkError.invalid("a private lab or notes file is shared as a snapshot, not pinned")
-        case .file where ref.rev == nil && (ref.isWorktree || (ref.branch == nil && ref.id.hasPrefix(".brahma/"))):
+        case .file where ref.rev == nil && (ref.isWorktree || (ref.branch == nil && PathBytes.hasPrefix(ref.id, ".brahma/"))):
             let fs = try SafeFS(workspace: workspace, ownHandle: nil)
             let file: SafeFile
             do {
@@ -441,7 +441,7 @@ extension Store {
             return Details(title: title, subtitle: subtitle, bytes: data.count, provenance: provenance, pinned: ref)
         }
         // `.brahma` places (labs, notes, the allowlisted children) and live worktree files: the bytes SafeFS checked.
-        if ref.isWorktree || (ref.branch == nil && ref.rev == nil && ref.id.hasPrefix(".brahma/")) {
+        if ref.isWorktree || (ref.branch == nil && ref.rev == nil && PathBytes.hasPrefix(ref.id, ".brahma/")) {
             let fs = try SafeFS(workspace: workspace, ownHandle: ref.isWorktree ? nil : ownHandle)
             let file: SafeFile
             do {

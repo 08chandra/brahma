@@ -148,9 +148,11 @@ public struct ContentVault: Sendable {
         guard PathBytes.isValidName(companyId) else {
             throw ResourceError.invalid("not a company id")
         }
-        let vault = paths.vaultDir.standardizedFileURL.resolvingSymlinksInPath().path
-        let workspaces = paths.workspaces.standardizedFileURL.resolvingSymlinksInPath().path
-        guard vault != workspaces, !vault.hasPrefix(workspaces + "/") else {
+        // `SandboxPath.resolve` (realpath of the longest existing prefix): `resolvingSymlinksInPath` drops `/private` from an
+        // existing path but not from a missing one, so a vault not made yet never compared with the workspaces folder.
+        let vault = SandboxPath.resolve(paths.vaultDir.standardizedFileURL.path)
+        let workspaces = SandboxPath.resolve(paths.workspaces.standardizedFileURL.path)
+        guard vault != workspaces, !PathBytes.hasPrefix(vault, dir: workspaces) else {
             throw ResourceError.invalid("the vault can't be inside the workspaces folder")
         }
         try BrahmaPaths.ensurePrivateDirectory(paths.vaultDir)

@@ -682,8 +682,7 @@ public struct GlobalSearch: Sendable {
                 cand.light = true
                 out.append(cand)
                 // An item-branch commit also offers the item's diff.
-                if c.branch.hasPrefix("item/"), diffs.insert(c.branch).inserted {
-                    let key = String(c.branch.dropFirst(5))
+                if let key = PathBytes.dropping(c.branch, prefix: "item/"), diffs.insert(c.branch).inserted {
                     var diff = Candidate(ref: WorkRef(kind: .diff, id: key), kind: .commit, score: max(0, score - 0.01))
                     diff.title = "\(key) diff"
                     diff.subtitle = "main…\(c.branch)"

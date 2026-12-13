@@ -80,9 +80,9 @@ public struct Place: Hashable, Sendable {
     /// engine's own sites name a place this way; a place taken from a turn scope goes through `verify` under its root.
     package static func atResolvedParent(_ url: URL, kind: PlaceKind) throws -> Place {
         let path = try checkedPath(url)
-        guard path != "/" else { throw SandboxError.invalidPath(path) }
+        guard !PathBytes.equal(path, "/") else { throw SandboxError.invalidPath(path) }
         let parent = SandboxPath.resolve(URL(fileURLWithPath: path).deletingLastPathComponent().path)
-        let named = (parent == "/" ? "" : parent) + "/" + URL(fileURLWithPath: path).lastPathComponent
+        let named = (PathBytes.equal(parent, "/") ? "" : parent) + "/" + URL(fileURLWithPath: path).lastPathComponent
         return try verify(URL(fileURLWithPath: named, isDirectory: kind == .directory), kind: kind, under: URL(fileURLWithPath: parent))
     }
 

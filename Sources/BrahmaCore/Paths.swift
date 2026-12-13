@@ -86,7 +86,7 @@ public struct BrahmaPaths: Sendable, Equatable {
         var tail: [String] = []
         // Only `ENOENT` is missing: a part `lstat` cannot judge (`EACCES` under a directory the owner cannot search) keeps
         // the configured paths, as an unresolvable ancestor does, never a canonical spelling guessed past it.
-        while existing.path != "/" {
+        while !PathBytes.equal(existing.path, "/") {
             guard let kind = SandboxPath.judgedKind(existing.path) else { return self }
             guard kind == .missing else { break }
             tail.insert(existing.lastPathComponent, at: 0)

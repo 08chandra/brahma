@@ -86,7 +86,7 @@ public struct HostingSettings: Codable, Equatable, Sendable, FetchableRecord, Pe
     /// subfolder of the repo, never the repo itself, a dot folder or the dependency tree.
     public static func isValidOutputDir(_ s: String) -> Bool {
         guard s.count <= 255, s.range(of: "^[A-Za-z0-9_][A-Za-z0-9_./-]*$", options: .regularExpression) != nil,
-              !s.contains(".."), !s.contains("//") else { return false }
+              !s.contains(".."), !PathBytes.contains(s, "//") else { return false }
         let banned: Set<String> = [".git", ".brahma", "node_modules"]
         for part in PathBytes.components(s, omittingEmpty: false) {
             if part.isEmpty || part == "." || part.hasPrefix(".") || banned.contains(part.lowercased()) { return false }
@@ -242,10 +242,10 @@ public struct DeployInput: Sendable {
             throw WorkError.invalid("invalid release version")
         }
         let root = releaseRoot.standardizedFileURL.path
-        guard PathBytes.isAbsolute(root), root != "/" else { throw WorkError.invalid("deploys run under the engine's releases folder") }
+        guard PathBytes.isAbsolute(root), !PathBytes.equal(root, "/") else { throw WorkError.invalid("deploys run under the engine's releases folder") }
         for place in [releaseDir, deployTools, placeholderDir] + (previousUpload.map { [$0] } ?? []) {
             let path = place.standardizedFileURL.path
-            guard path.hasPrefix(root + "/"), !place.path.contains("/../") else {
+            guard PathBytes.hasPrefix(path, dir: root), !PathBytes.contains(place.path, "/../") else {
                 throw WorkError.invalid("deploys run under the engine's releases folder")
             }
         }
@@ -282,7 +282,7 @@ public enum ProviderConfigCheck {
     public static func check(cwd: String, boundary: URL, names: [String]) throws {
         let root = boundary.standardizedFileURL.path
         let start = URL(fileURLWithPath: cwd).standardizedFileURL.path
-        guard PathBytes.isAbsolute(cwd), !cwd.contains("/../"), start == root || start.hasPrefix(root + "/") else {
+        guard PathBytes.isAbsolute(cwd), !PathBytes.contains(cwd, "/../"), start == root || PathBytes.hasPrefix(start, dir: root) else {
             throw WorkError.invalid("the deploy folder \(cwd) is outside the engine's releases folder")
         }
         var dir = URL(fileURLWithPath: start, isDirectory: true)
@@ -295,7 +295,7 @@ public enum ProviderConfigCheck {
             }
             if dir.path == root { insideBoundary = false }
             let parent = dir.deletingLastPathComponent()
-            if parent.path == dir.path || dir.path == "/" { return }
+            if parent.path == dir.path || PathBytes.equal(dir.path, "/") { return }
             dir = parent
         }
     }

@@ -617,7 +617,7 @@ public actor MergeQueue: EmergencyStopObserver {
                     requeueUnsettled()
                     return finish()
                 case .offMain(let ref):
-                    try? store.raiseMainHeadAlert(company: company, ref: ref.hasPrefix("refs/") ? ref : nil)
+                    try? store.raiseMainHeadAlert(company: company, ref: PathBytes.hasPrefix(ref, "refs/") ? ref : nil)
                     ledger.batchError = "the workspace root is not on main"
                     requeueUnsettled()
                     return finish()
@@ -1121,8 +1121,7 @@ public actor MergeQueue: EmergencyStopObserver {
     nonisolated static func loadSnapshot(store: Store, item: WorkItem, revision: Int?) throws -> [String: Data] {
         guard let snapshot = try store.latestCheckSnapshot(itemId: item.id, upTo: revision ?? item.checkRevision) else { return [:] }
         let dir = URL(fileURLWithPath: snapshot.dir, isDirectory: true)
-        let root = snapshot.dir.range(of: "/.brahma/checks/", options: .backwards)
-            .map { URL(fileURLWithPath: String(snapshot.dir[..<$0.lowerBound]), isDirectory: true) } ?? dir
+        let root = PathBytes.around(snapshot.dir, "/.brahma/checks/", last: true).map { URL(fileURLWithPath: $0.before, isDirectory: true) } ?? dir
         var out: [String: Data] = [:]
         for name in snapshot.manifest.keys.sorted() {
             guard let data = EngineFiles.readNoFollow(dir.appending(path: name), under: root, limit: CheckScripts.maxHashedBytes + 1),

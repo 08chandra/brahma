@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// What `open_ref` answers: the rendered text, whether the content was tainted (the reader's session is now), the canonical
 /// ref, and for `copy: true` the workspace-relative path of the materialized copy in the reader's lab.
@@ -297,7 +298,7 @@ extension Store {
                 guard try git.shareTarget(share) == blob else { throw SafeGitError.badRef }
                 return Content(body: .bytes(try git.catBlob(blob, binary: true), ext: ext), rev: blob, makeCard: card(blob, uncommitted: false), ext: ext)
             }
-            if ref.isWorktree || (ref.branch == nil && ref.rev == nil && ref.id.hasPrefix(".brahma/")) {
+            if ref.isWorktree || (ref.branch == nil && ref.rev == nil && PathBytes.hasPrefix(ref.id, ".brahma/")) {
                 let fs = try SafeFS(workspace: workspace, ownHandle: ref.isWorktree ? nil : (place ?? r.readerHandle))
                 let file: SafeFile
                 do {

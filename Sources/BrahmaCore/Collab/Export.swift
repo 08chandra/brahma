@@ -133,7 +133,7 @@ extension Store {
     /// workspaces root, a company's workspace or a `.brahma` folder. Every later step writes through this descriptor.
     func exportFolder(_ destination: URL, paths: BrahmaPaths) throws -> ExportFolder {
         let name = destination.lastPathComponent
-        guard destination.isFileURL, !name.isEmpty, name != "/", name != ".", name != ".." else {
+        guard destination.isFileURL, !name.isEmpty, !PathBytes.equal(name, "/"), name != ".", name != ".." else {
             throw WorkError.invalid("choose a file name to save as")
         }
         guard let real = Store.realPath(destination.deletingLastPathComponent().path) else {
@@ -151,8 +151,8 @@ extension Store {
         roots += try companies().map(\.workspacePath)
         for root in roots {
             let resolved = (Store.realPath(root) ?? URL(fileURLWithPath: root).standardizedFileURL.path).lowercased()
-            guard !resolved.isEmpty, resolved != "/" else { continue }
-            if lower == resolved || lower.hasPrefix(resolved + "/") { throw refusal }
+            guard !resolved.isEmpty, !PathBytes.equal(resolved, "/") else { continue }
+            if lower == resolved || PathBytes.hasPrefix(lower, dir: resolved) { throw refusal }
         }
         return folder
     }

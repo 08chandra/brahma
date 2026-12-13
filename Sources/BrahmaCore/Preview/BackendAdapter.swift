@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// A backend preview (Plan 4a Task 5): L's web start (`WebAdapter.startServer`: build, server, readiness, loopback-only), then
@@ -198,7 +199,7 @@ public struct BackendAdapter: PreviewAdapter {
         }
         guard let relative = c.surface.openapiPath else { return nil }
         guard PreviewSurface.isRelativePath(relative), let run = realpath(c.run.path),
-              let real = realpath(c.run.appending(path: relative).path), real.hasPrefix(run + "/") else { return refuse() }
+              let real = realpath(c.run.appending(path: relative).path), PathBytes.hasPrefix(real, dir: run) else { return refuse() }
         guard let data = EngineFiles.readNoFollow(URL(fileURLWithPath: real), under: URL(fileURLWithPath: run, isDirectory: true),
                                                   limit: openapiMaxBytes + 1),
               data.count <= openapiMaxBytes else { return refuse() }

@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 import GRDB
 
 public enum VerificationStatus: String, Codable, CaseIterable, Sendable, DatabaseValueConvertible {
@@ -150,7 +151,7 @@ extension Store {
         guard let snap = try latestCheckSnapshot(itemId: itemId, upTo: revision) else { return nil }
         let names = snap.manifest.keys.sorted()
         // The snapshot lives at `<workspace>/.brahma/checks/…`: from the workspace down, no part of the way is a link.
-        let root = snap.dir.range(of: "/.brahma/checks/", options: .backwards).map { URL(fileURLWithPath: String(snap.dir[..<$0.lowerBound]), isDirectory: true) }
+        let root = PathBytes.around(snap.dir, "/.brahma/checks/", last: true).map { URL(fileURLWithPath: $0.before, isDirectory: true) }
         let now = CheckScripts.hashes(files: names, in: URL(fileURLWithPath: snap.dir, isDirectory: true), root: root)
         return names.first { (now[$0] ?? nil) != snap.manifest[$0] }
     }

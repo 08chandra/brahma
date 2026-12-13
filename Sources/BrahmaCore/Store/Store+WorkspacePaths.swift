@@ -57,7 +57,7 @@ extension Store {
     static func repair(for company: Company) -> WorkspacePathRepair? {
         let stored = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let leaf = stored.lastPathComponent
-        guard !leaf.isEmpty, leaf != "/", let parent = SandboxPath.canonical(stored.deletingLastPathComponent().path) else { return nil }
+        guard !leaf.isEmpty, !PathBytes.equal(leaf, "/"), let parent = SandboxPath.canonical(stored.deletingLastPathComponent().path) else { return nil }
         let new = URL(fileURLWithPath: parent, isDirectory: true).appending(path: leaf, directoryHint: .isDirectory).path
         guard new != company.workspacePath else { return nil }
         return WorkspacePathRepair(companyId: company.id, slug: company.slug, old: company.workspacePath, new: new)

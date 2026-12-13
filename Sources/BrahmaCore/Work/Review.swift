@@ -268,14 +268,14 @@ public enum ReviewPolicy {
         if PathRules.isTestFile(path) { return true }
         for token in checkTokens.map({ $0.lowercased() }) {
             guard let last = PathBytes.components(token).last else { continue }
-            if lower == token || lower.hasSuffix("/" + token) || name == last { return true }
-            if lower.hasPrefix(token + "/") || lower.contains("/" + token + "/") { return true }
+            if lower == token || PathBytes.hasSuffix(lower, "/" + token) || name == last { return true }
+            if PathBytes.hasPrefix(lower, dir: token) || PathBytes.contains(lower, "/" + token + "/") { return true }
             if token.contains("*"), glob(token, lower) || glob("*/" + token, lower) || glob(last, name)
                 || glob(token + "/*", lower) || glob("*/" + token + "/*", lower) { return true }
         }
         let parent = parts.dropLast().joined(separator: "/")
         for dir in checkDirectories.map({ $0.lowercased() }) where !dir.isEmpty {
-            if parent == dir || parent.hasSuffix("/" + dir) { return true }
+            if parent == dir || PathBytes.hasSuffix(parent, "/" + dir) { return true }
             if dir.contains("*"), glob(dir, parent) || glob("*/" + dir, parent) { return true }
         }
         for pattern in sensitivePatterns.map({ $0.lowercased() }) {
@@ -294,7 +294,7 @@ public enum ReviewPolicy {
         let lower = path.lowercased()
         return prefixes.contains { p in
             var dir = p.lowercased()
-            while dir.hasPrefix("./") { dir.removeFirst(2) }
+            while let rest = PathBytes.dropping(dir, prefix: "./") { dir = rest }
             guard !dir.isEmpty else { return false }
             if !PathBytes.hasTrailingSlash(dir) { dir += "/" }
             return lower.hasPrefix(dir) && lower.count > dir.count

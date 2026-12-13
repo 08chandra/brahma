@@ -42,7 +42,7 @@ public enum EncodedForms {
             for offset in 0...2 {
                 guard let interior = base64Interior(bytes, offset: offset) else { continue }
                 encoded(interior)
-                encoded(interior.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_"))
+                encoded(PathBytes.replacing(interior.replacingOccurrences(of: "+", with: "-"), "/", with: "_"))
             }
             if short { Redactor.protectDerivedForms(of: value, derived) }
         }

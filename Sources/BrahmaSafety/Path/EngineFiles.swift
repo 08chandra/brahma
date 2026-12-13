@@ -516,7 +516,7 @@ public enum EngineFiles {
         let resolved = SandboxPath.resolve(path)
         let url = URL(fileURLWithPath: resolved, isDirectory: false)
         let name = url.lastPathComponent
-        guard PathBytes.isAbsolute(resolved), !name.isEmpty, name != "/" else { return false }
+        guard PathBytes.isAbsolute(resolved), !name.isEmpty, !PathBytes.equal(name, "/") else { return false }
         let parent = url.deletingLastPathComponent()
         do {
             switch SandboxPath.kind(resolved) {
@@ -953,7 +953,7 @@ public enum EngineFiles {
     /// containment check is consulted, so none can be missing or wrong.
     public static func openRealPath(_ url: URL) throws -> OpenDirectory {
         var path = url.standardizedFileURL.path
-        for (link, target) in systemLinks where path == link || path.hasPrefix(link + "/") {
+        for (link, target) in systemLinks where path == link || PathBytes.hasPrefix(path, dir: link) {
             path = target + path.dropFirst(link.count)
         }
         let parts = PathBytes.byteComponents(path)

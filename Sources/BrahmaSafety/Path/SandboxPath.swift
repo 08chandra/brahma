@@ -33,11 +33,11 @@ public enum SandboxPath {
         case "..": return parentOf(parent)
         default: break
         }
-        let candidate = parent == "/" ? "/" + last : parent + "/" + last
+        let candidate = PathBytes.equal(parent, "/") ? "/" + last : parent + "/" + last
         // A dangling link: what it names is where a later write would land.
         if hops < 40, let target = readLink(candidate) {
             hops += 1
-            let next = PathBytes.isAbsolute(target) ? target : (parent == "/" ? "/" : parent + "/") + target
+            let next = PathBytes.isAbsolute(target) ? target : (PathBytes.equal(parent, "/") ? "/" : parent + "/") + target
             return resolve(parts: PathBytes.components(next), hops: &hops)
         }
         return candidate
@@ -54,7 +54,7 @@ public enum SandboxPath {
     /// By bytes: a Character search skips a `/` that a combining mark follows.
     private static func parentOf(_ path: String) -> String {
         let bytes = Array(path.utf8)
-        guard let slash = bytes.lastIndex(of: PathBytes.slash), path != "/" else { return "/" }
+        guard let slash = bytes.lastIndex(of: PathBytes.slash), !PathBytes.equal(path, "/") else { return "/" }
         return slash == 0 ? "/" : String(decoding: bytes[..<slash], as: UTF8.self)
     }
 
@@ -103,10 +103,8 @@ public enum SandboxPath {
     /// `a` is `b` or lies inside it.
     public static func isInside(_ a: String, _ b: String) -> Bool {
         let a = key(a), b = key(b)
-        if b == "/" { return PathBytes.isAbsolute(a) }
-        // Either spelling: by Character (canonically equivalent, as before) or by UTF-8 bytes, which a Character
-        // `hasPrefix` misses when the part under `b` starts with a combining mark (`/\u{301}` is one Character).
-        return a == b || a.hasPrefix(b + "/") || PathBytes.isInside(a, b)
+        // By UTF-8 bytes: a Character `hasPrefix` misses a part under `b` that starts with a combining mark (`/\u{301}`).
+        return PathBytes.isInside(a, b)
     }
 
     public static func overlaps(_ a: String, _ b: String) -> Bool { isInside(a, b) || isInside(b, a) }
@@ -115,7 +113,7 @@ public enum SandboxPath {
     public static func expand(_ raw: String, userHome: URL) throws -> URL {
         if isUnsafe(raw) { throw SandboxError.unsafePathCharacter(raw) }
         if raw == "~" { return userHome }
-        if raw.hasPrefix("~/") { return userHome.appending(path: String(raw.dropFirst(2))) }
+        if let rest = PathBytes.dropping(raw, prefix: "~/") { return userHome.appending(path: rest) }
         guard PathBytes.isAbsolute(raw) else { throw SandboxError.invalidPath(raw) }
         return URL(fileURLWithPath: raw, isDirectory: false)
     }

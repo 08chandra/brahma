@@ -93,7 +93,7 @@ public enum HelperServer {
         }
         if PathBytes.isAbsolute(raw) {
             let parts = PathBytes.components(raw, omittingEmpty: false).dropFirst()
-            guard raw != "/", parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            guard !PathBytes.equal(raw, "/"), parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
                 return .deny("\(HelperStrict.oneLine(raw, max: 80)) has an empty, . or .. part")
             }
             return .allow(raw, because: "an absolute, clean path")

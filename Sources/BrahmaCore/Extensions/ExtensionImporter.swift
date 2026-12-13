@@ -249,9 +249,9 @@ public enum ExtensionImporter {
                 let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
                 let data = try handle.read(upToCount: ExtensionLimits.maxBytes + 1) ?? Data()
                 guard data.count <= ExtensionLimits.maxBytes else { throw ExtensionError.message("cannot read \(f.relative)") }
-                let executable = f.relative.hasPrefix("bin/") || (st.st_mode & 0o111) != 0
+                let executable = PathBytes.hasPrefix(f.relative, "bin/") || (st.st_mode & 0o111) != 0
                 try data.write(to: target)
-                try fm.setAttributes([.posixPermissions: f.relative.hasPrefix("bin/") && executable ? 0o755 : 0o644], ofItemAtPath: target.path)
+                try fm.setAttributes([.posixPermissions: PathBytes.hasPrefix(f.relative, "bin/") && executable ? 0o755 : 0o644], ofItemAtPath: target.path)
             }
         }
         return skipped.sorted()
@@ -550,7 +550,7 @@ public enum ExtensionImporter {
     /// A manifest-relative path (`./x/y.json`) as a URL inside the package, or nil when it escapes or is unsafe.
     static func insidePackage(_ path: String, root: URL) -> URL? {
         var p = path
-        if p.hasPrefix("./") { p.removeFirst(2) }
+        if let rest = PathBytes.dropping(p, prefix: "./") { p = rest }
         let parts = PathBytes.components(p)
         guard !PathBytes.isAbsolute(p), !parts.isEmpty, parts.allSatisfy({ $0 != ".." && ExtensionLimits.isSafeName($0) }) else { return nil }
         return root.appending(path: parts.joined(separator: "/"))

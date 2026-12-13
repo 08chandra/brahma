@@ -206,15 +206,15 @@ public enum TextExtract {
         if let kind, kind.isText { return String(decoding: data, as: UTF8.self) }
         switch ext {
         case "docx":
-            let parts = try archives.members(of: data, wanted: { $0 == "word/document.xml" }, limits: .standard)
+            let parts = try archives.members(of: data, wanted: { PathBytes.equal($0, "word/document.xml") }, limits: .standard)
             return parts.map { stripTags(String(decoding: $0.data, as: UTF8.self), lineBreaks: ["w:p", "w:br"], tabs: ["w:tab"]) }
                 .joined(separator: "\n")
         case "xlsx":
-            let parts = try archives.members(of: data, wanted: { $0 == "xl/sharedStrings.xml" || isNumbered($0, "xl/worksheets/sheet") },
+            let parts = try archives.members(of: data, wanted: { PathBytes.equal($0, "xl/sharedStrings.xml") || isNumbered($0, "xl/worksheets/sheet") },
                                              limits: .standard)
             return ordered(parts, prefix: "xl/worksheets/sheet").map { part in
                 let text = stripTags(String(decoding: part.data, as: UTF8.self), lineBreaks: ["si", "row"], tabs: ["c"])
-                return part.name == "xl/sharedStrings.xml" ? text : "Sheet \(number(part.name, "xl/worksheets/sheet") ?? 0)\n" + text
+                return PathBytes.equal(part.name, "xl/sharedStrings.xml") ? text : "Sheet \(number(part.name, "xl/worksheets/sheet") ?? 0)\n" + text
             }.joined(separator: "\n\n")
         case "pptx":
             let parts = try archives.members(of: data, wanted: { isNumbered($0, "ppt/slides/slide") }, limits: .standard)

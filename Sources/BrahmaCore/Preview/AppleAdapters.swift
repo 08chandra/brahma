@@ -34,7 +34,7 @@ public enum AppBundle {
     public static func locate(app: URL, run: URL) throws -> URL {
         guard let runReal = realpathString(run.path) else { throw WorkError.invalid(notBuilt) }
         guard let real = realpathString(app.path) else { throw WorkError.invalid(notBuilt) }
-        guard real.hasPrefix(runReal + "/") else { throw WorkError.invalid(outsideRepo) }
+        guard PathBytes.hasPrefix(real, dir: runReal) else { throw WorkError.invalid(outsideRepo) }
         var st = stat()
         guard real.hasSuffix(".app"), stat(real, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { throw WorkError.invalid(notBuilt) }
         return URL(fileURLWithPath: real, isDirectory: false)
@@ -61,7 +61,7 @@ public enum AppBundle {
     static func executable(app: URL, name: String) throws -> URL {
         guard let appReal = realpathString(app.path) else { throw WorkError.invalid(notBuilt) }
         let candidate = app.appending(path: "Contents/MacOS/\(name)", directoryHint: .notDirectory)
-        guard let real = realpathString(candidate.path), real.hasPrefix(appReal + "/") else { throw WorkError.invalid(executableOutside) }
+        guard let real = realpathString(candidate.path), PathBytes.hasPrefix(real, dir: appReal) else { throw WorkError.invalid(executableOutside) }
         var st = stat()
         guard stat(real, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_mode & 0o111 != 0 else { throw WorkError.invalid(executableOutside) }
         return candidate

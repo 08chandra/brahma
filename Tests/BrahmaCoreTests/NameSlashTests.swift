@@ -86,4 +86,37 @@ import Foundation
         #expect(PathBytes.trimmingTrailingSlashes("a//") == "a" && PathBytes.trimmingTrailingSlashes("//") == "/")
         #expect(PathBytes.trimmingTrailingSlashes("//", keepingRoot: false) == "" && PathBytes.trimmingLeadingSlashes("//a/") == "a/")
     }
+
+    /// `contains("//")` at its call site: a loopback path holding `//` behind a combining mark is refused.
+    @Test func doubleSlashInsideIsTheBytes() throws {
+        let base = URL(string: "http://127.0.0.1:4100")!
+        #expect(throws: (any Error).self) { try LoopbackURL.withPath(base, path: "/a//\u{301}b", port: 4100) }
+        #expect(throws: Never.self) { try LoopbackURL.withPath(base, path: "/a/b", port: 4100) }
+    }
+
+    /// `contains("/../")` at its call site: a deploy place spelled with `..` behind a combining mark is refused.
+    @Test func dotDotInsideIsTheBytes() throws {
+        let root = URL(fileURLWithPath: "/tmp/brahma-releases-root", isDirectory: true)
+        func input(_ releaseDir: URL) -> DeployInput {
+            DeployInput(settings: HostingTests.settings(), commit: HostingTests.sha, version: "0.1.0", releaseRoot: root,
+                        releaseDir: releaseDir, deployTools: root.appending(path: "tools"), placeholderDir: root.appending(path: "ph"))
+        }
+        #expect(throws: WorkError.self) { try input(URL(fileURLWithPath: root.path + "/a/x/../\u{301}y")).validate() }
+        #expect(throws: Never.self) { try input(root.appending(path: "a/\u{301}y")).validate() }
+    }
+
+    /// `hasPrefix(root + "/")` at its call site: a vault under the workspaces folder through a combining-mark name is refused.
+    @Test func dirPrefixIsTheBytes() throws {
+        let ws = URL(fileURLWithPath: SandboxPath.resolve(try tempDir().path), isDirectory: true)
+        let home = URL(fileURLWithPath: ws.path + "/\u{301}home")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let vault = ContentVault(paths: BrahmaPaths(home: home, workspaces: ws))
+        #expect(throws: ResourceError.self) { try vault.companyRoot("c1") }
+        #expect(!FileManager.default.fileExists(atPath: ws.path + "/\u{301}home/vault"))
+        #expect(PathBytes.hasPrefix("/r/x", dir: "/r") && PathBytes.hasPrefix("/r/x", dir: "/r/") && !PathBytes.hasPrefix("/rx", dir: "/r"))
+        #expect(PathBytes.contains("a//\u{301}b", "//") && !"a//\u{301}b".contains("//"))
+        #expect(PathBytes.around("a/.brahma/checks/b/.brahma/checks/c", "/.brahma/checks/", last: true)! == ("a/.brahma/checks/b", "c"))
+        #expect(PathBytes.replacing("a/b/c", "/", with: "_") == "a_b_c" && PathBytes.dropping("item/\u{301}K", prefix: "item/") == "\u{301}K")
+        #expect(!PathBytes.equal("\u{212A}", "K") && "\u{212A}" == "K")
+    }
 }

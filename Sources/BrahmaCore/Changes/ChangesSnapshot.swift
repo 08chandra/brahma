@@ -541,12 +541,10 @@ public enum ChangesPatch {
             guard end < rest.endIndex, let p = prefixedPath(String(rest[...end]), "a/") else { return rest }
             return p
         }
-        guard rest.hasPrefix("a/") else { return rest }
         // The path appears twice: `<p> b/<p>`; take the longest prefix that repeats.
-        let text = String(rest.dropFirst(2))
-        if let range = text.range(of: " b/") {
-            let first = String(text[..<range.lowerBound]), second = String(text[range.upperBound...])
-            if first == second { return first }
+        guard let text = PathBytes.dropping(rest, prefix: "a/") else { return rest }
+        if let split = PathBytes.around(text, " b/") {
+            if PathBytes.equal(split.before, split.after) { return split.before }
         }
         return text
     }

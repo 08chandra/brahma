@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// The smoke check of a deployed site (Plan L Task 7): the hosting's smoke requests against the adapter's smoke base, in
 /// rounds until every request passes in the same round or `attempts` rounds have run, `interval` apart (CDN propagation).
@@ -22,7 +23,7 @@ public enum DeploySmoke {
     public static func run(base: URL, requests: [SmokeRequest], expectText: String?, http: any HTTPProbing,
                            sleep: @Sendable (Duration) async -> Void) async -> (ok: Bool, results: [SmokeResult]) {
         var list = requests.isEmpty ? [SmokeRequest(method: "GET", path: "/")] : requests
-        if let text = expectText, !text.isEmpty, !list.contains(where: { $0.path == "/" }) {
+        if let text = expectText, !text.isEmpty, !list.contains(where: { PathBytes.equal($0.path, "/") }) {
             list.insert(SmokeRequest(method: "GET", path: "/"), at: 0)
         }
         var results: [SmokeResult] = []
@@ -32,7 +33,7 @@ public enum DeploySmoke {
             results = []
             for request in list {
                 if Task.isCancelled { break }
-                results.append(await probe(base: base, request: request, expectText: request.path == "/" ? expectText : nil, http: http))
+                results.append(await probe(base: base, request: request, expectText: PathBytes.equal(request.path, "/") ? expectText : nil, http: http))
             }
             if !Task.isCancelled, results.count == list.count, results.allSatisfy(\.ok) { return (true, results) }
             if attempt < attempts, !Task.isCancelled { await sleep(interval) }

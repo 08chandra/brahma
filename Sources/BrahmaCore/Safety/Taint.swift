@@ -125,7 +125,7 @@ public enum TaintPolicy {
     /// A `/dev/tcp/` or `/dev/udp/` path, in the raw text or in a dequoted word (`/dev/t"cp"/host/80`).
     static func devSocket(_ command: String) -> Bool {
         let words = [command] + GitClassifier.split(command).flatMap { $0.map(\.text) }
-        return words.contains { $0.contains("/dev/tcp/") || $0.contains("/dev/udp/") }
+        return words.contains { PathBytes.contains($0, "/dev/tcp/") || PathBytes.contains($0, "/dev/udp/") }
     }
 
     /// `<id>` of a namespaced name `<id>:<name>` (a leading `/` dropped); nil for a plain name (a built-in).

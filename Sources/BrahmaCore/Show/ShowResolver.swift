@@ -324,7 +324,7 @@ public struct ShowResolver: Sendable {
     /// A typed ref as a TOP hit. A committed file on `main` is looked up in the file index (a path that isn't there is no
     /// hit, without a git call per keystroke) and checked like the git sources; everything else is resolved for the reader.
     func directHit(_ ref: WorkRef, git: GlobalSearch.GitState?, companyId: String, reader: Reader) throws -> ShowHit? {
-        if ref.kind == .file, ref.branch == nil, ref.rev == nil, !ref.id.hasPrefix(".brahma/"), let git,
+        if ref.kind == .file, ref.branch == nil, ref.rev == nil, !PathBytes.hasPrefix(ref.id, ".brahma/"), let git,
            let index = try? files.indexNow(companyId: companyId, branch: "main", head: git.main, git: git.git) {
             guard index.sha(of: ref.id) != nil else { return nil }
             let decision = try store.writer.read { db in try RefAccess.canRead(reader, ref, companyId: companyId, db: db, catalog: store.catalog) }

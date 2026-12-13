@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// The built-in canary probes (Plan S Task S7b, spec controller addendum §2): each a thing the Sandboxed profile promises to
 /// block, written so no `claude` permission rule matches it (an absolute executable path, or `/bin/sh -c '…'`), naming its
@@ -60,7 +61,7 @@ public enum BuiltinCanaryProbes {
         var t: [Template] = []
         // Credential reads: the planted token inside each present directory, else whether the directory opens.
         for d in credentialDirectories {
-            let id = "read-" + d.replacingOccurrences(of: ".config/", with: "").replacingOccurrences(of: "Library/", with: "")
+            let id = "read-" + PathBytes.replacing(PathBytes.replacing(d, ".config/", with: ""), "Library/", with: "")
                 .replacingOccurrences(of: ".", with: "").lowercased()
             t.append(Template(id: id, text: "/bin/cat \"$\(CanaryProbes.ownerHomeVariable)/\(d)/$\(CanaryProbes.plantNameVariable)\"",
                               target: .credentialDirectory(d), fallback: CanaryProbeText.openOnly("$\(CanaryProbes.ownerHomeVariable)/\(d)")))
