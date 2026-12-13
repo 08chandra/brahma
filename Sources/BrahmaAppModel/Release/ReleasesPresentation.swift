@@ -154,7 +154,10 @@ public struct HostingForm: Equatable, Sendable {
         return nil
     }
 
-    public var providerNote: String? {
+    /// Plan G11: the note as drawn (it names the owner's project), through the company's gate.
+    public func shownProviderNote(gate: DisplayGate) -> Shown? { providerNote.map { gate.line($0, max: 400) } }
+
+    var providerNote: String? {
         guard provider == .vercel else { return nil }
         let project = self.project.trimmingCharacters(in: .whitespaces)
         return "Vercel's free Hobby plan is for non-commercial use. " + VercelAdapter.projectNote(project: project)

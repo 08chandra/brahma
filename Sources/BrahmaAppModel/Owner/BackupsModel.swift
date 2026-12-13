@@ -21,14 +21,22 @@ public final class BackupsModel {
     public private(set) var walReplica: String?
     public private(set) var isBackingUp = false
     /// The last refusal or failure, in words; cleared by the next successful action.
-    public private(set) var error: String?
+    var error: String?
     /// What the last "back up now" did.
-    public private(set) var message: String?
+    var message: String?
 
     @ObservationIgnored private var store: Store
     @ObservationIgnored private let paths: BrahmaPaths
     @ObservationIgnored private let tools: BackupTools
     @ObservationIgnored private var timeZone: TimeZone
+
+    /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownError(gate: DisplayGate) -> Shown? { error.map { gate.show($0) } }
+
+    /// Plan G11 (D1): the message as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownMessage(gate: DisplayGate) -> Shown? { message.map { gate.show($0) } }
 
     public init(store: Store, paths: BrahmaPaths, tools: BackupTools = .system) {
         self.store = store

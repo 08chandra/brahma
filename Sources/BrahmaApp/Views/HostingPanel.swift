@@ -7,7 +7,7 @@ import BrahmaAppModel
 struct HostingPanel: View {
     let model: AppModel
     @State private var form: HostingForm
-    @State private var error: String?
+    @State private var error: Shown?
     @State private var saved = false
     @State private var busy = false
 
@@ -26,25 +26,27 @@ struct HostingPanel: View {
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                     CapsLabel("Provider")
                     Picker("Provider", selection: $form.provider) {
-                        ForEach(HostingProviderID.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                        ForEach(HostingProviderID.allCases, id: \.self) { Text(shown: $0.shownTitle).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(maxWidth: 320)
-                    if let note = form.providerNote {
-                        Text(verbatim: note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                    if let note = form.shownProviderNote(gate: model.displayGate(for: model.selectedCompanyId)) {
+                        GatedText(note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     }
                 }
-                field("Project", text: $form.project, prompt: "initech-demo", help: "2–58 lowercase letters, digits and dashes")
-                field("Account ID", text: $form.accountId, prompt: form.provider == .vercel ? "Vercel team or account ID" : "Cloudflare account ID",
-                      help: form.provider == .vercel ? "Optional for Vercel" : "Required for Cloudflare Pages")
-                field("Production URL (optional)", text: $form.productionURL, prompt: "https://…",
-                      help: "The site's https:// URL; the LIVE preview tab and the smoke check use it")
-                Text(verbatim: "The provider token is a secret: set " + (form.provider == .vercel ? "VERCEL_TOKEN" : "CLOUDFLARE_API_TOKEN")
-                     + " in SECRETS above. It stays in your Keychain and is passed to the provider CLI through the environment, never argv.")
+                field("Project", text: $form.project, prompt: .engine("initech-demo"), help: .engine("2–58 lowercase letters, digits and dashes"))
+                field("Account ID", text: $form.accountId,
+                      prompt: form.provider == .vercel ? .engine("Vercel team or account ID") : .engine("Cloudflare account ID"),
+                      help: form.provider == .vercel ? .engine("Optional for Vercel") : .engine("Required for Cloudflare Pages"))
+                field("Production URL (optional)", text: $form.productionURL, prompt: .engine("https://…"),
+                      help: .engine("The site's https:// URL; the LIVE preview tab and the smoke check use it"))
+                Text(shown: form.provider == .vercel
+                     ? .engine("The provider token is a secret: set VERCEL_TOKEN in SECRETS above. It stays in your Keychain and is passed to the provider CLI through the environment, never argv.")
+                     : .engine("The provider token is a secret: set CLOUDFLARE_API_TOKEN in SECRETS above. It stays in your Keychain and is passed to the provider CLI through the environment, never argv."))
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
                 if let error {
-                    Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                    GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: BrahmaTheme.spaceS) {
@@ -60,10 +62,10 @@ struct HostingPanel: View {
         }
     }
 
-    private func field(_ label: String, text: Binding<String>, prompt: String, help: String) -> some View {
+    private func field(_ label: StaticString, text: Binding<String>, prompt: Shown, help: Shown) -> some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             CapsLabel(label)
-            TextField(label, text: text, prompt: Text(verbatim: prompt))
+            TextField(text: text, prompt: Text(shown: prompt)) { Text(shown: Shown.engine(label)) }
                 .font(BrahmaTheme.mono)
                 .brahmaField()
                 .frame(maxWidth: 420)
@@ -74,15 +76,15 @@ struct HostingPanel: View {
     private func save() {
         saved = false
         if let message = form.validate() {
-            error = message
+            error = model.displayGate(for: model.selectedCompanyId).line(message, max: 400)
             return
         }
         error = nil
         busy = true
         Task {
-            let before = model.errorMessage
+            let before = model.shownError
             await model.saveHosting(form)
-            if model.errorMessage != before, let message = model.errorMessage { error = message } else { saved = true }
+            if model.shownError != before, let message = model.shownError { error = message } else { saved = true }
             busy = false
         }
     }

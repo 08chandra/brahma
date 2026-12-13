@@ -11,7 +11,7 @@ struct CompanyRail: View {
                     ForEach(model.snapshot.companies) { summary in
                         // Plan G7: each company's name through its own observed gate.
                         let name = model.displayGate(for: summary.id).line(summary.company.name)
-                        RailTile(initials: name.isWithheld ? "··" : summary.initials,
+                        RailTile(initials: name.isWithheld ? .engine("··") : model.displayGate(for: summary.id).line(summary.initials),
                                  selected: summary.id == model.selectedCompanyId,
                                  running: summary.company.status == .running,
                                  badge: summary.badge)

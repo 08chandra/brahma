@@ -5,7 +5,8 @@ import BrahmaAppModel
 struct NewCompanySheet: View {
     let model: AppModel
     @State private var form = CompanyForm()
-    @State private var submitError: String?
+    /// Plan G11: the refusal as drawn (the app-wide gate: the company does not exist yet, a clone error can quote any path).
+    @State private var submitError: Shown?
     @State private var submitting = false
     @State private var start: Start = .new
     @State private var repoText = ""
@@ -73,13 +74,13 @@ struct NewCompanySheet: View {
                 if let warning = form.warning {
                     HStack(spacing: 5) {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
-                        Text(verbatim: warning).font(BrahmaTheme.monoSmall)
+                        GatedText(model.appWideGate.line(warning, max: 400)).font(BrahmaTheme.monoSmall)
                     }
                     .foregroundStyle(BrahmaTheme.warning)
                 }
                 OrgPreviewView(preview: model.orgPreview(form), agentCount: form.agentCount)
-                if let message = submitError ?? form.validate() {
-                    Text(verbatim: message).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+                if let message = submitError ?? form.validate().map({ model.appWideGate.line($0, max: 400) }) {
+                    GatedText(message).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
                 }
                 if submitting, start == .repo {
                     Text(verbatim: "Cloning and checking the repo…").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
@@ -149,9 +150,9 @@ struct NewCompanySheet: View {
                 _ = try await model.createCompany(form)
                 model.presentedSheet = nil
             } catch FormError.invalid(let message) {
-                submitError = message
+                submitError = model.appWideGate.show(message)
             } catch {
-                submitError = "\(error)"
+                submitError = model.appWideGate.show("\(error)")
             }
             submitting = false
         }

@@ -22,9 +22,9 @@ public final class SettingsModel {
     public private(set) var timeZone: TimeZone = .current
     /// Full chosen without the confirmation: the view shows `fullWarning`, then calls `setProfile(.full, role:, confirmed: true)`.
     public var pendingFull: PendingFull?
-    public private(set) var error: String?
+    var error: String?
     /// What the last action did ("Test alert sent").
-    public private(set) var message: String?
+    var message: String?
     public var companyId: String?
 
     @ObservationIgnored private let store: Store
@@ -40,6 +40,14 @@ public final class SettingsModel {
     public struct PendingFull: Equatable, Sendable {
         public var role: String?
     }
+
+    /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownError(gate: DisplayGate) -> Shown? { error.map { gate.show($0) } }
+
+    /// Plan G11 (D1): the message as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownMessage(gate: DisplayGate) -> Shown? { message.map { gate.show($0) } }
 
     public init(store: Store) {
         self.store = store
@@ -136,7 +144,10 @@ public final class SettingsModel {
     }
 
     /// The Full confirmation's text names its target: "Company <name>: " or "Role <role>: " before the brief's sentence.
-    public func fullConfirmation(_ pending: PendingFull) -> String {
+    /// Plan G11: the confirmation as drawn (it names the company or the role), through the company's gate.
+    public func shownFullConfirmation(_ pending: PendingFull, gate: DisplayGate) -> Shown { gate.show(fullConfirmation(pending)) }
+
+    func fullConfirmation(_ pending: PendingFull) -> String {
         let target = pending.role.map { "Role \($0)" } ?? "Company \(company?.name ?? "")"
         return target + ": " + Self.fullWarning
     }

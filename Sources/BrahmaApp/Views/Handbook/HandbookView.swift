@@ -49,7 +49,7 @@ private struct HandbookContent: View {
     private var header: some View {
         HStack(spacing: BrahmaTheme.spaceM) {
             CapsLabel("Handbook", font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
-            Segmented(options: [(HandbookTab.pages, "Pages"), (HandbookTab.memory, "Memory")], selection: handbook.tab,
+            Segmented(options: [(HandbookTab.pages, "Pages" as StaticString), (HandbookTab.memory, "Memory" as StaticString)], selection: handbook.tab,
                       label: "Handbook view") { handbook.tab = $0 }
             Spacer(minLength: BrahmaTheme.spaceS)
             searchField

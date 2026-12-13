@@ -2,8 +2,8 @@ import SwiftUI
 import BrahmaCore
 import BrahmaAppModel
 
-/// A native NSMenu (`.menuBarExtraStyle(.menu)`): the theme does not apply. Data lines are `Text(verbatim:)`
-/// because company names are owner/agent-controlled.
+/// A native NSMenu (`.menuBarExtraStyle(.menu)`): the theme does not apply. Plan G11: every data line is the summary's
+/// gated `Shown` (each row through its own company's gate).
 struct MenuBarContent: View {
     let delegate: AppDelegate
 
@@ -11,28 +11,28 @@ struct MenuBarContent: View {
         if let model = delegate.model {
             let summary = model.menuBar
             // The owner's emergency stop (Task 7c): first, with the global shortcut ⌃⌥⌘. while the menu is open.
-            if let line = summary.stopLine {
-                Text(verbatim: line)
+            if let line = summary.shownStopLine {
+                Text(shown: line)
                 Button("Resume") { Task { await model.resumeAfterStop() } }
             } else {
-                Button(EmergencyStop.buttonTitle) {
+                Button(EngineLabels.stopButton) {
                     if delegate.confirmEmergencyStop() { Task { await model.stopEverything() } }
                 }
                 .keyboardShortcut(".", modifiers: [.control, .option, .command])
             }
             Divider()
-            Text(verbatim: summary.totals)
-            Text(verbatim: summary.pending)
-            Text(verbatim: summary.engine)
+            Text(shown: summary.shownTotals)
+            Text(shown: summary.shownPending)
+            Text(shown: summary.shownEngine)
             Divider()
             ForEach(summary.rows) { row in
                 Button {
                     Task { await model.setCompanyRunning(!row.isRunning, companyId: row.id) }
                 } label: {
-                    Text(verbatim: row.toggleTitle)
+                    Text(shown: row.shownToggleTitle)
                 }
                 // Why nothing is running, under the company's name.
-                if row.isRunning, let stall = row.stallLine { Text(verbatim: "    " + stall) }
+                if row.isRunning, let stall = row.shownStall { Text(verbatim: "    ") + Text(shown: stall) }
             }
             if !summary.rows.isEmpty { Divider() }
         }

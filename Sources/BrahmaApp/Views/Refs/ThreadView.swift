@@ -149,7 +149,7 @@ struct ThreadReplyBox: View {
         Task {
             let refused = await model.reply(inThread: rootId, text: body)
             refusal = refused
-            if model.errorMessage == nil { text = "" }
+            if model.shownError == nil { text = "" }
             sending = false
             await reload()
         }

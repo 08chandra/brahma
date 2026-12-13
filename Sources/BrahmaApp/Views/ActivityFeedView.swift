@@ -19,7 +19,7 @@ struct ActivityFeedView: View {
             HStack(spacing: BrahmaTheme.spaceS) {
                 filterPicker
                 if model.activityFilter == .sharing {
-                    Segmented(options: [(false, "Shares"), (true, "+ Reads")], selection: showReads, label: "Reads") { showReads = $0 }
+                    Segmented(options: [(false, "Shares" as StaticString), (true, "+ Reads")], selection: showReads, label: "Reads") { showReads = $0 }
                 }
                 MonoChip(text: "\(events.count)", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
             }

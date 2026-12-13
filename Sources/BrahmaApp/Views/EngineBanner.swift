@@ -4,51 +4,53 @@ import BrahmaAppModel
 /// Shown above the detail pane when the engine is not simply running in this app.
 struct EngineBanner: View {
     let engine: EngineHost?
-    var notice: String?
+    /// Plan G11: the engine's failure line, gated (`AppModel.shownEngineFailure`).
+    var engineFailure: Shown?
+    var notice: Shown?
     /// The engine hold (offline, logged out, CLI changed, disk low), in `danger`.
-    var hold: String?
+    var hold: Shown?
     /// An account or CLI hold has something to retry.
     var canRetryHold = false
     var retryHold: () -> Void = {}
     /// Agents are paused until the secrets load; the button asks the owner (a Keychain prompt may follow).
-    var secrets: String?
+    var secrets: Shown?
     var loadSecrets: () -> Void = {}
     /// "Sandbox check failed or pending for claude <v> — see Inbox", while that engine alert waits in the Inbox.
-    var sandbox: String?
+    var sandbox: Shown?
     var openInbox: () -> Void = {}
     /// The owner's emergency stop (Task 7c), in `danger`, with Resume.
-    var stopped: String?
+    var stopped: Shown?
     var resume: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
             if let stopped {
                 bar(color: BrahmaTheme.danger, icon: "stop.circle.fill") {
-                    Text(verbatim: stopped)
+                    GatedText(stopped)
                     Spacer(minLength: 12)
                     Button("Resume", action: resume).buttonStyle(.brahmaPrimary)
                 }
             }
             if let notice {
-                bar(color: BrahmaTheme.warning, icon: "exclamationmark.triangle.fill") { Text(verbatim: notice) }
+                bar(color: BrahmaTheme.warning, icon: "exclamationmark.triangle.fill") { GatedText(notice) }
             }
             if let sandbox {
                 bar(color: BrahmaTheme.danger, icon: "shield.lefthalf.filled") {
-                    Text(verbatim: sandbox)
+                    GatedText(sandbox)
                     Spacer(minLength: 12)
                     Button("Open Inbox", action: openInbox).buttonStyle(.brahma)
                 }
             }
             if let secrets {
                 bar(color: BrahmaTheme.danger, icon: "key.fill") {
-                    Text(verbatim: secrets)
+                    GatedText(secrets)
                     Spacer(minLength: 12)
                     Button("Load secrets", action: loadSecrets).buttonStyle(.brahma)
                 }
             }
             if let hold {
                 bar(color: BrahmaTheme.danger, icon: "exclamationmark.octagon.fill") {
-                    Text(verbatim: hold)
+                    GatedText(hold)
                     Spacer(minLength: 12)
                     if canRetryHold { Button("Retry", action: retryHold).buttonStyle(.brahma) }
                 }
@@ -64,9 +66,9 @@ struct EngineBanner: View {
                 bar(color: BrahmaTheme.ready, icon: "terminal") {
                     Text(verbatim: "Engine running in terminal (brahma run). Brahma shows live state and your messages still go through; scheduling happens in the terminal. Brahma takes over when it stops.")
                 }
-            case .failed(let message):
+            case .failed:
                 bar(color: BrahmaTheme.warning, icon: "exclamationmark.triangle.fill") {
-                    Text(verbatim: message)
+                    GatedText(engineFailure ?? .withheldLine)
                     Spacer(minLength: 12)
                     Button("Retry") {
                         Task { @MainActor in await engine.start(tools: EngineSetup.resolveTools()) }

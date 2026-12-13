@@ -117,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 FileHandle.standardError.write(Data("brahma: \(warning)\n".utf8))
                 log.warning("\(warning, privacy: .public)")
             }
-            if !warnings.isEmpty { model.startupNotice = warnings.joined(separator: "; ") }
+            if !warnings.isEmpty { model.setStartupNotice(warnings.joined(separator: "; ")) }
             return .success(Booted(model: model, ownerKeyStore: selection.store, secretVault: secrets.vault))
         } catch {
             return .failure(BootError(path: paths.database.path, message: "\(error)"))

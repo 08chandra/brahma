@@ -120,7 +120,7 @@ struct ChangesDiffView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     ComparePicker(compare: model.compare, revisions: model.revisions, choose: choose)
-                    Segmented(options: [(DiffViewMode.unified, "Unified"), (.split, "Split")], selection: model.mode, label: "Diff layout (⌘⇧D)") {
+                    Segmented(options: [(DiffViewMode.unified, "Unified" as StaticString), (.split, "Split")], selection: model.mode, label: "Diff layout (⌘⇧D)") {
                         model.mode = $0
                     }
                     stepper

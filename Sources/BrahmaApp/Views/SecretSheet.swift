@@ -5,13 +5,16 @@ import BrahmaAppModel
 /// Adds a secret: the name, a `SecureField` for the value, and the `Test key` toggle. `save` returns why it was not stored (shown
 /// here), or nil when it was; the value never leaves this sheet except to the vault.
 struct SecretSheet: View {
-    var title = "Add a secret"
+    var title: Shown = .engine("Add a secret")
     var initialName = ""
-    let save: @MainActor (SecretsForm) async -> String?
+    /// Plan G11: the company's gate, for the refusals (a store failure can quote a path).
+    let gate: DisplayGate
+    /// The store's refusal, gated by the caller, or nil when stored.
+    let save: @MainActor (SecretsForm) async -> Shown?
     @Environment(\.dismiss) private var dismiss
     @State private var form = SecretsForm()
     @State private var busy = false
-    @State private var problem: String?
+    @State private var problem: Shown?
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
@@ -35,7 +38,7 @@ struct SecretSheet: View {
             .toggleStyle(.switch)
             .tint(BrahmaTheme.accent)
             .controlSize(.small)
-            Text(verbatim: SecretsForm.testKeyCaption)
+            Text(shown: EngineLabels.testKeyCaption)
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
             if form.isShort {
                 // Final wave B4 item 7: the per-secret opt-in for a short value.
@@ -45,18 +48,18 @@ struct SecretSheet: View {
                 .toggleStyle(.switch)
                 .tint(BrahmaTheme.accent)
                 .controlSize(.small)
-                Text(verbatim: form.shortWarning ?? SecretsForm.shortValueCaption)
+                GatedText(form.shortWarning.map { gate.line($0, max: 400) } ?? gate.line(SecretsForm.shortValueCaption, max: 400))
                     .font(BrahmaTheme.monoSmall).foregroundStyle(form.shortWarning == nil ? BrahmaTheme.text2 : BrahmaTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let problem {
-                Text(verbatim: problem).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).fixedSize(horizontal: false, vertical: true)
+                GatedText(problem).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.brahma).keyboardShortcut(.cancelAction)
                 Button("Store") {
-                    if let why = form.validate() { problem = why; return }
+                    if let why = form.validate() { problem = gate.line(why, max: 400); return }
                     busy = true
                     Task {
                         let failure = await save(form)

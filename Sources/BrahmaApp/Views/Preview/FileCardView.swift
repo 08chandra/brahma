@@ -8,7 +8,7 @@ import BrahmaAppModel
 /// file through `OpenInHandoff` (Task 9c): the entry is opened without following links at click time, refused when it is a
 /// link, a bundle, executable or of a launch-capable type, and otherwise copied from that descriptor into the engine-only
 /// `<home>/run/open-in` folder; `NSWorkspace` only ever sees the copy. A refusal shows under the button, engine-written.
-/// The name is agent-controlled (`Text(verbatim:)` through `KeyValueGrid`).
+/// Plan G11: the name and the publisher are agent-controlled, drawn through the company's gate (`ShownFileCard`).
 struct FileCardView: View {
     let name: String
     let kind: ArtifactKind
@@ -32,12 +32,14 @@ struct FileCardView: View {
     var body: some View {
         Panel(title: "File") {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
+                let card = ShownFileCard.make(name: name, kind: kind, bytes: bytes, publishedBy: publishedBy, gate: gate)
                 KeyValueGrid(rows: [
-                    KeyValueRow(label: "Name", value: name, mono: true),
-                    KeyValueRow(label: "Kind", value: kind.rawValue.uppercased(), mono: true),
-                    KeyValueRow(label: "Size", value: ByteCount.string(bytes), mono: true),
-                    KeyValueRow(label: "Published by", value: publishedBy.isEmpty ? "—" : publishedBy),
+                    KeyValueRow(label: "Name", value: card.name, mono: true),
+                    KeyValueRow(label: "Kind", value: card.kind, mono: true),
+                    KeyValueRow(label: "Size", value: card.size, mono: true),
+                    KeyValueRow(label: "Published by", value: card.publishedBy),
                 ])
+                .accessibilityElement(children: .combine)
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Button { openInDefaultApp() } label: {
                         Label("Open in…", systemImage: "arrow.up.forward.app")

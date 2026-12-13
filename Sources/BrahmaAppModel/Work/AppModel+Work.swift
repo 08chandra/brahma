@@ -68,21 +68,21 @@ extension AppModel {
     public var inboxRows: [InboxRow] { InboxRows.make(work, handles: handles) }
 
     /// One line per open sprint (pending approval, active or in review).
-    public var sprintLines: [String] { work.openSprints.map { SprintText.line($0, items: work.items) } }
+    var sprintLines: [String] { work.openSprints.map { SprintText.line($0, items: work.items) } }
 
-    public var sprintLine: String? { sprintLines.first }
+    var sprintLine: String? { sprintLines.first }
 
     /// "7D on pace" / "7D ahead by 12%".
-    public var paceLine: String? { UsageText.pace(work.pace) }
+    var paceLine: String? { UsageText.pace(work.pace) }
 
     /// Why nothing is running; nil while anything runs.
-    public var stallLine: String? { work.stall.running == 0 ? work.stall.reasons.first : nil }
+    var stallLine: String? { work.stall.running == 0 ? work.stall.reasons.first : nil }
 
-    public var holdBanner: String? { work.hold.map(HoldText.banner) }
+    var holdBanner: String? { work.hold.map(HoldText.banner) }
 
     /// The owner's emergency stop (Task 7c): whether it holds, and the `danger` banner while it does.
     public var isStopped: Bool { snapshot.stop != nil }
-    public var stopBanner: String? { snapshot.stop == nil ? nil : EmergencyStop.bannerText }
+    var stopBanner: String? { snapshot.stop == nil ? nil : EmergencyStop.bannerText }
 
     public var canRetryEngine: Bool { work.hold.map(HoldText.canRetry) ?? false }
 
@@ -91,12 +91,12 @@ extension AppModel {
     public var pack: IndustryPack? { selectedCompany.flatMap { store.catalog.pack($0.company.packId) } }
 
     /// The plan-tier confirmation alert, when the CLI reports another plan than the configured one.
-    public var planMismatchAlert: String? { work.planMismatch }
+    var planMismatchAlert: String? { work.planMismatch }
 
-    public var modeBreakdownLine: String? { ModeBreakdown.line(work.costByMode) }
+    var modeBreakdownLine: String? { ModeBreakdown.line(work.costByMode) }
 
     /// The Budget view's Advanced row: the company's Ultra allowance and how much of it this week used (Task 14u).
-    public var ultraAllowanceLine: String? { work.ultraAllowance }
+    var ultraAllowanceLine: String? { work.ultraAllowance }
 
     public func item(key: String) -> WorkItem? {
         let k = key.uppercased()

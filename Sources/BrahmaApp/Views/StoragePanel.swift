@@ -7,6 +7,8 @@ import BrahmaAppModel
 struct StoragePanel: View {
     let storage: StorageModel
     let timeZone: TimeZone
+    /// Plan G11: the company's gate (a refusal can quote a path).
+    let gate: DisplayGate
 
     var body: some View {
         Panel(title: StorageModel.title, accessory: {
@@ -22,8 +24,8 @@ struct StoragePanel: View {
             }
         }, content: {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                if let error = storage.error {
-                    Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                if let error = storage.shownError(gate: gate) {
+                    GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if storage.rows.isEmpty {

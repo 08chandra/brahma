@@ -7,6 +7,14 @@ import BrahmaCore
 public struct EngineText: Sendable, Hashable, ExpressibleByStringInterpolation {
     public let string: String
 
+    /// A byte count as drawn (`ByteCountFormatter`, `.file`, numeric only).
+    static func byteCount(_ bytes: Int64) -> String {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowsNonnumericFormatting = false
+        return f.string(fromByteCount: bytes)
+    }
+
     public init(stringLiteral value: StaticString) { string = value.description }
 
     public init(stringInterpolation: StringInterpolation) { string = stringInterpolation.out }
@@ -41,6 +49,10 @@ public enum EngineToken: Sendable, Hashable {
     case activityKind(ActivityKind)
     /// A ref made of an engine prefix and an engine-assigned number: `R-12`, `AR-3`, `mem:5`.
     case ref(prefix: EngineRefPrefix, number: Int)
+    /// Plan G11: an artifact kind, upper case (`CAD`, `IMAGE`): the engine's closed `ArtifactKind`, no company text.
+    case artifactKind(ArtifactKind)
+    /// Plan G11: a byte count as the file system formats it (`ByteCountFormatter`, `.file`, always numeric).
+    case byteCount(Int64)
 
     public var text: String {
         switch self {
@@ -51,6 +63,8 @@ public enum EngineToken: Sendable, Hashable {
         case .askKind(let k): (AskKind.reserved + AskKind.gates + [.other, .info, .engineAlert, .boost]).contains(k) ? k.title : "ask"
         case .activityKind(let k): k.rawValue
         case .ref(let prefix, let number): prefix == .mem ? "mem:\(number)" : "\(prefix.rawValue)-\(number)"
+        case .artifactKind(let kind): kind.rawValue.uppercased()
+        case .byteCount(let bytes): EngineText.byteCount(bytes)
         }
     }
 }

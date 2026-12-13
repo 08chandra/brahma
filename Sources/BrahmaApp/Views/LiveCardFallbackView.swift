@@ -12,19 +12,21 @@ struct LiveCardFallbackView: View {
     @State private var note = ""
     @State private var showPopover = false
     @State private var busy = false
+    /// Plan G11: the company's observed gate for the row's text.
+    private var gate: DisplayGate { model.displayGate(for: model.selectedCompanyId) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: fallback.title(ref: row.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: gate.line(fallback.title(ref: row.ref), max: 400)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 if fallback == .deployUnavailable { DangerChip(label: "High risk · reserved") } else { WarningChip(label: "Needs you") }
                 Spacer(minLength: 0)
             }
             if !row.title.isEmpty {
-                Text(verbatim: row.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+                GatedText(gate.line(row.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             }
-            Text(verbatim: "from " + row.requester).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-            Text(verbatim: explanation).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+            GatedText(gate.line("from " + row.requester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+            GatedText(gate.line(explanation, max: 600)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: BrahmaTheme.spaceS) {
                 if fallback.canReject {

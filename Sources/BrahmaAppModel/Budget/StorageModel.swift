@@ -25,7 +25,7 @@ public final class StorageModel {
     public private(set) var companyId: String?
     public private(set) var report: StorageReport?
     public private(set) var isMeasuring = false
-    public var error: String?
+    var error: String?
 
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let paths: BrahmaPaths
@@ -37,6 +37,10 @@ public final class StorageModel {
     @ObservationIgnored private var generation = 0
     /// The newest measurement whose result (or failure) is shown: overlapping measurements never show an older one.
     @ObservationIgnored private var applied = 0
+
+    /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownError(gate: DisplayGate) -> Shown? { error.map { gate.show($0) } }
 
     /// `activeNow` defaults to the store's company-active clock.
     public init(store: Store, paths: BrahmaPaths, sizing: any FileSizing = LiveFileSizing(),

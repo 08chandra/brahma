@@ -69,8 +69,8 @@ struct MemoryBrowserView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            Segmented(options: [(String?.none, "All"), (MemoryEntryKind.semantic.rawValue, "Facts"),
-                                (MemoryEntryKind.episodic.rawValue, "Episodes")],
+            Segmented(options: [(String?.none, "All" as StaticString), (MemoryEntryKind.semantic.rawValue, "Facts" as StaticString),
+                                (MemoryEntryKind.episodic.rawValue, "Episodes" as StaticString)],
                       selection: model.filter.kind?.rawValue, label: "Kind") { raw in
                 model.filter.kind = raw.flatMap(MemoryEntryKind.init(rawValue:))
                 Task { await model.reload() }

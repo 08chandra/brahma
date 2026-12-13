@@ -69,7 +69,7 @@ struct ColumnHeader: View {
         if let action {
             Button(action: action) { label }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: "Sort by \(title.string())"))
+                .accessibilityLabel(Text(verbatim: "Sort by ") + title.text())
         } else {
             label
         }
@@ -91,11 +91,23 @@ struct ColumnHeader: View {
 // MARK: - Segmented control
 
 /// Segmented control (LOW | BALANCED | MAX, EVERYTHING | IMPORTANT | AUTO): uppercase labels, accent for the selected one.
+/// Plan G11: the titles are engine literals (drawn upper case) or `Shown` (drawn exactly as gated, never re-cased); the
+/// label is an engine literal.
 struct Segmented<Value: Hashable>: View {
-    let options: [(Value, String)]
+    let options: [(Value, ThemeText)]
     let selection: Value
-    let label: String
+    let label: Shown
     let select: (Value) -> Void
+
+    init(options: [(Value, StaticString)], selection: Value, label: StaticString, select: @escaping (Value) -> Void) {
+        self.options = options.map { ($0.0, ThemeText($0.1)) }
+        self.selection = selection; self.label = Shown.engine(label); self.select = select
+    }
+
+    init(options: [(Value, Shown)], selection: Value, label: StaticString, select: @escaping (Value) -> Void) {
+        self.options = options.map { ($0.0, ThemeText.shown($0.1)) }
+        self.selection = selection; self.label = Shown.engine(label); self.select = select
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -104,7 +116,7 @@ struct Segmented<Value: Hashable>: View {
                 let selected = value == selection
                 if index > 0 { Hairline(axis: .vertical, color: BrahmaTheme.lineStrong) }
                 Button { if !selected { select(value) } } label: {
-                    Text(verbatim: title.uppercased())
+                    title.text(uppercased: true)
                         .font(BrahmaTheme.label)
                         .tracking(BrahmaTheme.labelTracking)
                         .foregroundStyle(selected ? Color.white : BrahmaTheme.text1)
@@ -114,7 +126,7 @@ struct Segmented<Value: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: title))
+                .accessibilityLabel(title.text())
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
         }
@@ -122,7 +134,7 @@ struct Segmented<Value: Hashable>: View {
         .clipShape(RoundedRectangle(cornerRadius: BrahmaTheme.radius))
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.lineStrong, lineWidth: 1))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityLabel(label)
         .help(label)
     }
 }

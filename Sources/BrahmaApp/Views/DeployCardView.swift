@@ -22,7 +22,7 @@ struct DeployCardView: View {
                 DangerChip(label: "High risk · reserved")
                 Spacer(minLength: 0)
             }
-            Text(verbatim: card.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+            GatedText(model.displayGate(for: model.selectedCompanyId).line(card.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             KeyValueGrid(rows: [
                 KeyValueRow(label: "Version", value: card.version, mono: true),
                 KeyValueRow(label: "Commit", value: card.commit, mono: true),

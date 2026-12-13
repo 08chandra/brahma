@@ -27,7 +27,7 @@ struct MapScrubber: View {
                     .controlSize(.small)
                     .accessibilityLabel(Text("Replay position"))
 
-                Segmented(options: MapTimeline.speeds.map { ($0, Self.speedLabel($0)) }, selection: replay.speed,
+                Segmented(options: MapTimeline.speeds.map { ($0, Shown.engine("\(Int($0))×")) }, selection: replay.speed,
                           label: "Replay speed") { controller.setSpeed($0) }
 
                 Text(verbatim: Self.clock(replay.time, in: timeZone))

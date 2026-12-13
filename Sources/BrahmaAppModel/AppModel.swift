@@ -17,12 +17,16 @@ public final class AppModel {
     public private(set) var chat: ChatModel?
     public var selectedAgentId: String?
     public var presentedSheet: AppSheet?
-    public var errorMessage: String?
-    /// A standing startup warning (e.g. the dev/demo owner-key store is in use), shown above the detail pane.
-    public var startupNotice: String?
+    /// The last error, raw (Plan G11: drawn only as `shownError`, gated against every company's values).
+    var errorMessage: String?
+    /// A standing startup warning (e.g. the dev/demo owner-key store is in use), shown above the detail pane (raw; drawn as
+    /// `shownStartupNotice`).
+    var startupNotice: String?
     /// Shown while this process cannot read every secret (agents are paused), or (Plan G2, owner decision 2) while a company's
-    /// stored values can't be read for display: "Load secrets" asks the owner (`loadSecrets`).
-    public internal(set) var secretsBanner: String?
+    /// stored values can't be read for display: "Load secrets" asks the owner (`loadSecrets`). Drawn as `shownSecretsBanner`.
+    internal(set) var secretsBanner: String?
+    /// Plan G11: the app-wide gate (`appWideGate`), cached on the companies' gate tokens.
+    @ObservationIgnored var appWideGateCache: (key: String, gate: DisplayGate)?
     /// Plan G2 (spec §6.4): each company's display gate (`displayGate(for:)`), observed: a change redraws every screen.
     public internal(set) var displayGates: [String: DisplayGate] = [:]
     /// The `Store.secretsVersion()` the gates were built at.

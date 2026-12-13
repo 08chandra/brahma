@@ -9,17 +9,19 @@ struct BudgetView: View {
     var body: some View {
         ScrollView {
             if let budget = model.budget {
+                // Plan G11: the budget lines through the company's gate (cased before the gate, never after).
+                let gate = model.displayGate(for: model.selectedCompanyId)
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                     HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
                         Panel(title: BudgetModel.panels[0]) {
-                            Text(verbatim: budget.paceLine.uppercased())
+                            GatedText(gate.line(budget.paceLine.uppercased(), max: 400))
                                 .font(BrahmaTheme.mono)
                                 .foregroundStyle(paceColor(budget))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
                         }
                         Panel(title: BudgetModel.panels[1]) {
-                            Text(verbatim: budget.byModeText)
+                            GatedText(gate.show(budget.byModeText))
                                 .font(BrahmaTheme.monoSmall)
                                 .foregroundStyle(budget.modeBreakdownLine == nil ? BrahmaTheme.text2 : BrahmaTheme.text1)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -30,14 +32,14 @@ struct BudgetView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     // Plan C C7a: what the owner's show requests cost (design §2.4), one line.
                     Panel(title: "Owner requests") {
-                        Text(verbatim: model.ownerRequestsBudgetLine)
+                        GatedText(gate.line(model.ownerRequestsBudgetLine, max: 400))
                             .font(BrahmaTheme.mono)
                             .foregroundStyle(BrahmaTheme.text0)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    StoragePanel(storage: budget.storage, timeZone: model.ownerTimeZone)
+                    StoragePanel(storage: budget.storage, timeZone: model.ownerTimeZone, gate: model.displayGate(for: model.selectedCompanyId))
                 }
                 .padding(BrahmaTheme.spaceS)
             } else {

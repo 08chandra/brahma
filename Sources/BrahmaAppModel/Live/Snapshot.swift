@@ -11,7 +11,7 @@ public struct CompanySummary: Equatable, Sendable, Identifiable {
     /// Asks waiting in the owner's Inbox.
     public var inboxCount: Int = 0
     /// Why nothing is running (the first stall reason); nil while anything runs.
-    public var stallLine: String? = nil
+    var stallLine: String? = nil
 
     public var id: String { company.id }
     public var badge: Int { unread + waitingOnOwner + inboxCount }

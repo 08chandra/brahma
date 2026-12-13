@@ -50,7 +50,7 @@ struct MapHeader: View {
             followMenu
 
             if MapMode.allCases.count > 1 {
-                Segmented(options: MapMode.allCases.map { ($0, $0.title) }, selection: controller.mode, label: "Map mode") {
+                Segmented(options: MapMode.allCases.map { ($0, $0.segmentTitle) }, selection: controller.mode, label: "Map mode") {
                     controller.mode = $0
                 }
             }

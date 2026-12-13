@@ -24,7 +24,7 @@ struct ComparePicker: View {
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceXS) {
-            Segmented(options: [(Choice.main, "VS MAIN"), (.head, "VS LAST COMMIT"), (.check, "VS LAST CHECK"), (.revisions, "REVISIONS…")],
+            Segmented(options: [(Choice.main, "VS MAIN" as StaticString), (.head, "VS LAST COMMIT"), (.check, "VS LAST CHECK"), (.revisions, "REVISIONS…")],
                       selection: current, label: "Compare", select: pick)
             if case .revisions(let from, let to) = compare {
                 HStack(spacing: BrahmaTheme.spaceXS) {

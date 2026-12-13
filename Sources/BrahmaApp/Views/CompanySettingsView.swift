@@ -10,15 +10,16 @@ struct CompanySettingsView: View {
     let model: AppModel
 
     private var settings: SettingsModel { model.settings }
+    private var gate: DisplayGate { model.displayGate(for: model.selectedCompanyId) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                PermissionsPanel(settings: settings)
-                NetworkPanel(settings: settings)
-                SecretsPanel(settings: settings)
+                PermissionsPanel(settings: settings, gate: gate)
+                NetworkPanel(settings: settings, gate: gate)
+                SecretsPanel(settings: settings, gate: gate)
                 HostingPanel(model: model).id(model.selectedCompanyId)
-                NotificationsPanel(settings: settings)
+                NotificationsPanel(settings: settings, gate: gate)
             }
             .padding(BrahmaTheme.spaceS)
         }
@@ -30,18 +31,18 @@ struct CompanySettingsView: View {
             Button("Switch to Full", role: .destructive) { Task { await settings.confirmFull(pending) } }
             Button("Cancel", role: .cancel) { settings.pendingFull = nil }
         } message: { pending in
-            Text(verbatim: settings.fullConfirmation(pending))
+            Text(shown: settings.shownFullConfirmation(pending, gate: gate))
         }
     }
 }
 
 /// A `monoSmall` `danger` line for the model's last refusal.
 private struct ErrorLine: View {
-    let error: String?
+    let error: Shown?
 
     var body: some View {
         if let error {
-            Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+            GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -51,6 +52,8 @@ private struct ErrorLine: View {
 
 private struct PermissionsPanel: View {
     let settings: SettingsModel
+    /// Plan G11: the company's gate, for the model's refusals.
+    let gate: DisplayGate
     @State private var overrideRole = ""
     @State private var overrideProfile: PermissionProfile = .sandboxed
 
@@ -86,7 +89,7 @@ private struct PermissionsPanel: View {
                         ForEach(settings.roles, id: \.self) { Text(verbatim: $0).tag($0) }
                     }
                     .labelsHidden().frame(width: 160)
-                    Segmented(options: SettingsModel.profileOrder.map { ($0, SettingsModel.profileTitle($0)) },
+                    Segmented(options: SettingsModel.profileOrder.map { ($0, $0.segmentTitle) },
                               selection: overrideProfile, label: "Override profile") { overrideProfile = $0 }
                     Button("Set for role") {
                         let (role, profile) = (overrideRole, overrideProfile)
@@ -94,7 +97,7 @@ private struct PermissionsPanel: View {
                     }
                     .buttonStyle(.brahma).disabled(overrideRole.isEmpty)
                 }
-                ErrorLine(error: settings.error)
+                ErrorLine(error: settings.shownError(gate: gate))
             }
         })
     }
@@ -142,6 +145,8 @@ private struct ProfileOption: View {
 
 private struct NetworkPanel: View {
     let settings: SettingsModel
+    /// Plan G11: the company's gate, for the model's refusals.
+    let gate: DisplayGate
     @State private var domain = ""
     @State private var webDomain = ""
     @State private var toolPath = ""
@@ -179,7 +184,7 @@ private struct NetworkPanel: View {
                 }
                 Text(verbatim: "Read-only on every turn when it exists. Paths overlapping your home's protected places, the data home or another workspace are refused.")
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
-                ErrorLine(error: settings.error)
+                ErrorLine(error: settings.shownError(gate: gate))
             }
         }
     }
@@ -237,6 +242,8 @@ private struct FlowChips: View {
 
 private struct SecretsPanel: View {
     let settings: SettingsModel
+    /// Plan G11: the company's gate, for the model's refusals.
+    let gate: DisplayGate
     @State private var showSheet = false
     @State private var confirmRemove: String?
 
@@ -273,14 +280,16 @@ private struct SecretsPanel: View {
                     .tableRow(index: index)
                 }
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
-                    Text(verbatim: SecretsForm.testKeyCaption).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
-                    ErrorLine(error: settings.error)
+                    Text(shown: EngineLabels.testKeyCaption).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    ErrorLine(error: settings.shownError(gate: gate))
                 }
                 .padding(BrahmaTheme.panelPadding)
             }
         })
         .sheet(isPresented: $showSheet) {
-            SecretSheet { form in await settings.addSecret(form) ? nil : (settings.error ?? "Not stored.") }
+            SecretSheet(gate: gate) { form in
+                await settings.addSecret(form) ? nil : (settings.shownError(gate: gate) ?? .engine("Not stored."))
+            }
                 .background(BrahmaTheme.bg1)
                 .preferredColorScheme(.dark)
         }
@@ -306,6 +315,10 @@ private struct SecretsPanel: View {
 
 private struct NotificationsPanel: View {
     let settings: SettingsModel
+
+    private func setPushDetail(_ detail: PushDetail) { Task { _ = await settings.setPushDetail(detail) } }
+    /// Plan G11: the company's gate, for the model's refusals.
+    let gate: DisplayGate
     @State private var draft = OwnerPrefs.defaults
     @State private var loadedFrom: OwnerPrefs?
     @State private var topic = ""
@@ -340,16 +353,16 @@ private struct NotificationsPanel: View {
                     Button("Save") { let p = draft; Task { if await settings.savePrefs(p) { loadedFrom = settings.prefs } } }
                         .buttonStyle(.brahmaPrimary).disabled(draft == settings.prefs)
                     if draft != settings.prefs { Button("Revert") { draft = settings.prefs }.buttonStyle(.brahma) }
-                    if let message = settings.message { Text(verbatim: message).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.success) }
+                    if let message = settings.shownMessage(gate: gate) { GatedText(message).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.success) }
                 }
                 Hairline()
                 CapsLabel("Phone alerts")
                 HStack(spacing: BrahmaTheme.spaceM) {
-                    Segmented(options: [(Optional<PushProvider>.none, "Off"), (.ntfy, "ntfy"), (.pushover, "Pushover")],
+                    Segmented(options: [(Optional<PushProvider>.none, "Off" as StaticString), (.ntfy, "ntfy"), (.pushover, "Pushover")],
                               selection: provider, label: "Phone alert provider") { provider = $0 }
                     CapsLabel("Detail")
-                    Segmented(options: PushDetail.allCases.map { ($0, $0.rawValue) }, selection: settings.prefs.pushDetail,
-                              label: "Push detail") { detail in Task { await settings.setPushDetail(detail) } }
+                    Segmented(options: PushDetail.allCases.map { ($0, $0.segmentTitle) as (PushDetail, StaticString) }, selection: settings.prefs.pushDetail,
+                              label: "Push detail", select: setPushDetail)
                 }
                 switch provider {
                 case .ntfy:
@@ -377,7 +390,7 @@ private struct NotificationsPanel: View {
                     Text(verbatim: "counts: engine text only · titles: each ask's own title, flattened and redacted. Tokens go to the vault.")
                         .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(2)
                 }
-                ErrorLine(error: settings.error)
+                ErrorLine(error: settings.shownError(gate: gate))
             }
         })
         .onChange(of: settings.prefs, initial: true) { _, prefs in

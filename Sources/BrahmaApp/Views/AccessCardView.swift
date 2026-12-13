@@ -56,19 +56,19 @@ struct AccessCardView: View {
             HStack(spacing: BrahmaTheme.spaceL) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     CapsLabel("Scope")
-                    Segmented(options: card.availableScopes.map { ($0, $0.rawValue) }, selection: scope, label: "Scope") { scope = $0 }
+                    Segmented(options: card.availableScopes.map { ($0, $0.segmentTitle) }, selection: scope, label: "Scope") { scope = $0 }
                 }
                 HStack(spacing: BrahmaTheme.spaceS) {
                     CapsLabel("Duration")
-                    Segmented(options: GrantDuration.allCases.map { ($0, $0.rawValue) }, selection: duration, label: "Duration") { duration = $0 }
+                    Segmented(options: GrantDuration.allCases.map { ($0, $0.segmentTitle) }, selection: duration, label: "Duration") { duration = $0 }
                 }
                 Spacer(minLength: 0)
             }
-            Text(verbatim: card.sentence(scope: scope, duration: duration))
+            GatedText(model.displayGate(for: model.selectedCompanyId).show(card.sentence(scope: scope, duration: duration)))
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                 .fixedSize(horizontal: false, vertical: true)
-            if let error = model.access.cardErrors[card.id] {
-                Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).textSelection(.enabled)
+            if let error = model.access.shownCardError(card.id, gate: model.displayGate(for: model.selectedCompanyId)) {
+                GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).textSelection(.enabled)
             }
             if readOnly {
                 HiddenDetailsNotice(model: model, askId: card.id, ref: card.ref, kind: .grant)
@@ -146,8 +146,8 @@ struct SecretRequestCard: View {
                 WarningChip(label: "reserved")
                 Spacer(minLength: 0)
             }
-            Text(verbatim: row.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
-            Text(verbatim: "from " + row.requester).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+            GatedText(model.displayGate(for: model.selectedCompanyId).line(row.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+            GatedText(model.displayGate(for: model.selectedCompanyId).line("from " + row.requester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             if !row.summary.isEmpty {
                 RefStyle.marked(row.summary).font(BrahmaTheme.body).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -174,8 +174,9 @@ struct SecretRequestCard: View {
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
         .overlay(alignment: .leading) { Rectangle().fill(BrahmaTheme.warning).frame(width: 2) }
         .sheet(isPresented: $showSheet) {
-            SecretSheet(title: "Provide the secret for \(row.ref)", initialName: Self.secretName(in: row.title)) { form in
-                await model.provideSecret(askId: row.id, form: form)
+            SecretSheet(title: model.displayGate(for: model.selectedCompanyId).line("Provide the secret for \(row.ref)"),
+                        initialName: Self.secretName(in: row.title), gate: model.displayGate(for: model.selectedCompanyId)) { form in
+                await model.provideSecret(askId: row.id, form: form).map { model.displayGate(for: model.selectedCompanyId).show($0) }
             }
             .background(BrahmaTheme.bg1)
             .preferredColorScheme(.dark)

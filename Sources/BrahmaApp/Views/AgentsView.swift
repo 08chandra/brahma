@@ -156,7 +156,7 @@ private struct AgentInspector: View {
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: "Inspector") {
                 // REPLAY: the agent's day (owner only), in place of the detail.
-                Segmented(options: [(false, "Detail"), (true, "Replay")], selection: replaying, label: "Inspector view") { on in
+                Segmented(options: [(false, "Detail" as StaticString), (true, "Replay")], selection: replaying, label: "Inspector view") { on in
                     if on { model.openReplay(agentId: a.id) } else { model.closeReplay() }
                 }
             }

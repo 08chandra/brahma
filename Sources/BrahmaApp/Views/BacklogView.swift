@@ -156,7 +156,7 @@ private struct ItemInspector: View {
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: card.row.key) {
                 // HISTORY: the item's whole history (owner only), in place of the detail.
-                Segmented(options: [(false, "Detail"), (true, "History")], selection: model.isReplaying(itemId: item.id),
+                Segmented(options: [(false, "Detail" as StaticString), (true, "History")], selection: model.isReplaying(itemId: item.id),
                           label: "Inspector view") { on in
                     if on { model.openReplay(itemKey: item.key) } else { model.closeReplay() }
                 }

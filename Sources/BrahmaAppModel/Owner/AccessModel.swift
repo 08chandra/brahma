@@ -157,9 +157,11 @@ public final class AccessModel {
     /// Lists revoked, used and expired grants too.
     public var showInactive = false
     /// The last refusal of a ledger or preset action; cleared by the next successful reload or action.
-    public private(set) var error: String?
+    var error: String?
     /// The last refusal of an approve or deny, by ask id (shown on that card only).
-    public private(set) var cardErrors: [String: String] = [:]
+    private(set) var cardErrors: [String: String] = [:]
+    /// Plan G11: a card's refusal as drawn, through the company's gate.
+    public func shownCardError(_ askId: String, gate: DisplayGate) -> Shown? { cardErrors[askId].map { gate.show($0) } }
     public var companyId: String?
     @ObservationIgnored private let store: Store
     /// The owner's machine as grant values are checked against it (tests inject a temp home).
@@ -169,6 +171,10 @@ public final class AccessModel {
 
     /// The owner principal every owner-only call here takes (final wave B1); nil: each refuses with the generic text.
     @ObservationIgnored public var owner: OwnerPrincipal?
+
+    /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownError(gate: DisplayGate) -> Shown? { error.map { gate.show($0) } }
 
     public init(store: Store, owner: OwnerPrincipal? = nil) {
         self.store = store

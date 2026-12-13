@@ -92,9 +92,9 @@ struct GrantsView: View {
                         .accessibilityElement(children: .combine)
                     }
                 }
-                if let error = access.error {
+                if let error = access.shownError(gate: model.displayGate(for: model.selectedCompanyId)) {
                     Hairline()
-                    Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                    GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                         .textSelection(.enabled).padding(BrahmaTheme.panelPadding)
                 }
             }

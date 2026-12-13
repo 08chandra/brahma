@@ -41,7 +41,7 @@ struct DetailView: View {
                 case .inboxDigest:
                     DigestView(model: model.digest)
                 case .settingsBackups:
-                    BackupsView(model: model.backups)
+                    BackupsView(model: model.backups, gate: model.appWideGate)
                 case .releases:
                     ReleasesView(model: model)
                 case .mergeQueue:

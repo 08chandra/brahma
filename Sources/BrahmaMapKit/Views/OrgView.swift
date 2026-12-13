@@ -121,7 +121,7 @@ public struct OrgView: NSViewRepresentable {
                 do {
                     try await controller.removeVacancy(handle: handle)
                 } catch {
-                    appModel.errorMessage = "Couldn't remove the vacancy: " + MapText.clean(error.localizedDescription, max: 120)
+                    appModel.report("Couldn't remove the vacancy: " + MapText.clean(error.localizedDescription, max: 120))
                 }
             }
         }

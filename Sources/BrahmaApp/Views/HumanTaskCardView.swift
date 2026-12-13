@@ -35,7 +35,7 @@ struct HumanTaskCardView: View {
             }
             if !card.fields.isEmpty, !readOnly { fields }
             if let caption = card.caption {
-                Text(verbatim: caption).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                GatedText(gate.line(caption, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if readOnly { HiddenDetailsNotice(model: model, askId: card.askId, ref: card.ref, kind: .humanTask) } else { controls }
@@ -154,7 +154,7 @@ struct HumanTaskCardView: View {
 
     @ViewBuilder private var controls: some View {
         if let validation {
-            Text(verbatim: validation).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+            GatedText(gate.line(validation, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                 .fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: BrahmaTheme.spaceS) {

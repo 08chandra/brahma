@@ -40,7 +40,7 @@ extension AppModel {
 
     /// Shown while the sandbox-check engine alert (`EngineAlerts.sandboxCheckReason`, raised by the sandboxed-check canary) waits in
     /// the Inbox. Keyed on that one alert's subject, never on text: a `sandbox-link` alert or agent words do not light it.
-    public var sandboxBanner: String? {
+    var sandboxBanner: String? {
         let subject = EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason)
         let pending = work.inbox.contains { $0.kind == .engineAlert && $0.requesterId == "system" && $0.subjectId == subject }
         guard pending else { return nil }

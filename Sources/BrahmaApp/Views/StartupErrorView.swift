@@ -27,19 +27,20 @@ struct StartupErrorView: View {
                         .foregroundStyle(BrahmaTheme.text0)
                 }
                 KeyValueGrid(rows: [
-                    KeyValueRow(label: "Path", value: error.path, mono: true),
-                    KeyValueRow(label: error.integrityProblem == nil ? "Error" : "Check", value: error.integrityProblem ?? error.message,
-                                mono: true, valueColor: BrahmaTheme.text1),
+                    KeyValueRow(label: "Path", value: BootText.line(error.path), mono: true),
+                    error.integrityProblem == nil
+                        ? KeyValueRow(label: "Error", value: BootText.line(error.message), mono: true, valueColor: BrahmaTheme.text1)
+                        : KeyValueRow(label: "Check", value: BootText.line(error.integrityProblem ?? ""), mono: true, valueColor: BrahmaTheme.text1),
                 ])
                 switch phase {
                 case .idle, .working: EmptyView()
                 case .restored(let name):
                     StatusChip(label: "restored", color: BrahmaTheme.success)
-                    Text(verbatim: "Restored from \(name). Your previous database was kept next to it as brahma.sqlite.pre-restore-…")
+                    Text(shown: BootText.line("Restored from \(name). Your previous database was kept next to it as brahma.sqlite.pre-restore-…"))
                         .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                 case .failed(let message):
                     StatusChip(label: "restore failed", color: BrahmaTheme.danger)
-                    Text(verbatim: message).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
+                    Text(shown: BootText.line(message)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
                 }
                 HStack {
                     Spacer()

@@ -80,9 +80,9 @@ private struct BoardColumnView: View {
         .dropDestination(for: String.self) { keys, _ in
             guard let key = keys.first, let item = model.item(key: key) else { return false }
             guard OwnerMoves.allows(from: item.status, to: column.status) else {
-                model.errorMessage = column.status == .inReview || column.status == .done
+                model.report(column.status == .inReview || column.status == .done
                     ? "Only the engine moves an item into \(column.status.title): it runs the check and the review."
-                    : "\(key) can't move from \(item.status.title) to \(column.status.title) by hand."
+                    : "\(key) can't move from \(item.status.title) to \(column.status.title) by hand.")
                 return false
             }
             Task { _ = await model.moveItem(key: key, to: column.status) }
