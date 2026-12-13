@@ -433,8 +433,10 @@ public enum EngineFiles {
     public static func readNoFollow(_ url: URL, under root: URL, limit: Int = defaultReadLimit) -> Data? {
         // Split on the byte `/` with every part checked, and the base opened as remove and move open it (`openWay`: `root.path`
         // resolved): a split on Character keeps `../\u{301}y` or `link/\u{301}y` as one name that `openat` would resolve.
-        guard let parts = partsUnder(root, url), let name = parts.last, parts.allSatisfy(isValidName),
-              case .open(let dfd)? = try? openWay(root: root, parts.dropLast(), shown: url.path) else { return nil }
+        guard let parts = partsUnder(root, url), let name = parts.last, parts.allSatisfy(isValidName) else { return nil }
+        let way: Way
+        do { way = try openWay(root: root, parts.dropLast(), shown: url.path) } catch { return nil }   // an invalid part: refused
+        guard case .open(let dfd) = way else { return nil }
         defer { close(dfd) }
         let fd = withCName(name) { openat(dfd, $0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
         guard fd >= 0 else { return nil }

@@ -172,6 +172,14 @@ enum Scratch {
         return false
     }
 
+    /// A directory `dir(under:)` made for a running case under a parent of the test's choosing (`/tmp`, say): registered
+    /// live, named `t<digits>`, at least two parts deep, and no `.` or `..` in its spelling.
+    static func isOwnCaseDir(_ url: URL) -> Bool {
+        let parts = lexicalParts(url.path), name = url.lastPathComponent
+        return state.isLive(url.path) && parts.count >= 2 && parts.last == name && name.hasPrefix("t")
+            && pidNumber(name.dropFirst()) != nil && !url.path.split(separator: "/").contains { $0 == "." || $0 == ".." }
+    }
+
     /// `path`'s parts split on the byte `/`, with `.` dropped and `..` folded by text.
     static func lexicalParts(_ path: String) -> [String] {
         var out: [String] = []
@@ -190,7 +198,7 @@ enum Scratch {
     @discardableResult
     static func remove(_ url: URL, recordLeak: Bool = true) -> Bool {
         let fm = FileManager.default
-        guard mayRemove(url) else {
+        guard mayRemove(url) || isOwnCaseDir(url) else {
             if recordLeak { state.lock.withLock { state.leaks.append(url.path) } }
             return false
         }

@@ -84,8 +84,7 @@ public struct BrahmaPaths: Sendable, Equatable {
     public func ownerCanonical() -> BrahmaPaths {
         var existing = workspaces.standardizedFileURL
         var tail: [String] = []
-        var st = stat()
-        while lstat(existing.path, &st) != 0, errno == ENOENT, existing.path != "/" {
+        while SandboxPath.kind(existing.path) == .missing, existing.path != "/" {
             tail.insert(existing.lastPathComponent, at: 0)
             existing = existing.deletingLastPathComponent()
         }
