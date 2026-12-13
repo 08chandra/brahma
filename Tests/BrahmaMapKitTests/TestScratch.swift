@@ -357,14 +357,14 @@ enum FakeTools {
         #expect(Scratch.isOldFormat("3B02DE0E-11AE-4E61-AF53-731D7180DB90") && !Scratch.isOldFormat("home-3B02DE0E") && !Scratch.isOldFormat("12"))
     }
 
-    /// This target's subroots hold only `tools/` and the directories of tests still running: a finished test's directory is
+    /// This target's subroots hold only `tools/`, `preview-helper/` (the fake previews' helper call dirs, S9) and the directories of tests still running: a finished test's directory is
     /// gone, none could not be removed, none was made outside a test scope, none held a stray executable.
     @Test func finishedTestsLeaveNothingInTheRoot() throws {
         #expect(Scratch.state.leakedPaths == [], "scratch directories that could not be removed")
         #expect(Scratch.state.orphanPaths == [], "tempDir() called outside a test scope")
         #expect(Scratch.state.strayExecutablePaths == [], "executables written outside the shared fake-tool dir")
         for root in [Scratch.root, Scratch.homeRoot] {
-            for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where name != "tools" && name != "orphan" {
+            for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where name != "tools" && name != "orphan" && name != "preview-helper" {
                 let path = root.appending(path: name).path
                 if Scratch.state.isLive(path) { continue }                   // a test still running
                 #expect(!FileManager.default.fileExists(atPath: path), "\(path) outlived its test")
