@@ -54,7 +54,8 @@ extension CompanyTools {
                     "title": prop("string", "One line"), "summary": prop("string", "What and why"),
                     "category": prop("string", "Required for other: e.g. general, tooling, pricing, legal"),
                     "risk": prop("string", "low, medium or high"),
-                    "document_path": prop("string", "A file in your workspace the approver should read"),
+                    "document_path": prop("string", "A file in your workspace the approver should read. "
+                                          + "A symbolic link to the document is refused; give the real file."),
                     "item": prop("string", "Work item key this is about"), "supersedes": prop("string", "Ask ref it replaces, e.g. A-3"),
                     "options": options, "recommendation": prop("string", "What you recommend and why"),
                     "stakes": prop("string", "What is at stake, in plain language"),

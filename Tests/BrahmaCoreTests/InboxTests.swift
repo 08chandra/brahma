@@ -377,6 +377,10 @@ import GRDB
         // A dangling link answers the same as any other link (no existence probe through it).
         try FileManager.default.createSymbolicLink(at: ws.appending(path: "dangling.md"), withDestinationURL: ws.appending(path: "nothere.md"))
         #expect(throws: link) { try w.propose(.prd, payload: AskPayload(documentPath: "dangling.md")) }
+        // The tool says so up front: a link to the document is refused; give the real file.
+        let spec = try #require(w.tools(w.eng).specs().first { $0.name == "propose_decision" })
+        let described = spec.inputSchema.objectValue?["properties"]?.objectValue?["document_path"]?.objectValue?["description"]
+        #expect(described == .string("A file in your workspace the approver should read. A symbolic link to the document is refused; give the real file."))
         #expect(try w.propose(.prd, payload: AskPayload(documentPath: "./real.md")).detailsHash == StableHash.fnv1a64("inside"))
     }
 
