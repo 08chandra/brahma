@@ -140,6 +140,7 @@ public enum OpenInHandoff {
         } catch {
             return .failure(.copyFailed("the folder couldn't be made"))
         }
+        guard isRealFolder(folder) else { return .failure(.copyFailed("the folder is a link")) }
         sweep(folder)
         let copy = folder.appending(path: copyName(for: url.lastPathComponent, ext: ext))
         let out = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -218,6 +219,7 @@ public enum OpenInHandoff {
         } catch {
             return .failure(.copyFailed("the folder couldn't be made"))
         }
+        guard isRealFolder(folder) else { return .failure(.copyFailed("the folder is a link")) }
         sweep(folder)
         let copy = folder.appending(path: copyName(for: originalName, ext: ext))
         let out = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -281,14 +283,25 @@ public enum OpenInHandoff {
         return plain ? "\(base)-\(token).\(ext)" : "\(base)-\(token)"
     }
 
-    /// Removes copies older than `copyLifetime` (regular files only, by `unlink`, which follows nothing).
+    /// Safety audit: `folder` is a real directory (not a link to one): `ensurePrivateDirectory` follows an existing link.
+    static func isRealFolder(_ folder: URL) -> Bool {
+        var st = stat()
+        return lstat(folder.path, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR
+    }
+
+    /// Removes copies older than `copyLifetime`: regular files directly in `folder`, never a subfolder. Safety audit: the
+    /// folder is opened without following a link (a linked copies folder is left alone, so day-old files where it points
+    /// stay), and each name is checked and unlinked against that descriptor (`fstatat`/`unlinkat`, no path re-resolved).
     static func sweep(_ folder: URL, now: Date = Date()) {
+        let dir = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dir >= 0 else { return }
+        defer { close(dir) }
         for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
-            let path = folder.appending(path: name).path
+            guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { continue }
             var st = stat()
-            guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { continue }
+            guard fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG else { continue }
             let modified = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
-            if now.timeIntervalSince(modified) > copyLifetime { unlink(path) }
+            if now.timeIntervalSince(modified) > copyLifetime { unlinkat(dir, name, 0) }
         }
     }
 }

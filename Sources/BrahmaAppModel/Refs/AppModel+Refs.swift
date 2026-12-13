@@ -49,8 +49,14 @@ extension AppModel {
         let dir = renderScratch
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
         for name in names where all || name.hasPrefix(prefix + "-") {
-            try? FileManager.default.removeItem(at: dir.appending(path: name))
+            ContainedRemoval.removeTree(dir.appending(path: name), below: dir)
         }
+    }
+
+    /// Safety audit: removes one render copy (a file or a tree) only when it is strictly below `renderScratch`
+    /// (`ContainedRemoval`): never the folder itself, a sibling sharing its name, a `..` escape, or a path through a link.
+    func removeRenderCopy(_ url: URL) {
+        ContainedRemoval.removeTree(url, below: renderScratch)
     }
 
     /// Builds a chat message's cards off-main: its `messageRef` rows resolved for the owner, each an `AttachmentCard` (locked ones a

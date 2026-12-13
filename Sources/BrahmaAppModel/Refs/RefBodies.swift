@@ -394,7 +394,7 @@ public enum RefBodies {
                 try place(rel, gated.data)
             }
         } catch {
-            try? FileManager.default.removeItem(at: dir)
+            ContainedRemoval.removeTree(dir, below: ctx.tempRoot)
             if let e = error as? WorkError { throw e }
             throw WorkError.forbidden("\(a.ref) couldn't be read safely, so it isn't shown here")
         }

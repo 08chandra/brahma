@@ -47,9 +47,7 @@ extension AppModel {
         }
         // A later request (another artifact, a new gate) wins; this one's copy is left for the next clean.
         guard generation == artifactBodyGeneration else { return body }
-        if let old = artifactBodyMemo?.body, case .file(let fb, _) = old.content, fb.root.path.hasPrefix(renderScratch.path) {
-            try? FileManager.default.removeItem(at: fb.root)
-        }
+        if let old = artifactBodyMemo?.body, case .file(let fb, _) = old.content { removeRenderCopy(fb.root) }
         artifactBodyMemo = (key, body)
         return body
     }
@@ -143,7 +141,7 @@ extension AppModel {
         if pinnedArtifact?.artifact.id == a.id { pinnedArtifact = nil }
         // Plan G4: the tab's confined copy of it goes too.
         if let memo = artifactBodyMemo, memo.key.artifactId == a.id {
-            if case .file(let fb, _) = memo.body.content, fb.root.path.hasPrefix(renderScratch.path) { try? FileManager.default.removeItem(at: fb.root) }
+            if case .file(let fb, _) = memo.body.content { removeRenderCopy(fb.root) }
             artifactBodyMemo = nil
         }
         artifactNotice = nil
