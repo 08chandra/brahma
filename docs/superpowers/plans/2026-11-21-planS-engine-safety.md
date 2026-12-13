@@ -879,6 +879,12 @@ Chosen: Option A — DB request queue generalizing Ruling 48 (QueuedRefGate / ga
   owner is told), and the live diff, a view of the checkout rather than a preview of the commit, lists it as `A`
   (`symlinkOutsideLeftOutOfTheCommitAndListedInTheDiff`).
 
+Safety-lint baseline note (source-tree guard, step 0 and its fix rounds; accepted by the controller): `descriptor` rises
+by one in `Safety/BoundedRemoval.swift` (2: the root and the target's folder are opened and placed by `F_GETPATH`) and
+by one in `BrahmaSafety/Path/EngineFiles.swift` (64: a directory's root opened and placed before a recursive removal).
+Descriptor opens are the safe API these checks need; no path-based file API was added. New files carry their own
+entries: `BrahmaSafety/Path/SourceTree.swift` (`descriptor` 2: `open(O_NOFOLLOW)`/`fstat` of small marker files).
+
 ---
 
 ### Task S10b: Commit staging in the helper (`worktreeCommit`)
