@@ -154,15 +154,6 @@ extension SandboxedPDFReader {
     }
 }
 
-extension SandboxedUnzipReader {
-    /// Tests only: `legacyExtract` over literal places (taken as verified); nil when refused.
-    static func policy(unzip: URL, held: URL, out: URL) -> ValidatedPolicy? {
-        SandboxPolicyFactory.legacyExtract(unzipped: Place(resolvedPath: out.path, kind: .directory), held: Place(resolvedPath: held.path, kind: .directory),
-                                           program: Place(resolvedPath: unzip.path, kind: .file), memoryLimit: memoryLimit,
-                                           baseline: SandboxBaseline.owner()).validated
-    }
-}
-
 extension String {
     /// The last component of the path a policy entry names.
     var lastPathComponent: String { URL(fileURLWithPath: self).lastPathComponent }

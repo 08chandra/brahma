@@ -131,7 +131,7 @@ private func proposeInstall(source: ExtensionSource, company: String, roles: [St
     let c = try resolveCompany(store, company)
     let staged: StagedExtension
     do {
-        staged = try await ExtensionImporter.stage(source: source, paths: paths, sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths))
+        staged = try await ExtensionImporter.stage(source: source, paths: paths, helper: store.helper)
     } catch let e as ExtensionError { throw fail(e.message) }
     for n in staged.notices { FileHandle.standardError.write(Data("note: \(safe(n))\n".utf8)) }
     var claude: ClaudeCheck?

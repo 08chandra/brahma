@@ -279,18 +279,6 @@ import Foundation
         }))
     }
 
-    /// `Refs/TextExtract.swift` until S12: `legacyExtract`, unchanged from today.
-    @Test func legacyExtractMatchesLegacy() throws {
-        let t = try Tree()
-        let v = Self.sandboxed(SandboxPolicyFactory.legacyExtract(unzipped: try t.place(t.out), held: try t.place(t.held),
-                                                                  program: try t.place(t.helper, .file), memoryLimit: 1 << 30,
-                                                                  baseline: Self.baseline))
-        #expect(v == (try Self.legacy([t.out], [t.held], .none, toolchain: false) { p in
-            p.confined = SandboxConfinement(executables: [t.helper], readableFiles: [], listableDirectories: [], writableFiles: [])
-            p.memoryLimit = 1 << 30
-        }))
-    }
-
     // MARK: The rules
 
     static let everyPurpose: [Purpose] = [

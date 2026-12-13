@@ -118,19 +118,6 @@ public enum SandboxPolicyFactory {
         return validated(policy, baseline: baseline)
     }
 
-    // removed in S12
-    /// The one policy not decided by purpose until Plan S Task S12 moves text extraction into the helper
-    /// (`.helper(.extractText)`): `SandboxedUnzipReader`'s, unchanged from before Plan S (writable `[unzipped]`, readable
-    /// `[held]`, no network, no toolchain, `program` the only thing it runs, `memoryLimit`). The safety lint allows its one
-    /// caller (`Refs/TextExtract.swift`) and no other.
-    package static func legacyExtract(unzipped: Place, held: Place, program: Place, memoryLimit: Int,
-                                      baseline: SandboxBaseline) -> PolicyDecision {
-        var policy = SandboxPolicy(writable: [unzipped.url], readable: [held.url], network: .none, toolchain: false)
-        policy.confined = SandboxConfinement(executables: [program.url], readableFiles: [], listableDirectories: [], writableFiles: [])
-        policy.memoryLimit = memoryLimit
-        return validated(policy, baseline: baseline)
-    }
-
     private static func validated(_ policy: SandboxPolicy, baseline: SandboxBaseline) -> PolicyDecision {
         do { return .sandboxed(try SandboxPolicyCheck.validate(policy, baseline: baseline)) } catch { return .refused("\(error)") }
     }

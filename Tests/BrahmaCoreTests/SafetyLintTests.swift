@@ -31,7 +31,7 @@ enum SafetyLint {
         var pattern: String {
             switch self {
             case .spawn: return #"\bProcess\(\)|\bposix_spawn\(|"/usr/bin/env"|\[\s*"git""#
-            case .sandboxPolicy: return #"\bSandboxPolicy\(|\blegacyExtract\("#
+            case .sandboxPolicy: return #"\bSandboxPolicy\(|\blegacyExtract\b"#
             case .descriptor: return #"\b(open|openat|fstatat|lstat|readlink|realpath)\(|\bO_NOFOLLOW\b"#
             case .fileAPI: return #"FileManager\.default|Data\(contentsOf:|String\(contentsOf|\.write\(to:|FileHandle\(for"#
             case .dirWalk: return #"enumerator\(at:|contentsOfDirectory\(|\bopendir\(|\bfdopendir\(|\breaddir\("#
@@ -84,9 +84,10 @@ enum SafetyLint {
             case .failOpen: return ["Sources/BrahmaSafety/", "Sources/BrahmaCore/Principal/"]
             case .alertScope, .idSubject: return SafetyLint.scanned.map { $0 + "/" }
             case .publicBool: return Self.policyAndPrincipal
-            // S7: every Seatbelt policy comes from `SandboxPolicyFactory` (spec §6.3.4): a policy literal (or the one legacy
-            // entry) appears only in the kernel's `Policy/`, everywhere else none: the app, its model, the Keychain and
-            // MapKit modules and the PDF helper included (S7 fix round 1, M8: `alsoScanned`).
+            // S7: every Seatbelt policy comes from `SandboxPolicyFactory` (spec §6.3.4): a policy literal appears only in
+            // the kernel's `Policy/`, everywhere else none: the app, its model, the Keychain and MapKit modules and the PDF
+            // helper included (S7 fix round 1, M8: `alsoScanned`). S12b: the legacy entry (`legacyExtract`) is gone; its
+            // name is still matched, so it cannot come back.
             case .sandboxPolicy:
                 return ["Sources/BrahmaCore/", "Sources/brahma/", "Sources/BrahmaSafety/Path/", "Sources/BrahmaSafety/Process/",
                         "Sources/BrahmaSafety/Prompt/", "Sources/BrahmaSafety/Sandbox/"] + Self.appAndHelpers.map { $0 + "/" }
@@ -135,15 +136,12 @@ enum SafetyLint {
             case .spawn:
                 return ["Sources/BrahmaCore/Sandbox/ClaudeSettings.swift":
                             "script text, not a spawn: `ShellPrefix.tools` names the absolute tools (`/usr/bin/env -i`) the agent's shell prefix script runs; the engine spawns nothing here"]
-            case .sandboxPolicy:
-                return ["Sources/BrahmaCore/Refs/TextExtract.swift":
-                            "removed in S12: `SandboxedUnzipReader`'s policy is `SandboxPolicyFactory.legacyExtract`, the one policy not yet decided by purpose, until text extraction moves into the helper (`.helper(.extractText)`)"]
             case .companyWorkspace:
                 return ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift":
                             "the one mint (Ruling S8-R4): `Store.companyWorkspace(id:)` makes a company's workspace from its own row (`WHERE id = ?`), resolved and verified",
                         "Sources/BrahmaSafety/Policy/CompanyWorkspace.swift":
                             "the type's own `package init(companyId:place:)` declaration (Ruling S9-R5: the label signature is matched), not a call"]
-            case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .loopbackHTTP:
+            case .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .loopbackHTTP:
                 return [:]
             }
         }
@@ -572,7 +570,9 @@ enum SafetyLint {
         #expect((counts[.sandboxPolicy]?["Sources/BrahmaSafety/Policy/SandboxPolicyFactory.swift"] ?? 0) > 0,
                 "sandboxPolicy: the factory builds the policies")
         #expect(counts[.sandboxPolicy]?["Sources/BrahmaCore/Sandbox/SandboxedCheckRunner.swift"] == nil, "sandboxPolicy: the check runner builds none")
-        #expect(counts[.sandboxPolicy]?["Sources/BrahmaCore/Refs/TextExtract.swift"] == 1, "sandboxPolicy: the one legacyExtract caller")
+        // S12b: `legacyExtract` is gone: no source names it (the archive members are read in the helper), and no exemption is left.
+        #expect(counts[.sandboxPolicy]?["Sources/BrahmaCore/Refs/TextExtract.swift"] == nil, "sandboxPolicy: legacyExtract is gone")
+        #expect(SafetyLint.Rule.sandboxPolicy.zeroExempt.isEmpty, "sandboxPolicy: no exemption is left")
         func policyLiteral(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.sandboxPolicy.pattern).count }
         #expect(policyLiteral("let p = SandboxPolicy(writable: [w], readable: [], network: .none, toolchain: false)") == 1)
         #expect(policyLiteral("SandboxPolicyFactory.legacyExtract(unzipped: o, held: h, program: u, memoryLimit: 1, baseline: b)") == 1)

@@ -1033,6 +1033,28 @@ Runs after S11 (Ruling S12-R1).
 - [ ] **Step 4: Run the focused tests, the full suite and the bench (S12's: a 5 MB docx through `extractText` ≤ 2 s, `BRAHMA_BENCH`-gated).**
 - [ ] **Step 5: Commit.** `git commit -m "feat(core,safety): S12b — secret scan of archive members in the helper; the legacy unzip reader removed"`
 
+#### As implemented (S12b)
+- No new `HelperOp`: `extractText` takes an optional `members` (the plain names wanted, 1–200, each ≤ 512 bytes) with
+  `maxBytes` (their declared total at most); a text request's wire form is unchanged. A members read answers no text and
+  `members` (the names read, archive order), the n-th member being the out file `m<n>`, streamed straight from one
+  `unzip -p` into it (never a member in memory), cut at its declared size, its CRC-32 and SHA-256 taken as it is written.
+  The same held-copy and central-directory checks as the text read (`ExtractTextOp.held`); ruling 30's directory rule.
+- `ArchiveReader.members` stays (SecretGate's recursion, `EngineGateArchives`, the test stubs call it);
+  `SandboxedUnzipReader.members` is now the helper read: the engine checks the directory against `ArchiveLimits` first
+  (nothing runs for a refused archive), batches names within `ExtractTextOp.maxNameTotal` (the 64 KiB request cap), and
+  re-checks every member (names in order, size, CRC-32) after the call. No helper, unavailable or busy: `couldNotRun`; out
+  of time: `tooLong` (neither cached); refusals keep C2a's texts. The engine's unzip, its `legacyExtract` policy and the
+  lint exemption are gone (the lint still matches the name, so it cannot return).
+- `ExtensionImporter.stage(…, helper:)` replaces `sandbox:` (only a zip source used it); a zip source with no helper is
+  refused. The CLI passes `store.helper`.
+- The 5 MB docx bench runs both in process (`ExtractTextHelperTests.fiveMBDocxBench`) and through the built helper
+  (`HelperBenchTests.extractText5MBDocx`, which also times the member read).
+  Release (`swift test -c release`, load ~7): in process 116 ms; built helper p50 173 ms, p95 177 ms (budget ≤ 2 s);
+  the member read of the same docx p50 334 ms, p95 413 ms. A debug engine under load misses the budget (p50 ~3.7 s):
+  its pure-Swift SHA-256 of ~9 MiB dominates, so the budget is a release number.
+- A member's CRC mismatch is held until the stream ends, so output past the declared sizes still answers `expands`
+  (the more telling refusal) before `unreadable`.
+
 ---
 
 ### Task S13: Typed prompt text and the digest families

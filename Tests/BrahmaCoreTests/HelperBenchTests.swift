@@ -181,4 +181,36 @@ struct HelperBenchTests {
         print("| stageCopy 20 MB | ≤ \(Int(budget)) ms | \(String(format: "%.1f", p50)) ms | \(String(format: "%.1f", p95)) ms |")
         #expect(p95 <= budget, "stageCopy 20 MB p95 \(p95) ms is over its \(budget) ms budget")
     }
+
+    /// Plan S Tasks S12/S12b (spec §9.2): a 5 MB docx's text through the built helper (`extractText`, the engine's own path:
+    /// `TextExtract.extract` over `SandboxedUnzipReader`), each run ≤ 2 s; and the same file's members for the secret scan.
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/zip"), "no /usr/bin/zip"))
+    func extractText5MBDocx() throws {
+        let scratch = try Scratch.homeDir().resolvedForSandbox
+        let dataHome = scratch.appending(path: "home"), held = dataHome.appending(path: "tmp")
+        try FileManager.default.createDirectory(at: held, withIntermediateDirectories: true)
+        let reader = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: {
+            let d = held.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a private dir, as Vault.makeTempDir
+            return d
+        }, helper: try HelperLiveTests.live(dataHome))
+        let (docx, xml) = try ExtractTextHelperTests.fiveMBDocx()
+        var text: [Double] = [], members: [Double] = []
+        for i in 0..<(Self.warmUps + 10) {
+            var start = AwakeTime.uptime()
+            let extracted = try TextExtract.extract(kind: .document, ext: "docx", data: docx, archives: reader)
+            #expect(extracted.utf8.count > 1 << 20)
+            if i >= Self.warmUps { text.append((AwakeTime.uptime() - start) * 1000) }
+            start = AwakeTime.uptime()
+            let read = try reader.members(of: docx, wanted: { _ in true }, limits: .standard)
+            #expect(read.first?.data.count == xml)
+            if i >= Self.warmUps { members.append((AwakeTime.uptime() - start) * 1000) }
+        }
+        let t = text.sorted(), m = members.sorted()
+        print("| extractText \(docx.count >> 10) KiB docx (\(xml >> 20) MiB of XML), built helper | ≤ 2000 ms | "
+              + "\(String(format: "%.0f", Self.percentile(t, 0.5))) ms | \(String(format: "%.0f", Self.percentile(t, 0.95))) ms |")
+        print("| extractText members of the same docx (S12b), built helper | — | "
+              + "\(String(format: "%.0f", Self.percentile(m, 0.5))) ms | \(String(format: "%.0f", Self.percentile(m, 0.95))) ms |")
+        #expect(Self.percentile(t, 0.95) <= 2000, "a 5 MB docx's text took \(Self.percentile(t, 0.95)) ms (p95)")
+    }
 }

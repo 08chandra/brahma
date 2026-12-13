@@ -330,6 +330,10 @@ struct CollabFixture {
         }
         #expect(try TextExtract.extract(kind: .document, ext: "pptx", data: pptx, archives: sandboxed)
             == "Slide 1\nFirst slide\n\nSlide 2\nSecond slide")
+        // Plan S Task S12b: the secret scan's member read, through the same live helper, in archive order.
+        let members = try sandboxed.members(of: pptx, wanted: { _ in true }, limits: .standard)
+        #expect(members.map(\.name) == ["ppt/slides/slide2.xml", "ppt/slides/slide1.xml"])
+        #expect(String(decoding: members[1].data, as: UTF8.self).contains("First slide"))
         // Nothing is left in the vault's temp area.
         #expect(try FileManager.default.contentsOfDirectory(atPath: sbPaths.tmpDir.path).isEmpty)
     }

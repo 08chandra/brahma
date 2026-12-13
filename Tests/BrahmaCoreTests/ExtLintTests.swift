@@ -114,7 +114,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         """)
         let f = try PluginFixture(files: ["hooks/hooks.json": #"{"hooks":{}}"#, "tests/cases/a.yaml": "x: 1"])
         let paths = ownerPaths(try tempDir())
-        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: paths, sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: paths, helper: nil)
         // The stager already dropped hooks/; plant one again on the staged copy, as a hostile package would be after staging.
         try Data("{}".utf8).write(to: {
             let d = staged.dir.appending(path: "hooks", directoryHint: .isDirectory)

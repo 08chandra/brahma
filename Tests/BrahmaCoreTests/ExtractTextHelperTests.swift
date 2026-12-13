@@ -243,10 +243,8 @@ import Testing
         #expect(grown < 80 << 20, "the op grew by \(grown >> 20) MiB for a 30 MiB member")
     }
 
-    /// (3) The 5 MB docx bench (BRAHMA_BENCH): the op, in process, well inside its 25 s and within 2 s.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["BRAHMA_BENCH"] == "1" && FileManager.default.isExecutableFile(atPath: "/usr/bin/zip"),
-                   "BRAHMA_BENCH=1 only, with /usr/bin/zip"))
-    func fiveMBDocxBench() throws {
+    /// About 5 MB of deflated docx (words of random letters), and its XML's size (S12b: `HelperBenchTests` too).
+    static func fiveMBDocx() throws -> (docx: Data, xmlBytes: Int) {
         // Words of random letters: about 5 MB deflated.
         var rng = SystemRandomNumberGenerator()
         var words: [String] = []
@@ -266,12 +264,19 @@ import Testing
             n += 1
         }
         doc.append(Data("</w:body></w:document>".utf8))
-        let docx = try Self.realZip([("word/document.xml", doc)])
+        return (try Self.realZip([("word/document.xml", doc)]), doc.count)
+    }
+
+    /// (3) The 5 MB docx bench (BRAHMA_BENCH): the op, in process, well inside its 25 s and within 2 s.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BRAHMA_BENCH"] == "1" && FileManager.default.isExecutableFile(atPath: "/usr/bin/zip"),
+                   "BRAHMA_BENCH=1 only, with /usr/bin/zip"))
+    func fiveMBDocxBench() throws {
+        let (docx, xml) = try Self.fiveMBDocx()
         let start = AwakeTime.uptime()
         let (result, _) = try Self.op(docx)
         let seconds = AwakeTime.uptime() - start
         guard case .ok = result else { Issue.record("\(result)"); return }
-        print("| extractText \(docx.count >> 10) KiB docx (\(doc.count >> 20) MiB of XML) | ≤ 2000 ms | \(String(format: "%.0f", seconds * 1000)) ms |")
+        print("| extractText \(docx.count >> 10) KiB docx (\(xml >> 20) MiB of XML) | ≤ 2000 ms | \(String(format: "%.0f", seconds * 1000)) ms |")
         #expect(seconds <= 2, "a \(docx.count >> 20) MB docx took \(seconds) s")
     }
 

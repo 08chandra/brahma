@@ -3,48 +3,85 @@ import Foundation
 /// `extractText`'s args (Plan S Task S12, spec §6.4.4): the held copy of an Office file the engine wrote (an absolute path,
 /// the call's one target, read-only), its extension (`docx`, `xlsx`, `pptx`) and the unzip to run (`/usr/bin/unzip` only).
 /// `kind` is the artifact kind the engine sniffed (carried for the record; the extension decides the members).
+/// Plan S Task S12b: with `members` (the plain names wanted, at most `ExtractTextOp.maxMembers`) and `maxBytes` (their total
+/// declared size at most), the op hands back those members' bytes as out files instead of text (the secret scan's read);
+/// `ext` is then any archive's.
 public struct ExtractTextArgs: Codable, Sendable, Equatable {
     public let held: String
     public let kind: String
     public let ext: String
     public let unzip: String
+    public let members: [String]?
+    public let maxBytes: Int?
 
-    public init(held: String, kind: String, ext: String, unzip: String = ExtractTextOp.unzip) {
-        self.held = held; self.kind = kind; self.ext = ext; self.unzip = unzip
+    public init(held: String, kind: String, ext: String, unzip: String = ExtractTextOp.unzip, members: [String]? = nil, maxBytes: Int? = nil) {
+        self.held = held; self.kind = kind; self.ext = ext; self.unzip = unzip; self.members = members; self.maxBytes = maxBytes
     }
 
+    static let textKeys: Set<String> = ["held", "kind", "ext", "unzip"]
+    static let memberKeys: Set<String> = textKeys.union(["members", "maxBytes"])
+
     public init(from decoder: any Decoder) throws {
-        let c = try HelperStrict.container(decoder, keys: ["held", "kind", "ext", "unzip"], type: "extractText request")
+        let probe = try decoder.container(keyedBy: HelperKey.self)
+        let reading = probe.contains(HelperKey("members"))
+        let c = try HelperStrict.container(decoder, keys: reading ? Self.memberKeys : Self.textKeys, type: "extractText request")
         held = try HelperStrict.string(c, "held", max: HelperLimits.pathBytes)
         kind = try HelperStrict.string(c, "kind", max: 32)
         ext = try HelperStrict.string(c, "ext", max: 16)
         unzip = try HelperStrict.string(c, "unzip", max: HelperLimits.pathBytes)
+        guard reading else { members = nil; maxBytes = nil; return }
+        let names = try c.decode([String].self, forKey: HelperKey("members"))
+        let bytes = try c.decode(Int.self, forKey: HelperKey("maxBytes"))
+        guard !names.isEmpty, names.count <= ExtractTextOp.maxMembers, names.allSatisfy({ !$0.isEmpty && $0.utf8.count <= ExtractTextOp.maxNameBytes }),
+              (0...ArchiveCaps.maxUncompressed).contains(bytes) else {
+            throw HelperStrict.corrupt(decoder, "an extractText members request names 1 to \(ExtractTextOp.maxMembers) members of at most "
+                                       + "\(ExtractTextOp.maxNameBytes) bytes each, and at most \(ArchiveCaps.maxUncompressed) bytes")
+        }
+        members = names; maxBytes = bytes
     }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: HelperKey.self)
         try c.encode(held, forKey: HelperKey("held")); try c.encode(kind, forKey: HelperKey("kind"))
         try c.encode(ext, forKey: HelperKey("ext")); try c.encode(unzip, forKey: HelperKey("unzip"))
+        if let members, let maxBytes {
+            try c.encode(members, forKey: HelperKey("members")); try c.encode(maxBytes, forKey: HelperKey("maxBytes"))
+        }
     }
 }
 
 /// `extractText`'s result: the text inline when it is at most `ExtractTextOp.inlineBytes`, else the out file `textFile`
-/// (UTF-8); `truncated` when it was cut at `ExtractTextOp.maxTextBytes`.
+/// (UTF-8); `truncated` when it was cut at `ExtractTextOp.maxTextBytes`. Plan S Task S12b: a members read has neither text
+/// nor `textFile`, and `members` names the members read, in archive order, the n-th as the out file `m<n>`.
 public struct ExtractTextResult: Codable, Sendable, Equatable {
     public let text: String?
     public let textFile: HelperOutFile?
     public let truncated: Bool
+    public let members: [String]?
 
-    public init(text: String?, textFile: HelperOutFile?, truncated: Bool) {
-        self.text = text; self.textFile = textFile; self.truncated = truncated
+    public init(text: String?, textFile: HelperOutFile?, truncated: Bool, members: [String]? = nil) {
+        self.text = text; self.textFile = textFile; self.truncated = truncated; self.members = members
     }
 
     public init(from decoder: any Decoder) throws {
-        let c = try HelperStrict.container(decoder, keys: ["text", "textFile", "truncated"], type: "extractText result")
+        let probe = try decoder.container(keyedBy: HelperKey.self)
+        let read = probe.contains(HelperKey("members"))
+        let c = try HelperStrict.container(decoder, keys: read ? ["text", "textFile", "truncated", "members"] : ["text", "textFile", "truncated"],
+                                           type: "extractText result")
         text = try c.decodeNil(forKey: HelperKey("text")) ? nil : HelperStrict.string(c, "text", max: ExtractTextOp.inlineBytes)
         textFile = try c.decodeNil(forKey: HelperKey("textFile")) ? nil : c.decode(HelperOutFile.self, forKey: HelperKey("textFile"))
         truncated = try c.decode(Bool.self, forKey: HelperKey("truncated"))
-        guard (text == nil) != (textFile == nil) else { throw HelperStrict.corrupt(decoder, "exactly one of text and textFile") }
+        if read {
+            let names = try c.decode([String].self, forKey: HelperKey("members"))
+            guard text == nil, textFile == nil, !truncated, names.count <= ExtractTextOp.maxMembers,
+                  names.allSatisfy({ !$0.isEmpty && $0.utf8.count <= ExtractTextOp.maxNameBytes }) else {
+                throw HelperStrict.corrupt(decoder, "a members read has no text and at most \(ExtractTextOp.maxMembers) member names")
+            }
+            members = names
+        } else {
+            members = nil
+            guard (text == nil) != (textFile == nil) else { throw HelperStrict.corrupt(decoder, "exactly one of text and textFile") }
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -52,6 +89,7 @@ public struct ExtractTextResult: Codable, Sendable, Equatable {
         if let text { try c.encode(text, forKey: HelperKey("text")) } else { try c.encodeNil(forKey: HelperKey("text")) }
         if let textFile { try c.encode(textFile, forKey: HelperKey("textFile")) } else { try c.encodeNil(forKey: HelperKey("textFile")) }
         try c.encode(truncated, forKey: HelperKey("truncated"))
+        if let members { try c.encode(members, forKey: HelperKey("members")) }
     }
 }
 
@@ -75,6 +113,9 @@ public enum ExtractTextOp {
     public static let cutMarker = "(extracted text cut at 8 MiB)"
     public static let maxHeldBytes = 200 << 20
     public static let maxMembers = 200
+    /// A member name's longest (`OfficeText.isPlain`); the engine also keeps one request's names within `maxNameTotal`.
+    public static let maxNameBytes = 512
+    public static let maxNameTotal = 40 << 10
     /// One member's declared size at most (S12 review minor 2: one member is buffered at a time).
     public static let maxMemberBytes = 32 << 20
     public static let timeout: Duration = .seconds(25)
@@ -139,33 +180,51 @@ public enum ExtractTextOp {
         return StreamOutcome(status: timedOut || stopped ? -1 : ProcessGroupChild.exitCode(raw), timedOut: timedOut, stopped: stopped)
     }
 
-    static func run(_ args: ExtractTextArgs, callDir: String, streamer: Streamer = live) -> (HelperResult<ExtractTextResult>, [HelperOutFile]) {
-        typealias S = WorktreeOpSupport
-        guard args.unzip == unzip else { return S.refused(HelperRefusal.badRequest, "the unzip is not \(unzip)") }
-        let ext = args.ext.lowercased()
-        guard let wanted = OfficeText.wanted(ext: ext) else { return S.refused(HelperRefusal.badRequest, "no text is extracted from .\(HelperStrict.oneLine(ext, max: 16))") }
-        if case .deny(let why) = HelperServer.path(args.held, callDir: nil) { return S.refused(HelperRefusal.badPath, "the held copy: \(why)") }
-        guard SandboxPath.resolve(args.held) == args.held, SandboxPath.kind(args.held) == .file else {
-            return S.refused(HelperRefusal.notInPlace, "the held copy is not a regular file at its place")
+    /// The held copy's central directory, read as both modes read it (steps 1–2), or the refusal.
+    enum Held {
+        case entries([ZipDirectory.Entry])
+        case refused(code: String, detail: String)
+    }
+
+    static func held(_ path: String) -> Held {
+        if case .deny(let why) = HelperServer.path(path, callDir: nil) { return .refused(code: HelperRefusal.badPath, detail: "the held copy: \(why)") }
+        guard SandboxPath.resolve(path) == path, SandboxPath.kind(path) == .file else {
+            return .refused(code: HelperRefusal.notInPlace, detail: "the held copy is not a regular file at its place")
         }
-        // 1–2. The held bytes and the central directory.
-        let fd = open(args.held, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { return S.refused(unreadable, "the held copy cannot be opened") }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return .refused(code: unreadable, detail: "the held copy cannot be opened") }
         defer { close(fd) }
         let stats: ArchiveStats
         do { stats = try ArchiveRatio.stats(fd: fd) } catch let e as ArchiveError {
-            return S.refused(e == .unsafePaths ? unsafe : e == .expandsTooMuch ? expands : unreadable, e.message)
+            return .refused(code: e == .unsafePaths ? unsafe : e == .expandsTooMuch ? expands : unreadable, detail: e.message)
         } catch {
-            return S.refused(unreadable, "the archive can't be read")
+            return .refused(code: unreadable, detail: "the archive can't be read")
         }
         if let refusal = ArchiveRatio.refusal(stats) {
-            return S.refused(refusal == .unsafePaths ? unsafe : expands, refusal.message)
+            return .refused(code: refusal == .unsafePaths ? unsafe : expands, detail: refusal.message)
         }
         var st = stat()
-        guard fstat(fd, &st) == 0, Int(st.st_size) <= maxHeldBytes else { return S.refused(expands, "the held copy is over its cap") }
-        guard let data = mapped(fd, size: Int(st.st_size)) else { return S.refused(unreadable, "the held copy cannot be read") }
+        guard fstat(fd, &st) == 0, Int(st.st_size) <= maxHeldBytes else { return .refused(code: expands, detail: "the held copy is over its cap") }
+        guard let data = mapped(fd, size: Int(st.st_size)) else { return .refused(code: unreadable, detail: "the held copy cannot be read") }
+        do { return .entries(try ZipDirectory.entries(of: data)) } catch {
+            return .refused(code: unreadable, detail: "the archive's directory can't be read")
+        }
+    }
+
+    static func run(_ args: ExtractTextArgs, callDir: String, streamer: Streamer = live) -> (HelperResult<ExtractTextResult>, [HelperOutFile]) {
+        typealias S = WorktreeOpSupport
+        guard args.unzip == unzip else { return S.refused(HelperRefusal.badRequest, "the unzip is not \(unzip)") }
+        if let names = args.members, let maxBytes = args.maxBytes {
+            return readMembers(args.held, names: names, maxBytes: maxBytes, callDir: callDir, streamer: streamer)
+        }
+        let ext = args.ext.lowercased()
+        guard let wanted = OfficeText.wanted(ext: ext) else { return S.refused(HelperRefusal.badRequest, "no text is extracted from .\(HelperStrict.oneLine(ext, max: 16))") }
+        // 1–2. The held bytes and the central directory.
         let entries: [ZipDirectory.Entry]
-        do { entries = try ZipDirectory.entries(of: data) } catch { return S.refused(unreadable, "the archive's directory can't be read") }
+        switch held(args.held) {
+        case .refused(let code, let detail): return S.refused(code, detail)
+        case .entries(let found): entries = found
+        }
         // 3. The members wanted.
         let chosen = Array(entries.filter { !$0.isDirectory && !$0.isSymlink && OfficeText.isPlain($0.name) && wanted($0.name) }.prefix(maxMembers))
         guard !chosen.isEmpty else { return finish("", truncated: false, callDir: callDir) }
@@ -218,6 +277,121 @@ public enum ExtractTextOp {
         }
         // 5. The text.
         return finish(OfficeText.assemble(ext: ext, texts: texts), truncated: truncated, callDir: callDir)
+    }
+
+    // MARK: Members (Plan S Task S12b)
+
+    /// The members named `names` (and plain), each a file entry by C2b's rule (ruling 30: a directory is a `/`-named entry
+    /// holding nothing; a symlink is never one), in archive order, at most `maxMembers`, declared within `maxBytes` together;
+    /// one `unzip -p` run, streamed straight into the out files `m<n>` (never a member in memory), each cut at its declared
+    /// size, its CRC-32 checked against the directory and its SHA-256 taken as it is written. Refusals as `extractText`'s.
+    static func readMembers(_ path: String, names: [String], maxBytes: Int, callDir: String,
+                            streamer: Streamer) -> (HelperResult<ExtractTextResult>, [HelperOutFile]) {
+        typealias S = WorktreeOpSupport
+        let entries: [ZipDirectory.Entry]
+        switch held(path) {
+        case .refused(let code, let detail): return S.refused(code, detail)
+        case .entries(let found): entries = found
+        }
+        let wanted = Set(names)
+        let chosen = Array(entries.filter { entry in
+            let directory = entry.name.hasSuffix("/") && entry.compressedSize == 0 && entry.uncompressedSize == 0
+            return !directory && !entry.isSymlink && OfficeText.isPlain(entry.name) && wanted.contains(entry.name)
+        }.prefix(maxMembers))
+        guard !chosen.isEmpty else { return (.ok(ExtractTextResult(text: nil, textFile: nil, truncated: false, members: [])), []) }
+        guard chosen.reduce(0, { $0 + $1.uncompressedSize }) <= maxBytes else { return S.refused(expands, "the members expand past the cap") }
+        var files: [HelperOutFile] = []
+        var index = 0
+        var writer: MemberWriter?
+        var failure: (code: String, detail: String)?
+        // A CRC-32 that is not the directory's refuses the read, but only once the stream ended: a directory that understates a
+        // member shows as output past the declared sizes (`expands`, as the engine's byte cap read it before S12b).
+        var badCRC = false
+        /// The member at `index` is whole: its size and CRC-32 against the directory, then its out file listed.
+        func complete() -> Bool {
+            guard let done = writer?.finish() else {
+                failure = (unreadable, "a member could not be written")
+                return false
+            }
+            if done.crc != chosen[index].crc { badCRC = true }
+            files.append(done.file)
+            writer = nil
+            index += 1
+            return true
+        }
+        /// The next member's out file opened; empty members complete at once.
+        func advance() -> Bool {
+            while index < chosen.count {
+                guard let next = MemberWriter(name: "m\(index)", callDir: callDir) else {
+                    failure = (unreadable, "a member could not be written")
+                    return false
+                }
+                writer = next
+                guard chosen[index].uncompressedSize == 0 else { return true }
+                guard complete() else { return false }
+            }
+            return true
+        }
+        var outcome = StreamOutcome(status: 0, timedOut: false, stopped: true)
+        if advance(), index < chosen.count {
+            outcome = streamer(unzip, ["-p", path] + chosen.map { OfficeText.literal($0.name) }, timeout, callDir) { chunk in
+                var at = 0
+                while at < chunk.count {
+                    guard index < chosen.count, var current = writer else { failure = (expands, "unzip's output passed the declared sizes"); return false }
+                    let take = min(chosen[index].uncompressedSize - current.written, chunk.count - at)
+                    guard current.append(UnsafeRawBufferPointer(rebasing: chunk[at..<(at + take)])) else {
+                        failure = (unreadable, "a member could not be written")
+                        return false
+                    }
+                    writer = current
+                    at += take
+                    if current.written == chosen[index].uncompressedSize {
+                        guard complete(), advance() else { return false }
+                    }
+                }
+                return true
+            }
+        }
+        writer?.abandon()
+        if let failure { return S.refused(failure.code, failure.detail) }
+        if outcome.timedOut { return S.refused(tooLong, "unzip took too long") }
+        if badCRC { return S.refused(unreadable, "a member's CRC-32 is not the directory's") }
+        guard index == chosen.count, outcome.status == 0 else {
+            return S.refused(unreadable, "unzip did not give the declared members")
+        }
+        return (.ok(ExtractTextResult(text: nil, textFile: nil, truncated: false, members: chosen.map(\.name))), files)
+    }
+
+    /// One member's out file, written as unzip's output arrives: its CRC-32 and SHA-256 kept as it grows.
+    struct MemberWriter {
+        let name: String
+        let fd: Int32
+        var written = 0
+        var crc: UInt32 = 0xFFFF_FFFF
+        var hasher = SHA256.Hasher()
+
+        init?(name: String, callDir: String) {
+            let fd = open("\(callDir)/out/\(name)", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return nil }
+            self.name = name; self.fd = fd
+        }
+
+        mutating func append(_ bytes: UnsafeRawBufferPointer) -> Bool {
+            guard Spawn.writeAll(fd, bytes) == 0 else { return false }
+            for b in bytes { crc = ZipCRC.table[Int((crc ^ UInt32(b)) & 0xFF)] ^ (crc >> 8) }
+            hasher.update(bytes)
+            written += bytes.count
+            return true
+        }
+
+        /// Closed; its CRC-32 and the out file.
+        mutating func finish() -> (crc: UInt32, file: HelperOutFile) {
+            close(fd)
+            return (crc ^ 0xFFFF_FFFF, HelperOutFile(name: name, size: written, sha256: SHA256.hex(digest: hasher.finalize())))
+        }
+
+        /// Closed unfinished (the call dir goes with the call).
+        func abandon() { close(fd) }
     }
 
     /// The held copy mapped read-only (its pages read as they are touched, never copied whole), or nil.

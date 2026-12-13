@@ -92,7 +92,7 @@ struct ExtWorld {
     var ws: URL { URL(fileURLWithPath: company.workspacePath, isDirectory: false) }
 
     func stage(_ fixture: PluginFixture) async throws -> StagedExtension {
-        try await ExtensionImporter.stage(source: .folder(fixture.root), paths: paths, sandbox: RecordingRunner())
+        try await ExtensionImporter.stage(source: .folder(fixture.root), paths: paths, helper: nil)
     }
 
     func propose(_ fixture: PluginFixture, roles: [String] = ["engineer"], claude: ClaudeCheck? = nil) async throws -> Ask {

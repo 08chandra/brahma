@@ -52,6 +52,12 @@ struct StubArchiveReader: ArchiveReader {
         }
     }
 
+    /// A real zip of `members` (`/usr/bin/zip -9`, deflated): what the helper's real read hands back (S12b). Deflated, so a
+    /// nested zip's own records never show in its container's bytes (the directory parser refuses a stray end record).
+    static func stored(_ members: [(name: String, data: Data)]) throws -> Data {
+        try ExtractTextHelperTests.realZip(members.map { ($0.name, $0.data) })
+    }
+
     static func base64(_ s: String, offset: Int) -> String {
         Data((String(repeating: "x", count: offset) + s + "tail!").utf8).base64EncodedString()
     }
@@ -171,14 +177,10 @@ struct StubArchiveReader: ArchiveReader {
         }
         #expect((try? cf.fx.git.git(["rev-parse", "--verify", "--quiet", "refs/brahma/shares/mr-z"])) == nil)
 
-        // The real sandboxed unzip on a deflated Office file (its `[Content_Types].xml` member included).
-        guard Toolchain.seatbeltAvailable, FileManager.default.isExecutableFile(atPath: "/usr/bin/zip") else { return }
-        let home = try Scratch.homeDir().resolvedForSandbox
-        let sbPaths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
-        let sbVault = Vault(paths: sbPaths, companyId: cf.c.id, content: ContentVault(paths: sbPaths))
-        let sandboxed = SandboxedUnzipReader(runner: SeatbeltRunner(baseline: {
-            SandboxBaseline.current(paths: sbPaths, otherWorkspaces: [], backupTargets: [])
-        }, proxies: EgressProxyPool()), scratch: { try sbVault.makeTempDir() })
+        // Plan S Task S12b: the members read in the helper (`extractText` members: the real unzip, in process here) on a
+        // deflated Office file (its `[Content_Types].xml` member included).
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/zip") else { return }
+        let sandboxed = try ArchiveMembersHelperTests.reader()
         func deflated(_ files: [String: String]) throws -> Data {
             let dir = try tempDir()
             for (name, text) in files { try GitFixture(existing: dir).write(name, text) }
@@ -224,14 +226,8 @@ struct StubArchiveReader: ArchiveReader {
             try check(cf, short, ext: "docx", canonical: "c.docx",
                       archives: StubArchiveReader(members: [("word/document.xml", Data())]))
         }
-        // The real sandboxed unzip: a deflate member it can't decode is a failure, never an empty member.
-        guard Toolchain.seatbeltAvailable else { return }
-        let home = try Scratch.homeDir().resolvedForSandbox
-        let sbPaths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
-        let sbVault = Vault(paths: sbPaths, companyId: cf.c.id, content: ContentVault(paths: sbPaths))
-        let sandboxed = SandboxedUnzipReader(runner: SeatbeltRunner(baseline: {
-            SandboxBaseline.current(paths: sbPaths, otherWorkspaces: [], backupTargets: [])
-        }, proxies: EgressProxyPool()), scratch: { try sbVault.makeTempDir() })
+        // The helper's read (Plan S Task S12b): a deflate member unzip can't decode is a failure, never an empty member.
+        let sandboxed = try ArchiveMembersHelperTests.reader()
         let corrupt = try Self.zip { $0.add("doc.txt", "this is not a deflate stream at all \(Self.value)", method: 8) }
         #expect(throws: ArchiveReadError.self) {
             try sandboxed.members(of: corrupt, wanted: { _ in true }, limits: .standard)
@@ -302,6 +298,15 @@ struct StubArchiveReader: ArchiveReader {
         let real = try Self.zip { $0.add("dir/", "", mode: 0o040755); $0.add("dir/a.txt", "placeholder") }
         #expect(try check(cf, real, ext: "zip", canonical: "r.zip",
                           archives: StubArchiveReader(members: [("dir/a.txt", Data("placeholder".utf8))])) == .clean)
+        // Plan S Task S12b: the helper's read hands back flagged entries as files, so a value in one is found; a real
+        // directory entry needs no member.
+        let helper = try ArchiveMembersHelperTests.reader()
+        for (name, flagged) in [("hu.zip", try Self.zip { $0.add("secret.txt", "v=\(Self.value)\n", mode: 0o040755) }),
+                                ("hw.zip", try Self.zip { $0.add("secret.txt", "v=\(Self.value) w\n", external: 0x10) })] {
+            #expect(throws: Self.refusal(name, line: nil)) { try check(cf, flagged, ext: "zip", canonical: name, archives: helper) }
+        }
+        let realAgain = try Self.zip { $0.add("dir/", "", mode: 0o040755); $0.add("dir/b.txt", "placeholder again") }
+        #expect(try check(cf, realAgain, ext: "zip", canonical: "hr.zip", archives: helper) == .clean)
     }
 
     /// R1-5: a ref named with a stored value (or an encoded form) never echoes it in the refusal or the alert.
@@ -351,6 +356,16 @@ struct StubArchiveReader: ArchiveReader {
         // Deeper than the depth budget: refused.
         #expect(throws: ArchiveMemberScan.overBudget) {
             try ArchiveMemberScan.scan(outer, archives: reader, knownValues: [], budget: ArchiveScanBudget(bytes: 10_000, entries: 200, depth: 1))
+        }
+        // Plan S Task S12b: the same budget over the helper's real read of real (stored) nested zips.
+        let helper = try ArchiveMembersHelperTests.reader()
+        let realInner = try Self.stored([("a.txt", Data(repeating: 0x61, count: 600))])
+        let realOuter = try Self.stored([("1.bin", realInner), ("2.bin", realInner), ("3.bin", realInner)])   // (zip stores `.zip` names)
+        #expect(try ArchiveMemberScan.scan(realOuter, archives: helper, knownValues: [],
+                                           budget: ArchiveScanBudget(bytes: 10_000, entries: 200, depth: 3)).isEmpty)
+        for budget in [ArchiveScanBudget(bytes: 1000, entries: 200, depth: 3), ArchiveScanBudget(bytes: 10_000, entries: 5, depth: 3),
+                       ArchiveScanBudget(bytes: 10_000, entries: 200, depth: 1)] {
+            #expect(throws: ArchiveMemberScan.overBudget) { try ArchiveMemberScan.scan(realOuter, archives: helper, knownValues: [], budget: budget) }
         }
     }
 
@@ -857,6 +872,22 @@ struct StubArchiveReader: ArchiveReader {
         #expect(throws: WorkError.invalid("archives can't be scanned on this machine")) { try check(cf, fine, ext: "zip", canonical: "f.zip") }
         let good = CountingReader { _ in [("a.txt", Data("fine".utf8))] }
         #expect(try check(cf, fine, ext: "zip", canonical: "f.zip", archives: good) == .clean)
+        // Plan S Task S12b: through the helper, each nested level is one helper call, capped the same way; a helper that
+        // could not run is not cached (the same bytes pass once it can).
+        let requests = ArchiveMembersHelperTests.Requests()
+        let counted = try ArchiveMembersHelperTests.reader(ArchiveMembersHelperTests.transport(requests))
+        var real: [Data] = [try Self.stored([("leaf.txt", Data("leaf".utf8))])]
+        for i in 1...4 { real.append(try Self.stored([("next.bin", real[i - 1])])) }
+        #expect(throws: ArchiveMemberScan.tooManyLaunches) {
+            try ArchiveMemberScan.scan(real[4], archives: counted, knownValues: [], budget: ArchiveScanBudget(bytes: 100_000, depth: 10, launches: 2))
+        }
+        #expect(requests.all.filter { $0.op == .extractText }.count == 2)
+        let later = try Self.stored([("a.txt", Data("later \(UUID().uuidString)".utf8))])
+        let down = ArchiveReadError.refused("the archive reader could not run, so this archive can't be scanned for secrets")
+        #expect(throws: WorkError.invalid(down.message)) {
+            try check(cf, later, ext: "zip", canonical: "l.zip", archives: try ExtractTextHelperTests.reader(.unavailable("test: down")))
+        }
+        #expect(try check(cf, later, ext: "zip", canonical: "l.zip", archives: counted) == .clean)
     }
 
     /// R3-8 (m-D): a redacted copy whose re-check could not run (no reader, over the budget) says so.
@@ -960,5 +991,8 @@ struct StubArchiveReader: ArchiveReader {
         #expect(!String(decoding: bytes, as: UTF8.self).contains(Self.aws))
         #expect(ArchiveMemberScan.isArchive(bytes, ext: "txt"))
         #expect(throws: WorkError.self) { try check(cf, bytes, canonical: "partial.txt") }
+        // Plan S Task S12b: with the helper's read too it is refused (its unzip can't read the member whole), never clean.
+        let other = Data("readme 2\n".utf8) + Self.deflateHeader(declared: 0xFFFF_FFFE, uncompressed: UInt32(text.count)) + corrupt
+        #expect(throws: WorkError.self) { try check(cf, other, canonical: "partial2.txt", archives: try ArchiveMembersHelperTests.reader()) }
     }
 }

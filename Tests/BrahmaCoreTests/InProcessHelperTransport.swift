@@ -30,6 +30,8 @@ struct InProcessHelperTransport: HelperTransport {
     var stageProgress: StageCopyOp.Progress?
     /// Plan S Task S11: rewrites a reply before the client sees it (a forged manifest or kind); nil: the op's own.
     var forge: (@Sendable (HelperOp, Data, URL) -> Data)?
+    /// Plan S Task S12b: sees each request's bytes as the helper would read them (nil: none).
+    var onRequest: (@Sendable (HelperOp, Data) -> Void)?
     /// The egress proxy port it reports for any allow-list (nil: none, `.unavailable`).
     var proxyPort: UInt16? = 47_998
 
@@ -50,6 +52,7 @@ struct InProcessHelperTransport: HelperTransport {
         if let loopbackArgs = args as? LoopbackHTTPArgs { onLoopback?(loopbackArgs) }
         if let httpsArgs = args as? HTTPSProbeArgs { onHTTPS?(httpsArgs) }
         let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
+        onRequest?(op, request)
         var response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,
                                            curl: curl ?? HTTPSProbeOp.live, stageProgress: stageProgress)
         if let forge { response = forge(op, response, callDir) }
@@ -63,6 +66,7 @@ struct InProcessHelperTransport: HelperTransport {
         onGit?(git)
         defer { onReturn?(op) }
         let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
+        onRequest?(op, request)
         var response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,
                                            curl: curl ?? HTTPSProbeOp.live, stageProgress: stageProgress)
         if let forge { response = forge(op, response, callDir) }

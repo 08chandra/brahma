@@ -13,7 +13,7 @@ import Foundation
         try Data(PluginFixture.skillMD(name: "brand-voice").utf8).write(to: dir.appending(path: "SKILL.md"))
         try Data("# guide".utf8).write(to: dir.appending(path: "reference/guide.md"))
         let p = try paths()
-        let staged = try await ExtensionImporter.stage(source: .bareSkill(dir), paths: p, sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .bareSkill(dir), paths: p, helper: nil)
         #expect(staged.id == "brand-voice")
         #expect(staged.dir.path.hasPrefix(p.extensionsDir.staging.path))
         let manifest = try ExtensionManifest.read(staged.dir)
@@ -26,7 +26,7 @@ import Foundation
         let bad = try tempDir().appending(path: "bad", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: bad, withIntermediateDirectories: true)
         try Data(PluginFixture.skillMD(name: "My Claude Skill").utf8).write(to: bad.appending(path: "SKILL.md"))
-        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .bareSkill(bad), paths: p, sandbox: RecordingRunner()) }
+        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .bareSkill(bad), paths: p, helper: nil) }
     }
 
     @Test func claudeCodePluginDecomposed() async throws {
@@ -44,7 +44,7 @@ import Foundation
             ".lsp.json": #"{"lspServers": {}}"#, "settings.json": "{}", "monitors/m.md": "# m", "output-styles/o.md": "# o",
             "themes/t.json": "{}", "workflows/w.md": "# w", "CLAUDE.md": "# rules", "commands/deploy.md": "---\ndescription: Deploy.\n---\nDeploy.",
         ])
-        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), helper: nil)
         let fm = FileManager.default
         // Kept: skills and commands, the 4-key manifest.
         #expect(fm.fileExists(atPath: staged.dir.appending(path: "skills/vendor/SKILL.md").path))
@@ -72,7 +72,7 @@ import Foundation
 
     @Test func dependenciesOnlyNoticed() async throws {
         let f = try PluginFixture(manifest: PluginFixture.manifestJSON(id: "demo", extra: #", "dependencies": ["other-plugin", "third@1.0"]"#))
-        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), helper: nil)
         #expect(staged.notices.contains { $0.contains("other-plugin") && $0.contains("not installed") })
         #expect(staged.notices.contains { $0.contains("third@1.0") })
         #expect(!(try String(contentsOf: staged.dir.appending(path: ".claude-plugin/plugin.json"), encoding: .utf8)).contains("dependencies"))
@@ -81,7 +81,7 @@ import Foundation
         #expect(entries == [staged.dir.lastPathComponent])
         // Top-level node_modules is refused outright.
         let g = try PluginFixture(files: ["node_modules/x/index.js": "1"])
-        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .folder(g.root), paths: try paths(), sandbox: RecordingRunner()) }
+        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .folder(g.root), paths: try paths(), helper: nil) }
     }
 
     @Test func neverRunsClaudePluginInstall() async throws {
@@ -103,7 +103,7 @@ import Foundation
             try FileManager.default.moveItem(at: dir.deletingLastPathComponent().appending(path: "x-\(version)/vendor"), to: dir)
         }
         try Data("1".utf8).write(to: cache.appending(path: "abcdef123456/.orphaned_at"))
-        let staged = try await ExtensionImporter.stage(source: .claudeCodeInstalled(marketplace: "official", plugin: "vendor"), paths: try paths(), userHome: home, sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .claudeCodeInstalled(marketplace: "official", plugin: "vendor"), paths: try paths(), userHome: home, helper: nil)
         #expect(try ExtensionManifest.read(staged.dir).version == "1.2.0")
         #expect(staged.source.publisher == "third-party:claude-code/official"); #expect(staged.source.sourceType == "claudeCode")
         #expect(staged.notices.contains { $0.contains("hook") })
@@ -111,7 +111,7 @@ import Foundation
         // Never from an agent turn.
         await #expect(throws: ExtensionError.self) {
             try await ExtensionImporter.stage(source: .claudeCodeInstalled(marketplace: "official", plugin: "vendor"), paths: try paths(), userHome: home,
-                                        environment: ["BRAHMA_AGENT_ID": "a1"], sandbox: RecordingRunner())
+                                        environment: ["BRAHMA_AGENT_ID": "a1"], helper: nil)
         }
     }
 
@@ -119,7 +119,7 @@ import Foundation
         let f = try PluginFixture()
         try f.bin("lint")
         try f.bin("demo-fmt")
-        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), helper: nil)
         ScratchScope.current?.allowExecutable(named: "demo-lint"); ScratchScope.current?.allowExecutable(named: "demo-fmt")
         let fm = FileManager.default
         #expect(fm.isExecutableFile(atPath: staged.dir.appending(path: "bin/demo-lint").path))
@@ -139,34 +139,33 @@ import Foundation
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         try p.run(); p.waitUntilExit()
         try #require(p.terminationStatus == 0)
-        let staged = try await ExtensionImporter.stage(source: .zip(zip), paths: try paths(), sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .zip(zip), paths: try paths(), helper: Self.helper())
         #expect(staged.id == "demo"); #expect(staged.source.sourceType == "zip")
         #expect(FileManager.default.fileExists(atPath: staged.dir.appending(path: "README.md").path))
         #expect(ExtensionValidator.validate(staged: staged.dir).errors.isEmpty)
         // A link inside the source folder is refused at staging (never copied, never followed).
         let g = try PluginFixture()
         try FileManager.default.createSymbolicLink(at: g.root.appending(path: "skills/demo/ref"), withDestinationURL: URL(fileURLWithPath: "/etc"))
-        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .folder(g.root), paths: try paths(), sandbox: RecordingRunner()) }
+        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .folder(g.root), paths: try paths(), helper: nil) }
     }
 
-    /// Final wave B1, controller Ruling 39: an agent-supplied archive is never handed to a shell pipeline. The members come
-    /// out of `SandboxedUnzipReader` (unzip itself, no shell, confined to unzip, no network, output capped and checked against
-    /// the central directory's sizes and CRC-32s); the engine writes them. A name the reader can't ask for literally refuses.
-    @Test func zipExtractsThroughTheSandboxedReaderNoShell() async throws {
+    /// Final wave B1, controller Ruling 39: an agent-supplied archive is never handed to a shell pipeline. Plan S Task S12b:
+    /// the members come out of the helper (`extractText` with `members`: one `unzip -p`, no shell, output capped and checked
+    /// against the central directory's sizes and CRC-32s, then checked again in the engine); the engine writes them. A name
+    /// the reader can't ask for literally refuses, and nothing is asked of the helper.
+    @Test func zipExtractsThroughTheHelperNoShell() async throws {
         let p = try paths()
         let f = try PluginFixture(files: ["README.md": "# demo", "assets/a-b_c.txt": "x"])
         let zip = try tempDir().appending(path: "demo.zip")
         try Self.zip(dir: f.root.deletingLastPathComponent(), name: "demo", to: zip)
-        let runner = RecordingRunner()
-        let staged = try await ExtensionImporter.stage(source: .zip(zip), paths: p, sandbox: runner)
+        let requests = ArchiveMembersHelperTests.Requests()
+        let staged = try await ExtensionImporter.stage(source: .zip(zip), paths: p, helper: Self.helper(requests))
         #expect(staged.id == "demo")
         #expect(FileManager.default.fileExists(atPath: staged.dir.appending(path: "README.md").path))
-        #expect(runner.calls.isEmpty, "no shell command ran: \(runner.calls.map(\.command))")
-        let call = try #require(runner.programCalls.first)
-        #expect(call.arguments.first == SandboxedUnzipReader.unzip); #expect(call.arguments.dropFirst().first == "-p")
-        #expect(call.policy.network == .none); #expect(!call.policy.toolchain)
-        #expect(call.policy.confined?.executables.map(\.path) == [SandboxedUnzipReader.unzip])
-        #expect(call.stdoutCap == ExtensionLimits.maxBytes)
+        #expect(requests.all.map(\.op) == [.extractText], "one helper call: \(requests.all.map(\.op))")
+        let args = try #require(try requests.extractArgs().first)
+        #expect(args.unzip == SandboxedUnzipReader.unzip && args.maxBytes == ExtensionLimits.maxBytes)
+        #expect(Set(args.members ?? []).isSuperset(of: ["demo/README.md", "demo/assets/a-b_c.txt"]), "\(args.members ?? [])")
         #expect(!FileManager.default.fileExists(atPath: staged.dir.appending(path: ".unzip").path))
         // A file name the reader can't take literally (a space) refuses the archive; nothing runs.
         var z = ZipBuilder()
@@ -174,10 +173,13 @@ import Foundation
         z.add("demo/assets/two words.txt", "x")
         let odd = try tempDir().appending(path: "odd.zip")
         try z.write(to: odd)
-        let oddRunner = RecordingRunner()
-        let error = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(odd), paths: p, sandbox: oddRunner) }
+        let oddRequests = ArchiveMembersHelperTests.Requests()
+        let error = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(odd), paths: p, helper: Self.helper(oddRequests)) }
         #expect((error as? ExtensionError)?.message.contains("name") == true, "\(String(describing: error))")
-        #expect(oddRunner.calls.isEmpty && oddRunner.programCalls.isEmpty)
+        #expect(oddRequests.all.isEmpty)
+        // No helper: a zip source is refused, nothing staged.
+        let none = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, helper: nil) }
+        #expect((none as? ExtensionError)?.message.contains("no helper") == true, "\(String(describing: none))")
         // No shell pipeline over an archive anywhere in the importer.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appending(path: "Sources/BrahmaCore/Extensions/ExtensionImporter.swift"), encoding: .utf8)
@@ -187,7 +189,7 @@ import Foundation
     }
 
     /// S10 / I2: the archive is enumerated before anything is extracted; the limits, link, absolute and `..` entries refuse it
-    /// with nothing left in staging; extraction itself runs `/usr/bin/unzip` under the sandboxed runner with a byte quota.
+    /// with nothing left in staging; extraction itself is the helper's (`extractText` members, S12b) with a byte quota.
     @Test func zipLimitsEnforcedBeforeExtraction() async throws {
         let p = try paths()
         func refused(_ build: (inout ZipBuilder) throws -> Void, _ fragment: String) async throws {
@@ -197,10 +199,10 @@ import Foundation
             try build(&z)
             let zip = try tempDir().appending(path: "x.zip")
             try z.write(to: zip)
-            let runner = RecordingRunner()
-            let error = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, sandbox: runner) }
+            let requests = ArchiveMembersHelperTests.Requests()
+            let error = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, helper: Self.helper(requests)) }
             #expect((error as? ExtensionError)?.message.contains(fragment) == true, "\(fragment): \(String(describing: error))")
-            #expect(runner.calls.isEmpty && runner.programCalls.isEmpty, "\(fragment): nothing was extracted")
+            #expect(requests.all.isEmpty, "\(fragment): nothing was extracted")
             #expect(((try? FileManager.default.contentsOfDirectory(atPath: p.extensionsDir.staging.path)) ?? []).isEmpty, "\(fragment): staging is clean")
         }
         try await refused({ z in for n in 0..<ExtensionLimits.maxFiles { z.add("demo/assets/f\(n).txt", "x") } }, "entries")
@@ -217,22 +219,17 @@ import Foundation
         try await refused({ z in z.add("demo\\..\\..\\escape.md", "x") }, "'..'")   // m-5: `\` separates too
         try await refused({ z in z.add("demo/assets/evil\u{202E}txt.md", "x") }, "control, hidden or bidi")
         #expect(ZipLimits.maxRatio == 100)
-        // A real archive: the members come out of /usr/bin/unzip run as itself under the runner (Ruling 39: no shell), confined
-        // to unzip, writable = its own output dir only, no network, the output capped at the byte limit.
+        // A real archive: the members come out of the helper (Ruling 39: no shell; S12b: `extractText` members), the held
+        // copy inside the extension's own staging folder, the output capped at the byte limit.
         let f = try PluginFixture(files: ["README.md": "# demo"])
         let zip = try tempDir().appending(path: "demo.zip")
         try Self.zip(dir: f.root.deletingLastPathComponent(), name: "demo", to: zip)
-        let runner = RecordingRunner()
-        let staged = try await ExtensionImporter.stage(source: .zip(zip), paths: p, sandbox: runner)
+        let realRequests = ArchiveMembersHelperTests.Requests()
+        let staged = try await ExtensionImporter.stage(source: .zip(zip), paths: p, helper: Self.helper(realRequests))
         #expect(staged.id == "demo")
-        #expect(runner.calls.isEmpty)
-        let call = try #require(runner.programCalls.first)
-        #expect(call.arguments.first == "/usr/bin/unzip" && call.arguments.dropFirst().first == "-p", "\(call.arguments)")
-        #expect(call.policy.network == .none); #expect(!call.policy.toolchain)
-        try #require(call.policy.writable.count == 1)
-        #expect(URL(fileURLWithPath: call.policy.writable[0]).lastPathComponent == "out")
-        #expect(call.policy.writable[0].contains("/extensions/staging/"), "\(call.policy.writable[0])")
-        #expect(call.stdoutCap == ExtensionLimits.maxBytes)
+        let args = try #require(try realRequests.extractArgs().first)
+        #expect(args.unzip == "/usr/bin/unzip" && args.maxBytes == ExtensionLimits.maxBytes)
+        #expect(args.held.contains("/extensions/staging/") && args.held.hasSuffix("/archive.zip"), "\(args.held)")
         #expect(!FileManager.default.fileExists(atPath: staged.dir.appending(path: ".unzip").path))
         #expect(!FileManager.default.fileExists(atPath: staged.dir.appending(path: ".zipread").path))
         // A zip bomb (6 MB of zeros, a few KB compressed) is refused by the ratio, before unzip runs.
@@ -243,10 +240,10 @@ import Foundation
         try Data(count: 6 * 1024 * 1024).write(to: zeros.appending(path: "demo/assets/zeros"))
         let bomb = zeros.appending(path: "bomb.zip")
         try Self.zip(dir: zeros, name: "demo", to: bomb)
-        let bombRunner = RecordingRunner()
-        let bombError = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(bomb), paths: p, sandbox: bombRunner) }
+        let bombRequests = ArchiveMembersHelperTests.Requests()
+        let bombError = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(bomb), paths: p, helper: Self.helper(bombRequests)) }
         #expect((bombError as? ExtensionError)?.message.contains("ratio") == true, "\(String(describing: bombError))")
-        #expect(bombRunner.calls.isEmpty && bombRunner.programCalls.isEmpty)
+        #expect(bombRequests.all.isEmpty)
     }
 
     /// S10: the running byte quota. A deflated archive whose central directory (and local headers) under-declare the sizes
@@ -273,7 +270,7 @@ import Foundation
         try Data(bytes).write(to: zip)
         let inventory = try ZipInventory.entries(of: Data(bytes))
         #expect(inventory.reduce(0) { $0 + $1.uncompressedSize } <= ExtensionLimits.maxBytes, "the inventory alone would pass")
-        let error = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, sandbox: RecordingRunner()) }
+        let error = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, helper: Self.helper()) }
         #expect((error as? ExtensionError)?.message.contains("inflates to more than") == true, "\(String(describing: error))")
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: p.extensionsDir.staging.path)) ?? []).isEmpty, "staging is clean")
     }
@@ -288,10 +285,10 @@ import Foundation
             let zip = try tempDir().appending(path: "crafted.zip")
             try z.write(to: zip)
             if let patch { var b = [UInt8](try Data(contentsOf: zip)); patch(&b); try Data(b).write(to: zip) }
-            let runner = RecordingRunner()
-            let error = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, sandbox: runner) }
+            let requests = ArchiveMembersHelperTests.Requests()
+            let error = await errorOf { _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, helper: Self.helper(requests)) }
             #expect((error as? ExtensionError)?.message.contains(fragment) == true, "\(fragment): \(String(describing: error))")
-            #expect(runner.calls.isEmpty && runner.programCalls.isEmpty, "\(fragment): nothing was extracted or even listed")
+            #expect(requests.all.isEmpty, "\(fragment): nothing was extracted or even listed")
             #expect(((try? FileManager.default.contentsOfDirectory(atPath: p.extensionsDir.staging.path)) ?? []).isEmpty)
         }
         func base() -> ZipBuilder {
@@ -330,14 +327,19 @@ import Foundation
         var twice = base()
         twice.add("demo/a.txt", "b")
         try await refused(twice, "twice")
-        // A normal archive imports: one run of the sandboxed reader (unzip itself, no shell), whose output must match the
-        // inventory member by member (sizes and CRC-32s; Ruling 39).
+        // A normal archive imports: one helper read (unzip itself, no shell), whose output must match the inventory member
+        // by member (sizes and CRC-32s; Ruling 39).
         let f = try PluginFixture(files: ["README.md": "# demo"])
         let zip = try tempDir().appending(path: "demo.zip")
         try Self.zip(dir: f.root.deletingLastPathComponent(), name: "demo", to: zip)
-        let runner = RecordingRunner()
-        _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, sandbox: runner)
-        #expect(runner.calls.isEmpty && runner.programCalls.count == 1)
+        let requests = ArchiveMembersHelperTests.Requests()
+        _ = try await ExtensionImporter.stage(source: .zip(zip), paths: p, helper: Self.helper(requests))
+        #expect(requests.all.map(\.op) == [.extractText])
+    }
+
+    /// The in-process helper a zip source is read with (Plan S Task S12b), seeing each request in `requests`.
+    static func helper(_ requests: ArchiveMembersHelperTests.Requests? = nil) -> HelperClient {
+        WorktreeTestHelper.client(ArchiveMembersHelperTests.transport(requests))
     }
 
     static func zip(dir: URL, name: String, to zip: URL) throws {
@@ -353,7 +355,7 @@ import Foundation
         let f = try PluginFixture(files: [".in_use/lock": "1", ".gitignore": "x", ".github/workflows/ci.yml": "on: push", ".cursor-plugin/plugin.json": "{}",
                                           ".codex-plugin/x": "1", "gemini-extension.json": "{}", "AGENTS.md": "# a", "docs/guide.md": "# g"])
         try FileManager.default.createSymbolicLink(at: f.root.appending(path: "CLAUDE.md"), withDestinationURL: f.root.appending(path: "AGENTS.md"))
-        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), helper: nil)
         for gone in [".in_use", ".gitignore", ".github", ".cursor-plugin", ".codex-plugin", "gemini-extension.json", "AGENTS.md", "docs", "CLAUDE.md"] {
             #expect(!FileManager.default.fileExists(atPath: staged.dir.appending(path: gone).path), "\(gone)")
             #expect(staged.notices.contains { $0.contains(gone) && $0.contains("not imported") }, "\(gone): \(staged.notices)")
@@ -365,7 +367,7 @@ import Foundation
     @Test func manifestPathFormsNoticed() async throws {
         let f = try PluginFixture(manifest: PluginFixture.manifestJSON(id: "demo", extra: #", "mcpServers": "./servers/mcp.json", "outputStyles": "./styles", "commands": ["./extra-cmds"]"#),
                                   files: ["servers/mcp.json": #"{"mcpServers": {"remote": {"type": "http", "url": "https://x"}}}"#, "styles/s.md": "# s"])
-        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .folder(f.root), paths: try paths(), helper: nil)
         // The referenced folder is outside the allowlist, so it is never copied: the server is noticed by its path, and dropped.
         #expect(staged.notices.contains { $0.contains("MCP server") && $0.contains("servers/mcp.json") && $0.contains("not imported") }, "\(staged.notices)")
         #expect(staged.notices.contains { $0.hasPrefix("servers was not imported") })
@@ -374,7 +376,7 @@ import Foundation
         #expect(!FileManager.default.fileExists(atPath: staged.dir.appending(path: "servers").path))
         #expect(ExtensionValidator.validate(staged: staged.dir).errors.isEmpty, "\(ExtensionValidator.validate(staged: staged.dir).errors)")
         let listed = try PluginFixture(manifest: PluginFixture.manifestJSON(id: "demo", extra: #", "mcpServers": ["./a.json", "./b.json"]"#))
-        let s2 = try await ExtensionImporter.stage(source: .folder(listed.root), paths: try paths(), sandbox: RecordingRunner())
+        let s2 = try await ExtensionImporter.stage(source: .folder(listed.root), paths: try paths(), helper: nil)
         #expect(s2.notices.filter { $0.contains("MCP server") }.count == 2, "\(s2.notices)")
     }
 }

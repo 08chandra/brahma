@@ -62,28 +62,18 @@ public struct UnavailableArchiveReader: ArchiveReader {
     }
 }
 
-/// `/usr/bin/unzip -p` under the engine's sandbox (`SandboxedRunner`), read access to one private copy of the archive in a
-/// vault temp directory (`scratch`). C2b fix round 4 (R4-6, ruling 35): it runs as the PDF helper does (`policy`): unzip
-/// itself, no shell and no `head`, the leader of its own session, under the same deny-default profile (it may run nothing
-/// else and fork nothing, read only the system and that copy, write nothing, reach no network), with a memory watchdog on
-/// its own pid (`memoryLimit`) and its standard output read by the engine up to the byte cap (one byte more kills it).
-/// Before anything runs, ML's `ArchiveRatio.stats` reads the central directory (nothing inflated): a ratio, size or entry
+/// The engine's archive reader: a zip's members and an Office file's text read in the helper (`extractText`; Plan S Tasks
+/// S12 and S12b), each from one private copy of the archive in a vault temp directory (`scratch`), the call's one target.
+/// Before the helper runs, ML's `ArchiveRatio.stats` reads the central directory (nothing inflated): a ratio, size or entry
 /// count over the limits, a symlink entry or an unsafe name refuses the read, as 4a's publish does. Only members whose
-/// names are plain (`[A-Za-z0-9._/-]` plus `[` and `]`, no `..`) are asked for; a `[` is passed as `[[]`, so `unzip`'s
-/// wildcard matching takes every name literally (Office's `[Content_Types].xml` included). All of them come out of one
-/// run, in archive order (`unzip -p` follows the central directory): the output is split by the sizes the central
-/// directory declares, and must be exactly their sum, each piece matching its entry's CRC-32; an unzip that did not exit
-/// 0, or anything else, refuses the read. The temp directory is removed whatever happens. With `pdfHelper` (the
-/// `brahma-pdf` binary, `SandboxedPDFReader.locate`) it reads PDFs too, through the same runner; without it a PDF is
-/// refused.
+/// names are plain (`[A-Za-z0-9._/-]` plus `[` and `]`, no `..`) are asked for; the helper runs one `unzip -p` (each `[`
+/// as `[[]`), checks every member against the directory's size and CRC-32 and hands it back as an out file, and the engine
+/// checks each again. The temp directory is removed whatever happens. With `pdfHelper` (the `brahma-pdf` binary,
+/// `SandboxedPDFReader.locate`) it reads PDFs too, under `runner`; without it a PDF is refused.
 public struct SandboxedUnzipReader: ArchiveReader {
     public static let unzip = "/usr/bin/unzip"
-    public static let timeout: Duration = .seconds(60)
-    /// The most memory one read may use (the runner's watchdog: unzip's own pid and its group).
-    public static let memoryLimit = 1 << 30
     static let tooLong = ArchiveReadError.refused("this archive took too long to scan for secrets")
     static let couldNotRun = ArchiveReadError.refused("the archive reader could not run, so this archive can't be scanned for secrets")
-    static let membersName = "members"
 
     let runner: any SandboxedRunner
     let scratch: @Sendable () throws -> URL
@@ -148,22 +138,6 @@ public struct SandboxedUnzipReader: ArchiveReader {
         }
     }
 
-    /// The sandbox of one read (round 4): `held` (the copy) the only tree it reads besides the system; `unzip` the only
-    /// program (nothing else runs, nothing forks); no file it may write (`out` is the runner's own; the engine writes the
-    /// output there); no network; the memory limit.
-    /// Plan S Task S7: the one policy not yet decided by purpose (`SandboxPolicyFactory.legacyExtract`, the lint's one
-    /// exception), unchanged from before; S12 moves text extraction into the helper (`.helper(.extractText)`).
-    static func policy(unzip: URL, held: URL, out: URL, baseline: SandboxBaseline) -> PolicyDecision {
-        let (program, heldPlace, outPlace): (Place, Place, Place)
-        do {
-            (program, heldPlace, outPlace) = (try Place.resolved(unzip, kind: .file), try Place.resolved(held, kind: .directory),
-                                              try Place.resolved(out, kind: .directory))
-        } catch {
-            return .refused("the archive reader's places are not safe to use (\(error))")
-        }
-        return SandboxPolicyFactory.legacyExtract(unzipped: outPlace, held: heldPlace, program: program, memoryLimit: memoryLimit, baseline: baseline)   // removed in S12
-    }
-
     public func pdfParts(of data: Data, maxBytes: Int, timeout: Duration) throws -> [PDFPart] {
         guard let pdfHelper else { throw SandboxedPDFReader.unavailable }
         return try SandboxedPDFReader(runner: runner, helper: pdfHelper, scratch: scratch).parts(of: data, maxBytes: maxBytes, timeout: timeout)
@@ -174,20 +148,22 @@ public struct SandboxedUnzipReader: ArchiveReader {
         return try SandboxedPDFReader(runner: runner, helper: pdfHelper, scratch: scratch).flatten(of: data, maxBytes: maxBytes, timeout: timeout)
     }
 
+    /// Plan S Task S12b: the members are read in the helper (`extractText` with `members`): the held copy
+    /// (`<scratch>/archive.zip`, 0400) is the call's one target; the helper checks the central directory, runs one
+    /// `unzip -p` and hands back each member as an out file, its size and CRC-32 checked against the directory. The engine
+    /// checks the central directory against `limits` before the call and every member again after it (name, order, size,
+    /// CRC-32). No helper: the reader could not run (`couldNotRun`).
     public func members(of data: Data, wanted: @Sendable (String) -> Bool, limits: ArchiveLimits) throws -> [(name: String, data: Data)] {
-        try inScratch { dir in try members(of: data, wanted: wanted, limits: limits, dir: dir) }
+        guard let helper else { throw Self.couldNotRun }
+        return try inScratch { dir in try members(of: data, wanted: wanted, limits: limits, helper: helper, dir: dir) }
     }
 
-    private func members(of data: Data, wanted: @Sendable (String) -> Bool, limits: ArchiveLimits, dir: URL) throws -> [(name: String, data: Data)] {
-        let held = dir.appending(path: "held", directoryHint: .isDirectory)
-        let out = dir.appending(path: "out", directoryHint: .isDirectory)
-        for d in [held, out] {
-            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        }
-        let archive = held.appending(path: "archive.zip")
-        guard FileManager.default.createFile(atPath: archive.path, contents: data, attributes: [.posixPermissions: 0o400]) else {
-            throw ArchiveReadError.unreadable
-        }
+    private func members(of data: Data, wanted: @Sendable (String) -> Bool, limits: ArchiveLimits, helper: HelperClient,
+                         dir: URL) throws -> [(name: String, data: Data)] {
+        let archive = dir.appending(path: "archive.zip")
+        do {
+            guard try EngineFiles.createNoFollow(data, under: dir, "archive.zip", mode: 0o400) else { throw ArchiveReadError.unreadable }
+        } catch { throw ArchiveReadError.unreadable }
         // The central directory first: nothing runs for an archive that would expand too much or names unsafe paths.
         let stats: ArchiveStats
         do { stats = try ArchiveRatio.stats(url: archive) } catch let e as ArchiveError {
@@ -203,39 +179,56 @@ public struct SandboxedUnzipReader: ArchiveReader {
         let chosen = Array(entries.filter { !ArchiveMemberScan.isDirectoryEntry($0) && !$0.isSymlink && Self.isPlain($0.name) && wanted($0.name) }
             .prefix(ArchiveLimits.maxMembers))
         guard !chosen.isEmpty else { return [] }
-        let expected = chosen.reduce(0) { $0 + $1.uncompressedSize }
-        guard expected <= limits.bytes else { throw ArchiveReadError.expands }
-
-        let (heldDir, outDir) = (held.resolvedForSandbox, out.resolvedForSandbox)
-        let program = URL(fileURLWithPath: Self.unzip)
-        let policy = Self.policy(unzip: program, held: heldDir, out: outDir, baseline: runner.policyBaseline())
-        let environment = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
-        // One run, unzip itself, on this thread (`runProgramBlocking`: never a wait on the cooperative pool); the engine reads
-        // its output up to the cap.
-        let outcome = runner.runProgramBlocking(arguments: [program.path, "-p", heldDir.appending(path: "archive.zip").path]
-                                                    + chosen.map { Self.literal($0.name) },
-                                                cwd: outDir, environment: environment, timeout: Self.timeout,
-                                                outputURL: dir.appending(path: "unzip.log"), stdoutURL: outDir.appending(path: Self.membersName),
-                                                stdoutCap: limits.bytes, decision: policy)
-        if outcome.tail.hasSuffix(GroupRun.outputExceeded) || outcome.tail.hasSuffix(GroupRun.memoryExceeded) { throw ArchiveReadError.expands }
-        // Round 3: a run that ran out of time or never ran says so (the gate does not cache those).
-        if outcome.timedOut { throw Self.tooLong }
-        guard let exit = outcome.exitCode else { throw Self.couldNotRun }
-        guard exit == 0, let output = EngineFiles.readNoFollow(outDir.appending(path: Self.membersName), under: outDir, limit: limits.bytes + 1)
-        else { throw ArchiveReadError.unreadable }
-        guard output.count <= limits.bytes else { throw ArchiveReadError.expands }
-        // Exactly what the central directory declares, member by member: a member unzip could not fully decode, or bytes
-        // that belong to another member, never pass (sizes, then each piece's CRC-32).
-        guard output.count == expected else { throw ArchiveReadError.unreadable }
+        guard chosen.reduce(0, { $0 + $1.uncompressedSize }) <= limits.bytes else { throw ArchiveReadError.expands }
+        let place: Place
+        do { place = try Place.resolved(archive, kind: .file) } catch { throw ArchiveReadError.unreadable }
+        // One call per batch of names (a request is at most 64 KiB: the names of one stay within `maxNameTotal`).
+        var batches: [[String]] = [], batch: [String] = [], batchBytes = 0, seen = Set<String>()
+        for name in chosen.map(\.name) where seen.insert(name).inserted {
+            if !batch.isEmpty, batchBytes + name.utf8.count > ExtractTextOp.maxNameTotal { batches.append(batch); batch = []; batchBytes = 0 }
+            batch.append(name); batchBytes += name.utf8.count
+        }
+        if !batch.isEmpty { batches.append(batch) }
+        let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
         var result: [(name: String, data: Data)] = []
-        var at = output.startIndex
-        for entry in chosen {
-            let piece = output[at..<(at + entry.uncompressedSize)]
-            guard EmbeddedContent.crc32(ArraySlice(piece)) == entry.crc else { throw ArchiveReadError.unreadable }
-            result.append((entry.name, Data(piece)))
-            at += entry.uncompressedSize
+        for names in batches {
+            let expected = chosen.filter { names.contains($0.name) }
+            let args = ExtractTextArgs(held: place.resolvedPath, kind: "archive", ext: "zip", members: names, maxBytes: limits.bytes)
+            let read: [String]?, files: [(file: HelperOutFile, bytes: Data)]
+            do throws(HelperError) {
+                let reply: HelperReply<ExtractTextResult> = try helper.runBlocking(.extractText, args: args, principals: engine,
+                                                                                    places: HelperTargets(targets: [place]), network: .none)
+                defer { reply.finish() }
+                guard reply.files.count == expected.count else { throw HelperError.failed("the helper listed other files than the members") }
+                read = reply.result.members
+                var bytes: [(file: HelperOutFile, bytes: Data)] = []
+                for file in reply.files { bytes.append((file, try reply.read(file, limit: limits.bytes))) }
+                files = bytes
+            } catch {
+                throw Self.memberError(error)
+            }
+            // Exactly the entries asked for, in archive order, each with the size and CRC-32 the directory declares.
+            guard read == expected.map(\.name) else { throw ArchiveReadError.unreadable }
+            for (i, entry) in expected.enumerated() {
+                guard let got = files.first(where: { $0.file.name == "m\(i)" }), got.bytes.count == entry.uncompressedSize,
+                      EmbeddedContent.crc32(ArraySlice(got.bytes)) == entry.crc else { throw ArchiveReadError.unreadable }
+                result.append((entry.name, got.bytes))
+            }
         }
         return result
+    }
+
+    /// A members read's helper error as C2a's secret-scan texts: the op's refusals as theirs; a helper that could not run
+    /// (none, busy) as `couldNotRun` and one out of time as `tooLong` (neither is cached: they may pass later).
+    static func memberError(_ error: HelperError) -> ArchiveReadError {
+        switch error {
+        case .refused(let r) where r.code == ExtractTextOp.expands: return .expands
+        case .refused(let r) where r.code == ExtractTextOp.unsafe: return .unsafe
+        case .refused(let r) where r.code == ExtractTextOp.tooLong: return tooLong
+        case .timedOut: return tooLong
+        case .unavailable, .busy: return couldNotRun
+        case .refused, .failed: return .unreadable
+        }
     }
 
     /// A member name `unzip` can be asked for literally: `[A-Za-z0-9._/-[]]` only, no empty, `.` or `..` component, not

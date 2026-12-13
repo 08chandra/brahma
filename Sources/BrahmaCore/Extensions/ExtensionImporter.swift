@@ -61,10 +61,11 @@ public enum ExtensionImporter {
 
     /// Stages `source` under the limits and decomposes it. `userHome` is the owner's home for the plugin-cache import (the
     /// account's home by default); `environment` is the process environment (an agent turn, `BRAHMA_AGENT_ID`, may never
-    /// import from the owner's Claude Code); `sandbox` runs `unzip` for a zip source.
+    /// import from the owner's Claude Code); `helper` reads a zip source's members (Plan S Task S12b: `extractText`; without one a
+    /// zip source is refused).
     public static func stage(source: ExtensionSource, paths: BrahmaPaths, userHome: URL? = nil,
                              environment: [String: String] = ProcessInfo.processInfo.environment,
-                             sandbox: any SandboxedRunner,
+                             helper: HelperClient?,
                              labArchive: ((_ agentId: String, _ path: String, _ commit: String, _ into: URL) throws -> Void)? = nil) async throws -> StagedExtension {
         let staging = paths.extensionsDir.staging
         try BrahmaPaths.ensurePrivateDirectory(paths.extensionsDir.root)
@@ -72,7 +73,7 @@ public enum ExtensionImporter {
         let dir = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
-            return try await stage(source: source, into: dir, paths: paths, userHome: userHome, environment: environment, sandbox: sandbox, labArchive: labArchive)
+            return try await stage(source: source, into: dir, paths: paths, userHome: userHome, environment: environment, helper: helper, labArchive: labArchive)
         } catch {
             try? FileManager.default.removeItem(at: dir)
             throw error
@@ -80,7 +81,7 @@ public enum ExtensionImporter {
     }
 
     private static func stage(source: ExtensionSource, into dir: URL, paths: BrahmaPaths, userHome: URL?, environment: [String: String],
-                              sandbox: any SandboxedRunner, labArchive: ((String, String, String, URL) throws -> Void)?) async throws -> StagedExtension {
+                              helper: HelperClient?, labArchive: ((String, String, String, URL) throws -> Void)?) async throws -> StagedExtension {
         var notices: [String] = []
         let facts: ExtensionSourceFacts
         var bare = false
@@ -99,7 +100,7 @@ public enum ExtensionImporter {
             _ = try copyTree(from: url, to: dir.appending(path: ".skill"))
             facts = ExtensionSourceFacts(publisher: ExtensionPublisher.local, sourceType: "bareSkill", sourceUrl: url.path, sourceSha: nil)
         case .zip(let url):
-            let unzipped = try await extractZip(url, under: dir, sandbox: sandbox)
+            let unzipped = try await extractZip(url, under: dir, helper: helper)
             // One top-level folder (the package) or the package files themselves.
             let entries = try FileManager.default.contentsOfDirectory(atPath: unzipped.path).filter { $0 != "__MACOSX" }
             let root = entries.count == 1 && SandboxPath.kind(unzipped.appending(path: entries[0]).path) == .directory
@@ -251,12 +252,13 @@ public enum ExtensionImporter {
     /// Inventories the archive (its central directory, never the entry data) and refuses more than `maxFiles` entries, more than
     /// `maxBytes` declared uncompressed, a compression ratio over `ZipLimits.maxRatio`, a symlink entry, an absolute name, a `..`
     /// component, an unsafe name, a duplicate name or zip64. Final wave B1, controller Ruling 39: no shell pipeline ever runs
-    /// over the archive. The members come out of `SandboxedUnzipReader` (unzip itself, no shell, no `head`, confined to unzip
-    /// under the deny-default profile, no network, its output capped at `maxBytes` and checked member by member against the
-    /// central directory's sizes and CRC-32s), at most `ArchiveLimits.maxMembers` per run; the engine writes them under the
+    /// over the archive. The members come out of `SandboxedUnzipReader` (Plan S Task S12b: read in the helper, `extractText`:
+    /// one `unzip -p`, no shell, under the helper's sandbox, no network, at most `maxBytes`, each member checked against the
+    /// central directory's size and CRC-32 there and again in the engine), at most `ArchiveLimits.maxMembers` per call; the
+    /// engine writes them under the
     /// returned directory itself. A file name the reader can't ask for literally (`SandboxedUnzipReader.isPlain`) refuses the
     /// archive. What came out is checked against the limits again by `copyTree`.
-    static func extractZip(_ zip: URL, under dir: URL, sandbox: any SandboxedRunner) async throws -> URL {
+    static func extractZip(_ zip: URL, under dir: URL, helper: HelperClient?) async throws -> URL {
         var st = stat()
         guard stat(zip.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw ExtensionError.message("\(zip.path) is not a file") }
         guard st.st_size <= ExtensionLimits.maxBytes else { throw ExtensionError.message("the zip is larger than \(ExtensionLimits.maxBytes) bytes") }
@@ -304,17 +306,18 @@ public enum ExtensionImporter {
             }
             wanted.append(e)
         }
+        guard let helper else { throw ExtensionError.message("zip archives can't be extracted on this machine (no helper); import the folder instead") }
         let unzipped = dir.appending(path: ".unzip", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: unzipped, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
             let scratchRoot = dir.appending(path: ".zipread", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: scratchRoot) }
-            let reader = SandboxedUnzipReader(runner: sandbox, scratch: {
+            let reader = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: {
                 let d = scratchRoot.appending(path: UUID().uuidString, directoryHint: .isDirectory)
                 try FileManager.default.createDirectory(at: d, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 return d
-            })
+            }, helper: helper)
             let limits = ArchiveLimits(bytes: ExtensionLimits.maxBytes, ratio: Double(ZipLimits.maxRatio))
             for d in directories {
                 try FileManager.default.createDirectory(at: unzipped.appending(path: d, directoryHint: .isDirectory), withIntermediateDirectories: true,

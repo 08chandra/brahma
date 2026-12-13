@@ -60,7 +60,7 @@
     "Sources/BrahmaSafety/Archive/ZipArchive.swift" : 2,
     "Sources/BrahmaSafety/Helper/HelperBinary.swift" : 2,
     "Sources/BrahmaSafety/Helper/HelperClient.swift" : 5,
-    "Sources/BrahmaSafety/Helper/Ops/ExtractTextOp.swift" : 2,
+    "Sources/BrahmaSafety/Helper/Ops/ExtractTextOp.swift" : 4,
     "Sources/BrahmaSafety/Helper/Ops/HTTPSProbeOp.swift" : 4,
     "Sources/BrahmaSafety/Helper/Ops/SelftestOp.swift" : 3,
     "Sources/BrahmaSafety/Helper/Ops/StageCopyOp.swift" : 25,
@@ -332,7 +332,7 @@
     "Sources/BrahmaCore/Refs/Purge.swift" : 3,
     "Sources/BrahmaCore/Refs/RefResolver.swift" : 1,
     "Sources/BrahmaCore/Refs/SandboxedPDFReader.swift" : 7,
-    "Sources/BrahmaCore/Refs/TextExtract.swift" : 3,
+    "Sources/BrahmaCore/Refs/TextExtract.swift" : 1,
     "Sources/BrahmaCore/Refs/Vault.swift" : 1,
     "Sources/BrahmaCore/Release/ReleaseExecutor.swift" : 1,
     "Sources/BrahmaCore/Release/UploadStager.swift" : 1,
@@ -388,8 +388,7 @@
 
   },
   "sandboxPolicy" : {
-    "Sources/BrahmaCore/Refs/TextExtract.swift" : 1,
-    "Sources/BrahmaSafety/Policy/SandboxPolicyFactory.swift" : 14
+    "Sources/BrahmaSafety/Policy/SandboxPolicyFactory.swift" : 12
   },
   "spawn" : {
     "Sources/BrahmaCore/Sandbox/ClaudeSettings.swift" : 2,
