@@ -54,7 +54,7 @@ public final class GatewayServer: @unchecked Sendable {
     // MARK: Listening
 
     /// Binds `127.0.0.1:<ephemeral>` and starts the accept loop on a dedicated thread; returns the port. Idempotent while
-    /// running; a stopped server does not start again.
+    /// running; a stopped server does not start again. The port is in `EngineListeners` while the accept loop runs.
     public func start() throws(LoopbackListenerError) -> UInt16 {
         lock.lock()
         defer { lock.unlock() }
@@ -69,6 +69,9 @@ public final class GatewayServer: @unchecked Sendable {
         }
         listener = bound
         accepting = true
+        // Ruling S9-R1: no preview may name or reach the gateway. Dropped by the accept loop as it ends (on `stop` or on its
+        // own), so every path that registered also unregisters; a failed start above never registered.
+        EngineListeners.register(bound.port)
         let thread = Thread { [self] in acceptLoop(bound.fd) }
         thread.name = "brahma-gateway-accept"
         thread.start()
@@ -139,7 +142,11 @@ public final class GatewayServer: @unchecked Sendable {
             }
         }
         if ownsDescriptor { _ = closeSocket(fd) }
-        lock.withLock { accepting = false; listener = nil }
+        let port: UInt16? = lock.withLock {
+            defer { accepting = false; listener = nil }
+            return listener?.port
+        }
+        if let port { EngineListeners.unregister(port) }
         acceptDone.signal()
     }
 
