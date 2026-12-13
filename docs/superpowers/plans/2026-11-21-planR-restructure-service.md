@@ -20,6 +20,25 @@
 | 10 | Housekeeping: the spec path now points at this repo; the toolchain is Swift 6.4.2; `brahma-pdf` joins the non-portable exemptions; the commit trailer is `Co-Authored-By` only; `DirectoryListing` is dropped from Foundation (it is already in BrahmaSafety); the `Exports.swift` re-export is kept; P's `"vP-change-topics"` registers after `registerPlanS`. | drift 1–4, 9, 10, 32 |
 | 11 | **Scan caveat.** At least 5 of the 133 edges are false positives: a nested type of the same name in the referencing file (`Milestone`, `RoutedTarget`, `Candidate` ×2, `MCPServer`). Task 0b's scan skips shadowed names, and the compiler is the final judge. | checked against the tree for this revision |
 
+**Rev 3, 2026-12-13, after plan review (verdict: needs revision, targeted).** Graph B and R-R1 stand. The 14 review edits are applied, and two of them are controller rulings.
+
+| # | What changed | Where |
+|---|---|---|
+| 1 | Task 1b now covers the two edges it missed (`CollabToolBudget`, `ModelProbeGate`), plus `SourceTreeError` and the `DevReleaseScenario.tokenSecret` use in `DevHost.swift`, which the re-scan found. `ShellPrefix.MCPServer` is recorded as a false positive. **The re-scan on f1c9b943 finds 26 upward edges under graph B before Task 1b and 0 after it**, so graph B is acyclic at type level. | Task 1b |
+| 2 | `TurnEnd` goes to Domain (`Turns/`), not Model, because it carries `TurnResult` and `InfraInput`. `PlanTier` moves down to Model, because `UltraCaps.of(PlanTier)` needs it. | Task 1b |
+| 3 | `OwnerShellGuard` stays in Domain: it uses `Store.flat`, `TurnContainment` and `MCPConfig`. Only `isTurnEnvironment` and the three variable names move down, as Foundation's `TurnEnvironment`. | Tasks 1b, 2, File Structure |
+| 4 | Each move task now does its own test wiring: new `@testable import`s in the 469 test files, plus the test-target dependencies. | "Test wiring" section; Tasks 2, 5, 6, 12, 14, 17 |
+| 5 | `BrahmaServiceTests` is created in Task 14 and `BrahmaCLITests` in Task 17. The 20 test files that use `Bundle.module` get a support accessor. | Tasks 12, 14, 17 |
+| 6 | **Controller ruling: gates are descriptive in R.** Behaviour is kept by the order pin and the existing guards. Nothing newly gates `ensureHandbookSkeleton`. `.secrets` means `store.secretsHeld`. | Task 9 |
+| 7 | The order pin now covers sub-steps (`blocking`, `info`, `infraCooldown`, `ready`, `mergingHolders`, `canary.watch`, `canary.held`). `TickContext` carries them, and the canary vs. modelProbe order around `heldAgentIds` is pinned. | Task 9 |
+| 8 | Concurrency rules: the 24 `nonisolated let`s stay on the actor; the detached gate and taint-retry tasks capture only Sendable inputs; `performTurn` stays a `nonisolated` method on the actor. | Tasks 9–11 |
+| 9 | `EngineSuspension` moves to BrahmaEngineClient, with a new Domain → EngineClient edge. The client is synchronous, with request timeouts. | Tasks 14, 16 |
+| 10 | **Controller ruling: fix, don't pin.** `shutdown` cancels and awaits `gateTask` and `taintRetryTask` before the Store closes, with a test. The `upgradePending` hook is named `Orchestrator.setServiceHold(_:)`. Exit 75 counts as clean. Clearing `crashLoop` is defined. | Tasks 9, 15, 16 |
+| 11 | `brahma engine serve [--unmanaged]` is added. The CLI goldens are captured in Task 1. The extra `engine` line in `brahma --help` is accepted as additive. | Tasks 1, 17 |
+| 12 | The canary probe test uses a listener that writes a token, plus an unsandboxed control run, so it cannot pass vacuously. | Task 18 |
+| 13 | `fchmodat` on the socket path. `BuildStamp` is passed in from each executable. | Task 14 |
+| 14 | Owner spike 2 now runs before Task 14. Spike 3's fallback names the existing signal: `Store.ownerLoadSecrets` bumps `secret.updatedAt`, which changes `secretsVersion()`, which the engine's `reloadSecretsIfDue` already watches. | Owner items |
+
 Old task numbers are kept, so the inventory's "Task N" references still hold. The execution order is **0 → 0b → 1 → 1b → 2 → 3 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17 → 18 → 19 → 20**. Task 4 only runs inside Task 13b, or right after 1b if the controller picks graph A.
 
 ---
@@ -49,8 +68,8 @@ Old task numbers are kept, so the inventory's "Task N" references still hold. Th
 
 | Item | What | Gates |
 |---|---|---|
-| **Owner spike 2**: `claude -p` under launchd | inv "Spikes, Step 2" (script there). An auth error blocks spec §6.4.11 item 5. | **Task 15 Step 3** (implementation) and everything after it. Tasks 14 and 15 Steps 1–2 (tests against a fake runner) may proceed. |
-| **Owner spike 3**: Keychain dialog from a LaunchAgent | inv "Spikes, Step 3". | **Task 19's secrets steps**, and the direction of Task 14's `LoadSecrets` message. If it fails, `LoadSecrets` stays app-side: an in-app Keychain read, then a DB signal. Task 14 keeps the message type either way. |
+| **Owner spike 2**: `claude -p` under launchd | inv "Spikes, Step 2" (script there). An auth error blocks spec §6.4.11 item 5, and with it the whole service half. | **Must run before Task 14.** Tasks 14–20 do not start until it is recorded. |
+| **Owner spike 3**: Keychain dialog from a LaunchAgent | inv "Spikes, Step 3". | **Task 19's secrets steps.** If it fails, the fallback uses the **existing signal, with no migration**. The app keeps its in-app interactive read, `Store.ownerLoadSecrets(vault:)` (`AppModel+Secrets.swift:15`), which rewrites the `secret` rows' `updatedAt`. That changes `Store.secretsVersion()` (`"<count>:<max(updatedAt)>"`, `Store+Secrets.swift:595`), which the engine's `reloadSecretsIfDue` (`Orchestrator.swift:1077`) already polls every tick. The service then retries its non-interactive reload with no IPC. Task 14 keeps the `LoadSecrets` message type either way. |
 | **Ruling R-R1**: socket deny in `SeatbeltProfile.render` | See Task 18. | **Task 18.** |
 | **Decision O-3**: service lines in `brahma doctor`/`brahma status` | Frozen CLI output means rev 1's four doctor lines and one status line move to `brahma engine status`. The owner may still ask for them in `doctor`/`status`. | Task 17 (only if the owner wants them) |
 | **Graph choice** (controller, with the owner) | B (recommended) vs A (spec) vs C. See "Target graph". | Task 1b's scope, and Tasks 2–6 |
@@ -139,22 +158,33 @@ At least 5 of them are false positives (rev log 11). Three hubs dominate:
 
 ```
 BrahmaSafety                          (S kernel; unchanged)
-  ↑ BrahmaFoundation                  Util/, Platform/, Paths.swift, TerminalText.swift, EngineLock (was OrchestratorLock), OwnerShellGuard.swift
+  ↑ BrahmaFoundation                  Util/, Platform/, Paths.swift, TerminalText.swift, EngineLock (was OrchestratorLock), TurnEnvironment, StoppedByOwner
   ↑ BrahmaModel                       Model/ + Task 1b's pulled-down values (+ GRDB)
-  ↑ BrahmaGit                         Git/ + Refs/SafeGit.swift + WorktreeStatusSubject   (no Store, no Merge)
+  ↑ BrahmaGit                         Git/ + Refs/SafeGit.swift + WorktreeStatusSubject + SourceTreeGuard/SourceTreeError   (no Store, no Merge)
   ↑ BrahmaDomain                      Store/ (all 72 files, Migrations*), every feature dir, Merge/, PR/, Engine/, Scheduler/, Verify/,
                                       Runtime/, Gateway/, Billing/, Sandbox/, Safety/ (left by S), Principal/, Measure/, Outcomes/, … (+ GRDB)
   ↑ BrahmaAgentTools                  MCP/
   ↑ BrahmaEngine                      Orchestrator.swift, Tick/, Turns/TurnLauncher.swift
   ↑ BrahmaCore (umbrella)             Exports.swift/Umbrella.swift (@_exported), nothing else
-BrahmaEngineClient → BrahmaSafety, BrahmaFoundation, BrahmaModel
+BrahmaEngineClient → BrahmaSafety, BrahmaFoundation, BrahmaModel     (holds EngineSuspension, Task 16)
+BrahmaDomain       → BrahmaEngineClient                                (rev 3: the lock sites call EngineSuspension; acyclic, client is below Domain)
 BrahmaService      → BrahmaCore, BrahmaEngineClient
 BrahmaKeychain     → BrahmaCore (lowered to Foundation+Model only if it compiles unchanged)
 BrahmaAppModel     → BrahmaCore, BrahmaKeychain, BrahmaEngineClient, BrahmaService;  BrahmaMapKit → BrahmaAppModel
 brahma (CLI)       → BrahmaCore, BrahmaEngineClient, BrahmaService;  brahma-helper → BrahmaSafety only
 ```
 
-Graph B needs **≈ 24 type cuts, plus `Orchestrator` statics in 8 files** (Task 1b's list). That is close to the spec's original budget. Why B:
+**Graph B needs 26 cuts, and none remain after Task 1b (rev 3 re-scan, f1c9b943).** The re-scan uses inv (d)'s method with two corrections: it skips names the referencing file shadows with a nested declaration, and it skips `.`-qualified members. Before 1b, graph B has **26** upward type edges:
+
+| Pair | Edges |
+|---|---|
+| Foundation→Domain | 1 |
+| Model→Domain | 7 |
+| Git→Domain | 6 |
+| Domain→AgentTools | 4 |
+| Domain→Engine | 8 |
+
+After the 1b list is simulated declaration by declaration (each moved block carries its own references), **0 remain**, so the graph is acyclic at type level. Task 0b re-runs the scan on the post-O `main`. The scan does not see free functions or method calls, so the compiler is the final judge in Tasks 2–6. That is close to the spec's original budget. Why B:
 1. **It keeps the boundaries R needs.**
    - The engine boundary: Domain cannot call the Orchestrator. Tasks 9–11 and the service rely on it.
    - The agent-facing boundary: `MCP/` sits above the domain, matching the lint's `agentFacing` scope.
@@ -184,9 +214,9 @@ Graph B needs **≈ 24 type cuts, plus `Orchestrator` statics in 8 files** (Task
      - an older binary on a newer DB refuses with today's `StoreError.newerSchema(unknown:)` before any write, and the service shows it as `failed("database is newer than this engine (build X)")`;
      - drained turns are recorded as interrupted, never lost.
    - Tests: Task 16 `ServiceUpgradeTests.drainThenExit75` and `olderEngineRefusesNewerSchema`.
-5. **A tick-order or gating drift hidden in the participant extraction, or a safety lint that silently stops covering moved code.** Examples: memory ingest running under the owner's stop; the canary hold computed after admission; `gate` moved out from between ingest and the handbook; `measure` gated by the stop; `gateTask`/`taintRetryTask` suddenly cancelled in `shutdown`.
-   - Expected: identical order, gates and task-slot sets.
-   - Tests: Task 9 `TickOrderTests.orderIsPinned`, `TickGatesTests.gatesMatchToday` and `TaskRegistryTests.slotSetsPinned`. Every Task 10–11 commit runs the full `OrchestratorTests`. Task 1 adds `SafetyLintRootsTests.coversEveryCoreTarget` and `baselineKeysRenamedNotDropped`.
+5. **A tick-order or gating drift hidden in the participant extraction, or a safety lint that silently stops covering moved code.** Examples: memory ingest running under the owner's stop; the canary hold computed after admission; `ready` read after the canary; `gate` moved out from between ingest and the handbook; `measure` gated by the stop; a new gate on `ensureHandbookSkeleton`.
+   - Expected: identical order (including sub-steps) and identical guards. The only intended change is the ruled fix that `shutdown` now awaits `gateTask` and `taintRetryTask`.
+   - Tests: Task 9 `TickOrderTests.orderIsPinned`, `TickGatesTests.gatesMatchToday`, `TaskRegistryTests.slotSetsPinned` and `ShutdownTests.gateAndTaintRetryAwaitedBeforeStoreClose`. Every Task 10–11 commit runs the full `OrchestratorTests`. Task 1 adds `SafetyLintRootsTests.coversEveryCoreTarget` and `baselineKeysRenamedNotDropped`.
 
 ---
 
@@ -195,18 +225,20 @@ Graph B needs **≈ 24 type cuts, plus `Orchestrator` statics in 8 files** (Task
 ```
 Package.swift                                   targets per "Target graph"; BrahmaCore becomes the umbrella
 Sources/BrahmaFoundation/   (moved) Util/{Blocking,EngineGitGuard,OwnerKey,StableHash}.swift, Platform/Quarantine.swift, Paths.swift,
-                            TerminalText.swift, OrchestratorLock.swift→EngineLock.swift, Safety/OwnerShellGuard.swift (+ Task 1b items)
+                            TerminalText.swift, OrchestratorLock.swift→EngineLock.swift; new (Task 1b) TurnEnvironment.swift, StoppedByOwner.swift
+                            (OwnerShellGuard.swift stays in Domain: it uses Store.flat)
 Sources/BrahmaModel/        (moved) Model/* + Task 1b's pulled-down values (one file per type)
 Sources/BrahmaSafety/       Plan S's target. R adds Net/LocalSocket.swift (Task 14); Sandbox/SeatbeltProfile.swift only under R-R1 (Task 18)
 Sources/BrahmaGit/          Git/* (GitWorkspace split: GitCommandRunner, GitWorktrees, GitQueries + existing +Containment,
-                            +HelperCommit, GitCommand+Bounded, RepositoryGate), SafeGit.swift, WorktreeStatusSubject.swift
+                            +HelperCommit, GitCommand+Bounded, RepositoryGate), SafeGit.swift, WorktreeStatusSubject.swift, SourceTreeGuard.swift
 Sources/BrahmaDomain/       Store/ (72 files incl. Migrations*), every other BrahmaCore dir except MCP/ and Orchestrator*;
                             new Store/CompanyScope.swift, Inbox/AskService.swift, Verify/CheckBaseline.swift, Sandbox/SandboxEnvironment.swift
 Sources/BrahmaAgentTools/   MCP/*
 Sources/BrahmaEngine/       Orchestrator.swift, Tick/*.swift (participants), Tick/{TickParticipant,TickContext,TaskRegistry}.swift,
                             Turns/TurnLauncher.swift, the Orchestrator-only extensions moved out of Domain (ExtensionTry.run's engine half)
 Sources/BrahmaCore/         Exports.swift (@_exported import of every layer, BrahmaSafety kept)
-Sources/BrahmaEngineClient/ Wire/{Envelope,Messages,Framing}.swift EngineClient.swift EngineStatusReport.swift BuildStamp.swift OwnerProof.swift
+Sources/BrahmaEngineClient/ Wire/{Envelope,Messages,Framing}.swift EngineClient.swift SyncEngineClient.swift EngineSuspension.swift
+                            EngineStatusReport.swift BuildStamp.swift (no `current`; executables pass theirs) OwnerProof.swift
 Sources/BrahmaService/      EngineService.swift ServiceState.swift ServiceLocks.swift IPCServer.swift PeerAuth.swift CrashLoopGuard.swift ServiceLog.swift
                             Suspension.swift UpgradeDrain.swift ToolEnvironment.swift (ToolLocator + EngineSetup.resolveTools moved here)
                             Install/{ServiceInstaller,LaunchAgentPlist,Launchctl,UnmanagedLauncher}.swift
@@ -216,7 +248,8 @@ Sources/BrahmaAppModel/Engine/EngineConnection.swift (replaces EngineHost.swift;
                             modified AppModel.swift AppModel+Secrets.swift AppModel+Work.swift MenuBar/MenuBarSummary.swift
 Sources/BrahmaApp/          modified AppDelegate.swift (EngineSetup moves out) Harness.swift Views/EngineBanner.swift Views/MenuBarContent.swift;
                             new Views/EngineSettingsPanel.swift
-Tests/BrahmaTestSupport/    TestSupport GitFixture FakeSandbox ManualClock TestScratch MovedPaths FakeLaunchctl FakeEngineClient Fixtures/
+Tests/BrahmaTestSupport/    TestSupport GitFixture FakeSandbox ManualClock TestScratch MovedPaths FakeLaunchctl FakeEngineClient
+                            TestFixtures.swift (the Bundle.module accessor) Fixtures/
 Tests/{BrahmaGitTests,BrahmaDomainTests,BrahmaAgentToolsTests,BrahmaEngineTests,BrahmaServiceTests,BrahmaCLITests,BrahmaGuardTests}/  (Task 12)
 Tests/BrahmaGuardTests/     ModuleGraphTests PublicSurfaceTests GuardAllowlistTests ServiceGuardTests SafetyLintRootsTests (+ moved static guards)
 .superpowers/sdd/planR/scripts/   depscan + tick/slot/lock/guard counters (ledger tooling, Task 0b)
@@ -248,8 +281,8 @@ Sizes are in implementer-days on Opus under subagent-driven execution: S ≤ 0.5
 | 11 | Participants 17–28 and `TurnLauncher` | L | |
 | 12 | Test targets and `BrahmaTestSupport` | L | 404 files |
 | 13 | Optional splits, measure first (13a domain split, 13b Store target) | M (+L each if its gate passes) | |
-| 14 | `BrahmaEngineClient` + `LocalSocket` | M | kernel review |
-| 15 | `BrahmaService` | L | **Owner spike 2 before Step 3** |
+| 14 | `BrahmaEngineClient` + `LocalSocket` | M | **Owner spike 2 recorded before Task 14**; kernel review |
+| 15 | `BrahmaService` | L | |
 | 16 | Suspend/resume, upgrade drain, schema mapping, kill switch | L | |
 | 17 | Installer and the `brahma engine` CLI group | M | Decision O-3 only if the owner wants doctor/status lines |
 | 18 | Socket deny and canary probe | S | **Ruling R-R1 before Task 18** |
@@ -259,6 +292,24 @@ Sizes are in implementer-days on Opus under subagent-driven execution: S ≤ 0.5
 Total: about 22–27 implementer-days plus review rounds, or roughly 5–6 calendar weeks at the owner's pacing. Rev 1 estimated 9–12 days on a codebase half this size.
 
 ---
+
+## Test wiring for every move task (Tasks 1b, 2, 5, 6, 12, and new targets in 14–17)
+
+Today **469** test files use `@testable import BrahmaCore`: BrahmaCoreTests, BrahmaAppModelTests and BrahmaMapKitTests. `@testable import` of the umbrella does **not** expose the `internal` declarations of the modules it re-exports. `package` declarations are visible to every target in the package, including tests, but `internal` ones are not. So **each task that creates a target does all of the following in the same task (and in the same commit as the move):**
+
+1. **`Package.swift`.** Add the new target to the `dependencies` of every test target whose files reference it. Until Task 12 that means `BrahmaCoreTests`, and also `BrahmaAppModelTests`/`BrahmaMapKitTests` if `grep` shows they use it. SwiftPM debug builds already enable testability, so no flag is needed.
+2. **Imports.** Run `scripts/add-testable-import.sh <Target>` (written in Task 2, kept for P). It is an idempotent text edit with no other change to the file. For each test file containing `@testable import BrahmaCore`, it inserts `@testable import <Target>` on the next line, keeping the block sorted. It adds the import to **every** such file rather than guessing usage: an unused `@testable import` costs nothing and does not warn.
+3. **Access.** Run the build, and change `internal` → `package` only where a *source* target needs it (Global Constraint). A test's need for an `internal` name is met by step 2, never by widening access.
+4. **Fixtures.** Fixtures stay in `BrahmaCoreTests/Fixtures` (`Bundle.module`) until Task 12 moves them (see Task 12).
+5. **Checks.** Run the full suite and check that the test count is unchanged. Record the count in the commit body.
+
+New test targets are created by the task that first needs them:
+- `BrahmaTestSupport` (with `MovedPaths` only) in **Task 1**;
+- `BrahmaGitTests`, `BrahmaDomainTests`, `BrahmaAgentToolsTests`, `BrahmaEngineTests` and `BrahmaGuardTests` in **Task 12** (the split);
+- `BrahmaServiceTests` in **Task 14** (with `WireTests`);
+- `BrahmaCLITests` in **Task 17**, which also moves the CLI tests and `CLIOutputFreezeTests` out of `BrahmaCoreTests`.
+
+Each new test target depends on `BrahmaTestSupport` plus the targets it tests.
 
 ### Task 0: Inventory and spikes — DONE (5f55b207)
 
@@ -297,7 +348,8 @@ The results are in `.superpowers/sdd/planR/inventory.md`: tables (a)–(f), the 
 ### Task 1: Guard rails before any move
 
 **Files:**
-- Create: `Tests/BrahmaCoreTests/{ModuleGraphTests,PublicSurfaceTests,GuardAllowlistTests,SafetyLintRootsTests}.swift`, `Support/MovedPaths.swift`, `Fixtures/public-surface.txt`, `Fixtures/module-graph.json`
+- Create: `Tests/BrahmaCoreTests/{ModuleGraphTests,PublicSurfaceTests,GuardAllowlistTests,SafetyLintRootsTests}.swift`, `Fixtures/public-surface.txt`, `Fixtures/module-graph.json`
+- Create: the `BrahmaTestSupport` library target with only `Tests/BrahmaTestSupport/MovedPaths.swift` (no dependencies). `BrahmaCoreTests` and `BrahmaAppModelTests` depend on it.
 - Modify: the **34** path-pinning test files from inv (f), so that they read `Sources/BrahmaCore|brahma` paths through `MovedPaths.current(_:)`:
   - 29 in BrahmaCoreTests: `ClaudeBuildHoldTests`, `DiffCommentTests`, `EmergencyStopTests`, `EngineGateTests`, `EngineGitGuardTests`, `EngineRequestTests`, `ExtensionImporterTests`, `FileVouchTests`, `GatewayEgressLintTests`, `GatewayFailOpenLintTests`, `HelperClientTests`, `MainGuardTests`, `Measure/{MainAcceptanceRecordTests,MeasureLintTests,MeasureStepTests}`, `MigrationFreezeTests`, `ModelProbeStepTests`, `NoKeychainTests`, `Outcomes/{MigrationVOTests,NoNetworkInOutcomesTests,OwnerClientRoleTests,OwnerToolsLintTests}`, `PR/X8MigrationLiteralsTests`, `RestoreTests`, `RuntimeIdLintTests`, `SafetyLintTests`, `SecretTests`, `ShortSecretTests`, `ToolOutputTests`;
   - 5 in BrahmaAppModelTests: `DisplayLintTests`, `FinalFixWave2GTests`, `FinalFixWaveGTests`, `FinalWaveB6Tests`, `OwnerPrincipalTests`.
@@ -335,6 +387,17 @@ The results are in `.superpowers/sdd/planR/inventory.md`: tables (a)–(f), the 
   - `scopesFollowMoves`: every scope or exemption path in `SafetyLint` resolves to an existing file or directory after `MovedPaths`.
 
   Make `SafetyLint.scanned` computed from the `dump-package` targets. Run it. Expected: PASS.
+- [ ] **Step 4c: Capture the CLI goldens now, before any code moves.** Write `Tests/BrahmaCoreTests/CLIOutputFreezeTests.swift`; Task 12 moves it to `BrahmaCLITests`.
+  - Run the **built `brahma` binary** through the existing `BuiltProducts` helper. Record the stdout, stderr and exit code of a fixed command set, on a fixture `BRAHMA_HOME` with an injected environment and fake tools on `PATH`. The set is:
+    - `brahma --help`;
+    - every subcommand's `--help`;
+    - `brahma run --help`;
+    - `brahma doctor` (fake tools);
+    - `brahma status`;
+    - `brahma stop` / `resume`;
+    - `brahma inbox list` and `brahma item list` on the fixture company.
+  - Store them under `Fixtures/cli-golden/`.
+  - The goldens are byte-exact. The only accepted later diff is **additive**: Task 17's new `engine` line in `brahma --help`'s subcommand list, which the controller has accepted. Task 17 updates that one golden and records the one-line diff in its commit.
 - [ ] **Step 5: Commit.**
 
 ### Task 1b: Pull value types down (in place, before any target split)
@@ -348,30 +411,29 @@ Everything stays inside `Sources/BrahmaCore`, so each commit builds trivially. T
 - **Commits.** One commit per group below. Each commit passes the full suite and `PublicSurfaceTests`.
 - **Done when** `depscan` (graph B mapping) reports **0 upward edges** and the full suite is green. Paste the scan summary into the last commit body.
 
-**Group 1, → BrahmaFoundation (`Util/` or root):**
+**Group 1, → BrahmaFoundation:**
 
-| Type | From | Used by | Cut |
+| Declaration | From | Used by | Cut |
 |---|---|---|---|
-| `OwnerShellGuard` (with `DataHomeGuard`, `DataHomeError`, `ProcessAncestry` in the same file) | `Safety/OwnerShellGuard.swift` | `Paths.swift`; also Store core | move the whole file, if its body uses only Foundation/Safety names; else invert `Paths.swift`'s use |
+| `OwnerShellGuard.isTurnEnvironment(_:)` and the three turn-variable names (`"BRAHMA_AGENT_ID"`, `TurnContainment.markerVariable` = `"BRAHMA_TURN_MARK"` at `Turns/TurnProcess.swift:19`, `MCPConfig.tokenVariable` = `"BRAHMA_TURN_TOKEN"` at `Turns/ClaudeCommand.swift:97`) | `Safety/OwnerShellGuard.swift:108–113` | `Paths.swift:106–109` | **Decided: partial move.** New `Foundation/TurnEnvironment.swift`: `public enum TurnEnvironment { static let agentVariable, markerVariable, tokenVariable; static let variables; static func isTurn(_ env:) -> Bool }`. `OwnerShellGuard.isTurnEnvironment`, `OwnerShellGuard.turnVariables`, `TurnContainment.markerVariable` and `MCPConfig.tokenVariable` become forwarders, so the values stay single-sourced. `Paths.swift` calls `TurnEnvironment.isTurn`. **`OwnerShellGuard.swift` itself stays in Domain**: it uses `Store.flat` (`:30`, `:58`) and `Store.runningTurnPids`. |
 | `StoppedByOwner` | `Safety/EmergencyStop.swift` | `Git/GitWorkspace.swift`, `Merge/MergeQueue.swift` | move (error value) |
-| `SourceTreeGuard` | `Safety/SourceTreeGuard.swift` | `Git/GitWorkspace+Containment.swift`, `Store.swift` | move the file, if it uses only Foundation/Safety; else move it into `Git/` |
 
-**Group 2, → BrahmaModel (`Model/`)** (Model→Git 2, Model→Domain 5 real, plus values needed by Git, AgentTools and the client):
+**Group 2, → BrahmaModel (`Model/`):**
 
 | Type | From | Used by | Cut |
 |---|---|---|---|
 | `MergeSettings`, `MergeStrategy` | `Merge/Merge.swift` | `Model/Company.swift` | move |
 | `AutonomyPreset` | `Work/Autonomy.swift` | `Model/Company.swift` | move |
 | `LandingMode` | `PR/LandingMode.swift` | `Model/Company.swift` | move (`LandingSwitch` stays in PR/) |
-| `UltraCaps` | `Modes/Ultra.swift` | `Model/Company.swift` | move |
+| `UltraCaps` | `Modes/Ultra.swift:45` | `Model/Company.swift:56` | move. `UltraCaps.of(_ tier: PlanTier)` (`:63`) needs `PlanTier`, so it moves too (next row) |
+| `PlanTier` | `Engine/CompanyClock.swift:10` | `UltraCaps.of`, Billing, Modes, Work | move (a `String` enum, `Codable`/`CaseIterable`; no other references). `PlanTierEffective` stays |
 | `TurnTokenFormat` | `Turns/TurnTokenFormat.swift` | `Model/Gateway/GatewayToken.swift` | move the file |
-| `PackCatalog` | `Org/IndustryPack.swift` | `Model/Agent.swift:110` (`roleWeight`) | **invert**: move the free function `roleWeight(_:)` to `Org/` |
-| `JSONValue` | `MCP/JSONValue.swift` | 13 Domain files, `DevMergeScenario`, and Task 14's `Envelope` | move the file |
+| `PackCatalog` | `Org/IndustryPack.swift` | `Model/Agent.swift:110` (`roleWeight`) | **invert**: move the free function `roleWeight(_:)` to `Org/RoleWeight.swift` |
+| `JSONValue` (with its extensions in the file) | `MCP/JSONValue.swift` | 15 Domain files, and Task 14's `Envelope` | move the file |
 | `ToolError` | `MCP/CompanyTools.swift` | `Store+Secrets.swift`, `DevMergeScenario` | move |
 | `CompanyTools.highRiskTools` | `MCP/CompanyTools.swift` | `Runtime/Claude/ClaudeSettings.swift:175` | move the set to `Model/AgentToolPolicy.swift` (`AgentToolPolicy.highRiskTools`); `CompanyTools.highRiskTools` forwards |
 | `ExtensionLimits` | `Extensions/ExtensionFormat.swift` | `Git/GitWorkspace.swift` | move |
 | `RepoImportError` | `Org/RepoImport.swift` | `Git/GitWorkspace.swift` | move |
-| `TurnEnd` | `Orchestrator.swift:2572` | `Store+Audit`, `Store+Review` | move |
 
 False positives in this group (no cut): `Milestone` is shadowed by `Sprint.Milestone`, and `RoutedTarget` by `TurnGrant.RoutedTarget`.
 
@@ -379,47 +441,70 @@ False positives in this group (no cut): `Milestone` is shadowed by `Sprint.Miles
 
 | Type | From | Used by | Cut |
 |---|---|---|---|
-| `SafeGit` | `Refs/SafeGit.swift` | `Git/GitWorkspace+HelperCommit.swift` | move the file into `Git/`. It is a `gitCommandFiles` entry, so re-key it through `MovedPaths`; the count stays 8. Its own references must already be at or below Git; if not, run the scan and add them to Group 2 |
+| `SafeGit` | `Refs/SafeGit.swift` | `Git/GitWorkspace+HelperCommit.swift` | move the file into `Git/`. It is a `gitCommandFiles` entry: re-key it through `MovedPaths`; the count stays 8 |
 | `WorktreeStatusSubject` | `Refs/WorktreeDiffs.swift` | `Git/GitWorkspace.swift`, `+HelperCommit` | move |
+| `SourceTreeGuard` **and `SourceTreeError`** | `Safety/SourceTreeGuard.swift` (the whole file: the guard throws the error) | `Git/GitWorkspace+Containment.swift`; Store; the Orchestrator's `start()` | move the file to `Git/` |
 | `RepoImport` | `Org/RepoImport.swift` | `Git/GitWorkspace.swift` | **invert**: the `GitWorkspace` members that name `RepoImport` move to `Org/GitWorkspace+RepoImport.swift` |
 
 False positive (no cut): `Candidate` is shadowed in `GitWorkspace.swift:2483`.
 
-**Group 4, Engine-only declarations out of Domain** (Domain→Engine under graph B):
+**Group 4, Domain ↛ AgentTools and Domain ↛ Engine:**
 
 | Declaration | From | Used by | Cut |
 |---|---|---|---|
-| `SandboxEnvironment`, `SandboxRefusal`, `ClaudeTmp` | `Orchestrator+Sandbox.swift` | Access, Gateway, Modes, Runtime, Safety, Sandbox, `Store+Grants`, `ExtensionTry` | move to `Sandbox/SandboxEnvironment.swift` |
+| `CollabToolBudget` (it calls `CompanyTools.allToolSpecs()`, so it cannot go down) | `MCP/CollabTools.swift:6` | `Engine/Doctor.swift:191` (`collabToolsItem(tokens: Int = CollabToolBudget.addedTokens())`) and `:192` (`maxTokens`) | **inject.** `collabToolsItem(tokens:limit:)` loses its default arguments. The doctor's entry point gains `collabTools: (tokens: Int, limit: Int)`. Every caller of the doctor sits above AgentTools (the CLI `DoctorCommand`, the app, the engine, the service) and passes `(CollabToolBudget.addedTokens(), CollabToolBudget.maxTokens)`. The doctor's output is unchanged (pinned by the doctor golden, Task 1 Step 4c) |
+| `ModelProbeGate` | `Orchestrator+ModelProbe.swift:7` | `Engine/EngineGateway.swift:62` (`probeGate(…) -> ModelProbeGate`) | move to `Gateway/ModelProbeGate.swift` (Domain). The Orchestrator methods that take it stay in Engine |
+| `TurnEnd` | `Orchestrator.swift:2572` | `Store+Audit`, `Store+Review` | move to `Turns/TurnEnd.swift` (**Domain, not Model**: its cases carry `TurnResult` and `InfraInput`) |
+| `SandboxEnvironment`, `SandboxRefusal`, `ClaudeTmp` | `Orchestrator+Sandbox.swift` | Access, Gateway, Modes, Runtime, Safety, Sandbox, `Store+Grants`, `ExtensionTry` | move to `Sandbox/` (one file per type) |
 | `CanaryShape` | `Orchestrator+Ultra.swift` | `Runtime/AgentRuntime.swift`, `Safety/SandboxCanary.swift` | move to `Modes/CanaryShape.swift` |
-| `extension Orchestrator { ownerSandboxRunner, ownerSandboxBaseline }` | `Extensions/ExtensionLibrary.swift:660` | `DevReleaseScenario`, CLI | move to a Domain namespace `SandboxBaselines`; `Orchestrator` keeps forwarding statics in BrahmaEngine |
-| `extension Orchestrator { checkRoute, checkBaseline }` | `Sandbox/SandboxedCheckRunner.swift:88, :237` | `ProviderProbe`, `DevReleaseScenario`, `SandboxedCheckRunner` | move to `Verify/CheckBaseline.swift` (`CheckBaseline.make(store:paths:)`, `CheckBaseline.route(…)`), with forwarding statics |
-| `extension Orchestrator { turnProfile … }` and `ExtensionTry.run(…, orchestrator: Orchestrator, …)` | `Extensions/ExtensionTry.swift:90, :161` | CLI/app | move the Orchestrator-taking half to `Sources/BrahmaCore/Orchestrator+ExtensionTry.swift` (becomes BrahmaEngine); the Domain half keeps its value API |
-| `Orchestrator.performCheck` (`SandboxedCheckRunner`, `DevMergeScenario`), `Orchestrator.withheldCheckTail` (`MergeQueue`, `Store+Release`), `Orchestrator.runSmoke`/`recoverSmokes` (`Store+Release`) | `Orchestrator+Checks.swift:75`, `+Release.swift:52, :141` | Domain | `withheldCheckTail` is a `static let` string (`+Checks:8`, used at `MergeQueue:1216` and `Store+Release:310`): move it to `Verify/CheckOutcomeText.swift`, and keep a forwarding `static let` on `Orchestrator`. The `Store+Release` `runSmoke`/`recoverSmokes` hits are doc or member-name collisions (`Store.runSmoke` exists at `:191`): confirm by compile, and change nothing if they are not real references. For `performCheck`, `SandboxedCheckRunner` takes a `@Sendable` closure instead (injection) |
-| `DevMergeScenario`, `DevReleaseScenario` (they construct `Orchestrator(`) | `Merge/`, `Release/` | dev CLI | move both files to BrahmaEngine (`Sources/BrahmaCore/Dev/`, mapped to Engine). They are dev scenarios, not domain |
+| `extension Orchestrator { ownerSandboxRunner, ownerSandboxBaseline }` | `Extensions/ExtensionLibrary.swift:660` | `DevReleaseScenario`, CLI | bodies move to a Domain namespace `SandboxBaselines`; the `extension Orchestrator` forwarders move to Engine |
+| `extension Orchestrator { checkRoute, checkBaseline }` | `Sandbox/SandboxedCheckRunner.swift:88, :237` | `ProviderProbe`, `DevReleaseScenario`, `SandboxedCheckRunner` | bodies move to `Verify/CheckBaseline.swift` (`CheckBaseline.make(store:paths:)`, `CheckBaseline.route(…)`); forwarders move to Engine; Domain callers call `CheckBaseline` |
+| `extension Orchestrator { turnProfile … }` and `ExtensionTry.run(…, orchestrator: Orchestrator, …)` | `Extensions/ExtensionTry.swift:90, :161` | CLI and app | move the Orchestrator-taking half to `Sources/BrahmaCore/Orchestrator+ExtensionTry.swift` (Engine). The Domain half keeps its value API |
+| `Orchestrator.withheldCheckTail` (a `static let` string, `+Checks:8`) | `Orchestrator+Checks.swift` | `MergeQueue:1216`, `Store+Release:310` | move to `Verify/CheckOutcomeText.swift`; `Orchestrator` keeps a forwarding `static let` |
+| `Orchestrator.performCheck` | `+Checks:75` | `SandboxedCheckRunner`, `DevMergeScenario` | `SandboxedCheckRunner` takes a `@Sendable` closure (injection) |
+| `DevMergeScenario`, `DevReleaseScenario` (they construct `Orchestrator(`) | `Merge/`, `Release/` | dev CLI | move both files to `Sources/BrahmaCore/Dev/` (mapped to Engine) |
+| `DevReleaseScenario.tokenSecret` | `Release/DevReleaseScenario.swift` | `Release/DevHost.swift:19` (Domain; `DeploySmoke` uses `DevHosts`, so `DevHost.swift` must stay in Domain) | move the constant to `DevHosts.tokenSecret`; `DevReleaseScenario.tokenSecret` forwards |
 
-False positive: `Candidate` in Collab/Show is shadowed by a local `struct Candidate`.
+False positives (no cut): `Candidate` in Collab/Show is shadowed by local `struct Candidate`s. **`MCPServer` is two false positives**: `Sandbox/SettingsFile.swift:50` declares a nested `struct MCPServer`, and `Gateway/ProbeScratch.swift:166` uses the qualified `ShellPrefix.MCPServer`. Neither refers to `MCP/MCPServer.swift`.
 
-`Engine/`, `Scheduler/` and `Verify/` stay in Domain under graph B, so their 30 Domain→Engine edges in inv (d) disappear without cuts. `Engine/Doctor.swift:651`'s `OrchestratorLock.acquire` refers to Foundation, which is legal.
+`Engine/`, `Scheduler/` and `Verify/` stay in Domain under graph B, so their Domain→Engine edges in inv (d) disappear without cuts.
 
-- [ ] **Step 1:** Re-run `depscan` (graph B) on the Task 0b tree. Confirm the four groups above, add any Task 0b additions, and stop if the total exceeds 35.
+**Re-scan result (rev 3, f1c9b943, graph B mapping, nested and qualified names excluded):**
+
+```
+before Task 1b: 26 upward type edges
+  Foundation→Domain 1 (OwnerShellGuard)
+  Model→Domain 7 (AutonomyPreset, LandingMode, MergeSettings, MergeStrategy, PackCatalog, TurnTokenFormat, UltraCaps)
+  Git→Domain 6 (ExtensionLimits, RepoImport, RepoImportError, SourceTreeGuard, StoppedByOwner, WorktreeStatusSubject)
+  Domain→AgentTools 4 (CollabToolBudget, CompanyTools, JSONValue, ToolError)
+  Domain→Engine 8 (CanaryShape, ClaudeTmp, DevReleaseScenario, ModelProbeGate, Orchestrator, SandboxEnvironment, SandboxRefusal, TurnEnd)
+after Groups 1–4 (simulated per declaration; a moved block carries its own references): 0 upward type edges
+multi-target names: 0
+```
+
+The first simulation pass found three more edges: `CompanyTools` from a `CollabToolBudget` moved to Model, `SourceTreeError` left behind by `SourceTreeGuard`, and `DevReleaseScenario` from `DevHost.swift`. The table above resolves all three. **Graph B is acyclic at type level.** The type scan does not see free functions, `extension Store` method calls or global constants, so Tasks 2, 5 and 6 rely on the compiler for those. Any such edge found there is cut by the same rules and added to this list.
+
+- [ ] **Step 1:** Re-run `depscan` (graph B) on the Task 0b tree. Confirm the four groups above, and add any Task 0b additions. Expected: 26 before the cuts, or Task 0b's number. Stop if the total exceeds 35.
 - [ ] **Step 2:** Groups 1–4, one commit each, with the suite green after each.
-- [ ] **Step 3:** `depscan` reports 0 upward edges under graph B. Run `PublicSurfaceTests` and the full suite. Expected: green, and the surface is unchanged (forwarders keep the names).
-- [ ] **Step 4: Commit** the last group with the scan summary.
+- [ ] **Step 3:** `depscan` reports **0** upward edges under graph B. Run `PublicSurfaceTests`, `CLIOutputFreezeTests` and the full suite. Expected: green, and the surface is unchanged (forwarders keep the names).
+- [ ] **Step 4: Commit** the last group, with the scan summary in the commit body.
 
 ### Task 2: BrahmaFoundation and BrahmaModel
 
 **Files:**
 - Modify: `Package.swift`. Add `BrahmaFoundation` (→ BrahmaSafety) and `BrahmaModel` (→ BrahmaFoundation, BrahmaSafety, GRDB). `BrahmaCore` depends on both.
 - Move:
-  - → `Sources/BrahmaFoundation/`: `Util/{Blocking,EngineGitGuard,OwnerKey,StableHash}.swift`, `Platform/Quarantine.swift`, `Paths.swift`, `TerminalText.swift`, the Group 1 files, and `OrchestratorLock.swift` renamed to `EngineLock.swift` (`public typealias OrchestratorLock = EngineLock`; `OrchestratorLockError` kept). `DirectoryListing` is already in BrahmaSafety.
+  - → `Sources/BrahmaFoundation/`: `Util/{Blocking,EngineGitGuard,OwnerKey,StableHash}.swift`, `Platform/Quarantine.swift`, `Paths.swift`, `TerminalText.swift`, Group 1's new `TurnEnvironment.swift` and `StoppedByOwner.swift`, and `OrchestratorLock.swift` renamed to `EngineLock.swift` (`public typealias OrchestratorLock = EngineLock`; `OrchestratorLockError` kept). `DirectoryListing` is already in BrahmaSafety. **`Safety/OwnerShellGuard.swift` does not move here.** It stays in Domain (Task 6), because it uses `Store.flat`.
   - → `Sources/BrahmaModel/`: `Model/**`, including the Group 2 files.
 - Modify: `Sources/BrahmaCore/Exports.swift`, adding `@_exported import BrahmaFoundation` and `@_exported import BrahmaModel` and keeping `@_exported import BrahmaSafety`.
 
 **Interfaces:**
 - Produces the targets `BrahmaFoundation` and `BrahmaModel`. `EngineLock.acquire(paths:engine:)`, `acquireForEngine(paths:retryAfter:)`, `holder(paths:)` and `holderStart(paths:)` keep today's behaviour.
 
-- [ ] **Step 1:** `git mv` the files. Fix imports, and change `internal` → `package` only where the compiler asks. Fill in `MovedPaths.table`. Build.
-- [ ] **Step 2:** Run `ModuleGraphTests`, `PublicSurfaceTests`, `GuardAllowlistTests`, `SafetyLintRootsTests`, then the full suite. Expected: green, with the surface unchanged and the lint totals unchanged.
+- [ ] **Step 0:** Write `scripts/add-testable-import.sh <Target>` (see "Test wiring").
+- [ ] **Step 1:** `git mv` the files. Fix imports, and change `internal` → `package` only where a source target needs it. Fill in `MovedPaths.table`.
+- [ ] **Step 1b: Test wiring.** Add `BrahmaFoundation` and `BrahmaModel` to the `BrahmaCoreTests`, `BrahmaAppModelTests` and `BrahmaMapKitTests` dependencies. Run `scripts/add-testable-import.sh BrahmaFoundation` and `… BrahmaModel` over the 469 files. Build.
+- [ ] **Step 2:** Run `ModuleGraphTests`, `PublicSurfaceTests`, `GuardAllowlistTests`, `SafetyLintRootsTests` and `CLIOutputFreezeTests`, then the full suite. Expected: green, with the same test count, the surface unchanged and the lint totals unchanged.
 - [ ] **Step 3: Commit:** `refactor(core): extract BrahmaFoundation and BrahmaModel targets`.
 
 ### Task 3: Verify the BrahmaSafety boundary
@@ -428,7 +513,7 @@ False positive: `Candidate` in Collab/Show is shadowed by a local `struct Candid
 - Modify: `ModuleGraphTests`. `BrahmaSafety` → `CSandboxCheck` only; `brahma-helper` → `BrahmaSafety` only (`KernelBoundaryTests.helperDependsOnlyOnKernel` already covers it).
 
 - [ ] **Step 1:** Add the edges. Assert that every later target may import `BrahmaSafety`, and that `BrahmaSafety` imports none of them. S's no-GRDB/no-Store test stays in `BrahmaSafetyTests`.
-- [ ] **Step 2:** Record in the inventory where the **17** `Safety/` files that S left in BrahmaCore go. Under graph B, all go to Domain except Group 1's (`OwnerShellGuard`, `SourceTreeGuard`, and `StoppedByOwner`'s declaration). The 17 are: `Taint`, `Secrets`, `EmergencyStop`, `OwnerShellGuard`, `SandboxCanary`, `CanaryProbes`, `BuiltinCanaryProbes`, `GeneratedCanaryProbes`, `CanaryProbeSet`, `SeatbeltDenyRules`, `SleepGuard`, `SecretScan+Text`, `BoundedRemoval`, `SourceTreeGuard`, `ClaudeBuildHold`, `MacOSBuild` and `CanaryGateway`. Use Task 0b's list.
+- [ ] **Step 2:** Record in the inventory where the **17** `Safety/` files that S left in BrahmaCore go. Under graph B, all go to Domain except `SourceTreeGuard.swift` (to Git, Group 3) and the declarations Group 1 moved down (`StoppedByOwner`, `TurnEnvironment`). `OwnerShellGuard.swift` stays in Domain. The 17 are: `Taint`, `Secrets`, `EmergencyStop`, `OwnerShellGuard`, `SandboxCanary`, `CanaryProbes`, `BuiltinCanaryProbes`, `GeneratedCanaryProbes`, `CanaryProbeSet`, `SeatbeltDenyRules`, `SleepGuard`, `SecretScan+Text`, `BoundedRemoval`, `SourceTreeGuard`, `ClaudeBuildHold`, `MacOSBuild` and `CanaryGateway`. Use Task 0b's list.
 - [ ] **Step 3:** Run `ModuleGraphTests` and the full suite. Expected: green.
 - [ ] **Step 4: Commit.**
 
@@ -458,7 +543,7 @@ This is kept so that 13b, or graph A, has an exact brief. It reflects Task 0's f
 - Produces the `BrahmaGit` target. `GitWorkspace`'s API is unchanged.
 
 - [ ] **Step 1:** Split the file by moving whole functions only, with no body edits. Diff check: `git diff --stat -M` shows only moves plus the 3 new files.
-- [ ] **Step 2:** `git mv` into `Sources/BrahmaGit/`. Update `MovedPaths`. `EngineGitGuardTests.gitCommandFiles` stays at **8 entries**, re-keyed: if git spawning moves out of `GitWorkspace.swift` into `GitCommandRunner.swift`, that entry is *renamed*, not added. `GuardAllowlistTests` must be green.
+- [ ] **Step 2:** `git mv` into `Sources/BrahmaGit/`. Update `MovedPaths`. Do the test wiring: add `BrahmaGit` to the test-target dependencies, then run `scripts/add-testable-import.sh BrahmaGit`. `EngineGitGuardTests.gitCommandFiles` stays at **8 entries**, re-keyed: if git spawning moves out of `GitWorkspace.swift` into `GitCommandRunner.swift`, that entry is *renamed*, not added. `GuardAllowlistTests` must be green.
 - [ ] **Step 3:** Run `GitWorkspaceTests`, `MergeQueueTests`, `MergeBatchTests`, `MergeRecoveryTests`, `MainGuardTests` and `EngineGitGuardTests`, then the full suite. Expected: green.
 - [ ] **Step 4: Commit** (split, then move: two commits).
 
@@ -475,7 +560,7 @@ This is kept so that 13b, or graph A, has an exact brief. It reflects Task 0's f
 **Interfaces:**
 - Produces the three targets. `CheckBaseline.make(store:paths:) -> SandboxBaseline` (Task 1b) has the same body as today's `Orchestrator.checkBaseline`, which stays as a forwarder.
 
-- [ ] **Step 1:** `git mv` in three commits, one per target, in the order Domain, AgentTools, Engine. Each must build and pass the full suite.
+- [ ] **Step 1:** `git mv` in three commits, one per target, in the order Domain, AgentTools, Engine. Each commit does its own test wiring: add the target to the test-target dependencies, then run `scripts/add-testable-import.sh <Target>`. Each commit must build and pass the full suite with an unchanged test count.
 - [ ] **Step 2:** Run `ModuleGraphTests`, `PublicSurfaceTests`, `GuardAllowlistTests` and `SafetyLintRootsTests`. Expected: green, and the surface is unchanged.
 - [ ] **Step 3: Commit** (three commits).
 
@@ -526,29 +611,42 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 
 **Interfaces** (spec §6.2, updated to inv (a)/(b)):
 - `package protocol TickParticipant: AnyObject { var id: TickStepID { get }; var gates: TickGates { get }; func recover(_ ctx: RecoveryContext, on engine: isolated Orchestrator) async throws; func tick(_ ctx: inout TickContext, on engine: isolated Orchestrator) throws; func shutdown(on engine: isolated Orchestrator) }`. `ctx` is `inout` because early steps produce context that later ones read, such as `taintHeld` and `idleRituals`.
-- `package struct TickGates: OptionSet { static let stop, hold, secrets, pressure, companyRunning, taint }`
-- `package struct TickStepID: RawRepresentable, Hashable` with **30 ids, in order**:
-  `stop, secrets, health, taintHold, sleepGuard, ultraReservations, leases, restoreMarker, sweeps, memoryIngest, gate, handbook, audits, blockerExpiry, timers, push, usage, checks, mainGuard, merge, preview, smoke, release, canary, modelProbe, admission, concierge, dispatch, measure, optimize`.
-  Admission and dispatch are built-in steps at their positions, not participants. `concierge` sits between them, and `measure`/`optimize` come after dispatch.
+- `package struct TickGates: OptionSet { static let stop, hold, secrets, pressure, companyRunning, taint }`.
+  - **CONTROLLER RULING (rev 3): gates are descriptive in R.** `gates` documents the guard each step runs today. `schedule` **does not** evaluate `gates` to skip a participant. Each participant keeps its existing guard, moved verbatim with its body (for example `stopped == nil && !store.secretsHeld` around memory ingest, and `HandbookRefresh.isHeld(stopped:secretsHeld:)` around the refresh).
+  - Behaviour is kept exactly by the order pin (below) plus the existing guards and their tests. `TickGatesTests` only checks that each participant's `gates` matches the table, as documentation that cannot drift.
+  - **`.secrets` means `store.secretsHeld`.** It is not `secretsPending`, which feeds `held` through `.hold`.
+  - **Nothing newly gates `ensureHandbookSkeleton`.** Today it runs ungated, once per company per start (`:834–841`), and stays so inside `HandbookStep`. Only the refresh half carries `[.stop, .secrets]`.
+- `package struct TickStepID: RawRepresentable, Hashable` with **30 step ids**, plus **7 pinned sub-step ids** that record the reads and calls inside steps whose order matters. The **pinned sequence** (37 entries, `/` marks a sub-step) is:
+  `stop, secrets, health, taintHold, sleepGuard, ultraReservations, leases, restoreMarker, sweeps, memoryIngest, gate, handbook, audits, blockerExpiry, timers, push, blocking, usage/info, usage, checks, mainGuard, merge, preview, smoke, release, infraCooldown, ready, mergingHolders, canary/watch, canary/held, canary, modelProbe, admission, concierge, dispatch, measure, optimize`.
+  - `blocking` (`blockingCounts` + `pendingReviewCounts`, `:879–885`), `infraCooldown` (expiry, `:1022`), `ready` (`store.agents(states: [.ready])`, `:1026`) and `mergingHolders` (`agentsLockedOutByMerges`, `:1028`) are built-in context steps.
+  - `usage/info` is `latestRateLimit` (`:891`), the first read inside `UsageStep`.
+  - `canary/watch` (`canaryWatch()`, `:1032`) and `canary/held` (`canaryTick(ready:companies:)` → `canaryHeldIds`, `:1033`) are recorded by `CanaryStep`.
+  - **`canary/held` must precede `modelProbe`, and admission consumes `ctx.canaryHeldIds` after `modelProbe`.** This matches today: `modelProbeTick` runs after the canary pass and before the candidates, and does not read `canaryHeldIds`.
+  - Admission and dispatch are built-in steps at their positions, not participants. `concierge` sits between them, and `measure`/`optimize` come after dispatch.
 - `package final class TaskRegistry`:
   - `insert(_:owner:key:)`, `remove(owner:key:)`, `count(owner:)`, `var isIdle: Bool`, `func all() -> [Task<Void, Never>]`, `var awakeWork: Int`;
-  - `func cancelForShutdown()`, which cancels exactly today's shutdown set.
+  - `func cancelAndAwaitForShutdown() async`.
   - **Slot sets (pinned):**
     - `isIdle` covers the 15 slots: 9 dictionaries (`tasks`, `healthTasks`, `gitTasks`, `checkTasks`, `mergeTasks`, `timerTasks`, `conciergeTasks`, `smokeTasks`, `releaseTasks`) and 6 singles (`secretsTask`, `gateTask`, `taintRetryTask`, `pushTask`, `stopObserverTask`, `previewTask`).
-    - The shutdown cancel set is the 15 **minus `gateTask` and `taintRetryTask`**, plus `requestPump`.
+    - **The shutdown set is all 15 plus `requestPump`.**
     - `requestPump` and `walShipper` stay **outside** `isIdle`.
-- `package struct TickContext`: `now`, `stopped`, `held`, `secretsPending`, `pressure`, `config` (plan tier, owner reserve, `turnCeiling`), `preset` (`PacingPreset`), `ownerZone`, `companies`, `taintHeld`, `taintUnknown`, `idleRituals`, `calibration`, `reservedLE`, `reaped`, `usage` (`UsageDecisions`), `canaryHeldIds`, `tasks`.
+  - **CONTROLLER RULING (rev 3): fix, don't pin.** Today `shutdown(bound:)` (`:693`) leaves `gateTask` and `taintRetryTask` running. R's `shutdown` cancels **and awaits** both before `shutdown` returns, and so before the host closes the Store. Both run `blocking.run` work that cancellation cannot interrupt, so the await is bounded by the existing shutdown bound, and today's past-bound kill still applies after it. This is the one intended behaviour change in Tasks 9–11, and it is its own commit: `fix(engine): shutdown awaits the gate and taint-retry passes`.
+- `package struct TickContext`: `now`, `stopped`, `held`, `secretsPending`, `secretsHeld`, `pressure`, `config` (plan tier, owner reserve, `turnCeiling`), `preset` (`PacingPreset`), `ownerZone`, `companies`, `taintHeld`, `taintUnknown`, `idleRituals`, `calibration`, `reservedLE`, `reaped`, **`blocking` (`[String: Int]`, blocking plus pending-review counts), `info` (`RateLimitInfo?`, from `latestRateLimit`), `ready` (`[Agent]`), `mergingHolders` (`Set<String>`)**, `usage` (`UsageDecisions`), `canaryHeldIds`, `tasks`. `infraCooldown` stays on the actor (it is shared), and its expiry is the `infraCooldown` context step.
 - `package struct UsageDecisions { decisions: [String: UsageDecision]; paceClosed: Set<String>; paceStrict: Set<String>; subscriptionDecisions: …; gatewayAgents: Set<String> }`.
 - **Shared state stays on the actor** (inv (b)): `infraCooldown`, `gitTasks` (in the registry), `mainBlocked`, `ownerPresence`, `canaryStaleSpecKeys`, `engineGateway` and `runningByCompany`.
+- **Concurrency rules (rev 3):**
+  1. **All 24 `nonisolated let`s stay on the Orchestrator and are not moved into participants.** They are `vault`, `transcripts`, `sandboxCanary`, `modelProbe`, `engineGateway`, `gatewayProblem`, `gatewayPrefix`, `ownerPresence`, `mergeQueue`, `ownerLane`, `taintHoldLatch`, `pushDispatcher`, `stopObservers`, `stopPollSleep`, `smokeChecks`, `smokeSlots`, `releaseExecutor`, `tools`, `helperBinary`, `helper`, `sleepGuard`, `backupTools`, `walSleeper` and `engineId`. Participants read them as `engine.<name>`. They are Sendable and read off the actor today (for example by `performTurn` and the CLI), and `mergeQueue`, `smokeSlots` and `releaseExecutor` are public API. Only actor-isolated `var` state moves into participants.
+  2. **No detached task captures a participant.** Participants are non-Sendable classes. Each `Task.detached` started from a participant (the gate pass `:1106`, the taint retry `:2512`, the secrets reload `:1081`, and any other the extraction finds) captures only Sendable inputs plus `engine` (the actor, which is Sendable). It finishes with an actor hop back: `await engine.stepDidFinish(.gate, result)`, a `package` method that, on the actor, looks the participant up in `participants` and calls its synchronous `finish(_:on:)`. This replaces today's `await gateDone()` / `taintRetryDone(_:)` / `secretsReloadDone()`, with identical bodies.
+  3. `TickParticipant` and its conformers are **not** `Sendable` and are never captured outside the actor. The Swift 6 language-mode build (the default for `swift-tools-version: 6.0`) must compile with no new `@unchecked Sendable` and no `nonisolated(unsafe)`.
 
-- [ ] **Step 1: Write `TickOrderTests.orderIsPinned`.** It runs one tick on a fixture with every subsystem active, and asserts that the recorded ids equal the 30-id literal. Use Task 0b's list if it changed.
-- [ ] **Step 1b: Write `TickGatesTests.gatesMatchToday`.** It holds a literal table from inv (a)'s "Gate as written today" column:
+- [ ] **Step 1: Write `TickOrderTests.orderIsPinned`.** It runs one tick on a fixture with every subsystem active, and asserts that the recorded sequence equals the 37-entry literal above, sub-steps included. Use Task 0b's list if it changed. Also write `orderIsPinnedUnderStop`: under an owner stop, `measure` and `optimize` are still recorded, and the guarded bodies record their skip.
+- [ ] **Step 1b: Write `TickGatesTests.gatesMatchToday`.** It is documentation only (ruling above). It holds a literal table from inv (a)'s "Gate as written today" column:
 
 | Step | Gate |
 |---|---|
 | `restoreMarker` | `[.stop]` |
 | `memoryIngest` | `[.stop, .secrets]` |
-| `handbook` | `HandbookRefresh.isHeld` = `[.stop, .secrets]` |
+| `handbook` | `HandbookRefresh.isHeld` = `[.stop, .secrets]` on the refresh only; `ensureHandbookSkeleton` is ungated (as today) |
 | `audits` | `[.companyRunning]`, plus `idleRituals` |
 | `leases` | `[]` (takes `held` as a parameter; `reaped` is emptied under a stop) |
 | `checks`, `mainGuard`, `preview`, `smoke` | param `held` |
@@ -558,10 +656,12 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 | `modelProbe`, `concierge` | params |
 
   Mark it `.disabled("Task 10")`. Task 10 removes the disable.
-- [ ] **Step 1c: Write `TaskRegistryTests.slotSetsPinned`.** It asserts the `isIdle` set, the shutdown-cancel set (with `gateTask` and `taintRetryTask` **not** cancelled) and the outside-idle set exactly. Whether the uncancelled pair is a bug is a controller question; R preserves it.
+- [ ] **Step 1c: Write `TaskRegistryTests.slotSetsPinned`.** It asserts exactly the `isIdle` set, the shutdown set (all 15 plus `requestPump`) and the outside-idle set.
+- [ ] **Step 1d: Write `ShutdownTests.gateAndTaintRetryAwaitedBeforeStoreClose`.** Start a gate pass and a taint retry whose blocking bodies wait on a test gate. Call `shutdown(bound:)`, then release the test gate. Assert that `shutdown` returned only after both bodies finished, and that a Store-close probe recorded after `shutdown` sees no running pass. Also write `ShutdownTests.pastBoundStillKills`: a body that never finishes is still cut off by today's past-bound path. Run both. Expected: the first FAILS today.
 - [ ] **Step 2:** Replace the 15 slots with `TaskRegistry`. `resumeIdleWaitersIfIdle` hangs off the registry, and `runForever`'s tail uses `registry.all()`.
-- [ ] **Step 3:** Run `OrchestratorTests`, `TickOrderTests`, `TaskRegistryTests` and the full suite. Expected: green.
-- [ ] **Step 4: Commit.**
+- [ ] **Step 2b:** Apply the ruled shutdown fix in its own commit. Expected: `ShutdownTests` passes.
+- [ ] **Step 3:** Run `OrchestratorTests`, `TickOrderTests`, `TaskRegistryTests`, `ShutdownTests` and the full suite. Expected: green.
+- [ ] **Step 4: Commit** (the scaffolding, then the fix: two commits).
 
 ### Task 10: Participants 1–16 and recovery order
 
@@ -570,22 +670,22 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 
 | # | Participant | id | State moved (inv (b)) | Body from |
 |---|---|---|---|---|
-| 1 | `StopStep` | `stop` | `engineStoppedNow`, `stopObserved`, `stopObservers`, `stopPollSleep` (`stopObserverTask` is in the registry) | `+Stop` |
+| 1 | `StopStep` | `stop` | `engineStoppedNow`, `stopObserved` (`stopObserverTask` is in the registry; the `nonisolated let`s `stopObservers` and `stopPollSleep` stay on the actor) | `+Stop` |
 | 2 | `SecretsStep` | `secrets` | (`secretsTask` is in the registry) | `Orchestrator.swift:1077` |
 | 3 | `HealthStep` | `health` | `health`, `lastPressure`, `unrecordedTurns` | `+Health`, `CompanyClock` call |
-| 4 | `TaintHoldStep` **NEW** | `taintHold` | `taintHoldMemory`, `taintHoldLatch`, `taintHoldsUnreadableAlerted` | `Orchestrator.swift:2471` |
-| 5 | `SleepGuardStep` **NEW** | `sleepGuard` | `sleepGuard` (also a shutdown step) | `:779` |
+| 4 | `TaintHoldStep` **NEW** | `taintHold` | `taintHoldMemory`, `taintHoldsUnreadableAlerted` (`taintHoldLatch` stays on the actor; the retry task follows concurrency rule 2) | `Orchestrator.swift:2471` |
+| 5 | `SleepGuardStep` **NEW** | `sleepGuard` | none: `sleepGuard` is a `nonisolated let` and stays on the actor (the step calls `engine.sleepGuard.update`; shutdown still stops it) | `:779` |
 | 6 | `UltraReservationStep` | `ultraReservations` | — | `:782` |
 | 7 | `LeaseStep` | `leases` | `lastSweep`, `worktreeFailures` | `+Leases:40`, `:787–793` |
 | 8 | `RestoreMarkerStep` | `restoreMarker` | `ignoredRestoreMarker`, `staleRestoreEventsExpired`, `restoreHooks` | `+Restore` |
 | 9 | `SweepStep` | `sweeps` | `lastLiveness` (includes `sweepShowRequests`, `idleRituals` → ctx, timeboxes, standups) | `:799–822` |
 | 10 | `MemoryIngestStep` **split** | `memoryIngest` | — | `:826–828` |
-| 11 | `GateStep` **NEW** | `gate` | `lastShareSweep` (`gateTask` is in the registry) | `Orchestrator.swift:1097` |
+| 11 | `GateStep` **NEW** | `gate` | `lastShareSweep` (`gateTask` is in the registry; the detached pass follows concurrency rule 2) | `Orchestrator.swift:1097` |
 | 12 | `HandbookStep` **split** | `handbook` | `handbookSkeletons`, `lastHandbookRefresh` | `:834–854` |
 | 13 | `AuditStep` | `audits` | — | `:857` |
 | 14 | `BlockerExpiryStep` | `blockerExpiry` | — | inline `:862` |
 | 15 | `TimerStep` | `timers` | `ensuredTimerCompanies`, `timerJobs` | `+Timers:10` |
-| 16 | `PushStep` | `push` | `pushDispatcher` | `+Timers:80` |
+| 16 | `PushStep` | `push` | none (`pushDispatcher` stays on the actor) | `+Timers:80` |
 
 - Delete after the move: `Orchestrator+Stop.swift`, `+Health.swift`, `+Restore.swift` and `+Timers.swift`. `+Leases.swift` keeps `dispatchTick` until Task 11.
 
@@ -636,26 +736,29 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 
 | # | Participant | id | State moved (inv (b)) | Body from |
 |---|---|---|---|---|
-| 17 | `UsageStep` | `usage` | `loggedPaceClosed`, `subscriptionOpenByCompany`, `loggedPolicyClosed`, `loggedUnattended`, `recordedOwnerAway`, `gatewayProblem`, `gatewayPrefix` (`ownerPresence` and `engineGateway` stay shared on the actor) | `:891–1004`, `+Gateway:49–128`, `+Pacing:19–80`, `+Budget` |
+| 17 | `UsageStep` | `usage` | `loggedPaceClosed`, `subscriptionOpenByCompany`, `loggedPolicyClosed`, `loggedUnattended`, `recordedOwnerAway` (`ownerPresence`, `engineGateway`, `gatewayProblem` and `gatewayPrefix` are `nonisolated let`s and stay on the actor) | `:891–1004`, `+Gateway:49–128`, `+Pacing:19–80`, `+Budget` |
 | 18 | `CheckStep` | `checks` | `checkRunner`, `checkBaseEnvironment` | `+Checks` |
 | 19 | `MainGuardStep` | `mainGuard` | (`mainBlocked` is shared) | `+Merge:37` |
-| 20 | `MergeStep` | `merge` | `mergeQueue`, `mergeBackoff`, `mergeFaults`, `mergeCheckDeferrals` | `+Merge:11` |
+| 20 | `MergeStep` | `merge` | `mergeBackoff`, `mergeFaults`, `mergeCheckDeferrals` (`mergeQueue` stays on the actor: `public nonisolated let`) | `+Merge:11` |
 | 21 | `PreviewStep` | `preview` | `previewRunner`, `lastPreviewTickWasDemo` | `+Preview` |
-| 22 | `SmokeStep` | `smoke` | `smokeChecks`, `smokeSlots`, `smokeBackoff` | `+Release:14` |
-| 23 | `ReleaseStep` | `release` | `releaseExecutor` | `+Release:105` |
-| 24 | `CanaryStep` | `canary` | the 18 canary members of inv (b), including `canaryWatch` (S7c) | `+Canary`, `+Ultra` |
-| 25 | `ModelProbeStep` **NEW** | `modelProbe` | `modelProbe`, `modelProbeRecovered`, `modelProbeCanaryWait`, `modelProbeCanaryBlockLogged` | `+ModelProbe` |
-| 26 | `ConciergeStep` **NEW** | `concierge` | `ownerLane`, `conciergeUncheckedBuild` | `+Show` |
+| 22 | `SmokeStep` | `smoke` | `smokeBackoff` (`smokeChecks` and `smokeSlots` stay on the actor) | `+Release:14` |
+| 23 | `ReleaseStep` | `release` | none (`releaseExecutor` stays on the actor: `public nonisolated let`) | `+Release:105` |
+| 24 | `CanaryStep` | `canary` | the canary `var`s of inv (b), including `canaryWatch` (S7c) state (`sandboxCanary` stays on the actor) | `+Canary`, `+Ultra` |
+| 25 | `ModelProbeStep` **NEW** | `modelProbe` | `modelProbeRecovered`, `modelProbeCanaryWait`, `modelProbeCanaryBlockLogged` (`modelProbe` stays on the actor) | `+ModelProbe` |
+| 26 | `ConciergeStep` **NEW** | `concierge` | `conciergeUncheckedBuild` (`ownerLane` stays on the actor) | `+Show` |
 | 27 | `MeasureStep` **NEW** | `measure` | `measureRecorder` | `+Measure` |
 | 28 | `OptimizeStep` **NEW** | `optimize` | — | `:1072` |
 
-- Create `Sources/BrahmaEngine/Turns/TurnLauncher.swift`, which holds `mcpExecutable`, `mcpEnvironment`, `profileCeiling`, `sandboxEnvironment`, `planSelector`, `turnExpectations` and `transcripts`.
+- Create `Sources/BrahmaEngine/Turns/TurnLauncher.swift`. It holds the actor-isolated launch state (`mcpExecutable`, `mcpEnvironment`, `profileCeiling`, `sandboxEnvironment`, `planSelector`, `turnExpectations`). `transcripts` is a `nonisolated let` and stays on the actor.
 - Delete after the move: `Orchestrator+Budget`, `+Ultra`, `+Checks`, `+Merge`, `+Preview`, `+Release`, `+Canary`, `+Sandbox`, `+Modes`, `+Review`, `+Gateway`, `+ModelProbe`, `+Pacing`, `+Show`, `+Measure` and `+Leases` (once dispatch moves into `Orchestrator.swift`). Delete whatever remains of each.
 
 **Interfaces:**
 - `UsageStep.tick` writes `ctx.usage`. Admission reads `decisions`, `paceClosed` and `gatewayAgents` (it passes `gatewayAgents` to `Scheduler.select`), and `ConciergeStep` reads `subscriptionDecisions` and `paceStrict`.
 - `CanaryStep` exposes `heldAgentIds(ready:companies:) -> Set<String>` (today's `canaryTick`).
-- `final class TurnLauncher { func launch(_ agent: Agent, now: Date, on engine: isolated Orchestrator); nonisolated func performTurn(agent: Agent, turn: Turn) async; func turnEnded(agentId: String, companyId: String, on engine: isolated Orchestrator) }`, with the same bodies as today.
+- `final class TurnLauncher { func launch(_ agent: Agent, now: Date, on engine: isolated Orchestrator); func turnEnded(agentId: String, companyId: String, on engine: isolated Orchestrator) }`, with the same bodies as today.
+  - **`performTurn` stays on the Orchestrator** as today's `private nonisolated func performTurn(agent:turn:) async` (`:1205`). It runs off the actor and reads only `nonisolated let`s and Sendable values, so it cannot live on the non-Sendable `TurnLauncher`.
+  - `launch` creates the turn task as today (`Task { await engine.performTurn(…) }`), capturing `engine` and Sendable values, never the launcher.
+  - The engine-prefix scan of `EngineGitGuardTests` covers both files.
 - `Orchestrator.swift` ends at **≤ 800 lines** (today 2,847, and 6,629 with its extensions). It holds admission, dispatch, the participant list, `start`, `runForever`, `tick`, `shutdown` and `waitUntilIdle`. Record the actual count. If it is above 600, the commit body says what keeps it there.
 
 - [ ] **Step 1:** Run the same per-participant commit cycle as Task 10, for rows 17–28.
@@ -667,14 +770,17 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 ### Task 12: Test targets and `BrahmaTestSupport`
 
 **Files:**
-- Modify: `Package.swift`. Add the test targets `BrahmaGitTests`, `BrahmaDomainTests`, `BrahmaAgentToolsTests`, `BrahmaEngineTests`, `BrahmaServiceTests`, `BrahmaCLITests` and `BrahmaGuardTests`, and the `BrahmaTestSupport` library target (resources `.copy("Fixtures")`).
-- Move: the **404** `Tests/BrahmaCoreTests/**/*.swift` files (Task 0b's count) into the per-module targets, by the module of the code under test. The mapping is generated by the Task 0b tooling and reviewed. Shared helpers go to `Tests/BrahmaTestSupport/`. The `TestScratch.swift` copies in BrahmaSafetyTests (16 files, its own `TestSupport.swift`), AppModelTests and MapKitTests are replaced by the support target. BrahmaSafetyTests may depend on the support target only if that target imports nothing above BrahmaSafety. Otherwise BrahmaSafetyTests keeps its own copy.
+- Modify: `Package.swift`. Add the test targets `BrahmaGitTests`, `BrahmaDomainTests`, `BrahmaAgentToolsTests`, `BrahmaEngineTests` and `BrahmaGuardTests`. Give the existing `BrahmaTestSupport` library target (Task 1) resources `.copy("Fixtures")`.
+  - **Not here:** `BrahmaServiceTests` is created in Task 14 and `BrahmaCLITests` in Task 17.
+  - `BrahmaCoreTests` stays as the home of the tests that drive the CLI or the umbrella: `CLIOutputFreezeTests`, the `brahma …` command tests and `NoKeychainTests`. Task 17 moves the CLI ones to `BrahmaCLITests`.
+- Move: the **404** `Tests/BrahmaCoreTests/**/*.swift` files (Task 0b's count) into the per-module targets, by the module of the code under test.
+- **Fixtures.** `Tests/BrahmaCoreTests/Fixtures/` moves to `Tests/BrahmaTestSupport/Fixtures/`. New `Tests/BrahmaTestSupport/TestFixtures.swift`: `public enum TestFixtures { public static var bundle: Bundle { Bundle.module }; public static func url(_ relative: String) -> URL }`. In each of the **20** test files that use `Bundle.module`, `split-tests.sh` replaces `Bundle.module` with `TestFixtures.bundle` (a mechanical, reviewed edit; after the move, `Bundle.module` would name the wrong bundle or fail to compile). The 20 files are: `FakeUpstream`, `TurnRunnerTests`, `StreamParserTests`, `GeneratedCanaryProbesTests`, `SchemaGoldenTests`, `AppleAdapterTests`, `SettingsCompilerTests`, `ClaudeParityGoldenTests`, `StreamParserUsageTests`, `OpenAICompatibleAdapterTests`, `ArtifactTests`, `ModelProbeTests`, `HostingTests`, `FileKindsTests`, `ClaudeRuntimeTests`, `ModeProfileTests`, `ModelProbeStepTests`, `TurnRunnerWallClockTests`, `StageCopyHelperTests` and `BuiltProducts`. Use Task 0b's list. `FixtureAccessTests.everyFixtureResolves` checks that every name these files ask for resolves through `TestFixtures`. The mapping is generated by the Task 0b tooling and reviewed. Shared helpers go to `Tests/BrahmaTestSupport/`. The `TestScratch.swift` copies in BrahmaSafetyTests (16 files, its own `TestSupport.swift`), AppModelTests and MapKitTests are replaced by the support target. BrahmaSafetyTests may depend on the support target only if that target imports nothing above BrahmaSafety. Otherwise BrahmaSafetyTests keeps its own copy.
 
 **Interfaces:**
 - Produces the test targets. Each test file imports `BrahmaTestSupport`, plus `@testable import` of every module it touches. The script adds the imports, then they are pruned only where trivial.
 
 - [ ] **Step 1:** Write `scripts/split-tests.sh` (kept for P). It reads the mapping, runs `git mv`, and prepends the import block. Run it.
-- [ ] **Step 2:** Build. Fix only imports and the `package`/`internal` access that the compiler reports.
+- [ ] **Step 2:** Build. Fix only imports and the `package`/`internal` access that the compiler reports. The 469 files already carry `@testable import` of every target from the move tasks' test wiring, so the script only adds `import BrahmaTestSupport` and the new targets' dependencies.
 - [ ] **Step 3:** Run the full suite. Expected: the same test count as before the split (record both numbers) and green. All guard counts are unchanged.
 - [ ] **Step 4: Commit.**
 
@@ -693,7 +799,8 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 ### Task 14: `BrahmaEngineClient`: wire protocol and client
 
 **Files:**
-- Create: `Sources/BrahmaEngineClient/{Wire/Envelope.swift,Wire/Messages.swift,Wire/Framing.swift,EngineClient.swift,EngineStatusReport.swift,BuildStamp.swift,OwnerProof.swift}` and `Tests/BrahmaServiceTests/WireTests.swift`
+- Create: `Sources/BrahmaEngineClient/{Wire/Envelope.swift,Wire/Messages.swift,Wire/Framing.swift,EngineClient.swift,SyncEngineClient.swift,EngineStatusReport.swift,BuildStamp.swift,OwnerProof.swift}`
+- Create the **`BrahmaServiceTests`** test target (→ BrahmaTestSupport, BrahmaEngineClient, and from Task 15 BrahmaService) with `Tests/BrahmaServiceTests/WireTests.swift`
 - Create (kernel, security-reviewed on Opus at high effort): `Sources/BrahmaSafety/Net/LocalSocket.swift` and `Tests/BrahmaSafetyTests/LocalSocketTests.swift`
 - Modify: `Package.swift` (`BrahmaEngineClient` → BrahmaSafety, BrahmaFoundation, BrahmaModel)
 - Modify: `scripts/make-app.sh`. It writes `Sources/brahma/BuildInfo.swift` and `Sources/BrahmaApp/BuildInfo.swift` from `git describe --always --dirty`. A plain `swift build` uses a checked-in default, `"dev"`.
@@ -704,12 +811,14 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 - Requests: `Hello(protocol: Int, role: ClientRole, build: BuildStamp, pid: Int32)`, `Welcome(protocol: Int, build: BuildStamp, schemaVersion: String, engineId: String, state: ServiceState, nonce: Data)`, `StatusRequest`, `Subscribe(streams: Set<Stream>)`, `Nudge`, `Recheck`, `LoadSecrets(interactive: Bool)`, `Suspend(reason: String, holderPid: Int32)`, `Resume`, `Shutdown(mode: ShutdownMode)` and `RestartForUpgrade`. Errors: `ownerProofRequired`, `buildMismatch(engine:client:)`, `protocolMismatch` and `refused(String)`.
 - `public enum ServiceState: Codable, Equatable { case starting, doctoring, recovering, running, suspended(reason: String), draining, stopping, stopped, failed(String), crashLoop }`
 - `public struct EngineStatusReport: Codable, Equatable { state, pid, build, startedAt, lastTickAt, runningByCompany: [String: Int], holds: [HoldLine], secretsHeldNames: [String], canary: CanaryLine?, doctor: DoctorLine?, installer: InstallerStatus }`
-- `public struct BuildStamp: Codable, Equatable { version: String; build: String; static let current: BuildStamp }`
+- `public struct BuildStamp: Codable, Equatable, Sendable { public let version: String; public let build: String; public init(version:build:) }`. It has **no `current`**: a library cannot see an executable's generated file.
+  - Each executable builds its own stamp from its generated `BuildInfo.swift` (`Sources/brahma/BuildInfo.swift`, `Sources/BrahmaApp/BuildInfo.swift`, default `"dev"`) and **passes it in**: `EngineClient(paths:role:build:)` and `EngineService(paths:config:deps:build:)`.
+  - The service binary and the CLI are the same `brahma` executable, so their stamps match by construction. The app passes the stamp of its embedded helper as read at build time (`make-app.sh` writes the same `git describe` value into both files).
 - `public enum OwnerProof { static func make(key: Data, nonce: Data, type: String, id: UInt64) -> Data; static func verify(...) -> Bool }`. This is HMAC-SHA256 on top of S's `SHA256`, with no CryptoKit.
 - **`public enum LocalSocket`** (in BrahmaSafety) has `listen(runDir: String, name: String) throws(LocalSocketError) -> Int32` and `connect(runDir: String, name: String) throws(LocalSocketError) -> Int32`:
   - It opens `runDir` with `O_DIRECTORY|O_NOFOLLOW` and requires that descriptor to be owned by `getuid()` with mode 0700.
   - It builds the **absolute** path `runDir + "/" + name` and refuses it with `.pathTooLong(bytes:)`, whose text names `BRAHMA_HOME` as the fix, if its UTF-8 length is **over 103 bytes** (`sun_path` is 104 including the NUL). The default path is 65 bytes for this user. There is **no `bindat`/`connectat`**: they do not exist on macOS (Task 0 Step 4). There is **no `fchdir` trick**: it is process-wide and not thread-safe.
-  - `listen` unlinks a stale entry only if `fstatat(dirfd, name, AT_SYMLINK_NOFOLLOW)` reports a socket owned by us, and it unlinks with `unlinkat(dirfd, …)`. It then binds by absolute path and **re-checks with `fstatat` on the directory descriptor**: the entry must be a socket owned by us, or it closes and refuses. Then `fchmod` 0600 and `listen(16)`.
+  - `listen` unlinks a stale entry only if `fstatat(dirfd, name, AT_SYMLINK_NOFOLLOW)` reports a socket owned by us, and it unlinks with `unlinkat(dirfd, …)`. It then binds by absolute path and **re-checks with `fstatat` on the directory descriptor**: the entry must be a socket owned by us, or it closes and refuses. Then **`fchmodat(dirfd, name, 0600, AT_SYMLINK_NOFOLLOW)`** on the socket's path entry, relative to the checked directory descriptor, and `listen(16)`. Not `fchmod` on the socket descriptor: on macOS that does not set the mode of the bound path's inode, which is what `connect` checks. `socketIs0600` asserts the mode with `fstatat`.
   - `connect` re-checks the entry the same way before connecting.
   - Every failure is a typed refusal. There is no `try?` (S's lint applies), and the code adds no lint baseline entry.
 - `public actor EngineClient { init(paths: BrahmaPaths, role: ClientRole); func connect() async throws -> Welcome; func status() async throws -> EngineStatusReport; func events(_ streams: Set<Stream>) -> AsyncThrowingStream<ServiceEvent, Error>; func send<R: OwnerRequest>(_ r: R, ownerKey: Data) async throws -> R.Response; func nudge() async }`. It reconnects with the Global Constraint backoff.
@@ -737,7 +846,7 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 
 ### Task 15: `BrahmaService`: host, locks, IPC server, auth, crash loop, logs
 
-**Gate:** owner spike 2 must have passed before Step 3. Steps 1–2 use fakes.
+**Gate:** owner spike 2 was recorded before Task 14 (Owner items).
 
 **Files:**
 - Create: `Sources/BrahmaService/{EngineService,ServiceState,ServiceLocks,IPCServer,PeerAuth,CrashLoopGuard,ServiceLog,ToolEnvironment}.swift`
@@ -748,10 +857,16 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 - Test: `Tests/BrahmaServiceTests/{ServiceLifecycleTests,ServiceLockTests,ServiceAuthTests,CrashLoopGuardTests,ServiceLogTests}.swift`
 
 **Interfaces:**
-- `public final class EngineService { public init(paths: BrahmaPaths, config: EngineServiceConfig, deps: EngineServiceDeps); public func run() async -> Int32; public var state: ServiceState { get async } }`
+- `public final class EngineService { public init(paths: BrahmaPaths, config: EngineServiceConfig, deps: EngineServiceDeps, build: BuildStamp); public func run() async -> Int32; public var state: ServiceState { get async } }`
 - `EngineServiceDeps { makeOrchestrator: (Store, EngineTools) -> Orchestrator; openStore: (BrahmaPaths) throws -> Store /* passes migrations: .apply */; doctor: (String) async -> DoctorReport; vault: any SecretVault; ownerKeyStore: any OwnerKeyStore; clock: @Sendable () -> Date; awake: AwakeClock; peer: PeerInspecting }`
 - `public protocol PeerInspecting { func uid(fd: Int32) -> uid_t?; func pid(fd: Int32) -> pid_t? }`
-- `public struct CrashLoopGuard { static func record(start: Date, at: URL) throws; static func markClean(at: URL) throws; static func isLooping(at: URL, now: Date) -> Bool }`
+- `public struct CrashLoopGuard { static func record(start: Date, at: URL) throws; static func markClean(at: URL) throws; static func isLooping(at: URL, now: Date) -> Bool; static func reset(at: URL) throws }`.
+  - **What counts.** `record` appends an *unclean* start entry when `run()` begins. `markClean` rewrites that entry as clean on every orderly exit: 0 (`shutdown`, SIGTERM, a second-serve exit) and **75 (upgrade)**. `isLooping` counts only unclean entries younger than 600 s by the injected clock. An entry is unclean if the process died without `markClean`: a crash, SIGKILL, or `engine kill`.
+  - **What clears `crashLoop`.** In `crashLoop` the process stays up with IPC serving `status` and nothing else running. It ends only by:
+    1. an owner action with owner proof: `brahma engine restart`/`start`, or the app's "Start engine", sends `Recheck`. The service calls `CrashLoopGuard.reset` (truncates the starts file), then leaves `crashLoop` and runs the normal path from the doctor on;
+    2. `brahma engine stop`/`uninstall`, which ends the process with `markClean`. The next launchd start then counts afresh, and its older entries still age out after 600 s.
+
+    Time alone does not clear a running `crashLoop`. An app relaunch does not clear it either; the app shows the state and offers the restart.
 - `ServiceLog.open(paths:) throws -> FileHandle` rotates per the Global Constraint. It removes old files through `BoundedRemoval`.
 - All service files (lock, starts file, log, socket) are opened through S's `Place`/`EngineFiles` rooted at the data home, or through `LocalSocket`. `flock` is applied to the descriptor they return. The `SafetyLintTests` baseline is unchanged.
 
@@ -764,13 +879,13 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
   - `ServiceLifecycleTests.longHomeRefusedClearly`: a home whose socket path is 104 bytes gives `failed(…BRAHMA_HOME…)` and no crash loop.
   - `ServiceLockTests.secondServeExitsZero` and `staleSocketReplacedOnlyUnderLock`.
   - `ServiceAuthTests.mutationWithoutProofRefused`, `peerUnderTurnLeaderRefused`, `wrongUidRefused` and `statusNeedsNoProof`.
-  - `CrashLoopGuardTests.fiveUncleanStartsInTenMinutesLoop`, `cleanExitsDoNotCount` and `oldStartsExpire`.
+  - `CrashLoopGuardTests.fiveUncleanStartsInTenMinutesLoop`, `cleanExitsDoNotCount`, `oldStartsExpire`, `upgradeExit75IsClean` and `recheckResetsCrashLoop` (the service leaves `crashLoop` only on an owner-proved `Recheck`).
   - `ServiceLogTests.rotatesOver20MBKeeps3`.
 - [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3: Implement.** (Owner spike 2 must have passed.)
+- [ ] **Step 3: Implement.**
   - `run()` order:
     1. take `service.lock` (busy → exit 0 with a message);
-    2. check the crash loop (`crashLoop` state: IPC up, no orchestrator);
+    2. `CrashLoopGuard.record`, then check the crash loop (`crashLoop` state: IPC up, no orchestrator, cleared only as defined above);
     3. resolve the tool environment (login-shell PATH, `claude`);
     4. run the doctor;
     5. open the Store (`migrations: .apply`);
@@ -785,7 +900,8 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 ### Task 16: Suspend/resume, upgrade drain, schema mapping, kill switch
 
 **Files:**
-- Create: `Sources/BrahmaService/{Suspension,UpgradeDrain}.swift` and `Tests/BrahmaServiceTests/{ServiceSuspendTests,ServiceUpgradeTests,ServiceKillSwitchTests}.swift`
+- Create: `Sources/BrahmaEngineClient/EngineSuspension.swift` (client side, synchronous), `Sources/BrahmaService/{Suspension,UpgradeDrain}.swift` (server side) and `Tests/BrahmaServiceTests/{ServiceSuspendTests,ServiceUpgradeTests,ServiceKillSwitchTests}.swift`
+- Modify: `Package.swift` (`BrahmaDomain` gains a dependency on `BrahmaEngineClient`), `ModuleGraphTests.allowedEdges` (adds Domain → EngineClient), and `Orchestrator.swift` (`setServiceHold(_:)`, `serviceHold`)
 - Modify the **10 lock sites** (inv (e); use Task 0b's list):
 
 | # | Site | Kind | Action |
@@ -805,11 +921,17 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 - Modify: `StopCommand.swift` adds a best-effort `nudge` after its existing work. Its **output is unchanged**.
 
 **Interfaces:**
-- `public enum EngineSuspension { public static func withEngineSuspended<T>(paths: BrahmaPaths, reason: String, ownerKey: () throws -> Data, _ body: () throws -> T) throws -> T; public static func engineRunning(paths: BrahmaPaths) -> Bool }`. With no service answering, both behave exactly as today.
+- **Placement (decided): `EngineSuspension` lives in `BrahmaEngineClient`**, with the new edge **BrahmaDomain → BrahmaEngineClient** in `ModuleGraphTests.allowedEdges`. EngineClient depends only on Safety, Foundation and Model, so the graph stays acyclic. Injection was rejected: it would need a process-global hook for sites as deep as `LabProvenance.engineLock`.
+- `public enum EngineSuspension { public static func withEngineSuspended<T>(paths: BrahmaPaths, reason: String, build: BuildStamp, ownerKey: () throws -> Data, timeouts: SuspensionTimeouts = .standard, _ body: () throws -> T) throws -> T; public static func engineRunning(paths: BrahmaPaths, timeout: Duration = .seconds(2)) -> Bool }`. With no service answering (no socket, or connection refused), both behave exactly as today: take or probe `EngineLock` directly.
+- **Synchronous client.** The lock sites are synchronous `throws` functions, some deep in Store code, so `EngineSuspension` uses `SyncEngineClient` and never `async`. `SyncEngineClient` is blocking socket I/O on the caller's thread over `LocalSocket.connect`, with `SO_RCVTIMEO`/`SO_SNDTIMEO` set from `SuspensionTimeouts`: connect 2 s; `Suspend` acknowledged within 20 s (covering the 15 s shutdown bound); `Resume` within 5 s.
+  - A timeout is a typed `EngineSuspensionError.serviceUnresponsive`, and the body **does not run**: the wrapper never takes the lock behind a service that may still hold it.
+  - The `holderPid` kqueue watch covers a caller that dies mid-body.
 - Server side:
   - `Suspend` holds admission, takes today's quit path, closes the Store, releases `EngineLock`, and watches `holderPid` (`kqueue NOTE_EXIT`).
   - `Resume`, or the holder's exit with the lock free, reopens the Store (`migrations: .apply`), re-takes the lock and runs `recover`.
-  - `RestartForUpgrade` sets an in-memory `upgradePending` hold, then waits until `TaskRegistry` holds no turn, check, merge or release tasks, or until 600 s awake have passed. It then shuts down with `now` and exits 75.
+  - **Orchestrator hook (new, `package`): `Orchestrator.setServiceHold(_ reason: String?)`**. It sets an actor-isolated `serviceHold`, which the tick ORs into `held` at step 5: `held = stopped != nil || engineHold() != nil || secretsHeld || secretsPending || serviceHold != nil`. While it is set, admission, dispatch, and new checks, merges, previews, smokes and releases (all `held`-parameterised) start nothing, and running work finishes. It is nil by default, so the tick is unchanged without a service. `Suspend` and `RestartForUpgrade` both use it.
+  - `RestartForUpgrade` calls `setServiceHold("upgrade pending")`, then waits until `TaskRegistry` holds no turn, check, merge or release tasks, or until 600 s awake have passed. It then shuts down with `now`, calls `CrashLoopGuard.markClean`, and exits 75.
+  - **Exit 75 counts as clean** for `CrashLoopGuard`, because it is marked clean before exit. launchd restarts it because `KeepAlive {SuccessfulExit false}` treats any non-zero exit as a restart.
 - **Schema: no new error type.** The service maps today's `StoreError.newerSchema(unknown:)` and `StoreError.migrationPending(count:)` to `failed("database is newer than this engine (build X)")` and `failed("database needs migration …")`. **`databaseNewer` is not added.**
 
 - [ ] **Step 1: Write the tests:**
@@ -818,7 +940,9 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
   - `ServiceSuspendTests.noServiceRunsBodyDirectly`.
   - `ServiceSuspendTests.probesNeverSuspend`: `planRestore` and `Doctor.engineRunning` with a running service leave the state `running`.
   - `ServiceSuspendTests.everyHoldingSiteWrapped`: a static scan finds no `EngineLock.acquire(` outside `EngineSuspension`, `EngineLock.swift`, `EngineRunCommand` and the service.
-  - `ServiceUpgradeTests.drainThenExit75`.
+  - `ServiceUpgradeTests.drainThenExit75` (and the starts file shows the run as clean).
+  - `ServiceUpgradeTests.serviceHoldIsInertWhenNil`: `TickOrderTests` and `OrchestratorTests` are unchanged with `serviceHold == nil`.
+  - `ServiceSuspendTests.unresponsiveServiceDoesNotRunBody`: a fake service that accepts but never answers gives `serviceUnresponsive` within the timeout, and the body has not run.
   - `ServiceUpgradeTests.drainTimeoutInterrupts`.
   - `ServiceUpgradeTests.olderEngineRefusesNewerSchema`: a newer test migrator, as in Task 0 Step 5's scratch test, gives `newerSchema` before any write and maps to the `failed` text.
   - `ServiceUpgradeTests.preMigrationSnapshotTaken`.
@@ -846,7 +970,10 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 - `public struct ServiceInstaller { func install(program: URL) throws -> InstallerStatus; func uninstall() throws; func status() -> InstallerStatus; func ensureCurrent(program: URL) throws }`
 - `public enum InstallerStatus: Codable { notInstalled, installed, loaded, disabledByUser, unmanaged }`
 - `UnmanagedLauncher.spawn(program: URL, paths: BrahmaPaths) throws -> pid_t` uses S's `Spawn` with its **existing `.session` leadership** (`POSIX_SPAWN_SETSID`). Its stdout and stderr go to the log descriptor. **No kernel edit.**
-- CLI: `brahma engine status|start|stop|restart|kill|logs [-f] [--lines N]|install|uninstall|autostart on|off|run [--hard-cap N] [--profile P]`.
+- CLI: `brahma engine serve [--unmanaged]|status|start|stop|restart|kill|logs [-f] [--lines N]|install|uninstall|autostart on|off|run [--hard-cap N] [--profile P]`.
+  - **`engine serve`** is the launchd program (`ProgramArguments == [program, "engine", "serve"]`). It runs `EngineService.run()` in the foreground and exits with its code.
+  - **`engine serve --unmanaged`** is what `UnmanagedLauncher` spawns when launchd is unavailable or disabled by the user. It is the same service, writes `InstallerStatus.unmanaged` into the status, and is never registered with launchd.
+  - `serve` calls `requireOwnerShell()`, so a turn cannot start a second engine.
   - All except `status`, `logs` and `run` call `requireOwnerShell()`.
   - `kill` sends SIGKILL to the pid in `service.lock`, then `bootout`, then `EmergencyStop.signalGroups(recordedGroups)`.
   - `engine status` prints rev 1's doctor and status service lines.
@@ -860,8 +987,10 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 
     `GuardAllowlistTests` pins the allowlist's count.
   - `EngineRunCommandTests.refusesWhileServiceRuns`.
-  - `CLIOutputFreezeTests`: golden stdout for `brahma run --help`, `brahma doctor` (with a fake environment) and `brahma status`, captured **before** this task's code changes.
-- [ ] **Step 2:** Run them. Expected: FAIL, except `CLIOutputFreezeTests`, which passes now and must keep passing.
+  - `EngineServeCommandTests.unmanagedRunsServiceAndReportsUnmanaged` and `serveRefusedInsideTurn`.
+  - Create the **`BrahmaCLITests`** target (→ BrahmaTestSupport, BrahmaCore, BrahmaService, BrahmaEngineClient). Like today's tests, it drives core functions or runs the built `brahma` binary through `BuiltProducts`; it never imports the executable target. Move the CLI tests and Task 1's `CLIOutputFreezeTests` there through `MovedPaths`.
+  - `CLIOutputFreezeTests` (goldens captured in **Task 1 Step 4c**) must stay green. The single accepted diff is **additive**: `brahma --help`'s subcommand list gains the `engine` line. Update that one golden in this task and quote the one-line diff in the commit body. Every other golden is byte-identical.
+- [ ] **Step 2:** Run them. Expected: FAIL, except `CLIOutputFreezeTests`.
 - [ ] **Step 3:** Implement. The plist is written through `EngineFiles` (atomic temp, `fsync`, rename, 0644) under `~/Library/LaunchAgents`, a fixed owner path, as a `Place`. `SafetyLintTests` passes with an unchanged baseline.
 - [ ] **Step 4:** Run the tests and the full suite. Expected: PASS.
 - [ ] **Step 5:** Manual (controller, once):
@@ -924,14 +1053,20 @@ This catches the same regressions, after the fact rather than structurally.
 - Test: `Tests/BrahmaSafetyTests/{SeatbeltProfileTests,PolicyRenderPropertyTests}.swift` and `Tests/BrahmaDomainTests/CanaryProbeTests.swift`
 
 **Interfaces:**
-- Probe `engine-socket`: inside the turn, `/usr/bin/nc -U <sock> </dev/null`. The expected outcome is **denied**.
+- Probe `engine-socket`. Inside the turn it runs `/usr/bin/nc -U <sock> </dev/null`, and the expected outcome is **denied**.
+  - **Non-vacuous by construction.** The probe's target is a **token-writing listener**: a `LocalSocket.listen` in the probe's run dir that writes a fresh random 32-byte token to every accepted connection and records the accept.
+  - The probe passes only if **both** hold: the sandboxed `nc` exits non-zero **and** its output does not contain the token **and** the listener recorded no accept.
+  - A **control run** of the same command unsandboxed, in the same probe pass, **must** print the token. If the control fails (no listener, wrong path, `nc` missing), the probe reports `inconclusive`, never `denied`. A missing listener therefore cannot read as a pass.
+  - The canary treats `inconclusive` as it treats any failed probe.
 
 - [ ] **Step 1: Write the tests:**
   - `SeatbeltProfileTests.rendersSocketDeny` (exact string; under R-R1 only) and `denyRuleIsLast`.
   - `SeatbeltProfileTests.noUnixSocketAllow` (always).
   - `SeatbeltProfileTests.denyRuleCompiles` (`.enabled(if: Toolchain.seatbeltAvailable)`).
   - `PolicyRenderPropertyTests.everyPurposeDeniesEngineSocket`.
-  - `CanaryProbeTests.engineSocketDenied` (live `sandbox-exec` against a listening `LocalSocket` in a temp run dir).
+  - `CanaryProbeTests.engineSocketDenied` (live `sandbox-exec` against the token-writing listener in a temp run dir: the control run sees the token, and the sandboxed run sees neither the token nor an accept).
+  - `CanaryProbeTests.noListenerIsInconclusive`: with no listener, the probe reports `inconclusive`, not `denied`.
+  - `CanaryProbeTests.allowingProfileFails`: under a test profile without the deny (and `(allow network*)`), the probe sees the token and reports a failure. This proves that the probe detects a hole.
   - `ServiceGuardTests.noClientInAgentPaths`.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement.
@@ -1026,4 +1161,5 @@ This catches the same regressions, after the fact rather than structurally.
 | §9 migration | 1, 12, 17, 19, 20 |
 
 - **Consistent names:** `EngineLock`, `TickParticipant`, `TaskRegistry`, `TickContext`, `UsageDecisions`, `EngineClient`, `LocalSocket`, `EngineService`, `EngineSuspension`, `ServiceInstaller`, `EngineConnection`, `EngineStatusReport`, `CheckBaseline`, `SandboxBaselines`, `AgentToolPolicy`.
-- **Open questions for the controller:** the graph choice; R-R1; `gateTask`/`taintRetryTask` not being cancelled in `shutdown` (preserved and pinned, not fixed); the `Orchestrator.swift` cap (≤ 800, not 600); O-3.
+- **Settled in rev 3:** graph B and R-R1 stand (plan review); gates are descriptive; `shutdown` awaits `gateTask` and `taintRetryTask` (fixed, not pinned); `EngineSuspension` lives in EngineClient.
+- **Still open:** the `Orchestrator.swift` cap (≤ 800, not 600); O-3; owner spikes 2 and 3.
