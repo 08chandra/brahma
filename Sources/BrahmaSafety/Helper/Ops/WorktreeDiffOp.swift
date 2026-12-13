@@ -501,7 +501,7 @@ public enum WorktreeDiffOp {
         var added: [String] = [], nested: [String] = []
         guard let untrackedPaths = S.strictRecords(untracked.stdout) else { return S.refused(HelperRefusal.gitFailed, "an untracked path's name is not UTF-8") }
         for path in untrackedPaths {
-            if path.hasSuffix("/") { nested.append(String(path.dropLast())) } else { added.append(path) }
+            if let dir = PathBytes.dropping(path, suffix: "/") { nested.append(dir) } else { added.append(path) }
         }
         if !added.isEmpty {
             let spec = Data(added.map { $0 + "\u{0}" }.joined().utf8)

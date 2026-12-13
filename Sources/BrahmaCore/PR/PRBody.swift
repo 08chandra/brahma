@@ -131,7 +131,7 @@ public enum PRBody {
     /// title, and the engine's squash title: Ruling X8-49).
     static func neutralise(_ text: String) -> String {
         var t = text.replacingOccurrences(of: "@", with: "@" + neutralizer).replacingOccurrences(of: "#", with: "#" + neutralizer)
-        t = t.replacingOccurrences(of: "://", with: ":" + neutralizer + "//")
+        t = PathBytes.replacing(t, "://", with: ":" + neutralizer + "//")
         return t.replacingOccurrences(of: "(?i)(gh)-(?=[0-9])", with: "$1" + neutralizer + "-", options: .regularExpression)
     }
 

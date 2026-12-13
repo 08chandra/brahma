@@ -66,12 +66,12 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
 
     public func clientNotified(method: String, params: [String: JSONValue]) -> [(method: String, params: JSONValue)] {
         guard lock.withLock({ clientHasRoots }),
-              method == "notifications/initialized" || method == "notifications/roots/list_changed" else { return [] }
+              PathBytes.equal(method, "notifications/initialized") || PathBytes.equal(method, "notifications/roots/list_changed") else { return [] }
         return [("roots/list", .object([:]))]
     }
 
     public func clientResponded(to method: String, result: JSONValue?, error: JSONValue?) {
-        guard method == "roots/list" else { return }
+        guard PathBytes.equal(method, "roots/list") else { return }
         guard let roots = result?.objectValue?["roots"]?.arrayValue else {
             // A client that advertised roots and then could not list them: fail closed.
             lock.withLock { rootRefusal = rootRefusal ?? "brahma owner-mcp: the client did not list its roots" }
@@ -157,7 +157,7 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
                 body = try search(c, query: try string(arguments, "query"), gate: try gate(c))
             case "open":
                 let c = try company(arguments); companyId = c.id
-                body = try open(c, ref: try string(arguments, "ref"), gate: try gate(c))
+                body = try openRef(c, ref: try string(arguments, "ref"), gate: try gate(c))
             case "file_item", "file_ask", "comment":
                 let c = try company(arguments); companyId = c.id
                 body = try propose(name, c, arguments)
@@ -412,7 +412,7 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
         return .object(["hits": .array(hits)])
     }
 
-    private func open(_ c: Company, ref raw: String, gate: GlobalSearch.TextGate) throws -> JSONValue {
+    private func openRef(_ c: Company, ref raw: String, gate: GlobalSearch.TextGate) throws -> JSONValue {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let item = try store.workItem(companyId: c.id, key: text.uppercased()) {
             let resolved = try? store.resolveRef(WorkRef(kind: .item, id: item.key), for: .owner, companyId: c.id)

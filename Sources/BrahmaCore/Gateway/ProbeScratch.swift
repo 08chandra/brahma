@@ -443,10 +443,10 @@ enum LiveProbeScratches {
 
     /// Whether the scratch entry `name` (a `probe-<id>` or `.brahma-probe-<id>` name) belongs to a held id.
     static func holds(entry name: String) -> Bool {
-        let id: Substring
-        if name.hasPrefix(ProbeScratch.workspaceRootPrefix) { id = name.dropFirst(ProbeScratch.workspaceRootPrefix.count) }
-        else if name.hasPrefix(ProbeScratch.runDirPrefix) { id = name.dropFirst(ProbeScratch.runDirPrefix.count) }
+        let id: String
+        if let rest = PathBytes.dropping(name, prefix: ProbeScratch.workspaceRootPrefix) { id = rest }
+        else if let rest = PathBytes.dropping(name, prefix: ProbeScratch.runDirPrefix) { id = rest }
         else { return false }
-        return lock.withLock { held.contains(String(id)) }
+        return lock.withLock { held.contains(id) }
     }
 }

@@ -6,8 +6,8 @@ import Foundation
 /// as `DataHomeGuard` compares. A folder that merely contains a workspace (the user's home) is allowed.
 public enum OwnerClientWorkspaceCheck {
     public static func refusal(path raw: String, companies: [Company], paths: BrahmaPaths) -> String? {
-        let path = raw.hasPrefix("file://") ? (URL(string: raw)?.path ?? raw) : raw
-        guard path.hasPrefix("/") else { return "brahma owner-mcp: refusing a client root that is not an absolute path" }
+        let path = PathBytes.hasPrefix(raw, "file://") ? (URL(string: raw)?.path ?? raw) : raw
+        guard PathBytes.isAbsolute(path) else { return "brahma owner-mcp: refusing a client root that is not an absolute path" }
         let forms = Set([path, SandboxPath.resolve(path)])
         func inside(_ container: String) -> Bool {
             let containers = Set([container, SandboxPath.resolve(container)])

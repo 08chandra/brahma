@@ -2271,8 +2271,10 @@ extension Migrations {
         for sql in ["SELECT companyId, canonical AS c FROM messageRef", "SELECT companyId, canonical AS c FROM refRead",
                     "SELECT companyId, canonical AS c FROM purgeLog", "SELECT companyId, ref AS c FROM memoryDoc WHERE ref IS NOT NULL"] {
             for row in try Row.fetchAll(db, sql: sql) {
-                guard let text: String = row["c"], let match = prefixes.first(where: { text.hasPrefix($0.0) }) else { continue }
-                note(row["companyId"], match.1, Int(String(text.dropFirst(match.0.count).prefix { $0.isASCII && $0.isNumber })))
+                // The prefix matched and cut by bytes (migration-local: no live code); the same for ASCII refs.
+                guard let text: String = row["c"], let match = prefixes.first(where: { text.utf8.starts(with: $0.0.utf8) }) else { continue }
+                let rest = String(text.utf8.dropFirst(match.0.utf8.count)) ?? ""
+                note(row["companyId"], match.1, Int(String(rest.prefix { $0.isASCII && $0.isNumber })))
             }
         }
         // 3. Raised, never lowered (`vC-ref-numbers` may already have handed numbers out); only for companies that exist.

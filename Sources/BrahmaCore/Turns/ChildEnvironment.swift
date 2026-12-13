@@ -42,7 +42,7 @@ extension ChildEnvironment {
         // provider key name either (Plan X1 Ruling 61 m4): the whole `BRAHMA_KEY_` prefix is the gateway's, whatever the caller
         // put in `extra`, well-formed key name or not (Task 12 fix-in).
         for (name, value) in extra where name.hasPrefix("BRAHMA_") && name != "BRAHMA_DEV" && name != MCPConfig.tokenVariable
-            && !name.hasPrefix(Provider.keyNamePrefix) && !Provider.isKeyName(name) {
+            && !PathBytes.hasPrefix(name, Provider.keyNamePrefix) && !Provider.isKeyName(name) {
             env[name] = value
         }
         if purpose == .claude {

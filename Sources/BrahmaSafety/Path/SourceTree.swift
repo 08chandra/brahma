@@ -39,8 +39,8 @@ public enum SourceTree {
         let dotGit = dir + "/.git"
         if isDirectory(dotGit) { return excludesEngineDirectory(commonDir: dotGit) }
         // A linked worktree: `.git` is a file `gitdir: <common>/worktrees/<name>`.
-        guard let text = smallText(dotGit), text.hasPrefix("gitdir: ") else { return false }
-        var gitdir = String(text.dropFirst("gitdir: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let text = smallText(dotGit), let named = PathBytes.dropping(text, prefix: "gitdir: ") else { return false }
+        var gitdir = named.trimmingCharacters(in: .whitespacesAndNewlines)
         if !PathBytes.isAbsolute(gitdir) { gitdir = dir + "/" + gitdir }
         let common = URL(fileURLWithPath: gitdir).deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path
         return URL(fileURLWithPath: gitdir).deletingLastPathComponent().lastPathComponent == "worktrees"
@@ -55,7 +55,7 @@ public enum SourceTree {
 
     private static func excludesEngineDirectory(commonDir: String) -> Bool {
         if let text = smallText(commonDir + "/info/exclude"),
-           text.split(whereSeparator: \.isNewline).contains(where: { $0.trimmingCharacters(in: .whitespaces) == ".brahma/" }) {
+           text.split(whereSeparator: \.isNewline).contains(where: { PathBytes.equal($0.trimmingCharacters(in: .whitespaces), ".brahma/") }) {
             return true
         }
         let root = (commonDir as NSString).deletingLastPathComponent
@@ -82,7 +82,7 @@ public enum SourceTree {
         var dir = (path as NSString).deletingLastPathComponent
         let homes = Set([home, resolve(home)])
         while !PathBytes.equal(dir, "/") && !dir.isEmpty {
-            if homes.contains(dir) || homes.contains(where: { $0.hasPrefix(dir + "/") }) { break }
+            if homes.contains(dir) || homes.contains(where: { PathBytes.hasPrefix($0, dir: dir) }) { break }
             out.append(dir)
             dir = (dir as NSString).deletingLastPathComponent
         }

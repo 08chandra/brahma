@@ -188,7 +188,7 @@ public actor PRStep {
 
     /// The statuses an open landing records in `lastError` while it waits on GitHub (not errors: polled at the normal interval).
     static func isStatus(_ why: String) -> Bool {
-        why == waitingForReviewText || why.hasPrefix(reReviewPrefix) || why == behindText || why == conflictsText
+        why == waitingForReviewText || PathBytes.hasPrefix(why, reReviewPrefix) || why == behindText || why == conflictsText
     }
 
     // MARK: Status

@@ -25,7 +25,7 @@ public enum ClientConfigWatch {
     static let alertNames: Set<String> = ["claude.md", "agents.md", "claude.local.md"]
 
     static func components(_ raw: String) -> [String] {
-        normalized(raw).split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        PathBytes.components(normalized(raw))
     }
 
     /// The paths whose landing is held: any component (the last one too) is `.claude` or `.mcp.json`, at any depth.

@@ -41,7 +41,7 @@ extension Store {
             let base = "pr-\(action.name)-\(itemId)-\(sha)"
             let earlier = try Ask.filter(Column("companyId") == companyId && Column("requesterId") == "system" && Column("kind") == AskKind.prAction
                                          && Column("itemId") == itemId).order(Column("number")).fetchAll(db)
-                .filter { $0.requestId?.hasPrefix(base) == true }
+                .filter { $0.requestId.map { PathBytes.hasPrefix($0, base) } == true }
             // A card for the tuple still pending without its record (a restore dropped it: an unreadable live database, or a
             // record only the snapshot had): nothing says which request it showed, so it can answer none. It is superseded —
             // the owner can no longer approve it — and a fresh card shows the request asked about now (fix round 2, N1).

@@ -295,7 +295,7 @@ public enum ExtractTextOp {
         }
         let wanted = Set(names)
         let chosen = Array(entries.filter { entry in
-            let directory = entry.name.hasSuffix("/") && entry.compressedSize == 0 && entry.uncompressedSize == 0
+            let directory = PathBytes.hasTrailingSlash(entry.name) && entry.compressedSize == 0 && entry.uncompressedSize == 0
             return !directory && !entry.isSymlink && OfficeText.isPlain(entry.name) && wanted.contains(entry.name)
         }.prefix(maxMembers))
         guard !chosen.isEmpty else { return (.ok(ExtractTextResult(text: nil, textFile: nil, truncated: false, members: [])), []) }

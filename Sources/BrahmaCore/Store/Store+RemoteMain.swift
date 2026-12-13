@@ -20,8 +20,8 @@ extension Store {
     /// `import: github`, or a mark without the head: treated as plain, nothing is reset).
     static func rewrittenMark(inMark source: String) -> (tip: String, from: String)? {
         let prefix = remoteMainImportSource + rewrittenMarker
-        guard source.hasPrefix(prefix), source.hasSuffix(")") else { return nil }
-        let parts = source.dropFirst(prefix.count).dropLast().components(separatedBy: rewrittenFromMarker)
+        guard let inner = PathBytes.dropping(source, prefix: prefix).flatMap({ PathBytes.dropping($0, suffix: ")") }) else { return nil }
+        let parts = inner.components(separatedBy: rewrittenFromMarker)
         guard parts.count == 2, RemoteCommit.isSHA(parts[0]), RemoteCommit.isSHA(parts[1]) else { return nil }
         return (parts[0], parts[1])
     }

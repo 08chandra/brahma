@@ -67,11 +67,12 @@ public enum LandingAudit {
                 OR (kind = 'work' AND text LIKE 'the owner accepted % into main at %')) ORDER BY id
             """, arguments: [companyId, since])
         for text in texts {
-            if text.range(of: "^main adopted at [0-9a-f]{7} by the owner$", options: .regularExpression) != nil {
-                legacy.append(String(text.dropFirst("main adopted at ".count).prefix(7)))
+            if text.range(of: "^main adopted at [0-9a-f]{7} by the owner$", options: .regularExpression) != nil,
+               let sha = PathBytes.dropping(text, prefix: "main adopted at ") {
+                legacy.append(String(sha.prefix(7)))
             } else if let r = text.range(of: " into main at [0-9a-f]{7}( \\(.*\\))?$", options: .regularExpression),
-                      text.hasPrefix("the owner accepted ") {
-                legacy.append(String(text[r].dropFirst(" into main at ".count).prefix(7)))
+                      text.hasPrefix("the owner accepted "), let sha = PathBytes.dropping(text[r], prefix: " into main at ") {
+                legacy.append(String(sha.prefix(7)))
             }
         }
         let imported = try String.fetchOne(db, sql: "SELECT importedCommit FROM company WHERE id = ?", arguments: [companyId])

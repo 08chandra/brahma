@@ -50,11 +50,10 @@ extension Store {
     /// Forgets the raw tokens of credentials that are no longer live (gate proof): their turns or runs ended.
     func pruneGateTokens() {
         gateTokens.prune { key in
-            if key.hasPrefix("turn:") {
-                return (try? turnCredentialIsLive(turnId: String(key.dropFirst("turn:".count)))) ?? true
+            if let turnId = PathBytes.dropping(key, prefix: "turn:") {
+                return (try? turnCredentialIsLive(turnId: turnId)) ?? true
             }
-            if key.hasPrefix("concierge:") {
-                let id = String(key.dropFirst("concierge:".count))
+            if let id = PathBytes.dropping(key, prefix: "concierge:") {
                 return (try? writer.read { db in
                     try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM conciergeRun WHERE requestId = ? AND endedAt IS NULL)", arguments: [id])
                 }) ?? true

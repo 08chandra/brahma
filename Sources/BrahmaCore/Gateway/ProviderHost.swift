@@ -101,9 +101,9 @@ public enum ProviderHost {
     /// The raw authority text of an `https://` URL (between `//` and the first `/`, `?` or `#`), as written.
     static func authority(of url: URL) -> String? {
         let text = url.absoluteString
-        guard let start = text.range(of: "://")?.upperBound else { return nil }
-        let rest = text[start...]
-        return String(rest.prefix { $0 != "/" && $0 != "?" && $0 != "#" })
+        guard let rest = PathBytes.splitScheme(text)?.rest else { return nil }
+        let stops: [UInt8] = [PathBytes.slash, UInt8(ascii: "?"), UInt8(ascii: "#")]
+        return String(decoding: Array(rest.utf8).prefix { !stops.contains($0) }, as: UTF8.self)
     }
 
     /// A plain public host name the egress proxy can pin: the domain pattern rules (no wildcard, labels of 1–63 of `a-z0-9-`

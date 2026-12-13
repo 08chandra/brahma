@@ -288,7 +288,7 @@ public struct GitFetch: Sendable {
     static func sweep(_ gitCommonDir: URL, now: Date = Date()) {
         let names: [String]
         do { names = try FileManager.default.contentsOfDirectory(atPath: gitCommonDir.path) } catch { return }
-        for name in names where name.hasPrefix(quarantinePrefix) {
+        for name in names where PathBytes.hasPrefix(name, quarantinePrefix) {
             var st = stat()
             guard lstat(gitCommonDir.appending(path: name).path, &st) == 0 else { continue }
             let modified = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))

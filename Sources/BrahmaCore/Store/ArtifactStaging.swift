@@ -61,7 +61,7 @@ struct ArtifactStaging {
 
     /// Removes, by descriptor, the staging folders a publish that never finished left behind.
     static func sweepStale(_ artifactsFd: Int32, shownDir: String, now: Date) {
-        for name in DirectoryListing.names(fd: artifactsFd, limit: 10_000) ?? [] where name.hasPrefix(prefix) {
+        for name in DirectoryListing.names(fd: artifactsFd, limit: 10_000) ?? [] where PathBytes.hasPrefix(name, prefix) {
             var st = stat()
             guard fstatat(artifactsFd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
             #if canImport(Darwin)

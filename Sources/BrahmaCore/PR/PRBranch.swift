@@ -42,8 +42,7 @@ public enum PRBranch {
             stem = String(stem.dropLast()).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         }
         var n = 2
-        if previous.hasPrefix(stem + "-") {
-            let tail = String(previous.dropFirst(stem.count + 1))
+        if let tail = PathBytes.dropping(previous, prefix: stem + "-") {
             if let k = Int(tail), k >= 2, String(k) == tail { n = k + 1 }
         }
         return "\(stem)-\(n)"
@@ -75,14 +74,14 @@ public enum PRBranch {
     /// `git check-ref-format --branch` without running git: what git refuses in a branch name (refs.c `check_refname_component`
     /// plus `--branch`'s leading `-`). The engine's names are ASCII by construction; anything else is refused here.
     public static func isValidBranchName(_ name: String) -> Bool {
-        guard !name.isEmpty, name != "@", !name.hasPrefix("-"), !name.hasPrefix("/"), !name.hasSuffix("/"), !name.hasSuffix("."),
-              !name.contains(".."), !name.contains("//"), !name.contains("@{") else { return false }
+        guard !name.isEmpty, name != "@", !name.hasPrefix("-"), !PathBytes.isAbsolute(name), !PathBytes.hasTrailingSlash(name),
+              !name.hasSuffix("."), !name.contains(".."), !PathBytes.contains(name, "//"), !name.contains("@{") else { return false }
         for scalar in name.unicodeScalars {
             let v = scalar.value
             if v < 0x20 || v >= 0x7F { return false }
             if " ~^:?*[\\".unicodeScalars.contains(scalar) { return false }
         }
-        for component in name.split(separator: "/", omittingEmptySubsequences: false) {
+        for component in PathBytes.components(name, omittingEmpty: false) {
             if component.isEmpty || component.hasPrefix(".") || component.hasSuffix(".lock") { return false }
         }
         return true

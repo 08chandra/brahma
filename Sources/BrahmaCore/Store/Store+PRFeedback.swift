@@ -109,7 +109,7 @@ extension Store {
         return try String.fetchAll(db, sql: """
             SELECT subjectId FROM ask WHERE kind = ? AND status = ? AND substr(subjectId, 1, ?) = ?
             """, arguments: [AskKind.engineAlert.rawValue, AskStatus.pendingOwner.rawValue, prefix.count, prefix])
-            .map { String($0.dropFirst(Store.engineAlertKey("").count)) }
+            .map { PathBytes.dropping($0, prefix: Store.engineAlertKey("")) ?? $0 }
     }
 
     // MARK: Why

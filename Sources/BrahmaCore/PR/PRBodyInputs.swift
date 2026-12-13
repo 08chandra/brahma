@@ -58,9 +58,8 @@ public struct PRBodyInputs: Equatable, Sendable {
 
     static func criterion(_ line: String) -> String {
         var t = line.trimmingCharacters(in: .whitespaces)
-        for marker in ["- [ ] ", "- [x] ", "* [ ] ", "- ", "* "] where t.hasPrefix(marker) {
-            t = String(t.dropFirst(marker.count))
-            break
+        for marker in ["- [ ] ", "- [x] ", "* [ ] ", "- ", "* "] {
+            if let rest = PathBytes.dropping(t, prefix: marker) { t = rest; break }
         }
         return t.trimmingCharacters(in: .whitespaces)
     }
@@ -70,7 +69,7 @@ public struct PRBodyInputs: Equatable, Sendable {
         guard let raw = item.originURL else { return [] }
         // Ruling X8-44: both sides in the one canonical form.
         let url = IssueImport.canonicalOriginURL(raw), prefix = IssueImport.originPrefix(repo: repo)
-        guard url.hasPrefix(prefix), let n = Int(url.dropFirst(prefix.count)), n > 0 else { return [] }
+        guard let n = PathBytes.dropping(url, prefix: prefix).flatMap({ Int($0) }), n > 0 else { return [] }
         return [n]
     }
 }

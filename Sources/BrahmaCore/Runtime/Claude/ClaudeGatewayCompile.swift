@@ -101,8 +101,8 @@ public enum ClaudeGatewayCompile {
     /// a place the turn reaches.
     public static func isGatewayShellPrefix(_ path: String) -> Bool {
         let url = URL(fileURLWithPath: path)
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
-        return path.hasPrefix("/") && !path.contains(where: \.isWhitespace) && !SandboxPath.isUnsafe(path)
+        let parts = PathBytes.components(path, omittingEmpty: false).dropFirst()
+        return PathBytes.isAbsolute(path) && !path.contains(where: \.isWhitespace) && !SandboxPath.isUnsafe(path)
             && !parts.contains { $0.isEmpty || $0 == "." || $0 == ".." }
             && url.deletingLastPathComponent().lastPathComponent == GatewayShellPrefix.areaName && url.lastPathComponent.hasSuffix(".sh")
     }
@@ -113,13 +113,15 @@ public enum ClaudeGatewayCompile {
     /// rule is not, so a different spelling of a reachable place counts as that place.
     static func checkOutsideReachable(_ path: String, what: String, reachable: [String]) throws(RuntimeCompileError) {
         func canonical(_ p: String) -> String {
-            let trimmed = p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
+            let trimmed = p.utf8.count > 1 ? PathBytes.dropping(p, suffix: "/") ?? p : p
             return trimmed.folding(options: .caseInsensitive, locale: nil)
         }
         let forms = Set([path, SandboxPath.resolve(path)].map(canonical))
         for place in reachable where !place.isEmpty {
             for root in Set([place, SandboxPath.resolve(place)].map(canonical)) {
-                for d in forms where d == root || d.hasPrefix(root + "/") || root.hasPrefix(d + "/") {
+                // By bytes: `root + "/"` exactly as before (a root of `/` is not widened to every path).
+                for d in forms where PathBytes.equal(d, root) || PathBytes.dropping(d, prefix: root + "/") != nil
+                    || PathBytes.dropping(root, prefix: d + "/") != nil {
                     throw .invalid("the gateway \(what) must lie outside every place the turn can reach (\(root))")
                 }
             }
@@ -206,8 +208,8 @@ public enum ClaudeGatewayCompile {
     /// The port of `http://127.0.0.1:<port><path>` (1-65535, no leading zero), or nil for anything else.
     static func loopbackPort(_ url: String, path: String) -> Int? {
         let head = "http://127.0.0.1:"
-        guard url.hasPrefix(head), url.hasSuffix(path), url.count > head.count + path.count else { return nil }
-        let digits = url.dropFirst(head.count).dropLast(path.count)
+        guard url.utf8.count > head.utf8.count + path.utf8.count,
+              let digits = PathBytes.dropping(url, prefix: head).flatMap({ PathBytes.dropping($0, suffix: path) }) else { return nil }
         guard digits.count <= 5, digits.first != "0", digits.allSatisfy({ $0.isASCII && $0.isNumber }),
               let port = Int(digits), (1...65535).contains(port) else { return nil }
         return port
@@ -217,17 +219,17 @@ public enum ClaudeGatewayCompile {
     /// (`CLAUDE_CONFIG_DIR`, else `$HOME/.claude`) or a place inside it, and never a place a turn reaches (`reachable`: equal,
     /// inside or above one, in either the given or the resolved form).
     static func checkConfigDir(_ dir: String, owner: [String: String], reachable: [String]) throws(RuntimeCompileError) {
-        let components = dir.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
-        guard dir.hasPrefix("/"), dir.count > 1, !SandboxPath.isUnsafe(dir), !dir.hasSuffix("/"),
+        let components = PathBytes.components(dir, omittingEmpty: false).dropFirst()
+        guard PathBytes.isAbsolute(dir), dir.utf8.count > 1, !SandboxPath.isUnsafe(dir), !PathBytes.hasTrailingSlash(dir),
               !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
             throw .invalid("the gateway config dir must be a plain absolute path")
         }
         var owned: [String] = []
         if let d = owner["CLAUDE_CONFIG_DIR"], !d.isEmpty { owned.append(d) }
-        if let home = owner["HOME"], !home.isEmpty { owned.append(home.hasSuffix("/") ? home + ".claude" : home + "/.claude") }
+        if let home = owner["HOME"], !home.isEmpty { owned.append(PathBytes.hasTrailingSlash(home) ? home + ".claude" : home + "/.claude") }
         for o in owned {
-            let root = o.hasSuffix("/") ? String(o.dropLast()) : o
-            if dir == root || dir.hasPrefix(root + "/") {
+            let root = PathBytes.dropping(o, suffix: "/") ?? o
+            if PathBytes.equal(dir, root) || PathBytes.dropping(dir, prefix: root + "/") != nil {
                 throw .invalid("the gateway config dir may never be the owner's Claude config dir")
             }
         }

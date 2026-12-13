@@ -248,7 +248,7 @@ public enum HTTPSProbeOp {
         guard let headers else { return nil }
         let text = String(decoding: headers, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
         let heads = text.components(separatedBy: "\n\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { $0.hasPrefix("HTTP/") }
+            .filter { PathBytes.hasPrefix($0, "HTTP/") }
         return heads.last.map { $0.split(separator: "\n") }
     }
 

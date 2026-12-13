@@ -32,7 +32,7 @@ public struct Provider: Codable, Equatable, Sendable {
     /// (`Store.validateSecret`), so no provider key reaches an agent or a check.
     public static func isKeyName(_ name: String) -> Bool {
         if name == anthropicKeyName { return true }
-        guard name.hasPrefix(keyNamePrefix) else { return false }
+        guard PathBytes.hasPrefix(name, keyNamePrefix) else { return false }
         let rest = name.utf8.dropFirst(keyNamePrefix.utf8.count)
         return (1...40).contains(rest.count)
             && rest.allSatisfy { (0x41...0x5A).contains($0) || (0x30...0x39).contains($0) || $0 == 0x5F }

@@ -1108,9 +1108,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// The shape of the canary's own turn for an asking key: a plain sandboxed turn (no fan-out is built, `verifies(launch:)`),
     /// a plan turn when the spec is one, on the subscription, under the asked settings shape, so its `key` is the asked key.
     static func canaryTurnShape(spec: TurnSpec, askedShape: String) -> TurnShape {
-        let gateway = askedShape.hasSuffix(gatewaySuffix)
+        let plain = PathBytes.dropping(askedShape, suffix: gatewaySuffix)
+        let gateway = plain != nil
         return TurnShape(profile: .sandboxed, kind: spec.plan ? .plan : .work, mode: nil, launch: nil,
-                         settingsShape: gateway ? String(askedShape.dropLast(gatewaySuffix.count)) : askedShape,
+                         settingsShape: plain ?? askedShape,
                          auth: gateway ? .gateway : .subscription)
     }
 

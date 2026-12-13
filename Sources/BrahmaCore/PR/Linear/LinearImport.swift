@@ -55,8 +55,7 @@ public enum LinearImport {
 
     /// `<TEAM>-<n>`: the team's key, a hyphen, 1 to 9 digits not starting with 0.
     static func validIdentifier(_ identifier: String, team: String) -> Bool {
-        guard identifier.hasPrefix(team + "-") else { return false }
-        let number = identifier.dropFirst(team.count + 1)
+        guard let number = PathBytes.dropping(identifier, prefix: team + "-") else { return false }
         return (1...9).contains(number.count) && number.allSatisfy { $0.isASCII && $0.isNumber } && number.first != "0"
     }
 
@@ -65,7 +64,7 @@ public enum LinearImport {
     /// team. The title slug is dropped (a rename must not import the issue twice). Nil for any other URL: not imported.
     public static func originURL(url: String, identifier: String, team: String) -> String? {
         guard validIdentifier(identifier, team: team) else { return nil }
-        let parts = url.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(url, omittingEmpty: false)
         guard (6...7).contains(parts.count), parts[0] == "https:", parts[1].isEmpty, parts[2].lowercased() == "linear.app",
               (1...64).contains(parts[3].count),
               parts[3].unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") }),
@@ -74,7 +73,7 @@ public enum LinearImport {
     }
 
     /// Whether a (canonical) origin is a Linear issue's.
-    public static func isLinearOrigin(_ url: String) -> Bool { IssueImport.canonicalOriginURL(url).hasPrefix("https://linear.app/") }
+    public static func isLinearOrigin(_ url: String) -> Bool { PathBytes.hasPrefix(IssueImport.canonicalOriginURL(url), "https://linear.app/") }
 
     /// A Linear node id as the engine keeps it (dedupe, cursor): 1 to 64 ASCII letters, digits and hyphens (Linear's are UUIDs).
     static func validNodeId(_ id: String) -> Bool {

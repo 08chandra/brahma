@@ -67,7 +67,7 @@ public struct WorktreeCommitArgs: Codable, Sendable, Equatable {
         tip = try HelperStrict.string(c, "tip", max: 64)
         message = try HelperStrict.string(c, "message", max: 65_536)
         roots = try c.decode([String].self, forKey: HelperKey("roots"))
-        guard roots.count <= 8, roots.allSatisfy({ $0.hasPrefix("/") && $0.utf8.count <= HelperLimits.pathBytes }) else {
+        guard roots.count <= 8, roots.allSatisfy({ PathBytes.isAbsolute($0) && $0.utf8.count <= HelperLimits.pathBytes }) else {
             throw HelperStrict.corrupt(decoder, "roots are at most 8 absolute paths")
         }
         caps = try c.decode(WorktreeCommitCaps.self, forKey: HelperKey("caps"))
@@ -420,8 +420,10 @@ public enum WorktreeCommitOp {
         if target.first == UInt8(ascii: "/") {
             guard String(bytes: target, encoding: .utf8) != nil else { return "has a target that is not UTF-8" }
             let normalized = "/" + parts.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
-            guard let root = roots.first(where: { normalized == $0 || normalized.hasPrefix($0 + "/") }) else { return "points outside the checkout" }
-            way = normalized.dropFirst(root.count).split(separator: "/", omittingEmptySubsequences: true).map { Array(String($0).utf8) }
+            // By bytes: the part of `normalized` below the first root it is or lies under (`root + "/"` as before).
+            func below(_ root: String) -> String? { PathBytes.equal(normalized, root) ? "" : PathBytes.dropping(normalized, prefix: root + "/") }
+            guard let rest = roots.lazy.compactMap(below).first else { return "points outside the checkout" }
+            way = PathBytes.byteComponents(rest)
         } else {
             if parts.isEmpty { return nil }
             way = Array(from) + parts
@@ -448,9 +450,10 @@ public enum WorktreeCommitOp {
         }
         let head = try read(["HEAD"], "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = commit(head) { return id }
-        guard head.hasPrefix("ref: ") else { throw UnsafeEngineFile(path: shown, problem: "HEAD is neither a commit nor a ref") }
-        let ref = String(head.dropFirst("ref: ".count))
-        let refParts = ref.split(separator: "/").map(String.init)
+        guard let ref = PathBytes.dropping(head, prefix: "ref: ") else {
+            throw UnsafeEngineFile(path: shown, problem: "HEAD is neither a commit nor a ref")
+        }
+        let refParts = PathBytes.components(ref)
         guard !refParts.isEmpty, refParts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               ref.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "/_.-".unicodeScalars.contains($0) }) else {
             throw UnsafeEngineFile(path: shown, problem: "HEAD names an odd ref")
@@ -460,8 +463,8 @@ public enum WorktreeCommitOp {
         }
         if let loose = maybe(refParts, ref), let id = commit(loose) { return id }
         if let packed = maybe(["packed-refs"], "packed-refs") {
-            for line in packed.split(separator: "\n") where line.hasSuffix(" " + ref) {
-                if let id = commit(String(line.dropLast(ref.count + 1))) { return id }
+            for line in packed.split(separator: "\n") {
+                if let sha = PathBytes.dropping(line, suffix: " " + ref), let id = commit(sha) { return id }
             }
         }
         throw UnsafeEngineFile(path: shown, problem: "\(ref) cannot be resolved")

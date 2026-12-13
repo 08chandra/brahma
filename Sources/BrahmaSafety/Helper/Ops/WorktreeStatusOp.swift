@@ -70,7 +70,7 @@ public enum WorktreeStatusOp {
             return S.refused(HelperRefusal.gitFailed, "git \(step) failed (\(run.status))")
         }
         func counts(_ path: String) -> Bool {
-            !args.excludeEngineDir || !(path == ".brahma" || path.hasPrefix(".brahma/"))
+            !args.excludeEngineDir || !(path == ".brahma" || PathBytes.hasPrefix(path, ".brahma/"))
         }
         let read = g.run(["read-tree", "--end-of-options", args.head], cap: 4096)
         guard let read, read.status == 0, !read.timedOut else { return failed("read-tree", read) }
@@ -90,7 +90,7 @@ public enum WorktreeStatusOp {
         guard let untracked, untracked.status == 0, !untracked.timedOut else { return failed("ls-files", untracked) }
         if untracked.cut { return S.refused(HelperRefusal.gitFailed, "too many untracked paths to check") }
         guard let listed = S.strictRecords(untracked.stdout) else { return S.refused(HelperRefusal.gitFailed, "an untracked path's name is not UTF-8") }
-        let added = listed.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }.filter(counts)
+        let added = listed.map { PathBytes.dropping($0, suffix: "/") ?? $0 }.filter(counts)
         if let refusal = g.lfsRefusal(added) { return (.refused(refusal), []) }
         return (.ok(WorktreeStatusResult(dirty: !added.isEmpty)), [])
     }

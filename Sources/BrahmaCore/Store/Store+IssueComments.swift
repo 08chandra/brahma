@@ -23,7 +23,7 @@ extension Store {
             if let itemId { items = items.filter(Column("id") == itemId) }
             for item in try items.order(Column("number")).fetchAll(db) {
                 let url = IssueImport.canonicalOriginURL(item.originURL ?? "")
-                guard url.hasPrefix(prefix), let number = Int(url.dropFirst(prefix.count)), number > 0 else { continue }
+                guard let number = PathBytes.dropping(url, prefix: prefix).flatMap({ Int($0) }), number > 0 else { continue }
                 var due: [(IssueComment.Kind, Int?)] = []
                 if item.everStarted { due.append((.pickedUp, nil)) }
                 if let prRepo, Self.issueRepoSlug(prRepo) == slug, let pr = try PRLanding.fetchOne(db, key: item.id)?.prNumber {

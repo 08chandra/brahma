@@ -263,7 +263,7 @@ public struct GlobalSearch: Sendable {
         }
 
         private func refHoldsShortSlug(_ body: String) -> Bool {
-            let segments = body.split(whereSeparator: { $0 == "/" || $0 == "#" })
+            let segments = PathBytes.components(body, separators: [PathBytes.slash, UInt8(ascii: "#")])
             return segments.contains { segment in
                 let tokens = KBMarkdown.slug(String(segment)).split(separator: "-").map(String.init)
                 return shortSlugNeedles.contains { needle in

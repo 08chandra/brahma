@@ -205,6 +205,6 @@ public enum CanaryGatewayCheck {
     static func isSignature(_ answer: [UInt8]) -> Bool {
         let text = String(decoding: answer, as: UTF8.self)
         let body = String(decoding: GatewayRefusal.body(type: HTTPRefusal.notFound.type, message: HTTPRefusal.notFound.message), as: UTF8.self)
-        return text.hasPrefix("HTTP/1.1 404 ") && text.hasSuffix("\r\n\r\n" + body)
+        return PathBytes.hasPrefix(text, "HTTP/1.1 404 ") && PathBytes.hasSuffix(text, "\r\n\r\n" + body)
     }
 }
