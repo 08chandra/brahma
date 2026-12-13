@@ -142,7 +142,7 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         #expect(try brahma(["items", "add", "Acme", "--title", "x"], home: bare.url).status != 0)
     }
 
-    @Test func mainAcceptCLI() throws {
+    @Test(.enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip)) func mainAcceptCLI() throws {
         let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
         let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
