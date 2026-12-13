@@ -26,16 +26,15 @@ extension Store {
             guard catalog.template(role: agent.role, pack: company.packId).companyTools.contains("set_smoke_check") else {
                 throw WorkError.forbidden(Self.smokeCheckRole)
             }
-            let wasSet = company.smokeCheck != nil
             company.smokeCheck = check
             company.smokeCheckSetById = check == nil ? nil : agent.id
             try company.update(db)
-            // Plan X6a: when the check began (a changed command keeps it), for green-main's basis; cleared with the check.
-            let key = Self.smokeCheckSetKey(companyId: companyId)
-            if check == nil {
-                try db.execute(sql: "DELETE FROM measureMeta WHERE key = ?", arguments: [key])
-            } else if !wasSet {
-                try db.execute(sql: "INSERT OR REPLACE INTO measureMeta (key, value) VALUES (?, ?)", arguments: [key, String(now.timeIntervalSince1970)])
+            // Plan X6a: when the check was first set, for green-main (landings before it are left out). X6a final review MUST 2:
+            // the first time is kept, through a change, a clear and a set again: an ops agent that could move it later could
+            // drop landings (a red smoke among them) from green-main by clearing and setting the check.
+            if check != nil {
+                try db.execute(sql: "INSERT OR IGNORE INTO measureMeta (key, value) VALUES (?, ?)",
+                               arguments: [Self.smokeCheckSetKey(companyId: companyId), String(now.timeIntervalSince1970)])
             }
             let text = check.map { "@\(agent.name) set the smoke check on main: \(Self.flat($0.command, max: 200))" }
                 ?? "@\(agent.name) cleared the smoke check on main; deploys are blocked until one is set"

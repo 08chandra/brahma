@@ -81,10 +81,11 @@ import GRDB
     @Test func noSmokeConfiguredUsesMainRunOnly() throws {
         let f = try MeasureFixtures()
         let c = try f.company("Acme", smokeCheck: nil)
-        // A failed smoke row (left from when one was configured) is ignored once the company has none.
-        try landings(f, c, 20, smoke: "failed")
+        // A merge smoke that never ran or did not finish is not asked for once the company has none.
+        try landings(f, c, 20, smoke: nil)
+        try landings(f, c, 1, smoke: "running")
         let v = try metric(f, c, .greenMain)
-        #expect(v.display == "100.0% (20/20)")
+        #expect(v.display == "100.0% (21/21)")
         #expect(v.basis.contains("no smoke check configured (main run only)"))
     }
 
@@ -228,7 +229,38 @@ import GRDB
         #expect(try meta() == String(t0.timeIntervalSince1970))
         try store.setSmokeCheck(companyId: company.id, by: ops.id, check: CheckSpec(command: "curl -f 127.0.0.1"), now: t0.addingTimeInterval(60))
         #expect(try meta() == String(t0.timeIntervalSince1970))
+        // X6a final review MUST 2: clearing keeps it, and setting again never moves it later.
         try store.setSmokeCheck(companyId: company.id, by: ops.id, check: nil, now: t0.addingTimeInterval(120))
-        #expect(try meta() == nil)
+        #expect(try meta() == String(t0.timeIntervalSince1970))
+        try store.setSmokeCheck(companyId: company.id, by: ops.id, check: CheckSpec(command: "curl -f localhost"), now: t0.addingTimeInterval(180))
+        #expect(try meta() == String(t0.timeIntervalSince1970))
+    }
+
+    /// X6a final review MUST 2: a landing whose merge smoke failed or errored is never green and never excluded, whatever the
+    /// smoke check is now: set after the landing, or cleared.
+    @Test func redMergeSmokeNeverExcluded() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme", smokeCheck: "curl -f localhost")
+        // Before the recorded set time: a passed one is left out; a failed and an errored one stay, not green.
+        for (n, smoke) in [(0, "passed"), (1, "failed"), (2, "error")] {
+            let at = MeasureFixtures.at(daysAgo: 20 + Double(n))
+            try f.land(c, [try f.item(c, at: at.addingTimeInterval(-7200))], at: at, smoke: smoke)
+        }
+        // A red smoke on a landing with no main check run is still measured.
+        let bare = MeasureFixtures.at(daysAgo: 2)
+        try f.land(c, [try f.item(c, at: bare.addingTimeInterval(-7200))], at: bare, mainRun: .none, smoke: "failed")
+        try landings(f, c, 20, smoke: "passed")
+        try f.exec("INSERT INTO measureMeta (key, value) VALUES (?, ?)",
+                   [Store.smokeCheckSetKey(companyId: c), String(MeasureFixtures.at(daysAgo: 15).timeIntervalSince1970)])
+        let v = try metric(f, c, .greenMain)
+        #expect(v.display == "87.0% (20/23)", "\(v.detail.map(\.display))")
+        #expect(v.detail.map(\.display).sorted() == ["merge smoke error", "merge smoke failed", "no main check run; merge smoke failed"],
+                "\(v.detail.map(\.display))")
+        #expect(v.basis.contains("1 landing from before the smoke check was set excluded"), "\(v.basis)")
+        // The check cleared: the red landings still count, not green.
+        try f.exec("UPDATE company SET smokeCheck = NULL WHERE id = ?", [c])
+        let cleared = try metric(f, c, .greenMain)
+        #expect(cleared.display == "87.5% (21/24)", "\(cleared.detail.map(\.display))")
+        #expect(cleared.detail.count == 3)
     }
 }
