@@ -166,7 +166,7 @@ struct GitCommand: Sendable {
     /// The engine's `info/attributes` (it outranks every other attributes file): no filter, no diff driver (git decides text
     /// or binary as usual), the built-in text merge, and nothing left out of or substituted in what `git archive` writes.
     /// `-diff` would make every review diff "Binary files differ".
-    static let attributesOverride = "* -filter !diff merge=text -export-ignore -export-subst\n"
+    static let attributesOverride = SourceTree.engineAttributes
     static let refusalPrefix = "Brahma runs no git in this repository: "
     static let emptyTreeSHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
     static let emptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
@@ -707,6 +707,9 @@ public struct GitWorkspace: Sendable {
     /// bundles and exports). Must not be a place agents can write (a leaseholder is given `<ws>/.brahma`); the store uses
     /// `<home>/run/merge/<companyId>`.
     public let mergeDirectory: URL
+    /// The engine's workspaces folder (`BRAHMA_WORKSPACES`), when the store knows it: a company root reset and cleaned must be
+    /// a folder of exactly it (`companyRootRefusal`). Nil for a store opened outside the engine's data home (tests, tools).
+    public var workspacesRoot: URL?
     /// The data home merge-check exports are unpacked under, at `<exportHome>/run/exports/<runId>` (`exportPath`). Must not
     /// be a place agents can write; the store uses its data home.
     public let exportHome: URL

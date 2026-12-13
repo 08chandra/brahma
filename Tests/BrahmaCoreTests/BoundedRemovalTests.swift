@@ -69,7 +69,7 @@ import Foundation
         try FileManager.default.createSymbolicLink(at: viaLink, withDestinationURL: outside)
         let throughLink = URL(fileURLWithPath: root.path + "/link/\u{301}y")
         #expect(try #require(BoundedRemoval.parts(throughLink.path)).count == (try #require(BoundedRemoval.parts(root.path))).count + 2)
-        try? BoundedRemoval.remove(throughLink, strictlyUnder: root)
+        #expect(throws: BoundedRemovalError.self) { try BoundedRemoval.remove(throughLink, strictlyUnder: root) }
         #expect(FileManager.default.fileExists(atPath: outside.appending(path: "a/b/f.txt").path))
         #expect(BoundedRemoval.parts("/a/\u{0}b") == nil)
         #expect(BoundedRemoval.parts("/a/./b") == nil)

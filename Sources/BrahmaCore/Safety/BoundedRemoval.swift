@@ -43,6 +43,19 @@ public enum BoundedRemoval {
         guard let real = EngineFiles.path(of: fd) else { throw refuse("the root's place cannot be read") }
         guard real != "/" else { throw refuse("the root is /") }
         if let why = SourceTree.removalRefusal(root: real) { throw refuse(why) }
+        // Re-review minor 7: the target's folder, opened, is the root or below it, compared on the bytes of both descriptors'
+        // paths (a link on the way to somewhere else, or a case variant that names another folder, refuses).
+        let parentPath = "/" + t.dropLast().map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
+        let pfd = open(parentPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard pfd >= 0 else {
+            if errno == ENOENT { return }
+            throw refuse("the target's folder cannot be opened")
+        }
+        defer { close(pfd) }
+        guard let parentReal = EngineFiles.path(of: pfd), let rp = Self.parts(real), let pp = Self.parts(parentReal) else {
+            throw refuse("the target's folder cannot be placed")
+        }
+        guard pp.count >= rp.count, Array(pp.prefix(rp.count)) == rp else { throw refuse("it is not below the root") }
     }
 
     /// The parts of an absolute path, split on the "/" byte: nil when a part is empty (one trailing slash aside), `.`, `..`, or

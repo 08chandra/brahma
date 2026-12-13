@@ -279,9 +279,15 @@ public enum EngineFiles {
             throw UnsafeEngineFile(path: shown, problem: "cannot be inspected")
         }
         // Plan S step 0 fix round 1: a whole directory goes only from a root that is no source tree (a checkout Brahma does
-        // not manage, a `Package.swift`, or inside such a checkout), judged by the opened root's own path.
-        if st.st_mode & S_IFMT == S_IFDIR, let real = resolved(root.path), let why = SourceTree.removalRefusal(root: real) {
-            throw UnsafeEngineFile(path: shown, problem: "is not removed: \(why)")
+        // not manage, a `Package.swift`, or inside such a checkout), judged by the opened root's own path (F_GETPATH of its
+        // descriptor). A root that cannot be opened or placed refuses (re-review minor 4: fail closed).
+        if st.st_mode & S_IFMT == S_IFDIR {
+            let rfd = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard rfd >= 0 else { throw UnsafeEngineFile(path: shown, problem: "is not removed: its root cannot be opened") }
+            let real = path(of: rfd)
+            close(rfd)
+            guard let real else { throw UnsafeEngineFile(path: shown, problem: "is not removed: its root's place cannot be read") }
+            if let why = SourceTree.removalRefusal(root: real) { throw UnsafeEngineFile(path: shown, problem: "is not removed: \(why)") }
         }
         if let text = String(bytes: name, encoding: .utf8), Array(text.utf8) == name {
             try removeEntry(dfd: dfd, name: text, shown: shown)

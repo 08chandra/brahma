@@ -111,6 +111,8 @@ extension GitWorkspace {
             guard try head(of: Self.mainRef) == foreignTip, try !mainIsSymbolic(), try recordStillStands() else { return nil }
             let rootRef = try checkedOutRef()
             let onMain = rootRef == Self.mainRef
+            // Re-review minor 3: the root is checked before any ref moves, so a refusal leaves `main` and the foreign refs alone.
+            if onMain { try requireCompanyRoot(command: "reset the root checkout") }
             var saved = foreignTip
             if onMain, try isDirty(in: root) {
                 ensureExclude()
@@ -140,7 +142,6 @@ extension GitWorkspace {
                 throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
             }
             if onMain {
-                try requireCompanyRoot(command: "reset the root checkout")
                 try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", recorded])
                 try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
             }
@@ -159,12 +160,13 @@ extension GitWorkspace {
             throw GitError.failed(command: "cat-file -e", status: -1, stderr: "no such commit in the workspace")
         }
         let onMain = try checkedOutRef() == Self.mainRef
+        // Re-review minor 3: checked before `main` moves.
+        if onMain { try requireCompanyRoot(command: "reset the root checkout") }
         if onMain, try isDirty(in: root) {
             throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; commit or stash them first")
         }
         guard try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true).status == 0 else { return false }
         if onMain {
-            try requireCompanyRoot(command: "reset the root checkout")
             try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
             try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
         }

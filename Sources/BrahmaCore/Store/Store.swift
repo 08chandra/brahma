@@ -43,6 +43,13 @@ public final class Store: Sendable {
     public let catalog: PackCatalog
     /// The directory holding the database (nil for an in-memory store): where the engine keeps its own locks.
     let dataHome: URL?
+    /// The workspaces folder of the environment's paths, when this store is the environment's own database (its data home is
+    /// `BRAHMA_HOME`): the engine's reset and clean of a company root require the root to be a folder of exactly it.
+    var workspacesRoot: URL? {
+        guard let dataHome else { return nil }
+        let env = BrahmaPaths.fromEnvironment()
+        return SourceTree.resolve(env.home.path) == SourceTree.resolve(dataHome.path) ? env.workspaces : nil
+    }
     /// How long engine git waits for an item's lock before skipping the item (tests shorten it).
     let gitLockTimeout = GitLockTimeout()
     let mergeRefProbe = MergeRefProbe()
@@ -163,6 +170,7 @@ public final class Store: Sendable {
         var git = GitWorkspace(root: root, lockDirectory: engineDir("locks", fallback: "brahma-locks"),
                                mergeDirectory: engineDir("merge", fallback: "brahma-merge"), exportHome: exportHome)
         git.lockTimeout = gitLockTimeout.seconds
+        git.workspacesRoot = workspacesRoot
         git.followProbe = { [probe = mergeRefProbe] in
             probe.call("follow")
             if probe.fails("follow") { throw GitError.failed(command: "read-tree", status: -1, stderr: "the root checkout could not follow main") }
@@ -268,10 +276,12 @@ public final class Store: Sendable {
                 // (it may be a checkout the owner keeps beside the companies; the engine would reset and clean it). The one
                 // exception is a repository Brahma made itself (`SourceTree.isBrahmaManaged`: its exclude lists `.brahma/`),
                 // the workspace of a company whose row is gone (a fresh database over the same folder), which is taken back.
+                // Either way it must be a real folder (re-review minor 5: a link at `<ws>/<slug>` is refused).
+                if existed, SandboxPath.kind(dir.path) != .directory { throw WorkspaceFolderExists(path: dir.path) }
                 if existed, !SourceTree.isBrahmaManaged(dir.path) {
                     let entries: [String]
                     do { entries = try SandboxPath.entries(dir.path) } catch { entries = [".unreadable"] }
-                    if !entries.isEmpty || SandboxPath.kind(dir.path) != .directory { throw WorkspaceFolderExists(path: dir.path) }
+                    if !entries.isEmpty { throw WorkspaceFolderExists(path: dir.path) }
                 }
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             }

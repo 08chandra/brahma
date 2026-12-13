@@ -195,6 +195,68 @@ import Foundation
         #expect(GitWorkspace.companyRootRefusal(inside.path, home: "/nonexistent-home") != nil)
     }
 
+    // MARK: Re-review minors
+
+    /// With the engine's workspaces folder known, a company root must be a folder of exactly it.
+    @Test func companyRootMustBeAFolderOfTheWorkspaces() throws {
+        let fx = try GitFixture(files: ["a.txt": "a\n"])
+        let ws = fx.root.deletingLastPathComponent()
+        #expect(GitWorkspace.companyRootRefusal(fx.root.path, workspaces: ws) == nil)
+        #expect(GitWorkspace.companyRootRefusal(fx.root.path, workspaces: try tempDir()) != nil)
+        #expect(GitWorkspace.companyRootRefusal(ws.path, workspaces: ws) != nil)
+    }
+
+    /// The tree checked out by force and cleaned is `<merge>-wt`: a checkout there refuses.
+    @Test func mergeTreeCheckIsOnTheWorktreePath() throws {
+        let dir = try tempDir()
+        let fx = try GitFixture(files: ["a.txt": "a\n"])
+        let ws = GitWorkspace(root: fx.root, mergeDirectory: dir.appending(path: "merge"))
+        try ws.requireEngineMergeTree(command: "x")
+        _ = try checkout(dir.appending(path: "merge-wt"))
+        #expect(throws: GitError.self) { try ws.requireEngineMergeTree(command: "x") }
+    }
+
+    /// A refused root moves no ref: `main` stays where it was.
+    @Test func refusedAdoptMovesNoRef() throws {
+        let source = try tempDir().appending(path: "ws/brahma")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try GitFixture.plainGit(["init", "-q", "-b", "main"], in: source)
+        for n in ["one", "two"] {
+            try Data("\(n)\n".utf8).write(to: source.appending(path: "a.txt"))
+            try GitFixture.plainGit(["add", "a.txt"], in: source)
+            try GitFixture.plainGit(["commit", "-q", "-m", n], in: source)
+        }
+        func rev(_ r: String) throws -> String {
+            try GitFixture.plainGit(["rev-parse", r], in: source).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let (first, second) = (try rev("HEAD~1"), try rev("HEAD"))
+        let ws = GitWorkspace(root: source)
+        #expect(throws: GitError.self) { _ = try ws.swapMainLocked(to: first, expecting: second) }
+        #expect(try rev("refs/heads/main") == second)
+    }
+
+    /// A link at `<ws>/<slug>` is never taken back, even to a Brahma repository.
+    @Test func createCompanyRefusesALinkedFolder() throws {
+        let dir = try tempDir()
+        let ws = dir.appending(path: "ws")
+        try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+        let fx = try GitFixture(files: ["a.txt": "a\n"])
+        try FileManager.default.createSymbolicLink(at: ws.appending(path: "acme"), withDestinationURL: fx.root)
+        let store = try Store(path: dir.appending(path: "db.sqlite").path)
+        #expect(throws: WorkspaceFolderExists.self) { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: ws) }
+    }
+
+    /// The attributes marker counts only when it is the engine's override, whole.
+    @Test func attributesMarkerComparedWhole() throws {
+        let repo = try checkout(try tempDir().appending(path: "r"))
+        try FileManager.default.createDirectory(at: repo.appending(path: ".git/info"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: repo.appending(path: ".brahma"), withIntermediateDirectories: true)
+        try Data("* -filter=evil\n".utf8).write(to: repo.appending(path: ".git/info/attributes"))
+        #expect(!SourceTree.isBrahmaManaged(repo.path))
+        try Data(SourceTree.engineAttributes.utf8).write(to: repo.appending(path: ".git/info/attributes"))
+        #expect(SourceTree.isBrahmaManaged(repo.path))
+    }
+
     /// The engine's reset of a root checkout refuses (and changes nothing) in a repository that is not Brahma's.
     @Test func resetHardRefusesASourceCheckout() throws {
         let dir = try tempDir()

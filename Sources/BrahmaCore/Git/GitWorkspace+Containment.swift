@@ -12,8 +12,10 @@ extension GitWorkspace {
     /// Why `path` may not be cleaned as a company workspace root, or nil. It must be a real folder strictly below its parent
     /// (the workspaces folder; the database records `<workspaces>/<slug>`), neither `/` nor the owner's home nor its parent by
     /// device and inode; its `.git` a real directory; its repository Brahma's own (`SourceTree.isBrahmaManaged`: the source
-    /// checkout `~/brahma` is not); and its parent no source tree (`SourceTreeGuard.refusal`).
-    static func companyRootRefusal(_ path: String, home: String = SourceTree.userHome) -> String? {
+    /// checkout `~/brahma` is not); and its parent no source tree (`SourceTreeGuard.refusal`). With `workspaces` (the engine's
+    /// `BRAHMA_WORKSPACES`, when the store knows it) the parent must be that very folder by device and inode, which refuses the
+    /// workspaces folder itself and any place elsewhere on disk.
+    static func companyRootRefusal(_ path: String, workspaces: URL? = nil, home: String = SourceTree.userHome) -> String? {
         let given = URL(fileURLWithPath: path).standardizedFileURL.path
         guard given.hasPrefix("/") else { return "\(GitWorkspace.shown(given)) is not an absolute path" }
         let real = SourceTree.resolve(given)
@@ -25,6 +27,11 @@ extension GitWorkspace {
             return (UInt64(truncatingIfNeeded: st.st_dev), UInt64(truncatingIfNeeded: st.st_ino))
         }
         guard let me = identity(real) else { return "\(GitWorkspace.shown(real)) is not there" }
+        if let workspaces {
+            guard let ws = identity(workspaces.path), let up = identity(parent), up == ws else {
+                return "\(GitWorkspace.shown(real)) is not a folder of the workspaces folder \(GitWorkspace.shown(workspaces.path))"
+            }
+        }
         for other in ["/", home, parent] {
             if let id = identity(other), id == me { return "\(GitWorkspace.shown(real)) is \(other == parent ? "its own workspaces folder" : other)" }
         }
@@ -43,7 +50,7 @@ extension GitWorkspace {
 
     /// Throws unless this workspace's root may be reset and cleaned (`companyRootRefusal`).
     func requireCompanyRoot(command: String) throws {
-        if let why = Self.companyRootRefusal(root.path) {
+        if let why = Self.companyRootRefusal(root.path, workspaces: workspacesRoot) {
             throw GitError.failed(command: command, status: -1, stderr: "refusing to \(command): \(why)")
         }
     }
@@ -51,7 +58,8 @@ extension GitWorkspace {
     /// Throws unless the engine's merge tree may be checked out by force and cleaned: it is no checkout of its own and lies in
     /// no source tree (`SourceTree.removalRefusal`), and it is strictly below the merge directory's parent.
     func requireEngineMergeTree(command: String) throws {
-        let tree = SourceTree.resolve(mergeDirectory.standardizedFileURL.path)
+        // Re-review minor 1: the tree that is checked out by force and cleaned is `mergeWorktreePath` (`<merge>-wt`).
+        let tree = SourceTree.resolve(mergeWorktreePath.standardizedFileURL.path)
         let parent = (tree as NSString).deletingLastPathComponent
         var why: String?
         if tree == "/" || parent == tree || parent.isEmpty { why = "\(tree) is not below a folder of the engine" }

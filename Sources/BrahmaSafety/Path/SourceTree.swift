@@ -50,6 +50,9 @@ public enum SourceTree {
     /// The repository at `commonDir` (`<root>/.git`) is the engine's: its `info/exclude` lists `.brahma/`, or (an exclude an
     /// agent rewrote) its root holds the engine's `.brahma` directory and its `info/attributes` is the engine's override
     /// (`* -filter …`). A source checkout has neither.
+    /// The engine's attributes override (`GitWorkspace.attributesOverride`), compared whole (re-review minor 6).
+    public static let engineAttributes = "* -filter !diff merge=text -export-ignore -export-subst\n"
+
     private static func excludesEngineDirectory(commonDir: String) -> Bool {
         if let text = smallText(commonDir + "/info/exclude"),
            text.split(whereSeparator: \.isNewline).contains(where: { $0.trimmingCharacters(in: .whitespaces) == ".brahma/" }) {
@@ -57,7 +60,7 @@ public enum SourceTree {
         }
         let root = (commonDir as NSString).deletingLastPathComponent
         guard isDirectory(root + "/.brahma"), let attributes = smallText(commonDir + "/info/attributes") else { return false }
-        return attributes.hasPrefix("* -filter")
+        return attributes == engineAttributes
     }
 
     /// A small regular file's text (at most 64 KiB), or nil.
