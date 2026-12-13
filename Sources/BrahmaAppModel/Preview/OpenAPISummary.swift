@@ -1,12 +1,13 @@
 import Foundation
 
-/// One operation of an OpenAPI document: `GET /pets`, with its one-line summary when it has one.
-public struct OpenAPIOperation: Equatable, Sendable {
-    public var method: String
-    public var path: String
-    public var summary: String?
+/// One operation of an OpenAPI document: `GET /pets`, with its one-line summary when it has one. Plan G3: internal; a view
+/// draws `ShownOpenAPIOperation`.
+struct OpenAPIOperation: Equatable, Sendable {
+    var method: String
+    var path: String
+    var summary: String?
 
-    public init(method: String, path: String, summary: String?) {
+    init(method: String, path: String, summary: String?) {
         self.method = method
         self.path = path
         self.summary = summary
@@ -22,7 +23,7 @@ public enum OpenAPISummary {
     public static let maxOperations = 500
     static let methods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"]
 
-    public static func parse(_ data: Data) -> [OpenAPIOperation]? {
+    static func parse(_ data: Data) -> [OpenAPIOperation]? {
         guard data.count <= maxBytes,
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let paths = root["paths"] as? [String: Any] else { return nil }

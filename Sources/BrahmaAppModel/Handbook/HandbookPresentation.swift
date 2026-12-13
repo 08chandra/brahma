@@ -4,15 +4,15 @@ import BrahmaCore
 /// One node of the Handbook tree: a page, or a placeholder for a path part that has pages under it but none of its own.
 /// Titles and paths may be agent-written and are rendered verbatim.
 public struct HandbookNode: Equatable, Identifiable, Sendable {
-    public var path: String
-    public var title: String
+    var path: String
+    var title: String
     /// `AUTO`, `DRAFT`, `DEPRECATED`, `TAINTED`, in that order (a placeholder has none).
-    public var chips: [String]
+    var chips: [String]
     /// False for a placeholder (no page at this path).
     public var isPage: Bool
     public var children: [HandbookNode]
 
-    public var id: String { path.lowercased() }
+    public var id: EntityID { EntityID(path.lowercased()) }
 
     public init(path: String, title: String, chips: [String] = [], isPage: Bool = true, children: [HandbookNode] = []) {
         self.path = path; self.title = title; self.chips = chips; self.isPage = isPage; self.children = children
@@ -23,7 +23,7 @@ public struct HandbookNode: Equatable, Identifiable, Sendable {
 public struct HandbookTreeRow: Equatable, Identifiable, Sendable {
     public var node: HandbookNode
     public var depth: Int
-    public var id: String { node.id }
+    public var id: EntityID { node.id }
 }
 
 /// The Handbook's left-hand tree.
@@ -66,7 +66,7 @@ public enum HandbookTree {
         var order: [String: Int] = [:]
         for (i, s) in sections.enumerated() where order[s.path.lowercased()] == nil { order[s.path.lowercased()] = i }
         return roots.map(build).sorted { a, b in
-            let (x, y) = (order[a.id] ?? Int.max, order[b.id] ?? Int.max)
+            let (x, y) = (order[a.id.raw] ?? Int.max, order[b.id.raw] ?? Int.max)
             return x != y ? x < y : byTitle(a, b)
         }
     }
@@ -74,6 +74,19 @@ public enum HandbookTree {
     /// The tree flattened in display order, every node expanded.
     public static func rows(_ nodes: [HandbookNode], depth: Int = 0) -> [HandbookTreeRow] {
         nodes.flatMap { [HandbookTreeRow(node: $0, depth: depth)] + rows($0.children, depth: depth + 1) }
+    }
+
+    /// Plan G8: a node's chips as drawn (engine words only; anything else is not drawn).
+    static func shownChips(_ chips: [String]) -> [Shown] {
+        chips.compactMap { c in
+            switch c {
+            case "AUTO": .engine("AUTO")
+            case "DRAFT": .engine("DRAFT")
+            case "DEPRECATED": .engine("DEPRECATED")
+            case "TAINTED": .engine("TAINTED")
+            default: nil
+            }
+        }
     }
 
     static func chips(_ page: KBPageSummary) -> [String] {
@@ -92,21 +105,22 @@ public enum HandbookTree {
 /// One section of a page as the owner reads it: its heading (without the restriction marker), the `RESTRICTED · <roles>`
 /// chip when any heading above it (or its own) restricts it, and its own Markdown text (rendered through `SafeMarkdown`).
 public struct KBBlock: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// Nil for the text before the first heading. From `blocks(_:gate:)`, gated and with hidden characters as markers.
-    public var heading: String?
+    var heading: String?
     public var level: Int
-    public var restrictedChip: String?
-    public var markdown: String
+    var restrictedChip: String?
+    var markdown: String
 }
 
 /// One handbook search hit as the PAGES list draws it (Ruling FW-B6-9 (1)): `ref` and `text` (the snippet, else the title) are
 /// gated and marked; `target` is the hit's own ref, never drawn, only selected.
 public struct HandbookHitRow: Equatable, Identifiable, Sendable {
     public var id: Int64
-    public var ref: String
-    public var target: String
-    public var text: String
+    var ref: String
+    var target: String
+    var text: String
     public var tainted: Bool
 }
 
@@ -140,8 +154,8 @@ public enum HandbookPresentation {
     /// every hidden or bidi character is its `⟦U+XXXX⟧` marker. A slug is lowercased `[a-z0-9-]`, so a heading withheld for a
     /// value can still carry it in a `kb:<path>#<slug>` ref.
     public static func shown(_ s: String, gate: GlobalSearch.TextGate?) -> String {
-        guard let gate, !gate.holdsSecret(s) else { return RefBodies.withheldText }
-        return InvisibleMarkers.marked(s)
+        // Plan G1: `DisplayGate.show`, single-line (a line break is drawn as its marker, as before).
+        DisplayGate.transient(gate).show(s, multiline: false).text
     }
 
     /// The handbook search's hits as the PAGES list draws them: the ref and the snippet (else the title) each `shown`.
@@ -171,7 +185,7 @@ public enum HandbookPresentation {
     public static func blocks(_ text: String) -> [KBBlock] {
         KBMarkdown.sections(text, page: nil).compactMap { s in
             if s.heading == nil, s.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
-            return KBBlock(id: s.slug, heading: s.heading, level: s.level, restrictedChip: restrictedChip(s.restrictions),
+            return KBBlock(idText: s.slug, heading: s.heading, level: s.level, restrictedChip: restrictedChip(s.restrictions),
                            markdown: s.text.trimmingCharacters(in: .newlines))
         }
     }
@@ -215,4 +229,40 @@ public enum HandbookPresentation {
         if let hash = s.firstIndex(of: "#") { s = String(s[..<hash]) }
         return s
     }
+}
+
+/// Plan G8: a tree row as drawn.
+public struct ShownHandbookTreeRow: Equatable, Identifiable, Sendable {
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
+    /// The page's path (an action value: select it), never drawn.
+    var path: String
+    public var title: Shown
+    public var chips: [Shown]
+    public var isPage: Bool
+    public var hasChildren: Bool
+    public var depth: Int
+}
+
+/// Plan G8: a search hit as drawn.
+public struct ShownHandbookHitRow: Equatable, Identifiable, Sendable {
+    public var id: Int64
+    public var ref: Shown
+    /// The hit's own ref (an action value: select it), never drawn.
+    var target: String
+    public var text: Shown
+    public var tainted: Bool
+}
+
+/// Plan G8: a page section as drawn.
+public struct ShownKBBlock: Equatable, Identifiable, Sendable {
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
+    public var heading: Shown?
+    public var level: Int
+    public var restrictedChip: Shown?
+    /// The section's Markdown rendered (`SafeMarkdown.renderPrechecked`): withheld whole when it held a value
+    /// (`HandbookPresentation.blocks`), then through the gate as drawn (Plan G12a). Empty for a heading with no text.
+    public var rendered: ShownMarkdown
+    public var isEmpty: Bool
 }

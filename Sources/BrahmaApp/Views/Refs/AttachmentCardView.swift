@@ -11,10 +11,12 @@ struct AttachmentCardView: View {
     let model: AppModel
     let card: AttachmentCard
     let messageId: String
+    /// Plan G12a: the card's text through the company's observed gate.
+    private var gate: DisplayGate { model.companyGate }
 
     var body: some View {
         if card.locked {
-            Text(verbatim: card.meta == "purged" ? "[PURGED \(card.kindChip)]" : "[LOCKED \(card.kindChip) · ASK THE OWNER]")
+            Text(shown: gate.line(card.gatedLockedChip))
                 .font(BrahmaTheme.monoTiny)
                 .tracking(BrahmaTheme.labelTracking)
                 .foregroundStyle(BrahmaTheme.text2)
@@ -25,7 +27,7 @@ struct AttachmentCardView: View {
         } else {
             Button(action: open) { content }
                 .buttonStyle(.plain)
-                .refContextMenu(model: model, ref: card.ref, title: card.title, messageId: messageId)
+                .refContextMenu(model: model, ref: card.ref, title: card.gatedTitle, messageId: messageId)
                 .help("Open beside the conversation")
         }
     }
@@ -38,16 +40,16 @@ struct AttachmentCardView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                MonoChip(text: card.kindChip, color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
-                Text(verbatim: card.title)
+                MonoChip(text: gate.line(card.gatedKindChip), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                Text(shown: gate.line(card.gatedTitle))
                     .font(BrahmaTheme.bodyStrong)
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
             }
-            if !card.meta.isEmpty {
-                Text(verbatim: card.meta).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+            if !card.gatedMeta.isEmpty {
+                Text(shown: gate.line(card.gatedMeta)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
             }
             if !card.chips.isEmpty { RefChipRow(chips: card.chips) }
             preview
@@ -64,7 +66,7 @@ struct AttachmentCardView: View {
         case .code(let lines):
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(Array(lines.prefix(AttachmentCards.previewLines).enumerated()), id: \.offset) { _, spans in
-                    RefStyle.text(spans).font(BrahmaTheme.monoSmall).lineLimit(1).truncationMode(.tail)
+                    RefStyle.text(spans, gate: gate).font(BrahmaTheme.monoSmall).lineLimit(1).truncationMode(.tail)
                 }
             }
             .padding(BrahmaTheme.spaceXS)
@@ -73,7 +75,7 @@ struct AttachmentCardView: View {
         case .diffStat(let added, let removed, let files):
             HStack(spacing: BrahmaTheme.spaceS) {
                 DiffCounts(added: added, removed: removed)
-                Text(verbatim: "\(files) \(files == 1 ? "file" : "files")").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                Text(shown: files == 1 ? .engine("1 file") : Shown.engine("\(files) files")).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 StatBar(added: added, removed: removed, width: 60)
             }
         case .thumbnail(let url):
@@ -89,28 +91,28 @@ struct AttachmentCardView: View {
                 .clipShape(RoundedRectangle(cornerRadius: BrahmaTheme.radius))
         case .item(let key, let status, let holder):
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: key).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: gate.line(key)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                 if let s = WorkItemStatus(rawValue: status) { ItemStatusChip(status: s) } else if !status.isEmpty {
-                    MonoChip(text: status, color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                    MonoChip(text: gate.line(status), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
                 }
                 if let holder, !holder.isEmpty {
-                    Text(verbatim: holder).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                    Text(shown: gate.line(holder)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                 }
             }
         case .run(let exit, let duration, let lastFailing):
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     if let exit {
-                        StatusChip(label: "exit \(exit)", color: exit == 0 ? BrahmaTheme.success : BrahmaTheme.danger)
+                        StatusChip(themeLabel: ThemeText(engine: "exit \(Int(exit))"), color: exit == 0 ? BrahmaTheme.success : BrahmaTheme.danger)
                     }
-                    if !duration.isEmpty { Text(verbatim: duration).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2) }
+                    if !duration.isEmpty { Text(shown: gate.line(duration)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2) }
                 }
                 if let lastFailing, !lastFailing.isEmpty {
-                    RefStyle.marked(lastFailing, color: BrahmaTheme.danger).font(BrahmaTheme.monoSmall).lineLimit(1)
+                    RefStyle.marked(gate.show(lastFailing), color: BrahmaTheme.danger).font(BrahmaTheme.monoSmall).lineLimit(1)
                 }
             }
         case .agent(let state):
-            if !state.isEmpty { StatusChip(label: state, color: Self.stateColor(state), pulse: state.hasPrefix("running")) }
+            if !state.isEmpty { StatusChip(label: gate.line(state.uppercased()), color: Self.stateColor(state), pulse: state.hasPrefix("running")) }
         case .none:
             EmptyView()
         }

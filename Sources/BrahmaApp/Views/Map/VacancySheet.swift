@@ -25,17 +25,9 @@ struct VacancySheet: View {
     private var company: Company? { model.selectedCompany?.company }
     private var pack: IndustryPack? { company.flatMap { model.store.catalog.pack($0.packId) } }
 
-    /// Living agents, by handle; the Board is the nil choice.
-    private var managers: [Agent] {
-        model.snapshot.agents.filter { $0.state != .killed }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
-    }
-
     private var validation: String? {
         if let message = form.validate(pack: pack, packId: company?.packId ?? "") { return message }
-        if let handle = form.managerHandle, !managers.contains(where: { $0.name == handle }) {
-            return "Pick a manager who is with the company"
-        }
-        return nil
+        return form.managerProblem(agents: model.snapshot.agents)
     }
 
     /// A replay is open on the map this sheet writes through: adding waits for LIVE (the controller refuses it too).
@@ -49,32 +41,35 @@ struct VacancySheet: View {
         return form.role.isEmpty && pack != nil ? nil : MapText.clean(validation, max: 160)
     }
 
+    /// Plan G7: role titles, handles and errors through the observed gate.
+    private var gate: DisplayGate { model.companyGate }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: "Add vacancy")
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 field("Role") {
                     Picker("Role", selection: $form.role) {
-                        Text(verbatim: "Pick a role").tag("")
+                        Text(shown: .engine("Pick a role")).tag("")
                         ForEach(pack?.roles ?? [], id: \.id) { role in
                             // Pack text: packs load from the user-writable packs directory.
-                            Text(verbatim: MapText.clean(role.title, max: 40)).tag(role.id)
+                            Text(shown: gate.line(MapText.clean(role.title, max: 40))).tag(role.id)
                         }
                     }
                     .labelsHidden()
                 }
                 field("Manager") {
-                    Picker("Manager", selection: $form.managerHandle) {
-                        Text(verbatim: "Board").tag(String?.none)
-                        // A manager handle from the menu that is no longer seated stays selectable, so the error names it.
-                        ForEach(managers, id: \.id) { agent in
-                            Text(verbatim: "@" + MapText.clean(agent.name, max: 40)).tag(String?.some(agent.name))
+                    Picker("Manager", selection: $form.manager) {
+                        Text(shown: .engine("Board")).tag(EntityID?.none)
+                        // Living agents, by handle; the Board is the nil choice.
+                        ForEach(VacancyForm.managerChoices(agents: model.snapshot.agents, gate: gate)) { choice in
+                            Text(shown: choice.shown).tag(EntityID?.some(choice.id))
                         }
                     }
                     .labelsHidden()
                 }
                 field("Team") {
-                    TextField("Team", text: $form.team, prompt: Text(verbatim: "optional, e.g. core"))
+                    TextField("Team", text: $form.team, prompt: Text(shown: .engine("optional, e.g. core")))
                         .focused($focus, equals: .team)
                         .brahmaField(focused: focus == .team)
                 }
@@ -82,17 +77,17 @@ struct VacancySheet: View {
                     HStack {
                         CapsLabel("Note")
                         Spacer()
-                        Text(verbatim: "\(form.note.count)/\(Store.vacancyNoteLimit)")
+                        Text(shown: Shown.engine("\(form.note.count)/\(Store.vacancyNoteLimit)"))
                             .font(BrahmaTheme.monoSmall)
                             .foregroundStyle(form.note.count > Store.vacancyNoteLimit ? BrahmaTheme.danger : BrahmaTheme.text2)
                     }
-                    TextField("Note", text: $form.note, prompt: Text(verbatim: "What this seat is for (optional)"), axis: .vertical)
+                    TextField("Note", text: $form.note, prompt: Text(shown: .engine("What this seat is for (optional)")), axis: .vertical)
                         .lineLimit(3...5)
                         .focused($focus, equals: .note)
                         .brahmaField(focused: focus == .note)
                 }
                 if let message = shownError {
-                    Text(verbatim: message).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+                    GatedText(gate.line(message, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -116,7 +111,7 @@ struct VacancySheet: View {
         .onChange(of: form) { submitError = nil }
     }
 
-    private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+    private func field<Content: View>(_ label: StaticString, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             CapsLabel(label)
             content()
@@ -137,7 +132,7 @@ struct VacancySheet: View {
             do {
                 let team = form.team.trimmingCharacters(in: .whitespacesAndNewlines)
                 try await controller.addVacancy(role: form.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                                                managerHandle: form.managerHandle, team: team.isEmpty ? nil : team,
+                                                manager: form.manager, team: team.isEmpty ? nil : team,
                                                 note: form.note)
                 model.presentedSheet = nil
             } catch {

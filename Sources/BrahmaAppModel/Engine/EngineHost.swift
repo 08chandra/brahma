@@ -6,7 +6,7 @@ public enum EngineStatus: Equatable, Sendable {
     case starting, embedded, external, stopping, stopped
     case failed(String)
 
-    public var label: String {
+    var label: String {
         switch self {
         case .starting: "starting"
         case .embedded: "embedded"
@@ -19,8 +19,8 @@ public enum EngineStatus: Equatable, Sendable {
 }
 
 public struct EngineTools: Equatable, Sendable {
-    public var claudePath: String
-    public var mcpExecutable: String
+    public var claudePath: String // not drawn: the engine tool the host launches
+    public var mcpExecutable: String // not drawn: the engine tool the host launches
 
     public init(claudePath: String, mcpExecutable: String) {
         self.claudePath = claudePath
@@ -34,7 +34,7 @@ public enum EngineSetupError: Error, Equatable {
     case claudeOverrideNotAbsolute(String)
     case helperMissing(path: String)
 
-    public var message: String {
+    var message: String {
         switch self {
         case .claudeNotFound:
             "Can't find the claude CLI. Install Claude Code, or set BRAHMA_CLAUDE to its path, then relaunch Brahma."

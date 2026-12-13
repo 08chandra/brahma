@@ -261,7 +261,6 @@ enum SafetyLint {
             "Sources/brahma/ExtCommands.swift": "the command's own scratch and staging directories, made by this command",
             "Sources/BrahmaAppModel/Engine/ToolLocator.swift": "the app's own copy of an engine tool it is about to replace",
             "Sources/BrahmaAppModel/Preview/FrameSource.swift": "a single frame file the app wrote",
-            "Sources/BrahmaAppModel/Preview/OpenInHandoff.swift": "`unlink` of the hand-off copy the app itself wrote (a failed or oversized copy), and the sweep of its own folder's regular files (`lstat`-checked; `unlink` follows nothing and removes no folder)",
             "Sources/BrahmaAppModel/Resources/ResourceDropModel.swift": "a resource copy the app made in its own staging",
             "Sources/BrahmaCore/Backup/BackupService.swift": "its own uniquely named staging file under `<home>/tmp` made in this call, `rename`d into place (the entry itself; pruning is bounded)",
             "Sources/BrahmaCore/Backup/Compressor.swift": "`unlink` of its own two uniquely named temp files (`.compress-<uuid>.in/.out`) in its private work dir",

@@ -20,7 +20,7 @@ import BrahmaCore
 /// index), the side and the line number on that side. Never the display path, which two files may share.
 public struct DiffMarkerKey: Hashable, Sendable {
     public var section: Int
-    public var side: String
+    var side: String
     public var line: Int
 
     public init(section: Int, side: String, line: Int) { self.section = section; self.side = side; self.line = line }
@@ -44,7 +44,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
 
     @ObservationIgnored let store: Store
     @ObservationIgnored let live: LiveChanges
-    public let companyId: String
+    let companyId: String
     /// Ruling C6-2(b) / M-1: nil in a process with no owner surface — the model then refuses every read.
     @ObservationIgnored let owner: OwnerPrincipal?
     @ObservationIgnored let knownValues: @Sendable () throws -> [(name: String, value: String)]
@@ -60,7 +60,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
     public private(set) var rows: [BoardRowView] = []
     /// Board reloads so far (tests: the cadence holds).
     public private(set) var boardLoads = 0
-    public private(set) var selectedKey: String?
+    private(set) var selectedKey: String?
     public private(set) var compare: CompareMode = .main
     /// `base`, `r<n>`…, `head`, `worktree` of the selected item (the compare picker).
     public private(set) var revisions: [ItemRevision] = []
@@ -88,16 +88,16 @@ public struct DiffMarkerKey: Hashable, Sendable {
     /// The header chips of the shown diff, gated as final strings and rebuilt on every yield.
     public private(set) var chips: [RefChip] = []
     /// The engine's words when the board or the stream can't be read (never a value), or nil.
-    public private(set) var error: String?
+    private(set) var error: String?
 
     /// C7c fix round 1 (I-1): the inline review the owner is writing, held here (not in a diff row) so live yields, a refused
     /// yield or a row that goes away never lose it. It posts against the key and compare it was started on.
     public struct ReviewSession: Equatable, Sendable {
         public var draft: ReviewDraft
-        public let key: String
+        let key: String
         public let compare: CompareMode
         /// The refusal or validation problem of the last post (shown on the draft, never in the window's alert).
-        public var error: String?
+        var error: String?
         public var posting = false
     }
 
@@ -363,7 +363,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
                 if Task.isCancelled { break }
                 // R2-3: decoded paths are gated as their final display strings with the same known values.
                 let parsed = await Task.detached(priority: .userInitiated) {
-                    DiffModel.parse(patch: snapshot.patch, gate: GlobalSearch.TextGate(knownValues: known))
+                    DiffModel.parse(patch: snapshot.patch, gate: StoredValues.textGate(known))
                 }.value
                 guard let self, !Task.isCancelled else { break }
                 self.apply(snapshot, parsed, gen: gen)
@@ -476,7 +476,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
     private func rebuildChips() {
         guard let snapshot else { chips = []; return }
         // Final wave B4 (B3 re-review I-1): a refusal is never LIVE, whatever raised it.
-        chips = Self.chips(for: snapshot, diff: diff, live: isLive && error == nil, gate: GlobalSearch.TextGate(knownValues: known))
+        chips = Self.chips(for: snapshot, diff: diff, live: isLive && error == nil, gate: StoredValues.textGate(known))
     }
 
     /// Final wave B4 (B3 re-review I-1, C7a m-2): a refusal raised by a board or item reload is the refusal state — what is

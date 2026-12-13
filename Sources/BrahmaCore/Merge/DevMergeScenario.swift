@@ -33,8 +33,12 @@ public enum DevMergeScenario {
     /// Runs the scenario for `companyId`. Throws `WorkError` with what is missing or what did not go as planned. `environment` is
     /// the caller's: `BRAHMA_DEV` must be `"1"` and `BRAHMA_AGENT_ID` unset; checks get an environment built from it without
     /// `BRAHMA_DEV` (`ChildEnvironment` never passes it on).
+    /// `executable`: the CLI's own absolute path, the engine's `mcpExecutable` (since Plan S its brahma-helper is found beside
+    /// it; a bare name has no directory, and the submit's stage then fails). No default (final fix wave 2): every caller passes
+    /// the path it resolved.
     public static func run(store: Store, paths: BrahmaPaths, companyId: String, vault: any SecretVault, itemKey: String? = nil,
-                           file: String = defaultFile, environment: [String: String] = ProcessInfo.processInfo.environment) async throws -> Summary {
+                           file: String = defaultFile, executable: String,
+                           environment: [String: String] = ProcessInfo.processInfo.environment) async throws -> Summary {
         guard environment["BRAHMA_DEV"] == "1", environment["BRAHMA_AGENT_ID"] == nil else { throw WorkError.forbidden(refusal) }
         let lock: OrchestratorLock
         do { lock = try OrchestratorLock.acquire(paths: paths) } catch OrchestratorLockError.alreadyRunning {
@@ -42,11 +46,11 @@ public enum DevMergeScenario {
         }
         defer { withExtendedLifetime(lock) {} }
         return try await carryOut(store: store, paths: paths, companyId: companyId, vault: vault, itemKey: itemKey, file: file,
-                                  environment: environment)
+                                  executable: executable, environment: environment)
     }
 
     private static func carryOut(store: Store, paths: BrahmaPaths, companyId: String, vault: any SecretVault, itemKey: String?,
-                                 file: String, environment: [String: String]) async throws -> Summary {
+                                 file: String, executable: String, environment: [String: String]) async throws -> Summary {
         guard let company = try store.company(id: companyId) else { throw WorkError.notFound("no such company") }
         guard company.mainCommit != nil else { throw WorkError.invalid("main has no engine-accepted commit yet (brahma main accept)") }
         guard company.status == .running else { throw WorkError.invalid("\(company.name) is paused; the queue merges nothing") }
@@ -109,7 +113,7 @@ public enum DevMergeScenario {
             checkSpec: CheckSpec(command: "test -f \(own)", paths: [own]), tier: .s, reviewerId: reviewer.id, status: .ready))
 
         // The engine, for its check path and its queue only: no turn is started (nothing ticks), the lock above is this process's.
-        let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(), paths: paths, mcpExecutable: "brahma",
+        let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(), paths: paths, mcpExecutable: executable,
                                         checkBaseEnvironment: base, vault: vault)
         let git = GitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true))
 

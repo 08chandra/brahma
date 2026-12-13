@@ -419,7 +419,6 @@
   "pathRemove" : {
     "Sources/BrahmaAppModel/Engine/ToolLocator.swift" : 1,
     "Sources/BrahmaAppModel/Preview/FrameSource.swift" : 1,
-    "Sources/BrahmaAppModel/Preview/OpenInHandoff.swift" : 4,
     "Sources/BrahmaAppModel/Resources/ResourceDropModel.swift" : 1,
     "Sources/BrahmaCore/Backup/BackupService.swift" : 4,
     "Sources/BrahmaCore/Backup/CompanyExporter.swift" : 4,

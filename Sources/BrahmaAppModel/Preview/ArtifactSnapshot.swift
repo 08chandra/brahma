@@ -18,7 +18,7 @@ extension PreviewSnapshot {
     mutating func loadArtifacts(store: Store, company: Company, layout: EngineLayout) throws {
         workspace = layout.workspace
         artifacts = try store.artifacts(companyId: company.id)
-        for a in artifacts { fileBodies[a.id] = PreviewBodies.fileBody(a, workspace: layout.workspace) }
+        // Plan G4 (H4): no body is made here; the tab's body is the `AR-<n>` render (`AppModel.artifactBody`).
         for sprint in try store.sprints(companyId: company.id).reversed().prefix(Self.demoSprintsSearched) {
             let found = try store.previewDemos(sprintId: sprint.id)
             if !found.isEmpty {

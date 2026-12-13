@@ -6,11 +6,64 @@ extension AppModel {
     public static let artifactDeletedTitle = "ARTIFACT DELETED"
     public static let artifactDeletedNotice = "This artifact was deleted"
 
-    /// The entry file's render mode and size, as the snapshot stat'd it (no view reads a file); a pinned older artifact's body
-    /// was stat'd when it was looked up.
-    public func fileBody(for a: Artifact) -> FileBody? {
-        snapshot.preview.fileBodies[a.id] ?? (pinnedArtifact?.artifact.id == a.id ? pinnedArtifact?.body : nil)
+    /// Plan G4 (H4): what the ARTIFACTS tab renders its body for: the artifact and the company's gate token, so a value
+    /// stored, replaced or removed renders it again. (The memo itself is also keyed by the entry's SHA-256, read at render.)
+    public func artifactBodyKey(_ a: Artifact) -> ArtifactBodyKey {
+        ArtifactBodyKey(artifactId: a.id, gate: displayGate(for: a.companyId).fingerprint)
     }
+
+    /// G fix round 1 (S3): whether a body rendered for `key` may be drawn for `a` now: the whole key must be the current one
+    /// (the same artifact and the company's gate now). A body made under an older gate is never drawn; the tab shows progress
+    /// until the render for the current key lands.
+    public func artifactBodyIsCurrent(_ key: ArtifactBodyKey, for a: Artifact) -> Bool {
+        key == artifactBodyKey(a)
+    }
+
+    /// Plan G4 (H4): THE body of the ARTIFACTS tab: the `AR-<n>` ref's render (`RefBodies`' `.artifact`: the entry through
+    /// `Store.gatedBytes`, a web artifact's folder staged file by file through it) into a per-open confined copy under
+    /// `renderScratch` (`open-artifact-*`). No workspace URL reaches a view. One body is kept, by `artifactBodyKey`; a new one
+    /// removes the last one's copy. Unread values, a missing owner or any refusal: `.unavailable` with the engine's words.
+    public func artifactBody(_ a: Artifact) async -> RefBody {
+        let gate = await freshDisplayGate(for: a.companyId)
+        // G fix round 1: the entry's digest, read now (nil when it can't be read: no memo hit, the render says why).
+        let digestStore = self.store
+        let digest = await Task.detached { Self.entryDigest(a, store: digestStore) }.value
+        let key = ArtifactMemoKey(artifactId: a.id, gate: gate.fingerprint, entrySHA256: digest)
+        if digest != nil, let memo = artifactBodyMemo, memo.key == key { return memo.body }
+        func unavailable(_ text: String) -> RefBody {
+            RefBody(header: RefHeader(title: "", subtitle: "", chips: [], actions: []), content: .unavailable(text))
+        }
+        guard gate.isRead else { return unavailable(RefBodies.withheldText) }
+        artifactBodyGeneration += 1
+        let generation = artifactBodyGeneration
+        let store = self.store, companyId = a.companyId, number = a.number
+        let body: RefBody
+        do {
+            let ctx = try await renderContext(companyId: companyId, scratchPrefix: Self.artifactScratchPrefix)
+            let resolved = try await Task.detached { try store.resolveRef(WorkRef(kind: .artifact, id: String(number)), for: .owner, companyId: companyId) }.value
+            body = try await RefBodies.body(for: resolved, store: store, companyId: companyId, context: ctx, via: nil)
+        } catch {
+            body = unavailable(RefBodies.unavailableText)
+        }
+        // A later request (another artifact, a new gate) wins; this one's copy is left for the next clean.
+        guard generation == artifactBodyGeneration else { return body }
+        if let old = artifactBodyMemo?.body, case .file(let fb, _) = old.content { removeRenderCopy(fb.root) }
+        artifactBodyMemo = (key, body)
+        return body
+    }
+
+    /// The SHA-256 of `a`'s entry file as it is now (read through `SafeFS`: no link followed), or nil. Only a memo key: nothing
+    /// read here is shown.
+    nonisolated static func entryDigest(_ a: Artifact, store: Store) -> String? {
+        guard let company = try? store.company(id: a.companyId),
+              let fs = try? SafeFS(workspace: URL(fileURLWithPath: company.workspacePath, isDirectory: true), ownHandle: nil),
+              let data = try? fs.open(workspacePath: "\(a.storedPath)/\(a.entryFile)", maxBytes: ArtifactPolicy.maxFileBytes).readAll()
+        else { return nil }
+        return SHA256.hex(data)
+    }
+
+    /// Where the tab's copies go under `renderScratch` (removed with the rest at launch).
+    nonisolated static let artifactScratchPrefix = "open-artifact"
 
     /// Shows this artifact in the ARTIFACTS tab. An owner's pick supersedes any lookup still running (`openArtifact`).
     public func selectArtifact(_ a: Artifact) {
@@ -37,10 +90,7 @@ extension AppModel {
         let store = self.store
         do {
             let found = try await Task.detached { () -> PinnedArtifact? in
-                guard let company = try store.company(id: companyId),
-                      let a = try store.artifact(companyId: companyId, number: number) else { return nil }
-                let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
-                return PinnedArtifact(artifact: a, body: PreviewBodies.fileBody(a, workspace: workspace))
+                try store.artifact(companyId: companyId, number: number).map { PinnedArtifact(artifact: $0) }
             }.value
             applyLookup(found, number: number, companyId: companyId, generation: generation)
         } catch {
@@ -89,6 +139,11 @@ extension AppModel {
         guard deleted == true else { return }
         if selectedArtifactId == a.id { selectedArtifactId = nil }
         if pinnedArtifact?.artifact.id == a.id { pinnedArtifact = nil }
+        // Plan G4: the tab's confined copy of it goes too.
+        if let memo = artifactBodyMemo, memo.key.artifactId == a.id {
+            if case .file(let fb, _) = memo.body.content { removeRenderCopy(fb.root) }
+            artifactBodyMemo = nil
+        }
         artifactNotice = nil
         phoneFrameOverride[a.id] = nil
         scriptEnabledArtifacts.remove(a.id)
@@ -126,7 +181,7 @@ extension AppModel {
 
     /// The production parser: the engine's copy read through `PreviewLog.openAPICopy` (the hardened walk, ≤ `OpenAPISummary.maxBytes`)
     /// and summarised, under `RendererCaps.parse`'s timeout. Nil when there is no readable OpenAPI document.
-    public static let defaultOpenAPIParser: @Sendable (OpenAPICopy) async throws -> [OpenAPIOperation]? = { copy in
+    static let defaultOpenAPIParser: @Sendable (OpenAPICopy) async throws -> [OpenAPIOperation]? = { copy in
         try await RendererCaps.parse {
             PreviewLog.openAPICopy(copy.layout, name: copy.name, maxBytes: OpenAPISummary.maxBytes).flatMap(OpenAPISummary.parse)
         }
@@ -172,10 +227,23 @@ extension AppModel {
     }
 }
 
-/// An artifact older than the snapshot's newest ones, looked up by number, with its body stat'd off-main.
+/// An artifact older than the snapshot's newest ones, looked up by number (its body is `AppModel.artifactBody`'s, Plan G4).
 struct PinnedArtifact: Equatable, Sendable {
     var artifact: Artifact
-    var body: FileBody
+}
+
+/// Plan G4: the ARTIFACTS tab body's memo key (`AppModel.artifactBodyKey`).
+public struct ArtifactBodyKey: Hashable, Sendable {
+    public var artifactId: String // not drawn: an opaque memo key (the view's task id), never text
+    /// The company's `DisplayGate.fingerprint` (an opaque token).
+    public var gate: String // not drawn: an opaque gate token (the memo key), never text
+}
+
+/// The memo of the tab's one body (`AppModel.artifactBodyMemo`): the view's key and the entry's SHA-256 read at render.
+struct ArtifactMemoKey: Hashable, Sendable {
+    var artifactId: String
+    var gate: String
+    var entrySHA256: String?
 }
 
 struct OpenAPIKey: Hashable, Sendable {

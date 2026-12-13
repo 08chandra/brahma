@@ -39,7 +39,7 @@ struct MotionRoute: Equatable {
 /// What a meeting hull shows (tests read it): the padded rect around the participants' visible cards and the cleaned title.
 struct MeetingHull: Equatable {
     var rect: CGRect
-    var title: String
+    var title: Shown
 }
 
 struct GlowEdge: Equatable {
@@ -47,9 +47,16 @@ struct GlowEdge: Equatable {
     var alpha: CGFloat
 }
 
+/// A cached route's ends.
+struct RouteKey: Hashable {
+    var a: EntityID
+    var b: EntityID
+}
+
 private struct HullSignature: Equatable {
     var version: Int
     var meetings: [Meeting]
+    var gate: String
 }
 
 // MARK: - Pooled sprites
@@ -92,13 +99,20 @@ final class MotionParticle {
     private(set) var label: SKSpriteNode?
     private(set) var kind = Kind.dot
     var event = VisualEvent(id: 0, kind: .message, from: .owner, start: 0, duration: 1)
-    var from = ""
-    var to: String?
+    var from = OrgTree.boardId
+    var to: EntityID?
     var route: MotionRoute?
     var routeVersion = -1
 
-    func configure(event: VisualEvent, from: String, to: String?, route: MotionRoute, version: Int) {
+    /// G7b: a hand-off's key as the scene's gate passed it when the particle spawned (`VisualEvent.shownLabel`).
+    private(set) var handoffLabel: Shown?
+    /// G re-review minor: the gate token `handoffLabel` was gated under; a new token re-gates it in flight (`regate`).
+    private(set) var labelGate = ""
+
+    func configure(event: VisualEvent, label: Shown?, gate: String, from: EntityID, to: EntityID?, route: MotionRoute, version: Int) {
         self.event = event
+        handoffLabel = label
+        labelGate = gate
         self.from = from
         self.to = to
         self.route = route
@@ -128,16 +142,24 @@ final class MotionParticle {
         refreshLabel()
     }
 
-    /// The `×n` of a coalesced message, or a hand-off's key; nothing for a lone message and for a ring. Every string goes
-    /// through `MapText.clean` (via `fit`) before it becomes a texture.
+    /// G re-review minor: the scene's gate token changed while this particle was in flight: its hand-off key is gated again
+    /// under the new gate (withheld, or hidden when there is nothing to show), never kept from the old one.
+    func regate(_ label: Shown?, gate: String) {
+        handoffLabel = label
+        labelGate = gate
+        refreshLabel()
+    }
+
+    /// The `×n` of a coalesced message, or a hand-off's key; nothing for a lone message and for a ring. G7b: only `Shown`
+    /// reaches the texture (the count is engine text, the key was gated at spawn).
     func refreshLabel() {
-        var text: String?
+        var text: Shown?
         switch event.kind {
-        case .message where event.count > 1: text = "×\(event.count)"
-        case .handoff: text = event.label
+        case .message where event.count > 1: text = .engine("×\(event.count)")
+        case .handoff: text = handoffLabel
         default: break
         }
-        guard let text, !text.isEmpty else {
+        guard let text, !text.text.isEmpty else {
             label?.isHidden = true
             return
         }
@@ -200,12 +222,12 @@ final class MotionState {
     var free: [MotionParticle] = []
     var used: [Int: MotionParticle] = [:]
     var created = 0
-    var routes: [String: MotionRoute] = [:]
+    var routes: [RouteKey: MotionRoute] = [:]
     var routesVersion = -1
 
     // Card animations.
     var waiting: [VisualEvent] = []
-    var leaving: [String: (start: TimeInterval, duration: TimeInterval)] = [:]
+    var leaving: [EntityID: (start: TimeInterval, duration: TimeInterval)] = [:]
 
     // Comm-edge glow.
     var glow: [GlowShape] = []
@@ -216,7 +238,7 @@ final class MotionState {
 
     // Meeting hulls.
     fileprivate var hullSignature: HullSignature?
-    var hulls: [String: MeetingHull] = [:]
+    var hulls: [EntityID: MeetingHull] = [:]
 
     // Highlight ring.
     let ring = SKNode()
@@ -278,10 +300,20 @@ extension OrgScene {
         // arrives: refresh now, before the effect is played on it (a refresh later would replace the card's content and cut
         // the effect short).
         let contentEvent = events.contains { Self.isContentEvent($0) } || m.waiting.contains { Self.isContentEvent($0) }
-        let due = builtRevision != model.structureRevision || builtCollapsed != collapsed || contentEvent
+        let gate = controller.displayGate
+        frameGate = gate
+        // G7b: a new gate token (a value stored, replaced or removed, or the values unread) rebuilds every card at once.
+        let gateChanged = builtGate.fingerprint != gate.fingerprint
+        // Re-review minor: a leaving card still draws the old gate's text, so a new token ends its fade at once (hidden now,
+        // gone in the rebuild below) rather than waiting for the fade.
+        if gateChanged && !m.leaving.isEmpty {
+            for id in m.leaving.keys { cards[id]?.alpha = 0 }
+            m.leaving = [:]
+        }
+        let due = builtRevision != model.structureRevision || builtCollapsed != collapsed || contentEvent || gateChanged
             || now - m.lastRebuild >= MotionState.refreshInterval || now < m.lastRebuild
         if due && m.leaving.isEmpty {
-            rebuild(model: model, collapsed: collapsed)
+            rebuild(model: model, collapsed: collapsed, gate: gate)
             m.lastRebuild = now
         }
 
@@ -348,10 +380,12 @@ extension OrgScene {
         guard let label = motion.used[eventId]?.label, !label.isHidden else { return nil }
         return label
     }
+    /// The gated key a hand-off particle carries now (nil for other kinds).
+    func particleHandoffLabel(_ eventId: Int) -> Shown? { motion.used[eventId]?.handoffLabel }
     /// Where a particle is heading now: the last point of its route, in scene coordinates.
     func particleTarget(_ eventId: Int) -> CGPoint? { motion.used[eventId]?.route?.end }
-    var leavingIds: Set<String> { Set(motion.leaving.keys) }
-    var meetingHulls: [String: MeetingHull] { motion.hulls }
+    var leavingIds: Set<EntityID> { Set(motion.leaving.keys) }
+    var meetingHulls: [EntityID: MeetingHull] { motion.hulls }
     var highlightRing: CGRect? { motion.ringRect }
     func glowShape(_ key: EdgeKey) -> SKShapeNode? { motion.glowByEdge[key]?.node }
     var glowEdges: [GlowEdge] {
@@ -360,22 +394,22 @@ extension OrgScene {
 
     // MARK: Routes
 
-    static func nodeId(_ endpoint: MapEndpoint) -> String {
+    static func nodeId(_ endpoint: MapEndpoint) -> EntityID {
         switch endpoint {
-        case .owner: "owner"
+        case .owner: OrgTree.boardId
         case .agent(let id): id
         }
     }
 
     /// The path between two nodes as the layout draws it now; ends inside a collapsed subtree move to the collapsed node.
     /// Cached until the layout changes.
-    func motionRoute(_ a: String, _ b: String) -> MotionRoute? {
+    func motionRoute(_ a: EntityID, _ b: EntityID) -> MotionRoute? {
         let m = motion
         if m.routesVersion != layoutVersion || m.routes.count > 4096 {
             m.routes = [:]
             m.routesVersion = layoutVersion
         }
-        let key = a + "\u{0}" + b
+        let key = RouteKey(a: a, b: b)
         if let hit = m.routes[key] { return hit }
         guard let tree = builtTree, let route = MotionRoute(layoutPoints: layout.route(a, b, tree: tree, collapsed: builtCollapsed)) else {
             return nil
@@ -433,7 +467,7 @@ extension OrgScene {
         }
     }
 
-    private func playCardEffect(_ e: VisualEvent, on id: String) -> Bool {
+    private func playCardEffect(_ e: VisualEvent, on id: EntityID) -> Bool {
         guard let node = cards[id] else { return true }
         switch e.kind {
         case .stateChange: node.flashStatusBar()
@@ -460,7 +494,7 @@ extension OrgScene {
         } else {
             return
         }
-        particle.configure(event: e, from: from, to: to, route: route, version: layoutVersion)
+        particle.configure(event: e, label: e.shownLabel(gate: frameGate), gate: frameGate.fingerprint, from: from, to: to, route: route, version: layoutVersion)
         m.used[e.id] = particle
     }
 
@@ -482,6 +516,11 @@ extension OrgScene {
                 p.event.count = e.count
                 p.refreshLabel()
             }
+        }
+        // G re-review minor: a hand-off labelled under an older gate token is re-gated now (a value stored mid-flight).
+        let token = frameGate.fingerprint
+        for p in m.used.values where p.kind == .square && p.labelGate != token {
+            p.regate(p.event.shownLabel(gate: frameGate), gate: token)
         }
         var expired: [MotionParticle] = []
         for p in m.used.values {
@@ -580,7 +619,7 @@ extension OrgScene {
     /// gets a hull around it; a meeting with no participant on the chart has none.
     private func updateHulls(model: MapModel) {
         let m = motion
-        let signature = HullSignature(version: layoutVersion, meetings: model.meetings)
+        let signature = HullSignature(version: layoutVersion, meetings: model.meetings, gate: frameGate.fingerprint)
         guard signature != m.hullSignature else { return }
         m.hullSignature = signature
         m.hullLayer.removeAllChildren()
@@ -589,7 +628,7 @@ extension OrgScene {
         let pad: CGFloat = 6, labelBand: CGFloat = 14
         for meeting in model.meetings {
             var rects: [CGRect] = []
-            var seen = Set<String>()
+            var seen = Set<EntityID>()
             for id in meeting.participantIds {
                 let visible = tree.visibleAncestor(id, collapsed: builtCollapsed)
                 if seen.insert(visible).inserted, let r = layout.cards[visible] { rects.append(Self.sceneRect(r)) }
@@ -607,7 +646,7 @@ extension OrgScene {
             hull.name = "meetingHull"
             m.hullLayer.addChild(hull)
 
-            let title = OrgCardNode.fit(meeting.title, width: rect.width - 12, size: 10, mono: true)
+            let title = OrgCardNode.fit(model.shownMeetingTitle(meeting, gate: frameGate), width: rect.width - 12, size: 10, mono: true)
             let texture = LabelTextures.shared.text(title, size: 10, mono: true, color: ThemeHex.accent)
             let label = SKSpriteNode(texture: texture, size: OrgCardNode.points(texture))
             label.anchorPoint = CGPoint(x: 0, y: 0.5)
@@ -652,7 +691,7 @@ extension OrgScene {
     }
 
     /// A card's rect as it is drawn now (mid-glide included), else where the layout puts it.
-    func currentCardRect(_ id: String) -> CGRect? {
+    func currentCardRect(_ id: EntityID) -> CGRect? {
         if let node = cards[id] {
             return CGRect(x: node.position.x - node.cardSize.width / 2, y: node.position.y - node.cardSize.height / 2,
                           width: node.cardSize.width, height: node.cardSize.height)

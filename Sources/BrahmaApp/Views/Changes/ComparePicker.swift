@@ -7,6 +7,8 @@ import BrahmaAppModel
 /// `worktree`). The choice is handed to the caller (`ChangesTabModel.setCompare`, or in the OPENED tab a new ref); the engine
 /// checks access and the labels on every subscription.
 struct ComparePicker: View {
+    /// Plan G12a: the company's gate (from the window's root), for the revision labels.
+    @Environment(\.displayGate) private var gate
     let compare: CompareMode
     let revisions: [ItemRevision]
     let choose: (CompareMode) -> Void
@@ -24,7 +26,7 @@ struct ComparePicker: View {
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceXS) {
-            Segmented(options: [(Choice.main, "VS MAIN"), (.head, "VS LAST COMMIT"), (.check, "VS LAST CHECK"), (.revisions, "REVISIONS…")],
+            Segmented(options: [(Choice.main, "VS MAIN" as StaticString), (.head, "VS LAST COMMIT"), (.check, "VS LAST CHECK"), (.revisions, "REVISIONS…")],
                       selection: current, label: "Compare", select: pick)
             if case .revisions(let from, let to) = compare {
                 HStack(spacing: BrahmaTheme.spaceXS) {
@@ -78,14 +80,14 @@ struct ComparePicker: View {
     private func menu(_ caption: String, value: String, labels: [String], pick: @escaping (String) -> Void) -> some View {
         Menu {
             ForEach(labels, id: \.self) { label in
-                Button { if label != value { pick(label) } } label: { Text(verbatim: title(label)) }
+                Button { if label != value { pick(label) } } label: { Text(shown: gate.line(title(label))) }
             }
         } label: {
-            MonoChip(text: "\(caption) \(value)", color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
+            MonoChip(text: gate.line("\(caption) \(value)"), color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(caption == "FROM" ? "Compare from this revision" : "Compare to this revision")
+        .help(shown: caption == "FROM" ? .engine("Compare from this revision") : .engine("Compare to this revision"))
     }
 }

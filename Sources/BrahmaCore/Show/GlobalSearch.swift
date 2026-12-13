@@ -180,18 +180,58 @@ public struct GlobalSearch: Sendable {
             } else {
                 needles = nil
             }
+            needleSet = needles.map(NeedleSet.init)
+            slugNeedleSet = NeedleSet(slugs)
         }
 
-        /// Whether `s` could hold a secret at all (exact UTF-16 search, as `ContentScan.redact` searches).
-        private func mayHold(_ s: String) -> Bool {
+        /// Ruling G-R9: `slugNeedles` as one automaton (built once per gate), so `slugHolds` is one pass per candidate.
+        let slugNeedleSet: NeedleSet
+
+        /// Ruling G-R8: `needles` as one automaton (built once per gate), so `mayHold` is one pass over `s`.
+        let needleSet: NeedleSet?
+
+        /// Whether `s` could hold a secret at all (exact UTF-16 search, as `ContentScan.redact` searches). Ruling G-R8: one
+        /// pass (`NeedleSet`), the same answer as `mayHoldByScan` (`TextGateMayHoldTests`).
+        func mayHold(_ s: String) -> Bool {
+            guard let needleSet else { return true }
+            return needleSet.matches(s)
+        }
+
+        /// The needle-by-needle scan `mayHold` replaced (Ruling G-R8), kept for the equivalence test.
+        func mayHoldByScan(_ s: String) -> Bool {
             guard let needles else { return true }
             let ns = s as NSString
             return needles.contains { ns.range(of: $0, options: .literal).location != NSNotFound }
         }
 
-        /// The display pipeline: NFKC; C0/C1 controls, bidi, zero-width, format characters, U+00AD and U+180E dropped; every
-        /// run of white space one space (trimmed); with `inert`, `"` → `'`, `[` → `(`, `]` → `)` (the tool's line fields).
-        public static func display(_ raw: String, inert: Bool) -> String {
+        /// Ruling G-R8 (bench): `display` of an ASCII string, byte by byte: the same steps (ASCII is its own NFKC; its white
+        /// space is U+0009–U+000D and U+0020; no ASCII scalar is a format character), without the scalar property lookups.
+        /// `TextGateFastPathTests` pins it to the general path.
+        static func displayASCII(_ raw: String, inert: Bool) -> String {
+            var out: [UInt8] = []
+            out.reserveCapacity(raw.utf8.count)
+            var pendingSpace = false
+            for b in raw.utf8 {
+                if b == 0x20 || (0x09...0x0D).contains(b) { pendingSpace = true; continue }
+                if RefText.isHidden(UInt32(b)) { continue }
+                if pendingSpace, !out.isEmpty { out.append(0x20) }
+                pendingSpace = false
+                if inert {
+                    switch b {
+                    case 0x22: out.append(0x27)
+                    case 0x5B: out.append(0x28)
+                    case 0x5D: out.append(0x29)
+                    default: out.append(b)
+                    }
+                } else {
+                    out.append(b)
+                }
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
+
+        /// The general path of `display` (any text), kept for `TextGateFastPathTests`.
+        static func displayScalars(_ raw: String, inert: Bool) -> String {
             var out = String.UnicodeScalarView()
             var pendingSpace = false
             for scalar in raw.precomposedStringWithCompatibilityMapping.unicodeScalars {
@@ -214,6 +254,41 @@ public struct GlobalSearch: Sendable {
             return String(out)
         }
 
+        /// Ruling G-R8 (bench): `KBMarkdown.slug` of an ASCII string, byte by byte (lower case; a space a `-`; only `-`,
+        /// letters and digits kept); any other text through `KBMarkdown.slug`. `TextGateFastPathTests` pins it.
+        static func slug(_ s: String) -> String {
+            guard s.utf8.allSatisfy({ $0 < 0x80 }) else { return KBMarkdown.slug(s) }
+            var out: [UInt8] = []
+            out.reserveCapacity(s.utf8.count)
+            for var b in s.utf8 {
+                if (0x41...0x5A).contains(b) { b += 0x20 }
+                if b == 0x20 { b = 0x2D }
+                if b == 0x2D || (0x61...0x7A).contains(b) || (0x30...0x39).contains(b) { out.append(b) }
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
+
+        /// An ASCII `kb:` in any case.
+        static func hasKBPrefix(_ s: String) -> Bool {
+            var prev2: UInt8 = 0, prev1: UInt8 = 0
+            for b in s.utf8 {
+                if b == 0x3A, prev2 | 0x20 == 0x6B, prev1 | 0x20 == 0x62 { return true }
+                prev2 = prev1; prev1 = b
+            }
+            return false
+        }
+
+        /// NFKC, with ASCII (its own normal form) returned as it is.
+        static func nfkc(_ s: String) -> String {
+            s.utf8.allSatisfy { $0 < 0x80 } ? s : s.precomposedStringWithCompatibilityMapping
+        }
+
+        /// The display pipeline: NFKC; C0/C1 controls, bidi, zero-width, format characters, U+00AD and U+180E dropped; every
+        /// run of white space one space (trimmed); with `inert`, `"` → `'`, `[` → `(`, `]` → `)` (the tool's line fields).
+        public static func display(_ raw: String, inert: Bool) -> String {
+            raw.utf8.allSatisfy({ $0 < 0x80 }) ? displayASCII(raw, inert: inert) : displayScalars(raw, inert: inert)
+        }
+
         /// Ruling FW-B6-5: `s` with every secret pattern and every form of every stored value replaced by `[redacted …]`
         /// (`ContentScan.redact` over the gate's value forms). Callers check `holdsSecret` on the result: a value split by
         /// characters the redactor can't see through is not removed by this.
@@ -225,14 +300,38 @@ public struct GlobalSearch: Sendable {
         /// spelling (`"` ↔ `'`, brackets ↔ parentheses), so a value differing only by those is withheld everywhere.
         public func holdsSecret(_ s: String) -> Bool {
             if mayHold(s), ContentScan.redact(text: s, findings: [], knownValues: expanded) != s { return true }
-            if skeletonHolds(s) || slugHolds(s) || !shortSlugRefs(s).isEmpty { return true }
+            // Ruling G-R8 (bench): with nothing invisible the skeleton is `s`, already checked on the line above.
+            if (s.unicodeScalars.contains(where: SecretGate.isInvisible) && skeletonHolds(s)) || slugHolds(s) || !shortSlugRefs(s).isEmpty {
+                return true
+            }
             let inert = Self.display(s, inert: true)
             return inert != s && mayHold(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
         }
 
+        /// G12b review: `holdsSecret` without any G-R8/G-R9 fast path (needle-by-needle scans, the general display and slug
+        /// paths, the skeleton always checked, every `kb:` ref looked for), kept for the end-to-end equivalence test.
+        func holdsSecretByScan(_ s: String) -> Bool {
+            if mayHoldByScan(s), ContentScan.redact(text: s, findings: [], knownValues: expanded) != s { return true }
+            let skeleton = String(String.UnicodeScalarView(s.unicodeScalars.filter { !SecretGate.isInvisible($0) }))
+            if mayHoldByScan(skeleton), ContentScan.redact(text: skeleton, findings: [], knownValues: expanded) != skeleton { return true }
+            if slugHoldsByScan(s) || !shortSlugRefs(s, fastPath: false).isEmpty { return true }
+            let inert = Self.displayScalars(s, inert: true)
+            return inert != s && mayHoldByScan(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
+        }
+
         /// Ruling FW-B6-10 (N1): the text, slug-normalized (`KBMarkdown.slug`, as written and NFKC), holds a value's slug: a
         /// section ref of a heading holding a mixed-case, `_`, space or punctuation value, or the value lowercased.
-        private func slugHolds(_ s: String) -> Bool {
+        /// Ruling G-R9: one pass over each candidate's slug (`NeedleSet`), the same answer as `slugHoldsByScan`
+        /// (`TextGateMayHoldTests.slugOnePassMatchesTheScanOnFuzzedInputs`).
+        func slugHolds(_ s: String) -> Bool {
+            guard !slugNeedles.isEmpty else { return false }
+            let nfkc = Self.nfkc(s)
+            for candidate in nfkc == s ? [s] : [s, nfkc] where slugNeedleSet.matches(Self.slug(candidate)) { return true }
+            return false
+        }
+
+        /// The needle-by-needle scan `slugHolds` replaced (Ruling G-R9), kept for the equivalence test.
+        func slugHoldsByScan(_ s: String) -> Bool {
             guard !slugNeedles.isEmpty else { return false }
             let nfkc = s.precomposedStringWithCompatibilityMapping
             for candidate in nfkc == s ? [s] : [s, nfkc] {
@@ -246,8 +345,10 @@ public struct GlobalSearch: Sendable {
         /// short slug needle as a whole token: each `/`- or `#`-separated segment, slug-normalized (`KBMarkdown.slug`, as
         /// written and NFKC), split on `-`, holds the needle's tokens consecutively. `#hunter2-rotation` matches `hunter2`;
         /// `#hunter22-rotation` and `#xhunter2` don't.
-        private func shortSlugRefs(_ s: String) -> [Range<String.Index>] {
+        private func shortSlugRefs(_ s: String, fastPath: Bool = true) -> [Range<String.Index>] {
             guard !shortSlugNeedles.isEmpty else { return [] }
+            // Ruling G-R8 (bench): ASCII text with no `kb:` in any case has no ref (no other spelling of `kb:` is ASCII).
+            if fastPath, s.utf8.allSatisfy({ $0 < 0x80 }), !Self.hasKBPrefix(s) { return [] }
             var found: [Range<String.Index>] = []
             var searchFrom = s.startIndex
             while let kb = s.range(of: "kb:", options: .caseInsensitive, range: searchFrom..<s.endIndex) {
@@ -258,7 +359,7 @@ public struct GlobalSearch: Sendable {
             }
             // A full-width or otherwise compatibility-spelled `kb:` (or segment): checked as NFKC, the whole text withheld.
             let nfkc = s.precomposedStringWithCompatibilityMapping
-            if found.isEmpty, nfkc != s, !shortSlugRefs(nfkc).isEmpty { found.append(s.startIndex..<s.endIndex) }
+            if found.isEmpty, nfkc != s, !shortSlugRefs(nfkc, fastPath: fastPath).isEmpty { found.append(s.startIndex..<s.endIndex) }
             return found
         }
 

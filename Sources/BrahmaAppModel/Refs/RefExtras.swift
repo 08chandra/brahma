@@ -7,8 +7,8 @@ import BrahmaCore
 
 /// One line of the footer: the gated text, and the message it opens in chat (an engine id, never a link), when there is one.
 public struct RefFooterLine: Equatable, Sendable {
-    public var text: String
-    public var messageId: String?
+    var text: String
+    var messageId: String?
     public init(text: String, messageId: String? = nil) { self.text = text; self.messageId = messageId }
 }
 
@@ -27,7 +27,7 @@ public struct RefFooter: Equatable, Sendable {
 /// One entry of a Handbook page's revision picker: its number and gated label (`REV 3 · +2 −1 · @eng-1 · 2026-12-04 10:12`).
 public struct RefRevisionChoice: Equatable, Sendable, Identifiable {
     public var number: Int
-    public var label: String
+    var label: String
     public var id: Int { number }
     public init(number: Int, label: String) { self.number = number; self.label = label }
 }
@@ -35,14 +35,16 @@ public struct RefRevisionChoice: Equatable, Sendable, Identifiable {
 /// A MergeRow chip on an item's diff: the item's check (`CHECK PASSED`), its merge request's status (`M-3 · QUEUED`) and where it
 /// stands (`2nd in queue`, `conflicts in a.swift`), in the merge queue's tones.
 public struct RefMergeChip: Equatable, Sendable {
-    public var text: String
+    var text: String
+    /// Plan G12b: the chip as drawn (upper case, cased before the gate).
+    public func shownText(_ gate: DisplayGate) -> Shown { gate.line(text.uppercased()) }
     public var tone: MergeTone
     public init(text: String, tone: MergeTone) { self.text = text; self.tone = tone }
 }
 
 /// What the Handbook revision picker shows for one revision of a page (the markdown gated as the current one is).
 public struct RefKBRevision: Equatable, Sendable {
-    public var markdown: String
+    var markdown: String
     public var revision: Int
     public var hasHidden: Bool
 }
@@ -94,8 +96,7 @@ extension RefBodies {
     /// The markdown of revision `revision` of page `path` as the owner reads it in the OPENED tab: `kbRead` (the owner's view,
     /// filtered and redacted), cut, and withheld whole when it or its rendered projection holds a value (I4).
     public static func kbRevision(path: String, section: String?, revision: Int, store: Store, companyId: String,
-                                  knownValues: [(name: String, value: String)]) throws -> RefKBRevision? {
-        let gate = GlobalSearch.TextGate(knownValues: knownValues)
+                                  gate: GlobalSearch.TextGate) throws -> RefKBRevision? {
         guard let view = try store.kbRead(companyId: companyId, reader: .owner, path: path, section: section, revision: revision) else { return nil }
         let markdown = kbMarkdown(view.text, gate: gate)
         return RefKBRevision(markdown: markdown, revision: view.revision, hasHidden: InvisibleMarkers.holdsHidden(markdown))

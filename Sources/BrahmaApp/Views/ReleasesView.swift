@@ -12,12 +12,12 @@ struct ReleasesView: View {
 
     var body: some View {
         let rows = model.releaseRows
-        let selectedId = self.selectedId ?? rows.first { $0.ref == model.selectedReleaseRef }?.id
+        let selectedId = self.selectedId ?? rows.first { model.isLaunchSelected($0) }?.id
         VStack(spacing: BrahmaTheme.spaceS) {
             pathToLive
             HostingSummaryPanel(model: model)
             Panel(title: "Releases", padded: false, accessory: {
-                MonoChip(text: "\(model.openReleaseCount) OPEN", color: model.openReleaseCount > 0 ? BrahmaTheme.text0 : BrahmaTheme.text1,
+                MonoChip(text: Shown.engine("\(model.openReleaseCount) OPEN"), color: model.openReleaseCount > 0 ? BrahmaTheme.text0 : BrahmaTheme.text1,
                          fill: BrahmaTheme.bg4)
             }, content: {
                 if rows.isEmpty {
@@ -43,16 +43,16 @@ struct ReleasesView: View {
 
     private var pathToLive: some View {
         let health = model.mainHealth
-        let chips = MilestoneChips.make(model.snapshot.releases.milestones)
+        let chips = model.milestoneChips
         return Panel(title: "Path to live") {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     CapsLabel("Main")
-                    StatusChip(label: health.title, color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
+                    StatusChip(label: model.companyGate.line(health.gatedTitle.uppercased()), color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
                     Button("Run Smoke") { Task { await model.runMainSmoke() } }
                         .buttonStyle(.brahma)
                         .disabled(model.snapshot.releases.smokeCheck == nil || health.tone == .busy)
-                        .help(model.snapshot.releases.smokeCheck == nil ? "No smoke check is set for this company" : "Run the smoke check on main now")
+                        .help(shown: model.snapshot.releases.smokeCheck == nil ? .engine("No smoke check is set for this company") : .engine("Run the smoke check on main now"))
                     Spacer(minLength: 0)
                 }
                 // Task 13: the milestone chips — `GOAL 0:00 · PRD +0:52 · … · LIVE +3:10` and the totals (engine-written text).
@@ -60,10 +60,10 @@ struct ReleasesView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: BrahmaTheme.spaceS) {
                             CapsLabel("Milestones")
-                            ForEach(Array(chips.enumerated()), id: \.element.id) { index, chip in
+                            ForEach(Array(chips.enumerated()), id: \.offset) { index, chip in
                                 if index > 0 { Text(verbatim: "·").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2) }
                                 MonoChip(text: chip.title, color: Self.toneColor(chip.tone), fill: BrahmaTheme.bg4)
-                                    .accessibilityLabel(Text(verbatim: chip.title))
+                                    .accessibilityLabel(shown: chip.title)
                             }
                         }
                     }
@@ -75,7 +75,7 @@ struct ReleasesView: View {
 
     // MARK: Table
 
-    private func table(_ rows: [ReleaseRow], selectedId: String?) -> some View {
+    private func table(_ rows: [ShownReleaseRow], selectedId: String?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 ColumnHeader("Ref").frame(width: 44, alignment: .leading)
@@ -97,8 +97,8 @@ struct ReleasesView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         HStack(spacing: BrahmaTheme.spaceS) {
-                            Text(verbatim: row.ref).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 44, alignment: .leading)
-                            Text(verbatim: row.version).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                            GatedText(row.ref).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 44, alignment: .leading)
+                            GatedText(row.version).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                                 .frame(minWidth: 110, alignment: .leading)
                             HStack(spacing: 4) {
                                 StatusChip(label: row.statusTitle, color: Self.toneColor(ReleaseTone(row.status)),
@@ -106,15 +106,15 @@ struct ReleasesView: View {
                                 if let rb = row.rollbackTitle { StatusChip(label: rb, color: BrahmaTheme.warning) }
                             }
                             .frame(width: 150, alignment: .leading)
-                            Text(verbatim: row.commit).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1).frame(width: 64, alignment: .leading)
-                            Text(verbatim: row.urlHost).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.middle)
+                            GatedText(row.commit).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1).frame(width: 64, alignment: .leading)
+                            GatedText(row.urlHost).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.middle)
                                 .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
-                            Text(verbatim: row.smoke).font(BrahmaTheme.monoSmall).foregroundStyle(checkColor(row.smoke.lowercased()))
+                            GatedText(row.smoke).font(BrahmaTheme.monoSmall).foregroundStyle(checkColor(row.smokeTone))
                                 .frame(width: 64, alignment: .leading)
                             if selectedId == nil {
-                                Text(verbatim: row.proposer).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                                GatedText(row.proposer).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                                     .frame(width: 90, alignment: .leading)
-                                Text(verbatim: row.when).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).frame(width: 112, alignment: .leading)
+                                GatedText(row.when).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).frame(width: 112, alignment: .leading)
                             }
                         }
                         .tableRow(index: index, selected: row.id == selectedId)
@@ -146,7 +146,6 @@ private struct HostingSummaryPanel: View {
 
     var body: some View {
         let r = model.snapshot.releases
-        let h = r.hosting
         Panel(title: "Hosting", accessory: {
             HStack(spacing: BrahmaTheme.spaceXS) {
                 if r.readiness.tokenPresent { StatusChip(label: "TOKEN PRESENT", color: BrahmaTheme.success) }
@@ -155,26 +154,21 @@ private struct HostingSummaryPanel: View {
             }
         }, content: {
             HStack(alignment: .top, spacing: BrahmaTheme.spaceM) {
+                let v = Dictionary(model.hostingSummary.map { ($0.label.description, $0.value) }, uniquingKeysWith: { a, _ in a })
                 KeyValueGrid(rows: [
-                    KeyValueRow(label: "Provider", value: h?.provider.title ?? "—"),
-                    KeyValueRow(label: "Project", value: h?.project ?? "—", mono: true),
-                    KeyValueRow(label: "URL", value: h?.productionURL ?? "—", mono: true),
-                    KeyValueRow(label: "Domain", value: h?.customDomain ?? "—", mono: true),
+                    KeyValueRow(label: "Provider", value: v["Provider"] ?? .engine("—")),
+                    KeyValueRow(label: "Project", value: v["Project"] ?? .engine("—"), mono: true),
+                    KeyValueRow(label: "URL", value: v["URL"] ?? .engine("—"), mono: true),
+                    KeyValueRow(label: "Domain", value: v["Domain"] ?? .engine("—"), mono: true),
                     KeyValueRow(label: "Token", value: r.readiness.tokenPresent ? "PRESENT" : "MISSING", mono: true,
                                 valueColor: r.readiness.tokenPresent ? BrahmaTheme.success : BrahmaTheme.danger),
-                    KeyValueRow(label: "Build", value: h?.build ?? "—", mono: true),
-                    KeyValueRow(label: "Output", value: h?.outputDir ?? "—", mono: true),
-                    KeyValueRow(label: "Smoke", value: Self.smokeLine(h), mono: true),
+                    KeyValueRow(label: "Build", value: v["Build"] ?? .engine("—"), mono: true),
+                    KeyValueRow(label: "Output", value: v["Output"] ?? .engine("—"), mono: true),
+                    KeyValueRow(label: "Smoke", value: v["Smoke"] ?? .engine("—"), mono: true),
                 ])
             }
         })
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    /// "GET / 200 · GET /pricing 200", or "—".
-    static func smokeLine(_ h: HostingSettings?) -> String {
-        guard let h, !h.smoke.isEmpty else { return "—" }
-        return h.smoke.map { "\($0.method) \($0.path)" + ($0.expectStatus.map { " \($0)" } ?? "") }.joined(separator: " · ")
     }
 }
 
@@ -185,8 +179,9 @@ private struct HostingSummaryPanel: View {
 /// runs the recorded commands; `main` is not changed) and the rollback plan. Every field is `Text(verbatim:)`.
 struct ReleaseInspector: View {
     let model: AppModel
-    let row: ReleaseRow
-    @State private var rollbackTarget: ReleaseRow?
+    let row: ShownReleaseRow
+    @State private var rollbackTarget: ShownReleaseRow?
+    @State private var openRefusal: Shown?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -206,8 +201,18 @@ struct ReleaseInspector: View {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         // Ruling FW-B6-4: Open only for the deploy URL the engine parsed (https), its full text beside it.
                         if let url = row.openURL, let full = row.openText {
-                            Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(.brahma).help(Text(verbatim: full))
-                            Text(verbatim: full).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                            // G6–G9 fix round 1: the URL is checked again at the click against the values read now.
+                            Button("Open") {
+                                Task { @MainActor in
+                                    // Re-review minor: a refusal tells the owner why.
+                                    if let why = await model.linkHandoffRefusal(url) {
+                                        openRefusal = why
+                                    } else {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                            }.buttonStyle(.brahma).help(shown: full)
+                            GatedText(full).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         }
                         if row.canRollBack {
@@ -216,19 +221,25 @@ struct ReleaseInspector: View {
                     }
                     Hairline()
                     CapsLabel("Rollback plan")
-                    MonoBlock(text: row.rollbackDisplay.isEmpty ? "—" : row.rollbackDisplay, maxHeight: 160)
+                    MonoBlock(text: row.rollbackDisplay, maxHeight: 160)
                 }
                 .padding(BrahmaTheme.spaceM)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         // `version` is "release <version>", so the title reads "Roll back release <version>?".
-        .alert(Text(verbatim: "Roll back \(rollbackTarget?.version ?? "release")?"),
+        .alert(Text(shown: rollbackTarget.map { $0.rollbackAlertTitle } ?? .engine("Roll back release?")),
                isPresented: Binding(get: { rollbackTarget != nil }, set: { if !$0 { rollbackTarget = nil } }), presenting: rollbackTarget) { row in
-            Button("Roll Back", role: .destructive) { Task { await model.rollback(releaseRef: row.ref) } }
+            Button("Roll Back", role: .destructive) { Task { await model.rollback(releaseRef: row.releaseRef) } }
             Button("Cancel", role: .cancel) { rollbackTarget = nil }
         } message: { row in
-            Text(verbatim: "The engine runs the rollback recorded before this deploy: \(row.rollbackDisplay). main is not changed.")
+            Text(shown: row.rollbackAlertMessage)
+        }
+        .alert("Link not opened", isPresented: Binding(get: { openRefusal != nil }, set: { if !$0 { openRefusal = nil } }),
+               presenting: openRefusal) { _ in
+            Button("OK", role: .cancel) { openRefusal = nil }
+        } message: { why in
+            Text(shown: why)
         }
     }
 }

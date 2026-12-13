@@ -47,7 +47,7 @@ struct Sidebar: View {
                     }
                     .buttonStyle(.plain)
                     .help("New direct message")
-                    .accessibilityLabel(Text("New direct message"))
+                    .accessibilityLabel("New direct message")
                     .popover(isPresented: $newDMShown) { NewDMPicker(model: model, isPresented: $newDMShown) }
                 }
                 ForEach(sections.directMessages) { row in
@@ -62,7 +62,7 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
                     .onTapGesture { withAnimation(BrahmaTheme.medium) { conversationsExpanded.toggle() } }
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityValue(Text(conversationsExpanded ? "Expanded" : "Collapsed"))
+                    .accessibilityValue(shown: conversationsExpanded ? .engine("Expanded") : .engine("Collapsed"))
                     if conversationsExpanded {
                         ForEach(sections.agentConversations) { row in
                             SidebarRowView(row: row, showCount: false, model: model)
@@ -78,10 +78,10 @@ struct Sidebar: View {
 }
 
 private struct SectionHeader<Accessory: View>: View {
-    let title: String
+    let title: StaticString
     @ViewBuilder var accessory: Accessory
 
-    init(title: String, @ViewBuilder accessory: () -> Accessory) {
+    init(title: StaticString, @ViewBuilder accessory: () -> Accessory) {
         self.title = title
         self.accessory = accessory()
     }
@@ -101,7 +101,7 @@ private struct SectionHeader<Accessory: View>: View {
 }
 
 extension SectionHeader where Accessory == EmptyView {
-    init(title: String) { self.init(title: title) { EmptyView() } }
+    init(title: StaticString) { self.init(title: title) { EmptyView() } }
 }
 
 /// Selectable 24 pt sidebar row shell.
@@ -131,7 +131,7 @@ private struct RowShell<Content: View>: View {
 }
 
 private struct NavRow: View {
-    let title: String
+    let title: StaticString
     let icon: String
     let item: SidebarItem
     let model: AppModel
@@ -148,45 +148,44 @@ private struct NavRow: View {
                 .font(.system(size: 10))
                 .foregroundStyle(selected ? BrahmaTheme.accent : BrahmaTheme.text2)
                 .frame(width: 18)
-            Text(verbatim: title)
+            Text(shown: Shown.engine(title))
                 .font(BrahmaTheme.body)
                 .foregroundStyle(selected ? BrahmaTheme.text0 : BrahmaTheme.text1)
             Spacer(minLength: 4)
-            if count > 0 { MonoChip(text: count > 99 ? "99+" : "\(count)", color: .white, fill: BrahmaTheme.accent) }
+            if count > 0 { MonoChip(text: count > 99 ? Shown.engine("99+") : Shown.engine("\(count)"), color: .white, fill: BrahmaTheme.accent) }
         }
-        .accessibilityLabel(Text(verbatim: count > 0 ? "\(title), \(count) waiting" : title))
+        .accessibilityLabel(Text(shown: Shown.engine(title)) + Text(shown: count > 0 ? Shown.engine(", \(count) waiting") : .empty))
     }
 }
 
 private struct SidebarRowView: View {
-    let row: SidebarRow
+    let raw: SidebarRow
     let showCount: Bool
     let model: AppModel
 
+    init(row: SidebarRow, showCount: Bool, model: AppModel) {
+        self.raw = row; self.showCount = showCount; self.model = model
+    }
+
     var body: some View {
+        // Plan G7: drawn through the observed gate (a channel slug or DM name holding a value is withheld).
+        let row = raw.shown(gate: model.companyGate)
         let selected = model.sidebarSelection == row.item
         let unread = row.unread > 0
-        let (glyph, name) = Self.split(row.title)
         RowShell(item: row.item, model: model) {
-            Text(verbatim: glyph)
+            GatedText(row.glyph)
                 .font(BrahmaTheme.mono)
                 .foregroundStyle(BrahmaTheme.text2)
                 .frame(width: 18)
-            Text(verbatim: name)
+            GatedText(row.name)
                 .font(unread ? BrahmaTheme.bodyStrong : BrahmaTheme.body)
                 .foregroundStyle(selected || unread ? BrahmaTheme.text0 : BrahmaTheme.text1)
                 .lineLimit(1)
             Spacer(minLength: 4)
             if showCount && unread {
-                MonoChip(text: row.unread > 99 ? "99+" : "\(row.unread)", color: .white, fill: BrahmaTheme.accent)
+                MonoChip(text: row.unread > 99 ? Shown.engine("99+") : Shown.engine("\(row.unread)"), color: .white, fill: BrahmaTheme.accent)
             }
         }
-        .accessibilityLabel(Text(verbatim: row.title))
-    }
-
-    /// `#general` → (`#`, `general`); `@cto` → (`@`, `cto`). Display only.
-    static func split(_ title: String) -> (String, String) {
-        guard let first = title.first, first == "#" || first == "@" else { return ("", title) }
-        return (String(first), String(title.dropFirst()))
+        .accessibilityLabel(shown: row.label)
     }
 }

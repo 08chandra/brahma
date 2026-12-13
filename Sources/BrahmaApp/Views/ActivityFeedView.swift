@@ -13,13 +13,15 @@ struct ActivityFeedView: View {
     var body: some View {
         let events = model.filteredActivity
         let handles = model.handles
+        // Plan G7: every line is drawn through the observed gate (a value stored later redraws it withheld).
+        let gate = model.companyGate
         Panel(title: "Activity", padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceS) {
                 filterPicker
                 if model.activityFilter == .sharing {
-                    Segmented(options: [(false, "Shares"), (true, "+ Reads")], selection: showReads, label: "Reads") { showReads = $0 }
+                    Segmented(options: [(false, "Shares" as StaticString), (true, "+ Reads")], selection: showReads, label: "Reads") { showReads = $0 }
                 }
-                MonoChip(text: "\(events.count)", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                MonoChip(text: Shown.engine("\(events.count)"), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
             }
         }, content: {
             if model.activityFilter == .sharing {
@@ -31,7 +33,8 @@ struct ActivityFeedView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(events, id: \.id) { event in
-                                ActivityRow(event: event, handles: handles, flashing: event.id == flashId, timeZone: model.ownerTimeZone)
+                                ActivityRow(event: event, handles: handles, flashing: event.id == flashId, timeZone: model.ownerTimeZone,
+                                            gate: gate)
                                     .id(event.id)
                             }
                         }
@@ -58,7 +61,7 @@ struct ActivityFeedView: View {
         let binding = Bindable(model).activityFilter
         if compact {
             Picker("Filter", selection: binding) {
-                ForEach(ActivityFilter.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                ForEach(ActivityFilter.allCases, id: \.self) { Text(shown: $0.shownTitle).tag($0) }
             }
             .pickerStyle(.menu)
             .labelsHidden()
@@ -66,7 +69,7 @@ struct ActivityFeedView: View {
             .fixedSize()
         } else {
             Picker("Filter", selection: binding) {
-                ForEach(ActivityFilter.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                ForEach(ActivityFilter.allCases, id: \.self) { Text(shown: $0.shownTitle).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -85,17 +88,18 @@ struct ActivityRow: View {
     let handles: [String: String]
     let flashing: Bool
     var timeZone: TimeZone = .current
+    var gate: DisplayGate = .unread
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: TimeText.hms(event.createdAt, timeZone: timeZone))
+            GatedText(ActivityText.time(event, timeZone: timeZone))
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(BrahmaTheme.text2)
             Image(systemName: Self.symbol(event.kind))
                 .font(.system(size: 10))
                 .foregroundStyle(Self.color(event.kind))
                 .frame(width: 14)
-            Text(verbatim: ActivityText.line(event, handles: handles))
+            GatedText(ActivityText.shown(event, handles: handles, gate: gate))
                 .font(BrahmaTheme.body)
                 .foregroundStyle(BrahmaTheme.text0)
                 .lineLimit(2)
@@ -161,7 +165,7 @@ struct SharingTable: View {
     @State private var rows: [SharingRow] = []
     @State private var error: String?
 
-    private static let columns: [(String, CGFloat?)] = [("When", 110), ("From", 110), ("To", 110), ("Ref", nil), ("Result", 110), ("Session", 70)]
+    private static let columns: [(StaticString, CGFloat?)] = [("When", 110), ("From", 110), ("To", 110), ("Ref", nil), ("Result", 110), ("Session", 70)]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -175,7 +179,7 @@ struct SharingTable: View {
             .background(BrahmaTheme.bg3)
             Hairline()
             if let error {
-                MonoEmptyState("Refused", detail: error)
+                MonoEmptyState("Refused", detail: model.companyGate.line(error, max: 400))
             } else if rows.isEmpty {
                 MonoEmptyState("No sharing yet", detail: "Shares, access decisions, exports and show requests appear here.")
             } else {
@@ -183,12 +187,13 @@ struct SharingTable: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                             HStack(spacing: BrahmaTheme.spaceS) {
-                                cell(row.when, 110, color: BrahmaTheme.text2)
-                                cell(row.from, 110)
-                                cell(row.to, 110)
-                                cell(row.ref, nil)
-                                cell(row.result, 110, color: BrahmaTheme.text1)
-                                cell(row.session, 70, color: row.session == "tainted" ? BrahmaTheme.warning : BrahmaTheme.text2)
+                                let cells = row.shownCells(model.companyGate)
+                                cell(cells[0], 110, color: BrahmaTheme.text2)
+                                cell(cells[1], 110)
+                                cell(cells[2], 110)
+                                cell(cells[3], nil)
+                                cell(cells[4], 110, color: BrahmaTheme.text1)
+                                cell(cells[5], 70, color: row.isTainted ? BrahmaTheme.warning : BrahmaTheme.text2)
                             }
                             .tableRow(index: i, height: BrahmaTheme.denseRowHeight)
                         }
@@ -196,7 +201,7 @@ struct SharingTable: View {
                 }
             }
         }
-        .task(id: "\(reads)|\(model.activity.last?.id ?? 0)|\(model.selectedCompanyId ?? "")") {
+        .task(id: SharingReload(reads: reads, lastActivity: model.activity.last?.id ?? 0, company: model.selectedCompany?.id)) {
             do {
                 let loaded = try await model.sharingRows(reads: reads)
                 guard !Task.isCancelled else { return }
@@ -210,8 +215,8 @@ struct SharingTable: View {
         }
     }
 
-    private func cell(_ text: String, _ width: CGFloat?, color: Color = BrahmaTheme.text0) -> some View {
-        Text(verbatim: text)
+    private func cell(_ text: Shown, _ width: CGFloat?, color: Color = BrahmaTheme.text0) -> some View {
+        Text(shown: text)
             .font(BrahmaTheme.monoSmall)
             .foregroundStyle(color)
             .lineLimit(1)
@@ -219,4 +224,11 @@ struct SharingTable: View {
             .frame(width: width, alignment: .leading)
             .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
     }
+}
+
+/// What the sharing table reloads on: the reads toggle, the newest activity and the selected company.
+private struct SharingReload: Equatable {
+    let reads: Bool
+    let lastActivity: Int64
+    let company: EntityID?
 }

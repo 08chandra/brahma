@@ -1,7 +1,9 @@
 import Foundation
 import BrahmaCore
 
-public enum MapControllerError: Error, Equatable, LocalizedError {
+/// G12b: not a `LocalizedError`: its text is `message`, which `MapText.errorText` reads (an error drawn anywhere goes
+/// through it).
+public enum MapControllerError: Error, Equatable {
     /// The synthetic (`--map-demo`) company has no store behind it.
     case demoIsReadOnly
     /// The controller was invalidated: the company changed or the store closed.
@@ -9,7 +11,7 @@ public enum MapControllerError: Error, Equatable, LocalizedError {
     /// A replay is open: the map shows history, and history is never written.
     case replaying
 
-    public var errorDescription: String? {
+    var message: String {
         switch self {
         case .demoIsReadOnly: "The demo map is read-only"
         case .stale: "This map belongs to another company"
@@ -22,28 +24,42 @@ public enum MapControllerError: Error, Equatable, LocalizedError {
 /// raw org handle itself.
 public enum MapAction: Equatable, Sendable {
     case message(handle: String)
-    case follow(agentId: String)
+    case follow(agentId: EntityID)
     case addVacancy(managerHandle: String?)
-    case fill(handle: String)
-    case removeVacancy(handle: String)
+    case fill(handle: EntityID)
+    case removeVacancy(handle: EntityID)
 }
 
 /// What filling an open seat would do, shown before the owner confirms. Every string comes from the cleaned vacancy (or
-/// through `MapText.clean`).
+/// through `MapText.clean`). G12b: the text is internal; the sheet draws the `shown…` projections.
 public struct FillPreview: Equatable, Sendable {
-    public var handle: String
-    public var roleTitle: String
-    public var companyName: String
-    public var managerHandle: String?
-    public var team: String?
+    var handle: String
+    var roleTitle: String
+    var companyName: String
+    var managerHandle: String?
+    var team: String?
 
     public static let costLine =
         "This starts a new paid agent. It runs Claude turns, and uses your usage allowance, as soon as it has work."
+    /// Plan G7: `costLine` as drawn (engine text).
+    public static var shownCostLine: Shown {
+        .engine("This starts a new paid agent. It runs Claude turns, and uses your usage allowance, as soon as it has work.")
+    }
 
     public init(handle: String, roleTitle: String, companyName: String, managerHandle: String? = nil, team: String? = nil) {
         self.handle = handle; self.roleTitle = roleTitle; self.companyName = companyName
         self.managerHandle = managerHandle; self.team = team
     }
+
+    /// "Hire @<handle>?"
+    public func shownQuestion(_ gate: DisplayGate) -> Shown { gate.line("Hire @" + MapText.clean(handle, max: 40) + "?") }
+    public func shownRoleTitle(_ gate: DisplayGate) -> Shown { gate.line(MapText.clean(roleTitle, max: 60)) }
+    /// "@<manager>", or "Board" when the seat hangs under the Board.
+    public func shownManager(_ gate: DisplayGate) -> Shown {
+        managerHandle.map { gate.line("@" + MapText.clean($0, max: 40)) } ?? .engine("Board")
+    }
+    public func shownTeam(_ gate: DisplayGate) -> Shown { gate.line(MapText.clean(team, max: 40)) }
+    public func shownCompanyName(_ gate: DisplayGate) -> Shown { gate.line(MapText.clean(companyName, max: 40)) }
 }
 
 /// The owner's vacancy actions on a live map (Plan 4b Task 7b). Only an open `.org` seat of this live, current controller
@@ -56,7 +72,7 @@ extension MapController {
         guard !isSynthetic, !isInvalidated, liveStore != nil else { return [] }
         switch hit {
         case .agent(let id):
-            guard model.agents[id] != nil, let agent = lastSnapshot?.agents.first(where: { $0.id == id }) else { return [] }
+            guard model.agents[id] != nil, let agent = lastSnapshot?.agents.first(where: { $0.id == id.raw }) else { return [] }
             // A former agent (shown with "show former") can be followed, not messaged or given reports.
             guard agent.state != .killed else { return [.follow(agentId: id)] }
             if isReplaying { return [.message(handle: agent.name), .follow(agentId: id)] }
@@ -72,14 +88,14 @@ extension MapController {
 
     /// The preview for the open `.org` seat shown as `handle`; nil for anything else (a provider vacancy, an unknown or
     /// closed seat, the demo, a stale controller).
-    public func fillPreview(handle: String) -> FillPreview? {
+    public func fillPreview(handle: EntityID) -> FillPreview? {
         guard !isSynthetic, !isInvalidated, liveStore != nil,
               let raw = orgVacancyHandles[handle],
               let row = orgVacancyRows?.first(where: { $0.handle == raw }),
               let vacancy = model.vacancies.first(where: { $0.id == handle }), vacancy.source == .org,
-              let company = lastSnapshot?.companies.first(where: { $0.id == companyId })?.company
+              let company = lastSnapshot?.companies.first(where: { $0.id.raw == companyId })?.company
         else { return nil }
-        return FillPreview(handle: vacancy.id, roleTitle: vacancy.roleTitle, companyName: MapText.clean(company.name, max: 40),
+        return FillPreview(handle: vacancy.id.raw, roleTitle: vacancy.roleTitle, companyName: MapText.clean(company.name, max: 40),
                            managerHandle: row.managerHandle.map { MapText.clean($0, max: 40) }, team: vacancy.team)
     }
 
@@ -93,8 +109,13 @@ extension MapController {
         await poll()
     }
 
+    /// G12b: `addVacancy` with the manager as the sheet's picker holds it (`VacancyForm.manager`; nil is the Board).
+    public func addVacancy(role: String, manager: EntityID?, team: String?, note: String) async throws {
+        try await addVacancy(role: role, managerHandle: manager?.raw, team: team, note: note)
+    }
+
     /// Takes back the open `.org` seat shown as `handle`.
-    public func removeVacancy(handle: String) async throws {
+    public func removeVacancy(handle: EntityID) async throws {
         let store = try writableStore()
         let raw = try ownerSeat(handle)
         let companyId = self.companyId
@@ -104,7 +125,7 @@ extension MapController {
 
     /// Hires the open `.org` seat shown as `handle` as the owner (3a's `fillVacancy`): a new paid agent. The new agent and
     /// the closed seat reach the map in one apply.
-    public func fillVacancy(handle: String) async throws {
+    public func fillVacancy(handle: EntityID) async throws {
         let store = try writableStore()
         let raw = try ownerSeat(handle)
         let companyId = self.companyId
@@ -132,7 +153,7 @@ extension MapController {
 
     /// The raw org handle behind the seat shown as `handle`, or `StoreError.notFound` when it is not an open `.org` seat
     /// of this map.
-    private func ownerSeat(_ handle: String) throws -> String {
+    private func ownerSeat(_ handle: EntityID) throws -> String {
         guard fillPreview(handle: handle) != nil, let raw = orgVacancyHandles[handle] else { throw StoreError.notFound }
         return raw
     }

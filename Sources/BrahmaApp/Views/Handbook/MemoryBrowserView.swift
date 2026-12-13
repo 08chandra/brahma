@@ -8,25 +8,27 @@ import BrahmaAppModel
 /// agent-written and rendered verbatim.
 struct MemoryBrowserView: View {
     @Bindable var model: MemoryBrowserModel
-    @State private var selectedId: String?
-    @State private var deleteTarget: MemoryRow?
+    @State private var selectedId: EntityID?
+    @State private var deleteTarget: EntityID?
     @State private var inheritFrom: String?
     @State private var inheritTo: String?
 
     var body: some View {
-        let rows = model.rows
+        // Plan G8: every row drawn through the observed gate.
+        let rows = model.shownRows
         let selected = rows.first { $0.id == selectedId }
-        Panel(title: "Memory", padded: false, accessory: { MonoChip(text: "\(rows.count)") }) {
+        let deleting = rows.first { $0.id == deleteTarget }
+        Panel(title: "Memory", padded: false, accessory: { MonoChip(text: Shown.engine("\(rows.count)")) }) {
             VStack(spacing: 0) {
                 filters
                 Hairline()
-                if let notice = model.notice {
-                    Text(verbatim: notice).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                if let notice = model.shownNotice {
+                    GatedText(notice).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                         .padding(.horizontal, BrahmaTheme.spaceM).padding(.vertical, BrahmaTheme.spaceXS)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let error = model.error {
-                    ErrorStrip(text: error) { model.error = nil }.padding(BrahmaTheme.spaceS)
+                if let error = model.shownError {
+                    ErrorStrip(text: error) { model.dismissError() }.padding(BrahmaTheme.spaceS)
                 }
                 if rows.isEmpty {
                     MonoEmptyState(model.isLoading ? "Loading" : "No memory entries",
@@ -42,12 +44,11 @@ struct MemoryBrowserView: View {
                 }
             }
         }
-        .alert(Text(verbatim: MemoryBrowserModel.deleteConfirmText(deleteTarget?.ref ?? "")),
-               isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
-               presenting: deleteTarget) { row in
+        .alert(Text(shown: deleting?.deleteConfirm ?? .empty),
+               isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleteTarget = nil } }),
+               presenting: deleting) { shown in
             Button("Delete", role: .destructive) {
-                model.confirmDelete = row.ref
-                Task { await model.delete(row) }
+                Task { await model.confirmAndDelete(id: shown.id) }
             }
             Button("Cancel", role: .cancel) { deleteTarget = nil }
         }
@@ -60,16 +61,16 @@ struct MemoryBrowserView: View {
             Menu {
                 Button("All agents") { setAgent(nil) }
                 ForEach(model.agents, id: \.id) { a in
-                    Button { setAgent(a.id) } label: { Text(verbatim: "@" + a.name + (a.state == .killed ? " (killed)" : "")) }
+                    Button { setAgent(a.id) } label: { Text(shown: model.shownHandle(a, killedMark: true)) }
                 }
             } label: {
-                Text(verbatim: "AGENT: " + (model.agents.first { $0.id == model.filter.agentId }.map { "@" + $0.name } ?? "ALL"))
+                Text(shown: model.shownAgentPick(prefix: "AGENT: ", none: .engine("AGENT: ALL")))
                     .font(BrahmaTheme.monoSmall)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            Segmented(options: [(String?.none, "All"), (MemoryEntryKind.semantic.rawValue, "Facts"),
-                                (MemoryEntryKind.episodic.rawValue, "Episodes")],
+            Segmented(options: [(String?.none, "All" as StaticString), (MemoryEntryKind.semantic.rawValue, "Facts" as StaticString),
+                                (MemoryEntryKind.episodic.rawValue, "Episodes" as StaticString)],
                       selection: model.filter.kind?.rawValue, label: "Kind") { raw in
                 model.filter.kind = raw.flatMap(MemoryEntryKind.init(rawValue:))
                 Task { await model.reload() }
@@ -87,7 +88,7 @@ struct MemoryBrowserView: View {
     }
 
     private func setAgent(_ id: String?) {
-        model.filter.agentId = id
+        model.filterAgent(id)
         Task { await model.reload() }
     }
 
@@ -96,21 +97,21 @@ struct MemoryBrowserView: View {
         HStack(spacing: BrahmaTheme.spaceXS) {
             CapsLabel("Inherit")
             Menu {
-                if model.inheritSources.isEmpty { Text(verbatim: "No killed agents") }
+                if model.inheritSources.isEmpty { Text(shown: .engine("No killed agents")) }
                 ForEach(model.inheritSources, id: \.id) { a in
-                    Button { inheritFrom = a.id } label: { Text(verbatim: "@" + a.name) }
+                    Button { inheritFrom = a.id } label: { Text(shown: model.shownHandle(a)) }
                 }
             } label: {
-                Text(verbatim: "FROM " + (model.inheritSources.first { $0.id == inheritFrom }.map { "@" + $0.name } ?? "…"))
+                Text(shown: model.shownPick(id: inheritFrom, in: model.inheritSources, prefix: "FROM ", none: .engine("FROM …")))
                     .font(BrahmaTheme.monoSmall)
             }
             .menuStyle(.borderlessButton).fixedSize()
             Menu {
                 ForEach(model.inheritTargets, id: \.id) { a in
-                    Button { inheritTo = a.id } label: { Text(verbatim: "@" + a.name) }
+                    Button { inheritTo = a.id } label: { Text(shown: model.shownHandle(a)) }
                 }
             } label: {
-                Text(verbatim: "TO " + (model.inheritTargets.first { $0.id == inheritTo }.map { "@" + $0.name } ?? "…"))
+                Text(shown: model.shownPick(id: inheritTo, in: model.inheritTargets, prefix: "TO ", none: .engine("TO …")))
                     .font(BrahmaTheme.monoSmall)
             }
             .menuStyle(.borderlessButton).fixedSize()
@@ -128,7 +129,7 @@ struct MemoryBrowserView: View {
 
     // MARK: Table
 
-    private func table(_ rows: [MemoryRow], selectedId: String?) -> some View {
+    private func table(_ rows: [ShownMemoryRow], selectedId: EntityID?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 ColumnHeader("Ref").frame(width: 56, alignment: .leading)
@@ -150,9 +151,9 @@ struct MemoryBrowserView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         HStack(spacing: BrahmaTheme.spaceS) {
-                            Text(verbatim: row.ref).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                            GatedText(row.ref).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                                 .frame(width: 56, alignment: .leading)
-                            Text(verbatim: row.fact).font(BrahmaTheme.body)
+                            GatedText(row.factLine).font(BrahmaTheme.body)
                                 .foregroundStyle(row.isRemoved ? BrahmaTheme.text2 : BrahmaTheme.text0)
                                 .lineLimit(1).truncationMode(.tail)
                                 .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
@@ -164,7 +165,7 @@ struct MemoryBrowserView: View {
                                 mono(row.confidence, 40)
                                 mono(row.created, 112, color: BrahmaTheme.text2)
                             }
-                            HStack(spacing: 3) { ForEach(row.flags, id: \.self) { HandbookChip(label: $0) } }
+                            HStack(spacing: 3) { ForEach(Array(row.flags.enumerated()), id: \.offset) { HandbookChip(label: $0.element) } }
                                 .frame(width: 120, alignment: .leading)
                                 .clipped()
                         }
@@ -178,38 +179,38 @@ struct MemoryBrowserView: View {
         }
     }
 
-    private func mono(_ text: String, _ width: CGFloat, color: Color = BrahmaTheme.text1) -> some View {
-        Text(verbatim: text).font(BrahmaTheme.monoSmall).foregroundStyle(color)
+    private func mono(_ text: Shown, _ width: CGFloat, color: Color = BrahmaTheme.text1) -> some View {
+        GatedText(text).font(BrahmaTheme.monoSmall).foregroundStyle(color)
             .lineLimit(1).truncationMode(.tail).frame(width: width, alignment: .leading)
     }
 
     // MARK: Inspector
 
-    private func inspector(_ row: MemoryRow) -> some View {
+    private func inspector(_ row: ShownMemoryRow) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: row.ref)
             ScrollView {
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                    Text(verbatim: row.fact).font(BrahmaTheme.body)
+                    GatedText(row.fact).font(BrahmaTheme.body)
                         .foregroundStyle(row.isRemoved ? BrahmaTheme.text2 : BrahmaTheme.text0)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     if !row.flags.isEmpty {
-                        HStack(spacing: BrahmaTheme.spaceXS) { ForEach(row.flags, id: \.self) { HandbookChip(label: $0) } }
+                        HStack(spacing: BrahmaTheme.spaceXS) { ForEach(Array(row.flags.enumerated()), id: \.offset) { HandbookChip(label: $0.element) } }
                     }
                     KeyValueGrid(rows: [
                         KeyValueRow(label: "Ref", value: row.ref, mono: true),
                         KeyValueRow(label: "Kind", value: row.kind, mono: true),
                         KeyValueRow(label: "Type", value: row.type, mono: true),
-                        KeyValueRow(label: "Key", value: row.key ?? "—", mono: true),
+                        KeyValueRow(label: "Key", value: row.key, mono: true),
                         KeyValueRow(label: "Scope", value: row.scope, mono: true),
                         KeyValueRow(label: "Author", value: row.author, mono: true),
                         KeyValueRow(label: "Confidence", value: row.confidence, mono: true),
                         KeyValueRow(label: "Created", value: row.created, mono: true),
-                        KeyValueRow(label: "Trust", value: row.isTainted ? (row.taintReason ?? "outside content") : "—",
+                        KeyValueRow(label: "Trust", value: row.trust,
                                     valueColor: row.isTainted ? BrahmaTheme.warning : BrahmaTheme.text0),
                     ])
                     if row.canDelete {
-                        Button("Delete…") { deleteTarget = row }.buttonStyle(.brahma).disabled(model.isWorking)
+                        Button("Delete…") { deleteTarget = row.id }.buttonStyle(.brahma).disabled(model.isWorking)
                     }
                 }
                 .padding(BrahmaTheme.spaceM)

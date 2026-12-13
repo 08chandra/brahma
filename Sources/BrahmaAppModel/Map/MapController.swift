@@ -10,7 +10,7 @@ public enum MapSource: Sendable {
 
 public enum CameraTarget: Equatable, Sendable {
     case fit
-    case agent(String)
+    case agent(EntityID)
 }
 
 /// The replay scrubber's state (Task 7b drives it).
@@ -53,9 +53,14 @@ public final class MapController {
 
     public static func modeKey(_ id: String) -> String { "brahma.map.mode.\(id)" }
 
+    /// G7b: the gate every string the SpriteKit chart draws passes (`MapModel.shownAgent` and friends), read at each frame,
+    /// so a value stored later withholds the chart's text within one rebuild (the scene rebuilds when its token changes).
+    public var displayGate: DisplayGate { gateLookup?() ?? syntheticGate ?? .unread }
+
     // MARK: Setup
 
-    public let companyId: String
+    /// The company's id: a lookup key, never drawn. G12b: internal.
+    let companyId: String
     public let isSynthetic: Bool
     @ObservationIgnored let source: MapSource
     @ObservationIgnored let people: (any MapPeopleProviding)?
@@ -63,6 +68,10 @@ public final class MapController {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored let clock: @Sendable () -> Date
     @ObservationIgnored private let createdAt: Date
+    /// G7b (Ruling G-R7b): where the chart's gate comes from: `AppModel.displayGate(for: companyId)` for a live map (set by
+    /// `AppModel.ensureMapController`); unset, everything is withheld. The synthetic demo holds no stored values.
+    @ObservationIgnored var gateLookup: (@MainActor () -> DisplayGate)?
+    @ObservationIgnored private let syntheticGate: DisplayGate?
 
     // MARK: State
 
@@ -72,21 +81,21 @@ public final class MapController {
     }
     public var zoom: Double = 1
     /// Subtree id → expanded (true) or collapsed (false); wins over the default collapse.
-    public var orgOverrides: [String: Bool] = [:]
-    public var hoveredAgentId: String?
-    public var selectedManagerId: String?
+    public var orgOverrides: [EntityID: Bool] = [:]
+    public var hoveredAgentId: EntityID?
+    public var selectedManagerId: EntityID?
     public internal(set) var camera: CameraTarget = .fit
     /// Bumped by every `follow`, `zoomToFit` and `jump(to:)`, even when `camera` ends up equal to what it was: the view eases
     /// to the target again (after the owner panned away) when this changes. Setting an Equatable value to itself is not a
     /// change to Observation, so `camera` alone cannot say "go there again".
     public internal(set) var cameraRequest = 0
-    public internal(set) var follow: String?
+    public internal(set) var follow: EntityID?
     public internal(set) var replay: ReplayState?
     /// Whether a replay is open. Changes only on enter and exit, so a view that only needs to know (the header, the menus,
     /// the sheets) does not re-render with every replay frame the way a read of `replay` does.
     public internal(set) var isReplaying = false
-    public internal(set) var searchHits: [String] = []
-    public internal(set) var highlightId: String? {
+    public internal(set) var searchHits: [EntityID] = []
+    public var highlightId: EntityID? {
         didSet { if highlightId != oldValue { highlightStartedAt = nil } }
     }
     public internal(set) var isRunning = false
@@ -109,7 +118,7 @@ public final class MapController {
     @ObservationIgnored var orgVacancyRows: [OrgVacancy]?
     /// Cleaned vacancy id (what the map shows and hits name) → the raw org handle every Store call must use. Provider
     /// vacancies are never in it.
-    @ObservationIgnored var orgVacancyHandles: [String: String] = [:]
+    @ObservationIgnored var orgVacancyHandles: [EntityID: String] = [:]
     /// The provider's last answer, uncleaned (cleaned when applied).
     @ObservationIgnored var cachedPeople: MapPeople = .empty
     @ObservationIgnored private var redactionCache: [String: String] = [:]
@@ -148,6 +157,7 @@ public final class MapController {
         self.clock = clock
         let now = clock()
         self.createdAt = now
+        if case .synthetic = source { syntheticGate = .noStoredValues() } else { syntheticGate = nil }
         switch source {
         case .live(let store, let companyId):
             self.companyId = companyId
@@ -183,14 +193,14 @@ public final class MapController {
 
     /// The subtrees drawn as stubs: the tree's default collapse, the owner's overrides, and every ancestor of the followed
     /// or highlighted agent expanded.
-    public var collapsed: Set<String> {
+    public var collapsed: Set<EntityID> {
         var active = 0
         for a in model.agents.values where a.state != .killed { active += 1 }
         return model.tree.collapsed(defaults: model.tree.defaultCollapsed(activeCount: active), overrides: orgOverrides,
                                     focus: follow ?? highlightId)
     }
 
-    public func toggleSubtree(_ id: String) {
+    public func toggleSubtree(_ id: EntityID) {
         orgOverrides[id] = collapsed.contains(id)
     }
 
@@ -263,7 +273,7 @@ public final class MapController {
     public func sync(snapshot: Snapshot) {
         guard case .live(let store, _) = source, !isInvalidated else { return }
         // A snapshot of another company (or the empty one of a reopening store) is not this map's.
-        guard snapshot.companies.contains(where: { $0.id == companyId }),
+        guard snapshot.companies.contains(where: { $0.id.raw == companyId }),
               snapshot.agents.allSatisfy({ $0.companyId == companyId }) else { return }
         lastSnapshot = snapshot
         guard replay == nil else { return }
@@ -291,7 +301,7 @@ public final class MapController {
     }
 
     func inputs(for snapshot: Snapshot, store: Store) -> MapInputs {
-        let company = snapshot.companies.first { $0.id == companyId }?.company
+        let company = snapshot.companies.first { $0.id.raw == companyId }?.company
         // Display only: vacancy writes never fall back to another pack.
         let pack = company.flatMap { store.catalog.pack($0.packId) } ?? SoftwarePack.pack
         let agents = snapshot.agents
@@ -333,7 +343,7 @@ public final class MapController {
         // Vacancies: the owner's seats first (raw handles kept for Store calls), then the provider's, display only.
         let idsByHandle = Dictionary(living.map { ($0.name, $0.id) }, uniquingKeysWith: { first, _ in first })
         var vacancies: [Vacancy] = []
-        var handleMap: [String: String] = [:]
+        var handleMap: [EntityID: String] = [:]
         let rows = orgVacancyRows ?? []
         for var row in rows {
             // Owner text, redacted at write time with the secrets known then: redacted again with today's, and withheld
@@ -348,14 +358,14 @@ public final class MapController {
         var shown = Set(vacancies.map(\.id))
         for var p in cachedPeople.vacancies {
             p.source = .provider
-            guard !rawHandles.contains(p.id.lowercased()) else { continue }
+            guard !rawHandles.contains(p.id.raw.lowercased()) else { continue }
             let cleaned = p.cleaned()
             guard shown.insert(cleaned.id).inserted else { continue }
             vacancies.append(cleaned)
         }
 
         let dotted = DottedLinks.reviewers(items: snapshot.work.items, agents: livingIds)
-            + cachedPeople.dotted.filter { livingIds.contains($0.from) && livingIds.contains($0.to) }
+            + cachedPeople.dotted.filter { livingIds.contains($0.from.raw) && livingIds.contains($0.to.raw) }
         let meetings = Meetings.detect(agents: agents, pack: pack, sprints: snapshot.work.openSprints)
         return MapInputs(agents: agents, pack: pack, currentItems: currentItems, blockers: blockers, vacancies: vacancies,
                          dotted: dotted, meetings: meetings, people: Self.cleaned(cachedPeople))
@@ -554,6 +564,12 @@ public final class MapController {
     /// One render frame: while a replay plays, advances it by the frame's Δt·speed (`advanceReplay`); then drains the queue
     /// with agents inside collapsed subtrees resolved to their visible ancestor, and clears the highlight 1.5 s after it
     /// first showed.
+    /// G12b: the overlay's status chips as drawn: the queue's state and the followed agent's handle, through `gate`.
+    public func shownChips(gate: DisplayGate) -> [ShownMapChip] {
+        MapOverlay.chips(stats: model.stats, followHandle: follow.flatMap { model.agents[$0]?.handle }, now: lastFrameTime ?? 0)
+            .map { $0.shown(gate: gate) }
+    }
+
     public func frame(now: TimeInterval, budget: Int? = nil) -> [VisualEvent] {
         let previousFrame = lastFrameNow
         lastFrameNow = now
@@ -591,7 +607,7 @@ public final class MapController {
         switch hit {
         case .agent(let id):
             appModel.select(.agents)
-            appModel.selectedAgentId = id
+            appModel.selectedAgent = id
         case .stub(let id):
             toggleSubtree(id)
         case .team(let managerId):

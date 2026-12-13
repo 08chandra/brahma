@@ -6,6 +6,8 @@ import BrahmaAppModel
 /// it under `TURN`, and Collab's agent "now" body reuses it. Every line's text is agent-controlled (`Text(verbatim:)`).
 struct TurnStreamView: View {
     let stream: (turnId: String?, running: Bool, lines: [TurnStreamLine])
+    /// Plan G7: the observed gate every line is drawn through.
+    let gate: DisplayGate
     @State private var endY: CGFloat = 0
     @State private var viewportHeight: CGFloat = 0
 
@@ -21,7 +23,7 @@ struct TurnStreamView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(stream.lines) { line in
+                            ForEach(TurnStream.shown(stream.lines, gate: gate)) { line in
                                 TurnLine(line: line).id(line.id)
                             }
                             // The end marker reports where it sits in the scroll view: the stream follows the tail only while
@@ -54,20 +56,24 @@ struct TurnStreamView: View {
         HStack(spacing: BrahmaTheme.spaceS) {
             if stream.running {
                 StatusChip(label: "TURN · LIVE", color: BrahmaTheme.running, pulse: true)
-            } else if let last = stream.lines.last {
-                CapsLabel("TURN · \(String(last.time.prefix(5))) · \(outcome)", color: BrahmaTheme.text1)
+            } else if let time = TurnStream.lastTime(stream.lines, gate: gate) {
+                HStack(spacing: 0) {
+                    CapsLabel("TURN · ", color: BrahmaTheme.text1)
+                    CapsLabel(time, color: BrahmaTheme.text1)
+                    CapsLabel(outcome, color: BrahmaTheme.text1)
+                }
             } else {
                 CapsLabel("TURN", color: BrahmaTheme.text1)
             }
             Spacer(minLength: 0)
-            if !stream.lines.isEmpty { MonoChip(text: "\(stream.lines.count)", color: BrahmaTheme.text1) }
+            if !stream.lines.isEmpty { MonoChip(text: Shown.engine("\(stream.lines.count)"), color: BrahmaTheme.text1) }
         }
     }
 
     /// What the stream's last event says the turn did: "FAILED" on an error, else "FINISHED".
-    private var outcome: String {
-        guard let last = stream.lines.last(where: { $0.kind == .turnFinished || $0.kind == .error }) else { return "FINISHED" }
-        return last.kind == .error ? "FAILED" : "FINISHED"
+    private var outcome: Shown {
+        guard let last = stream.lines.last(where: { $0.kind == .turnFinished || $0.kind == .error }) else { return .engine(" · FINISHED") }
+        return last.kind == .error ? .engine(" · FAILED") : .engine(" · FINISHED")
     }
 }
 
@@ -82,16 +88,16 @@ private struct ViewportHeightKey: PreferenceKey {
 }
 
 private struct TurnLine: View {
-    let line: TurnStreamLine
+    let line: ShownTurnLine
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: line.time).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+            GatedText(line.time).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
             Image(systemName: ActivityRow.symbol(line.kind))
                 .font(.system(size: 9))
                 .foregroundStyle(ActivityRow.color(line.kind))
                 .frame(width: 12)
-            Text(verbatim: line.text)
+            GatedText(line.text)
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(line.kind == .error ? BrahmaTheme.danger : BrahmaTheme.text0)
                 .textSelection(.enabled)

@@ -6,26 +6,27 @@ import BrahmaCore
 /// and duration, and `Store.approveAccess` is the one approve path (plain approve refuses a grant ask). Every agent string is
 /// shown with `Text(verbatim:)`.
 public struct AccessCard: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// "A-12".
-    public var ref: String
+    var ref: String
     public var kind: GrantKind
     /// The normalized domain pattern or the resolved path (monospace).
-    public var value: String
+    var value: String
     /// "@eng-1".
-    public var requester: String
+    var requester: String
     /// The item's key (or its id when the key is not in the snapshot); nil when the ask names no item.
-    public var itemKey: String?
-    public var reason: String
+    var itemKey: String?
+    var reason: String
     public var risk: AskRisk
     /// "Low risk", "Medium risk", "High risk".
-    public var riskLabel: String
+    var riskLabel: String
     /// The agent's proposed scope (the segmented control's default).
     public var scope: GrantScope
     /// The agent's requested duration (the segmented control's default).
     public var duration: GrantDuration
     /// The requester's role, for the ROLE scope's text.
-    public var role: String?
+    var role: String?
 
     public var hasItem: Bool { itemKey != nil }
     /// `ONCE · ITEM · AGENT · ROLE · COMPANY`; ITEM only with an item.
@@ -39,7 +40,7 @@ public struct AccessCard: Equatable, Identifiable, Sendable {
         // An item scope is offered only with an item (`ask.itemId`, whether or not the snapshot holds the item).
         if scope == .item, ask.itemId == nil { scope = .agent }
         let requester = ask.requesterId == "system" ? "Brahma" : "@" + (handles[ask.requesterId] ?? "?")
-        return AccessCard(id: ask.id, ref: ask.ref, kind: requested.kind, value: requested.value, requester: requester,
+        return AccessCard(idText: ask.id, ref: ask.ref, kind: requested.kind, value: requested.value, requester: requester,
                           itemKey: ask.itemId.map { itemKeys[$0] ?? $0 }, reason: ask.summary, risk: ask.risk,
                           riskLabel: InboxRows.riskLabel(ask.risk), scope: scope, duration: requested.duration,
                           role: roles[ask.requesterId])
@@ -61,21 +62,21 @@ public struct AccessCard: Equatable, Identifiable, Sendable {
     }
 }
 
-/// One row of the Inbox › Grants ledger.
-public struct GrantRow: Equatable, Identifiable, Sendable {
-    public var id: String
+/// One row of the Inbox › Grants ledger (raw; Plan G5: internal, the view draws `AccessModel.shownGrants`).
+struct GrantRow: Equatable, Identifiable, Sendable {
+    var id: String
     public var number: Int
     /// "G-3".
-    public var ref: String
-    public var kind: String
-    public var value: String
-    public var scopeText: String
+    var ref: String
+    var kind: String
+    var value: String
+    var scopeText: String
     /// "never", "in 6d 23h active", "end of Sprint 2", "after 1 use", "used", "expired", "revoked by owner".
-    public var expiresText: String
+    var expiresText: String
     /// "owner" or "preset:<id>".
-    public var approvedBy: String
-    public var uses: String
-    public var lastUsed: String
+    var approvedBy: String
+    var uses: String
+    var lastUsed: String
     public var isActive: Bool
 
     /// Company-active time left, in words.
@@ -131,16 +132,35 @@ public struct GrantRow: Equatable, Identifiable, Sendable {
 /// One access preset switch of the Grants screen.
 public struct PresetRow: Equatable, Identifiable, Sendable {
     public var preset: AccessPreset
-    public var title: String
-    public var detail: String
-    public var id: String { preset.rawValue }
+    var title: String
+    var detail: String
+    public var id: EntityID { EntityID(preset.rawValue) }
+    /// Plan G12a: the preset's engine title and detail as drawn.
+    public var shownTitle: Shown {
+        switch preset {
+        case .readOnlyWebForEngineers: .engine("Read-only web for engineers")
+        case .autoModeLowRisk: .engine("Auto mode: low-risk web")
+        }
+    }
+    public var shownPresetCode: Shown {
+        switch preset {
+        case .readOnlyWebForEngineers: .engine("readonly-web-engineers")
+        case .autoModeLowRisk: .engine("auto-low-risk")
+        }
+    }
+    public var shownDetail: Shown {
+        switch preset {
+        case .readOnlyWebForEngineers: .engine("Engineers, QA, devops, security and architects may read well-known documentation sites (exact hosts, for the role, always).")
+        case .autoModeLowRisk: .engine("Under the Auto autonomy preset, a low-risk web read is approved for the requester for the sprint.")
+        }
+    }
 }
 
 /// Inbox › Grants and the access cards: the open access asks of the selected company, the ledger, and the presets. Every
 /// store call runs off the main actor; a refused one puts its reason in `error`.
 @MainActor @Observable
 public final class AccessModel {
-    public static let presetsCaption = "Money, outbound messages, secrets and terminations always ask you."
+    public static let presetsCaption: Shown = .engine("Money, outbound messages, secrets and terminations always ask you.")
     public static let presetRows = [
         PresetRow(preset: .readOnlyWebForEngineers, title: "Read-only web for engineers",
                   detail: "Engineers, QA, devops, security and architects may read well-known documentation sites (exact hosts, for the role, always)."),
@@ -149,15 +169,20 @@ public final class AccessModel {
     ]
 
     public private(set) var cards: [AccessCard] = []
-    public private(set) var grants: [GrantRow] = []
+    private(set) var grants: [GrantRow] = []
+
+    /// Plan G5 (H6): the ledger as drawn, through the company's gate.
+    public func shownGrants(gate: DisplayGate) -> [ShownGrantRow] { grants.map { ShownRows.grant($0, gate: gate) } }
     public private(set) var presets: Set<AccessPreset> = []
     /// Lists revoked, used and expired grants too.
     public var showInactive = false
     /// The last refusal of a ledger or preset action; cleared by the next successful reload or action.
-    public private(set) var error: String?
+    var error: String?
     /// The last refusal of an approve or deny, by ask id (shown on that card only).
-    public private(set) var cardErrors: [String: String] = [:]
-    public var companyId: String?
+    private(set) var cardErrors: [String: String] = [:]
+    /// Plan G11: a card's refusal as drawn, through the company's gate.
+    public func shownCardError(_ askId: String, gate: DisplayGate) -> Shown? { cardErrors[askId].map { gate.show($0) } }
+    var companyId: String?
     @ObservationIgnored private let store: Store
     /// The owner's machine as grant values are checked against it (tests inject a temp home).
     @ObservationIgnored public var environment: SandboxEnvironment = .owner
@@ -167,12 +192,21 @@ public final class AccessModel {
     /// The owner principal every owner-only call here takes (final wave B1); nil: each refuses with the generic text.
     @ObservationIgnored public var owner: OwnerPrincipal?
 
+    /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownError(gate: DisplayGate) -> Shown? { error.map { gate.show($0) } }
+
     public init(store: Store, owner: OwnerPrincipal? = nil) {
         self.store = store
         self.owner = owner
     }
 
-    public func revokeConfirmation(_ row: GrantRow) -> String { "Revoke \(row.ref)? It stops at the agent's next turn." }
+    func revokeConfirmation(_ row: GrantRow) -> String { "Revoke \(row.ref)? It stops at the agent's next turn." }
+
+    /// The revoke alert's text for grant `number` (engine-written: G-<n>).
+    public func revokeConfirmation(number: Int) -> Shown {
+        .engine("Revoke \(EngineToken.ref(prefix: .G, number: number))? It stops at the agent's next turn.")
+    }
 
     /// Rereads the cards, ledger and presets; a good read clears the last ledger refusal (card refusals go with their cards).
     public func reload() async { await reload(keepingError: false) }
@@ -204,7 +238,7 @@ public final class AccessModel {
             grants = read.grants
             presets = read.presets
             if !keepingError { error = nil }
-            cardErrors = cardErrors.filter { id, _ in read.cards.contains { $0.id == id } }
+            cardErrors = cardErrors.filter { id, _ in read.cards.contains { $0.idText == id } }
         } catch {
             self.error = "\(error)"
         }

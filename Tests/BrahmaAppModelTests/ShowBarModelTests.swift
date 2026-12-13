@@ -94,7 +94,7 @@ import GRDB
     }
 
     nonisolated static func headers(_ rows: [ShowRow]) -> [String] {
-        rows.compactMap { if case .header(let h) = $0 { return h } else { return nil } }
+        rows.compactMap { if case .header(let h) = $0 { return ShowBarModel.groupTitle(h) } else { return nil } }
     }
 
     // MARK: Tests
@@ -134,7 +134,7 @@ import GRDB
         var current = "", perGroup: [String: Int] = [:]
         for row in rows {
             switch row {
-            case .header(let h): current = h
+            case .header(let h): current = ShowBarModel.groupTitle(h)
             case .hit: perGroup[current, default: 0] += 1
             default: break
             }
@@ -152,7 +152,7 @@ import GRDB
         let before = try (world.count("showRequest"), world.count("refRead"), world.count("turn"))
         await model.update(query: "ENG-1")
         #expect(model.result?.intent == .lookup)
-        #expect(model.rows.first == .header("TOP HIT"))
+        #expect(model.rows.first == .header(.top))
         #expect(model.selection == 1)
         let action = model.handle(.enter)
         guard case .open(let opened) = action else {
@@ -261,7 +261,7 @@ import GRDB
         await model.update(query: "what's blocked")
         #expect(model.result?.intent == .fact)
         try #require(model.rows.count >= 3)
-        #expect(model.rows[0] == .header("ANSWER"))
+        #expect(model.rows[0] == .header(.answer))
         guard case .answer(let a) = model.rows[1] else {
             Issue.record("rows[1] is \(model.rows[1])")
             return

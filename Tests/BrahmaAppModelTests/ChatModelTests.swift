@@ -184,7 +184,7 @@ import BrahmaCore
         let chat = ChatModel(store: w.store, companyId: w.acme.id, target: .channel(id: w.general.id))
         await chat.ensureLoaded(messageId: firstId)
         #expect(chat.messages.count == 250)
-        #expect(chat.messages.first?.id == firstId)
+        #expect(chat.messages.first?.id.raw == firstId)
         await chat.refresh()
         #expect(chat.messages.count == 250)
     }

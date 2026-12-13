@@ -52,9 +52,10 @@ struct AgentMapPlaceholder: View {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: BrahmaTheme.spaceS)],
                                   alignment: .leading, spacing: BrahmaTheme.spaceS) {
                             ForEach(model.snapshot.agents, id: \.id) { agent in
-                                AgentNode(agent: agent, handles: model.handles) {
+                                AgentNode(agent: agent, shown: ShownAgentRow.make(agent, turn: nil, handles: model.handles,
+                                                                  gate: model.companyGate, timeZone: model.ownerTimeZone)) {
                                     model.select(.agents)
-                                    model.selectedAgentId = agent.id
+                                    model.selectedAgent = agent.entityID
                                 }
                             }
                         }
@@ -68,7 +69,8 @@ struct AgentMapPlaceholder: View {
 
 private struct AgentNode: View {
     let agent: Agent
-    let handles: [String: String]
+    /// Plan G7: the card as drawn (through the observed gate).
+    let shown: ShownAgentRow
     let onTap: () -> Void
 
     private var color: Color {
@@ -80,19 +82,18 @@ private struct AgentNode: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Circle().strokeBorder(color, lineWidth: 2).frame(width: 9, height: 9)
-                    Text(verbatim: "@" + agent.name)
+                    GatedText(shown.handle)
                         .font(BrahmaTheme.bodyStrong)
                         .foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(1)
                 }
-                Text(verbatim: agent.role)
+                GatedText(shown.role)
                     .font(BrahmaTheme.body)
                     .foregroundStyle(BrahmaTheme.text1)
                     .lineLimit(1)
-                StatusChip(label: AgentBadge.label(agent), color: color)
-                let blocker = BlockerText.describe(agent.blocker, handles: handles)
-                if !blocker.isEmpty {
-                    Text(verbatim: blocker)
+                StatusChip(label: shown.state, color: color)
+                if let blocker = shown.blocker {
+                    GatedText(blocker)
                         .font(BrahmaTheme.monoSmall)
                         .foregroundStyle(BrahmaTheme.text2)
                         .lineLimit(1)

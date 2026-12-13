@@ -18,7 +18,9 @@ public struct StateCounts: Equatable, Sendable {
 
     public var total: Int { running + ready + blocked + sleeping + killed }
 
-    public var line: String { "\(running) running · \(ready) ready · \(blocked) blocked · \(sleeping) sleeping" }
+    var line: String { "\(running) running · \(ready) ready · \(blocked) blocked · \(sleeping) sleeping" }
+    /// Plan G12a: the same line as engine text (counts and engine words only).
+    public var shownLine: Shown { .engine("\(running) running · \(ready) ready · \(blocked) blocked · \(sleeping) sleeping") }
 }
 
 public enum ChannelTitle {

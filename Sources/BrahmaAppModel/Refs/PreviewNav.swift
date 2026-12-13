@@ -11,7 +11,7 @@ public enum OpenOrigin: Equatable, Sendable, Codable {
 
     /// Who answered, as the steps' strip and chips show it: "Concierge" only for the engine's concierge flag, else `by` as the
     /// engine wrote it (`@handle`); nil when no show answer opened it.
-    public var answeredBy: String? {
+    var answeredBy: String? {
         guard case .showAnswer(_, let by, let concierge) = self else { return nil }
         return RefBodies.authorLabel(by: by, concierge: concierge)
     }
@@ -21,8 +21,11 @@ public enum OpenOrigin: Equatable, Sendable, Codable {
 /// multi-ref show answer, the steps it is one of.
 public struct OpenedRef: Equatable, Sendable, Codable {
     public var ref: WorkRef
-    public var title: String
-    public var kindChip: String
+    var title: String
+    var kindChip: String
+    /// Plan G12b: the OPENED chip's label and title as drawn.
+    public func shownChip(_ gate: DisplayGate) -> Shown { gate.line("OPENED · " + kindChip) }
+    public func shownTitle(_ gate: DisplayGate) -> Shown { gate.line(title, max: 400) }
     public var origin: OpenOrigin
     public var steps: [WorkRef]?
     public var stepIndex: Int?
@@ -77,7 +80,7 @@ public struct PreviewNav: Equatable, Sendable, Codable {
 
     public var opened: OpenedRef?
     /// A `PreviewTabID`; `""` leaves the pane on its default tab.
-    public var selection: String = ""
+    var selection: String = ""
     public var back: [OpenedRef] = []
     public var forward: [OpenedRef] = []
 

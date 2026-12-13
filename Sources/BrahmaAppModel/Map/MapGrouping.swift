@@ -4,17 +4,18 @@ import BrahmaCore
 /// A band of the chart: the C-suite, a team, or the teamless agents of one department.
 public struct MapGroup: Identifiable, Equatable, Sendable {
     /// "csuite" | "team:<t>" | "dept:<department>".
-    public var id: String
-    public var title: String
+    public var id: EntityID
+    /// G12b: internal (the chart draws band titles through `MapModel.shownBandTitle`).
+    var title: String
     public var department: Department
     /// In `createdAt`, then handle, order.
-    public var memberIds: [String]
+    var memberIds: [String]
     /// Members that are not killed.
     public var activeCount: Int
-    public var leadId: String?
+    var leadId: String?
 
     public init(id: String, title: String, department: Department, memberIds: [String], activeCount: Int, leadId: String?) {
-        self.id = id; self.title = title; self.department = department; self.memberIds = memberIds
+        self.id = EntityID(id); self.title = title; self.department = department; self.memberIds = memberIds
         self.activeCount = activeCount; self.leadId = leadId
     }
 }

@@ -5,32 +5,33 @@ import BrahmaCore
 /// included, and a link's host and path from the live row (engine text names links only by ref). Every value here is text an
 /// outside source or an agent may have chosen and is rendered verbatim.
 public struct ResourceRow: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// `F-<n>`.
-    public var ref: String
+    var ref: String
     public var number: Int
     public var kind: ResourceKind
     /// The display name; a link's host and path; `[purged]` once purged.
-    public var name: String
+    var name: String
     /// `MD`, `PDF` … for a file; `FOLDER`; `LINK`.
-    public var kindLabel: String
+    var kindLabel: String
     /// `8 B`; `<k> files · <size>` for a folder; `—` for a link.
-    public var sizeText: String
+    var sizeText: String
     /// How the scope reads to the owner (`Store.resourceScopeLabel`): `company`, `team payments`, `agent @eng-1` …
-    public var scopeLabel: String
+    var scopeLabel: String
     /// `@a, @b` for a fixed reader set; who it follows otherwise.
-    public var readersText: String
+    var readersText: String
     public var trustChip: TrustChip
     /// `REDACTED`, `FLAGGED` or nil.
-    public var scanChip: String?
+    var scanChip: String?
     /// The first 12 hex digits of the stored bytes' SHA-256, or `—`.
-    public var sha12: String
-    public var mirrorPath: String?
+    var sha12: String
+    var mirrorPath: String?
     /// `yyyy-MM-dd HH:mm` in the owner's time zone.
-    public var addedText: String
+    var addedText: String
     public var isPurged: Bool
     /// A file of a dropped folder (the folder owns its trust and scope).
-    public var parentRef: String?
+    var parentRef: String?
     /// From the purge report.
     public var purgedBackups = 0
     public var purgedTranscripts = 0
@@ -45,14 +46,14 @@ public struct ResourceRow: Equatable, Identifiable, Sendable {
 
 public enum ResourcesPresentation {
     /// The library's purge dialog, exactly.
-    public static func purgeConfirmText(_ ref: String) -> String {
+    static func purgeConfirmText(_ ref: String) -> String {
         "Purge \(ref)? This deletes the file and its search text. Backups made since it was added still contain it, and transcripts made since then may."
     }
 
     /// What a purged row may still live in, or nil (not purged, or nothing listed). The transcripts are a conservative
     /// list (`Store.purgeResource`): every captured turn of a reader while it existed, since shell and mirror reads are not
     /// tracked one by one.
-    public static func purgeNote(_ row: ResourceRow) -> String? {
+    static func purgeNote(_ row: ResourceRow) -> String? {
         guard row.isPurged, row.purgedBackups + row.purgedTranscripts > 0 else { return nil }
         return "\(row.purgedBackups) backups and \(row.purgedTranscripts) transcripts may contain purged content ("
             + Store.untrackedReads + ") · delete or re-create"
@@ -95,7 +96,7 @@ public enum ResourcesPresentation {
         var report = PurgeReport()
         if let raw = r.purgeReport, let decoded = try? JSONDecoder().decode(PurgeReport.self, from: Data(raw.utf8)) { report = decoded }
         return ResourceRow(
-            id: r.id, ref: r.ref, number: r.number, kind: r.kind, name: purged ? "[purged]" : r.displayName, kindLabel: kindLabel,
+            idText: r.id, ref: r.ref, number: r.number, kind: r.kind, name: purged ? "[purged]" : r.displayName, kindLabel: kindLabel,
             sizeText: sizeText, scopeLabel: scopeLabel, readersText: readers(r, handles: handles),
             trustChip: r.tainted ? .external(reason: r.taintReason ?? "outside content") : .fromYou,
             scanChip: r.secretScan == .redacted ? "REDACTED" : r.secretScan == .flagged ? "FLAGGED" : nil,

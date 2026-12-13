@@ -8,7 +8,7 @@ public struct ReviewDraft: Equatable, Sendable {
     public static let maxText = DiffReviewLimits.maxText
 
     public var anchor: DiffAnchor
-    public var text: String
+    var text: String
     public var isRevert: Bool
 
     public init(anchor: DiffAnchor, text: String = "", isRevert: Bool = false) {

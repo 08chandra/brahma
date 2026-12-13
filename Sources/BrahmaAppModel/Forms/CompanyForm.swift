@@ -9,17 +9,19 @@ public enum AppSheet: Identifiable, Hashable, Sendable {
     /// The owner adds an open seat under `managerHandle`, or under the Board when nil (Plan 4b, the map's context menu).
     case vacancy(managerHandle: String?)
     /// The owner fills the open seat `handle` (the map's cleaned vacancy id), after the paid-agent preview.
-    case fillVacancy(handle: String)
+    case fillVacancy(handle: EntityID)
     /// Work › Merge queue › Settings (Plan 4a): batch size, strategy and the main check.
     case mergeSettings
 
-    public var id: String {
+    public var id: EntityID { EntityID(idText) }
+
+    var idText: String {
         switch self {
         case .newCompany: "newCompany"
         case .hire: "hire"
         case .newItem: "newItem"
         case .vacancy(let managerHandle): "vacancy:\(managerHandle ?? "board")"
-        case .fillVacancy(let handle): "fill:\(handle)"
+        case .fillVacancy(let handle): "fill:\(handle.raw)"
         case .mergeSettings: "mergeSettings"
         }
     }
@@ -36,13 +38,17 @@ public enum AppSheet: Identifiable, Hashable, Sendable {
 /// What a new company's org would look like, before anything is created.
 public struct OrgPreview: Equatable, Sendable {
     /// The full org tree, one line per agent (vacant seats marked), exactly as `brahma company create --dry-run` prints it.
-    public var lines: [String]
+    var lines: [String]
     public var total: Int
     /// Agents hired now; the rest are vacancies filled when work calls for them.
     public var seated: Int
     public var vacant: Int
     /// "Org sizes over 50 are experimental." when it applies.
-    public var warning: String?
+    var warning: String?
+
+    /// G6–G9 fix round 1: the lines as drawn, typed as pack text (`Shown.packText`): the installed industry pack's seat names,
+    /// before any company (or its stored values) exists, every hidden or bidi character marked.
+    public var shownLines: [Shown] { lines.map(Shown.packText) }
 }
 
 public struct CompanyForm: Equatable, Sendable {
@@ -73,7 +79,7 @@ public struct CompanyForm: Equatable, Sendable {
         self.packId = packId
     }
 
-    public var warning: String? { agentCount > Self.experimentalThreshold ? Self.experimentalWarning : nil }
+    var warning: String? { agentCount > Self.experimentalThreshold ? Self.experimentalWarning : nil }
 
     public func validate() -> String? {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Name is required" }

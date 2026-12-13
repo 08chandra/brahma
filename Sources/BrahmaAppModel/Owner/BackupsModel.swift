@@ -4,31 +4,45 @@ import BrahmaCore
 
 /// One line of the Backups panel's status block.
 public struct BackupStatusLine: Equatable, Sendable {
-    public let label: String
-    public let value: String
+    let label: String
+    let value: String
+    /// Plan G12b: the label and value as drawn; `isNever` dims a target never backed up.
+    public func shownLabel(_ gate: DisplayGate) -> Shown { gate.line(label.uppercased()) }
+    public func shownValue(_ gate: DisplayGate) -> Shown { gate.line(value) }
+    public var isNever: Bool { value == "never" }
 }
 
 /// Settings › Backups: when each backup last ran, the off-machine targets, the optional WAL shipping switch and "back up now".
 /// Every call into the engine's backup APIs (file and database work) runs off the main actor; this class only holds results.
 @MainActor @Observable
 public final class BackupsModel {
-    public static let installLitestream = "Install litestream to enable"
+    public static let installLitestream: Shown = .engine("Install litestream to enable")
 
     public private(set) var lastHourly: Date?
     public private(set) var lastHome: Date?
     public private(set) var lastTargetSync: Date?
     public private(set) var targets: [BackupTarget] = []
-    public private(set) var walReplica: String?
+    private(set) var walReplica: String?
+    /// Plan G12b: the replica as drawn.
+    public func shownWalReplica(_ gate: DisplayGate) -> Shown? { walReplica.map { gate.line($0) } }
     public private(set) var isBackingUp = false
     /// The last refusal or failure, in words; cleared by the next successful action.
-    public private(set) var error: String?
+    var error: String?
     /// What the last "back up now" did.
-    public private(set) var message: String?
+    var message: String?
 
     @ObservationIgnored private var store: Store
     @ObservationIgnored private let paths: BrahmaPaths
     @ObservationIgnored private let tools: BackupTools
     @ObservationIgnored private var timeZone: TimeZone
+
+    /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownError(gate: DisplayGate) -> Shown? { error.map { gate.show($0) } }
+
+    /// Plan G11 (D1): the message as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownMessage(gate: DisplayGate) -> Shown? { message.map { gate.show($0) } }
 
     public init(store: Store, paths: BrahmaPaths, tools: BackupTools = .system) {
         self.store = store
@@ -41,7 +55,7 @@ public final class BackupsModel {
     public var litestreamInstalled: Bool { tools.litestream != nil }
     /// Switching it on needs litestream; an already-enabled setting can always be switched off.
     public var walToggleDisabled: Bool { !walEnabled && !litestreamInstalled }
-    public var walNote: String? { walToggleDisabled ? Self.installLitestream : nil }
+    public var walNote: Shown? { walToggleDisabled ? Self.installLitestream : nil }
 
     public var statusLines: [BackupStatusLine] {
         [BackupStatusLine(label: "Last database snapshot", value: text(lastHourly)),

@@ -4,11 +4,16 @@ import BrahmaCore
 
 /// One mono key–value row of the STORAGE panel. `warning` colors the value; `separated` draws a hairline after the row.
 public struct StorageRow: Equatable, Sendable, Identifiable {
-    public var label: String
-    public var value: String
+    var label: String
+    var value: String
     public var warning = false
     public var separated = false
-    public var id: String { label }
+    public var id: EntityID { EntityID(label) }
+    /// Plan G12b: the TOTAL row (drawn semibold).
+    public var isTotal: Bool { label == "TOTAL" }
+    /// Plan G12b: the label and value as drawn.
+    public func shownLabel(_ gate: DisplayGate) -> Shown { gate.line(label.uppercased()) }
+    public func shownValue(_ gate: DisplayGate) -> Shown { gate.line(value) }
 }
 
 /// Budget › STORAGE (Plan ML Task 9): the selected company's storage, measured off the main actor (`StorageMeter`) and
@@ -17,15 +22,17 @@ public struct StorageRow: Equatable, Sendable, Identifiable {
 @MainActor @Observable
 public final class StorageModel {
     public nonisolated static let title = "STORAGE"
-    public nonisolated static let footer =
-        "HOT TIER: everything. Brahma keeps all records; nothing is deleted automatically. A warm archive tier comes later."
+    /// Plan G12a: as drawn.
+    public nonisolated static let shownTitle: Shown = .engine("STORAGE")
+    public nonisolated static let footer: Shown = .engine(
+        "HOT TIER: everything. Brahma keeps all records; nothing is deleted automatically. A warm archive tier comes later.")
     /// FREE DISK below this is shown in `warning`.
     public nonisolated static let lowDiskBytes: Int64 = 10 * 1_073_741_824
 
-    public private(set) var companyId: String?
+    private(set) var companyId: String?
     public private(set) var report: StorageReport?
     public private(set) var isMeasuring = false
-    public var error: String?
+    var error: String?
 
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let paths: BrahmaPaths
@@ -37,6 +44,10 @@ public final class StorageModel {
     @ObservationIgnored private var generation = 0
     /// The newest measurement whose result (or failure) is shown: overlapping measurements never show an older one.
     @ObservationIgnored private var applied = 0
+
+    /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownError(gate: DisplayGate) -> Shown? { error.map { gate.show($0) } }
 
     /// `activeNow` defaults to the store's company-active clock.
     public init(store: Store, paths: BrahmaPaths, sizing: any FileSizing = LiveFileSizing(),

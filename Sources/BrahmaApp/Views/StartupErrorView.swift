@@ -10,49 +10,50 @@ struct StartupErrorView: View {
 
     private enum Phase: Equatable {
         case idle, working
-        case restored(String)
-        case failed(String)
-        case stopped(String)
+        case restored(Shown)
+        case failed(Shown)
+        case stopped(Shown)
     }
 
     var body: some View {
-        Panel(title: error.integrityProblem == nil ? "Startup error" : "DATABASE CHECK FAILED") {
+        Panel(title: !error.hasIntegrityProblem ? "Startup error" : "DATABASE CHECK FAILED") {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(error.integrityProblem == nil ? BrahmaTheme.warning : BrahmaTheme.danger)
-                    Text(verbatim: error.integrityProblem == nil
-                         ? "Brahma couldn't open its database."
-                         : "Brahma's database failed its integrity check and was not opened.")
+                        .foregroundStyle(!error.hasIntegrityProblem ? BrahmaTheme.warning : BrahmaTheme.danger)
+                    Text(shown: !error.hasIntegrityProblem
+                         ? .engine("Brahma couldn't open its database.")
+                         : .engine("Brahma's database failed its integrity check and was not opened."))
                         .font(BrahmaTheme.bodyLarge.weight(.semibold))
                         .foregroundStyle(BrahmaTheme.text0)
                 }
                 KeyValueGrid(rows: [
-                    KeyValueRow(label: "Path", value: error.path, mono: true),
-                    KeyValueRow(label: error.integrityProblem == nil ? "Error" : "Check", value: error.integrityProblem ?? error.message,
-                                mono: true, valueColor: BrahmaTheme.text1),
+                    KeyValueRow(label: "Path", value: BootText.path(error), mono: true),
+                    !error.hasIntegrityProblem
+                        ? KeyValueRow(label: "Error", value: BootText.detail(error), mono: true, valueColor: BrahmaTheme.text1)
+                        : KeyValueRow(label: "Check", value: BootText.detail(error), mono: true, valueColor: BrahmaTheme.text1),
                 ])
                 switch phase {
                 case .idle, .working: EmptyView()
-                case .restored(let name):
+                case .restored(let message):
                     StatusChip(label: "restored", color: BrahmaTheme.success)
-                    Text(verbatim: "Restored from \(name). Your previous database was kept next to it as brahma.sqlite.pre-restore-…")
+                    Text(shown: message)
                         .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                 case .failed(let message):
                     StatusChip(label: "restore failed", color: BrahmaTheme.danger)
-                    Text(verbatim: message).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
+                    Text(shown: message).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
                 case .stopped(let message):
                     StatusChip(label: "agents stopped", color: BrahmaTheme.warning)
-                    Text(verbatim: message).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
+                    Text(shown: message).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                 }
                 HStack {
                     Spacer()
-                    if error.integrityProblem != nil, case .restored = phase {
+                    if error.hasIntegrityProblem, case .restored = phase {
                         Button("Relaunch") { relaunch() }
                             .buttonStyle(.brahmaPrimary)
                             .keyboardShortcut(.defaultAction)
                     } else {
-                        if error.integrityProblem != nil {
+                        if error.hasIntegrityProblem {
                             Button("Restore latest good backup…") { confirming = true }
                                 .buttonStyle(.brahmaPrimary)
                                 .disabled(phase == .working)
@@ -63,8 +64,8 @@ struct StartupErrorView: View {
                                 .disabled(phase == .working)
                         }
                         Button("Quit") { NSApp.terminate(nil) }
-                            .buttonStyle(error.integrityProblem == nil ? .brahmaPrimary : .brahma)
-                            .keyboardShortcut(error.integrityProblem == nil ? .defaultAction : .cancelAction)
+                            .buttonStyle(!error.hasIntegrityProblem ? .brahmaPrimary : .brahma)
+                            .keyboardShortcut(!error.hasIntegrityProblem ? .defaultAction : .cancelAction)
                     }
                 }
             }
@@ -90,10 +91,10 @@ struct StartupErrorView: View {
                 // Fix round 1 (I-3): the app's vault (non-interactive) lets the restore scrub purged names' redacted spellings; without
                 // one the restore still runs and its note says so (`StartupRestore`).
                 let vault = (try? PlatformSecretVault.resolve(paths: paths))?.vault
-                do {
-                    let outcome = try StartupRestore.restoreLatest(paths: paths, vault: vault)
-                    return .restored(outcome.snapshotName)
-                } catch { return .failed("\(error)") }
+                switch BootText.restoreLatest(paths: paths, vault: vault) {
+                case .restored(let message): return .restored(message)
+                case .failed(let message): return .failed(message)
+                }
             }.value
             phase = result
         }
@@ -106,9 +107,7 @@ struct StartupErrorView: View {
         let paths = BrahmaPaths.fromEnvironment()
         Task {
             let (signalled, engine) = await Task.detached { EmergencyStop.signalWithoutDatabase(paths: paths) }.value
-            let asked = engine.map { "Asked the running engine (pid \($0)) to quit. " } ?? "No running engine found. "
-            phase = .stopped(asked + "Signalled \(signalled.terminated.count) turn, check or merge process group(s). "
-                             + "Nothing keeps them stopped: open the Brahma build that matches this database to stop for good.")
+            phase = .stopped(BootText.stopped(enginePid: engine, signalled: signalled.terminated.count))
         }
     }
 

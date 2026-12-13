@@ -103,7 +103,7 @@ struct ResourceDropHost: ViewModifier {
                 .sheet(item: Binding(get: { model.secretSheet }, set: { _ in })) { state in
                     ResourceSecretSheet(model: model, state: state)
                 }
-                .alert(Text(verbatim: ResourceDropModel.advisoryText),
+                .alert(Text(shown: ResourceDropModel.shownAdvisoryText),
                        isPresented: Binding(get: { model.advisoryPrompt }, set: { model.advisoryPrompt = $0 })) {
                     Button("Add anyway") {
                         model.acknowledgeAdvisory()

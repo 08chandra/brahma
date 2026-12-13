@@ -67,8 +67,8 @@ import BrahmaCore
         #expect(try store.company(id: globex.id)?.status == .paused)
         #expect(try store.company(id: acme.id)?.status == acme.status)
         let rows = model.menuBar.rows
-        #expect(rows.first { $0.id == acme.id }?.toggleTitle == "Pause Acme")
-        #expect(rows.first { $0.id == globex.id }?.toggleTitle == "Resume Globex")
+        #expect(rows.first { $0.id.raw == acme.id }?.toggleTitle == "Pause Acme")
+        #expect(rows.first { $0.id.raw == globex.id }?.toggleTitle == "Resume Globex")
     }
 
     /// Task 7c: the menu offers STOP EVERYTHING; while stopped it shows the stop line and Resume, and the app shows the banner.

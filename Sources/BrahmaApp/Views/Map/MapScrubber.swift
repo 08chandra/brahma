@@ -17,20 +17,20 @@ struct MapScrubber: View {
                         .frame(width: 12)
                 }
                 .buttonStyle(.brahma)
-                .help(replay.playing ? "Pause" : "Play")
-                .accessibilityLabel(Text(replay.playing ? "Pause replay" : "Play replay"))
+                .help(shown: replay.playing ? .engine("Pause") : .engine("Play"))
+                .accessibilityLabel(shown: replay.playing ? .engine("Pause replay") : .engine("Play replay"))
 
                 Slider(value: Binding(get: { replay.time.timeIntervalSince1970 },
                                       set: { controller.scrub(to: Date(timeIntervalSince1970: $0)) }),
                        in: replay.timeline.start.timeIntervalSince1970...replay.timeline.end.timeIntervalSince1970)
                     .tint(BrahmaTheme.accent)
                     .controlSize(.small)
-                    .accessibilityLabel(Text("Replay position"))
+                    .accessibilityLabel("Replay position")
 
-                Segmented(options: MapTimeline.speeds.map { ($0, Self.speedLabel($0)) }, selection: replay.speed,
+                Segmented(options: MapTimeline.speeds.map { ($0, Shown.engine("\(Int($0))×")) }, selection: replay.speed,
                           label: "Replay speed") { controller.setSpeed($0) }
 
-                Text(verbatim: Self.clock(replay.time, in: timeZone))
+                Text(shown: Shown.engine("\(replay.time, pattern: "HH:mm:ss", timeZone: timeZone)"))
                     .font(BrahmaTheme.mono)
                     .foregroundStyle(BrahmaTheme.text0)
                     .monospacedDigit()
@@ -53,17 +53,4 @@ struct MapScrubber: View {
     }
 
     static func speedLabel(_ speed: Double) -> String { "\(Int(speed))×" }
-
-    private static let formatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
-
-    /// `HH:mm:ss` in `zone`.
-    static func clock(_ date: Date, in zone: TimeZone) -> String {
-        formatter.timeZone = zone
-        return formatter.string(from: date)
-    }
 }

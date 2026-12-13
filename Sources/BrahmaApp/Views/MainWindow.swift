@@ -29,9 +29,14 @@ private struct Shell: View {
     @Bindable var model: AppModel
     @State private var sidebarWidth: CGFloat = 220
     /// The plan-tier alert is shown once per reported mismatch; "Not now" hides it until the text changes.
-    @State private var dismissedPlanAlert: String?
+    @State private var dismissedPlanAlert: Shown?
 
     var body: some View {
+        // Plan G12a: leaf views without the model read the selected company's gate from here (`\.displayGate`).
+        shell.environment(\.displayGate, model.companyGate)
+    }
+
+    private var shell: some View {
         VStack(spacing: 0) {
             TopBar(model: model)
             HStack(spacing: 0) {
@@ -40,11 +45,12 @@ private struct Shell: View {
                 Sidebar(model: model).frame(width: sidebarWidth)
                 SplitDivider(width: $sidebarWidth, range: 180...320)
                 VStack(spacing: 0) {
-                    EngineBanner(engine: model.engine, notice: model.startupNotice, hold: model.holdBanner,
+                    EngineBanner(engine: model.engine, engineFailure: model.shownEngineFailure, notice: model.shownStartupNotice,
+                                 hold: model.shownHoldBanner,
                                  canRetryHold: model.canRetryEngine, retryHold: { Task { await model.retryEngine() } },
-                                 secrets: model.secretsBanner, loadSecrets: { Task { await model.loadSecrets() } },
-                                 sandbox: model.sandboxBanner, openInbox: { model.select(.inbox) },
-                                 stopped: model.stopBanner, resume: { Task { await model.resumeAfterStop() } })
+                                 secrets: model.shownSecretsBanner, loadSecrets: { Task { await model.loadSecrets() } },
+                                 sandbox: model.shownSandboxBanner, openInbox: { model.select(.inbox) },
+                                 stopped: model.shownStopBanner, resume: { Task { await model.resumeAfterStop() } })
                     DetailView(model: model)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -57,7 +63,8 @@ private struct Shell: View {
         // Plan C C7a: the ⌘K palette over any view, and the sheets the ref actions open (Share to…, Quote, Purge).
         .showPaletteHost(model: model)
         .refActionHost(model: model)
-        .navigationTitle(Text(verbatim: model.selectedCompany?.company.name ?? "Brahma"))
+        // Plan G9: the company's name through its observed gate.
+        .navigationTitle(shown: model.shownCompanyName)
         .sheet(item: $model.presentedSheet) { sheet in
             Group {
                 switch sheet {
@@ -73,21 +80,21 @@ private struct Shell: View {
             .preferredColorScheme(.dark)
         }
         .alert("Confirm your Claude plan", isPresented: Binding(
-            get: { model.planMismatchAlert != nil && model.planMismatchAlert != dismissedPlanAlert && model.errorMessage == nil },
-            set: { if !$0 { dismissedPlanAlert = model.planMismatchAlert } }
+            get: { model.shownPlanMismatchAlert != nil && model.shownPlanMismatchAlert != dismissedPlanAlert && model.shownError == nil },
+            set: { if !$0 { dismissedPlanAlert = model.shownPlanMismatchAlert } }
         )) {
             Button("Use the reported plan") { Task { await model.confirmReportedPlan() } }
             Button("Not now", role: .cancel) {}
         } message: {
-            Text(verbatim: model.planMismatchAlert ?? "")
+            Text(shown: model.shownPlanMismatchAlert ?? .empty)
         }
         .alert("Something went wrong", isPresented: Binding(
-            get: { model.errorMessage != nil },
-            set: { if !$0 { model.errorMessage = nil } }
+            get: { model.shownError != nil },
+            set: { if !$0 { model.dismissError() } }
         )) {
-            Button("OK") { model.errorMessage = nil }
+            Button("OK") { model.dismissError() }
         } message: {
-            Text(verbatim: model.errorMessage ?? "")
+            Text(shown: model.shownError ?? .empty)
         }
     }
 }

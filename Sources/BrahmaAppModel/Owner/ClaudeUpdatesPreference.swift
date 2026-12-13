@@ -27,6 +27,10 @@ extension AppModel {
         if read.line != claudeBuildLine { claudeBuildLine = read.line }
     }
 
+    /// Plan G over S7c: the tested/installed line as drawn under the menu's toggle (indented), through the app-wide gate (the
+    /// CLI's own `--version` words are outside text): withheld when it holds a stored value or the values can't be read.
+    public var shownClaudeBuildLine: Shown? { claudeBuildLine.map { appWideGate.line("    " + $0, max: 400) } }
+
     /// Writes the hold through the store, like `preventSleep`; the engine reads it at its next turn.
     public func setHoldClaudeUpdates(_ on: Bool) async {
         let store = self.store

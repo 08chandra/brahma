@@ -7,6 +7,8 @@ import BrahmaAppModel
 /// ImageIO's thumbnail path (`ImagePreviewView.decode`: properties first, at most 4096 px) under `RendererCaps.parse`; the
 /// decode is sequential, and only the newest pending capture waits for it. `WAITING FOR SIMULATOR` shows before the first frame.
 struct SimulatorFramesView: View {
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
     let udid: String
     @State private var frame: Frame?
 
@@ -27,11 +29,11 @@ struct SimulatorFramesView: View {
                         .aspectRatio(contentMode: .fit)
                         .padding(BrahmaTheme.spaceS)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel(Text("Simulator screen"))
+                        .accessibilityLabel("Simulator screen")
                     Hairline()
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        MonoChip(text: "\(frame.width) × \(frame.height)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
-                        MonoChip(text: "SIMULATOR · " + String(udid.prefix(8)).uppercased(), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                        MonoChip(text: Shown.engine("\(Int(frame.width)) × \(Int(frame.height))"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                        MonoChip(text: gate.line("SIMULATOR · " + String(udid.prefix(8)).uppercased()), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, BrahmaTheme.spaceS)

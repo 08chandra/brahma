@@ -6,6 +6,8 @@ import BrahmaAppModel
 /// Settings › BACKUPS: when each backup last ran, the off-machine targets, the optional WAL shipping switch, and "Back up now".
 struct BackupsView: View {
     let model: BackupsModel
+    /// Plan G11: the app-wide gate (`AppModel.appWideGate`): a backup refusal can quote any company's path.
+    let gate: DisplayGate
     @State private var folder = ""
     @State private var remote = ""
     @State private var replica = ""
@@ -26,18 +28,18 @@ struct BackupsView: View {
     private var statusPanel: some View {
         Panel(title: "Backups", accessory: {
             Button { Task { await model.backUpNow() } } label: {
-                Label(model.isBackingUp ? "Backing up" : "Back up now", systemImage: "arrow.down.circle")
+                Label(shown: model.isBackingUp ? .engine("Backing up") : .engine("Back up now"), systemImage: "arrow.down.circle")
             }
             .buttonStyle(.brahmaPrimary)
             .disabled(model.isBackingUp)
         }, content: {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                 KeyValueGrid(rows: model.statusLines.map {
-                    KeyValueRow(label: $0.label, value: $0.value, mono: true,
-                                valueColor: $0.value == "never" ? BrahmaTheme.text2 : BrahmaTheme.text0)
+                    KeyValueRow(label: $0.shownLabel(gate), value: $0.shownValue(gate), mono: true,
+                                valueColor: $0.isNever ? BrahmaTheme.text2 : BrahmaTheme.text0)
                 })
-                if let message = model.message, model.error == nil {
-                    Text(verbatim: message).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.success)
+                if let message = model.shownMessage(gate: gate), model.shownError(gate: gate) == nil {
+                    GatedText(message).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.success)
                 }
                 errorLine
             }
@@ -45,15 +47,15 @@ struct BackupsView: View {
     }
 
     @ViewBuilder private var errorLine: some View {
-        if let error = model.error {
-            Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+        if let error = model.shownError(gate: gate) {
+            GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                 .textSelection(.enabled)
         }
     }
 
     private var targetsPanel: some View {
         Panel(title: "Off-machine targets", padded: false, accessory: {
-            MonoChip(text: "\(model.targets.count)", color: BrahmaTheme.text1)
+            MonoChip(text: Shown.engine("\(model.targets.count)"), color: BrahmaTheme.text1)
         }, content: {
             VStack(alignment: .leading, spacing: 0) {
                 if model.targets.isEmpty {
@@ -63,9 +65,9 @@ struct BackupsView: View {
                 }
                 ForEach(Array(model.targets.enumerated()), id: \.offset) { index, target in
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: "\(index + 1)").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                        Text(shown: Shown.engine("\(index + 1)")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                             .frame(width: 18, alignment: .trailing)
-                        Text(verbatim: target.summary).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                        Text(shown: gate.line(target.summary, max: 400)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                             .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         Spacer(minLength: BrahmaTheme.spaceS)
                         Button("Remove") { Task { await model.remove(number: index + 1) } }
@@ -80,7 +82,7 @@ struct BackupsView: View {
                         Button("Choose") { chooseFolder() }.buttonStyle(.brahma)
                         Button("Add folder") {
                             let path = folder
-                            Task { await model.addFolder(path); if model.error == nil { folder = "" } }
+                            Task { await model.addFolder(path); if model.shownError(gate: gate) == nil { folder = "" } }
                         }
                         .buttonStyle(.brahma).disabled(folder.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
@@ -88,7 +90,7 @@ struct BackupsView: View {
                         TextField("rclone crypt remote name", text: $remote).brahmaField()
                         Button("Add remote") {
                             let name = remote
-                            Task { await model.addRclone(name); if model.error == nil { remote = "" } }
+                            Task { await model.addRclone(name); if model.shownError(gate: gate) == nil { remote = "" } }
                         }
                         .buttonStyle(.brahma).disabled(remote.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
@@ -116,9 +118,9 @@ struct BackupsView: View {
                 .tint(BrahmaTheme.accent)
                 .disabled(model.walToggleDisabled)
                 if let note = model.walNote {
-                    Text(verbatim: note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                    Text(shown: note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                 }
-                if model.walEnabled, let current = model.walReplica {
+                if model.walEnabled, let current = model.shownWalReplica(gate) {
                     KeyValueGrid(rows: [KeyValueRow(label: "Replica", value: current, mono: true)])
                 } else {
                     TextField("Replica folder or URL (s3://bucket/path)", text: $replica).brahmaField()

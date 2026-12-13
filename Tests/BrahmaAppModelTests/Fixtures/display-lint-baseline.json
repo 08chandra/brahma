@@ -1,0 +1,50 @@
+{
+  "coreStrings" : {
+
+  },
+  "deprecatedOverload" : {
+
+  },
+  "escape" : {
+    "Sources\/BrahmaAppModel\/Engine\/EngineHost.swift" : 2,
+    "Sources\/BrahmaAppModel\/LaunchOptions.swift" : 3,
+    "Sources\/BrahmaAppModel\/Owner\/StartupRestore.swift" : 1,
+    "Sources\/BrahmaAppModel\/Preview\/AppModel+Artifacts.swift" : 2
+  },
+  "gateInit" : {
+
+  },
+  "modelStrings" : {
+
+  },
+  "modifier" : {
+
+  },
+  "notification" : {
+
+  },
+  "pasteboard" : {
+
+  },
+  "privateGate" : {
+
+  },
+  "rawSearch" : {
+
+  },
+  "spriteText" : {
+
+  },
+  "textInit" : {
+
+  },
+  "themeString" : {
+
+  },
+  "titleInit" : {
+
+  },
+  "verbatim" : {
+
+  }
+}

@@ -10,9 +10,9 @@ public struct ReleasesSnapshot: Equatable, Sendable {
     public var smokeCheck: CheckSpec?
     public var latestMainSmoke: MainSmokeRun?
     /// The key of the open red-main bug.
-    public var redBugKey: String?
+    var redBugKey: String?
     /// The engine-accepted head of `main`.
-    public var mainHead: String?
+    var mainHead: String?
     /// The path-to-live scorecard (Task 13), for the PATH TO LIVE strip; nil for an unknown company.
     public var milestones: MilestoneReport?
 

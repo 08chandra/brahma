@@ -4,19 +4,19 @@ import BrahmaCore
 /// The Inbox card of a `deploy` ask: the exact engine-composed commands the owner approves (agent text inside is shown with
 /// `Text(verbatim:)`). Approval goes through `ownerDecide` only.
 public struct DeployCard: Equatable, Sendable {
-    public var askId: String
-    public var ref: String
-    public var title: String
+    var askId: String
+    var ref: String
+    var title: String
     /// "release <version>".
-    public var version: String
+    var version: String
     /// sha7.
-    public var commit: String
-    public var provider: String
+    var commit: String
+    var provider: String
     /// "@handle".
-    public var proposer: String
+    var proposer: String
     /// The ask's proposal, verbatim (else the plan's display).
-    public var commands: String
-    public var smokeLine: String
+    var commands: String
+    var smokeLine: String
     public var mainHealth: MainHealth
 
     /// `shownTitle`: the ask's title as the owner is shown it (`WorkSnapshot.shownTitles`; final wave B4, item 6).
@@ -31,19 +31,19 @@ public struct DeployCard: Equatable, Sendable {
 /// The Inbox card of a `humanTask` ask. Titles, steps, link titles, the reason and the post text are agent-controlled
 /// (`Text(verbatim:)`); links render as their title and host plus Copy link (B6 fix round 1: never opened from Brahma).
 public struct HumanTaskCard: Equatable, Sendable {
-    public var askId: String
-    public var ref: String
-    public var title: String
+    var askId: String
+    var ref: String
+    var title: String
     /// "@handle", or "system" for an engine-filed task.
-    public var requester: String
-    public var itemKey: String?
-    public var reason: String
-    public var steps: [String]
+    var requester: String
+    var itemKey: String?
+    var reason: String
+    var steps: [String]
     public var links: [HumanTaskLink]
     public var fields: [HumanTaskField]
-    public var postText: String?
+    var postText: String?
     /// `HumanTaskPolicy.customFieldCaption` for a custom (agent-written) task.
-    public var caption: String?
+    var caption: String?
 
     /// `shownTitle`: the ask's title as the owner is shown it (`WorkSnapshot.shownTitles`; final wave B4, item 6).
     public static func make(ask: Ask, shownTitle: String, handles: [String: String], itemKeys: [String: String]) -> HumanTaskCard? {
@@ -53,13 +53,17 @@ public struct HumanTaskCard: Equatable, Sendable {
                              itemKey: ask.itemId.flatMap { itemKeys[$0] }, reason: ask.summary, steps: task.steps, links: task.links,
                              fields: task.fields, postText: task.postText, caption: task.template == nil ? HumanTaskPolicy.customFieldCaption : nil)
     }
+
+    /// Plan G final fix wave (MUST 1): a paste-back field's label (agent-written, `HumanTaskTools`) as drawn: the field's title
+    /// and accessibility label, through the company's gate.
+    public func shownLabel(_ field: HumanTaskField, gate: DisplayGate) -> Shown { gate.line(field.label, max: 400) }
 }
 
 /// The owner's paste-back values. Validation is the Store's own (`Store.checkedValues`, PR-39).
 public struct HumanTaskForm: Equatable, Sendable {
     public var values: [String: String]
     /// The launch post as the owner edited it (posted from the owner's own account; never sent by the engine).
-    public var editedPost: String?
+    var editedPost: String?
 
     public init(values: [String: String] = [:], editedPost: String? = nil) {
         self.values = values; self.editedPost = editedPost

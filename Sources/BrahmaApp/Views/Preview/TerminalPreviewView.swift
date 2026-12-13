@@ -6,22 +6,24 @@ import BrahmaAppModel
 /// `Text(verbatim:)`, and the parse runs under `RendererCaps.parse` like every other renderer's. New output keeps the tail
 /// in view.
 struct TerminalPreviewView: View {
-    let lines: [String]
+    let lines: [Shown]
     let footer: String
     /// Final wave B6 (item 18): lines the model already parsed and gated (a run ref's log): drawn as they are, never re-parsed.
     var spans: [[AnsiSpan]]?
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         VStack(spacing: 0) {
             AnsiLinesView(lines: lines, emptyTitle: "NO OUTPUT", followsTail: true, spans: spans)
             Hairline()
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: footer)
+                Text(shown: gate.line(footer, max: 400))
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text2)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                MonoChip(text: "\(spans?.count ?? lines.count)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: Shown.engine("\(spans?.count ?? lines.count)"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                     .help("Lines of output kept")
             }
             .padding(.horizontal, BrahmaTheme.spaceS)
@@ -38,15 +40,19 @@ struct TerminalPreviewView: View {
 /// basic colors apply, mapped to theme tokens (Global Constraints "Color tokens"); everything else in the text is dropped
 /// by the parser. The parse runs off-main under `RendererCaps.parse`; past its timeout the body says so instead.
 struct AnsiLinesView: View {
-    let lines: [String]
-    var emptyTitle = "NO OUTPUT"
+    /// Plan G3 (H2, H3): gated lines (`LineGate`, `ansi`); a withheld line is drawn as it is and never parsed, and a tail
+    /// withheld whole says so.
+    let lines: [Shown]
+    var emptyTitle: StaticString = "NO OUTPUT"
     /// Scroll to the last line on appear and whenever the tail changes.
     var followsTail = false
     /// Final wave B6 (item 18): already-parsed (and gated) lines, drawn as given.
     var spans: [[AnsiSpan]]?
     @State private var parsed: Parsed?
+    /// Plan G12a: the company's gate (from the window's root); each parsed line is gated whole as it is drawn.
+    @Environment(\.displayGate) private var gate
 
-    private struct Input: Equatable { let lines: [String]; let spans: [[AnsiSpan]]? }
+    private struct Input: Equatable { let lines: [Shown]; let spans: [[AnsiSpan]]? }
 
     private enum Parsed: Equatable {
         case lines([[AnsiSpan]])
@@ -59,16 +65,18 @@ struct AnsiLinesView: View {
             case nil:
                 Color.clear
             case .timedOut?:
-                MonoEmptyState(PreviewBodies.cantShowTitle, detail: PreviewBodies.tookTooLong)
+                MonoEmptyState(PreviewBodies.shownCantShowTitle, detail: PreviewBodies.shownTookTooLong)
             case .lines(let rows)? where rows.isEmpty:
-                MonoEmptyState(emptyTitle)
+                MonoEmptyState(themeTitle: ThemeText(emptyTitle))
+            case .lines? where LineGate.isWithheldWhole(lines):
+                MonoEmptyState("LOG WITHHELD", detail: "it held a stored secret")
             case .lines(let rows)?:
                 ScrollViewReader { proxy in
                     // Vertical only: a long line wraps (it is already cut at 4 KB), so the output stays at the left edge.
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(rows.enumerated()), id: \.offset) { _, spans in
-                                Self.line(spans)
+                                Self.line(spans, gate: gate)
                                     .font(BrahmaTheme.monoSmall)
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -91,9 +99,14 @@ struct AnsiLinesView: View {
                 parsed = .lines(spans)
                 return
             }
-            let text = lines.joined(separator: "\n")
+            let lines = self.lines
             do {
-                let rows = try await RendererCaps.parse { AnsiText.parse(text) }
+                // Each kept line is parsed on its own (its gated text); a withheld line is one span of its withheld text.
+                let rows = try await RendererCaps.parse {
+                    lines.map { line in
+                        line.isWithheld ? [AnsiSpan(text: line.text, color: .brightBlack)] : (AnsiText.parse(line.text).first ?? [])
+                    }
+                }
                 parsed = .lines(rows)
             } catch is CancellationError {
                 return
@@ -105,11 +118,13 @@ struct AnsiLinesView: View {
 
     /// One line as a single `Text`: the spans concatenated, each in its token color, bold where the SGR said so. An empty
     /// line keeps its height.
-    static func line(_ spans: [AnsiSpan]) -> Text {
-        guard !spans.isEmpty else { return Text(verbatim: " ") }
-        return spans.reduce(Text(verbatim: "")) { acc, span in
-            var t = Text(verbatim: span.text).foregroundColor(color(span.color))
-            if span.bold { t = t.bold() }
+    /// Plan G12a: the line's text gated whole (`DisplayGate.runs`); a line holding a value is drawn withheld.
+    static func line(_ spans: [AnsiSpan], gate: DisplayGate) -> Text {
+        guard !spans.isEmpty else { return Text(shown: .engine(" ")) }
+        guard let runs = gate.runs(spans) else { return Text(shown: .withheldLine).foregroundColor(BrahmaTheme.text2) }
+        return zip(spans, runs).reduce(Text(shown: .empty)) { acc, pair in
+            var t = Text(shown: pair.1).foregroundColor(color(pair.0.color))
+            if pair.0.bold { t = t.bold() }
             return acc + t
         }
     }

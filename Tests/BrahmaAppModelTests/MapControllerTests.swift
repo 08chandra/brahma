@@ -99,7 +99,7 @@ final class MapTestClock: @unchecked Sendable {
         _ = try MessageRouter(store: store).sendDM(companyId: acme.id, from: .owner, to: "cto", text: "hello")
         await c.poll()
         let events = c.frame(now: 1)
-        #expect(events.contains { $0.kind == .message && $0.from == .owner && $0.to == .agent(cto.id) }, "\(events)")
+        #expect(events.contains { $0.kind == .message && $0.from == .owner && $0.to == .agent(EntityID(cto.id)) }, "\(events)")
     }
 
     @Test func oldTrafficNotReplayedLive() async throws {
@@ -127,12 +127,12 @@ final class MapTestClock: @unchecked Sendable {
 
         let c = live(store, acme.id)
         c.sync(snapshot: try snapshot(store, acme.id))
-        let agent = try #require(c.model.agents[eng.id])
+        let agent = try #require(c.model.agents[EntityID(eng.id)])
         let itemLine = try #require(agent.item)
         #expect(itemLine.hasPrefix(item.key))
         #expect(itemLine.contains("[redacted API_KEY]"), "\(itemLine)")
         #expect(agent.blocker.contains("[redacted API_KEY]"), "\(agent.blocker)")
-        let card = try #require(c.model.hoverCard(agentId: eng.id))
+        let card = try #require(c.model.hoverCard(agentId: EntityID(eng.id)))
         #expect(card.item?.contains("[redacted API_KEY]") == true)
         #expect(card.blocker.contains("[redacted API_KEY]"))
         for text in [itemLine, agent.blocker, card.item ?? "", card.blocker] { #expect(!text.contains(value)) }
@@ -140,7 +140,7 @@ final class MapTestClock: @unchecked Sendable {
         // A new redactor version is picked up (the cache is per version).
         store.redactor.update([(name: "OTHER", value: value)], version: "t2")
         c.sync(snapshot: try snapshot(store, acme.id))
-        #expect(c.model.agents[eng.id]?.item?.contains("[redacted OTHER]") == true)
+        #expect(c.model.agents[EntityID(eng.id)]?.item?.contains("[redacted OTHER]") == true)
     }
 
     @Test func itemAndBlockerWithheldWhileSecretsUnloaded() async throws {
@@ -162,13 +162,13 @@ final class MapTestClock: @unchecked Sendable {
         #expect(store.secretsHeld)
         let c = live(store, acme.id)
         c.sync(snapshot: try snapshot(store, acme.id))
-        let agent = try #require(c.model.agents[eng.id])
+        let agent = try #require(c.model.agents[EntityID(eng.id)])
         #expect(agent.item == "\(item.key) \(MapController.withheld)", "\(agent.item ?? "nil")")
         #expect(agent.blocker == "Waiting on you: \(MapController.withheld)", "\(agent.blocker)")
         #expect(!(agent.item ?? "").contains(value) && !agent.blocker.contains(value))
-        #expect(c.model.agents[ceo.id]?.blocker == "Waiting on \(MapController.withheld)")
-        #expect(c.model.agents[qa.id]?.blocker == "Waiting on @eng")
-        #expect(c.model.hoverCard(agentId: ceo.id)?.blocker.contains(value) == false)
+        #expect(c.model.agents[EntityID(ceo.id)]?.blocker == "Waiting on \(MapController.withheld)")
+        #expect(c.model.agents[EntityID(qa.id)]?.blocker == "Waiting on @eng")
+        #expect(c.model.hoverCard(agentId: EntityID(ceo.id))?.blocker.contains(value) == false)
     }
 
     @Test func pollReloadReappliesAtOnce() async throws {
@@ -183,7 +183,7 @@ final class MapTestClock: @unchecked Sendable {
         try store.setSecret(companyId: acme.id, name: "API_KEY", value: value, isTest: false, vault: vault)
         await c.poll()
         // No refreshSnapshot ran: the poll's reload re-applied the last snapshot itself.
-        let item = try #require(c.model.agents[eng.id]?.item)
+        let item = try #require(c.model.agents[EntityID(eng.id)]?.item)
         #expect(item.contains("[redacted API_KEY]"), "\(item)")
         #expect(!item.contains(value))
     }
@@ -237,14 +237,14 @@ final class MapTestClock: @unchecked Sendable {
         await c.poll()
         let vacancies = c.model.vacancies
         #expect(vacancies.first { $0.id == "x-1" }?.source == .provider)
-        let org = vacancies.filter { $0.id == row.handle }
+        let org = vacancies.filter { $0.id == EntityID(row.handle) }
         #expect(org.count == 1)
         #expect(org.first?.source == .org)
         #expect(org.first?.role == "engineer")
-        #expect(org.first?.managerId == cto.id)
+        #expect(org.first?.managerId == EntityID(cto.id))
         #expect(org.first?.note == "owner note")
         // The raw org handle is what Store calls use; provider ids never appear there.
-        #expect(c.orgVacancyHandles[row.handle] == row.handle)
+        #expect(c.orgVacancyHandles[EntityID(row.handle)] == row.handle)
         #expect(c.orgVacancyHandles["x-1"] == nil)
     }
 
@@ -258,7 +258,7 @@ final class MapTestClock: @unchecked Sendable {
         let c = live(store, acme.id)
         c.sync(snapshot: try snapshot(store, acme.id))
         #expect(c.model.dotted.count == 1)
-        #expect(c.model.dotted.first?.from == cto.id && c.model.dotted.first?.to == eng.id)
+        #expect(c.model.dotted.first?.from == EntityID(cto.id) && c.model.dotted.first?.to == EntityID(eng.id))
         #expect(c.model.meetings.first?.kind == .sprintPlanning)
         #expect((c.model.meetings.first?.participantIds.count ?? 0) >= 2)
     }
@@ -269,14 +269,14 @@ final class MapTestClock: @unchecked Sendable {
         let bare = live(store, acme.id)
         bare.sync(snapshot: try snapshot(store, acme.id))
         await bare.poll()
-        #expect(bare.model.hoverCard(agentId: eng.id)?.trust == nil)
+        #expect(bare.model.hoverCard(agentId: EntityID(eng.id))?.trust == nil)
 
         let provider = FakePeopleProvider(MapPeople(trust: [eng.id: MapTrust(label: "T2\u{202E}", title: "Trusted\u{0007}", tier: 2)],
                                                     perks: [eng.id: ["☕", " "]]))
         let c = live(store, acme.id, people: provider)
         c.sync(snapshot: try snapshot(store, acme.id))
         await c.poll()
-        let card = try #require(c.model.hoverCard(agentId: eng.id))
+        let card = try #require(c.model.hoverCard(agentId: EntityID(eng.id)))
         #expect(card.trust?.label == "T2")
         #expect(card.trust?.title == "Trusted")
         #expect(card.trust?.tier == 2)
@@ -447,19 +447,19 @@ final class MapTestClock: @unchecked Sendable {
         let c = try #require(app.ensureMapController())
         #expect(c.companyId == acme.id)
 
-        c.handle(.agent(cto.id), appModel: app)
+        c.handle(.agent(EntityID(cto.id)), appModel: app)
         #expect(app.sidebarSelection == .agents)
         #expect(app.selectedAgentId == cto.id)
 
-        let before = c.orgOverrides[ceo.id]
-        c.handle(.stub(ceo.id), appModel: app)
-        #expect(c.orgOverrides[ceo.id] != before)
-        let flipped = c.orgOverrides[ceo.id]
-        c.handle(.stub(ceo.id), appModel: app)
-        #expect(c.orgOverrides[ceo.id] == flipped.map { !$0 })
+        let before = c.orgOverrides[EntityID(ceo.id)]
+        c.handle(.stub(EntityID(ceo.id)), appModel: app)
+        #expect(c.orgOverrides[EntityID(ceo.id)] != before)
+        let flipped = c.orgOverrides[EntityID(ceo.id)]
+        c.handle(.stub(EntityID(ceo.id)), appModel: app)
+        #expect(c.orgOverrides[EntityID(ceo.id)] == flipped.map { !$0 })
 
-        c.handle(.team(cto.id), appModel: app)
-        #expect(c.selectedManagerId == cto.id)
+        c.handle(.team(EntityID(cto.id)), appModel: app)
+        #expect(c.selectedManagerId == EntityID(cto.id))
 
         func reset() { app.select(.missionControl); app.selectedAgentId = nil }
         let synthetic = MapController(source: .synthetic(agents: 20, rate: 0, seed: 1), defaults: defaults())
@@ -468,7 +468,7 @@ final class MapTestClock: @unchecked Sendable {
         let otherCompany = live(store, globex.id)
         for other in [synthetic, invalidated, otherCompany] {
             reset()
-            let id = other.isSynthetic ? try #require(other.model.agents.keys.first) : cto.id
+            let id = other.isSynthetic ? try #require(other.model.agents.keys.first) : EntityID(cto.id)
             other.handle(.agent(id), appModel: app)
             #expect(app.sidebarSelection == .missionControl)
             #expect(app.selectedAgentId == nil)
@@ -583,19 +583,19 @@ final class MapTestClock: @unchecked Sendable {
         _ = try store.transition(agentId: ceo.id, to: .running)
         let c = live(store, acme.id)
         c.sync(snapshot: try snapshot(store, acme.id))
-        #expect(c.model.agents[ceo.id]?.state == .running)
+        #expect(c.model.agents[EntityID(ceo.id)]?.state == .running)
 
         await c.enterReplay()
         let r = try #require(c.replay)
         #expect(r.time == r.timeline.start)
         #expect(!r.playing && r.speed == 1)
-        #expect(c.model.agents[ceo.id]?.state == .ready)
+        #expect(c.model.agents[EntityID(ceo.id)]?.state == .ready)
         #expect(c.model.pendingCount == 0, "replay applies without events")
 
         c.scrub(to: r.timeline.end)
-        #expect(c.model.agents[ceo.id]?.state == .running)
+        #expect(c.model.agents[EntityID(ceo.id)]?.state == .running)
         c.scrub(to: r.timeline.start)
-        #expect(c.model.agents[ceo.id]?.state == .ready)
+        #expect(c.model.agents[EntityID(ceo.id)]?.state == .ready)
         // Out of the window clamps.
         c.scrub(to: r.timeline.start.addingTimeInterval(-60))
         #expect(c.replay?.time == r.timeline.start)
@@ -621,10 +621,10 @@ final class MapTestClock: @unchecked Sendable {
         // Live sync is held while replaying; exit re-syncs the last snapshot.
         c.sync(snapshot: try snapshot(store, acme.id))
         c.scrub(to: r.timeline.start)
-        #expect(c.model.agents[ceo.id]?.state == .ready)
+        #expect(c.model.agents[EntityID(ceo.id)]?.state == .ready)
         c.exitReplay()
         #expect(c.replay == nil)
-        #expect(c.model.agents[ceo.id]?.state == .running)
+        #expect(c.model.agents[EntityID(ceo.id)]?.state == .running)
 
         // Synthetic and invalidated controllers have no history to replay.
         let demo = MapController(source: .synthetic(agents: 20, rate: 0, seed: 1), defaults: defaults())
@@ -649,13 +649,13 @@ final class MapTestClock: @unchecked Sendable {
         await c.poll()
         #expect(c.model.vacancies.contains { $0.id == "x-1" && $0.source == .provider })
 
-        #expect(c.actions(for: .agent(cto.id)) == [.message(handle: "cto"), .follow(agentId: cto.id), .addVacancy(managerHandle: "cto")])
+        #expect(c.actions(for: .agent(EntityID(cto.id))) == [.message(handle: "cto"), .follow(agentId: EntityID(cto.id)), .addVacancy(managerHandle: "cto")])
         #expect(c.actions(for: .owner) == [.addVacancy(managerHandle: nil)])
-        #expect(c.actions(for: .vacancy(row.handle)) == [.fill(handle: row.handle), .removeVacancy(handle: row.handle)])
+        #expect(c.actions(for: .vacancy(EntityID(row.handle))) == [.fill(handle: EntityID(row.handle)), .removeVacancy(handle: EntityID(row.handle))])
         #expect(c.actions(for: .vacancy("x-1")).isEmpty)
         #expect(c.actions(for: .vacancy("nobody-1")).isEmpty)
-        #expect(c.actions(for: .stub(ceo.id)).isEmpty)
-        #expect(c.actions(for: .team(cto.id)).isEmpty)
+        #expect(c.actions(for: .stub(EntityID(ceo.id))).isEmpty)
+        #expect(c.actions(for: .team(EntityID(cto.id))).isEmpty)
         #expect(c.actions(for: .agent("not-an-agent")).isEmpty)
 
         let demo = MapController(source: .synthetic(agents: 60, rate: 0, seed: 2), defaults: defaults())
@@ -665,7 +665,7 @@ final class MapTestClock: @unchecked Sendable {
             #expect(demo.actions(for: hit).isEmpty, "\(hit)")
         }
         c.invalidate()
-        for hit: MapHit in [.agent(cto.id), .owner, .vacancy(row.handle), .stub(ceo.id), .team(cto.id)] {
+        for hit: MapHit in [.agent(EntityID(cto.id)), .owner, .vacancy(EntityID(row.handle)), .stub(EntityID(ceo.id)), .team(EntityID(cto.id))] {
             #expect(c.actions(for: hit).isEmpty, "\(hit)")
         }
     }
@@ -693,16 +693,16 @@ final class MapTestClock: @unchecked Sendable {
         try await c.addVacancy(role: "engineer", managerHandle: "@" + cto.name.uppercased(), team: nil, note: "needs a hand")
         #expect(c.model.vacancies.count == initial.count + 1)
         let added = try #require(c.model.vacancies.first { v in !initial.contains { $0.id == v.id } })
-        #expect(added.managerId == cto.id && added.role == "engineer" && added.note == "needs a hand")
-        #expect(try store.vacancies(companyId: company.id).contains { $0.handle == added.id && $0.managerHandle == cto.name })
+        #expect(added.managerId == EntityID(cto.id) && added.role == "engineer" && added.note == "needs a hand")
+        #expect(try store.vacancies(companyId: company.id).contains { $0.handle == added.id.raw && $0.managerHandle == cto.name })
 
         // Fill: the seat becomes an agent with a hire event.
         _ = c.frame(now: 1)
         try await c.fillVacancy(handle: added.id)
         #expect(!c.model.vacancies.contains { $0.id == added.id })
-        let hired = try #require(try store.agents(companyId: company.id).first { $0.name == added.id })
+        let hired = try #require(try store.agents(companyId: company.id).first { $0.name == added.id.raw })
         #expect(hired.managerId == cto.id && hired.role == "engineer")
-        #expect(c.model.agents[hired.id] != nil)
+        #expect(c.model.agents[EntityID(hired.id)] != nil)
         var events: [VisualEvent] = []
         for t in stride(from: 2.0, through: 6.0, by: 0.5) { events += c.frame(now: t) }
         #expect(events.contains { $0.kind == .hire }, "\(events.map(\.kind))")
@@ -711,8 +711,8 @@ final class MapTestClock: @unchecked Sendable {
         let other = try #require(initial.first)
         try await c.removeVacancy(handle: other.id)
         #expect(!c.model.vacancies.contains { $0.id == other.id })
-        #expect(try !store.vacancies(companyId: company.id).contains { $0.handle == other.id })
-        #expect(try store.agents(companyId: company.id).allSatisfy { $0.name != other.id })
+        #expect(try !store.vacancies(companyId: company.id).contains { $0.handle == other.id.raw })
+        #expect(try store.agents(companyId: company.id).allSatisfy { $0.name != other.id.raw })
 
         // Gone seats are not found again.
         await #expect(throws: StoreError.notFound) { try await c.fillVacancy(handle: added.id) }
@@ -730,7 +730,7 @@ final class MapTestClock: @unchecked Sendable {
         c.sync(snapshot: try snapshot(store, acme.id))
         await c.poll()
         let title = try #require(store.catalog.pack(acme.packId)?.role("engineer")?.title)
-        let preview = try #require(c.fillPreview(handle: row.handle))
+        let preview = try #require(c.fillPreview(handle: EntityID(row.handle)))
         #expect(preview == FillPreview(handle: row.handle, roleTitle: title, companyName: "Acme", managerHandle: "cto", team: "core"))
         #expect(c.fillPreview(handle: "x-1") == nil)
         #expect(c.fillPreview(handle: "eng-99") == nil)
@@ -740,7 +740,7 @@ final class MapTestClock: @unchecked Sendable {
         let demo = MapController(source: .synthetic(agents: 60, rate: 0, seed: 2), defaults: defaults())
         #expect(demo.fillPreview(handle: try #require(demo.model.vacancies.first?.id)) == nil)
         c.invalidate()
-        #expect(c.fillPreview(handle: row.handle) == nil)
+        #expect(c.fillPreview(handle: EntityID(row.handle)) == nil)
     }
 
     @Test func providerVacancyCannotBeFilledOrRemoved() async throws {
@@ -766,12 +766,12 @@ final class MapTestClock: @unchecked Sendable {
         #expect(try store.agents(companyId: acme.id).count == agentsBefore)
 
         // A provider entry naming the owner's seat was dropped: the seat on the map is the owner's own row, untouched.
-        let seat = c.model.vacancies.filter { $0.id.lowercased() == row.handle }
+        let seat = c.model.vacancies.filter { $0.id.raw.lowercased() == row.handle }
         #expect(seat.count == 1)
         #expect(seat.first?.source == .org && seat.first?.role == "engineer")
-        #expect(c.fillPreview(handle: row.handle)?.roleTitle == store.catalog.pack(acme.packId)?.role("engineer")?.title)
-        #expect(c.fillPreview(handle: row.handle.uppercased()) == nil)
-        await #expect(throws: StoreError.notFound) { try await c.fillVacancy(handle: row.handle.uppercased()) }
+        #expect(c.fillPreview(handle: EntityID(row.handle))?.roleTitle == store.catalog.pack(acme.packId)?.role("engineer")?.title)
+        #expect(c.fillPreview(handle: EntityID(row.handle.uppercased())) == nil)
+        await #expect(throws: StoreError.notFound) { try await c.fillVacancy(handle: EntityID(row.handle.uppercased())) }
         #expect(try store.vacancies(companyId: acme.id) == rowsBefore)
     }
 
@@ -795,8 +795,8 @@ final class MapTestClock: @unchecked Sendable {
         }
         await #expect(throws: MapControllerError.demoIsReadOnly) { try await demo.removeVacancy(handle: vacancy) }
         await #expect(throws: MapControllerError.demoIsReadOnly) { try await demo.fillVacancy(handle: vacancy) }
-        #expect(MapControllerError.demoIsReadOnly.errorDescription == "The demo map is read-only")
-        #expect(MapControllerError.stale.errorDescription == "This map belongs to another company")
+        #expect(MapText.errorText(MapControllerError.demoIsReadOnly) == "The demo map is read-only")
+        #expect(MapText.errorText(MapControllerError.stale) == "This map belongs to another company")
 
         #expect(try store.vacancies(companyId: acme.id).count == rows)
         #expect(try store.agents(companyId: acme.id).count == agents)
@@ -815,12 +815,12 @@ final class MapTestClock: @unchecked Sendable {
         app.stopPolling()
         let old = try #require(app.ensureMapController())
         await old.poll()
-        #expect(old.fillPreview(handle: row.handle) != nil)
+        #expect(old.fillPreview(handle: EntityID(row.handle)) != nil)
 
         app.presentedSheet = .vacancy(managerHandle: nil)
         await app.selectCompany(globex.id)
         #expect(app.presentedSheet == nil)
-        app.presentedSheet = .fillVacancy(handle: row.handle)
+        app.presentedSheet = .fillVacancy(handle: EntityID(row.handle))
         await app.selectCompany(acme.id)
         #expect(app.presentedSheet == nil)
         app.presentedSheet = .hire
@@ -831,10 +831,10 @@ final class MapTestClock: @unchecked Sendable {
         await #expect(throws: MapControllerError.stale) {
             try await old.addVacancy(role: "engineer", managerHandle: "cto", team: nil, note: "")
         }
-        await #expect(throws: MapControllerError.stale) { try await old.fillVacancy(handle: row.handle) }
-        await #expect(throws: MapControllerError.stale) { try await old.removeVacancy(handle: row.handle) }
+        await #expect(throws: MapControllerError.stale) { try await old.fillVacancy(handle: EntityID(row.handle)) }
+        await #expect(throws: MapControllerError.stale) { try await old.removeVacancy(handle: EntityID(row.handle)) }
         #expect(try store.vacancies(companyId: acme.id) == rows)
-        #expect(old.fillPreview(handle: row.handle) == nil)
+        #expect(old.fillPreview(handle: EntityID(row.handle)) == nil)
     }
 
     @Test func vacancyFormValidation() {
@@ -879,7 +879,7 @@ final class MapTestClock: @unchecked Sendable {
         // Set after launch (as `brahma secret set` would): the engine is not running, so only the map's poll reloads.
         try store.setSecret(companyId: acme.id, name: "API_KEY", value: value, isTest: false, vault: vault)
         await c.poll()
-        let item = try #require(c.model.agents[eng.id]?.item)
+        let item = try #require(c.model.agents[EntityID(eng.id)]?.item)
         #expect(item.contains("[redacted API_KEY]"), "\(item)")
         #expect(!item.contains(value))
     }
@@ -943,7 +943,7 @@ final class MapTestClock: @unchecked Sendable {
         // Never started: snapshot reloads apply without queuing, and a poll (a write's) ingests no traffic.
         _ = try store.transition(agentId: ceo.id, to: .running)
         await app.tick(forceSnapshot: true)
-        #expect(c.model.agents[ceo.id]?.state == .running)
+        #expect(c.model.agents[EntityID(ceo.id)]?.state == .running)
         #expect(c.model.pendingCount == 0)
         _ = try router.sendDM(companyId: acme.id, from: .owner, to: "cto", text: "unseen")
         await c.poll()
@@ -966,7 +966,7 @@ final class MapTestClock: @unchecked Sendable {
         for i in 0..<5 { _ = try router.sendDM(companyId: acme.id, from: .owner, to: "cto", text: "backlog \(i)") }
         await app.tick(forceSnapshot: true)
         await app.tick(forceSnapshot: true)
-        #expect(c.model.agents[ceo.id]?.state == .running)
+        #expect(c.model.agents[EntityID(ceo.id)]?.state == .running)
         #expect(c.model.pendingCount == 0)
         let ingested = c.model.stats.ingested
 
@@ -992,7 +992,7 @@ final class MapTestClock: @unchecked Sendable {
         let c = live(store, acme.id)
         c.sync(snapshot: try snapshot(store, acme.id))
         await c.poll()
-        #expect(c.fillPreview(handle: row.handle) != nil)
+        #expect(c.fillPreview(handle: EntityID(row.handle)) != nil)
         #expect(!c.isReplaying)
 
         await c.enterReplay()
@@ -1003,18 +1003,18 @@ final class MapTestClock: @unchecked Sendable {
         await #expect(throws: MapControllerError.replaying) {
             try await c.addVacancy(role: "engineer", managerHandle: "cto", team: nil, note: "")
         }
-        await #expect(throws: MapControllerError.replaying) { try await c.fillVacancy(handle: row.handle) }
-        await #expect(throws: MapControllerError.replaying) { try await c.removeVacancy(handle: row.handle) }
+        await #expect(throws: MapControllerError.replaying) { try await c.fillVacancy(handle: EntityID(row.handle)) }
+        await #expect(throws: MapControllerError.replaying) { try await c.removeVacancy(handle: EntityID(row.handle)) }
         #expect(try store.vacancies(companyId: acme.id) == rows)
         #expect(try store.agents(companyId: acme.id).count == agents)
-        #expect(c.actions(for: .vacancy(row.handle)).isEmpty)
+        #expect(c.actions(for: .vacancy(EntityID(row.handle))).isEmpty)
         #expect(c.actions(for: .owner).isEmpty)
-        #expect(c.actions(for: .agent(cto.id)) == [.message(handle: "cto"), .follow(agentId: cto.id)])
+        #expect(c.actions(for: .agent(EntityID(cto.id))) == [.message(handle: "cto"), .follow(agentId: EntityID(cto.id))])
 
         c.exitReplay()
         #expect(!c.isReplaying)
-        #expect(c.actions(for: .vacancy(row.handle)) == [.fill(handle: row.handle), .removeVacancy(handle: row.handle)])
-        try await c.removeVacancy(handle: row.handle)
+        #expect(c.actions(for: .vacancy(EntityID(row.handle))) == [.fill(handle: EntityID(row.handle)), .removeVacancy(handle: EntityID(row.handle))])
+        try await c.removeVacancy(handle: EntityID(row.handle))
         #expect(try store.vacancies(companyId: acme.id).isEmpty)
     }
 
@@ -1029,7 +1029,7 @@ final class MapTestClock: @unchecked Sendable {
         let c = live(store, acme.id)
         c.sync(snapshot: try snapshot(store, acme.id))
         await c.poll()
-        let note = try #require(c.model.vacancies.first { $0.id == row.handle }?.note)
+        let note = try #require(c.model.vacancies.first { $0.id == EntityID(row.handle) }?.note)
         #expect(note.contains("[redacted API_KEY]"), "\(note)")
         #expect(!note.contains(value))
 
@@ -1039,6 +1039,6 @@ final class MapTestClock: @unchecked Sendable {
         let h = live(held, acme.id)
         h.sync(snapshot: try snapshot(held, acme.id))
         await h.poll()
-        #expect(h.model.vacancies.first { $0.id == row.handle }?.note == MapController.withheld)
+        #expect(h.model.vacancies.first { $0.id == EntityID(row.handle) }?.note == MapController.withheld)
     }
 }

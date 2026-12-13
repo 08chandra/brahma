@@ -4,8 +4,8 @@ import Foundation
 @testable import BrahmaAppModel
 
 /// Plan X1 Task 18: the BILLING, MODELS and PACING panels' model. Every write goes through the CLI's own calls
-/// (`BillingSettings`) with its validation and words; every company- or provider-derived string it shows is gated against the
-/// company's stored values, and a key is only ever "set" or "not set".
+/// (`BillingSettings`) with its validation and words; every company- or provider-derived string it shows is drawn through the
+/// company's observed display gate (Plan G), and a key is only ever "set" or "not set".
 @MainActor @Suite(.scratch) struct BillingModelTests {
     @MainActor struct World {
         let w: WorkWorld
@@ -17,11 +17,18 @@ import Foundation
             await world.billing.reload()
             return world
         }
+
+        /// The company's observed gate, read fresh (a value stored a moment ago is in it).
+        func gate() async -> DisplayGate {
+            await w.model.refreshDisplayGates(force: true)
+            return w.model.companyGate
+        }
     }
 
     @Test func apiKeyNeedsCapShowsCLIMessage() async throws {
         let s = try await World.make()
-        #expect(s.billing.mode == .subscription && s.billing.capRows.allSatisfy { $0.caps == "no caps (refused)" })
+        let g = await s.gate()
+        #expect(s.billing.mode == .subscription && s.billing.capRows(g).allSatisfy { $0.caps.text == "no caps (refused)" })
         await s.billing.setMode(.apiKey, monthlyCap: nil, dailyCap: nil)
         #expect(s.billing.error(.billing) == "api-key needs an anthropic monthly cap first: brahma billing acme api-key --monthly-cap <usd>")
         #expect(s.billing.mode == .subscription)
@@ -34,7 +41,7 @@ import Foundation
         #expect(s.billing.error(.billing) == nil)
         #expect(s.billing.mode == .apiKey)
         #expect(try s.w.store.providerCaps(companyId: s.w.company.id, provider: "anthropic") == ProviderCaps(monthlyUSD: 100, dailyUSD: 5))
-        #expect(s.billing.capRows.first { $0.provider == "anthropic" }?.caps == "$5.00/day · $100.00/month")
+        #expect(s.billing.capRows(g).first { $0.provider.text == "anthropic" }?.caps.text == "$5.00/day · $100.00/month")
         #expect(try s.w.store.company(id: s.w.company.id)?.billingMode == .apiKey)
         // Another provider's caps, validated as `brahma billing <co> caps <provider>` is.
         await s.billing.setCaps(provider: "openai", monthly: 10, daily: 20)
@@ -44,29 +51,30 @@ import Foundation
         await s.billing.setCaps(provider: "openai", monthly: 40, daily: 2)
         #expect(s.billing.error(.billing) == nil)
         #expect(try s.w.store.providerCaps(companyId: s.w.company.id, provider: "openai") == ProviderCaps(monthlyUSD: 40, dailyUSD: 2))
-        let row = try #require(s.billing.capRows.first { $0.provider == "openai" })
-        #expect(row.caps == "$2.00/day · $40.00/month" && row.today == "$0.00" && row.month == "$0.00")
-        #expect(s.billing.modeLine.contains("api-key"))
+        let row = try #require(s.billing.capRows(g).first { $0.provider.text == "openai" })
+        #expect(row.caps.text == "$2.00/day · $40.00/month" && row.today.text == "$0.00" && row.month.text == "$0.00")
+        #expect(s.billing.modeLine(g).text.contains("api-key"))
     }
 
     @Test func routesRoundTrip() async throws {
         let s = try await World.make()
+        let g = await s.gate()
         let co = s.w.company.id
         let deep = ModelRoute(companyId: co, scope: .company, subject: "", modelClass: "deep", provider: "anthropic", model: "claude-opus-5-5")
         await s.billing.setRoute(deep)
         #expect(s.billing.error(.models) == nil)
         #expect(try s.w.store.routes(companyId: co) == [deep])
         #expect(try s.w.store.openProbeRequests().map(\.model) == ["claude-opus-5-5"], "setting a route queues its probe")
-        #expect(s.billing.routeRows.map { [$0.scope, $0.modelClass, $0.target] } == [["company", "deep", "anthropic/claude-opus-5-5"]])
+        #expect(s.billing.routeRows(g).map { [$0.scope.text, $0.modelClass.text, $0.target.text] } == [["company", "deep", "anthropic/claude-opus-5-5"]])
         // An agent's own route, through the panel's text form; the agent's MODEL row resolves it per class.
         await s.billing.setRoute(scope: .agent, subject: s.w.eng.id, modelClass: .fast, target: "anthropic/claude-haiku-5-5")
         #expect(s.billing.error(.models) == nil)
-        #expect(s.billing.routeRows.last.map { [$0.scope, $0.modelClass, $0.target] } == ["@eng-1", "fast", "anthropic/claude-haiku-5-5"])
-        let lines = try #require(s.billing.agentRoutes[s.w.eng.id])
-        #expect(lines.map(\.modelClass) == ["deep", "standard", "fast"])
-        #expect(lines[0].target == "anthropic/claude-opus-5-5" && lines[0].scope == "company" && lines[0].probe == "not probed")
-        #expect(lines[1].target == BillingModel.runtimeDefault && lines[1].scope == "" && lines[1].probe == "")
-        #expect(lines[2].target == "anthropic/claude-haiku-5-5" && lines[2].scope == "agent")
+        #expect(s.billing.routeRows(g).last.map { [$0.scope.text, $0.modelClass.text, $0.target.text] } == ["@eng-1", "fast", "anthropic/claude-haiku-5-5"])
+        let lines = s.billing.agentRoutes(s.w.eng.id, gate: g)
+        #expect(lines.map(\.modelClass.text) == ["deep", "standard", "fast"])
+        #expect(lines[0].target.text == "anthropic/claude-opus-5-5" && lines[0].scopeLine?.text == "company · not probed")
+        #expect(lines[1].target == BillingModel.runtimeDefault && lines[1].scopeLine == nil)
+        #expect(lines[2].target.text == "anthropic/claude-haiku-5-5" && lines[2].scopeLine?.text.hasPrefix("agent · ") == true)
         // A probe record shows on the MODELS panel with each step's score, and on the MODEL row as its level.
         try s.w.store.saveProbe(ModelProbeRecord(provider: "anthropic", model: "claude-opus-5-5", adapterVersion: "1", cliVersion: "2.1.0",
                                                  level: .textOnly,
@@ -74,32 +82,38 @@ import Foundation
                                                          ProbeStepResult(step: "tools", passed: false, score: "14/20", detail: "needs 19")],
                                                  declaredContext: nil, probedAt: Date()))
         await s.billing.reload()
-        #expect(s.billing.agentRoutes[s.w.eng.id]?[0].probe == "textOnly")
-        let probe = try #require(s.billing.probeRows.first)
-        #expect(probe.target == "anthropic/claude-opus-5-5" && probe.level == "textOnly")
-        #expect(probe.steps.map(\.text) == ["streaming 1/1", "tools 14/20"] && probe.steps.map(\.passed) == [true, false])
+        #expect(s.billing.agentRoutes(s.w.eng.id, gate: g)[0].scopeLine?.text == "company · textOnly")
+        let probe = try #require(s.billing.probeRows(g).first)
+        #expect(probe.target.text == "anthropic/claude-opus-5-5" && probe.level == .textOnly && probe.levelLabel.text == "textOnly")
+        #expect(probe.steps.map(\.text.text) == ["streaming 1/1", "tools 14/20"] && probe.steps.map(\.passed) == [true, false])
         // Refusals are the CLI's.
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .standard, target: "openai/example-model")
         #expect(s.billing.error(.models) == "openai/example-model has no price, so the gateway would refuse it: "
                 + "run `brahma settings model-price openai/example-model <usd-in> <usd-out>` first")
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .standard, target: "claude-sonnet")
         #expect(s.billing.error(.models) == "name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
-        #expect(try s.w.store.routes(companyId: co).count == 2 && s.billing.routeRows.count == 2, "a refused route changes nothing")
+        #expect(try s.w.store.routes(companyId: co).count == 2 && s.billing.routeRows(g).count == 2, "a refused route changes nothing")
         // Back to inheriting.
-        await s.billing.clearRoute(try #require(s.billing.routeRows.first { $0.scope == "@eng-1" }))
-        #expect(s.billing.error(.models) == nil && s.billing.routeRows.map(\.target) == ["anthropic/claude-opus-5-5"])
+        let stale = try #require(s.billing.routeRows(g).first { $0.scope.text == "@eng-1" })
+        await s.billing.reload()
+        await s.billing.clearRoute(stale)
+        #expect(try s.w.store.routes(companyId: co).count == 2, "a row of an older read clears nothing")
+        await s.billing.clearRoute(try #require(s.billing.routeRows(g).first { $0.scope.text == "@eng-1" }))
+        #expect(s.billing.error(.models) == nil && s.billing.routeRows(g).map(\.target.text) == ["anthropic/claude-opus-5-5"])
         #expect(try s.w.store.routes(companyId: co) == [deep])
-        #expect(s.billing.agentRoutes[s.w.eng.id]?[2].target == BillingModel.runtimeDefault)
+        #expect(s.billing.agentRoutes(s.w.eng.id, gate: g)[2].target == BillingModel.runtimeDefault)
     }
 
     @Test func presetChangeNarrowsShownNumbers() async throws {
         let s = try await World.make()
+        let g = await s.gate()
         try s.w.store.setPacingPreset(.full)
         await s.billing.reload()
         #expect(s.billing.preset == .full)
-        #expect(s.billing.presets.map(\.name) == [.conservative, .standard, .full])
-        #expect(s.billing.presets.map(\.current) == [false, false, true])
-        #expect(s.billing.presets.map { $0.reminder != nil } == [false, false, true], "full shows the terms reminder")
+        #expect(s.billing.presets(g).map(\.name) == [.conservative, .standard, .full])
+        #expect(s.billing.presets(g).map(\.current) == [false, false, true])
+        #expect(s.billing.presets(g).map { $0.reminder != nil } == [false, false, true], "full shows the terms reminder")
+        #expect(BillingModel.fullReminder.text == PacingPreset.fullReminder)
         #expect(s.billing.currentLines.contains("  five-hour threshold: 97%, or the company mode's if lower (eco 70%, standard 85%, deep 90%, ultra 95%)")
                 || s.billing.currentLines.contains { $0.hasPrefix("  five-hour threshold: 97%") })
         #expect(!s.billing.currentLines.contains { $0.hasPrefix("  concurrent turns: 2") })
@@ -111,7 +125,7 @@ import Foundation
         #expect(s.billing.currentLines.contains { $0.hasPrefix("  concurrent turns: 2,") })
         #expect(s.billing.currentLines.contains { $0.hasPrefix("  five-hour threshold: 60%") })
         #expect(s.billing.currentLines.contains { $0.hasPrefix("  daily share: ") && $0 != "  daily share: none" })
-        #expect(s.billing.presets.map(\.current) == [true, false, false])
+        #expect(s.billing.presets(g).map(\.current) == [true, false, false])
     }
 
     /// X1-49: with no owner principal every write refuses with the generic text before any Store write (as Access's and
@@ -140,28 +154,31 @@ import Foundation
         #expect(settings.error == OwnerPrincipal.refusal && settings.message == nil)
     }
 
-    /// T18 re-review minors 1–2: the tick's reread reuses the gate's values (no vault read per tick); a secret change rereads
-    /// them; a write rereads Billing once, and the tick it forces does not read it again.
+    /// T18 re-review minor 2, Plan G: the model never reads the vault (the gate is the app's observed one); a write rereads
+    /// Billing once, and the tick it forces does not read it again. A secret stored through Settings redraws a refusal that
+    /// echoed it withheld at once (the observed gate), without a Billing read.
     @Test func tickRereadsWithoutReadingTheVault() async throws {
         let s = try await World.make()
         let co = s.w.company.id
-        let values = s.billing.valueReads
-        #expect(values >= 1, "the first read reads the values")
         s.billing.appeared()
         defer { s.billing.disappeared() }
         for _ in 0..<4 { await s.w.model.tick(forceSnapshot: true) }
-        #expect(s.billing.valueReads == values, "the tick never reads the vault")
         let reads = s.billing.reads
         await s.billing.setPreset(.standard)
         #expect(s.billing.error(.pacing) == nil)
         #expect(s.billing.reads == reads + 1, "one reread for one write: \(s.billing.reads - reads)")
-        #expect(s.billing.valueReads == values)
-        // A secret stored through Settings: the values are read again.
+        let value = "zq-live-" + String(repeating: "T4wP", count: 8)
+        await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "openai/\(value)")
+        let g1 = await s.gate()
+        #expect(s.billing.shownError(.models, gate: g1)?.text.contains(value) == true)
         s.w.model.ownerSecretVault = s.w.model.secretVault
         let settings = s.w.model.settings
         settings.companyId = co
-        #expect(await settings.addSecret(SecretsForm(name: "OPENAI_API_KEY", value: "zq-live-" + String(repeating: "T4wP", count: 8))))
-        #expect(s.billing.valueReads == values + 1)
+        #expect(await settings.addSecret(SecretsForm(name: "OPENAI_API_KEY", value: value)))
+        let after = s.billing.reads
+        let g2 = await s.gate()
+        #expect(s.billing.shownError(.models, gate: g2) == .withheldLine, "the stored value is withheld at once")
+        #expect(s.billing.reads == after)
     }
 
     /// T18 re-review minor 3: a store reopened after a restore keeps Billing's viewers, so the shown panels are still reread.
@@ -178,6 +195,7 @@ import Foundation
     /// write clears only its own; every probe record has its own row id (two of one model on one day included).
     @Test func errorsArePerPanelAndProbeRowsUnique() async throws {
         let s = try await World.make()
+        let g = await s.gate()
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "claude-sonnet")
         #expect(s.billing.error(.models) == "name a model as <provider>/<model>, e.g. anthropic/claude-sonnet-5-5")
         #expect(s.billing.error(.billing) == nil && s.billing.error(.pacing) == nil)
@@ -194,8 +212,8 @@ import Foundation
                                                      level: .agent, steps: [], declaredContext: nil, probedAt: Date()))
         }
         await s.billing.reload()
-        #expect(s.billing.probeRows.count == 2)
-        #expect(Set(s.billing.probeRows.map(\.id)).count == 2)
+        #expect(s.billing.probeRows(g).count == 2)
+        #expect(Set(s.billing.probeRows(g).map(\.id)).count == 2)
     }
 
     /// X1-48: Billing is read again when a setting changes (a secret stored through Settings: a refusal that echoed the now
@@ -206,24 +224,27 @@ import Foundation
         let co = s.w.company.id
         let value = "zq-live-" + String(repeating: "R8vK", count: 8)
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "openai/\(value)")
-        #expect(s.billing.error(.models)?.contains(value) == true, "not stored yet: the refusal is shown as written")
+        let g3 = await s.gate()
+        #expect(s.billing.shownError(.models, gate: g3)?.text.contains(value) == true, "not stored yet: the refusal is shown as written")
         s.w.model.ownerSecretVault = s.w.model.secretVault
         let settings = s.w.model.settings
         settings.companyId = co
         #expect(await settings.addSecret(SecretsForm(name: "OPENAI_API_KEY", value: value)))
-        #expect(s.billing.error(.models) == BillingModel.withheld, "stored now: the refusal is gated again")
+        let g4 = await s.gate()
+        #expect(s.billing.shownError(.models, gate: g4) == .withheldLine, "stored now: the refusal is withheld")
 
-        #expect(s.billing.spendRows.first { $0.provider == "anthropic" } == nil, "no caps and no spend yet: no row")
+        #expect(s.billing.rawSpendRows.first { $0.provider == "anthropic" } == nil, "no caps and no spend yet: no row")
         try s.w.store.recordCharge(GatewayCharge(companyId: co, turnId: "t1", itemId: nil, agentId: s.w.eng.id, provider: "anthropic",
                                                  model: "claude-opus-5-5", inputTokens: 10, outputTokens: 5, cacheReadTokens: 0,
                                                  cacheWriteTokens: 0, usd: 1.25, estimated: false, state: .settled, at: Date()))
         await s.w.model.tick(forceSnapshot: true)
-        #expect(s.billing.spendRows.first { $0.provider == "anthropic" } == nil, "not shown: not reread")
+        #expect(s.billing.rawSpendRows.first { $0.provider == "anthropic" } == nil, "not shown: not reread")
         s.billing.appeared()
         await s.w.model.tick(forceSnapshot: true)
-        let after = try #require(s.billing.spendRows.first { $0.provider == "anthropic" }?.today)
+        let after = try #require(s.billing.rawSpendRows.first { $0.provider == "anthropic" }?.today)
         #expect(after == "$1.25 today (no cap)", "\(after)")
-        #expect(s.w.model.budget == nil || s.w.model.budget?.providerSpend.first?.today == after)
+        let g5 = await s.gate()
+        #expect(s.w.model.budget == nil || s.w.model.budget?.shownProviderSpend(g5).first?.today.text == after)
         s.billing.disappeared()
         #expect(!s.billing.isShown)
     }
@@ -242,14 +263,15 @@ import Foundation
                                            host: "x.example.com", keySecret: nil, createdAt: Date()))
         _ = try s.w.store.hire(companyId: co, name: "lan-1", role: value, model: "sonnet")
         await s.billing.reload()
-        let row = try #require(s.billing.capRows.first { $0.providerId == value })
-        #expect(row.provider == BillingModel.withheld && row.id == value)
+        let g = await s.gate()
+        let row = try #require(s.billing.capRows(g).first { $0.id == EntityID(value) })
+        #expect(row.provider == .withheldLine)
         await s.billing.setCaps(provider: row.id, monthly: 30, daily: nil)
         #expect(s.billing.error(.billing) == nil)
         #expect(try s.w.store.providerCaps(companyId: co, provider: value) == ProviderCaps(monthlyUSD: 30, dailyUSD: 1.5))
-        let role = try #require(s.billing.roleChoices.first { $0.id == value })
-        #expect(role.label == BillingModel.withheld)
-        #expect(s.billing.roleChoices.contains { $0.id == "engineer" && $0.label == "engineer" })
+        let role = try #require(s.billing.roleChoices(g).first { $0.id == EntityID(value) })
+        #expect(role.shown == .withheldLine)
+        #expect(s.billing.roleChoices(g).contains { $0.id == EntityID("engineer") && $0.shown.text == "engineer" })
         await s.billing.setRoute(scope: .role, subject: role.id, modelClass: .deep, target: "anthropic/claude-opus-5-5")
         #expect(s.billing.error(.models) == nil)
         #expect(try s.w.store.routes(companyId: co).map(\.subject) == [value])
@@ -273,46 +295,41 @@ import Foundation
                                                  level: .unavailable,
                                                  steps: [ProbeStepResult(step: "streaming", passed: false, score: "0/1", detail: "401 for key \(key)")],
                                                  declaredContext: nil, probedAt: Date()))
-        // A route the store holds whose model is the key (priced, so stored): the raw route holds it, no public row does.
+        // A route the store holds whose model is the key (priced, so stored): the raw route holds it, no drawn row does.
         try s.w.store.setPriceRow(PriceRow(provider: "anthropic", model: key, inPerMTok: 1, outPerMTok: 2, setBy: "owner"))
         try s.w.store.setRoute(ModelRoute(companyId: co, scope: .company, subject: "", modelClass: "fast", provider: "anthropic", model: key))
         await s.billing.reload()
         await s.billing.setRoute(scope: .company, subject: "", modelClass: .deep, target: "openai/\(key)")
-        #expect(s.billing.error(.models) == BillingModel.withheld)
-        #expect(s.billing.capRows.first { $0.provider == "anthropic" }?.key == "set")
-        #expect(s.billing.capRows.first { $0.provider == "openai" }?.key == "not set")
-        #expect(s.billing.probeRows.first?.steps.first?.detail == BillingModel.withheld)
-        #expect(s.billing.routeRows.map(\.target) == [BillingModel.withheld])
-        #expect(s.billing.agentRoutes[s.w.eng.id]?.last?.target == BillingModel.withheld)
+        let g = await s.gate()
+        #expect(s.billing.shownError(.models, gate: g) == .withheldLine)
+        #expect(s.billing.capRows(g).first { $0.provider.text == "anthropic" }?.key.text == "Key set")
+        #expect(s.billing.capRows(g).first { $0.provider.text == "openai" }?.key.text == "Key not set")
+        #expect(s.billing.probeRows(g).first?.steps.first?.detail == .withheldLine)
+        #expect(s.billing.routeRows(g).map(\.target) == [.withheldLine])
+        #expect(s.billing.agentRoutes(s.w.eng.id, gate: g).last?.target == .withheldLine)
 
-        // The public surface, property by property.
+        // Everything a view can draw, projection by projection.
         let b = s.billing
-        let surface: [String: Any] = [
-            "mode": b.mode, "preset": b.preset, "errors": b.errors, "readError": b.readError as Any, "modeLine": b.modeLine,
-            "policyLine": b.policyLine, "capRows": b.capRows, "routeRows": b.routeRows, "probeRows": b.probeRows,
-            "agentRoutes": b.agentRoutes, "spendRows": b.spendRows, "presets": b.presets, "roleChoices": b.roleChoices,
-            "agentChoices": b.agentChoices, "companyId": b.companyId as Any,
+        let drawn: [String: Any] = [
+            "mode": b.mode, "preset": b.preset, "errors": Pane.allCases.map { b.shownError($0, gate: g) as Any }, "modeLine": b.modeLine(g),
+            "policyLine": b.policyLine(g), "capRows": b.capRows(g), "routeRows": b.routeRows(g), "probeRows": b.probeRows(g),
+            "agentRoutes": b.agentRoutes(s.w.eng.id, gate: g), "spendRows": s.w.model.budget?.shownProviderSpend(g) as Any,
+            "presets": b.presets(g), "roleChoices": b.roleChoices(g).map(\.shown), "agentChoices": b.agentChoices(g).map(\.shown),
         ]
-        let dump = surface.map { $0.key + "=" + Self.dump($0.value) }.joined(separator: "\n")
+        let dump = drawn.map { $0.key + "=" + Self.dump($0.value) }.joined(separator: "\n")
         #expect(!dump.isEmpty && dump.contains("claude-opus-5-5"), "the dump reads the model")
-        #expect(!dump.contains(key) && !dump.contains(String(key.suffix(24))), "no form of the key is on the public surface")
-        // Every stored property is a projection above or a known private one: a new one must be classified here.
-        let internals: Set<String> = ["store", "vault", "clock", "owner", "afterChange", "generation", "viewers", "$observationRegistrar", "rawRoutes",
-                                     "pendingErrors", "gateCache", "valueReads", "reads"]
-        let stored = Set(Mirror(reflecting: b).children.compactMap { $0.label.map { $0.hasPrefix("_") ? String($0.dropFirst()) : $0 } })
-        #expect(stored.subtracting(internals) == Set(surface.keys), "\(stored.subtracting(internals).symmetricDifference(Set(surface.keys)))")
-        // The rows carry no raw record.
+        #expect(!dump.contains(key) && !dump.contains(String(key.suffix(24))), "no form of the key is drawn")
+        // The drawn rows carry no raw record (an `EntityID` is identity only and never prints its text).
         func labels(_ v: Any) -> [String] { Mirror(reflecting: v).children.compactMap(\.label) }
-        #expect(labels(try #require(b.routeRows.first)) == ["id", "scope", "modelClass", "target"])
-        #expect(labels(try #require(b.probeRows.first)) == ["id", "target", "level", "steps", "date"])
-        #expect(labels(try #require(b.capRows.first)) == ["providerId", "provider", "key", "caps", "today", "month"])
-        // T18 re-review minor 5: the nested rows too.
-        #expect(labels(try #require(b.probeRows.first?.steps.first)) == ["text", "passed", "detail"])
-        #expect(labels(try #require(b.agentRoutes[s.w.eng.id]?.first)) == ["modelClass", "target", "scope", "probe"])
-        #expect(labels(try #require(b.presets.first)) == ["name", "lines", "current", "reminder"])
-        let spend = BudgetModel.ProviderSpendRow(provider: "p", today: "t", month: "m", closed: nil)
-        #expect(labels(b.spendRows.first ?? spend) == ["provider", "today", "month", "closed"])
+        #expect(labels(try #require(b.routeRows(g).first)) == ["id", "read", "scope", "modelClass", "target"])
+        #expect(labels(try #require(b.probeRows(g).first)) == ["id", "target", "level", "levelLabel", "steps", "date"])
+        #expect(labels(try #require(b.capRows(g).first)) == ["id", "provider", "key", "keySet", "caps", "today", "month"])
+        #expect(labels(try #require(b.probeRows(g).first?.steps.first)) == ["text", "passed", "detail"])
+        #expect(labels(try #require(b.agentRoutes(s.w.eng.id, gate: g).first)) == ["modelClass", "target", "scopeLine", "probedAgent"])
+        #expect(labels(try #require(b.presets(g).first)) == ["name", "lines", "current", "reminder"])
     }
+
+    typealias Pane = BillingModel.Pane
 
     /// Every value reachable from `value`'s stored properties, depth-first, except the store and the vault it reads through.
     static func dump(_ value: Any, depth: Int = 0) -> String {

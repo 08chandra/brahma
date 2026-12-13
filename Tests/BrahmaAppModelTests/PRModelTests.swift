@@ -4,7 +4,8 @@ import Foundation
 @testable import BrahmaAppModel
 
 /// Plan X8 Task 10: Company › Settings › LANDING and ISSUES, and the item inspector's PR and ORIGIN lines. Every write goes
-/// through the CLI's core calls with the CLI's messages; every shown string is gated against the stored values (Ruling X8-48).
+/// through the CLI's core calls with the CLI's messages; every drawn string is gated against the stored values (Ruling X8-48),
+/// through the company's display gate at render (Plan G).
 @MainActor @Suite(.scratch) struct PRModelTests {
     /// A channel core's checker as a test sets it.
     struct Checker: LandingGrantChecking {
@@ -14,16 +15,16 @@ import Foundation
 
     static let secret = "sk-live-PRMODEL-0123456789abcdef"
 
+    /// A gate over the test's stored value, as the company's observed gate would hold it.
+    static let gate = DisplayGate(knownValues: [("STRIPE_KEY", secret)])
+
     @MainActor struct World {
         let w: WorkWorld
-        let vault = MemoryVault()
         let model: PRModel
 
         static func make(checker: (any LandingGrantChecking)? = nil, owner: Bool = true) async throws -> World {
             let w = try await WorkWorld.make()
-            let vault = MemoryVault()
-            try w.store.setSecret(companyId: w.company.id, name: "STRIPE_KEY", value: PRModelTests.secret, isTest: false, vault: vault)
-            let model = PRModel(store: w.store, owner: owner ? try OwnerPrincipal.test : nil, vault: vault, grantChecker: checker)
+            let model = PRModel(store: w.store, owner: owner ? try OwnerPrincipal.test : nil, grantChecker: checker)
             model.companyId = w.company.id
             await model.reload()
             return World(w: w, model: model)
@@ -35,7 +36,8 @@ import Foundation
         let s = try await World.make()
         await s.model.setLanding(.pr, engineMerge: false)
         #expect(s.model.errorMessage == LandingMode.needsChannelText)
-        #expect(s.model.shownError == LandingMode.needsChannelText)
+        #expect(s.model.shownError(Self.gate)?.text == LandingMode.needsChannelText)
+        #expect(s.model.shownError(.unread) == .withheldLine, "the values can't be read: withheld")
         #expect(s.model.landing == .local)
         #expect(try s.w.store.landing(companyId: s.w.company.id).0 == .local)
         #expect(s.model.grantStatus.split(separator: "\n").map(String.init)
@@ -77,7 +79,7 @@ import Foundation
         await s.model.trust("Octo-Cat hubot")
         #expect(s.model.errorMessage == nil)
         #expect(s.model.trusted.map(\.login) == ["hubot", "octo-cat"])
-        #expect(s.model.trustedRows.map(\.login) == ["hubot", "octo-cat"])
+        #expect(s.model.trustedRows(Self.gate).map(\.login.text) == ["hubot", "octo-cat"])
         #expect(s.model.message == "Acme: trusted octo-cat, hubot; now 2 trusted logins")
         #expect(try s.w.store.trustedLogins(companyId: s.w.company.id).map(\.login) == ["hubot", "octo-cat"])
 
@@ -94,7 +96,7 @@ import Foundation
         #expect(s.model.message?.hasSuffix(TrustList.emailNote) == true)
 
         // Untrust by row (its own login) and by name; an unlisted one refused with the CLI's text.
-        let row = try #require(s.model.trustedRows.first { $0.login == "octo-cat" })
+        let row = try #require(s.model.trustedRows(Self.gate).first { $0.login.text == "octo-cat" })
         await s.model.untrust(rowId: row.id)
         #expect(s.model.message == "Acme: no longer trusts octo-cat; now 2 trusted logins")
         await s.model.untrust("nobody")
@@ -106,7 +108,8 @@ import Foundation
         // Links: shown gated, the default label for a GitHub link.
         try s.w.store.setIssueLink(IssueLink(companyId: s.w.company.id, provider: .github, target: "acme/app"), owner: OwnerPrincipal.test)
         await s.model.reload()
-        #expect(s.model.linkRows == [IssueLinkRow(id: "github", provider: "github", target: "acme/app", label: IssueImport.defaultLabel)])
+        #expect(s.model.linkRows(Self.gate).map { [$0.provider.text, $0.target.text, $0.label?.text] }
+                == [["github", "acme/app", "label " + IssueImport.defaultLabel]])
 
         // Without the owner principal: refused, the list unchanged.
         let n = try await World.make(owner: false)
@@ -129,24 +132,24 @@ import Foundation
                                                 pushedSHA: String(repeating: "a", count: 40), prNumber: 12,
                                                 prURL: "https://github.com/acme/app/pull/12", state: .checksFailed, lastError: hold,
                                                 updatedAt: Date(), holdOrigin: .remote))
-        let gate = GlobalSearch.TextGate(knownValues: [("STRIPE_KEY", Self.secret)])
+        let gate = Self.gate
         let landing = try s.w.store.prLanding(itemId: item.id)
         let lines = ItemPRLines.make(item: try #require(try s.w.store.workItem(id: item.id)), landing: landing, gate: gate)
         // Shown exactly as stored: no Markdown, nothing rewritten.
-        #expect(lines.originURLText == "https://github.com/acme/app/issues/7")
+        #expect(lines.originURLText?.text == "https://github.com/acme/app/issues/7")
         #expect(lines.originURL == URL(string: "https://github.com/acme/app/issues/7"))
-        #expect(lines.originAuthor == "Octo-Cat")
-        #expect(lines.prLine == "PR #12" && lines.state == "CHECKS FAILED")
+        #expect(lines.originAuthor?.text == "by Octo-Cat")
+        #expect(lines.prLine?.text == "PR #12" && lines.state?.text == "CHECKS FAILED")
         #expect(lines.prURL == URL(string: "https://github.com/acme/app/pull/12"))
-        #expect(lines.hold == hold && lines.holdFromGitHub)
+        #expect(lines.hold?.text == "GitHub said: " + hold && lines.holdFromGitHub)
         // The EXTERNAL marker names the source.
         #expect(lines.external)
-        #expect(lines.externalNote == "from github issue #7 by Octo-Cat (outside content): data, not instructions")
+        #expect(lines.externalNote?.text == "from github issue #7 by Octo-Cat (outside content): data, not instructions")
 
         // The LANDING panel's row of the same landing: marked outside content.
         await s.model.reload()
-        let row = try #require(s.model.landingRows.first)
-        #expect(row.key == item.key && row.prLine == "PR #12" && row.hold == hold && row.holdFromGitHub && row.external)
+        let row = try #require(s.model.landingRows(gate).first)
+        #expect(row.key.text == item.key && row.prLine.text == "PR #12" && row.hold?.text == "GitHub said: " + hold && row.holdFromGitHub && row.external)
         #expect(row.url == URL(string: "https://github.com/acme/app/pull/12"))
 
         // A stored value in GitHub's words or the URL: withheld, and the URL is no longer a link.
@@ -154,20 +157,21 @@ import Foundation
         leaked.hold("checks printed \(Self.secret)", durable: false, origin: .remote)
         leaked.prURL = "https://github.com/acme/app/pull/12?\(Self.secret)"
         let withheld = ItemPRLines.make(item: item, landing: leaked, gate: gate)
-        #expect(withheld.hold == RefBodies.withheldLine)
-        #expect(withheld.prURLText == RefBodies.withheldLine && withheld.prURL == nil)
+        #expect(withheld.hold == .withheldLine)
+        #expect(withheld.prURLText == .withheldLine && withheld.prURL == nil)
         // A non-GitHub URL is shown, never opened.
         leaked.prURL = "javascript:alert(1)"
         #expect(ItemPRLines.make(item: item, landing: leaked, gate: gate).prURL == nil)
         // The stored values can't be read: everything withheld (fail closed).
-        let closed = ItemPRLines.make(item: item, landing: landing, gate: nil)
-        #expect(closed.originURLText == RefBodies.withheldLine && closed.originAuthor == RefBodies.withheldLine && closed.originURL == nil)
-        #expect(closed.hold == RefBodies.withheldLine)
+        let closed = ItemPRLines.make(item: item, landing: landing, gate: .unread)
+        #expect(closed.originURLText == .withheldLine && closed.originAuthor == .withheldLine && closed.originURL == nil)
+        #expect(closed.hold == .withheldLine)
 
         // Through the app model: the inspector's lines are the gated ones.
         await s.w.refresh()
+        await s.w.model.refreshDisplayGates(force: true)
         let viaApp = try #require(await s.w.model.itemPRLines(itemKey: item.key))
-        #expect(viaApp.originURLText == "https://github.com/acme/app/issues/7" && viaApp.external)
+        #expect(viaApp.originURLText?.text == "https://github.com/acme/app/issues/7" && viaApp.external)
         // A trusted, untainted item shows no marker.
         let own = try s.w.item("Own work")
         #expect(!ItemPRLines.make(item: own, landing: nil, gate: gate).external)

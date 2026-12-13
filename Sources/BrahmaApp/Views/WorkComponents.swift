@@ -22,22 +22,25 @@ struct ItemStatusChip: View {
     let status: WorkItemStatus
 
     var body: some View {
-        StatusChip(label: status.title, color: status.chipColor)
+        StatusChip(label: status.shownTitle, color: status.chipColor)
     }
 }
 
 /// A `warning` chip: review flags, over-budget, ahead-of-pace, "changed since proposed", reserved matters, "unconfirmed".
 struct WarningChip: View {
-    let label: String
+    let label: ThemeText
+
+    init(label: Shown) { self.label = .shown(label) }
+    init(label: StaticString) { self.label = ThemeText(label) }
 
     var body: some View {
-        StatusChip(label: label, color: BrahmaTheme.warning)
+        StatusChip(themeLabel: label, color: BrahmaTheme.warning)
     }
 }
 
 /// An engine-hold style `danger` chip.
 struct DangerChip: View {
-    let label: String
+    let label: StaticString
 
     var body: some View {
         StatusChip(label: label, color: BrahmaTheme.danger)
@@ -46,13 +49,20 @@ struct DangerChip: View {
 
 /// Mono block for check output and other tails; selectable, never interpreted.
 struct MonoBlock: View {
-    let text: String
+    let text: ThemeText
     var maxHeight: CGFloat = 120
+
+    init(text: Shown, maxHeight: CGFloat = 120) { self.text = .shown(text); self.maxHeight = maxHeight }
+
+    init(text: StaticString, maxHeight: CGFloat = 120) { self.text = ThemeText(text); self.maxHeight = maxHeight }
 
     var body: some View {
         ScrollView {
-            // Re-review 2, I-D: hidden and bidi characters as visible markers (deploy commands, alert details, plans).
-            RefStyle.marked(text, color: BrahmaTheme.text1)
+            // Re-review 2, I-D: hidden and bidi characters as visible markers (deploy commands, alert details, plans). A
+            // `Shown` is already marked by its gate.
+            Group {
+                if case .shown(let shown) = text { RefStyle.marked(shown, color: BrahmaTheme.text1) } else { text.text().foregroundStyle(BrahmaTheme.text1) }
+            }
                 .font(BrahmaTheme.monoSmall)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,6 +71,16 @@ struct MonoBlock: View {
         .frame(maxHeight: maxHeight)
         .background(BrahmaTheme.bg0)
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
+    }
+}
+
+/// Plan G6: the color of a check line's tone (`CheckTone`, never read off the drawn text).
+func checkColor(_ tone: CheckTone) -> Color {
+    switch tone {
+    case .danger: BrahmaTheme.danger
+    case .warning: BrahmaTheme.warning
+    case .success: BrahmaTheme.success
+    case .neutral: BrahmaTheme.text1
     }
 }
 

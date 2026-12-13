@@ -8,6 +8,8 @@ struct Composer: View {
     @Bindable var chat: ChatModel
     /// Plan C C7a: the app, for "Request a file" in an agent DM (nil: no Collab menu).
     var model: AppModel? = nil
+    /// Plan G12a: the company's gate (from the window's root), for the send refusal.
+    @Environment(\.displayGate) private var gate
     @FocusState private var focused: Bool
     @State private var requestingFile = false
 
@@ -19,18 +21,18 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let reason = chat.readOnlyReason {
-                Text(verbatim: reason.uppercased())
+            if let reason = chat.shownReadOnlyReason {
+                GatedText(reason)
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text2)
                     .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
             } else {
-                let suggestions = chat.mentionSuggestions
+                let suggestions = chat.shownMentionSuggestions
                 if !suggestions.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(suggestions.enumerated()), id: \.element) { index, handle in
-                            Button { chat.acceptMention(handle) } label: {
-                                Text(verbatim: "@" + handle)
+                        ForEach(Array(suggestions.enumerated()), id: \.element.handle) { index, choice in
+                            Button { chat.acceptMention(choice.handle) } label: {
+                                GatedText(choice.shown)
                                     .font(BrahmaTheme.mono)
                                     .foregroundStyle(index == 0 ? BrahmaTheme.text0 : BrahmaTheme.text1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,24 +46,24 @@ struct Composer: View {
                     .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
                 }
                 if let drops = chat.drops, !drops.pending.isEmpty { PendingDropChips(model: drops) }
-                if let replyTo = chat.replyTo {
+                if chat.isReplying {
                     // Plan C C7a: the next send replies in this thread.
                     HStack(spacing: BrahmaTheme.spaceS) {
                         Text(verbatim: "REPLYING IN THREAD").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.accent)
                         if let model {
-                            Button("Open thread") { RefActions.replyInThread(model: model, messageId: replyTo) }.buttonStyle(.plain)
+                            Button("Open thread") { Task { await model.openReplyThread(chat) } }.buttonStyle(.plain)
                                 .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1)
                         }
-                        Button { chat.replyTo = nil } label: {
+                        Button { chat.cancelReply() } label: {
                             Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text("Stop replying in the thread"))
+                        .accessibilityLabel("Stop replying in the thread")
                     }
                 }
                 HStack(alignment: .bottom, spacing: BrahmaTheme.spaceS) {
                     attachMenu
-                    TextField(text: $chat.draft, prompt: Text(verbatim: chat.placeholder), axis: .vertical) { EmptyView() }
+                    TextField(text: $chat.draft, prompt: Text(shown: chat.shownPlaceholder), axis: .vertical) { EmptyView() }
                     .lineLimit(1...6)
                     .focused($focused)
                     .brahmaField(focused: focused)
@@ -74,26 +76,24 @@ struct Composer: View {
                         return .handled
                     }
                     .onKeyPress(.tab) {
-                        guard let first = chat.mentionSuggestions.first else { return .ignored }
-                        chat.acceptMention(first)
-                        return .handled
+                        chat.acceptFirstMention() ? .handled : .ignored
                     }
                 }
-                Text(verbatim: chat.drops == nil ? "↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE"
-                                                 : "↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE · DROP FILES · ⌘V IMAGE")
+                Text(shown: chat.drops == nil ? .engine("↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE")
+                                              : .engine("↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE · DROP FILES · ⌘V IMAGE"))
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text2)
                     .accessibilityHidden(true)
             }
-            if let error = chat.sendError {
-                Text(verbatim: error).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+            if let error = chat.shownSendError(gate) {
+                Text(shown: error).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
             }
         }
         .padding(.horizontal, BrahmaTheme.spaceL)
         .padding(.vertical, BrahmaTheme.spaceS)
         .background(BrahmaTheme.bg1)
-        .resourceDrops(chat.drops, enabled: chat.readOnlyReason == nil) { Task { await chat.send() } }
-        .modifier(PasteImageMonitor(active: focused && chat.drops != nil && chat.readOnlyReason == nil) { png in
+        .resourceDrops(chat.drops, enabled: !chat.isReadOnly) { Task { await chat.send() } }
+        .modifier(PasteImageMonitor(active: focused && chat.drops != nil && !chat.isReadOnly) { png in
             guard let drops = chat.drops else { return }
             Task { await drops.addPasteboardImage(png) }
         })
@@ -121,7 +121,7 @@ struct Composer: View {
                     }
                 }
                 if model != nil, let dmHandle {
-                    Button("Request a file from @\(dmHandle)…") { requestingFile = true }
+                    Button(shown: gate.line("Request a file from @\(dmHandle)…")) { requestingFile = true }
                 }
             } label: {
                 Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(BrahmaTheme.text1)

@@ -5,8 +5,8 @@ import BrahmaAppModel
 /// `MapTeamCard`; `Text(verbatim:)` throughout.
 struct MapTeamCardView: View {
     static let width: CGFloat = 260
-    let card: MapTeamCard
-    let onSelect: (String) -> Void
+    let card: ShownMapTeamCard
+    let onSelect: (EntityID) -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -20,11 +20,11 @@ struct MapTeamCardView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Close")
-                .accessibilityLabel(Text("Close team card"))
+                .accessibilityLabel("Close team card")
             }
             HStack(spacing: 6) {
                 CapsLabel("Lead")
-                Text(verbatim: card.lead).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                GatedText(card.lead).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
             }
             CountChips(counts: card.counts)
             Hairline()
@@ -34,14 +34,14 @@ struct MapTeamCardView: View {
                         Button { onSelect(member.id) } label: {
                             HStack(spacing: 6) {
                                 Circle().fill(BrahmaTheme.statusColor(for: member.state)).frame(width: 6, height: 6)
-                                Text(verbatim: member.handle).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                                GatedText(member.handle).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                                 Spacer(minLength: 4)
-                                Text(verbatim: member.label).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                                GatedText(member.label).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                             }
                             .tableRow(index: index, height: BrahmaTheme.denseRowHeight)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: member.handle + ", " + member.label))
+                        .accessibilityLabel(shown: member.accessibility)
                     }
                 }
             }
@@ -49,7 +49,7 @@ struct MapTeamCardView: View {
             .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 CapsLabel("Vacancies")
-                MonoChip(text: "\(card.vacancies)", color: card.vacancies > 0 ? BrahmaTheme.warning : BrahmaTheme.text1)
+                MonoChip(text: card.vacancies, color: card.hasVacancies ? BrahmaTheme.warning : BrahmaTheme.text1)
             }
         }
         .padding(BrahmaTheme.spaceS)

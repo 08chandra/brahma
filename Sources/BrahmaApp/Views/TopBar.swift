@@ -29,7 +29,7 @@ struct TopBar: View {
             Button("Stop everything", role: .destructive) { Task { await model.stopEverything() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(verbatim: EmergencyStop.confirmText)
+            Text(shown: EngineLabels.stopConfirm)
         }
         .alert("Switch to Auto?", isPresented: $confirmAuto) {
             Button("Switch") { Task { await model.setAutonomy(.auto) } }
@@ -42,22 +42,22 @@ struct TopBar: View {
     /// STOP EVERYTHING (Task 7c), confirmed first; hidden while the stop holds (the banner offers Resume).
     @ViewBuilder private var stopButton: some View {
         if !model.isStopped {
-            Button { confirmStop = true } label: { Label(EmergencyStop.buttonTitle, systemImage: "stop.fill") }
+            Button { confirmStop = true } label: { Label(shown: EngineLabels.stopButton, systemImage: "stop.fill") }
                 .buttonStyle(.brahmaDanger)
                 .fixedSize()
-                .help(EmergencyStop.confirmText)
+                .help(shown: EngineLabels.stopConfirm)
         }
     }
 
     private var primaryRow: some View {
         HStack(spacing: BrahmaTheme.spaceL) {
-            Text(verbatim: model.selectedCompany?.company.name ?? "Brahma")
+            GatedText(model.shownCompanyName)
                 .font(BrahmaTheme.companyTitle)
                 .foregroundStyle(BrahmaTheme.text0)
                 .lineLimit(1)
                 .layoutPriority(1)
             if let summary = model.selectedCompany {
-                Segmented(options: [(UsageMode.low, "Low"), (.balanced, "Balanced"), (.max, "Max")],
+                Segmented(options: [(UsageMode.low, "Low" as StaticString), (.balanced, "Balanced"), (.max, "Max")],
                           selection: summary.company.usageMode, label: "Usage mode") { mode in
                     Task { await model.setUsageMode(mode) }
                 }
@@ -65,8 +65,8 @@ struct TopBar: View {
                 if model.fullAccess {
                     Button { model.select(.companySettings) } label: { DangerChip(label: "Full access") }
                         .buttonStyle(.plain)
-                        .help(SettingsModel.fullWarning)
-                        .accessibilityLabel(Text(verbatim: "Full access: " + SettingsModel.fullWarning))
+                        .help(shown: EngineLabels.fullWarning)
+                        .accessibilityLabel(shown: EngineLabels.fullAccessLabel)
                 }
                 Spacer(minLength: BrahmaTheme.spaceM)
                 searchField
@@ -76,13 +76,13 @@ struct TopBar: View {
                 }
                 .buttonStyle(.plain)
                 .help("Auto-merge and budget")
-                .accessibilityLabel(Text("Auto-merge and budget"))
+                .accessibilityLabel("Auto-merge and budget")
                 .popover(isPresented: $showSettings, arrowEdge: .bottom) { CompanySettingsPopover(model: model) }
                 let running = summary.company.status == .running
                 Button {
                     Task { await model.setCompanyRunning(!running, companyId: summary.id) }
                 } label: {
-                    Label(running ? "Pause company" : "Run company", systemImage: running ? "pause.fill" : "play.fill")
+                    if running { Label("Pause company", systemImage: "pause.fill") } else { Label("Run company", systemImage: "play.fill") }
                 }
                 .buttonStyle(BrahmaButtonStyle(primary: !running))
                 .fixedSize()
@@ -99,26 +99,26 @@ struct TopBar: View {
 
     private func contextRow(_ summary: CompanySummary) -> some View {
         HStack(spacing: BrahmaTheme.spaceL) {
-            Text(verbatim: model.sprintLine ?? "No active sprint")
+            GatedText(model.shownSprintLine ?? .engine("No active sprint"))
                 .font(BrahmaTheme.monoSmall)
-                .foregroundStyle(model.sprintLine == nil ? BrahmaTheme.text2 : BrahmaTheme.text1)
+                .foregroundStyle(model.shownSprintLine == nil ? BrahmaTheme.text2 : BrahmaTheme.text1)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .layoutPriority(-1)
             HStack(spacing: BrahmaTheme.spaceS) {
                 CapsLabel("Autonomy")
-                Segmented(options: [(AutonomyPreset.everything, "Everything"), (.important, "Important"), (.auto, "Auto")],
+                Segmented(options: [(AutonomyPreset.everything, "Everything" as StaticString), (.important, "Important"), (.auto, "Auto")],
                           selection: model.autonomy, label: "Autonomy") { preset in
                     if preset == .auto { confirmAuto = true } else { Task { await model.setAutonomy(preset) } }
                 }
-                .help(model.autonomy.title)
+                .help(shown: model.autonomy.shownTitle)
             }
             Spacer(minLength: BrahmaTheme.spaceM)
-            if let why = model.stallLine { whyChip(why) }
+            if let why = model.shownStallLine { whyChip(why) }
             usage
-            if let pace = model.paceLine {
+            if let pace = model.shownPaceLine {
                 let ahead = model.work.pace.map { $0.state == .ahead || $0.state == .closed } ?? false
-                Text(verbatim: pace.uppercased())
+                GatedText(pace)
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(ahead ? BrahmaTheme.warning : BrahmaTheme.text1)
                     .lineLimit(1)
@@ -132,11 +132,11 @@ struct TopBar: View {
     }
 
     /// `WHY: <first reason>`; the popover lists them all.
-    private func whyChip(_ why: String) -> some View {
+    private func whyChip(_ why: Shown) -> some View {
         Button { showWhy = true } label: {
             HStack(spacing: 5) {
                 Image(systemName: "questionmark.circle.fill").font(.system(size: 10))
-                Text(verbatim: "WHY: " + why).font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking).lineLimit(1)
+                (Text(verbatim: "WHY: ") + Text(shown: why)).font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking).lineLimit(1)
             }
             .foregroundStyle(BrahmaTheme.warning)
             .padding(.horizontal, 6)
@@ -147,8 +147,8 @@ struct TopBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: "Why nothing is running: " + why))
-        .popover(isPresented: $showWhy, arrowEdge: .bottom) { WhyPopover(reasons: model.work.stall.reasons) }
+        .accessibilityLabel("Why nothing is running: ", shown: why)
+        .popover(isPresented: $showWhy, arrowEdge: .bottom) { WhyPopover(reasons: model.shownStallReasons) }
     }
 
     private var searchField: some View {
@@ -158,7 +158,7 @@ struct TopBar: View {
                 .textFieldStyle(.plain)
                 .font(BrahmaTheme.body)
                 .foregroundStyle(BrahmaTheme.text0)
-                .accessibilityLabel(Text("Search messages"))
+                .accessibilityLabel("Search messages")
         }
         .padding(.horizontal, 7)
         .frame(width: 160, height: 22)
@@ -167,23 +167,23 @@ struct TopBar: View {
     }
 
     @ViewBuilder private var usage: some View {
-        if let gate = model.usageGateLine {
+        if let gate = model.shownUsageGateLine {
             HStack(spacing: 5) {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
-                Text(verbatim: gate.uppercased()).font(BrahmaTheme.monoSmall).lineLimit(1)
+                GatedText(gate).font(BrahmaTheme.monoSmall).lineLimit(1)
             }
             .foregroundStyle(BrahmaTheme.warning)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: gate))
+            .accessibilityLabel(shown: gate)
         } else {
-            UsageMeter(info: model.snapshot.usage, timeZone: model.ownerTimeZone, accessibilityText: model.usageLine)
+            UsageMeter(info: model.snapshot.usage, timeZone: model.ownerTimeZone, accessibilityText: model.shownUsageLine)
         }
     }
 }
 
 /// Every reason nothing is running, as the engine reports them (derived from agent text, so shown verbatim).
 private struct WhyPopover: View {
-    let reasons: [String]
+    let reasons: [Shown]
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
@@ -191,7 +191,7 @@ private struct WhyPopover: View {
             ForEach(Array(reasons.enumerated()), id: \.offset) { _, reason in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2)
-                    Text(verbatim: reason).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
+                    GatedText(reason).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -218,11 +218,11 @@ private struct CompanySettingsPopover: View {
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
             Hairline()
             CapsLabel("Budget by mode")
-            Text(verbatim: model.modeBreakdownLine ?? "No spend recorded this week.")
+            GatedText(model.shownModeBreakdownLine ?? .engine("No spend recorded this week."))
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).fixedSize(horizontal: false, vertical: true)
-            if let ultra = model.ultraAllowanceLine {
+            if let ultra = model.shownUltraAllowanceLine {
                 CapsLabel("Advanced")
-                Text(verbatim: ultra)
+                GatedText(ultra)
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
             }
         }

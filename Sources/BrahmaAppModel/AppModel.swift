@@ -11,17 +11,37 @@ public final class AppModel {
     public private(set) var snapshot: Snapshot = .empty
     public private(set) var loaded = false
     public private(set) var activity: [ActivityEvent] = []
-    public private(set) var selectedCompanyId: String?
+    private(set) var selectedCompanyId: String?
     public private(set) var sidebarSelection: SidebarItem = .missionControl
     /// The open channel or DM, nil for every other sidebar selection.
     public private(set) var chat: ChatModel?
-    public var selectedAgentId: String?
+    var selectedAgentId: String?
     public var presentedSheet: AppSheet?
-    public var errorMessage: String?
-    /// A standing startup warning (e.g. the dev/demo owner-key store is in use), shown above the detail pane.
-    public var startupNotice: String?
-    /// Shown while this process cannot read every secret (agents are paused): "Load secrets" asks the owner (`loadSecrets`).
-    public internal(set) var secretsBanner: String?
+    /// The last error, raw (Plan G11: drawn only as `shownError`, gated against every company's values).
+    var errorMessage: String?
+    /// A standing startup warning (e.g. the dev/demo owner-key store is in use), shown above the detail pane (raw; drawn as
+    /// `shownStartupNotice`).
+    var startupNotice: String?
+    /// Shown while this process cannot read every secret (agents are paused), or (Plan G2, owner decision 2) while a company's
+    /// stored values can't be read for display: "Load secrets" asks the owner (`loadSecrets`). Drawn as `shownSecretsBanner`.
+    internal(set) var secretsBanner: String?
+    /// Plan G11: the app-wide gate (`appWideGate`), cached on the companies' gate tokens.
+    @ObservationIgnored var appWideGateCache: (key: String, gate: DisplayGate)?
+    /// Plan G2 (spec §6.4): each company's display gate (`displayGate(for:)`), observed: a change redraws every screen.
+    public internal(set) var displayGates: [String: DisplayGate] = [:]
+    /// The `Store.secretsVersion()` the gates were built at.
+    @ObservationIgnored var displayGateVersion: String?
+    @ObservationIgnored var displayGateGeneration = 0
+    /// The generation of the read last published (`refreshDisplayGates`).
+    @ObservationIgnored var displayGatePublishedGeneration = 0
+    /// G fix round 1: when an unread company's values are read again (`refreshDisplayGates`), and the current backoff.
+    @ObservationIgnored var displayGateRetryAt: Date?
+    @ObservationIgnored var displayGateRetryDelay: TimeInterval = 0
+    /// Plan G6 (spec §9): the backlog's and the merge queue's projections, one memo slot each.
+    @ObservationIgnored let backlogMemo = ShownRowMemo<ShownItemRow>()
+    @ObservationIgnored let mergeMemo = ShownMemo<[ShownMergeRow]>()
+    /// Ruling G-R (a): `displayGates` as last published, for code off the main actor (`makeCardMaker`).
+    @ObservationIgnored let displayGateBox = DisplayGateBox()
     /// The interactive secret store for the owner's Load secrets action, Company › Settings › Secrets and the phone-alert
     /// credentials (set by the app; nil in tests unless given).
     @ObservationIgnored public var ownerSecretVault: (any SecretVault)? {
@@ -35,16 +55,17 @@ public final class AppModel {
     /// Plan S Task S7c (B17): the owner's hold on claude updates (the menu's "Hold claude updates for agents") and the
     /// tested/installed line under it (`ClaudeBuildHold`); refreshed every tick.
     public internal(set) var holdClaudeUpdates = false
-    public internal(set) var claudeBuildLine: String?
+    /// Raw (it carries the installed CLI's `--version` output): drawn only as `shownClaudeBuildLine`.
+    var claudeBuildLine: String?
     /// The installed CLI's `--version`, per build (`cliKey`): asked again only when the build changes.
     @ObservationIgnored var claudeVersionCache: (cliKey: String, version: String?)?
     public var activityFilter: ActivityFilter = .all
     /// The item open in the backlog's detail pane (`item:<KEY>`).
-    public var selectedItemKey: String?
+    var selectedItemKey: String?
     /// Backlog: also list Done items.
     public var showDoneItems = false
     /// Board: only this sprint's items; nil shows them all.
-    public var boardSprintId: String?
+    var boardSprintId: String?
     public private(set) var search: SearchModel
     /// Settings › Backups.
     public private(set) var backups: BackupsModel
@@ -61,11 +82,11 @@ public final class AppModel {
     /// Inbox › Digest.
     public private(set) var digest: DigestModel
     /// The message to scroll to and tint after opening a search hit; the chat view clears it after 2 s.
-    public var highlightedMessageId: String?
+    var highlightedMessageId: String?
     /// The preview pane's tab (a `PreviewTabID`); nil or an unknown id shows the default tab.
-    public var selectedPreviewTab: String?
+    var selectedPreviewTab: String?
     /// The artifact the ARTIFACTS tab shows (`selectArtifact`); nil or a deleted one shows the newest.
-    public var selectedArtifactId: String?
+    var selectedArtifactId: String?
     /// Artifact id → the owner's "PHONE FRAME" choice for a video (Plan 4a); unset keeps `VideoLayout`'s detection. Per company.
     public var phoneFrameOverride: [String: Bool] = [:]
     /// Artifact ids whose page the owner let run scripts ("Enable scripts for this artifact", `setArtifactScripts`): an agent's,
@@ -74,9 +95,12 @@ public final class AppModel {
     public internal(set) var scriptEnabledArtifacts: Set<String> = []
     /// An artifact older than the snapshot's newest ones, opened by `artifact:AR-n` (`openArtifact(number:)`); per company.
     var pinnedArtifact: PinnedArtifact?
+    /// Plan G4: the ARTIFACTS tab's one rendered body and its key (`artifactBody`), and the request counter that keeps the latest.
+    @ObservationIgnored var artifactBodyMemo: (key: ArtifactMemoKey, body: RefBody)?
+    @ObservationIgnored var artifactBodyGeneration = 0
     /// Shown in the ARTIFACTS tab beside the list (never in its place): the pinned artifact was deleted outside the app
     /// (`checkPinnedArtifact`). Cleared by the next artifact pick, tab pick or a refresh that has something selected.
-    public internal(set) var artifactNotice: String?
+    var artifactNotice: String?
     /// Bumped by every artifact selection, so a lookup result that lands after the owner picked something else is dropped.
     @ObservationIgnored var artifactSelectionGeneration = 0
     /// Surface id → the parsed OpenAPI copy of a running backend (`refreshOpenAPI`, through `RendererCaps.parse`).
@@ -85,19 +109,19 @@ public final class AppModel {
     /// tests inject one on a manual clock.
     @ObservationIgnored var openAPIParser: @Sendable (OpenAPICopy) async throws -> [OpenAPIOperation]? = AppModel.defaultOpenAPIParser
     /// The agent whose turn stream some view observes (`observeTurnStream`); loaded off-main per tick only while set.
-    public internal(set) var turnStreamAgentId: String?
+    var turnStreamAgentId: String?
     var turnStreamCache: TurnStreamCache?
     /// The ask a notification banner pointed at (set by `ask:<id>`); the Inbox calls it out.
-    public var highlightedAskId: String?
+    var highlightedAskId: String?
     /// The release a launch target selected (`release:<ref>`); Work › Releases opens its inspector until the owner picks a row.
-    public var selectedReleaseRef: String?
+    var selectedReleaseRef: String?
     /// The secret store this app was booted with (`Booted.secretVault`; a `MemoryVault` in tests): resource drops scan against
     /// its values (`Store.knownSecretValues`) and store a dropped file as a secret through it.
     public let secretVault: any SecretVault
     /// Where the resource drops keep the owner's advisory acknowledgments (`advisoryAck.<companyId>`): `.standard` in the app.
     @ObservationIgnored public var dropDefaults: UserDefaults = .standard
     /// The resource the owner confirmed purging in the library's dialog (`purge(resource:)` refuses any other).
-    public var confirmPurge: String?
+    var confirmPurge: String?
     /// Work › Handbook of the selected company (`ensureHandbook()` makes it; dropped when the company or store changes).
     public internal(set) var handbook: HandbookModel?
     /// Work › Budget › STORAGE (`ensureStorage()` makes it; it follows the selected company and keeps its per-company cache).
@@ -197,7 +221,7 @@ public final class AppModel {
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
         self.settings = SettingsModel(store: store, owner: owner)
-        self.billing = BillingModel(store: store, secretVault: secretVault, owner: owner, clock: clock)
+        self.billing = BillingModel(store: store, owner: owner, clock: clock)
         self.pr = PRModel(store: store)
         self.digest = DigestModel(store: store, secretVault: secretVault)
         self.showBar = ShowBarModel(backend: .empty)
@@ -222,16 +246,20 @@ public final class AppModel {
         settings.vault = ownerSecretVault
         pr.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
         pr.owner = owner
-        pr.vault = secretVault
         access.companyId = selectedCompanyId
         settings.companyId = selectedCompanyId
         billing.companyId = selectedCompanyId
         pr.companyId = selectedCompanyId
         digest.companyId = selectedCompanyId
+        // Plan G2: the digest is drawn through the selected company's observed gate.
+        digest.useGate({ [weak self] in self?.displayGate(for: self?.digest.companyId) ?? .unread },
+                       refresh: { [weak self] in await self?.refreshDisplayGates() })
+        // Ruling G-R (a): search gates its memory groups through the company's display gate, fresh.
+        search.useGate { [weak self] companyId in await self?.freshDisplayGate(for: companyId) ?? .unread }
     }
 
     public var selectedCompany: CompanySummary? {
-        snapshot.companies.first { $0.id == selectedCompanyId }
+        snapshot.companies.first { $0.id.raw == selectedCompanyId }
     }
 
     public var sidebar: SidebarSections {
@@ -252,14 +280,14 @@ public final class AppModel {
     /// The owner's time zone, read with the last snapshot (every calendar-facing string uses it).
     public var ownerTimeZone: TimeZone { snapshot.work.timeZone }
 
-    public var usageLine: String {
+    var usageLine: String {
         var line = UsageText.line(snapshot.usage, now: clock(), timeZone: ownerTimeZone)
         if let pace = UsageText.pace(snapshot.work.pace) { line += " · " + pace }
         line += " · pacing \(snapshot.work.pacing.name.rawValue)"
         return line
     }
 
-    public var usageGateLine: String? {
+    var usageGateLine: String? {
         guard let mode = selectedCompany?.company.usageMode else { return nil }
         return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone, preset: snapshot.work.pacing,
                                   reserve: snapshot.work.pacedReserve, dailyShareReopens: snapshot.work.dailyShareClosure?.reopensAt,
@@ -307,7 +335,7 @@ public final class AppModel {
             access = AccessModel(store: reopened, owner: owner)
             settings = SettingsModel(store: reopened, owner: owner)
             let shownBilling = billing
-            billing = BillingModel(store: reopened, secretVault: secretVault, owner: owner, clock: clock)
+            billing = BillingModel(store: reopened, owner: owner, clock: clock)
             billing.adoptViewers(of: shownBilling)   // T18 re-review minor 3: the panels still showing it keep it reread
             pr = PRModel(store: reopened)
             digest = DigestModel(store: reopened, secretVault: secretVault)
@@ -494,7 +522,8 @@ public final class AppModel {
         stopObservingTurnStream()
         boardSprintId = nil
         activity = []
-        search.query = ""
+        search.reset()
+        searchNoticeRaised = false
         highlightedMessageId = nil
         handbook = nil
         replay = nil
@@ -519,6 +548,7 @@ public final class AppModel {
         let model = ChatModel(store: store, companyId: companyId, target: target)
         model.drops = dropContext(for: target).map { ResourceDropModel(app: self, context: $0, defaults: dropDefaults) }
         model.cardMaker = makeCardMaker(companyId: companyId)
+        model.displayGate = { [weak self] in self?.displayGate(for: companyId) ?? .unread }
         chat = model
         Task { await model.refresh() }
     }
@@ -597,7 +627,16 @@ public final class AppModel {
         case .search(let q):
             search.query = q
             Task { await runSearch() }
-        case .sheet(let s): presentedSheet = s
+        case .sheet(let s):
+            // The vacancy sheets act through the live map: it is made and started under them (its seats load on its first
+            // poll), as the map's own menu has it.
+            switch s {
+            case .vacancy, .fillVacancy:
+                select(.missionControl)
+                ensureMapController()?.start()
+            default: break
+            }
+            presentedSheet = s
         case .map:
             select(.missionControl)
             _ = ensureMapController()
@@ -630,6 +669,7 @@ public final class AppModel {
         guard !storeClosed, let id = selectedCompanyId else { return nil }
         let controller = MapController(source: .live(store: store, companyId: id), people: mapPeopleProvider,
                                        vault: mapVault, clock: clock)
+        controller.gateLookup = { [weak self] in self?.displayGate(for: id) ?? .unread }
         controller.sync(snapshot: snapshot)
         mapController = controller
         return controller
@@ -673,7 +713,10 @@ public final class AppModel {
             } else if !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchNoticeRaised = false   // the values were read: the locked period is over
             }
-        } catch { errorMessage = "Search failed: \(error)" }
+        } catch {
+            // Plan G5 (Plan C carry): the error's words can carry the query or an agent's text; the assembled line is gated.
+            errorMessage = await freshDisplayGate(for: companyId).line("Search failed: \(error)", max: 400).text
+        }
     }
 
     /// Opens the hit's conversation, loads back to the message and highlights it.
@@ -681,8 +724,8 @@ public final class AppModel {
         select(hit.target)
         guard let chat else { return }
         await chat.refresh()
-        await chat.ensureLoaded(messageId: hit.id)
-        highlightedMessageId = hit.id
+        await chat.ensureLoaded(messageId: hit.idText)
+        highlightedMessageId = hit.idText
         search.query = ""
     }
 
@@ -762,6 +805,8 @@ public final class AppModel {
         let new = try await Task.detached { try Snapshot.load(store: store, selectedCompanyId: id) }.value
         guard id == selectedCompanyId else { return }  // selection changed mid-load: the stale snapshot is dropped
         if new != snapshot { snapshot = new }
+        // Plan G2: the display gates follow the stored values (and the company set) before anything is drawn from the snapshot.
+        await refreshDisplayGates()
         refreshOpenAPI()
         await checkPinnedArtifact()
         // The deleted-artifact notice lasts until something is selected again (a pick, a tab, or a refresh that left one selected).

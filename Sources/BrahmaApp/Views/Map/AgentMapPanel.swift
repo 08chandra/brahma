@@ -36,7 +36,7 @@ struct AgentMapPanel: View {
             GeometryReader { proxy in
                 if let anchor, let controller, !query.trimmingCharacters(in: .whitespaces).isEmpty, !poppedOutHere {
                     let field = proxy[anchor]
-                    MapSearchResults(controller: controller, onPick: { pick($0, in: controller) })
+                    MapSearchResults(controller: controller, gate: model.companyGate, onPick: { pick($0, in: controller) })
                         .offset(x: field.minX, y: field.maxY + 2)
                 }
             }
@@ -94,7 +94,7 @@ struct AgentMapPanel: View {
         openWindow(id: Self.windowId)
     }
 
-    private func pick(_ id: String, in controller: MapController) {
+    private func pick(_ id: EntityID, in controller: MapController) {
         controller.jump(to: id)
         query = ""
         controller.search("")
@@ -117,11 +117,11 @@ private struct MapBody: View {
                         onAddVacancy: { model.presentedSheet = .vacancy(managerHandle: $0) },
                         onFill: { model.presentedSheet = .fillVacancy(handle: $0) },
                         onMessage: { model.select(.dm(handle: $0)) })
-                MapHoverHost(controller: controller, point: hoverPoint, bounds: geo.size)
+                MapHoverHost(model: model, controller: controller, point: hoverPoint, bounds: geo.size)
                 MapTeamHost(model: model, controller: controller)
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                     Spacer(minLength: 0)
-                    MapChipsOverlay(controller: controller)
+                    MapChipsOverlay(model: model, controller: controller)
                         .padding(.horizontal, BrahmaTheme.spaceS)
                         .padding(.bottom, controller.isReplaying ? 0 : BrahmaTheme.spaceS)
                     MapScrubber(controller: controller, timeZone: model.ownerTimeZone)
@@ -135,10 +135,12 @@ private struct MapBody: View {
 
 /// The hover card at the pointer. The card is read twice a second (and when the hovered agent changes), not on every frame.
 private struct MapHoverHost: View {
+    let model: AppModel
     let controller: MapController
     let point: CGPoint?
     let bounds: CGSize
-    @State private var card: MapHoverCard?
+    /// Plan G7: the card as drawn, through the observed gate at each refresh.
+    @State private var card: ShownMapHoverCard?
     @State private var size = CGSize(width: MapHoverCardView.width, height: 140)
 
     var body: some View {
@@ -164,7 +166,8 @@ private struct MapHoverHost: View {
     }
 
     private func refresh() {
-        let next = controller.hoveredAgentId.flatMap { controller.model.hoverCard(agentId: $0) }
+        let gate = model.companyGate
+        let next = controller.hoveredAgentId.flatMap { controller.model.hoverCard(agentId: $0) }?.shown(gate: gate)
         guard next != card else { return }
         withAnimation(BrahmaTheme.fast) { card = next }
     }
@@ -174,7 +177,8 @@ private struct MapHoverHost: View {
 private struct MapTeamHost: View {
     let model: AppModel
     let controller: MapController
-    @State private var card: MapTeamCard?
+    /// Plan G7: the card as drawn, through the observed gate at each refresh.
+    @State private var card: ShownMapTeamCard?
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -196,7 +200,8 @@ private struct MapTeamHost: View {
     }
 
     private func refresh() {
-        let next = controller.selectedManagerId.flatMap { controller.model.teamCard(managerId: $0) }
+        let gate = model.companyGate
+        let next = controller.selectedManagerId.flatMap { controller.model.teamCard(managerId: $0) }?.shown(gate: gate)
         guard next != card else { return }
         withAnimation(BrahmaTheme.medium) { card = next }
     }
@@ -204,14 +209,16 @@ private struct MapTeamHost: View {
 
 /// The status chips at the bottom left: aggregate rate, the followed agent, recent drops.
 private struct MapChipsOverlay: View {
+    let model: AppModel
     let controller: MapController
-    @State private var chips: [MapChip] = []
+    /// Plan G7: through the observed gate at each refresh.
+    @State private var chips: [ShownMapChip] = []
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
                 HStack(spacing: 4) {
-                    Text(verbatim: chip.text)
+                    GatedText(chip.text)
                         .font(BrahmaTheme.monoTiny)
                         .foregroundStyle(chip.isWarning ? BrahmaTheme.warning : BrahmaTheme.text0)
                         .lineLimit(1)
@@ -222,7 +229,7 @@ private struct MapChipsOverlay: View {
                         }
                         .buttonStyle(.plain)
                         .help("Stop following")
-                        .accessibilityLabel(Text("Stop following"))
+                        .accessibilityLabel("Stop following")
                     }
                 }
                 .padding(.horizontal, 5)
@@ -243,9 +250,7 @@ private struct MapChipsOverlay: View {
     }
 
     private func refresh() {
-        // The followed agent's cleaned handle; `chips` strips the "@" and cleans it once more.
-        let handle = controller.follow.flatMap { controller.model.agents[$0]?.handle }
-        let next = MapOverlay.chips(stats: controller.model.stats, followHandle: handle, now: controller.lastFrameTime ?? 0)
+        let next = controller.shownChips(gate: model.companyGate)
         guard next != chips else { return }
         withAnimation(BrahmaTheme.fast) { chips = next }
     }

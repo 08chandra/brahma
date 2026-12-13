@@ -7,7 +7,8 @@ import BrahmaAppModel
 /// 52 pt rail row holding a 32 pt square monogram tile: status dot bottom-right (running green,
 /// paused grey), accent unread badge top-right, 2 pt accent bar on the rail's left edge when selected.
 struct RailTile: View {
-    let initials: String
+    /// Plan G11: the company's initials, gated (`ShownCompanyRow`-style: drawn from the company's name).
+    let initials: Shown
     let selected: Bool
     let running: Bool
     let badge: Int
@@ -19,7 +20,7 @@ struct RailTile: View {
                 .fill(selected ? BrahmaTheme.bg4 : (hovered ? BrahmaTheme.bg3 : BrahmaTheme.bg2))
             RoundedRectangle(cornerRadius: BrahmaTheme.radiusLarge)
                 .strokeBorder(selected ? BrahmaTheme.accent : BrahmaTheme.line, lineWidth: 1)
-            Text(verbatim: initials)
+            GatedText(initials)
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundStyle(selected ? BrahmaTheme.text0 : BrahmaTheme.text1)
         }
@@ -33,7 +34,7 @@ struct RailTile: View {
         }
         .overlay(alignment: .topTrailing) {
             if badge > 0 {
-                Text(verbatim: badge > 99 ? "99+" : "\(badge)")
+                Text(shown: badge > 99 ? .engine("99+") : Shown.engine("\(badge)"))
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 3)
@@ -61,7 +62,7 @@ struct UsageMeter: View {
     /// The owner's time zone, for the reset time.
     var timeZone: TimeZone = .current
     /// Accessibility text (the model's `usageLine`).
-    var accessibilityText: String
+    var accessibilityText: Shown
 
     var body: some View {
         HStack(spacing: 6) {
@@ -72,7 +73,7 @@ struct UsageMeter: View {
                 if let reset = info.resetsAt, reset > now {
                     separator
                     label("RESETS")
-                    Text(verbatim: TimeText.hm(reset, timeZone: timeZone)).foregroundStyle(BrahmaTheme.text0)
+                    Text(shown: Shown.engine("\(reset, pattern: "HH:mm", timeZone: timeZone)")).foregroundStyle(BrahmaTheme.text0)
                 }
             } else {
                 label("USAGE")
@@ -83,22 +84,26 @@ struct UsageMeter: View {
         .lineLimit(1)
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: accessibilityText))
+        .accessibilityLabel(shown: accessibilityText)
     }
 
     private var separator: some View { Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2) }
 
-    private func label(_ s: String) -> some View { Text(verbatim: s).foregroundStyle(BrahmaTheme.text2) }
+    private func label(_ s: StaticString) -> some View { Text(shown: Shown.engine(s)).foregroundStyle(BrahmaTheme.text2) }
 
-    private func window(_ name: String, _ value: Double?, bar: Bool) -> some View {
+    /// The five-cell bar, filled `filled` cells (engine literals).
+    private static let filledCells: [Shown] = [.engine(""), .engine("▮"), .engine("▮▮"), .engine("▮▮▮"), .engine("▮▮▮▮"), .engine("▮▮▮▮▮")]
+    private static let emptyCells: [Shown] = [.engine(""), .engine("▯"), .engine("▯▯"), .engine("▯▯▯"), .engine("▯▯▯▯"), .engine("▯▯▯▯▯")]
+
+    private func window(_ name: StaticString, _ value: Double?, bar: Bool) -> some View {
         let color = Self.color(value)
         return HStack(spacing: 5) {
             label(name)
-            Text(verbatim: value.map { "\(Int(($0 * 100).rounded()))%" } ?? "n/a").foregroundStyle(color)
+            Text(shown: value.map { Shown.engine("\(Int(($0 * 100).rounded()))%") } ?? .engine("n/a")).foregroundStyle(color)
             if bar, let value {
                 let filled = min(5, max(0, Int((value * 5).rounded())))
-                Text(verbatim: String(repeating: "▮", count: filled)).foregroundStyle(color)
-                    + Text(verbatim: String(repeating: "▯", count: 5 - filled)).foregroundStyle(BrahmaTheme.text2)
+                Text(shown: Self.filledCells[filled]).foregroundStyle(color)
+                    + Text(shown: Self.emptyCells[5 - filled]).foregroundStyle(BrahmaTheme.text2)
             }
         }
     }

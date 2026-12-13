@@ -8,7 +8,7 @@ public struct DiffLine: Equatable, Sendable {
     public var kind: Kind
     /// The line without its `+`/`-`/space prefix and without one trailing CR (`ChangesPatch.lineText`, the engine's one rule — the
     /// text a comment's `lineHash` is taken over); agent-controlled: `Text(verbatim:)`, markers for hidden characters.
-    public var text: String
+    var text: String
     public var oldNo: Int?
     public var newNo: Int?
     /// Item 16 / M-4: the raw line ended in CR (a CRLF file); the view marks it (`highlighted`).
@@ -21,7 +21,7 @@ public struct DiffLine: Equatable, Sendable {
 
 public struct DiffHunk: Equatable, Sendable {
     /// The `@@ … @@` line as written (agent-controlled).
-    public var header: String
+    var header: String
     /// N3-1: the numbers the hunk's first old and new lines take, read from `header` by the engine's one reading
     /// (`DiffAnchoring.starts`); `ChangesTabModel.verify` checks them against the engine's.
     public var oldStart: Int
@@ -40,14 +40,14 @@ public struct DiffFile: Equatable, Sendable {
     /// The path as the patch spells it, C-quoting decoded (N-4: it may hold bidi or control characters, flagged in `hasHidden`). It
     /// is the file's identity against the engine's sections (`ChangesSnapshot.sectionPaths`) and is NEVER rendered raw: a view
     /// shows `displayPath` (or, in the CHANGES tab, the engine's `ChangedFile.path` / `ChangedFileRow.path`).
-    public var path: String
+    var path: String
     /// Set for a rename (decoded like `path`; never rendered raw).
-    public var oldPath: String?
+    var oldPath: String?
     /// R2-3 (Ruling 55): `path` decoded FIRST, then gated as its final display string (`TextGate.final`: display form, at most
     /// 512 characters) — `withheldPath` when it holds a stored value. The only path a view may draw for a parsed diff.
-    public var displayPath: String = DiffFile.withheldPath
+    var displayPath: String = DiffFile.withheldPath
     /// `oldPath` the same way (nil when not a rename).
-    public var displayOldPath: String?
+    var displayOldPath: String?
     public var added: Int
     public var removed: Int
     public var hunks: [DiffHunk]
@@ -78,7 +78,7 @@ public struct DiffModel: Equatable, Sendable {
     }
 
     /// `"+120 −34 · 6 files"` (U+2212 minus).
-    public var statLine: String {
+    var statLine: String {
         "+\(added) \u{2212}\(removed) · \(files.count) \(files.count == 1 ? "file" : "files")"
     }
 
@@ -223,6 +223,11 @@ public enum DiffRowItem: Hashable, Sendable {
 
     /// The fold's label.
     public static func foldText(_ count: Int) -> String { "\u{22EF} \(count) unchanged \(count == 1 ? "line" : "lines")" }
+    /// Plan G12a: the fold line and its accessibility label as engine text.
+    public static func shownFoldText(_ count: Int) -> Shown { count == 1 ? .engine("\u{22EF} 1 unchanged line") : .engine("\u{22EF} \(count) unchanged lines") }
+    public static func shownExpandLabel(_ count: Int) -> Shown {
+        count == 1 ? .engine("Expand \u{22EF} 1 unchanged line") : .engine("Expand \u{22EF} \(count) unchanged lines")
+    }
 }
 
 /// The first line of a run of changes: where ⌥↓ / ⌥↑ stop. `line` indexes the hunk's lines.

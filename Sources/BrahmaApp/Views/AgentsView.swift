@@ -29,7 +29,7 @@ struct AgentsView: View {
 
     /// While the inspector shows REPLAY, the roster keeps only its Agent, Role and State columns and the inspector takes
     /// the rest of the width.
-    private var compact: Bool { model.selectedAgentId.map { model.isReplaying(agentId: $0) } ?? false }
+    private var compact: Bool { model.selectedAgent.map { model.isReplaying(agent: $0) } ?? false }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -38,7 +38,7 @@ struct AgentsView: View {
                     .buttonStyle(.brahma)
             }, content: { roster })
             .frame(width: compact ? 340 : nil)
-            if let id = model.selectedAgentId, let detail = model.detail(agentId: id) {
+            if let id = model.selectedAgent, let detail = model.detail(agent: id) {
                 Hairline(axis: .vertical)
                 AgentInspector(model: model, detail: detail)
                     .frame(minWidth: compact ? 420 : 300, maxWidth: compact ? .infinity : 300)
@@ -49,7 +49,7 @@ struct AgentsView: View {
         .padding(BrahmaTheme.spaceS)
     }
 
-    private func header(_ title: String, _ key: SortKey) -> some View {
+    private func header(_ title: StaticString, _ key: SortKey) -> some View {
         ColumnHeader(title, sorted: sortKey == key ? ascending : nil) {
             if sortKey == key { ascending.toggle() } else { sortKey = key; ascending = true }
         }
@@ -78,8 +78,8 @@ struct AgentsView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(agents.enumerated()), id: \.element.id) { index, agent in
                             row(agent)
-                                .tableRow(index: index, selected: agent.id == model.selectedAgentId)
-                                .onTapGesture { model.selectedAgentId = agent.id }
+                                .tableRow(index: index, selected: agent.entityID == model.selectedAgent)
+                                .onTapGesture { model.selectedAgent = agent.entityID }
                         }
                     }
                 }
@@ -91,32 +91,35 @@ struct AgentsView: View {
     private func row(_ a: Agent) -> some View {
         let turn = model.snapshot.lastTurns[a.id]
         let killed = a.state == .killed
+        // Plan G7: through the observed gate.
+        let shown = ShownAgentRow.make(a, turn: turn, handles: model.handles, gate: model.companyGate,
+                                       timeZone: model.ownerTimeZone)
         return HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: "@" + a.name)
+            GatedText(shown.handle)
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(killed ? BrahmaTheme.text2 : BrahmaTheme.text0)
                 .strikethrough(killed)
                 .lineLimit(1)
                 .frame(width: 110, alignment: .leading)
-            Text(verbatim: a.role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
+            GatedText(shown.role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                 .lineLimit(1).frame(width: 90, alignment: .leading)
             if !compact {
-                Text(verbatim: a.model).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                GatedText(shown.model).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                     .lineLimit(1).frame(width: 70, alignment: .leading)
             }
             VStack(alignment: .leading, spacing: 2) {
                 StateTag(agent: a)
-                if a.state == .running, let chip = ModeChipText.line(turn) {
-                    Text(verbatim: chip).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.running).lineLimit(1)
+                if let chip = shown.modeChip {
+                    GatedText(chip).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.running).lineLimit(1)
                 }
             }
             .frame(width: 110, alignment: .leading)
             if !compact {
-                Text(verbatim: BlockerText.describe(a.blocker, handles: model.handles, timeZone: model.ownerTimeZone))
+                GatedText(shown.blocker ?? .engine(""))
                     .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                     .lineLimit(1)
                     .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
-                Text(verbatim: turn.map { TimeText.hm($0.endedAt ?? $0.startedAt, timeZone: model.ownerTimeZone) } ?? "—")
+                GatedText(shown.lastTurn)
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     .frame(width: 90, alignment: .leading)
             }
@@ -133,7 +136,7 @@ private struct StateTag: View {
         let color = BrahmaTheme.statusColor(for: agent.state)
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(verbatim: AgentBadge.label(agent))
+            GatedText(AgentBadge.shown(agent))
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(agent.state == .killed ? BrahmaTheme.text2 : color)
                 .lineLimit(1)
@@ -148,18 +151,19 @@ private struct AgentInspector: View {
 
     var body: some View {
         let a = detail.agent
+        let shown = detail.shown(gate: model.companyGate)
         let replaying = model.isReplaying(agentId: a.id)
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: "Inspector") {
                 // REPLAY: the agent's day (owner only), in place of the detail.
-                Segmented(options: [(false, "Detail"), (true, "Replay")], selection: replaying, label: "Inspector view") { on in
+                Segmented(options: [(false, "Detail" as StaticString), (true, "Replay")], selection: replaying, label: "Inspector view") { on in
                     if on { model.openReplay(agentId: a.id) } else { model.closeReplay() }
                 }
             }
             if replaying, let replay = model.replay {
                 ReplayView(replay: replay)
             } else {
-                details(a)
+                details(a, shown)
             }
         }
         .task(id: a.id) {
@@ -170,54 +174,54 @@ private struct AgentInspector: View {
         .onAppear { model.billing.appeared() }
         .onDisappear { model.billing.disappeared() }
         .onDisappear { model.stopObservingTurnStream() }
-        .confirmationDialog(Text(verbatim: "Kill @\(a.name)?"), isPresented: $confirmKill, titleVisibility: .visible) {
+        .confirmationDialog(Text(shown: shown.killTitle), isPresented: $confirmKill, titleVisibility: .visible) {
             Button(role: .destructive) { Task { await model.kill(agentId: a.id) } } label: {
-                Text(verbatim: "Kill @\(a.name)")
+                Text(shown: shown.killButton)
             }
         } message: {
-            Text(verbatim: "@\(a.name) stops for good. Its history is kept. This can't be undone.")
+            Text(shown: shown.killMessage)
         }
     }
 
-    private func details(_ a: Agent) -> some View {
+    private func details(_ a: Agent, _ shown: ShownAgentDetail) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     MonogramAvatar(monogram: String(a.name.prefix(2)).uppercased(), color: BrahmaTheme.roleColor(a.role))
-                    Text(verbatim: "@" + a.name)
+                    GatedText(shown.handle)
                         .font(BrahmaTheme.mono.weight(.semibold))
                         .foregroundStyle(BrahmaTheme.text0)
                         .strikethrough(a.state == .killed)
                         .lineLimit(1)
-                    if let acting = detail.actingRole { WarningChip(label: "Acting \(acting)") }
-                    if let mode = detail.modeChip { StatusChip(label: mode, color: BrahmaTheme.running) }
+                    if let acting = shown.acting { WarningChip(label: acting) }
+                    if let mode = shown.modeChip { StatusChip(label: mode, color: BrahmaTheme.running) }
                 }
                 KeyValueGrid(rows: [
-                    KeyValueRow(label: "Role", value: a.role),
-                    KeyValueRow(label: "Model", value: a.model, mono: true),
-                    KeyValueRow(label: "State", value: detail.stateLabel, mono: true,
+                    KeyValueRow(label: "Role", value: shown.role),
+                    KeyValueRow(label: "Model", value: shown.model, mono: true),
+                    KeyValueRow(label: "State", value: shown.state, mono: true,
                                 valueColor: BrahmaTheme.statusColor(for: a.state)),
-                    KeyValueRow(label: "Reports to", value: detail.managerHandle.map { "@" + $0 } ?? "—", mono: true),
-                    KeyValueRow(label: "Team", value: detail.team ?? "—"),
-                    KeyValueRow(label: "Reports", value: "\(detail.reportCount)", mono: true),
-                ] + (detail.blockerText.isEmpty ? [] : [KeyValueRow(label: "Blocker", value: detail.blockerText)]))
-                ModelRouteRows(lines: model.billing.agentRoutes[a.id] ?? [])
+                    KeyValueRow(label: "Reports to", value: shown.managerHandle, mono: true),
+                    KeyValueRow(label: "Team", value: shown.team),
+                    KeyValueRow(label: "Reports", value: shown.reportCount, mono: true),
+                ] + (shown.blocker.map { [KeyValueRow(label: "Blocker", value: $0)] } ?? []))
+                ModelRouteRows(lines: model.billing.agentRoutes(a.id, gate: model.companyGate))
                 Hairline()
                 CapsLabel("Last turn")
-                Text(verbatim: detail.lastTurnLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-                if let summary = detail.lastTurnSummary, !summary.isEmpty {
-                    Text(verbatim: summary)
+                GatedText(shown.lastTurnLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                if let summary = shown.lastTurnSummary {
+                    GatedText(summary)
                         .font(BrahmaTheme.body)
                         .foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(6)
                         .textSelection(.enabled)
                 }
                 Hairline()
-                TurnStreamView(stream: model.turnStream(agentId: a.id))
+                TurnStreamView(stream: model.turnStream(agentId: a.id), gate: model.companyGate)
                     .frame(minHeight: 80, maxHeight: 220)
                 Hairline()
                 if a.state == .killed {
-                    Text(verbatim: "Killed — history kept.").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    Text(shown: .engine("Killed — history kept.")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                 }
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Button("Message") { model.openDM(handle: a.name) }.buttonStyle(.brahmaPrimary)
@@ -236,7 +240,7 @@ private struct AgentInspector: View {
 }
 
 /// The inspector's MODEL row (Plan X1 Task 18): per class the route that serves the agent, where it was found and its probe
-/// level, or the runtime default. The strings are `BillingModel`'s, gated.
+/// level, or the runtime default. Plan G over X1: each line is `BillingModel`'s projection through the company's gate.
 private struct ModelRouteRows: View {
     let lines: [BillingModel.AgentRouteLine]
 
@@ -247,14 +251,14 @@ private struct ModelRouteRows: View {
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                            Text(verbatim: line.modelClass).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                            GatedText(line.modelClass).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                                 .frame(width: 64, alignment: .leading)
-                            Text(verbatim: line.target).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0)
-                                .lineLimit(1).truncationMode(.middle).help(line.target)
+                            GatedText(line.target).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0)
+                                .lineLimit(1).truncationMode(.middle).help(shown: line.target)
                         }
-                        if !line.scope.isEmpty {
-                            Text(verbatim: "\(line.scope) · \(line.probe)").font(BrahmaTheme.monoTiny)
-                                .foregroundStyle(line.probe == ModelProbeLevel.agent.rawValue ? BrahmaTheme.text2 : BrahmaTheme.warning)
+                        if let scopeLine = line.scopeLine {
+                            GatedText(scopeLine).font(BrahmaTheme.monoTiny)
+                                .foregroundStyle(line.probedAgent ? BrahmaTheme.text2 : BrahmaTheme.warning)
                                 .padding(.leading, 64 + BrahmaTheme.spaceS)
                         }
                     }
@@ -262,7 +266,7 @@ private struct ModelRouteRows: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(Text(verbatim: "Model routes"))
+            .accessibilityLabel("Model routes")
         }
     }
 }

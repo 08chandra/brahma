@@ -10,14 +10,27 @@ public enum ChatTarget: Hashable, Sendable {
 public struct ChatMessage: Equatable, Identifiable, Sendable {
     public var message: Message
     /// "owner" or the agent's handle.
-    public var senderHandle: String
+    var senderHandle: String
     public var isOwner: Bool
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// Plan C (C4c, Ruling 60): the concierge's answer, labelled as the concierge's and never as engine text.
     public var isConcierge = false
     /// Plan C: the message came from a session that read outside content (the untrusted chip; `taintSource` names it).
     public var isTainted: Bool { message.taintedOrigin || message.fromTaintedSession }
-    public var taintSource: String? { isTainted ? message.taintSource ?? "outside content" : nil }
+    var taintSource: String? { isTainted ? message.taintSource ?? "outside content" : nil }
+}
+
+/// Plan G7: a chat message as drawn.
+public struct ShownChatMessage: Equatable, Sendable {
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
+    public var sender: Shown
+    public var role: Shown?
+    public var time: Shown
+    public var text: Shown
+    /// `text` with known `@handles` emphasized (styled after the gate).
+    public var attributed: AttributedString
 }
 
 @MainActor @Observable
@@ -28,7 +41,12 @@ public final class ChatModel {
     public private(set) var channel: Channel?
     public private(set) var messages: [ChatMessage] = []
     public private(set) var hasEarlier = false
-    public private(set) var sendError: String?
+    var sendError: String?
+    /// Plan G12b: the send refusal as drawn.
+    public func shownSendError(_ gate: DisplayGate) -> Shown? {
+        // G12b review: as `AppModel.shownError`, the engine's sentence under an unread gate.
+        sendError.map { gate.isRead ? gate.line($0, max: 400) : EngineLabels.errorHidden }
+    }
     public var draft = ""
     /// True while a send is in flight; a second Return in that window is ignored instead of posting twice.
     public private(set) var isSending = false
@@ -36,9 +54,14 @@ public final class ChatModel {
     /// drop). While any is pending, Send commits them with the typed text as one message (`ResourceDropModel.commit`).
     public var drops: ResourceDropModel?
     /// Plan C: the message the next send replies to (`msg:<id>` or the bare id), set by "Reply in thread".
-    public var replyTo: String?
+    var replyTo: String?
     /// Plan C: the cards of each message's attached refs (shares, quotes, inline chips), by message id, from `cardMaker`.
+    /// Plan G7: built through the gate whose token is `attachmentsGateToken`; `cards(for:)` draws none of them once the gate
+    /// changed, and the next load rebuilds every one (re-review minor 4: a card never keeps an older, weaker gate).
     public private(set) var attachments: [String: [AttachmentCard]] = [:]
+    @ObservationIgnored private(set) var attachmentsGateToken: String?
+    /// Plan G7: the company's observed display gate (set by `AppModel`; `.unread` on its own: everything withheld).
+    @ObservationIgnored public var displayGate: @MainActor () -> DisplayGate = { .unread }
     /// Plan C: builds the cards of a message off-main (set by `AppModel`; nil shows no cards).
     @ObservationIgnored public var cardMaker: (@Sendable (Message) throws -> [AttachmentCard])?
 
@@ -58,20 +81,60 @@ public final class ChatModel {
 
     // MARK: Derived
 
-    public var title: String {
+    /// Plan G7: the conversation's title as drawn (a channel slug, a DM's name: company text).
+    public var shownTitle: Shown { displayGate().line(title) }
+
+    /// Plan G7: the composer's placeholder as drawn (it names the channel).
+    public var shownPlaceholder: Shown { displayGate().line(placeholder) }
+
+    /// Plan G7: a message's read-only reason as drawn (it can name an agent).
+    /// Drawn uppercased: withheld when the reason as written holds a value, else its uppercased form gated.
+    public var shownReadOnlyReason: Shown? {
+        let gate = displayGate()
+        return readOnlyReason.map { gate.holds($0) ? .withheldLine : gate.line($0.uppercased(), max: 400) }
+    }
+
+    /// Whether the owner can't post here (`shownReadOnlyReason` says why).
+    public var isReadOnly: Bool { readOnlyReason != nil }
+
+    /// Plan G7: the mention suggestions as drawn (`@handle`, gated), each with the handle it inserts.
+    public var shownMentionSuggestions: [ShownHandleChoice] {
+        let gate = displayGate()
+        return mentionSuggestions.map { ShownHandleChoice(handle: $0, shown: gate.line("@" + $0)) }
+    }
+
+    /// Plan G7: a message as drawn: the sender (`You`, `Concierge` or `@handle`), the role, the time, and the text gated whole
+    /// before mention styling (`MessageText.attributed(_ shown:)`): styling never splits a value out of the gate.
+    public func shown(_ item: ChatMessage, timeZone: TimeZone) -> ShownChatMessage {
+        let gate = displayGate()
+        let sender: Shown = item.isOwner ? .engine("You") : item.isConcierge ? .engine("Concierge") : gate.line("@" + item.senderHandle)
+        let role = item.isOwner || item.isConcierge ? nil : self.role(of: item.senderHandle).map { gate.line($0) }
+        let body = gate.show(item.message.text)
+        return ShownChatMessage(idText: item.id.raw, sender: sender, role: role,
+                                time: .engine("\(item.message.createdAt, pattern: "HH:mm", timeZone: timeZone)"),
+                                text: body, attributed: MessageText.attributed(body, handles: Set(handles)))
+    }
+
+    /// Plan G7: the cards of message `id`, or none while they were built through an older gate (they are rebuilt).
+    public func cards(for id: String) -> [AttachmentCard] {
+        guard attachmentsGateToken == displayGate().fingerprint else { return [] }
+        return attachments[id] ?? []
+    }
+
+    var title: String {
         if let channel { return ChannelTitle.title(channel) }
         if case .dm(let h) = target { return h == "system" ? h : "@" + h }
         return "Channel"
     }
 
-    public var placeholder: String {
+    var placeholder: String {
         if let channel, channel.kind == .channel { return "Message #" + channel.name }
         if case .dm(let h) = target { return h == "system" ? "System notices" : "Message @" + h }
         if let channel { return "Message " + ChannelTitle.title(channel) }
         return "Message"
     }
 
-    public var readOnlyReason: String? {
+    var readOnlyReason: String? {
         guard loaded else { return nil }
         switch target {
         case .channel:
@@ -90,13 +153,13 @@ public final class ChatModel {
     }
 
     /// Non-killed agent handles, sorted.
-    public var handles: [String] { agents.filter { $0.state != .killed }.map(\.name).sorted() }
+    var handles: [String] { agents.filter { $0.state != .killed }.map(\.name).sorted() }
 
     public func role(of handle: String) -> String? {
         agents.first { $0.name == handle }?.role
     }
 
-    public var mentionSuggestions: [String] { MentionCompleter.suggestions(for: draft, handles: handles) }
+    var mentionSuggestions: [String] { MentionCompleter.suggestions(for: draft, handles: handles) }
 
     public func acceptMention(_ handle: String) { draft = MentionCompleter.complete(draft, with: handle) }
 
@@ -131,9 +194,9 @@ public final class ChatModel {
         return list.map { m in
             let owner = m.senderId == "owner"
             if m.senderId == ConciergeCaps.agentId {
-                return ChatMessage(message: m, senderHandle: "Brahma (concierge)", isOwner: false, id: m.id, isConcierge: true)
+                return ChatMessage(message: m, senderHandle: "Brahma (concierge)", isOwner: false, idText: m.id, isConcierge: true)
             }
-            return ChatMessage(message: m, senderHandle: owner ? "owner" : (m.senderId == "system" ? "system" : byId[m.senderId] ?? "unknown"), isOwner: owner, id: m.id)
+            return ChatMessage(message: m, senderHandle: owner ? "owner" : (m.senderId == "system" ? "system" : byId[m.senderId] ?? "unknown"), isOwner: owner, idText: m.id)
         }
     }
 
@@ -168,7 +231,7 @@ public final class ChatModel {
         do {
             let page = try await Task.detached { try store.messages(channelId: channel.id, limit: Self.pageSize, before: before) }.value
             guard gen == generation else { return }
-            let known = Set(messages.map(\.id))
+            let known = Set(messages.map(\.idText))
             messages = decorate(page.filter { !known.contains($0.id) }) + messages
             hasEarlier = page.count == Self.pageSize
         } catch {
@@ -281,12 +344,18 @@ public final class ChatModel {
     /// `cardMaker`; a message's cards are kept once built. Dropped when a newer load superseded this one.
     func loadAttachments(generation gen: Int) async {
         guard let maker = cardMaker else { return }
+        // Plan G7: a gate change (a value stored, replaced or removed) rebuilds every card through the new gate.
+        let token = displayGate().fingerprint
+        if token != attachmentsGateToken {
+            attachments = [:]
+            attachmentsGateToken = token
+        }
         let wanted = messages.map(\.message).filter { attachments[$0.id] == nil }
         guard !wanted.isEmpty else { return }
         let built: [(String, [AttachmentCard])] = await Task.detached {
             wanted.compactMap { m in (try? maker(m)).map { (m.id, $0) } }
         }.value
-        guard gen == generation else { return }
+        guard gen == generation, token == attachmentsGateToken else { return }
         for (id, cards) in built { attachments[id] = cards }
     }
 

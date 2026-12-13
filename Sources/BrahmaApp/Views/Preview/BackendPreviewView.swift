@@ -7,10 +7,10 @@ import BrahmaAppModel
 /// inside the API section only, since the copy is agent-authored and must not hide anything. Method, path, summary and log
 /// text are agent-controlled (`Text(verbatim:)`).
 struct BackendPreviewView: View {
-    let smoke: [SmokeRow]
-    let logTail: [String]
-    let operations: [OpenAPIOperation]
-    let operationsNote: String?
+    let smoke: [ShownSmokeRow]
+    let logTail: [Shown]
+    let operations: [ShownOpenAPIOperation]
+    let operationsNote: Shown?
     @State private var showsAPI = false
 
     var body: some View {
@@ -21,8 +21,8 @@ struct BackendPreviewView: View {
                 }
                 .buttonStyle(showsAPI ? .brahmaPrimary : .brahma)
                 .fixedSize()
-                .help(showsAPI ? "Hide the API operations" : "Show the API operations")
-                .accessibilityLabel(Text(verbatim: showsAPI ? "Hide API operations" : "Show API operations"))
+                .help(shown: showsAPI ? .engine("Hide the API operations") : .engine("Show the API operations"))
+                .accessibilityLabel(shown: showsAPI ? .engine("Hide API operations") : .engine("Show API operations"))
             }
             smokeTable
             if showsAPI {
@@ -40,10 +40,10 @@ struct BackendPreviewView: View {
 
     // MARK: Sections
 
-    private func sectionHeader<A: View>(_ title: String, count: Int?, @ViewBuilder accessory: () -> A) -> some View {
+    private func sectionHeader<A: View>(_ title: StaticString, count: Int?, @ViewBuilder accessory: () -> A) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             CapsLabel(title, color: BrahmaTheme.text1)
-            if let count { MonoChip(text: "\(count)", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4) }
+            if let count { MonoChip(text: Shown.engine("\(count)"), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4) }
             Spacer(minLength: 0)
             accessory()
         }
@@ -69,18 +69,18 @@ struct BackendPreviewView: View {
         }
     }
 
-    private func smokeRow(_ row: SmokeRow) -> some View {
+    private func smokeRow(_ row: ShownSmokeRow) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             Circle().fill(row.ok ? BrahmaTheme.success : BrahmaTheme.danger).frame(width: 6, height: 6)
-            Text(verbatim: row.method).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            GatedText(row.method).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 .frame(width: 52, alignment: .leading)
-            Text(verbatim: row.path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1).truncationMode(.middle)
+            GatedText(row.path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1).truncationMode(.middle)
                 .layoutPriority(1)
-            if let error = row.error, !error.isEmpty {
-                Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).lineLimit(1).truncationMode(.tail)
+            if let error = row.error {
+                GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: BrahmaTheme.spaceS)
-            Text(verbatim: "\(row.millis) ms").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+            Text(shown: Shown.engine("\(row.millis) ms")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                 .frame(width: 64, alignment: .trailing)
             MonoChip(text: row.statusTitle, color: row.ok ? BrahmaTheme.success : BrahmaTheme.danger, fill: BrahmaTheme.bg4)
                 .frame(width: 36)
@@ -93,7 +93,7 @@ struct BackendPreviewView: View {
             // The engine-written reason the section is empty; it stays here, never over the smoke table or the log.
             HStack(spacing: BrahmaTheme.spaceS) {
                 StatusChip(label: "No operations", color: BrahmaTheme.warning)
-                Text(verbatim: operationsNote).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(2)
+                Text(shown: operationsNote).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(2)
                 Spacer(minLength: 0)
             }
             .padding(BrahmaTheme.spaceS)
@@ -106,12 +106,12 @@ struct BackendPreviewView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(operations.enumerated()), id: \.offset) { index, op in
                         HStack(spacing: BrahmaTheme.spaceS) {
-                            Text(verbatim: op.method).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.ready)
+                            GatedText(op.method).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.ready)
                                 .frame(width: 52, alignment: .leading)
-                            Text(verbatim: op.path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                            GatedText(op.path).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                                 .truncationMode(.middle)
-                            if let summary = op.summary, !summary.isEmpty {
-                                Text(verbatim: summary).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                            if let summary = op.summary {
+                                GatedText(summary).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                             }
                             Spacer(minLength: 0)
                         }

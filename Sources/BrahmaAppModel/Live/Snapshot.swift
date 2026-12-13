@@ -11,11 +11,11 @@ public struct CompanySummary: Equatable, Sendable, Identifiable {
     /// Asks waiting in the owner's Inbox.
     public var inboxCount: Int = 0
     /// Why nothing is running (the first stall reason); nil while anything runs.
-    public var stallLine: String? = nil
+    var stallLine: String? = nil
 
-    public var id: String { company.id }
+    public var id: EntityID { EntityID(company.id) }
     public var badge: Int { unread + waitingOnOwner + inboxCount }
-    public var initials: String { CompanyInitials.of(company.name) }
+    var initials: String { CompanyInitials.of(company.name) }
 }
 
 public struct Snapshot: Equatable, Sendable {
@@ -31,7 +31,7 @@ public struct Snapshot: Equatable, Sendable {
     /// Selected company's work, Inbox and health.
     public var work = WorkSnapshot.empty
     /// The Claude Code version the last doctor run saw (the sandbox banner names it).
-    public var claudeVersion: String?
+    var claudeVersion: String?
     /// The owner's emergency stop (Task 7c), across every company; nil while not stopped.
     public var stop: EngineStopRow?
     /// The owner's time zone (`Store.ownerTimeZone`): the stop's time is shown in it, as `brahma status` and the stall reason do.
@@ -77,7 +77,7 @@ public struct Snapshot: Equatable, Sendable {
             snap.channels = try store.channels(companyId: id)
             snap.unreadByChannel = try store.unreadCounts(companyId: id)
             snap.work = try WorkSnapshot.load(store: store, companyId: id)
-            if let company = summaries.first(where: { $0.id == id })?.company {
+            if let company = summaries.first(where: { $0.id.raw == id })?.company {
                 snap.preview = try PreviewSnapshot.load(store: store, company: company)
                 snap.releases = try ReleasesSnapshot.load(store: store, companyId: id)
                 snap.resources = try ResourcesSnapshot.load(store: store, companyId: id)

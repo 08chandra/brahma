@@ -57,7 +57,7 @@ import Foundation
         a[3].state = .running
         m.apply(inputs(a), now: t0 + 1, emitEvents: false)
         #expect(m.pendingCount == 0)
-        #expect(m.agents[a[3].id]?.state == .running)
+        #expect(m.agents[EntityID(a[3].id)]?.state == .running)
     }
 
     @Test func diffEmitsHireLeaveStateReorg() throws {
@@ -111,7 +111,7 @@ import Foundation
         #expect(m.pendingCount == 0)
         m.apply(inputs(base, people: t2), now: t0 + 3)
         #expect(kinds(m) == [.promotion(from: "T1", to: "T2")])
-        #expect(m.pending.first?.from == .agent(id))
+        #expect(m.pending.first?.from == .agent(EntityID(id)))
         m.apply(inputs(base), now: t0 + 4)
         #expect(m.pendingCount == 1)
     }
@@ -144,11 +144,11 @@ import Foundation
         a[8].state = .killed
         m.apply(inputs(a), now: t0 + 1)
         #expect(m.structureRevision == r0 + 1)
-        #expect(m.tree.nodes[a[8].id] == nil)
+        #expect(m.tree.nodes[EntityID(a[8].id)] == nil)
         m.setShowFormer(true)
         #expect(m.showFormer)
         #expect(m.structureRevision == r0 + 2)
-        #expect(m.tree.nodes[a[8].id] != nil)
+        #expect(m.tree.nodes[EntityID(a[8].id)] != nil)
         m.apply(inputs(a), now: t0 + 2)
         #expect(m.structureRevision == r0 + 2)
     }
@@ -279,7 +279,7 @@ import Foundation
         var m = MapModel()
         m.apply(inputs(a, currentItems: [id: "K-1 " + String(repeating: "t", count: 200)],
                        blockers: [blocked: "x\u{202E}y\n" + String(repeating: "z", count: 200)]), now: t0)
-        let card = try #require(m.hoverCard(agentId: id))
+        let card = try #require(m.hoverCard(agentId: EntityID(id)))
         #expect(card.role == "leadx")
         let item = try #require(card.item)
         #expect(item.count <= 80)
@@ -289,12 +289,12 @@ import Foundation
         #expect(card.trust == nil)
         #expect(card.perks.isEmpty)
         #expect(card.meter == nil)
-        let b = try #require(m.hoverCard(agentId: blocked))
+        let b = try #require(m.hoverCard(agentId: EntityID(blocked)))
         #expect(b.blocker.count <= 80)
         #expect(b.blocker.hasSuffix("…"))
         #expect(b.blocker.hasPrefix("xy"))
         #expect(!hasForbidden(b.blocker))
-        #expect(m.agents[blocked]?.blocker == b.blocker)
+        #expect(m.agents[EntityID(blocked)]?.blocker == b.blocker)
         #expect(m.hoverCard(agentId: "nope") == nil)
         #expect(card.stateLabel == "ready")
         #expect(card.reports == 0)
@@ -316,7 +316,7 @@ import Foundation
                                meters: [id: MapMeter(line: String(repeating: "m", count: 200), fraction: 7)])
         var m = MapModel()
         m.apply(inputs(base, people: people), now: t0)
-        let card = try #require(m.hoverCard(agentId: id))
+        let card = try #require(m.hoverCard(agentId: EntityID(id)))
         let trust = try #require(card.trust)
         #expect(trust.label == "T2")
         #expect(trust.title.count <= 40)
@@ -347,7 +347,7 @@ import Foundation
         let card = try #require(m.teamCard(managerId: "a-mgr-1"))
         #expect(card.title.hasPrefix("TEAM-AB · "))
         let manager = try #require(m.hoverCard(agentId: "a-mgr-1"))
-        let member = try #require(m.hoverCard(agentId: rid))
+        let member = try #require(m.hoverCard(agentId: EntityID(rid)))
         // The ids are keys, not text; every other string is scanned.
         var strings = [card.title, card.lead] + texts(manager) + texts(member)
         for mem in card.members { strings += [mem.handle, mem.label] }
@@ -382,21 +382,21 @@ import Foundation
         var m = MapModel()
         m.apply(inputs(a), now: t0)
         let card = try #require(m.teamCard(managerId: "a-mgr-1"))
-        let member = try #require(card.members.first { $0.id == a[ids[0]].id })
+        let member = try #require(card.members.first { $0.id == EntityID(a[ids[0]].id) })
         #expect(member.state == .sleeping)
-        #expect(card.members.first { $0.id == a[ids[2]].id }?.state == .sleeping)
+        #expect(card.members.first { $0.id == EntityID(a[ids[2]].id) }?.state == .sleeping)
         #expect(card.counts.running == 0)
         #expect(card.counts.blocked == 0)
         #expect(card.counts.sleeping == 2)
         #expect(card.counts.killed == 0)
-        let hover = try #require(m.hoverCard(agentId: a[ids[0]].id))
+        let hover = try #require(m.hoverCard(agentId: EntityID(a[ids[0]].id)))
         #expect(hover.state == .sleeping)
         #expect(hover.stateLabel == "running (pausing)")
         // A paused killed agent stays killed.
-        #expect(m.hoverCard(agentId: a[ids[1]].id)?.state == .killed)
+        #expect(m.hoverCard(agentId: EntityID(a[ids[1]].id))?.state == .killed)
         // The map agent keeps the raw state and flag for the renderer.
-        #expect(m.agents[a[ids[0]].id]?.state == .running)
-        #expect(m.agents[a[ids[0]].id]?.paused == true)
+        #expect(m.agents[EntityID(a[ids[0]].id)]?.state == .running)
+        #expect(m.agents[EntityID(a[ids[0]].id)]?.paused == true)
     }
 
     @Test func trustLabelThatCleansToNothingIsAbsent() {
@@ -404,7 +404,7 @@ import Foundation
         let id = base[4].id
         func people(_ label: String) -> MapPeople { MapPeople(trust: [id: MapTrust(label: label, title: "x", tier: 1)]) }
         m.apply(inputs(base, people: people("\u{202E}\u{200B}")), now: t0)
-        #expect(m.agents[id]?.trust == nil)
+        #expect(m.agents[EntityID(id)]?.trust == nil)
         m.apply(inputs(base, people: people("T2")), now: t0 + 1)
         #expect(m.pendingCount == 0)
         m.apply(inputs(base, people: people("\u{202E}")), now: t0 + 2)
@@ -446,7 +446,7 @@ import Foundation
         #expect(meeting.title == "SPRINT 2 PLANNING")
         #expect(meeting.id == "sprint:sprint-2")
         #expect(meeting.participantIds.first == "a-mgr-1")
-        #expect(Set(meeting.participantIds) == Set(a.filter { $0.team == "team-1" }.map(\.id)))
+        #expect(Set(meeting.participantIds) == Set(a.filter { $0.team == "team-1" }.map { EntityID($0.id) }))
         let review = Meetings.detect(agents: a, pack: software, sprints: [sprintFixture(number: 2, team: "team-1", status: .review)])
         #expect(review.map(\.title) == ["SPRINT 2 REVIEW"])
         #expect(review.map(\.kind) == [.sprintReview])
@@ -474,7 +474,7 @@ import Foundation
         for i in team1.dropFirst() { a[i].state = .killed }
         #expect(Meetings.detect(agents: a, pack: software, sprints: [sprintFixture(number: 1, team: "team-1", status: .review)]).isEmpty)
         let wide = Meetings.detect(agents: base, pack: software, sprints: [sprintFixture(number: 3, team: nil, status: .pendingApproval)])
-        let kindsSeen = Set(wide[0].participantIds.compactMap { id in base.first { $0.id == id }.flatMap { software.role($0.role)?.kind } })
+        let kindsSeen = Set(wide[0].participantIds.compactMap { id in base.first { EntityID($0.id) == id }.flatMap { software.role($0.role)?.kind } })
         #expect(kindsSeen.isSubset(of: [.manager, .executive]))
         #expect(wide[0].participantIds.count <= 12)
         #expect(Set(wide[0].participantIds).count == wide[0].participantIds.count)

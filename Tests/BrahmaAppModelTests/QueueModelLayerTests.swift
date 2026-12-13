@@ -35,22 +35,18 @@ import GRDB
         #expect(w.model.previewTabs.isEmpty && w.model.snapshot.preview.artifacts.isEmpty)
         #expect(w.model.snapshot.merge.settings == MergeSettings() && w.model.snapshot.merge.hold == nil)
         #expect(w.model.snapshot.merge.mainCommit == (try w.store.company(id: w.company.id))?.mainCommit)
-        #expect(w.model.mergeRows.isEmpty && w.model.mergeHeader.title == "QUEUE IDLE")
+        #expect(w.model.mergeRequestRows.isEmpty && w.model.mergeQueueHeader.title == "QUEUE IDLE")
 
         let a = try Self.publish(w)
         await w.refresh()
         #expect(w.model.snapshot.preview.artifacts.map(\.id) == [a.id])
         #expect(w.model.previewTabs.map(\.title) == ["ARTIFACTS"])
         #expect(w.model.previewBody == .artifact(a, all: [a]))
-        // The stored path is relative to the workspace: the file body is rooted in the workspace's copy.
-        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
-        let body = try #require(w.model.fileBody(for: a))
-        #expect(a.storedPath == ".brahma/artifacts/1-thing")
-        #expect(body.root == ws.appending(path: a.storedPath, directoryHint: .isDirectory))
-        #expect(a.entryFile == "thing.html")
-        #expect(body.url == body.root.appending(path: a.entryFile, directoryHint: .notDirectory))
+        // Plan G4: the body is the AR-1 render, a confined copy under the render scratch (never the workspace's copy).
+        #expect(a.storedPath == ".brahma/artifacts/1-thing" && a.entryFile == "thing.html")
+        guard case .file(let body, _) = await w.model.artifactBody(a).content else { Issue.record("no file body"); return }
+        #expect(body.root.path.hasPrefix(w.model.renderScratch.path) && body.url.lastPathComponent == a.entryFile)
         #expect(body.mode == .web && body.bytes == 11)
-        #expect(w.model.snapshot.preview.fileBodies[a.id] == body)
 
         w.model.selectArtifact(a)
         #expect(w.model.selectedPreviewTab == PreviewTabID.artifacts && w.model.selectedArtifactId == a.id)
@@ -58,6 +54,8 @@ import GRDB
         #expect(w.model.errorMessage == nil)
         #expect(w.model.snapshot.preview.artifacts.isEmpty && w.model.previewTabs.isEmpty)
         #expect(w.model.selectedArtifactId == nil)
+        // The workspace copy is gone, and so is the tab's confined copy of it.
+        #expect(!FileManager.default.fileExists(atPath: URL(fileURLWithPath: w.company.workspacePath).appending(path: a.storedPath).path))
         #expect(!FileManager.default.fileExists(atPath: body.root.path))
     }
 
@@ -90,15 +88,15 @@ import GRDB
         let failed = try Self.request(w, item, number: 1, status: .failed, failure: .engineError)
         try w.store.setMergeHold(companyId: w.company.id, reason: "main is red")
         await w.refresh()
-        #expect(w.model.mergeRows.map(\.ref) == ["M-1"] && w.model.mergeRows[0].canRetry)
+        #expect(w.model.mergeRequestRows.map(\.ref) == ["M-1"] && w.model.mergeRequestRows[0].canRetry)
         // Held: the reason, then `main` (Task 10; 8b review Minor 10).
-        #expect(w.model.mergeHeader.title == "QUEUE HELD" && w.model.mergeHeader.detail.hasPrefix("main is red · main at "))
-        #expect(w.model.mergeHeader.held == "HELD: main is red")
+        #expect(w.model.mergeQueueHeader.title == "QUEUE HELD" && w.model.mergeQueueHeader.detail.hasPrefix("main is red · main at "))
+        #expect(w.model.mergeQueueHeader.held == "HELD: main is red")
 
         await w.model.retryMerge(requestId: failed.id)
         #expect(w.model.errorMessage == nil)
         #expect(w.model.snapshot.merge.open.map(\.number) == [2] && w.model.snapshot.merge.recent.map(\.number) == [1])
-        #expect(w.model.mergeRows.map(\.ref) == ["M-2", "M-1"])
+        #expect(w.model.mergeRequestRows.map(\.ref) == ["M-2", "M-1"])
         // A second retry of the same request is refused in the store's words.
         await w.model.retryMerge(requestId: failed.id)
         #expect(w.model.errorMessage == "\(item.key) already has a merge in the queue")
@@ -106,7 +104,7 @@ import GRDB
         await w.model.resumeMergeQueue()
         #expect(w.model.snapshot.merge.hold == nil)
         #expect(try w.store.company(id: w.company.id)?.mergeHold == nil)
-        #expect(w.model.mergeHeader.title == "1 IN QUEUE")
+        #expect(w.model.mergeQueueHeader.title == "1 IN QUEUE")
     }
 
     @Test func itemMergeLoads() async throws {
@@ -134,7 +132,7 @@ import GRDB
         #expect(SelectTarget("artifact:A-3") == nil)
         #expect(SelectTarget("artifact:AR-0") == nil)
         #expect(SelectTarget("artifact:") == nil)
-        #expect(AppSheet.mergeSettings.id == "mergeSettings")
+        #expect(AppSheet.mergeSettings.id.raw == "mergeSettings")
 
         let w = try await WorkWorld.make()
         let a = try Self.publish(w)
@@ -185,8 +183,8 @@ import GRDB
         #expect(w.model.snapshot.merge.open.map(\.number) == [1])
         #expect(w.model.snapshot.merge.recent.map(\.number) == Array((6...25).reversed()))
         #expect(w.model.snapshot.merge.recent.count == MergeSnapshot.recentShown)
-        #expect(w.model.openMergeCount == 1 && w.model.mergeHeader.title == "1 IN QUEUE")
-        let rows = w.model.mergeRows
+        #expect(w.model.openMergeCount == 1 && w.model.mergeQueueHeader.title == "1 IN QUEUE")
+        let rows = w.model.mergeRequestRows
         #expect(rows.count == 21 && rows.first?.id == old.id && rows.first?.position == 1)
         #expect(rows.dropFirst().map(\.ref) == (6...25).reversed().map { "M-\($0)" })
     }
@@ -207,9 +205,7 @@ import GRDB
         #expect(w.model.errorMessage == nil)
         #expect(w.model.selectedArtifactId == "ar3" && w.model.selectedPreviewTab == PreviewTabID.artifacts)
         #expect(w.model.previewBody == .artifact(all[2], all: newest + [all[2]]))
-        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
-        let body = try #require(w.model.fileBody(for: all[2]))
-        #expect(body.root == ws.appending(path: ".brahma/artifacts/3-thing", directoryHint: .isDirectory) && body.mode == .web && body.bytes == 0)
+        #expect(w.model.pinnedArtifact?.artifact == all[2])
         #expect(w.model.previewTabs.count == 1, "the pin adds no tab")
         // Only a number the company never used is "No artifact"; the pin stays.
         await w.model.openArtifact(number: 99)
@@ -253,15 +249,15 @@ import GRDB
             }
             #expect(w.model.previewBody(forTab: tab) == expected)
         }
-        #expect(w.model.previewBody(forTab: demoTab) == .terminal(lines: ["hello", "\u{1B}[32mworld\u{1B}[0m"], footer: "exit 0 · abcdef1"))
+        #expect(w.model.previewBody(forTab: demoTab) == .terminal(lines: Clean.ansi(["hello", "\u{1B}[32mworld\u{1B}[0m"]), footer: "exit 0 · abcdef1"))
         #expect(w.model.snapshot.preview.openAPICopies[api.id] == OpenAPICopy(layout: layout, name: "api"))
-        let parsed = PreviewBody.backend(smoke: [], logTail: ["listening"],
-                                         operations: [OpenAPIOperation(method: "GET", path: "/health", summary: "Liveness")])
+        let parsed = PreviewBody.backend(smoke: [], logTail: Clean.ansi(["listening"]),
+                                         operations: Clean.ops([OpenAPIOperation(method: "GET", path: "/health", summary: "Liveness")]))
         await settle(apiTab, parsed)
 
         // A copy that is not OpenAPI (a new start re-reads it): the live smoke rows and log stay, and only the operations
         // section says why it is empty. An agent's bad `openapi_path` hides nothing.
-        let unreadable = PreviewBody.backend(smoke: [], logTail: ["listening"], operations: [], operationsNote: "the OpenAPI file couldn't be read")
+        let unreadable = PreviewBody.backend(smoke: [], logTail: Clean.ansi(["listening"]), operations: [], operationsNote: PreviewBodies.openAPIUnreadable)
         try Data("not json".utf8).write(to: layout.previewOpenAPI(name: "api"))
         try running(commit: "2222222bbbbbbb")
         await w.refresh()
@@ -299,10 +295,10 @@ import GRDB
         }
         try running(commit: "4444444ddddddd", smoke: failing)
         await w.refresh()
-        #expect(w.model.previewBody(forTab: apiTab) == .backend(smoke: failingRows, logTail: ["listening"], operations: []), "loading shows the live state")
+        #expect(w.model.previewBody(forTab: apiTab) == .backend(smoke: Clean.smoke(failingRows), logTail: Clean.ansi(["listening"]), operations: []), "loading shows the live state")
         try await eventually { clock.sleepers == 1 }
         clock.advance(by: RendererCaps.parseTimeout)
-        await settle(apiTab, .backend(smoke: failingRows, logTail: ["listening"], operations: [], operationsNote: "the OpenAPI summary timed out"))
+        await settle(apiTab, .backend(smoke: Clean.smoke(failingRows), logTail: Clean.ansi(["listening"]), operations: [], operationsNote: PreviewBodies.openAPITimedOut))
         #expect(failingRows == [SmokeRow(method: "GET", path: "/health", statusTitle: "500", millis: 7, ok: false, error: "expected 200, got 500")])
     }
 
@@ -315,7 +311,7 @@ import GRDB
         let notice = "This artifact was deleted"
         await w.model.openArtifact(number: 3)
         #expect(w.model.previewBody == .artifact(all[2], all: newest + [all[2]]))
-        #expect(w.model.fileBody(for: all[2]) != nil && w.model.artifactNotice == nil)
+        #expect(w.model.pinnedArtifact != nil && w.model.artifactNotice == nil)
         // The CLI (or anything but this app) removes the row: the next refresh unpins it and says so beside the list. The body
         // falls back to the newest artifact, so the list and the picker stay and the owner can reach every other artifact.
         try Self.deleteRow(w, id: "ar3")
@@ -323,7 +319,7 @@ import GRDB
         #expect(w.model.artifactNotice == notice)
         #expect(w.model.previewBody == .artifact(all[24], all: newest))
         #expect(w.model.previewBody(forTab: PreviewTabID.artifacts) == .artifact(all[24], all: newest))
-        #expect(w.model.pinnedArtifact == nil && w.model.selectedArtifactId == nil && w.model.fileBody(for: all[2]) == nil)
+        #expect(w.model.pinnedArtifact == nil && w.model.selectedArtifactId == nil)
         #expect(w.model.previewTabs.map(\.title) == ["ARTIFACTS"], "the tab is still there")
         // It is not sticky: another refresh keeps it only while nothing is selected …
         await w.refresh()
@@ -359,8 +355,7 @@ import GRDB
         let web = try w.store.upsertPreviewSurface(companyId: w.company.id, by: .owner,
                                                    PreviewDraft(name: "web", run: "npm start", url: "http://127.0.0.1:{port}/"))
         await w.refresh()
-        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
-        let stale = PinnedArtifact(artifact: all[2], body: PreviewBodies.fileBody(all[2], workspace: ws))
+        let stale = PinnedArtifact(artifact: all[2])
         // A lookup for AR-3 is running (its generation captured); the owner clicks the WEB chip meanwhile.
         let generation = w.model.artifactSelectionGeneration
         w.model.selectPreviewTab(PreviewTabID.surface(web.id))
@@ -379,8 +374,7 @@ import GRDB
         var all: [Artifact] = []
         for n in 1...25 { all.append(try Self.insertArtifact(w, number: n)) }
         await w.refresh()
-        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
-        let stale = PinnedArtifact(artifact: all[2], body: PreviewBodies.fileBody(all[2], workspace: ws))
+        let stale = PinnedArtifact(artifact: all[2])
         // The owner picked AR-25 while the lookup for AR-3 ran: the generation moved on, so the result is dropped (no pin, no
         // selection change, no error).
         let generation = w.model.artifactSelectionGeneration
@@ -401,7 +395,7 @@ import GRDB
         await w.model.openArtifact(number: 4)
         let fourth = w.model.artifactSelectionGeneration
         #expect(fourth > before && w.model.selectedArtifactId == "ar4")
-        let staleTwo = PinnedArtifact(artifact: all[1], body: PreviewBodies.fileBody(all[1], workspace: ws))
+        let staleTwo = PinnedArtifact(artifact: all[1])
         w.model.applyLookup(staleTwo, number: 2, companyId: w.company.id, generation: before)
         #expect(w.model.selectedArtifactId == "ar4" && w.model.pinnedArtifact?.artifact.id == "ar4", "the earlier request's late result loses")
         await w.model.openArtifact(number: 5)

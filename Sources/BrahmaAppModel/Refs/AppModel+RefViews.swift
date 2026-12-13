@@ -3,7 +3,7 @@ import BrahmaCore
 
 /// Plan C Task C7a: the owner-side seams the views draw from, each a thin call over an existing engine API. Every string they
 /// return is the engine's gated final string (or built by a gated presentation such as `SharingRows.make`); the stored values
-/// come from the injected vault, and a vault that can't be read refuses (nothing is shown ungated).
+/// come from the company's display gate (Ruling G-R (a)), and values that can't be read refuse (nothing is shown ungated).
 extension AppModel {
     /// How many recorded reads the SHARING filter's READS toggle loads (newest first).
     public nonisolated static let sharingReads = 500
@@ -13,10 +13,11 @@ extension AppModel {
     /// there is no owner principal, or when the stored values can't be read (fail closed: the view shows no agent text).
     public func fileRequestCard(askId: String) async -> FileRequestCard? {
         guard let companyId = selectedCompanyId, owner != nil else { return nil }
-        let store = self.store, vault = self.secretVault
+        let store = self.store
+        // Ruling G-R (a): the company's display gate, fresh, carries the values the engine's card gates with.
+        guard let known = await freshDisplayGate(for: companyId).values else { return nil }
         return try? await Task.detached {
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
-            return try store.fileRequestCard(companyId: companyId, askId: askId, knownValues: known)
+            try store.fileRequestCard(companyId: companyId, askId: askId, knownValues: known)
         }.value
     }
 
@@ -28,12 +29,13 @@ extension AppModel {
     public func sharingRows(reads: Bool) async throws -> [SharingRow] {
         guard let companyId = selectedCompanyId else { return [] }
         guard let owner else { throw WorkError.forbidden(OwnerPrincipal.refusal) }
-        let store = self.store, vault = self.secretVault, handles = self.handles, tz = ownerTimeZone
+        let store = self.store, handles = self.handles, tz = ownerTimeZone
         let events = activity.filter { $0.companyId == companyId && ActivityFilter.sharing.includes($0.kind) }
+        // Ruling G-R (a): gated through the company's display gate, fresh.
+        guard let gate = await freshDisplayGate(for: companyId).textGate else { throw WorkError.forbidden(RefRenderContext.unreadRefusal) }
         return try await Task.detached {
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
             let readRows = reads ? try store.recentRefReads(companyId: companyId, limit: Self.sharingReads, owner: owner) : nil
-            return SharingRows.make(events: events, reads: readRows, handles: handles, timeZone: tz, knownValues: known)
+            return SharingRows.make(events: events, reads: readRows, handles: handles, timeZone: tz, gate: gate)
         }.value
     }
 

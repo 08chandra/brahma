@@ -36,7 +36,7 @@ public struct FileBody: Equatable, Sendable {
 
     public static let gltfExtensions: Set<String> = ["gltf", "glb"]
     /// What the glTF body says beside the mesh: `GLTFMesh` ignores node transforms (an accepted MVP limitation).
-    public static let gltfNote = "geometry preview, no transforms"
+    public static let gltfNote: Shown = .engine("geometry preview, no transforms")
 
     public static func make(url: URL, kind: ArtifactKind, root: URL) -> FileBody {
         let bytes = regularFileSize(url)

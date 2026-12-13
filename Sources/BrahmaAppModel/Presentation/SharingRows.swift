@@ -3,18 +3,24 @@ import BrahmaCore
 
 /// One row of the ACTIVITY panel's SHARING filter (collab design §4.7): WHEN, FROM, TO, REF, RESULT and SESSION (tainted?).
 public struct SharingRow: Equatable, Sendable, Identifiable {
-    public var when: String
-    public var from: String
-    public var to: String
-    public var ref: String
-    public var result: String
-    public var session: String
+    // Plan G12b (G-R11): the text is internal; a view draws `shownCells`.
+    var when: String
+    var from: String
+    var to: String
+    var ref: String
+    var result: String
+    var session: String
     /// For ordering (newest first).
     public var at: Date
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
+    /// The row's session was tainted (drawn in `warning`).
+    public var isTainted: Bool { session == "tainted" }
+    /// Plan G12b: WHEN, FROM, TO, REF, RESULT and SESSION as drawn, in column order.
+    public func shownCells(_ gate: DisplayGate) -> [Shown] { [when, from, to, ref, result, session].map { gate.line($0, max: 400) } }
 
     public init(when: String, from: String, to: String, ref: String, result: String, session: String, at: Date, id: String) {
-        self.when = when; self.from = from; self.to = to; self.ref = ref; self.result = result; self.session = session; self.at = at; self.id = id
+        self.when = when; self.from = from; self.to = to; self.ref = ref; self.result = result; self.session = session; self.at = at; self.idText = id
     }
 }
 
@@ -24,11 +30,10 @@ public enum SharingRows {
 
     /// The sharing rows of `events` (only `.share`, `.access`, `.export` and `.show` kinds; every text is the engine's) plus, when
     /// `reads` is given (the READS toggle), one row per `refRead`. Newest first. `handles` maps agent ids to handles.
-    /// `knownValues` are the stored values (from the injected vault; the caller refuses the view when they can't be read): every
+    /// `gate` is the company's display gate's matcher (Ruling G-R (a); the caller refuses the view when the values can't be read): every
     /// string is gated as the final display string (`TextGate.final`, inert), `"(withheld)"` when it holds a value.
     public static func make(events: [ActivityEvent], reads: [RefRead]?, handles: [String: String] = [:], timeZone: TimeZone = .current,
-                            knownValues: [(name: String, value: String)]) -> [SharingRow] {
-        let gate = GlobalSearch.TextGate(knownValues: knownValues)
+                            gate: GlobalSearch.TextGate) -> [SharingRow] {
         func shown(_ s: String) -> String { s.isEmpty ? "" : (gate.final(s, max: 400, inert: true) ?? "(withheld)") }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

@@ -7,19 +7,14 @@ import BrahmaCore
 extension AppModel {
     // MARK: Context
 
-    /// The stored secret values of `companyId`, from the injected vault. A vault that can't be read throws: every render and
-    /// search refuses (Ruling 53); nothing is shown ungated.
-    nonisolated func loadKnownValues(store: Store, companyId: String) throws -> [(name: String, value: String)] {
-        try store.knownSecretValues(companyId: companyId, vault: secretVault)
-    }
-
-    /// What a render needs (`RefBodies`, `AttachmentCards`), with the values loaded now.
+    /// What a render needs (`RefBodies`, `AttachmentCards`). Ruling G-R (a): the company's display gate, checked for freshness
+    /// (`freshDisplayGate`), carries the values; no render reads the vault. Values that can't be read throw (Ruling 53): every
+    /// render refuses, nothing is shown ungated.
     func renderContext(companyId: String, scratchPrefix: String = "open-tab") async throws -> RefRenderContext {
         let owner = try store.requireOwner(self.owner)
-        let store = self.store, paths = self.paths, vault = self.secretVault
-        let known = try await Task.detached { try store.knownSecretValues(companyId: companyId, vault: vault) }.value
-        return RefRenderContext(companyId: companyId, owner: owner, knownValues: known, paths: paths, archives: refArchives(store, paths, companyId),
-                                timeZone: ownerTimeZone, tempRoot: try ensureRenderScratch(), handles: handles, now: clock(), scratchPrefix: scratchPrefix)
+        let gate = await freshDisplayGate(for: companyId)
+        return try RefRenderContext(companyId: companyId, owner: owner, gate: gate, paths: paths, archives: refArchives(store, paths, companyId),
+                                    timeZone: ownerTimeZone, tempRoot: try ensureRenderScratch(), handles: handles, now: clock(), scratchPrefix: scratchPrefix)
     }
 
     /// Ruling C6-2(b): the owner principal, or the generic refusal in `errorMessage` and nil (no Store call is made).
@@ -58,20 +53,27 @@ extension AppModel {
         }
     }
 
+    /// Safety audit: removes one render copy (a file or a tree) only when it is strictly below `renderScratch`
+    /// (`ContainedRemoval`): never the folder itself, a sibling sharing its name, a `..` escape, or a path through a link.
+    func removeRenderCopy(_ url: URL) {
+        ContainedRemoval.removeTree(url, below: renderScratch)
+    }
+
     /// Builds a chat message's cards off-main: its `messageRef` rows resolved for the owner, each an `AttachmentCard` (locked ones a
-    /// kind chip alone). The stored values are loaded per call; a vault that can't be read shows no cards (fail closed).
+    /// kind chip alone). Ruling G-R (a): each call gates through the company's display gate as last published (`displayGateBox`,
+    /// readable off the main actor); values that can't be read show no cards (fail closed).
     func makeCardMaker(companyId: String) -> @Sendable (Message) throws -> [AttachmentCard] {
-        let store = self.store, paths = self.paths, vault = self.secretVault, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, tz = ownerTimeZone, handles = self.handles
+        let store = self.store, paths = self.paths, gates = self.displayGateBox, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, tz = ownerTimeZone, handles = self.handles
         let owner = self.owner
         return { message in
             // Ruling C6-2(b): no principal, no cards (and no Store read).
             let owner = try store.requireOwner(owner)
             let rows = try store.messageRefs(companyId: companyId, messageId: message.id)
             guard !rows.isEmpty else { return [] }
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
             let tmp = try Self.ensureRenderScratch(paths: paths)
-            let ctx = RefRenderContext(companyId: companyId, owner: owner, knownValues: known, paths: paths, archives: archives(store, paths, companyId),
-                                       timeZone: tz, tempRoot: tmp, handles: handles, now: Store.now(), scratchPrefix: "card")
+            let ctx = try RefRenderContext(companyId: companyId, owner: owner, gate: gates.gate(for: companyId), paths: paths,
+                                           archives: archives(store, paths, companyId), timeZone: tz, tempRoot: tmp, handles: handles,
+                                           now: Store.now(), scratchPrefix: "card")
             return try rows.compactMap(\.workRef).map { ref in
                 try AttachmentCards.make(try store.resolveRef(ref, for: .owner, companyId: companyId), store: store, context: ctx)
             }
@@ -84,15 +86,14 @@ extension AppModel {
     /// row). The title is the engine's, gated as a final string before it is kept.
     public func openRef(_ ref: WorkRef, origin: OpenOrigin, steps: [WorkRef]? = nil, stepIndex: Int? = nil, select: Bool = true) async {
         guard let companyId = selectedCompanyId, ownerOrRefuse() != nil else { return }
-        let store = self.store, vault = self.secretVault
-        let known: [(name: String, value: String)]
-        do {
-            known = try await Task.detached { try store.knownSecretValues(companyId: companyId, vault: vault) }.value
-        } catch {
+        let store = self.store
+        // Ruling G-R (a): the company's display gate, fresh.
+        let gate = await freshDisplayGate(for: companyId)
+        guard gate.isRead else {
             errorMessage = "Couldn't open \(ref.kind.rawValue): the stored secrets can't be read, so nothing is shown."
             return
         }
-        let title = await Self.gatedTitle(for: ref, store: store, companyId: companyId, knownValues: known)
+        let title = await Self.gatedTitle(for: ref, store: store, companyId: companyId, gate: gate)
         guard companyId == selectedCompanyId else { return }
         let opened = OpenedRef(ref: OpenedRef.stripped(ref), title: title, kindChip: OpenedRef.kindChip(for: ref), origin: origin,
                                steps: steps?.map(OpenedRef.stripped), stepIndex: stepIndex)
@@ -194,7 +195,7 @@ extension AppModel {
         changes?.stop()
         let store = self.store, vault = self.secretVault
         changes = ChangesTabModel(store: store, live: liveChanges, companyId: companyId, owner: owner,
-                                  knownValues: { try store.knownSecretValues(companyId: companyId, vault: vault) }, defaults: navDefaults, clock: clock)
+                                  knownValues: StoredValues.reader(store, companyId: companyId, vault: vault), defaults: navDefaults, clock: clock)
         updateChangesVisibility()
     }
 
@@ -219,18 +220,19 @@ extension AppModel {
     /// M12: the stored navigation keeps canonicals only; the title is resolved and gated again here.
     func refreshOpenedTitle() async {
         guard let companyId = selectedCompanyId, let opened = previewNav.opened else { return }
-        let store = self.store, vault = self.secretVault
-        guard let known = try? await Task.detached { try store.knownSecretValues(companyId: companyId, vault: vault) }.value else { return }
-        let title = await Self.gatedTitle(for: opened.ref, store: store, companyId: companyId, knownValues: known)
+        let store = self.store
+        let gate = await freshDisplayGate(for: companyId)
+        guard gate.isRead else { return }
+        let title = await Self.gatedTitle(for: opened.ref, store: store, companyId: companyId, gate: gate)
         guard previewNav.opened == opened else { return }
         previewNav.opened?.title = title
     }
 
     /// The engine title of `ref` for the owner, gated as a final string; an ask's through `ownerShownTitle` (I3).
-    nonisolated static func gatedTitle(for ref: WorkRef, store: Store, companyId: String, knownValues: [(name: String, value: String)]) async -> String {
+    nonisolated static func gatedTitle(for ref: WorkRef, store: Store, companyId: String, gate displayGate: DisplayGate) async -> String {
         await Task.detached {
-            if let ask = RefBodies.askTitle(for: ref, store: store, companyId: companyId, knownValues: knownValues) { return ask }
-            let gate = GlobalSearch.TextGate(knownValues: knownValues)
+            guard let gate = displayGate.textGate else { return ref.kind.rawValue }   // (unread: the engine's word for the kind)
+            if let ask = RefBodies.askTitle(for: ref, store: store, companyId: companyId, gate: displayGate) { return ask }
             let resolved = try? store.resolveRef(ref, for: .owner, companyId: companyId)
             return resolved.flatMap { gate.final($0.title, max: SafeTitle.max) }.flatMap { $0.isEmpty ? nil : $0 }
                 ?? gate.final(ref.canonical, max: SafeTitle.max) ?? ref.kind.rawValue
@@ -267,7 +269,7 @@ extension AppModel {
                            content: .unavailable("REFUSED · the stored secrets can't be read"))
         }
         let owner = ctx.owner
-        let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
+        let gate = ctx.textGate
         do {
             if case .showAnswer(let requestId, let by, _) = opened.origin {
                 let request = try? await Task.detached { try store.showRequest(companyId: companyId, id: requestId) }.value
@@ -280,7 +282,7 @@ extension AppModel {
                     let title = try? await Task.detached { try store.showAnswerTitle(companyId: companyId, messageId: answer.id, gate: gate) }.value
                     try? await Task.detached { try store.recordOwnerRead(companyId: companyId, ref: opened.ref, via: via ?? Store.tabReadVia,
                                                                          tainted: answer.taintedOrigin || answer.fromTaintedSession, owner: owner) }.value
-                    return RefBodies.answerBody(message: answer, refs: refs, by: by, knownValues: ctx.knownValues, title: title ?? nil)
+                    return RefBodies.answerBody(message: answer, refs: refs, by: by, gate: ctx.textGate, title: title ?? nil)
                 }
                 let resolved = try await Task.detached { try store.resolveRef(opened.ref, for: .owner, companyId: companyId) }.value
                 var body = try await RefBodies.body(for: resolved, store: store, companyId: companyId, context: ctx, via: via)
@@ -316,12 +318,13 @@ extension AppModel {
     /// Opens a card's ref in chat's right-side inspector split, without leaving the thread (a `refRead(via: inspector)` row).
     public func openInInspector(_ ref: WorkRef, messageId: String) async {
         guard let companyId = selectedCompanyId, ownerOrRefuse() != nil else { return }
-        let store = self.store, vault = self.secretVault
-        guard let known = try? await Task.detached { try store.knownSecretValues(companyId: companyId, vault: vault) }.value else {
+        let store = self.store
+        let gate = await freshDisplayGate(for: companyId)
+        guard gate.isRead else {
             errorMessage = "Couldn't open \(ref.kind.rawValue): the stored secrets can't be read, so nothing is shown."
             return
         }
-        let title = await Self.gatedTitle(for: ref, store: store, companyId: companyId, knownValues: known)
+        let title = await Self.gatedTitle(for: ref, store: store, companyId: companyId, gate: gate)
         let opened = OpenedRef(ref: OpenedRef.stripped(ref), title: title, kindChip: OpenedRef.kindChip(for: ref), origin: .card(messageId: messageId))
         chatInspector = opened
         inspectorBody = nil
@@ -351,7 +354,7 @@ extension AppModel {
     func wireShowBar(companyId: String) {
         let store = self.store, vault = self.secretVault
         showBar.backend = .live(store: store, companyId: companyId, files: showFiles, commits: showCommits,
-                                knownValues: { try store.knownSecretValues(companyId: companyId, vault: vault) })
+                                knownValues: StoredValues.reader(store, companyId: companyId, vault: vault))
         showBar.close()
         Task { await showBar.update(query: "") }
     }
@@ -396,8 +399,8 @@ extension AppModel {
         case .agent(let id): reader = .agent(id)
         }
         let created: ShowRequest? = await ownerAct("ask") { store, owner in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
-            let gate = GlobalSearch.TextGate(knownValues: known)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
+            let gate = StoredValues.textGate(known)
             let candidates = try result.map { try ShowCandidates.lines(result: $0, for: reader, store: store, companyId: companyId, gate: gate).lines } ?? []
             return try store.createShowRequest(companyId: companyId, kind: draft.kind, query: draft.query,
                                                attachedRef: draft.attachedRef?.canonical, routed: draft.target, candidates: candidates, now: now,
@@ -409,7 +412,10 @@ extension AppModel {
     }
 
     /// The owner cancels an open request from its waiting chip.
-    public func cancelShowRequest(_ id: String) async {
+    /// Plan G12b: by the waiting chip's id.
+    public func cancelShowRequest(_ id: EntityID) async { await cancelShowRequest(id.raw) }
+
+    func cancelShowRequest(_ id: String) async {
         guard let companyId = selectedCompanyId else { return }
         let now = clock()
         _ = await ownerAct("cancel the request") { store, owner in try store.cancelShowRequest(companyId: companyId, id: id, now: now, owner: owner) }
@@ -420,15 +426,18 @@ extension AppModel {
     /// Per tick: the waiting chips, the Budget line and the auto-opens (`ShowAnswerRouter`).
     public func refreshCollab() async {
         guard let companyId = selectedCompanyId, let owner else { return }
-        let store = self.store, vault = self.secretVault, now = clock(), tz = ownerTimeZone
+        let store = self.store, now = clock(), tz = ownerTimeZone
         let usage = snapshot.usage, mode = selectedCompany?.company.usageMode ?? .balanced
+        // Plan G2: the company's observed display gate (no vault read per tick); unread refuses as the read did.
+        guard let gate = displayGate(for: companyId).textGate else {
+            waitingChips = []   // nothing can be checked: no chip text is shown (the banner says why, owner decision 2)
+            return
+        }
         // Plan X1 Task 15: the gate as the usage step applies it under the pacing preset.
         let preset = snapshot.work.pacing, reserve = snapshot.work.pacedReserve
         let dailyClosed = snapshot.work.dailyShareClosure.map { UsageDecision.closed(until: $0.reopensAt) }
         do {
             let (chips, usageLine) = try await Task.detached { () -> ([WaitingChip], OwnerRequestUsage) in
-                let known = try store.knownSecretValues(companyId: companyId, vault: vault)
-                let gate = GlobalSearch.TextGate(knownValues: known)
                 var chips: [WaitingChip] = []
                 for r in try store.openShowRequests(companyId: companyId, owner: owner) {
                     // I4: the assembled chip text is what is gated.
@@ -465,7 +474,7 @@ extension AppModel {
     /// never taking focus), then marked opened. Unsolicited answers are cards only and never reach here.
     public func pollAutoOpens() async {
         guard let companyId = selectedCompanyId else { return }
-        let store = self.store, vault = self.secretVault, now = clock()
+        let store = self.store, now = clock()
         let autos = (try? await Task.detached { try store.pendingAutoOpens(companyId: companyId) }.value) ?? []
         for auto in autos {
             guard companyId == selectedCompanyId else { return }
@@ -473,9 +482,11 @@ extension AppModel {
             let decision = ShowAnswerRouter.decide(auto: auto, waitingChipVisible: visible)
             // Item 17: queued (not opened, not marked) while it would disturb an open review draft; the next poll tries again.
             if defersAutoOpen(decision) { continue }
+            // Plan G2: the title is gated by the company's display gate, checked for freshness (unread: no title).
+            let gate = await freshDisplayGate(for: companyId).textGate
             let title = (try? await Task.detached { () -> String? in
-                let known = try store.knownSecretValues(companyId: companyId, vault: vault)
-                return try store.showAnswerTitle(companyId: companyId, messageId: auto.answerMessageId, gate: GlobalSearch.TextGate(knownValues: known))
+                guard let gate else { return nil }
+                return try store.showAnswerTitle(companyId: companyId, messageId: auto.answerMessageId, gate: gate)
             }.value) ?? nil
             await applyAutoOpen(auto, decision: decision, title: title ?? "answered")
             _ = try? await Task.detached { try store.markAutoOpened(companyId: companyId, id: auto.requestId, now: now) }.value
@@ -520,7 +531,7 @@ extension AppModel {
     }
 
     /// `"OWNER REQUESTS · 2.1% 5H · 0.4% 7D"` (Budget, one line; design §2.4).
-    public var ownerRequestsBudgetLine: String {
+    var ownerRequestsBudgetLine: String {
         let (five, week) = ownerRequestUsage.map { ($0.share5h, $0.share7d) } ?? (0, 0)
         return "OWNER REQUESTS · \(String(format: "%.1f", five))% 5H · \(String(format: "%.1f", week))% 7D"
     }
@@ -529,7 +540,7 @@ extension AppModel {
 
     /// `ref:<companyId>/<canonical>`: selects the company and opens the ref, view-only (nothing is asked, shared, granted or spent).
     func applyRef(companyId: String, canonical: String) async {
-        guard snapshot.companies.contains(where: { $0.id == companyId }) else {
+        guard snapshot.companies.contains(where: { $0.id.raw == companyId }) else {
             errorMessage = "No company \(companyId.prefix(40))"
             return
         }
@@ -554,7 +565,7 @@ extension AppModel {
         guard let companyId = selectedCompanyId, let owner = ownerOrRefuse() else { return false }
         let paths = self.paths, vault = self.secretVault, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, now = clock()
         return await ownerWrite("share") { store in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
             _ = try store.ownerShare(companyId: companyId, refs: refs.map(\.canonical), to: to, note: note, replyTo: replyTo, knownValues: known,
                                      paths: paths, now: now, archives: archives(store, paths, companyId), owner: owner)
             return true
@@ -647,7 +658,7 @@ extension AppModel {
         guard let owner = ownerOrRefuse() else { return nil }
         let paths = self.paths, vault = self.secretVault, now = clock()
         let report: RefPurgeReport? = await ownerWrite("purge \(ref.canonical.prefix(60))") { store in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
             return try store.purge(companyId: companyId, ref: ref, contentVault: ContentVault(paths: paths), paths: paths, knownValues: known, now: now,
                                    owner: owner)
         }
@@ -661,7 +672,7 @@ extension AppModel {
         guard let companyId = selectedCompanyId else { return nil }
         let paths = self.paths, vault = self.secretVault, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, now = clock()
         return await ownerAct("save \(ref.canonical.prefix(60))") { store, owner in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
             return try store.exportRef(companyId: companyId, ref: ref, to: url, knownValues: known, paths: paths,
                                        archives: archives(store, paths, companyId), now: now, owner: owner)
         }
@@ -672,7 +683,7 @@ extension AppModel {
         guard let companyId = selectedCompanyId, let owner = ownerOrRefuse() else { return nil }
         let paths = self.paths, vault = self.secretVault, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, now = clock()
         return await ownerWrite("view the original of \(ref.canonical.prefix(60))") { store in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
             return try store.viewOriginal(companyId: companyId, ref: ref, knownValues: known, paths: paths, now: now,
                                           archives: archives(store, paths, companyId), owner: owner)
         }
@@ -682,11 +693,10 @@ extension AppModel {
     /// take back as is), gated as a final string; an empty string when it holds a stored value. Off the main actor (M5).
     public func copyRef(_ ref: WorkRef) async -> String {
         guard let companyId = selectedCompanyId else { return "" }
-        let store = self.store, vault = self.secretVault
+        // Plan G2: the company's display gate, checked for freshness (unread: nothing is copied).
+        guard let gate = await freshDisplayGate(for: companyId).textGate else { return "" }
         return await Task.detached {
-            guard let known = try? store.knownSecretValues(companyId: companyId, vault: vault),
-                  let literal = PasteableRef.literal(OpenedRef.stripped(ref).canonical) else { return "" }
-            let gate = GlobalSearch.TextGate(knownValues: known)
+            guard let literal = PasteableRef.literal(OpenedRef.stripped(ref).canonical) else { return "" }
             return gate.holdsSecret(literal) || gate.holdsSecret(ref.canonical) ? "" : literal
         }.value
     }

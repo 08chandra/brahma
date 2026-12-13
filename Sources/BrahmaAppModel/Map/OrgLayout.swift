@@ -3,11 +3,11 @@ import BrahmaCore
 
 /// The elbow from a parent card to a child card.
 public struct OrgConnector: Equatable, Sendable {
-    public var from: String
-    public var to: String
+    public var from: EntityID
+    public var to: EntityID
     public var points: [MapPoint2]
 
-    public init(from: String, to: String, points: [MapPoint2]) { self.from = from; self.to = to; self.points = points }
+    public init(from: EntityID, to: EntityID, points: [MapPoint2]) { self.from = from; self.to = to; self.points = points }
 }
 
 /// Where every visible node of an `OrgTree` is drawn. Board is at y = 0 and the tree grows downward; the output is a pure
@@ -33,12 +33,12 @@ public struct OrgLayout: Equatable, Sendable {
     public static let maxTreeHops = 6
 
     /// Agents, "owner" and "vacancy:<id>".
-    public var cards: [String: MapRect] = [:]
+    public var cards: [EntityID: MapRect] = [:]
     /// Collapsed node → the "N more" stub under its card.
-    public var stubs: [String: MapRect] = [:]
+    public var stubs: [EntityID: MapRect] = [:]
     public var connectors: [OrgConnector] = []
     /// Manager node → the bounding box of its visible subtree.
-    public var teamBands: [String: MapRect] = [:]
+    public var teamBands: [EntityID: MapRect] = [:]
     public var size: (w: Double, h: Double) = (0, 0)
 
     public init() {}
@@ -56,17 +56,17 @@ public struct OrgLayout: Equatable, Sendable {
         var mode: Mode
     }
 
-    static func cardSize(_ id: String) -> (w: Double, h: Double) { id.hasPrefix("vacancy:") ? vacancy : card }
+    static func cardSize(_ id: EntityID) -> (w: Double, h: Double) { OrgTree.isVacancyNode(id) ? vacancy : card }
 
     // MARK: Make
 
-    public static func make(tree: OrgTree, collapsed: Set<String>) -> OrgLayout {
-        func node(_ id: String) -> OrgNode? { tree.nodes[id] }
-        func isCollapsed(_ id: String) -> Bool { collapsed.contains(id) && !(node(id)?.childIds.isEmpty ?? true) }
-        func visibleChildren(_ id: String) -> [String] { isCollapsed(id) ? [] : (node(id)?.childIds ?? []) }
+    public static func make(tree: OrgTree, collapsed: Set<EntityID>) -> OrgLayout {
+        func node(_ id: EntityID) -> OrgNode? { tree.nodes[id] }
+        func isCollapsed(_ id: EntityID) -> Bool { collapsed.contains(id) && !(node(id)?.childIds.isEmpty ?? true) }
+        func visibleChildren(_ id: EntityID) -> [EntityID] { isCollapsed(id) ? [] : (node(id)?.childIds ?? []) }
 
         // Measure bottom-up: `order` is pre-order, so every descendant follows its ancestor.
-        var measures: [String: Measure] = [:]
+        var measures: [EntityID: Measure] = [:]
         for id in tree.order.reversed() {
             let kids = visibleChildren(id)
             let own = cardSize(id)
@@ -84,7 +84,7 @@ public struct OrgLayout: Equatable, Sendable {
 
         // Place top-down from Board at (0, 0), children in tree order.
         var layout = OrgLayout()
-        var stack: [(id: String, x0: Double, y: Double)] = [(tree.rootId, 0, 0)]
+        var stack: [(id: EntityID, x0: Double, y: Double)] = [(tree.rootId, 0, 0)]
         while let top = stack.popLast() {
             let (id, x0, y) = top
             guard let m = measures[id] else { continue }
@@ -101,7 +101,7 @@ public struct OrgLayout: Equatable, Sendable {
                 rect = MapRect(x: x0, y: y, w: own.w, h: own.h)
                 let spineX = x0 + indent / 2
                 var cy = y + own.h + vGap / 2
-                var pending: [(id: String, x0: Double, y: Double)] = []
+                var pending: [(id: EntityID, x0: Double, y: Double)] = []
                 for k in kids {
                     let kh = cardSize(k).h
                     layout.connectors.append(OrgConnector(from: id, to: k, points: [
@@ -119,7 +119,7 @@ public struct OrgLayout: Equatable, Sendable {
                 var cx = x0 + (m.w - total) / 2
                 let childY = y + own.h + vGap
                 let gapY = y + own.h + vGap / 2
-                var pending: [(id: String, x0: Double, y: Double)] = []
+                var pending: [(id: EntityID, x0: Double, y: Double)] = []
                 for k in kids {
                     let km = measures[k]!
                     let kw = cardSize(k).w
@@ -167,20 +167,21 @@ public struct OrgLayout: Equatable, Sendable {
     /// The polyline a flow between `a` and `b` follows: card mids joined by the connector elbows along the tree path
     /// when it is at most `maxTreeHops` long, else a straight line. Ends inside a collapsed subtree move to the collapsed
     /// node. Empty when either end is unknown.
-    public func route(_ a: String, _ b: String, tree: OrgTree, collapsed: Set<String>) -> [MapPoint2] {
+    public func route(_ a: EntityID, _ b: EntityID, tree: OrgTree, collapsed: Set<EntityID>) -> [MapPoint2] {
         let a1 = tree.visibleAncestor(a, collapsed: collapsed), b1 = tree.visibleAncestor(b, collapsed: collapsed)
         guard let ca = cards[a1], let cb = cards[b1] else { return [] }
         let path = tree.path(a1, b1)
         guard !path.isEmpty else { return [] }
         if path.count == 1 { return [ca.mid] }
         if path.count - 1 > OrgLayout.maxTreeHops { return [ca.mid, cb.mid] }
-        var byEnds: [String: OrgConnector] = [:]
-        for c in connectors { byEnds["\(c.from)\u{0}\(c.to)"] = c }
+        struct Ends: Hashable { var from: EntityID, to: EntityID }
+        var byEnds: [Ends: OrgConnector] = [:]
+        for c in connectors { byEnds[Ends(from: c.from, to: c.to)] = c }
         var points = [ca.mid]
         for (x, y) in zip(path, path.dropFirst()) {
-            if let down = byEnds["\(x)\u{0}\(y)"] {
+            if let down = byEnds[Ends(from: x, to: y)] {
                 points.append(contentsOf: down.points)
-            } else if let up = byEnds["\(y)\u{0}\(x)"] {
+            } else if let up = byEnds[Ends(from: y, to: x)] {
                 points.append(contentsOf: up.points.reversed())
             }
             if let mid = cards[y]?.mid { points.append(mid) }

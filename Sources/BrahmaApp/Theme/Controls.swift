@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import BrahmaAppModel
 
 // Controls: dense table rows, buttons, fields, avatar, map grid, split divider.
 
@@ -41,21 +42,29 @@ extension View {
 /// Uppercase `text2` column header label for a `bg3` table header row.
 /// With `sorted` set, the header shows an arrow for the direction (`true` = ascending); with `action` it is a button.
 struct ColumnHeader: View {
-    let title: String
+    let title: ThemeText
     var sorted: Bool?
     var action: (() -> Void)?
 
-    init(_ title: String, sorted: Bool? = nil, action: (() -> Void)? = nil) {
+    init(themeTitle title: ThemeText, sorted: Bool? = nil, action: (() -> Void)? = nil) {
         self.title = title
         self.sorted = sorted
         self.action = action
+    }
+
+    init(_ title: StaticString, sorted: Bool? = nil, action: (() -> Void)? = nil) {
+        self.init(themeTitle: ThemeText(title), sorted: sorted, action: action)
+    }
+
+    init(_ title: Shown, sorted: Bool? = nil, action: (() -> Void)? = nil) {
+        self.init(themeTitle: .shown(title), sorted: sorted, action: action)
     }
 
     var body: some View {
         if let action {
             Button(action: action) { label }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: "Sort by \(title)"))
+                .accessibilityLabel("Sort by ", shown: title)
         } else {
             label
         }
@@ -63,7 +72,7 @@ struct ColumnHeader: View {
 
     private var label: some View {
         HStack(spacing: 3) {
-            CapsLabel(title, color: sorted == nil ? BrahmaTheme.text2 : BrahmaTheme.text0)
+            CapsLabel(themeText: title, color: sorted == nil ? BrahmaTheme.text2 : BrahmaTheme.text0)
             if let sorted {
                 Image(systemName: sorted ? "chevron.up" : "chevron.down")
                     .font(.system(size: 7, weight: .bold))
@@ -77,11 +86,23 @@ struct ColumnHeader: View {
 // MARK: - Segmented control
 
 /// Segmented control (LOW | BALANCED | MAX, EVERYTHING | IMPORTANT | AUTO): uppercase labels, accent for the selected one.
+/// Plan G11: the titles are engine literals (drawn upper case) or `Shown` (drawn exactly as gated, never re-cased); the
+/// label is an engine literal.
 struct Segmented<Value: Hashable>: View {
-    let options: [(Value, String)]
+    let options: [(Value, ThemeText)]
     let selection: Value
-    let label: String
+    let label: Shown
     let select: (Value) -> Void
+
+    init(options: [(Value, StaticString)], selection: Value, label: StaticString, select: @escaping (Value) -> Void) {
+        self.options = options.map { ($0.0, ThemeText($0.1)) }
+        self.selection = selection; self.label = Shown.engine(label); self.select = select
+    }
+
+    init(options: [(Value, Shown)], selection: Value, label: StaticString, select: @escaping (Value) -> Void) {
+        self.options = options.map { ($0.0, ThemeText.shown($0.1)) }
+        self.selection = selection; self.label = Shown.engine(label); self.select = select
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -90,7 +111,7 @@ struct Segmented<Value: Hashable>: View {
                 let selected = value == selection
                 if index > 0 { Hairline(axis: .vertical, color: BrahmaTheme.lineStrong) }
                 Button { if !selected { select(value) } } label: {
-                    Text(verbatim: title.uppercased())
+                    title.text(uppercased: true)
                         .font(BrahmaTheme.label)
                         .tracking(BrahmaTheme.labelTracking)
                         .foregroundStyle(selected ? Color.white : BrahmaTheme.text1)
@@ -100,7 +121,7 @@ struct Segmented<Value: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: title))
+                .accessibilityLabel(shown: title)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
         }
@@ -108,8 +129,8 @@ struct Segmented<Value: Hashable>: View {
         .clipShape(RoundedRectangle(cornerRadius: BrahmaTheme.radius))
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.lineStrong, lineWidth: 1))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: label))
-        .help(label)
+        .accessibilityLabel(shown: label)
+        .help(shown: label)
     }
 }
 
@@ -200,12 +221,16 @@ extension View {
 
 /// 20 pt monogram square, colored by role family.
 struct MonogramAvatar: View {
-    let monogram: String
+    var monogram: String = ""
+    /// Plan G12b: a monogram the model holds (a chat sender's handle), drawn through the gate in place of `monogram`.
+    var gatedMonogram: CompanyText? = nil
     let color: Color
     var size: CGFloat = BrahmaTheme.avatar
+    /// Plan G12a: the company's gate (from the window's root); a monogram comes from a handle.
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
-        Text(verbatim: monogram)
+        Text(shown: gatedMonogram.map { gate.line($0) } ?? gate.line(monogram))
             .font(.system(size: size * 0.45, weight: .bold, design: .monospaced))
             .foregroundStyle(color)
             .frame(width: size, height: size)

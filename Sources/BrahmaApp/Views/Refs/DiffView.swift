@@ -14,6 +14,8 @@ import BrahmaAppModel
 /// highlighter with hidden characters as `warning` markers; nothing in the diff text is clickable.
 struct DiffView: View {
     let diff: DiffModel
+    /// Plan G12a: the company's gate (paths and texts are the model's gated final strings, drawn as `Shown`).
+    let gate: DisplayGate
     /// The model's chips for this diff, drawn as they are (none when the ref header carries them).
     var chips: [RefChip] = []
     /// When the shown snapshot was computed (`updated <n> s ago`, ticking); else `updatedText` as given.
@@ -27,12 +29,12 @@ struct DiffView: View {
             header
             Hairline()
             if diff.files.isEmpty {
-                MonoEmptyState("No changes", detail: diff.truncated ? "The diff was cut at \(DiffModel.defaultMaxLines) lines." : nil)
+                MonoEmptyState("No changes", detail: diff.truncated ? Shown.engine("The diff was cut at \(DiffModel.defaultMaxLines) lines.") : nil)
             } else {
                 HStack(spacing: 0) {
                     fileList.frame(width: 170)
                     Hairline(axis: .vertical)
-                    DiffPane(diff: diff, jump: $jump)
+                    DiffPane(diff: diff, gate: gate, jump: $jump)
                 }
             }
         }
@@ -43,19 +45,19 @@ struct DiffView: View {
 
     private var header: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: diff.statLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+            Text(shown: gate.line(diff.gatedStatLine)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
             ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in RefChipView(chip: chip) }
             if diff.truncated {
-                Text(verbatim: "cut at \(DiffModel.defaultMaxLines) lines").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                Text(shown: Shown.engine("cut at \(DiffModel.defaultMaxLines) lines")).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
             }
             Spacer(minLength: 0)
             if let updatedAt {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    Text(verbatim: "updated \(max(0, Int(ctx.date.timeIntervalSince(updatedAt)))) s ago")
+                    Text(shown: Shown.engine("updated \(max(0, Int(ctx.date.timeIntervalSince(updatedAt)))) s ago"))
                         .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 }
             } else if let updatedText {
-                Text(verbatim: updatedText).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                Text(shown: gate.line(updatedText)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
             }
         }
         .padding(.horizontal, BrahmaTheme.spaceS)
@@ -71,7 +73,7 @@ struct DiffView: View {
                 ForEach(Array(diff.files.enumerated()), id: \.offset) { i, file in
                     Button { jump = "file-\(i)" } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: file.displayPath)
+                            Text(shown: gate.line(file.gatedDisplayPath, max: 400))
                                 .font(BrahmaTheme.monoSmall)
                                 .foregroundStyle(BrahmaTheme.text0)
                                 .lineLimit(1)
@@ -86,7 +88,7 @@ struct DiffView: View {
                     .buttonStyle(.plain)
                     .tableRow(index: i, height: 38)
                     // Fix round 1 (M-2): one gated string as the model made it, never two joined after the gate.
-                    .help(Text(verbatim: file.displayPath))
+                    .help(shown: gate.line(file.gatedDisplayPath, max: 4000))
                 }
             }
         }

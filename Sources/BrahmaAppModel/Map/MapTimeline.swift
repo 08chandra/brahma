@@ -64,7 +64,7 @@ public struct MapTimeline: Equatable, Sendable {
         return weights
     }
 
-    private static func endpoint(_ id: String) -> MapEndpoint { id == "owner" ? .owner : .agent(id) }
+    private static func endpoint(_ id: String) -> MapEndpoint { id == OrgTree.boardText ? .owner : .agent(EntityID(id)) }
 
     /// Binary search over the sorted facts: the first index whose fact satisfies the monotone predicate.
     private func firstIndex(where p: (MapFact) -> Bool) -> Int {

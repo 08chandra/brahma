@@ -4,7 +4,7 @@ import BrahmaCore
 public enum StartupRestoreError: Error, Equatable, CustomStringConvertible {
     /// No snapshot passes its integrity check.
     case noSnapshot
-    public var description: String { "No snapshot passes its integrity check." }
+    public var description: String { "No snapshot passes its integrity check." } // not drawn: CustomStringConvertible for logs
 }
 
 /// Fix round 1 (I-3; Ruling FW-29b follow-up (b)): the app's start-up error restore — the newest snapshot that passes its
@@ -13,8 +13,8 @@ public enum StartupRestoreError: Error, Equatable, CustomStringConvertible {
 /// resolved) the restore runs all the same and its note says the redacted spelling was not scrubbed.
 public enum StartupRestore {
     public struct Outcome: Equatable, Sendable {
-        public var snapshotName: String
-        public var warnings: [String]
+        var snapshotName: String
+        var warnings: [String]
         /// Whether a redactor was built (false: the note names the residual).
         public var redactorBuilt: Bool
     }

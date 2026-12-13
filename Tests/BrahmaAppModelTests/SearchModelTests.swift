@@ -69,7 +69,7 @@ import BrahmaCore
         #expect(w.model.sidebarSelection == .dm(handle: "ceo"))
         #expect(w.model.highlightedMessageId == m.id)
         #expect(w.model.search.query == "")
-        #expect(w.model.chat?.messages.contains { $0.id == m.id } == true)
+        #expect(w.model.chat?.messages.contains { $0.id.raw == m.id } == true)
     }
 
     @Test func openOldHitLoadsEarlierPages() async throws {
@@ -85,9 +85,9 @@ import BrahmaCore
         w.model.search.query = "needle"
         await w.model.runSearch()
         let hit = try #require(w.model.search.hits.first)
-        #expect(hit.id == ids[9])
+        #expect(hit.idText == ids[9])
         await w.model.open(hit)
-        #expect(w.model.chat?.messages.contains { $0.id == ids[9] } == true)
+        #expect(w.model.chat?.messages.contains { $0.id.raw == ids[9] } == true)
         #expect(w.model.highlightedMessageId == ids[9])
     }
 

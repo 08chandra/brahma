@@ -3,16 +3,21 @@ import BrahmaCore
 import BrahmaAppModel
 
 /// Budget › MEASURE (Plan X6a Task 8): `brahma measure` for the selected company, as a zebra table, one row per metric with its
-/// `display` string verbatim (the denominator is always visible), detail rows expandable, a 7 / 28 days / all window picker.
-/// "insufficient data" and "not applicable" are drawn in `text2`.
+/// `display` string (the denominator is always visible), detail rows expandable, a 7 / 28 days / all window picker.
+/// "insufficient data" and "not applicable" are drawn in `text2`. Plan G over X6a: every field is a `ShownMeasureRow` line,
+/// drawn through the company's observed gate (`MeasureModel.rows(_:)`), and the error through `shownError(_:)`.
 struct MeasurePanel: View {
     let measure: MeasureModel
+    /// The selected company's observed display gate.
+    let gate: DisplayGate
 
     var body: some View {
+        let rows = measure.rows(gate)
         Panel(title: MeasureModel.title, padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceS) {
                 if measure.isLoading { CapsLabel("Measuring…") }
-                Segmented(options: MeasureModel.Range.allCases.map { ($0, $0.rawValue) }, selection: measure.range, label: "Measure window") { range in
+                Segmented(options: MeasureModel.Range.allCases.map { ($0, $0.shownTitle) as (MeasureModel.Range, Shown) }, selection: measure.range, label: "Measure window") { range in
+                    let measure = measure
                     Task { await measure.setRange(range) }
                 }
             }
@@ -27,43 +32,43 @@ struct MeasurePanel: View {
                 .frame(height: BrahmaTheme.denseRowHeight)
                 .background(BrahmaTheme.bg3)
                 Hairline()
-                if let error = measure.errorMessage {
-                    Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                if let error = measure.shownError(gate) {
+                    GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(BrahmaTheme.spaceS)
-                } else if measure.rows.isEmpty {
-                    MonoEmptyState(measure.isLoading ? "Measuring" : MeasureModel.noData).frame(height: 64)
+                } else if rows.isEmpty {
+                    MonoEmptyState(measure.isLoading ? .engine("Measuring") : MeasureModel.noData).frame(height: 64)
                 }
-                ForEach(Array(measure.rows.enumerated()), id: \.element.id) { index, row in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     HStack(spacing: BrahmaTheme.spaceS) {
                         HStack(spacing: 4) {
                             if row.hasDetail {
-                                Button { measure.toggle(row.id) } label: {
-                                    Image(systemName: measure.expanded.contains(MetricId(row.id)) ? "chevron.down" : "chevron.right")
+                                Button { measure.toggle(row.metric) } label: {
+                                    Image(systemName: row.expanded ? "chevron.down" : "chevron.right")
                                         .font(BrahmaTheme.monoTiny)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(measure.expanded.contains(MetricId(row.id)) ? "Hide detail" : "Show detail")
+                                .accessibilityLabel(shown: row.expanded ? .engine("Hide detail") : .engine("Show detail"))
                             }
-                            Text(verbatim: row.label).font(row.isDetail ? BrahmaTheme.monoSmall : BrahmaTheme.mono)
+                            GatedText(row.label).font(row.isDetail ? BrahmaTheme.monoSmall : BrahmaTheme.mono)
                                 .foregroundStyle(row.isDetail ? BrahmaTheme.text1 : BrahmaTheme.text0)
                                 .padding(.leading, row.isDetail ? BrahmaTheme.spaceL : 0)
                                 .lineLimit(1)
                         }
                         .frame(width: 260, alignment: .leading)
-                        Text(verbatim: row.value).font(BrahmaTheme.mono)
+                        GatedText(row.value).font(BrahmaTheme.mono)
                             .foregroundStyle(row.muted ? BrahmaTheme.text2 : BrahmaTheme.text0)
-                            .lineLimit(1).truncationMode(.tail).help(row.value)
+                            .lineLimit(1).truncationMode(.tail).help(shown: row.value)
                             .frame(width: 320, alignment: .leading)
                             .textSelection(.enabled)
-                        Text(verbatim: row.basis).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
-                            .lineLimit(1).truncationMode(.tail).help(row.basis)
+                        GatedText(row.basis).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                            .lineLimit(1).truncationMode(.tail).help(shown: row.basis)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .tableRow(index: index)
                 }
                 Hairline()
-                Text(verbatim: MeasureModel.footer).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                GatedText(MeasureModel.footer).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(BrahmaTheme.spaceS)
             }
         })

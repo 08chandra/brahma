@@ -22,33 +22,67 @@ extension AppModel {
     /// Asks waiting for the owner in the selected company.
     public var inboxCount: Int { work.inbox.count }
 
-    public var backlogRows: [ItemRow] {
+    /// The backlog's raw rows (Plan G6: internal; `backlogRows` is what is drawn).
+    var backlogItemRows: [ItemRow] {
         ItemRows.backlog(items: work.items, handles: handles, runs: work.latestRuns, sprints: work.openSprints,
                          includeDone: showDoneItems)
     }
 
-    public var boardColumns: [BoardColumn] {
+    /// Plan G6 (D1): the backlog as drawn, through the selected company's gate; memoized per row under the gate's token (G6–G9
+    /// fix round 1), so a quiet poll re-gates nothing, one changed row re-gates that row, and a value change redraws every row.
+    public var backlogRows: [ShownItemRow] {
+        let gate = displayGate(for: selectedCompanyId)
+        return ShownRows.backlog(backlogItemRows, gate: gate, memo: backlogMemo)
+    }
+
+    /// The board's raw columns (Plan G6: internal).
+    var boardItemColumns: [BoardColumn] {
         BoardColumns.make(items: work.items, handles: handles, runs: work.latestRuns, sprints: work.openSprints, sprintId: boardSprintId)
+    }
+
+    /// Plan G6 (D1): the board as drawn.
+    public var boardColumns: [ShownBoardColumn] {
+        let gate = displayGate(for: selectedCompanyId)
+        let cache = LineCache(gate: gate)
+        return boardItemColumns.map { ShownRows.column($0, gate: gate, lines: cache) }
+    }
+
+    /// Plan G6: an item's read view as drawn (the backlog inspector), through its company's gate at render.
+    public func itemCard(_ item: WorkItem, detail: ItemDetail?, merge: ItemMergeDetail?, pr: ItemPRSource? = nil) -> ShownItemCard {
+        ShownRows.itemCard(item: item, row: ItemRows.row(item, handles: handles, run: work.latestRuns[item.id]), detail: detail,
+                           merge: merge, pr: pr, gate: displayGate(for: item.companyId), timeZone: ownerTimeZone)
+    }
+
+    /// Plan G6: the assignee and reviewer pickers' choices (live agents, sorted), each `@handle` a gated line.
+    public var handleChoices: [ShownHandleChoice] {
+        let gate = displayGate(for: selectedCompanyId)
+        return snapshot.agents.filter { $0.state != .killed }.map(\.name).sorted().map { ShownHandleChoice(handle: $0, shown: gate.line("@" + $0)) }
+    }
+
+    /// Plan G6: the open sprints of the board's picker, each name a gated line (the id is the selection value).
+    public var sprintChoices: [(id: String, name: Shown)] {
+        let gate = displayGate(for: selectedCompanyId)
+        return work.openSprints.map { ($0.id, gate.line($0.name)) }
     }
 
     public var inboxRows: [InboxRow] { InboxRows.make(work, handles: handles) }
 
     /// One line per open sprint (pending approval, active or in review).
-    public var sprintLines: [String] { work.openSprints.map { SprintText.line($0, items: work.items) } }
+    var sprintLines: [String] { work.openSprints.map { SprintText.line($0, items: work.items) } }
 
-    public var sprintLine: String? { sprintLines.first }
+    var sprintLine: String? { sprintLines.first }
 
     /// "7D on pace" / "7D ahead by 12%".
-    public var paceLine: String? { UsageText.pace(work.pace) }
+    var paceLine: String? { UsageText.pace(work.pace) }
 
     /// Why nothing is running; nil while anything runs.
-    public var stallLine: String? { work.stall.running == 0 ? work.stall.reasons.first : nil }
+    var stallLine: String? { work.stall.running == 0 ? work.stall.reasons.first : nil }
 
-    public var holdBanner: String? { work.hold.map(HoldText.banner) }
+    var holdBanner: String? { work.hold.map(HoldText.banner) }
 
     /// The owner's emergency stop (Task 7c): whether it holds, and the `danger` banner while it does.
     public var isStopped: Bool { snapshot.stop != nil }
-    public var stopBanner: String? { snapshot.stop == nil ? nil : EmergencyStop.bannerText }
+    var stopBanner: String? { snapshot.stop == nil ? nil : EmergencyStop.bannerText }
 
     public var canRetryEngine: Bool { work.hold.map(HoldText.canRetry) ?? false }
 
@@ -57,17 +91,20 @@ extension AppModel {
     public var pack: IndustryPack? { selectedCompany.flatMap { store.catalog.pack($0.company.packId) } }
 
     /// The plan-tier confirmation alert, when the CLI reports another plan than the configured one.
-    public var planMismatchAlert: String? { work.planMismatch }
+    var planMismatchAlert: String? { work.planMismatch }
 
-    public var modeBreakdownLine: String? { ModeBreakdown.line(work.costByMode) }
+    var modeBreakdownLine: String? { ModeBreakdown.line(work.costByMode) }
 
     /// The Budget view's Advanced row: the company's Ultra allowance and how much of it this week used (Task 14u).
-    public var ultraAllowanceLine: String? { work.ultraAllowance }
+    var ultraAllowanceLine: String? { work.ultraAllowance }
 
     public func item(key: String) -> WorkItem? {
         let k = key.uppercased()
         return work.items.first { $0.key == k }
     }
+
+    /// Final fix wave (should-fix 9): the item a board drag names by its engine id (the drag carries no company text).
+    public func item(dragId: String) -> WorkItem? { work.items.first { $0.id == dragId } }
 
     public var selectedItem: WorkItem? { selectedItemKey.flatMap(item(key:)) }
 
@@ -104,8 +141,21 @@ extension AppModel {
     public func updateItem(key: String, _ form: ItemForm) async -> WorkItem? {
         if let message = form.validate(knownHandles: Set(snapshot.agents.map(\.name))) { errorMessage = message; return nil }
         guard let companyId = selectedCompanyId else { errorMessage = "Select a company first"; return nil }
+        // G10–G12a fix round 1 (MUST 2): the gate as of this write, not as of when the form opened.
+        let gate = await freshDisplayGate(for: companyId)
         return await ownerWrite("save the item") { store in
             guard let current = try store.workItem(companyId: companyId, key: key) else { throw WorkError.notFound("no item \(key)") }
+            // Plan G10 (spec §6.7): a locked field (it held a value the redactor couldn't take out) is never written back;
+            // a field that would be written with a `[redacted …]` placeholder left in it is refused, here in the model.
+            // Fix round 1 (MUST 2): a changed field that holds a stored value now (or with the values unread) is refused.
+            let stored = ItemForm(item: current, handles: [:])
+            var form = form
+            for field in form.lockedFields { form[field] = stored[field] }
+            let changed = ItemForm.Field.allCases.filter { form[$0] != stored[$0] }
+            let left = changed.flatMap { RedactedDraft.remaining(in: form[$0]) }
+            if !left.isEmpty { throw WorkError.invalid(RedactedDraft.refusal(left)) }
+            let holding = changed.filter { gate.holds(form[$0]) }
+            if !holding.isEmpty { throw WorkError.invalid(ItemForm.holdsValueRefusal(holding)) }
             // Only what changed goes in, so an untouched check keeps its revision.
             var patch = WorkItemPatch()
             if form.type != current.type.rawValue { patch.type = WorkItemType(form.type) }

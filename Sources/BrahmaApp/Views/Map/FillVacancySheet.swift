@@ -7,7 +7,7 @@ import BrahmaAppModel
 struct FillVacancySheet: View {
     let model: AppModel
     /// The map's cleaned vacancy id.
-    let handle: String
+    let handle: EntityID
     @State private var preview: FillPreview?
     /// The controller `preview` came from: Hire acts on it and nothing else.
     @State private var previewSource: ObjectIdentifier?
@@ -23,9 +23,9 @@ struct FillVacancySheet: View {
                     confirmation(preview)
                 } else if loaded {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                        Text(verbatim: "This seat is no longer open")
+                        Text(shown: .engine("This seat is no longer open"))
                             .font(BrahmaTheme.companyTitle).foregroundStyle(BrahmaTheme.text0)
-                        Text(verbatim: "It was filled or removed, or the company changed.")
+                        Text(shown: .engine("It was filled or removed, or the company changed."))
                             .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                     }
                 } else {
@@ -67,22 +67,23 @@ struct FillVacancySheet: View {
     }
 
     private func confirmation(_ preview: FillPreview) -> some View {
-        VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            Text(verbatim: "Hire @" + MapText.clean(preview.handle, max: 40) + "?")
+        // Plan G7: through the observed gate.
+        let gate = model.companyGate
+        return VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
+            GatedText(preview.shownQuestion(gate))
                 .font(BrahmaTheme.companyTitle).foregroundStyle(BrahmaTheme.text0)
                 .lineLimit(2)
             KeyValueGrid(rows: [
-                KeyValueRow(label: "Role", value: MapText.clean(preview.roleTitle, max: 60)),
-                KeyValueRow(label: "Manager", value: preview.managerHandle.map { "@" + MapText.clean($0, max: 40) } ?? "Board",
-                            mono: true),
-                KeyValueRow(label: "Team", value: MapText.clean(preview.team, max: 40)),
-                KeyValueRow(label: "Company", value: MapText.clean(preview.companyName, max: 40)),
+                KeyValueRow(label: "Role", value: preview.shownRoleTitle(gate)),
+                KeyValueRow(label: "Manager", value: preview.shownManager(gate), mono: true),
+                KeyValueRow(label: "Team", value: preview.shownTeam(gate)),
+                KeyValueRow(label: "Company", value: preview.shownCompanyName(gate)),
             ])
-            Text(verbatim: FillPreview.costLine)
+            Text(shown: FillPreview.shownCostLine)
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.warning)
                 .fixedSize(horizontal: false, vertical: true)
             if let message = submitError ?? (replaying ? MapText.errorText(MapControllerError.replaying) : nil) {
-                Text(verbatim: message).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                GatedText(gate.line(message, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

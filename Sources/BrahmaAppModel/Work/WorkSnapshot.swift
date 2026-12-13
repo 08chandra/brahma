@@ -4,9 +4,9 @@ import BrahmaCore
 /// One org-chart problem the owner should see (an over-span manager, a company with no root).
 public struct OrgIssueRow: Equatable, Sendable, Identifiable {
     public var id: Int64
-    public var kind: String
-    public var detail: String
-    public var agentId: String?
+    var kind: String
+    var detail: String
+    var agentId: String?
 
     public init(id: Int64, kind: String, detail: String, agentId: String? = nil) {
         self.id = id; self.kind = kind; self.detail = detail; self.agentId = agentId
@@ -44,7 +44,7 @@ public struct WorkSnapshot: Equatable, Sendable {
     /// Pending asks whose document changed since it was proposed.
     public var changedDocuments: Set<String> = []
     /// The pack's extra reserved categories.
-    public var reservedCategories: [String] = []
+    var reservedCategories: [String] = []
     /// The 7-day pace, nil until a usage reading exists (under the pacing preset's reserve and burst).
     public var pace: Pace?
     /// Plan X1 Task 15: the owner-wide pacing preset, the company's weekly reserve under it, and its daily-share closure in
@@ -57,18 +57,20 @@ public struct WorkSnapshot: Equatable, Sendable {
     /// $LE by work mode over the last 7 days.
     public var costByMode: [String: Double] = [:]
     /// The Budget view's Advanced row (Task 14u): `Ultra allowance <share>% of share · used <u>%`.
-    public var ultraAllowance: String?
+    var ultraAllowance: String?
     /// Set when the CLI reports a plan other than the configured one (the owner is asked to confirm).
-    public var planMismatch: String?
+    var planMismatch: String?
+    /// G12a review: the same alert as its two tiers (`PlanTierText.shownMismatch`).
+    var planMismatchTiers: PlanMismatch?
     /// The owner's time zone for every calendar-facing string.
     public var timeZone: TimeZone = .current
     /// The company's workspace, where documents named by asks live.
-    public var workspace: String = ""
+    var workspace: String = ""
     /// The company has a restore epoch the owner has not cleared (Plan C P2, Ruling 26): its restore alert offers the vouch.
     public var restoreVouchOpen = false
     /// Final wave B1, Ruling 28: the open restore epochs as this snapshot read them (oldest first): the ones the Inbox shows,
     /// and the only ones its vouch clears.
-    public var restoreEpochIds: [String] = []
+    var restoreEpochIds: [String] = []
     /// C2b-carry (b): for each pending alert about a file refused for its structure whose name collides with another refused
     /// file's, that file and every file it could be taken for (`Store.fileVouchChoice`), shown side by side in the Inbox.
     public var fileVouchChoices: [String: [FileVouch]] = [:]
@@ -128,6 +130,7 @@ public struct WorkSnapshot: Equatable, Sendable {
         if let reported = try store.latestProbe()?.reportedSubscription, let tier = PlanTier(reportedSubscription: reported),
            tier != store.planTier() {
             w.planMismatch = PlanTierText.mismatch(reported: tier, configured: store.planTier())
+            w.planMismatchTiers = PlanMismatch(reported: tier, configured: store.planTier())
         }
         return w
     }
@@ -141,7 +144,18 @@ public enum UltraAllowanceText {
     }
 }
 
+/// G12a review: the plan the account reports and the one Brahma is set to.
+public struct PlanMismatch: Equatable, Sendable {
+    public var reported: PlanTier
+    public var configured: PlanTier
+}
+
 public enum PlanTierText {
+    /// The alert as drawn: engine words and two tier names (`EngineToken.planTier`).
+    public static func shownMismatch(_ m: PlanMismatch) -> Shown {
+        .engine("Claude reports a \(EngineToken.planTier(m.reported)) plan, but Brahma is set to \(EngineToken.planTier(m.configured)). Brahma keeps the lower plan's limits until you confirm your plan in Settings.")
+    }
+
     public static func name(_ tier: PlanTier) -> String {
         switch tier {
         case .pro: "Pro"

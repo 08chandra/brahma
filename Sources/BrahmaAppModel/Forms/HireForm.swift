@@ -5,12 +5,31 @@ public enum AgentModelChoice: String, CaseIterable, Sendable {
     /// The engine picks the model for each turn from the work (the default for pack roles).
     case auto, opus, sonnet, haiku
 
-    public var title: String {
+    var title: String {
         switch self {
         case .auto: "Auto"
         case .opus: "Opus"
         case .sonnet: "Sonnet"
         case .haiku: "Haiku"
+        }
+    }
+
+    /// Plan G7: the choice as drawn (engine text), and its uppercased control label.
+    public var shownTitle: Shown {
+        switch self {
+        case .auto: .engine("Auto")
+        case .opus: .engine("Opus")
+        case .sonnet: .engine("Sonnet")
+        case .haiku: .engine("Haiku")
+        }
+    }
+
+    public var shownCaps: Shown {
+        switch self {
+        case .auto: .engine("AUTO")
+        case .opus: .engine("OPUS")
+        case .sonnet: .engine("SONNET")
+        case .haiku: .engine("HAIKU")
         }
     }
 }
@@ -35,13 +54,13 @@ public struct HireForm: Equatable, Sendable {
     }
 
     /// Trimmed, leading "@" dropped, lowercased.
-    public var normalizedHandle: String {
+    var normalizedHandle: String {
         var h = handle.trimmingCharacters(in: .whitespacesAndNewlines)
         if h.hasPrefix("@") { h.removeFirst() }
         return h.lowercased()
     }
 
-    public var trimmedRole: String { role.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var trimmedRole: String { role.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     public static let formatMessage = "Handles use a–z, 0–9, - and _ (up to 32, starting with a letter or digit)"
 

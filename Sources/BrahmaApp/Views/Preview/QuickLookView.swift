@@ -60,14 +60,14 @@ private struct QuickLookThumbnailView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let image)?:
                 Image(nsImage: image.image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .padding(BrahmaTheme.spaceS)
-                    .accessibilityLabel(Text(verbatim: url.lastPathComponent))
+                    .accessibilityLabel("File preview")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

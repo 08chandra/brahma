@@ -7,12 +7,12 @@ import BrahmaCore
 /// `canPost` false plays a poster that is not authorized.
 @MainActor
 final class FakePoster: NotificationPosting {
-    var posted: [PostedNotice] = []
+    var posted: [GatedNotice] = []
     var attempts = 0
     var accept = true
     var refuse: Set<String> = []
     var canPost = true
-    func post(_ notice: PostedNotice) async -> Bool {
+    func post(_ notice: GatedNotice) async -> Bool {
         attempts += 1
         guard accept, !refuse.contains(notice.id) else { return false }
         posted.append(notice)
@@ -37,7 +37,7 @@ final class FakePoster: NotificationPosting {
         await w.model.tick()
         #expect(Set(poster.posted.map(\.id)) == ["ask-\(a.id)-0", "ask-\(b.id)-0", "notice-\(noticeId)"])
         let ask = try #require(poster.posted.first { $0.id == "ask-\(a.id)-0" })
-        #expect(ask.target == "ask:\(a.id)" && ask.companyId == w.company.id && ask.title.hasPrefix("Acme: "))
+        #expect(ask.target == "ask:\(a.id)" && ask.companyId == w.company.id && ask.title.text.hasPrefix("Acme: "))
         #expect(try w.store.dueAskNotices().isEmpty && w.store.undeliveredNotices().isEmpty)
 
         // Marked: four more ticks post nothing new.

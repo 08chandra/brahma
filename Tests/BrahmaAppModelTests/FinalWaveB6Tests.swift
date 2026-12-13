@@ -55,7 +55,7 @@ import Observation
         #expect(footer.readBy.first?.text.hasPrefix("owner · tab · ") == true, "\(footer.readBy)")
         // A stored value in a line (the sharer's handle here) withholds that line, never part of it.
         var ctx = try w.renderContext()
-        ctx.knownValues = [(name: "PELICAN", value: "zq8-pelican-77")]
+        ctx = try ctx.with(knownValues: [(name: "PELICAN", value: "zq8-pelican-77")])
         let gated = try await RefBodies.body(for: try w.resolve(w.item.key), store: w.store, companyId: w.company.id, context: ctx, via: nil)
         #expect(gated.footer?.shared.map(\.text) == [RefBodies.withheldLine], "\(String(describing: gated.footer))")
         #expect(gated.footer?.mentioned.first?.text.hasPrefix("#general · @eng-1") == true)
@@ -131,13 +131,14 @@ import Observation
         let item = try #require(try w.store.workItem(companyId: w.company.id, key: w.item.key))
         let row = ItemRows.row(item, handles: [:], run: nil)
         let gate = GlobalSearch.TextGate(knownValues: [(name: "V", value: value)])
-        let card = AppModel.gatedItemCard(item: item, row: row, detail: nil, merge: nil, gate: gate)
-        #expect(card.row.title == RefBodies.withheldLine && card.row.blockedReason == RefBodies.withheldLine && card.status == .blocked)
-        let plain = AppModel.gatedItemCard(item: item, row: row, detail: nil, merge: nil, gate: Self.gate)
-        #expect(plain.row.title == "Checkout \(value)")
+        // Plan G6: re-pointed to the `Shown` card (`.text`), same strings.
+        let card = AppModel.gatedItemCard(item: item, row: row, detail: nil, merge: nil, gate: DisplayGate(textGate: gate))
+        #expect(card.row.title.text == RefBodies.withheldLine && card.row.blockedReason?.text == RefBodies.withheldLine && card.status == .blocked)
+        let plain = AppModel.gatedItemCard(item: item, row: row, detail: nil, merge: nil, gate: DisplayGate(textGate: Self.gate))
+        #expect(plain.row.title.text == "Checkout \(value)")
         // Through the app (owner principal, vault): the item's own card.
         let app = await w.app()
-        #expect(await app.refItemCard(itemId: w.item.id)?.row.key == w.item.key)
+        #expect(await app.refItemCard(itemId: w.item.id)?.actionKey == w.item.key)
     }
 
     @Test func inboxAndReleaseRowsAreGatedAndLinkless() throws {
@@ -159,8 +160,8 @@ import Observation
         snap.releases = [try ReleaseFixtures.release(3, .deployed) { $0.productionURL = "https://acme.pages.dev"; $0.deployURL = "https://0a1b2c3d.acme.pages.dev" }]
         let release = try #require(ReleaseRows.make(snap, handles: ["a1": "devops-1"]).first)
         #expect(release.openURL != nil)
-        let shown = AppModel.gatedReleaseRow(release, gate: GlobalSearch.TextGate(knownValues: [(name: "H", value: "acme.pages.dev")]))
-        #expect(shown.openURL == nil && shown.openText == nil && shown.urlHost == RefBodies.withheldLine && shown.proposer == "@devops-1")
+        let shown = AppModel.gatedReleaseRow(release, gate: DisplayGate(textGate: GlobalSearch.TextGate(knownValues: [(name: "H", value: "acme.pages.dev")])))
+        #expect(shown.openURL == nil && shown.openText == nil && shown.urlHost.text == RefBodies.withheldLine && shown.proposer.text == "@devops-1")
     }
 
     // MARK: Fix round 1 (I-1): the live cards of an ask ref are gated, and no agent link is clickable
@@ -195,7 +196,7 @@ import Observation
         let gatedDeploy = AppModel.gatedDeployCard(deploy, gate: gate)
         #expect(gatedDeploy.commands == RefBodies.withheldText && gatedDeploy.version == "release 0.1.0")
 
-        let access = AccessCard(id: "ask1", ref: "A-9", kind: .networkDomain, value: "\(value).example.com", requester: "@eng-1", itemKey: nil,
+        let access = AccessCard(idText: "ask1", ref: "A-9", kind: .networkDomain, value: "\(value).example.com", requester: "@eng-1", itemKey: nil,
                                 reason: "fetch \(value)", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
         let gatedAccess = AppModel.gatedAccessCard(access, gate: gate)
         #expect(gatedAccess.value == RefBodies.withheldLine && gatedAccess.reason == RefBodies.withheldText && gatedAccess.requester == "@eng-1")
@@ -234,7 +235,7 @@ import Observation
 
     @Test func accessCardWithWithheldValueOrRoleIsReadOnly() {
         func card(value: String = "api.example.com", role: String? = "engineer") -> AccessCard {
-            AccessCard(id: "ask1", ref: "A-9", kind: .networkDomain, value: value, requester: "@eng-1", itemKey: nil, reason: "fetch",
+            AccessCard(idText: "ask1", ref: "A-9", kind: .networkDomain, value: value, requester: "@eng-1", itemKey: nil, reason: "fetch",
                        risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: role)
         }
         #expect(AppModel.hidesDecisionDetails(deploy: nil, task: nil, access: card(value: "\(Self.hiddenValue).example.com"), gate: Self.hiddenGate))
@@ -283,7 +284,7 @@ import Observation
     @Test func inboxAccessCardIsGatedAndReadOnlyWhenItsValueHoldsAValue() throws {
         let v = Self.hiddenValue
         let ask = LiveCardsTests.ask(.grant, title: "Reach the API", summary: "fetch \(v)", payload: nil)
-        let access = AccessCard(id: ask.id, ref: ask.ref, kind: .networkDomain, value: "\(v).example.com", requester: "@eng-1", itemKey: nil,
+        let access = AccessCard(idText: ask.id, ref: ask.ref, kind: .networkDomain, value: "\(v).example.com", requester: "@eng-1", itemKey: nil,
                                 reason: "fetch \(v)", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
         let card = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: nil, access: access, gate: Self.hiddenGate)
         #expect(card.access?.value == RefBodies.withheldLine && card.access?.reason == RefBodies.withheldText && !card.actionable)
@@ -302,7 +303,7 @@ import Observation
         _ = try w.store.reloadRedactorIfNeeded(vault: w.model.secretVault)
         await w.refresh()
         let gate = try #require(await w.model.inboxCardGate())
-        let row = try #require(w.model.inboxRows.first { $0.id == hot.id })
+        let row = try #require(w.model.inboxRows.first { $0.id.raw == hot.id })
         let card = w.model.gatedAskCard(row: row, gate: gate)
         #expect(card.task?.postText == RefBodies.withheldText && !card.actionable)
         #expect(card.task?.links.allSatisfy { !$0.url.contains(value) } == true)
@@ -313,7 +314,7 @@ import Observation
         #expect(choice == .humanTask(try #require(card.task), readOnly: true) && !choice.offersApprove)
         let clean = try w.store.fileTemplateTask(companyId: w.company.id, requesterId: "system", template: .stripeTestKeys)
         await w.refresh()
-        let cleanRow = try #require(w.model.inboxRows.first { $0.id == clean.id })
+        let cleanRow = try #require(w.model.inboxRows.first { $0.id.raw == clean.id })
         let cleanCard = w.model.gatedAskCard(row: cleanRow, gate: try #require(await w.model.inboxCardGate()))
         #expect(clean.id != hot.id)
         #expect(cleanCard.actionable && InboxCardChoice.choose(row: cleanRow, gated: cleanCard, isFileRequest: false).offersApprove)
@@ -368,7 +369,7 @@ import Observation
         #expect(!AppModel.gatedAskCard(row: proposed, deploy: nil, task: nil, access: nil, gate: Self.hiddenGate).actionable)
         // An access card whose own fields are clean, on a row whose summary holds a value: read-only.
         let grantAsk = LiveCardsTests.ask(.grant, title: "Reach the API", summary: "fetch \(v)", payload: nil)
-        let access = AccessCard(id: grantAsk.id, ref: grantAsk.ref, kind: .networkDomain, value: "api.example.com", requester: "@eng-1",
+        let access = AccessCard(idText: grantAsk.id, ref: grantAsk.ref, kind: .networkDomain, value: "api.example.com", requester: "@eng-1",
                                 itemKey: nil, reason: "fetch", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
         let gatedGrant = AppModel.gatedAskCard(row: try Self.inboxRow(grantAsk), deploy: nil, task: nil, access: access, gate: Self.hiddenGate)
         let grantChoice = InboxCardChoice.choose(row: try Self.inboxRow(grantAsk), gated: gatedGrant, isFileRequest: false)
@@ -524,7 +525,8 @@ import Observation
             let text = try source(file)
             #expect(text.matches(of: helper).count == (file == "InboxView.swift" ? 2 : 1), Comment(rawValue: file))
         }
-        #expect(try source("WorkComponents.swift").contains("RefStyle.marked(text"), "MonoBlock (deploy commands, alert details)")
+        // Plan G12a: MonoBlock draws its gated `Shown` through `RefStyle.marked` (markers in `warning`).
+        #expect(try source("WorkComponents.swift").contains("RefStyle.marked(shown"), "MonoBlock (deploy commands, alert details)")
         let access = try source("AccessCardView.swift")
         #expect(!access.contains("Text(verbatim: row.summary)") && !access.contains("Text(verbatim: details)"), "secret request blocks")
         #expect(!access.contains("value: card.reason"), "the access reason is a marked block, not a grid string")
@@ -761,7 +763,9 @@ import Observation
         #expect(hb.recent.contains { $0.title.contains(Self.slugValue) } && !hb.recent.contains { hb.shown($0.title).contains(Self.slugValue) })
         await hb.select("ops/keys")
         #expect(hb.view != nil && hb.pageTitle != RefBodies.withheldText)
-        #expect(!hb.canEdit, "the editor would show the page's raw text")
+        // Plan G10 (D6): the page opens redacted, never raw; the draft holds no value and names the placeholder.
+        let draft = try #require(hb.editDraft)
+        #expect(hb.canEdit && !draft.text.contains(Self.slugValue) && !draft.placeholders.isEmpty)
         await hb.select("ops/\(Self.slugValue)")
         #expect(hb.view != nil && hb.pageTitle == RefBodies.withheldText && hb.headerLine == RefBodies.withheldText)
         #expect(hb.canEdit, "its text holds no value")
@@ -1137,7 +1141,10 @@ import Observation
         let app = AppModel(store: w.store, paths: w.paths, secretVault: vault)
         await app.load()
         await app.selectCompany(w.company.id)
+        // Ruling G-R (a): search gates through the company's display gate, so a locked period starts when that gate is read
+        // and fails (Load secrets forces the read; a poll retries after the backoff).
         vault.locked = true
+        await app.refreshDisplayGates(force: true)
         app.search.query = "zebra"
         await app.runSearch()
         #expect(app.errorMessage == SearchModel.memoryNeedsValues)
@@ -1146,9 +1153,11 @@ import Observation
         await app.runSearch()
         #expect(app.errorMessage == nil, "not raised again while still locked")
         vault.locked = false
+        await app.refreshDisplayGates(force: true)
         await app.runSearch()
         #expect(app.errorMessage == nil)
         vault.locked = true
+        await app.refreshDisplayGates(force: true)
         await app.runSearch()
         #expect(app.errorMessage == SearchModel.memoryNeedsValues, "a new locked period raises it again")
     }

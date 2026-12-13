@@ -9,23 +9,24 @@ import BrahmaCore
 @MainActor @Observable
 public final class SettingsModel {
     /// Under the Workspace and Full options of the profile chooser (5L-3).
-    public static let workspaceCaveat = "Resource scopes and lab privacy are enforced only by Brahma's tools; an agent's shell can read them."
+    /// Plan G12a: engine text, drawn as `Shown`.
+    public static let workspaceCaveat: Shown = .engine("Resource scopes and lab privacy are enforced only by Brahma's tools; an agent's shell can read them.")
     /// The confirmation shown before Full is applied.
     public static let fullWarning = "Full lets agents do anything your account can, including installing software and reading your files."
 
     public private(set) var company: Company?
     /// The role ids of this company (its agents' roles and the pack's), for the role overrides.
-    public private(set) var roles: [String] = []
+    private(set) var roles: [String] = []
     public private(set) var prefs = OwnerPrefs.defaults
     public private(set) var secrets: [SecretMeta] = []
     /// The owner's time zone (every calendar-facing string here).
     public private(set) var timeZone: TimeZone = .current
     /// Full chosen without the confirmation: the view shows `fullWarning`, then calls `setProfile(.full, role:, confirmed: true)`.
     public var pendingFull: PendingFull?
-    public private(set) var error: String?
+    var error: String?
     /// What the last action did ("Test alert sent").
-    public private(set) var message: String?
-    public var companyId: String?
+    var message: String?
+    var companyId: String?
 
     @ObservationIgnored private let store: Store
     /// The owner's interactive vault (secret values and phone-alert credentials); nil when the app could not open one.
@@ -38,8 +39,16 @@ public final class SettingsModel {
     @ObservationIgnored public var afterChange: (@MainActor () async -> Void)?
 
     public struct PendingFull: Equatable, Sendable {
-        public var role: String?
+        var role: String?
     }
+
+    /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownError(gate: DisplayGate) -> Shown? { error.map { gate.show($0) } }
+
+    /// Plan G11 (D1): the message as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a
+    /// stored value or the values can't be read.
+    public func shownMessage(gate: DisplayGate) -> Shown? { message.map { gate.show($0) } }
 
     /// The owner principal every change here takes (X1-49); nil: each refuses with the generic text before any Store call.
     @ObservationIgnored public var owner: OwnerPrincipal?
@@ -54,36 +63,36 @@ public final class SettingsModel {
     public var profile: PermissionProfile { company?.permissionProfile ?? .sandboxed }
     public var roleProfiles: [String: PermissionProfile] { company?.roleProfiles ?? [:] }
     /// Owner-added Bash egress domains.
-    public var domains: [String] { company?.allowedDomains ?? [] }
+    var domains: [String] { company?.allowedDomains ?? [] }
     /// Owner-added WebFetch domains.
-    public var webDomains: [String] { company?.webDomains ?? [] }
+    var webDomains: [String] { company?.webDomains ?? [] }
     public var localBinding: Bool { company?.allowLocalBinding ?? true }
-    public var toolchainPaths: [String] { company?.toolchainReadPaths ?? [] }
+    var toolchainPaths: [String] { company?.toolchainReadPaths ?? [] }
     /// The built-in Bash egress domains (registries), which cannot be removed.
-    public var defaultDomains: [String] { CompanyNetwork.defaultRegistries.sorted() }
+    var defaultDomains: [String] { CompanyNetwork.defaultRegistries.sorted() }
     /// The built-in WebFetch domains (registries and docs).
-    public var defaultWebDomains: [String] { (CompanyNetwork.defaultRegistries + CompanyNetwork.defaultDocs).sorted() }
+    var defaultWebDomains: [String] { (CompanyNetwork.defaultRegistries + CompanyNetwork.defaultDocs).sorted() }
 
     /// The privacy caveat the Workspace and Full options carry; nil for Sandboxed.
-    public static func caveat(for profile: PermissionProfile) -> String? { profile == .sandboxed ? nil : workspaceCaveat }
+    public static func caveat(for profile: PermissionProfile) -> Shown? { profile == .sandboxed ? nil : workspaceCaveat }
     public static func needsConfirmation(_ profile: PermissionProfile) -> Bool { profile == .full }
 
     /// The chooser's order: the default first, the widest last.
     public static let profileOrder: [PermissionProfile] = [.sandboxed, .workspace, .full]
 
-    public static func profileTitle(_ profile: PermissionProfile) -> String {
+    public static func profileTitle(_ profile: PermissionProfile) -> Shown {
         switch profile {
-        case .sandboxed: "Sandboxed"
-        case .workspace: "Workspace"
-        case .full: "Full"
+        case .sandboxed: .engine("Sandboxed")
+        case .workspace: .engine("Workspace")
+        case .full: .engine("Full")
         }
     }
 
-    public static func profileDetail(_ profile: PermissionProfile) -> String {
+    public static func profileDetail(_ profile: PermissionProfile) -> Shown {
         switch profile {
-        case .sandboxed: "Each turn is confined to its own places in the workspace; the network is the allow-list below. The default."
-        case .workspace: "The agent's shell runs anywhere you can; Brahma's tools keep to the workspace."
-        case .full: "WARNING: the whole Mac."
+        case .sandboxed: .engine("Each turn is confined to its own places in the workspace; the network is the allow-list below. The default.")
+        case .workspace: .engine("The agent's shell runs anywhere you can; Brahma's tools keep to the workspace.")
+        case .full: .engine("WARNING: the whole Mac.")
         }
     }
 
@@ -140,7 +149,10 @@ public final class SettingsModel {
     }
 
     /// The Full confirmation's text names its target: "Company <name>: " or "Role <role>: " before the brief's sentence.
-    public func fullConfirmation(_ pending: PendingFull) -> String {
+    /// Plan G11: the confirmation as drawn (it names the company or the role), through the company's gate.
+    public func shownFullConfirmation(_ pending: PendingFull, gate: DisplayGate) -> Shown { gate.show(fullConfirmation(pending)) }
+
+    func fullConfirmation(_ pending: PendingFull) -> String {
         let target = pending.role.map { "Role \($0)" } ?? "Company \(company?.name ?? "")"
         return target + ": " + Self.fullWarning
     }

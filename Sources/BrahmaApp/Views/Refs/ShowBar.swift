@@ -18,7 +18,7 @@ struct ShowBar: View {
             ShowQueryField(model: model, presentation: .bar)
                 .padding(.horizontal, BrahmaTheme.spaceS)
                 .padding(.vertical, BrahmaTheme.spaceXS)
-            if bar.presentation == .bar, !bar.filterChips.isEmpty {
+            if bar.presentation == .bar, bar.hasFilterChips {
                 ShowFilterChips(model: model).padding(.horizontal, BrahmaTheme.spaceS).padding(.bottom, BrahmaTheme.spaceXS)
             }
             if bar.isOpen, bar.presentation == .bar, ShowResultsList.hasResults(bar) {
@@ -41,7 +41,7 @@ struct ShowQueryField: View {
     @State private var text = ""
     @FocusState private var focused: Bool
 
-    static let placeholder = "Search or ask…  ENG-142 · blocked · by @cto · this week · or a question"
+    static let placeholder: Shown = .engine("Search or ask…  ENG-142 · blocked · by @cto · this week · or a question")
 
     private var bar: ShowBarModel { model.showBar }
 
@@ -49,9 +49,9 @@ struct ShowQueryField: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(BrahmaTheme.text2)
             if bar.isOpen, bar.presentation == presentation, bar.kind == .explain, let ref = bar.attachedRef {
-                MonoChip(text: "EXPLAIN · " + OpenedRef.kindChip(for: ref), color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15))
+                MonoChip(text: model.companyGate.line("EXPLAIN · " + OpenedRef.kindChip(for: ref)), color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15))
             }
-            TextField(text: $text, prompt: Text(verbatim: Self.placeholder).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)) {
+            TextField(text: $text, prompt: Text(shown: Self.placeholder).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)) {
                 Text("Search or ask")
             }
             .textFieldStyle(.plain)
@@ -115,14 +115,14 @@ struct ShowFilterChips: View {
 
     var body: some View {
         FlowLayout(spacing: BrahmaTheme.spaceXS) {
-            ForEach(model.showBar.filterChips, id: \.self) { chip in
+            ForEach(model.showBar.shownFilterChips(model.companyGate)) { chip in
                 HStack(spacing: 4) {
-                    Text(verbatim: chip).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text0)
-                    Button { Task { await model.showBar.removeFilterChip(chip) } } label: {
+                    Text(shown: chip.shown).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text0)
+                    Button { Task { await model.showBar.removeFilterChip(chip.id) } } label: {
                         Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: "Remove " + chip))
+                    .accessibilityLabel("Remove ", shown: chip.shown)
                 }
                 .padding(.horizontal, 6)
                 .frame(minHeight: 18)
@@ -141,15 +141,15 @@ struct ShowResultsList: View {
     private var bar: ShowBarModel { model.showBar }
 
     static func hasResults(_ bar: ShowBarModel) -> Bool {
-        !bar.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bar.error != nil
+        !bar.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bar.hasError
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let error = bar.error {
-                        Text(verbatim: error)
+                    if let error = bar.shownError(model.companyGate) {
+                        Text(shown: error)
                             .font(BrahmaTheme.monoSmall)
                             .foregroundStyle(BrahmaTheme.danger)
                             .padding(BrahmaTheme.spaceS)
@@ -168,13 +168,13 @@ struct ShowResultsList: View {
     @ViewBuilder private func rowView(_ row: ShowRow, index i: Int) -> some View {
         let selected = i == bar.selection
         switch row {
-        case .header(let title):
-            CapsLabel(title)
+        case .header(let group):
+            CapsLabel(group.shownTitle)
                 .padding(.horizontal, BrahmaTheme.spaceS)
                 .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                 .background(BrahmaTheme.bg3)
         case .answer(let answer):
-            FactCardView(answer: answer, timeZone: model.ownerTimeZone, compact: true) { ref in
+            FactCardView(answer: answer, gate: model.companyGate, timeZone: model.ownerTimeZone, compact: true) { ref in
                 bar.close()
                 RefActions.openInPreview(model: model, ref: ref)
             }
@@ -188,10 +188,10 @@ struct ShowResultsList: View {
                 .buttonStyle(.plain)
                 .tableRow(index: i, selected: selected, height: BrahmaTheme.denseRowHeight)
                 .opacity(hit.inlineOnly ? 0.6 : 1)
-                .help(Text(verbatim: hit.snippet ?? hit.subtitle))
+                .help(shown: model.companyGate.line(hit.snippet ?? hit.subtitle, max: 1000))
         case .seeAll(let n):
             Button { choose(i) } label: {
-                Text(verbatim: "See all \(n) message results").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                Text(shown: Shown.engine("See all \(n) message results")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             }
             .buttonStyle(.plain)
             .tableRow(index: i, selected: selected, height: BrahmaTheme.denseRowHeight)
@@ -199,7 +199,7 @@ struct ShowResultsList: View {
             Button { choose(i) } label: {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Image(systemName: "arrow.turn.down.left").font(.system(size: 9, weight: .bold))
-                    Text(verbatim: text).font(BrahmaTheme.monoSmall.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                    Text(shown: model.companyGate.line(text)).font(BrahmaTheme.monoSmall.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: BrahmaTheme.spaceS)
                     Text(verbatim: "⇥ WHO · ⌘↩ ASK").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 }
@@ -216,19 +216,19 @@ struct ShowResultsList: View {
 
     private func hitRow(_ hit: ShowHit) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: OpenedRef.kindChip(for: hit.ref))
+            Text(shown: hit.ref.kind.shownChip)
                 .font(BrahmaTheme.monoTiny)
                 .foregroundStyle(BrahmaTheme.text2)
                 .frame(width: 62, alignment: .leading)
-            Text(verbatim: RefStyle.shownCanonical(hit.ref))
+            Text(shown: model.companyGate.line(RefStyle.shownCanonical(hit.ref)))
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(BrahmaTheme.text1)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 150, alignment: .leading)
-            Text(verbatim: hit.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+            Text(shown: model.companyGate.line(hit.title)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
             if !hit.subtitle.isEmpty {
-                Text(verbatim: hit.subtitle).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                Text(shown: model.companyGate.line(hit.subtitle)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -258,8 +258,8 @@ struct OpenedStrip: View {
                         model.sawOpened()
                     } label: {
                         HStack(spacing: 5) {
-                            Text(verbatim: "OPENED · " + opened.kindChip).font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking)
-                            Text(verbatim: opened.title).font(BrahmaTheme.monoTiny).lineLimit(1).truncationMode(.middle)
+                            Text(shown: opened.shownChip(model.companyGate)).font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking)
+                            Text(shown: opened.shownTitle(model.companyGate)).font(BrahmaTheme.monoTiny).lineLimit(1).truncationMode(.middle)
                         }
                         .foregroundStyle(BrahmaTheme.accent)
                         .padding(.horizontal, 6)
@@ -272,12 +272,12 @@ struct OpenedStrip: View {
                     .frame(maxWidth: 260, alignment: .leading)
                     .help("Show the opened ref")
                     if model.autoOpenBadge > 0 {
-                        MonoChip(text: "\(model.autoOpenBadge) NEW", color: .white, fill: BrahmaTheme.accent)
+                        MonoChip(text: Shown.engine("\(model.autoOpenBadge) NEW"), color: .white, fill: BrahmaTheme.accent)
                             .help("Answers opened in the background")
                     }
                 }
                 ForEach(model.waitingChips) { chip in
-                    WaitingChipView(chip: chip) { Task { await model.cancelShowRequest(chip.requestId) } }
+                    WaitingChipView(chip: chip) { Task { await model.cancelShowRequest(chip.id) } }
                 }
                 Spacer(minLength: 0)
             }
@@ -286,7 +286,7 @@ struct OpenedStrip: View {
         }
     }
 
-    private func navButton(_ symbol: String, _ help: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func navButton(_ symbol: String, _ help: StaticString, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 9, weight: .bold))
@@ -298,7 +298,7 @@ struct OpenedStrip: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .help(help)
-        .accessibilityLabel(Text(verbatim: help))
+        .help(shown: Shown.engine(help))
+        .accessibilityLabel(shown: Shown.engine(help))
     }
 }

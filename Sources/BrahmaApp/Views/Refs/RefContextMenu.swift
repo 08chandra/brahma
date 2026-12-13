@@ -12,8 +12,9 @@ enum RefActions {
         Task {
             let literal = await model.copyRef(ref)
             guard !literal.isEmpty else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(literal, forType: .string)
+            // Plan G9 (D8): through the one pasteboard path, gated again with the company's current gate. G6–G9 fix round 1:
+            // copied exactly or not at all (never a cut or display-altered literal).
+            Pasteboard.copy(model.companyGate.exact(literal, max: 4000))
         }
     }
 
@@ -47,8 +48,8 @@ enum RefActions {
     /// The file name Save As… suggests (fix round 1, M-3): the model's gated display title, sanitized by the model
     /// (`RefBodies.saveName`: last component, no separators, control, bidi or format characters), never the agent's raw path;
     /// the ref's kind when no title is known.
-    static func suggestedName(_ ref: WorkRef, title: String?) -> String {
-        RefBodies.saveName(title: title ?? "", kind: ref.kind)
+    static func suggestedName(_ ref: WorkRef, title: CompanyText?) -> String {
+        RefBodies.saveName(title: title, kind: ref.kind)
     }
 }
 
@@ -69,7 +70,7 @@ final class RefSheets {
         let id = UUID()
         var ref: WorkRef
         /// The model's gated title.
-        var title: String
+        var title: CompanyText
     }
 
     var share: Share?
@@ -85,6 +86,11 @@ struct RefActionHost: ViewModifier {
 
     init(model: AppModel) { self.model = model }
 
+    private var purgeTitle: Shown {
+        guard let title = sheets.purge?.title else { return .engine("Purge this?") }
+        return model.companyGate.line("Purge " + title + "?", max: 400)
+    }
+
     func body(content: Content) -> some View {
         content
             .sheet(item: $sheets.share) { share in
@@ -92,13 +98,14 @@ struct RefActionHost: ViewModifier {
                     .background(BrahmaTheme.bg1)
                     .preferredColorScheme(.dark)
             }
-            .alert(Text(verbatim: "Purge \(sheets.purge?.title ?? "this")?"),
+            // Plan G9: the title through the observed gate (the model's title was gated when the header was made).
+            .alert(Text(shown: purgeTitle),
                    isPresented: Binding(get: { sheets.purge != nil }, set: { if !$0 { sheets.purge = nil } })) {
                 Button("Purge", role: .destructive) {
                     guard let p = sheets.purge else { return }
                     sheets.purge = nil
                     // The model's purge runs only with this explicit confirmation (`confirmPurge`, M6).
-                    model.confirmPurge = p.ref.kind == .resource ? "F-\(p.ref.id)" : p.ref.canonical
+                    model.confirmPurge(p.ref)
                     Task {
                         if let report = await model.purge(p.ref) { sheets.purgeReport = report }
                     }
@@ -110,7 +117,7 @@ struct RefActionHost: ViewModifier {
             .alert("Purged", isPresented: Binding(get: { sheets.purgeReport != nil }, set: { if !$0 { sheets.purgeReport = nil } })) {
                 Button("OK") { sheets.purgeReport = nil }
             } message: {
-                Text(verbatim: Self.reportText(sheets.purgeReport))
+                Text(shown: model.companyGate.show(Self.reportText(sheets.purgeReport)))
             }
     }
 
@@ -129,7 +136,7 @@ extension View {
     /// The ref context menu (collab design §3.6): Ask to explain, Copy ref, Share to…, Quote and Reply in thread (for a
     /// message: `messageId` is quoted, `threadRoot` — the message itself unless it is a reply — is the thread replied in),
     /// Save As…, Open in preview. Nothing for a nil ref (a locked card opens nothing).
-    func refContextMenu(model: AppModel, ref: WorkRef?, title: String? = nil, messageId: String? = nil, threadRoot: String? = nil) -> some View {
+    func refContextMenu(model: AppModel, ref: WorkRef?, title: CompanyText? = nil, messageId: String? = nil, threadRoot: String? = nil) -> some View {
         let root = threadRoot ?? messageId
         return contextMenu {
             if let ref {
@@ -168,7 +175,7 @@ struct ShareRefSheet: View {
             if !isQuote {
                 HStack(spacing: BrahmaTheme.spaceXS) {
                     ForEach(Array(share.refs.enumerated()), id: \.offset) { _, ref in
-                        MonoChip(text: OpenedRef.kindChip(for: ref), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                        MonoChip(text: ref.kind.shownChip, color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
                     }
                 }
             }
@@ -176,7 +183,7 @@ struct ShareRefSheet: View {
                 .font(BrahmaTheme.mono)
                 .brahmaField()
             if !isQuote {
-                TextField("Note", text: $note, prompt: Text(verbatim: "A note (optional, \(ShareLimits.noteMax) characters)"), axis: .vertical)
+                TextField("Note", text: $note, prompt: Text(shown: Shown.engine("A note (optional, \(ShareLimits.noteMax) characters)")), axis: .vertical)
                     .lineLimit(2...5)
                     .brahmaField()
             }
@@ -185,7 +192,7 @@ struct ShareRefSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.brahma)
-                Button(isQuote ? "Quote" : "Share") { submit() }
+                Button(shown: isQuote ? .engine("Quote") : .engine("Share")) { submit() }
                     .buttonStyle(.brahmaPrimary)
                     .disabled(busy || to.trimmingCharacters(in: .whitespaces).isEmpty)
             }

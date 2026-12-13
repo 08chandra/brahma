@@ -5,7 +5,11 @@ import BrahmaCore
 /// LATEST`, `HIDDEN CHARACTERS`, `UNVERIFIED`. Tones follow the Global Constraints' color tokens (warning `.warn`, LIVE `.busy`,
 /// locked and purged `.idle`).
 public struct RefChip: Equatable, Sendable {
-    public var text: String
+    var text: String
+    /// Plan G12b: the chip as drawn; `isLive` and `isUncommitted` for the Changes header's filtering.
+    public func shownText(_ gate: DisplayGate) -> Shown { gate.line(text) }
+    public var isLive: Bool { text == "LIVE" }
+    public var isUncommitted: Bool { text == "UNCOMMITTED" }
     public var tone: PreviewTone
     public init(text: String, tone: PreviewTone) { self.text = text; self.tone = tone }
 }
@@ -16,8 +20,8 @@ public enum RefAction: Equatable, Sendable, CaseIterable {
 }
 
 public struct RefHeader: Equatable, Sendable {
-    public var title: String
-    public var subtitle: String
+    var title: String
+    var subtitle: String
     public var chips: [RefChip]
     public var actions: [RefAction]
     public init(title: String, subtitle: String, chips: [RefChip], actions: [RefAction]) {
@@ -62,7 +66,7 @@ public struct RefBody: Equatable, Sendable {
     /// Item 18: the MergeRow chips of an item's diff (its check, its merge request and where it stands).
     public var mergeChips: [RefMergeChip] = []
     /// Item 18: the note strip of the step shown, when a show answer opened it (gated; nil otherwise).
-    public var stepNote: String?
+    var stepNote: String?
     public init(header: RefHeader, content: RefContent, footer: RefFooter? = nil) { self.header = header; self.content = content; self.footer = footer }
 }
 
@@ -70,10 +74,17 @@ public struct RefBody: Equatable, Sendable {
 /// Keychain in tests), the data home, the archive and PDF reader, the owner's time zone, a confined root for per-open file
 /// copies, the agent handles and the clock.
 public struct RefRenderContext: Sendable {
-    public var companyId: String
+    var companyId: String
     /// Ruling C6-2(b): the owner principal every owner-only Store call takes (only an owner surface has one).
     public var owner: OwnerPrincipal
-    public var knownValues: [(name: String, value: String)]
+    /// Ruling G-R (a): the company's display gate, read (`AppModel.freshDisplayGate(for:)`). It carries the stored values
+    /// opaquely: a render hands them to the engine's gated reads (`Store.renderRef`, `gatedBytes`) and gates its strings
+    /// through `textGate`; no caller reads the vault for a render.
+    let gate: DisplayGate
+    /// `gate`'s matcher (present: a context is made only from a gate whose values were read).
+    let textGate: GlobalSearch.TextGate
+    /// The values `gate` carries, for the engine's gated reads.
+    var knownValues: [(name: String, value: String)] { gate.values ?? [] }
     public var paths: BrahmaPaths
     public var archives: any ArchiveReader
     public var timeZone: TimeZone
@@ -82,13 +93,24 @@ public struct RefRenderContext: Sendable {
     public var now: Date
     /// The name prefix of this surface's copies under `tempRoot` (`open-tab`, `open-inspector`, `card`), so one surface's cleanup never
     /// removes another's copy.
-    public var scratchPrefix: String
+    var scratchPrefix: String
 
-    public init(companyId: String, owner: OwnerPrincipal, knownValues: [(name: String, value: String)], paths: BrahmaPaths, archives: any ArchiveReader,
-                timeZone: TimeZone, tempRoot: URL, handles: [String: String], now: Date, scratchPrefix: String = "open-tab") {
-        self.companyId = companyId; self.owner = owner; self.scratchPrefix = scratchPrefix; self.knownValues = knownValues; self.paths = paths; self.archives = archives; self.timeZone = timeZone; self.tempRoot = tempRoot
+    /// Throws (the refusal every render shows) when `gate`'s values were not read.
+    init(companyId: String, owner: OwnerPrincipal, gate: DisplayGate, paths: BrahmaPaths, archives: any ArchiveReader,
+         timeZone: TimeZone, tempRoot: URL, handles: [String: String], now: Date, scratchPrefix: String = "open-tab") throws {
+        guard let textGate = gate.textGate, gate.values != nil else { throw WorkError.forbidden(RefRenderContext.unreadRefusal) }
+        self.companyId = companyId; self.owner = owner; self.scratchPrefix = scratchPrefix; self.gate = gate; self.textGate = textGate
+        self.paths = paths; self.archives = archives; self.timeZone = timeZone; self.tempRoot = tempRoot
         self.handles = handles; self.now = now
     }
+
+    /// This context over another gate (a test seam; throws as `init` does).
+    func replacingGate(_ gate: DisplayGate) throws -> RefRenderContext {
+        try RefRenderContext(companyId: companyId, owner: owner, gate: gate, paths: paths, archives: archives, timeZone: timeZone,
+                             tempRoot: tempRoot, handles: handles, now: now, scratchPrefix: scratchPrefix)
+    }
+
+    public static let unreadRefusal = "REFUSED · the stored secrets can't be read"
 }
 
 /// One body per kind (collab design §1.3). Bytes come only through `Store.renderRef` (C2b-carry Ruling 42: `gatedBytes`); every
@@ -96,6 +118,8 @@ public struct RefRenderContext: Sendable {
 /// `refRead(via:)` row; nothing here runs on the main actor.
 public enum RefBodies {
     public static let unavailableText = "NO LONGER AVAILABLE"
+    /// Plan G12a: as drawn.
+    public static let shownUnavailableText: Shown = .engine("NO LONGER AVAILABLE")
     public static let memoryText = "OPEN THIS IN THE MEMORY BROWSER"
     public static let channelText = "OPEN IN CHAT"
     /// Lines longer than this (UTF-8 bytes) are cut with `…` in `CodeView` (design §4.6).
@@ -120,7 +144,7 @@ public enum RefBodies {
     public static func bodyNow(for resolved: ResolvedRef, store: Store, companyId: String, context ctx: RefRenderContext, via: String?) throws -> RefBody {
         var body = try contentBody(for: resolved, store: store, companyId: companyId, context: ctx, via: via)
         if case .unavailable = body.content { return body }
-        let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
+        let gate = ctx.textGate
         let ref = resolved.ref
         if let footer = try? footer(for: ref, store: store, companyId: companyId, ctx: ctx, gate: gate), !footer.isEmpty { body.footer = footer }
         if case .kb = body.content { body.revisions = (try? kbRevisions(path: ref.id, store: store, companyId: companyId, ctx: ctx, gate: gate)) ?? [] }
@@ -131,13 +155,13 @@ public enum RefBodies {
     }
 
     static func contentBody(for resolved: ResolvedRef, store: Store, companyId: String, context ctx: RefRenderContext, via: String?) throws -> RefBody {
-        let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
+        let gate = ctx.textGate
         guard resolved.visibility == .full, resolved.state != .purged else {
             return RefBody(header: RefHeader(title: "", subtitle: "", chips: [], actions: []), content: .unavailable(unavailableText))
         }
         let ref = resolved.ref
         func header(chips extra: [RefChip] = [], hasHidden: Bool = false, live: Bool = false, actions: [RefAction]? = nil) -> RefHeader {
-            self.header(for: resolved, store: store, companyId: companyId, gate: gate, knownValues: ctx.knownValues, extra: extra, hasHidden: hasHidden,
+            self.header(for: resolved, store: store, companyId: companyId, gate: gate, displayGate: ctx.gate, extra: extra, hasHidden: hasHidden,
                         live: live, actions: actions)
         }
         func unavailable(_ text: String = unavailableText) -> RefBody { RefBody(header: header(), content: .unavailable(text)) }
@@ -161,6 +185,12 @@ public enum RefBodies {
                 // M10: the entry file's bytes through the gate (`renderRef` → `gatedBytes`), copied for 4a's `FileBody`; never the
                 // workspace folder itself.
                 let r = try render()
+                // Plan G4 (H4): a web artifact's page loads its folder's other files too, so each is staged through `gatedBytes`.
+                if let n = Int(ref.id), let a = try store.artifact(companyId: companyId, number: n),
+                   a.kind == .html || (a.kind == .image && ArtifactKind.ext(of: a.entryFile) == "svg"),
+                   !r.data.prefix(OpenRefLimits.binarySniffBytes).contains(0) {
+                    return try artifactWebBody(r, artifact: a, resolved: resolved, header: header, store: store, ctx: ctx)
+                }
                 return try fileBody(r, resolved: resolved, header: header, ctx: ctx, gate: gate)
             case .diff:
                 // C6b: in the OPENED tab a live item diff is the changes model's (one stream, the read recorded here); the inspector
@@ -308,6 +338,80 @@ public enum RefBodies {
         return RefBody(header: header([], false, false, actions), content: .file(body, provenance: renderProvenance(resolved)))
     }
 
+    /// Plan G4 (H4): a web artifact (HTML, SVG) as a per-open confined copy of its whole folder: the entry from `renderRef` (already
+    /// through the gate), every other regular file read through `SafeFS` (no link followed) and passed through `Store.gatedBytes`,
+    /// within `ArtifactPolicy`'s caps. Dot files, links and anything not a regular file are left out. Any refusal (a stored value, a
+    /// pattern that can't be redacted here, an unscannable PDF, a cap) refuses the whole artifact with the gate's words.
+    static func artifactWebBody(_ r: RefRender, artifact a: Artifact, resolved: ResolvedRef, header: ([RefChip], Bool, Bool, [RefAction]?) -> RefHeader,
+                                store: Store, ctx: RefRenderContext) throws -> RefBody {
+        guard let company = try store.company(id: a.companyId) else { throw WorkError.notFound(unavailableText) }
+        let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
+        let folder = workspace.appending(path: a.storedPath, directoryHint: .isDirectory)
+        let entry = PathBytes.components(a.entryFile)
+        guard !entry.isEmpty, entry.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw WorkError.notFound(unavailableText) }
+        // The folder's regular files, by relative path (lstat: a link is never followed or listed).
+        var files: [[String]] = []
+        if let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
+            for case let url as URL in walker {
+                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
+                // Plan S (byte paths): the file's parts below the folder, split and compared on the bytes.
+                guard let rel = PathBytes.components(of: url.standardizedFileURL.path, under: folder.standardizedFileURL.path),
+                      !rel.isEmpty, rel.allSatisfy({ PathBytes.isValidName($0) }) else { continue }
+                files.append(rel)
+                if files.count > ArtifactPolicy.maxFiles {
+                    throw WorkError.forbidden("\(a.ref) has more than \(ArtifactPolicy.maxFiles) files, so it isn't shown here")
+                }
+            }
+        }
+        let dir = ctx.tempRoot.appending(path: "\(ctx.scratchPrefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        func place(_ rel: [String], _ data: Data) throws {
+            var url = dir
+            for part in rel.dropLast() { url = url.appending(path: part, directoryHint: .isDirectory) }
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let file = url.appending(path: rel[rel.count - 1], directoryHint: .notDirectory)
+            try data.write(to: file, options: [.withoutOverwriting])
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file.path)
+        }
+        do {
+            try place(entry, r.data)
+            let fs = try SafeFS(workspace: workspace, ownHandle: nil)
+            var total = Int64(r.data.count)
+            for rel in files where rel != entry {
+                let data: Data
+                do {
+                    data = try fs.open(workspacePath: "\(a.storedPath)/\(rel.joined(separator: "/"))", maxBytes: ArtifactPolicy.maxFileBytes).readAll()
+                } catch SafeFSError.tooLarge {
+                    throw WorkError.forbidden("a file in \(a.ref) is over the size an artifact file may be, so it isn't shown here")
+                }
+                total += Int64(data.count)
+                guard total <= Int64(ArtifactPolicy.maxFolderBytes) else {
+                    throw WorkError.forbidden("\(a.ref) is over the size an artifact may be, so it isn't shown here")
+                }
+                let ext = ArtifactKind.ext(of: rel[rel.count - 1])
+                let gated = try store.gatedBytes(data, ext: ext, canonical: a.ref, companyId: a.companyId, archives: ctx.archives,
+                                                 knownValues: ctx.knownValues, paths: ctx.paths)
+                // A pattern is redacted only in the entry (`renderRef`); in a file the page loads it refuses the artifact.
+                if case .pattern = gated.verdict {
+                    throw WorkError.forbidden("a file in \(a.ref) holds what looks like a secret, so it isn't shown here")
+                }
+                // A vouched PDF's flattened copy keeps the original's name (the page links to that name).
+                try place(rel, gated.data)
+            }
+        } catch {
+            ContainedRemoval.removeTree(dir, below: ctx.tempRoot)
+            if let e = error as? WorkError { throw e }
+            throw WorkError.forbidden("\(a.ref) couldn't be read safely, so it isn't shown here")
+        }
+        var url = dir
+        for part in entry.dropLast() { url = url.appending(path: part, directoryHint: .isDirectory) }
+        url = url.appending(path: entry[entry.count - 1], directoryHint: .notDirectory)
+        let body = FileBody.make(url: url, kind: a.kind, root: dir)
+        return RefBody(header: header([], false, false, nil), content: .file(body, provenance: renderProvenance(resolved)))
+    }
+
     /// An engine-made file name for the copy: the path's last component for a file (its own characters are never trusted: only
     /// `[A-Za-z0-9._-]` survive), `F-<n>.<ext>` for a resource.
     static func fileName(for ref: WorkRef, ext: String) -> String {
@@ -322,10 +426,10 @@ public enum RefBodies {
 
     // MARK: Header
 
-    static func header(for resolved: ResolvedRef, store: Store, companyId: String, gate: GlobalSearch.TextGate,
-                       knownValues: [(name: String, value: String)], extra: [RefChip], hasHidden: Bool, live: Bool, actions: [RefAction]?) -> RefHeader {
+    static func header(for resolved: ResolvedRef, store: Store, companyId: String, gate: GlobalSearch.TextGate, displayGate: DisplayGate,
+                       extra: [RefChip], hasHidden: Bool, live: Bool, actions: [RefAction]?) -> RefHeader {
         let ref = resolved.ref
-        let title = askTitle(for: ref, store: store, companyId: companyId, knownValues: knownValues)
+        let title = askTitle(for: ref, store: store, companyId: companyId, gate: displayGate)
             ?? gate.final(resolved.title, max: SafeTitle.max).flatMap { $0.isEmpty ? nil : $0 }
             ?? gate.final(ref.canonical, max: SafeTitle.max) ?? ref.kind.rawValue
         let subtitle = gate.final(resolved.subtitle, max: SafeTitle.max) ?? ""
@@ -364,9 +468,8 @@ public enum RefBodies {
     /// A `show` answer's body (design §2.4): the note gated as one final string (a stored value withholds it whole), its claims
     /// through `CitationCheck` (uncited sentences listed with no citation), UNVERIFIED when the citations don't hold, and the
     /// answerer named: the concierge's answers are the concierge's, never engine text (C4c, Ruling 60).
-    public static func answerBody(message: Message, refs: [WorkRef], by: String, knownValues: [(name: String, value: String)],
+    public static func answerBody(message: Message, refs: [WorkRef], by: String, gate: GlobalSearch.TextGate,
                                   title: String? = nil) -> RefBody {
-        let gate = GlobalSearch.TextGate(knownValues: knownValues)
         // M7: a note holding a value (as written, or in any spelling the gate checks) is withheld whole, as the engine does.
         let note = gate.holdsSecret(message.text) ? ShowLimits.withheldNote : message.text
         // I2: the per-ref notes (agent-written) gated as final strings, impersonation flagged; the refs lose the note parameter.
@@ -508,13 +611,13 @@ public enum RefBodies {
 
     /// I3: an ask's title as the owner's lines show it (`Store.ownerShownTitle`: gated, impersonation flagged, `titleHeldText` when
     /// the values are unknown, `FileRequestCard.withheld` when it holds one), prefixed by its ref; nil for any other kind.
-    static func askTitle(for ref: WorkRef, store: Store, companyId: String, knownValues: [(name: String, value: String)]?) -> String? {
+    static func askTitle(for ref: WorkRef, store: Store, companyId: String, gate: DisplayGate) -> String? {
         guard ref.kind == .ask, let n = Int(ref.id),
               let ask = try? store.asks(companyId: companyId).first(where: { $0.number == n }) else { return nil }
-        let joined = "\(ask.ref) " + Store.ownerShownTitle(ask, knownValues: knownValues)
+        let joined = "\(ask.ref) " + Store.ownerShownTitle(ask, knownValues: gate.values)
         // Ruling 55: the joined string is what is shown, so it is what is gated.
-        guard let knownValues else { return joined }  // (the held-back text, an engine constant)
-        return GlobalSearch.TextGate(knownValues: knownValues).holdsSecret(joined) ? "\(ask.ref) \(FileRequestCard.withheld)" : joined
+        guard let textGate = gate.textGate, gate.values != nil else { return joined }  // (the held-back text, an engine constant)
+        return textGate.holdsSecret(joined) ? "\(ask.ref) \(FileRequestCard.withheld)" : joined
     }
 
     // MARK: Text

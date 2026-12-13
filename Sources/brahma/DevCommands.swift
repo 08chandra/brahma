@@ -95,7 +95,8 @@ struct DevGroup: AsyncParsableCommand {
             let summary: DevMergeScenario.Summary
             do {
                 summary = try await DevMergeScenario.run(store: store, paths: paths, companyId: c.id, vault: try cliSecretVault(interactive: false),
-                                                         itemKey: item, file: file)
+                                                         itemKey: item, file: file,
+                                                         executable: Bundle.main.executablePath ?? CommandLine.arguments[0])
             } catch let e as WorkError { throw fail(e.message) }
             print(safe("\(summary.merged.ref) \(summary.mergedItem.key) merged at \((summary.merged.mergedCommit ?? "").prefix(7)); main \((summary.mainCommit ?? "-").prefix(7))"))
             print(safe("\(summary.bounced.ref) \(summary.bouncedItem.key) bounced: \(summary.bounced.detail ?? "conflict")"))

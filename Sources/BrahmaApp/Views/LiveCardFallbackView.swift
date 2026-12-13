@@ -12,19 +12,21 @@ struct LiveCardFallbackView: View {
     @State private var note = ""
     @State private var showPopover = false
     @State private var busy = false
+    /// Plan G11: the company's observed gate for the row's text.
+    private var gate: DisplayGate { model.companyGate }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: fallback.title(ref: row.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: gate.line(fallback.title(ref: row.gatedRef), max: 400)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 if fallback == .deployUnavailable { DangerChip(label: "High risk · reserved") } else { WarningChip(label: "Needs you") }
                 Spacer(minLength: 0)
             }
-            if !row.title.isEmpty {
-                Text(verbatim: row.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+            if !row.gatedTitle.isEmpty {
+                GatedText(gate.line(row.gatedTitle, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             }
-            Text(verbatim: "from " + row.requester).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-            Text(verbatim: explanation).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+            GatedText(gate.line("from " + row.gatedRequester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+            GatedText(gate.line(explanation, max: 600)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: BrahmaTheme.spaceS) {
                 if fallback.canReject {
@@ -58,13 +60,13 @@ struct LiveCardFallbackView: View {
 
     private var popover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel(fallback.canReject ? "Reject \(row.ref)" : "Can't do \(row.ref)")
-            TextField("Why", text: $note, prompt: Text(verbatim: noteRequired ? "Note (required)" : "Note (optional)"), axis: .vertical)
+            CapsLabel(gate.line((fallback.canReject ? "REJECT " : "CAN'T DO ") + row.gatedRef))
+            TextField("Why", text: $note, prompt: Text(shown: noteRequired ? .engine("Note (required)") : .engine("Note (optional)")), axis: .vertical)
                 .lineLimit(1...4).brahmaField()
             HStack {
                 Spacer()
                 Button("Cancel") { showPopover = false }.buttonStyle(.brahma)
-                Button(fallback.canReject ? "Reject" : "Decline") {
+                Button(shown: fallback.canReject ? .engine("Reject") : .engine("Decline")) {
                     showPopover = false
                     let askId = row.id, text = note, reject = fallback.canReject
                     busy = true

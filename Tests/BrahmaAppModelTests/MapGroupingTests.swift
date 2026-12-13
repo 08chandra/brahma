@@ -29,13 +29,13 @@ import Foundation
         let groups = MapGrouping.make(agents: agents, roleKinds: roleKinds(software))
         #expect(groups.first?.id == "csuite")
         #expect(groups.first?.title == "C-SUITE")
-        let teams = groups.filter { $0.id.hasPrefix("team:") }
+        let teams = groups.filter { $0.id.raw.hasPrefix("team:") }
         #expect(!teams.isEmpty)
         #expect(teams.allSatisfy { $0.department == .engineering })
         let designer = try #require(agents.first { $0.role == "designer" })
         #expect(groups.first { $0.memberIds.contains(designer.id) }?.id == "dept:design")
         for t in teams {
-            let name = String(t.id.dropFirst("team:".count))
+            let name = String(t.id.raw.dropFirst("team:".count))
             let manager = try #require(agents.first { $0.role == "manager" && $0.team == name })
             #expect(t.leadId == manager.id)
             #expect(t.title == name.uppercased())

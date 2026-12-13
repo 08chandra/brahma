@@ -2,8 +2,8 @@ import Foundation
 import BrahmaCore
 
 /// The owner's new-item and edit-item form. Nothing here can set `inReview`, `done` or a check result.
-public struct ItemForm: Equatable, Sendable {
-    public var type: String = WorkItemType.task.rawValue
+public struct ItemForm: Equatable, Sendable, PrefilledForm {
+    var type: String = WorkItemType.task.rawValue
     public var title = ""
     public var description = ""
     public var acceptanceCriteria = ""
@@ -28,9 +28,66 @@ public struct ItemForm: Equatable, Sendable {
     static let maxDescription = 20_000
     static let maxCriteria = 10_000
 
+    /// Plan G10 (spec §6.7): the free-text fields the editor opens redacted.
+    public enum Field: String, CaseIterable, Hashable, Sendable {
+        case title, description, acceptanceCriteria, checkCommand, touchPaths
+    }
+
+    /// Plan G10: fields that held a stored value the redactor couldn't take out: shown withheld, read-only, and never written
+    /// back (`AppModel.updateItem` leaves them as stored).
+    public internal(set) var lockedFields: Set<Field> = []
+    /// Fix round 1 (minor): fields that opened redacted (they held a stored value): always written as changed, so a
+    /// placeholder left in one blocks the save even untouched.
+    public internal(set) var redactedFields: Set<Field> = []
+
     public init() {}
 
-    public init(item: WorkItem, handles: [String: String], parentKey: String = "") {
+    /// Plan G10 (D6): the edit form through the company's gate. A clean field opens as stored; a field holding a stored value
+    /// opens redacted (`[redacted NAME]`); a field the redactor can't clean is withheld (`RefBodies.withheldText`) and locked.
+    /// Nil when the values can't be read: no editor opens.
+    public init?(item: WorkItem, handles: [String: String], parentKey: String = "", gate: DisplayGate) {
+        guard gate.isRead else { return nil }
+        self.init(item: item, handles: handles, parentKey: parentKey)
+        gateFields(gate)
+    }
+
+    /// Final fix wave (MUST 2, D6): the open form after the company's gate changed (`PrefilledForm.regatedForm`): the owner's
+    /// edits stay in every field that holds no value; a field that holds one now is redacted or locked, and `notice` says so.
+    public func regated(by gate: DisplayGate) -> (form: ItemForm, notice: Shown?) { regatedForm(by: gate) }
+
+    /// One free-text field, by name.
+    subscript(field: Field) -> String {
+        get {
+            switch field {
+            case .title: title
+            case .description: description
+            case .acceptanceCriteria: acceptanceCriteria
+            case .checkCommand: checkCommand
+            case .touchPaths: touchPaths
+            }
+        }
+        set {
+            switch field {
+            case .title: title = newValue
+            case .description: description = newValue
+            case .acceptanceCriteria: acceptanceCriteria = newValue
+            case .checkCommand: checkCommand = newValue
+            case .touchPaths: touchPaths = newValue
+            }
+        }
+    }
+
+    /// Plan G10: why Save is disabled (a placeholder is left in a changed field), gated; nil when none is left.
+    public func saveRefusal(opened: ItemForm?, gate: DisplayGate) -> Shown? { prefillRefusal(opened: opened, gate: gate) }
+
+    /// Fix round 1 (MUST 2): the refusal for changed fields that hold a stored value at save time (names the fields only).
+    static func holdsValueRefusal(_ fields: [Field]) -> String {
+        "Not saved: " + fields.map(\.rawValue).joined(separator: ", ")
+            + " holds one of your stored values (or they can't be read). Remove it and save again."
+    }
+
+    /// The raw form (internal: the app opens the gated one; tests and the new-item path use this).
+    init(item: WorkItem, handles: [String: String], parentKey: String = "") {
         type = item.type.rawValue; title = item.title; description = item.description
         acceptanceCriteria = item.acceptanceCriteria
         checkCommand = item.checkSpec?.command ?? ""; checkTimeoutSeconds = item.checkSpec?.timeoutSeconds ?? 600
@@ -42,7 +99,7 @@ public struct ItemForm: Equatable, Sendable {
         startReady = item.status == .ready
     }
 
-    public var trimmedTitle: String {
+    var trimmedTitle: String {
         title.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

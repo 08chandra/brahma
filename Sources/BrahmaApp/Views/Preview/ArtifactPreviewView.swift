@@ -4,9 +4,9 @@ import BrahmaCore
 import BrahmaAppModel
 
 /// The ARTIFACTS tab (Plan 4a Task 9a): a header with the picker (`AR-<n> <title>`, the ref in mono), the kind chip, the
-/// provenance chip (`BY @<handle>` or `BY YOU`) and "Reveal in Finder", then the artifact's `FileBodyView`. The body's URL
-/// and root come from the model (`AppModel.fileBody(for:)`, the stat'd entry under the company's workspace); never from a
-/// path built here. When the model says a pinned artifact was deleted (`artifactNotice`), that shows beside the picker,
+/// provenance chip (`BY @<handle>` or `BY YOU`) and "Reveal in Finder", then the artifact's body. Plan G4 (H4): the body is
+/// the model's `AR-<n>` render (`AppModel.artifactBody`: the bytes through `Store.gatedBytes` into a per-open confined copy),
+/// redone when the artifact or the company's gate changes; no workspace URL reaches this view. When the model says a pinned artifact was deleted (`artifactNotice`), that shows beside the picker,
 /// with the list and picker still usable. Titles are agent-controlled (`Text(verbatim:)`).
 ///
 /// "Reveal in Finder" (Task 9c fix round 1) reveals the vetted 0600 copy `OpenInHandoff` makes, through the same seam as the
@@ -22,11 +22,19 @@ struct ArtifactPreviewView: View {
     let all: [Artifact]
     let model: AppModel
     /// Why the entry cannot be revealed right now (engine-written), or nil; re-vetted when the entry changes.
-    @State private var revealRefusal: String?
+    @State private var revealRefusal: Shown?
     @State private var revealing = false
+    /// G6–G9 fix round 1: the reveal check found a stored value; the owner is asked (Cancel discards the copy).
+    /// G re-review minors: the reveal question, the view's presence and what was handed over (`HandoffQuestion`).
+    @State private var revealQuestion = HandoffQuestion()
+    /// The model's render of `AR-<n>`, and the key it was made for.
+    @State private var rendered: (key: ArtifactBodyKey, body: RefBody)?
+
+    private var key: ArtifactBodyKey { model.artifactBodyKey(artifact) }
 
     private var fileBody: FileBody? {
-        model.fileBody(for: artifact) ?? model.snapshot.preview.workspace.map { PreviewBodies.fileBody(artifact, workspace: $0) }
+        guard let rendered, model.artifactBodyIsCurrent(rendered.key, for: artifact), case .file(let fb, _) = rendered.body.content else { return nil }
+        return fb
     }
 
     /// "@eng-1" for an agent's artifact, "you" for the owner's.
@@ -45,18 +53,59 @@ struct ArtifactPreviewView: View {
         VStack(spacing: 0) {
             header
             Hairline()
-            if let fileBody {
-                FileBodyView(body: fileBody, provenance: artifact.provenance, builtBy: byHandle, publishedBy: byHandle,
+            content
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // G re-review minor: "Reveal anyway" carries the presented check (`presenting:`); see `FileCardView`.
+        .confirmationDialog("Reveal a file that holds a stored secret?",
+                            isPresented: Binding(get: { revealQuestion.asking != nil }, set: { if !$0 { dismissRevealQuestion() } }),
+                            presenting: revealQuestion.asking) { pending in
+            Button("Reveal anyway", role: .destructive) {
+                if let copy = revealQuestion.openAnyway(pending) { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
+            }
+            Button("Cancel", role: .cancel) {
+                if revealQuestion.cancel(pending) { model.discardHandoffCopy(pending) }
+            }
+                .keyboardShortcut(.defaultAction)
+        } message: { pending in
+            Text(shown: pending.verdict.holdsMessage)
+        }
+        .onAppear { revealQuestion.appeared() }
+        // Re-review minor: the copy is discarded whenever the question goes away unanswered (Cancel, Escape, the view leaving).
+        .onDisappear { model.discardHandoffCopy(revealQuestion.disappeared()) }
+        .task(id: key) {
+            let key = self.key
+            let body = await model.artifactBody(artifact)
+            if !Task.isCancelled { rendered = (key, body) }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        // G fix round 1 (S3): the whole key (the gate's token included) must be the current one; a body made before a value
+        // was stored is never drawn, the tab shows progress while it renders again.
+        if let rendered, model.artifactBodyIsCurrent(rendered.key, for: artifact) {
+            switch rendered.body.content {
+            case .file(let fb, _):
+                FileBodyView(body: fb, provenance: artifact.provenance, builtBy: byHandle, publishedBy: byHandle,
                              phoneFrameOverride: model.phoneFrameOverride[artifact.id],
                              onPhoneFrame: { model.setPhoneFrame($0, artifactId: artifact.id) },
                              scripts: model.artifactScriptsEnabled(artifact),
-                             renderMarkdown: { await model.renderGatedMarkdown($0) })
-                    .id(artifact.id)
-            } else {
-                MonoEmptyState("NO WORKSPACE", detail: "The company's workspace isn't known yet, so the artifact can't be opened.")
+                             renderMarkdown: { await model.renderGatedMarkdown($0) },
+                             gate: model.displayGate(for: artifact),
+                             handoffCheck: { [canonical = artifact.ref] in await model.handoffCheck(url: $0, canonical: canonical) },
+                             discardCopy: { model.discardHandoffCopy($0) })
+                    .id(fb.url)
+            case .code(let lines, let firstLine, let highlight, let hasHidden):
+                CodeView(lines: lines, firstLine: firstLine, highlight: highlight, hasHidden: hasHidden)
+            case .unavailable(let text):
+                // The engine's words, already through the gate (`RefBodies`).
+                RefUnavailableView(text: model.displayGate(for: artifact).line(text, max: 400))
+            default:
+                RefUnavailableView(text: RefBodies.shownUnavailableText)
             }
+        } else {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Header
@@ -76,19 +125,19 @@ struct ArtifactPreviewView: View {
     private func headerRow(compact: Bool) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             picker(compact: compact)
-            StatusChip(label: artifact.kind.rawValue, color: BrahmaTheme.text2)
-            StatusChip(label: provenanceChip, color: artifact.provenance == .owner ? BrahmaTheme.accent : BrahmaTheme.text1)
-            if let notice = model.artifactNotice {
-                WarningChip(label: AppModel.artifactDeletedTitle)
+            StatusChip(themeLabel: ThemeText(engine: "\(EngineToken.artifactKind(artifact.kind))"), color: BrahmaTheme.text2)
+            StatusChip(label: model.displayGate(for: artifact).line(provenanceChip), color: artifact.provenance == .owner ? BrahmaTheme.accent : BrahmaTheme.text1)
+            if let notice = model.shownArtifactNotice(model.displayGate(for: artifact)) {
+                WarningChip(label: "ARTIFACT DELETED")
                 if !compact {
-                    Text(verbatim: notice).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                    Text(shown: notice).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
             if model.artifactScriptsNeedOwner(artifact) { scriptsToggle(compact: compact) }
             if let url = fileBody?.url {
                 if let revealRefusal, !compact {
-                    Text(verbatim: revealRefusal).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning).lineLimit(1)
+                    GatedText(revealRefusal).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning).lineLimit(1)
                 }
                 Button { reveal(url) } label: {
                     Label("Reveal in Finder", systemImage: "folder").labelStyle(compact ? AnyLabelStyle.iconOnly : .titleAndIcon)
@@ -96,8 +145,11 @@ struct ArtifactPreviewView: View {
                 .buttonStyle(.brahma)
                 .fixedSize()
                 .disabled(revealRefusal != nil || revealing)
-                .help(revealRefusal ?? "Reveal a vetted copy in Finder")
-                .task(id: url) { revealRefusal = OpenInHandoff.vet(url, kinds: nil).map(OpenInHandoff.message) }
+                .help(shown: revealRefusal ?? .engine("Reveal a vetted copy in Finder"))
+                .task(id: url) {
+                    let gate = model.displayGate(for: artifact)
+                    revealRefusal = OpenInHandoff.vet(url, kinds: nil).map { gate.line(OpenInHandoff.message($0), max: 400) }
+                }
             }
         }
     }
@@ -108,32 +160,44 @@ struct ArtifactPreviewView: View {
     @ViewBuilder private func scriptsToggle(compact: Bool) -> some View {
         let on = model.artifactScriptsEnabled(artifact)
         if !compact {
-            StatusChip(label: on ? ArtifactScripts.onChip : ArtifactScripts.offChip, color: on ? BrahmaTheme.warning : BrahmaTheme.text2)
+            StatusChip(label: on ? ArtifactScripts.shownOnChip : ArtifactScripts.shownOffChip, color: on ? BrahmaTheme.warning : BrahmaTheme.text2)
         }
-        let title = on ? ArtifactScripts.disableTitle : ArtifactScripts.enableTitle
+        let title = on ? ArtifactScripts.shownDisableTitle : ArtifactScripts.shownEnableTitle
         Button { model.setArtifactScripts(!on, artifact: artifact) } label: {
-            Label(title, systemImage: on ? "curlybraces.square.fill" : "curlybraces.square")
+            Label(shown: title, systemImage: on ? "curlybraces.square.fill" : "curlybraces.square")
                 .labelStyle(compact ? AnyLabelStyle.iconOnly : .titleAndIcon)
         }
         .buttonStyle(.brahma)
         .fixedSize()
-        .help(on ? title : ArtifactScripts.warning)
-        .accessibilityLabel(Text(verbatim: title))
+        .help(shown: on ? title : ArtifactScripts.shownWarning)
+        .accessibilityLabel(shown: title)
     }
 
-    /// The copy is made off the main actor; Finder is given the copy on it (`activateFileViewerSelecting` has no result, so a
-    /// revealed copy counts as opened). The data home is the model's.
+    /// G6–G9 fix round 1: the reveal goes through the hand-off check (`AppModel.handoffCheck`, any artifact kind): the copy is
+    /// written from the bytes the gate scanned, Finder is pointed at that copy (never the agent's path), and a file holding a
+    /// stored value asks first (Cancel the default).
     private func reveal(_ url: URL) {
         guard !revealing else { return }
         revealing = true
-        let folder = OpenInHandoff.folder(paths: model.paths)
         Task { @MainActor in
-            let result = await OpenInHandoff.openCopy(url, into: folder, kinds: nil) { copy in
-                NSWorkspace.shared.activateFileViewerSelecting([copy])
-                return true
-            }
-            if case .failure(let why) = result { revealRefusal = OpenInHandoff.message(why) }
+            let checked = await model.handoffCheck(url: url, canonical: artifact.ref, kinds: nil)
             revealing = false
+            // G re-review minor: a check completing after the view has gone discards its copy at once.
+            switch revealQuestion.completed(checked) {
+            case .open(let copy): NSWorkspace.shared.activateFileViewerSelecting([copy])
+            case .ask, .nothing: break
+            case .refused(let why): revealRefusal = why
+            case .discard(let gone): model.discardHandoffCopy(gone)
+            }
+        }
+    }
+
+    /// Re-review minor: the question went away unanswered (Cancel, Escape, the view leaving): its copy is discarded.
+    /// G re-review minor: the discard waits a turn, so a "Reveal anyway" SwiftUI runs after this setter still hands it over.
+    private func dismissRevealQuestion() {
+        guard let pending = revealQuestion.dismissed() else { return }
+        Task { @MainActor in
+            if revealQuestion.shouldDiscard(pending) { model.discardHandoffCopy(pending) }
         }
     }
 
@@ -144,15 +208,15 @@ struct ArtifactPreviewView: View {
                 Button { model.selectArtifact(a) } label: {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         if a.id == artifact.id { Image(systemName: "checkmark") }
-                        Text(verbatim: a.ref).font(BrahmaTheme.mono) + Text(verbatim: "  " + a.title)
+                        Text(shown: model.displayGate(for: a).line(a.ref)).font(BrahmaTheme.mono) + Text(shown: model.displayGate(for: a).line("  " + a.title, max: 400))
                     }
                 }
             }
         } label: {
             HStack(spacing: 6) {
-                Text(verbatim: artifact.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: model.displayGate(for: artifact).line(artifact.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 if !compact {
-                    Text(verbatim: artifact.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
+                    Text(shown: model.displayGate(for: artifact).line(artifact.title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(1).truncationMode(.tail).frame(maxWidth: 260, alignment: .leading)
                 }
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
@@ -164,7 +228,7 @@ struct ArtifactPreviewView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(Text(verbatim: "\(artifact.ref) · \(artifact.title)"))
-        .accessibilityLabel(Text(verbatim: "Artifact \(artifact.ref), \(artifact.title)"))
+        .help(shown: model.companyGate.line("\(artifact.ref) · \(artifact.title)", max: 400))
+        .accessibilityLabel(shown: model.companyGate.line("Artifact \(artifact.ref), \(artifact.title)", max: 400))
     }
 }

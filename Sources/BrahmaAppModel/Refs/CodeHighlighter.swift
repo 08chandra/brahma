@@ -25,7 +25,8 @@ public enum TokenKind: Equatable, Sendable {
 
 /// One run of a highlighted line. `hidden` marks an `InvisibleMarkers` marker standing for a character the reader can't see.
 public struct CodeSpan: Equatable, Sendable {
-    public var text: String
+    /// Plan G12b: internal; a view draws a line's spans through `DisplayGate.runs(_:)`.
+    var text: String
     public var kind: TokenKind
     public var hidden: Bool
 

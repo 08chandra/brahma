@@ -22,10 +22,10 @@ struct HumanTaskCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             header
-            if !card.reason.isEmpty { verbatim(card.reason, color: BrahmaTheme.text1) }
-            if !card.steps.isEmpty { steps }
+            if !card.gatedReason.isEmpty { verbatim(card.gatedReason, color: BrahmaTheme.text1) }
+            if !card.gatedSteps.isEmpty { steps }
             if !card.links.isEmpty { links }
-            if let postText = card.postText {
+            if let postText = card.gatedPostText {
                 if readOnly {
                     CapsLabel("Post text")
                     verbatim(postText, color: BrahmaTheme.text0)
@@ -34,33 +34,36 @@ struct HumanTaskCardView: View {
                 }
             }
             if !card.fields.isEmpty, !readOnly { fields }
-            if let caption = card.caption {
-                Text(verbatim: caption).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+            if let caption = card.gatedCaption {
+                GatedText(gate.line(caption, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if readOnly { HiddenDetailsNotice(model: model, askId: card.askId, ref: card.ref, kind: .humanTask) } else { controls }
+            if readOnly { HiddenDetailsNotice(model: model, open: card.openTarget, ref: card.gatedRef, kind: .humanTask) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BrahmaTheme.bg2)
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
         .overlay(alignment: .leading) { Rectangle().fill(BrahmaTheme.warning).frame(width: 2) }
-        .onAppear { if editedPost.isEmpty { editedPost = card.postText ?? "" } }
+        .onAppear { if editedPost.isEmpty { editedPost = card.postDraft(gate)?.text ?? "" } }
     }
+
+    /// G6–G9 fix round 1: the card's header and links draw through the company's observed gate.
+    private var gate: DisplayGate { model.companyGate }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: "HUMAN TASK · " + card.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: gate.line("HUMAN TASK · " + card.gatedRef, max: 400)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 WarningChip(label: "Needs you")
                 Spacer(minLength: 0)
             }
-            Text(verbatim: card.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+            Text(shown: gate.line(card.gatedTitle, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: "from " + card.requester).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-                if let key = card.itemKey {
+                Text(shown: gate.line("from " + card.gatedRequester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                if let key = card.gatedItemKey {
                     Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2)
-                    Text(verbatim: key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                    Text(shown: gate.line(key, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 }
             }
         }
@@ -69,9 +72,9 @@ struct HumanTaskCardView: View {
     private var steps: some View {
         VStack(alignment: .leading, spacing: 3) {
             CapsLabel("Steps")
-            ForEach(Array(card.steps.enumerated()), id: \.offset) { index, step in
+            ForEach(Array(card.gatedSteps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                    Text(verbatim: "\(index + 1).").font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text2).frame(width: 22, alignment: .trailing)
+                    Text(shown: Shown.engine("\(index + 1).")).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text2).frame(width: 22, alignment: .trailing)
                     verbatim(step, color: BrahmaTheme.text0)
                 }
             }
@@ -83,18 +86,19 @@ struct HumanTaskCardView: View {
             CapsLabel("Links")
             ForEach(Array(card.links.enumerated()), id: \.offset) { _, link in
                 HStack(spacing: BrahmaTheme.spaceS) {
-                    Text(verbatim: link.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                    Text(shown: gate.line(link.title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                     // B6 fix round 1: an agent-supplied link is inert text, never opened from Brahma; the owner copies it and decides.
-                    Text(verbatim: link.url).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                    Text(shown: gate.line(link.url, max: 4000)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                         .truncationMode(.middle).textSelection(.enabled)
                     Spacer(minLength: 0)
                     if !link.url.isEmpty {
                         Button("Copy link") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(link.url, forType: .string)
+                            // Plan G9 (D8): a link holding a value copies nothing (and beeps). G6–G9 fix round 1: so does one
+                            // the gate would cut or alter (hidden characters, odd white space): it is copied exactly or not at all.
+                            Pasteboard.copy(gate.exact(link.url, max: 4000))
                         }
                         .buttonStyle(.brahma)
-                        .help(Text(verbatim: link.url))
+                        .help(shown: gate.line(link.url, max: 4000))
                     }
                 }
             }
@@ -105,7 +109,7 @@ struct HumanTaskCardView: View {
         VStack(alignment: .leading, spacing: 3) {
             CapsLabel("Post text")
             // Re-review 2, I-D: an editor can't show markers, so a post holding hidden or bidi characters is also shown marked.
-            if let postText = card.postText, postText.split(separator: "\n").contains(where: { InvisibleMarkers.mark(String($0)).hasHidden }) {
+            if card.postHasHidden, let postText = card.gatedPostText {
                 Text(verbatim: "This post holds hidden characters, shown here as markers:").font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.warning)
                 verbatim(postText, color: BrahmaTheme.text1)
@@ -128,18 +132,18 @@ struct HumanTaskCardView: View {
             ForEach(Array(card.fields.enumerated()), id: \.offset) { _, field in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: BrahmaTheme.spaceXS) {
-                        CapsLabel(field.label + (field.required ? "" : " (optional)"))
+                        CapsLabel(gate.line((field.label + (field.required ? "" : " (optional)")).uppercased()))
                         if let prefix = field.prefix {
-                            Text(verbatim: "· starts with " + prefix).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                            Text(shown: gate.line("· starts with " + prefix)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                         }
                     }
                     if field.isSecret {
-                        SecureField(field.label, text: binding(field.name), prompt: Text(verbatim: field.prefix.map { $0 + "…" } ?? "Paste the key"))
+                        SecureField(shown: card.shownLabel(field, gate: gate), text: binding(field.name), prompt: Text(shown: field.prefix.map { gate.line($0 + "…") } ?? .engine("Paste the key")))
                             .brahmaField()
                         Text(verbatim: "Saved to your Keychain. Test keys are given to agents; other keys stay with the engine.")
                             .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     } else {
-                        TextField(field.label, text: binding(field.name), prompt: Text(verbatim: field.kind == .url ? "https://…" : "Paste the value"))
+                        TextField(shown: card.shownLabel(field, gate: gate), text: binding(field.name), prompt: Text(shown: field.kind == .url ? .engine("https://…") : .engine("Paste the value")))
                             .font(BrahmaTheme.mono)
                             .brahmaField()
                     }
@@ -150,7 +154,7 @@ struct HumanTaskCardView: View {
 
     @ViewBuilder private var controls: some View {
         if let validation {
-            Text(verbatim: validation).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+            GatedText(gate.line(validation, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                 .fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: BrahmaTheme.spaceS) {
@@ -163,7 +167,7 @@ struct HumanTaskCardView: View {
 
     private var declinePopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel("Can't do \(card.ref)")
+            CapsLabel(gate.line("CAN'T DO " + card.gatedRef))
             Text(verbatim: "The requester is told the task was declined, with your note.")
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).fixedSize(horizontal: false, vertical: true)
             TextField("Why", text: $declineNote, prompt: Text(verbatim: "Note (required)")).brahmaField()
@@ -172,7 +176,7 @@ struct HumanTaskCardView: View {
                 Button("Cancel") { showDecline = false }.buttonStyle(.brahma)
                 Button("Decline") {
                     showDecline = false
-                    run { await model.declineHumanTask(askId: card.askId, note: declineNote) }
+                    run { await model.declineHumanTask(askId: card.askID, note: declineNote) }
                 }
                 .buttonStyle(.brahmaPrimary)
                 .disabled(declineNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -191,7 +195,7 @@ struct HumanTaskCardView: View {
             return
         }
         validation = nil
-        run { await model.completeHumanTask(askId: card.askId, form: form) }
+        run { await model.completeHumanTask(askId: card.askID, form: form) }
     }
 
     private func binding(_ name: String) -> Binding<String> {
@@ -204,8 +208,8 @@ struct HumanTaskCardView: View {
     }
 
     /// Re-review 2, I-D: agent text verbatim with every hidden or bidi character a visible marker (`RefStyle.marked`).
-    private func verbatim(_ s: String, color: Color) -> some View {
-        RefStyle.marked(s, color: color).font(BrahmaTheme.body).textSelection(.enabled)
+    private func verbatim(_ s: CompanyText, color: Color) -> some View {
+        RefStyle.marked(gate.show(s), color: color).font(BrahmaTheme.body).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -26,9 +26,8 @@ struct MapHeader: View {
     @State private var info = Info()
 
     struct Info: Equatable {
-        struct Choice: Equatable, Identifiable { var id: String; var handle: String }
         /// The first `maxChoices` living agents by handle.
-        var choices: [Choice] = []
+        var choices: [MapAgentLabel] = []
         var more = 0
         var showFormer = false
     }
@@ -37,7 +36,7 @@ struct MapHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            TextField("Find agent", text: $query, prompt: Text(verbatim: "FIND @AGENT"))
+            TextField("Find agent", text: $query, prompt: Text(shown: .engine("FIND @AGENT")))
                 .focused($searchFocused)
                 .brahmaField(focused: searchFocused, compact: true)
                 .frame(width: 160)
@@ -45,17 +44,17 @@ struct MapHeader: View {
                 .onSubmit(submitSearch)
                 .onExitCommand { clearSearch() }
                 .onChange(of: query) { _, q in controller.search(q) }
-                .accessibilityLabel(Text("Find agent"))
+                .accessibilityLabel("Find agent")
 
             followMenu
 
             if MapMode.allCases.count > 1 {
-                Segmented(options: MapMode.allCases.map { ($0, $0.title) }, selection: controller.mode, label: "Map mode") {
+                Segmented(options: MapMode.allCases.map { ($0, $0.segmentTitle) }, selection: controller.mode, label: "Map mode") {
                     controller.mode = $0
                 }
             }
 
-            iconButton("arrow.up.left.and.arrow.down.right", help: "Zoom to fit") { controller.zoomToFit() }
+            iconButton("arrow.up.left.and.arrow.down.right", help: .engine("Zoom to fit")) { controller.zoomToFit() }
 
             formerToggle
 
@@ -65,15 +64,15 @@ struct MapHeader: View {
                     .help("Add an open seat under the Board")
             }
 
-            iconButton("clock.arrow.circlepath", help: controller.isReplaying ? "Back to live" : "Replay the last hour",
+            iconButton("clock.arrow.circlepath", help: controller.isReplaying ? .engine("Back to live") : .engine("Replay the last hour"),
                        disabled: controller.isSynthetic) {
                 if controller.isReplaying { controller.exitReplay() } else { Task { await controller.enterReplay() } }
             }
 
             if !isWindow {
-                iconButton("arrow.up.forward.app", help: "Open the map in its own window", action: onPopOut)
+                iconButton("arrow.up.forward.app", help: .engine("Open the map in its own window"), action: onPopOut)
             } else if let onFullScreen {
-                iconButton("rectangle.arrowtriangle.2.outward", help: "Full screen", action: onFullScreen)
+                iconButton("rectangle.arrowtriangle.2.outward", help: .engine("Full screen"), action: onFullScreen)
             }
         }
         .task(id: ObjectIdentifier(controller)) {
@@ -92,13 +91,14 @@ struct MapHeader: View {
                 .disabled(controller.follow == nil)
             Divider()
             ForEach(info.choices) { choice in
-                Button { controller.follow(choice.id) } label: { Text(verbatim: choice.handle) }
+                // Plan G7: through the observed gate.
+                Button { controller.follow(choice.id) } label: { Text(shown: choice.shownHandle(model.companyGate)) }
             }
             if info.more > 0 {
-                Text(verbatim: "+\(info.more) more: use find")
+                Text(shown: Shown.engine("+\(info.more) more: use find"))
             }
         } label: {
-            Text(verbatim: "FOLLOW ▾")
+            Text(shown: .engine("FOLLOW ▾"))
         }
         .menuStyle(.button)
         .buttonStyle(.brahma)
@@ -119,12 +119,12 @@ struct MapHeader: View {
         }
     }
 
-    private func iconButton(_ symbol: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, help: Shown, disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).frame(width: 12) }
             .buttonStyle(.brahma)
             .disabled(disabled)
-            .help(help)
-            .accessibilityLabel(Text(help))
+            .help(shown: help)
+            .accessibilityLabel(shown: help)
     }
 
     // MARK: Actions
@@ -149,9 +149,8 @@ struct MapHeader: View {
     }
 
     private func refreshInfo() {
-        var living = controller.model.agents.values.filter { $0.state != .killed }
-        living.sort { ($0.handle, $0.id) < ($1.handle, $1.id) }
-        let next = Info(choices: living.prefix(Self.maxChoices).map { .init(id: $0.id, handle: $0.handle) },
+        let living = controller.model.livingLabels()
+        let next = Info(choices: Array(living.prefix(Self.maxChoices)),
                         more: Swift.max(0, living.count - Self.maxChoices), showFormer: controller.model.showFormer)
         if next != info { info = next }
     }
@@ -160,16 +159,19 @@ struct MapHeader: View {
 /// The hit list under the search field: at most 8 `@handle · role` rows. The row text is the cleaned map text.
 struct MapSearchResults: View {
     let controller: MapController
-    let onPick: (String) -> Void
+    /// Plan G7: the observed gate the rows are drawn through; a row holding a stored value is left out (the find is no
+    /// oracle for a value's characters).
+    let gate: DisplayGate
+    let onPick: (EntityID) -> Void
     @State private var rows: [Row] = []
 
-    struct Row: Equatable, Identifiable { var id: String; var text: String }
+    struct Row: Equatable, Identifiable { var id: EntityID; var text: Shown }
     static let limit = 8
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if rows.isEmpty {
-                Text(verbatim: "NO MATCHES")
+                Text(shown: .engine("NO MATCHES"))
                     .font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking)
                     .foregroundStyle(BrahmaTheme.text2)
                     .padding(.horizontal, BrahmaTheme.spaceS)
@@ -177,7 +179,7 @@ struct MapSearchResults: View {
             }
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 Button { onPick(row.id) } label: {
-                    Text(verbatim: row.text)
+                    GatedText(row.text)
                         .font(BrahmaTheme.monoSmall)
                         .foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(1)
@@ -192,9 +194,8 @@ struct MapSearchResults: View {
         .onChange(of: controller.searchHits, initial: true) { _, hits in refresh(hits) }
     }
 
-    private func refresh(_ hits: [String]) {
-        rows = hits.prefix(Self.limit).compactMap { id in
-            controller.model.agents[id].map { Row(id: id, text: "\($0.handle) · \($0.role)") }
-        }
+    private func refresh(_ hits: [EntityID]) {
+        rows = hits.compactMap { id in controller.model.shownSearchRow(id, gate: gate).map { Row(id: id, text: $0) } }
+            .prefix(Self.limit).map { $0 }
     }
 }

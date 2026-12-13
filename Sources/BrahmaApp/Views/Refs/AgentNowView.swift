@@ -10,44 +10,47 @@ struct AgentNowView: View {
     let now: AgentNowModel
     @State private var requestingFile = false
 
-    private var handle: String { String(now.handle.drop { $0 == "@" }) }
+    private var handle: String { now.requestFileDefaults.handle }
 
     var body: some View {
+        // Plan G7: drawn through the observed gate at every render.
+        let gate = model.companyGate
+        let shown = now.shown(gate: gate)
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                header
-                if let tainted = now.taintedBy {
+                header(shown)
+                if let tainted = shown.taintedBy {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(BrahmaTheme.warning)
-                        Text(verbatim: tainted).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                        GatedText(tainted).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     }
                 }
                 actions
                 section("Live diff") {
                     // Fix round 1 (I-1): the model's verified diff with the model's chips; a refused diff shows the refusal.
                     if !now.liveChips.isEmpty { RefChipRow(chips: now.liveChips) }
-                    if let refusal = now.liveRefusal {
-                        RefUnavailableView(caption: "NOT SHOWN", text: refusal).frame(height: 80)
+                    if let refusal = shown.liveRefusal {
+                        RefUnavailableView(caption: .engine("NOT SHOWN"), text: refusal).frame(height: 80)
                     } else if let diff = now.liveDiff {
-                        DiffView(diff: diff, updatedText: "updated just now")
+                        DiffView(diff: diff, gate: model.companyGate, updatedText: "updated just now")
                             .frame(height: 260)
                             .overlay(Rectangle().strokeBorder(BrahmaTheme.line, lineWidth: 1))
                     } else {
-                        Text(verbatim: now.item == nil ? "NO ITEM IN HAND" : "NO CHANGES YET")
+                        Text(shown: shown.item == nil ? .engine("NO ITEM IN HAND") : .engine("NO CHANGES YET"))
                             .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     }
                 }
                 section("Turn") {
-                    TurnStreamView(stream: now.stream)
+                    TurnStreamView(stream: now.stream, gate: gate)
                         .frame(height: 220)
                 }
                 section("Activity") {
-                    if now.activity.isEmpty {
-                        Text(verbatim: "NO ACTIVITY YET").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    if shown.activity.isEmpty {
+                        Text(shown: .engine("NO ACTIVITY YET")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     } else {
                         VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(now.activity.enumerated()), id: \.offset) { i, line in
-                                Text(verbatim: line)
+                            ForEach(Array(shown.activity.enumerated()), id: \.offset) { i, line in
+                                GatedText(line)
                                     .font(BrahmaTheme.monoSmall)
                                     .foregroundStyle(BrahmaTheme.text1)
                                     .lineLimit(1)
@@ -58,14 +61,14 @@ struct AgentNowView: View {
                     }
                 }
                 section("Usage") {
-                    Text(verbatim: now.usageShare.uppercased()).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                    GatedText(shown.usageShare).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                 }
                 section("Open requests") {
-                    if now.openRequests.isEmpty {
-                        Text(verbatim: "NONE").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    if shown.openRequests.isEmpty {
+                        Text(shown: .engine("NONE")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     } else {
-                        ForEach(Array(now.openRequests.enumerated()), id: \.offset) { _, q in
-                            Text(verbatim: q).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(2)
+                        ForEach(Array(shown.openRequests.enumerated()), id: \.offset) { _, q in
+                            GatedText(q).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(2)
                         }
                     }
                 }
@@ -75,18 +78,18 @@ struct AgentNowView: View {
         }
         .background(BrahmaTheme.bg0)
         .sheet(isPresented: $requestingFile) {
-            RequestFileSheet(model: model, handle: handle, item: now.item)
+            RequestFileSheet(model: model, handle: handle, item: now.requestFileDefaults.item)
                 .background(BrahmaTheme.bg1)
                 .preferredColorScheme(.dark)
         }
     }
 
-    private var header: some View {
+    private func header(_ shown: ShownAgentNow) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: now.handle).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
-            Text(verbatim: now.role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
-            StatusChip(label: now.state, color: stateColor, pulse: now.state.hasPrefix("running"))
-            if let item = now.item {
+            GatedText(shown.handle).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            GatedText(shown.role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+            StatusChip(label: shown.state, color: stateColor(shown), pulse: shown.running)
+            if let item = shown.item {
                 MonoChip(text: item, color: BrahmaTheme.text0, fill: BrahmaTheme.bg4).help("The item it holds")
             }
             Spacer(minLength: 0)
@@ -107,8 +110,8 @@ struct AgentNowView: View {
         }
     }
 
-    private var stateColor: Color {
-        let s = now.state.lowercased()
+    private func stateColor(_ shown: ShownAgentNow) -> Color {
+        let s = shown.state.text.lowercased()
         if s.hasPrefix("running") { return BrahmaTheme.running }
         if s == "ready" { return BrahmaTheme.ready }
         if s == "blocked" { return BrahmaTheme.blocked }
@@ -116,7 +119,7 @@ struct AgentNowView: View {
         return BrahmaTheme.sleeping
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+    private func section<Content: View>(_ title: StaticString, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             CapsLabel(title, font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
             content()

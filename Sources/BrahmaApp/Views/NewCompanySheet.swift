@@ -5,7 +5,8 @@ import BrahmaAppModel
 struct NewCompanySheet: View {
     let model: AppModel
     @State private var form = CompanyForm()
-    @State private var submitError: String?
+    /// Plan G11: the refusal as drawn (the app-wide gate: the company does not exist yet, a clone error can quote any path).
+    @State private var submitError: Shown?
     @State private var submitting = false
     @State private var start: Start = .new
     @State private var repoText = ""
@@ -52,7 +53,7 @@ struct NewCompanySheet: View {
                                 .font(BrahmaTheme.mono)
                                 .brahmaField()
                                 .frame(width: 64)
-                                .accessibilityLabel(Text("Agents"))
+                                .accessibilityLabel("Agents")
                             // 0 means an empty company; the first step up lands on the smallest org (5).
                             Stepper("", onIncrement: { form.agentCount = form.agentCount < 5 ? 5 : min(500, form.agentCount + 1) },
                                     onDecrement: { form.agentCount = form.agentCount <= 5 ? 0 : form.agentCount - 1 })
@@ -63,23 +64,23 @@ struct NewCompanySheet: View {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                         CapsLabel("Industry pack")
                         Picker("Industry pack", selection: $form.packId) {
-                            ForEach(model.store.catalog.packs, id: \.id) { Text(verbatim: $0.title).tag($0.id) }
+                            ForEach(model.store.catalog.packs, id: \.id) { Text(shown: model.appWideGate.line($0.title)).tag($0.id) }
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
                         .fixedSize()
                     }
                 }
-                if let warning = form.warning {
+                if let warning = form.shownWarning {
                     HStack(spacing: 5) {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
-                        Text(verbatim: warning).font(BrahmaTheme.monoSmall)
+                        GatedText(warning).font(BrahmaTheme.monoSmall)
                     }
                     .foregroundStyle(BrahmaTheme.warning)
                 }
                 OrgPreviewView(preview: model.orgPreview(form), agentCount: form.agentCount)
-                if let message = submitError ?? form.validate() {
-                    Text(verbatim: message).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+                if let message = submitError ?? form.validate().map({ model.appWideGate.line($0, max: 400) }) {
+                    GatedText(message).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
                 }
                 if submitting, start == .repo {
                     Text(verbatim: "Cloning and checking the repo…").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
@@ -149,9 +150,9 @@ struct NewCompanySheet: View {
                 _ = try await model.createCompany(form)
                 model.presentedSheet = nil
             } catch FormError.invalid(let message) {
-                submitError = message
+                submitError = model.appWideGate.show(message)
             } catch {
-                submitError = "\(error)"
+                submitError = model.appWideGate.show("\(error)")
             }
             submitting = false
         }

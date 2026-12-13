@@ -23,7 +23,9 @@ extension AppModel {
         }
         let p = previewForBodies
         let tails = p.logTails
-        return PreviewBodies.body(for: tabId, snapshot: p, logTail: { tails[$0.path] ?? [] }, selectedArtifactId: selectedArtifactId)
+        // Plan G3: the tails, smoke rows and operations gated by the selected company's observed gate, re-gated on every read.
+        return PreviewBodies.body(for: tabId, snapshot: p, logTail: { tails[$0.path] ?? [] }, selectedArtifactId: selectedArtifactId,
+                                  gate: displayGate(for: selectedCompanyId))
     }
 
     /// The owner picks a tab (the pane's chips, `preview:<name>` targets). The one way a pick happens: it supersedes any artifact

@@ -5,9 +5,9 @@ import BrahmaCore
 /// provider fills these in when one exists; synthetic mode and a company without a provider use `MapPeople.empty`.
 
 public struct MapTrust: Equatable, Sendable {
-    /// e.g. "T2".
-    public var label: String
-    public var title: String
+    /// e.g. "T2". G12b: internal; drawn through `MapModel.shownAgent` and `ShownMapHoverCard`.
+    var label: String
+    var title: String
     /// 0…3.
     public var tier: Int
 
@@ -15,8 +15,8 @@ public struct MapTrust: Equatable, Sendable {
 }
 
 public struct MapMeter: Equatable, Sendable {
-    /// e.g. "4 ITEMS · 75% · 0.9×".
-    public var line: String
+    /// e.g. "4 ITEMS · 75% · 0.9×". G12b: internal; drawn through `ShownMapHoverCard`.
+    var line: String
     public var fraction: Double?
 
     public init(line: String, fraction: Double?) { self.line = line; self.fraction = fraction }
@@ -28,13 +28,14 @@ public enum DottedKind: String, Equatable, Sendable {
 
 /// A dotted (non-reporting) line between two agents, e.g. a reviewer on an item.
 public struct DottedLink: Hashable, Sendable {
-    public var from: String
-    public var to: String
+    public var from: EntityID
+    public var to: EntityID
     public var kind: DottedKind
-    public var itemKey: String
+    /// The item behind the link; never drawn.
+    var itemKey: String
 
     public init(from: String, to: String, kind: DottedKind, itemKey: String) {
-        self.from = from; self.to = to; self.kind = kind; self.itemKey = itemKey
+        self.from = EntityID(from); self.to = EntityID(to); self.kind = kind; self.itemKey = itemKey
     }
 }
 

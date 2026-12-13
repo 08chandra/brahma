@@ -3,17 +3,17 @@ import BrahmaCore
 
 /// One backend smoke request's outcome, as the pane's table shows it (Plan 4a Task 8b). `method` and `path` come from the
 /// surface's smoke list, which an agent sets (`set_smoke_check`): agent-controlled text, `Text(verbatim:)` in the view. `error`
-/// is engine-composed; the body prefix stays out of the row.
-public struct SmokeRow: Equatable, Sendable {
-    public var method: String
-    public var path: String
+/// is engine-composed; the body prefix stays out of the row. Plan G3: internal; a view draws `ShownSmokeRow`.
+struct SmokeRow: Equatable, Sendable {
+    var method: String
+    var path: String
     /// The HTTP status, or "—" when none came back.
-    public var statusTitle: String
-    public var millis: Int
-    public var ok: Bool
-    public var error: String?
+    var statusTitle: String
+    var millis: Int
+    var ok: Bool
+    var error: String?
 
-    public init(method: String, path: String, statusTitle: String, millis: Int, ok: Bool, error: String?) {
+    init(method: String, path: String, statusTitle: String, millis: Int, ok: Bool, error: String?) {
         self.method = method; self.path = path; self.statusTitle = statusTitle; self.millis = millis; self.ok = ok; self.error = error
     }
 }
@@ -21,7 +21,7 @@ public struct SmokeRow: Equatable, Sendable {
 /// What the app knows about a running backend's OpenAPI copy (the engine's ≤ 2 MB file in `previewLogs`, the only one read):
 /// still loading, parsed (`OpenAPISummary` through `RendererCaps.parse`), past the parse timeout, or not readable as OpenAPI
 /// (missing, oversized, a link, or not a JSON document with `paths`).
-public enum PreviewOpenAPI: Equatable, Sendable {
+enum PreviewOpenAPI: Equatable, Sendable {
     case loading
     case operations([OpenAPIOperation])
     case timedOut
@@ -32,7 +32,7 @@ public enum PreviewOpenAPI: Equatable, Sendable {
 /// through the hardened walk). `url` only identifies it.
 public struct OpenAPICopy: Equatable, Sendable {
     public var layout: EngineLayout
-    public var name: String
+    var name: String
 
     public init(layout: EngineLayout, name: String) { self.layout = layout; self.name = name }
 
@@ -45,12 +45,16 @@ extension PreviewBodies {
     /// What a file renderer (Task 9b: CSV, glTF, images) shows when its parse goes past `RendererCaps.parseTimeout`: the body is
     /// the file itself there, so the status replaces it. The backend body never does (see `running`).
     public static let cantShowTitle = "CAN'T SHOW THIS FILE"
+    /// Plan G12a: as drawn.
+    public static let shownCantShowTitle: Shown = .engine("CAN'T SHOW THIS FILE")
+    public static let shownTookTooLong: Shown = .engine("it took too long to read")
     public static let tookTooLong = "it took too long to read"
     /// The operations section's engine-written reasons for being empty.
-    public static let openAPIUnreadable = "the OpenAPI file couldn't be read"
-    public static let openAPITimedOut = "the OpenAPI summary timed out"
+    /// Plan G12a: engine words, drawn as `Shown`.
+    public static let openAPIUnreadable: Shown = .engine("the OpenAPI file couldn't be read")
+    public static let openAPITimedOut: Shown = .engine("the OpenAPI summary timed out")
 
-    public static func smokeRows(_ results: [SmokeResult]) -> [SmokeRow] {
+    static func smokeRows(_ results: [SmokeResult]) -> [SmokeRow] {
         results.map { r in
             let path = URL(string: r.url)?.path ?? r.url
             return SmokeRow(method: r.method, path: path.isEmpty ? "/" : path, statusTitle: r.status.map(String.init) ?? "—",
@@ -58,21 +62,16 @@ extension PreviewBodies {
         }
     }
 
-    /// An artifact's body: its stored path is relative to the workspace, so both the entry URL and the navigation root are
-    /// joined with it. Stats the entry file; parses nothing.
-    public static func fileBody(_ a: Artifact, workspace: URL) -> FileBody {
-        FileBody.make(url: a.entryURL(workspace: workspace), kind: a.kind, root: a.directory(workspace: workspace))
-    }
-
     /// A ran CLI demo: its sealed output (agent-controlled; the view runs it through `AnsiText`) under "exit <n> · <sha7>".
-    static func terminal(state: PreviewState?, tail: (String?, Int) -> [String]) -> PreviewBody {
+    static func terminal(state: PreviewState?, tail: (String?, Int) -> [String], gate: DisplayGate) -> PreviewBody {
         let footer = [state?.message, state?.commit.map { String($0.prefix(7)) }].compactMap { $0 }.joined(separator: " · ")
-        return .terminal(lines: tail(state?.outputPath, terminalLines), footer: footer)
+        // Plan G3 (H3): the sealed output gated line by line, as `AnsiText` draws it.
+        return .terminal(lines: LineGate.lines(tail(state?.outputPath, terminalLines), gate: gate, ansi: true), footer: footer)
     }
 
     /// The body of a `running` surface, by kind. A kind whose handle is not there yet (no URL, Simulator or pid) is STARTING.
     static func running(kind: PreviewKind, name: String, surfaceId sid: String, surface: PreviewSurface, state: PreviewState?,
-                        snapshot p: PreviewSnapshot, tail: (String?, Int) -> [String]) -> PreviewBody {
+                        snapshot p: PreviewSnapshot, tail: (String?, Int) -> [String], gate: DisplayGate) -> PreviewBody {
         let starting = PreviewBody.status(title: "\(name) STARTING", detail: state?.message, logTail: [])
         switch kind {
         case .web, .artifact:
@@ -83,15 +82,17 @@ extension PreviewBodies {
             // (agent-authored) only ever empties the operations section, with the engine-written reason beside it. A copy that
             // is not readable as OpenAPI (YAML, no `paths`, oversized, a link), or a pathological one that times the parser out,
             // hides nothing.
-            var operations: [OpenAPIOperation] = [], note: String?
+            var operations: [OpenAPIOperation] = [], note: Shown?
             switch p.openAPI[sid] {
             case .timedOut?: note = openAPITimedOut
             case .unreadable?: note = openAPIUnreadable
             case .operations(let ops)?: operations = ops
             case .loading?, nil: break
             }
-            return .backend(smoke: smokeRows(state?.smokeResults ?? []), logTail: tail(state?.logPath, logLines), operations: operations,
-                            operationsNote: note)
+            // Plan G3 (H2): the smoke rows, the log and the operations gated (the log line by line, as `AnsiText` draws it).
+            return .backend(smoke: smokeRows(state?.smokeResults ?? []).map { ShownRows.smoke($0, gate: gate) },
+                            logTail: LineGate.lines(tail(state?.logPath, logLines), gate: gate, ansi: true),
+                            operations: operations.map { ShownRows.operation($0, gate: gate) }, operationsNote: note)
         case .cli:
             // A demo never serves; it ends as `ran`.
             return starting

@@ -8,7 +8,8 @@ public enum AnsiColor: CaseIterable, Equatable, Sendable {
 
 /// A run of terminal text with one style.
 public struct AnsiSpan: Equatable, Sendable {
-    public var text: String
+    /// Plan G12b: internal; a view draws a line's spans through `DisplayGate.runs(_:)`.
+    var text: String
     public var color: AnsiColor?
     public var bold: Bool
 

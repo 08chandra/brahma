@@ -18,34 +18,37 @@ public enum MergeTone: Sendable {
     }
 }
 
-public struct MergeRow: Equatable, Identifiable, Sendable {
-    public var id: String
+/// A merge request row, raw (Plan G6, spec §6.5: internal; a view draws `ShownMergeRow`).
+struct MergeRow: Equatable, Identifiable, Sendable {
+    var id: String
     /// `M-<n>`.
-    public var ref: String
-    public var itemKey: String
+    var ref: String
+    var itemKey: String
     /// The item's title (agent-controlled: `Text(verbatim:)`), or "" when the item is gone.
-    public var title: String
+    var title: String
     /// "@handle" of the item's holder, or "—".
-    public var holder: String
-    public var statusTitle: String
-    public var tone: MergeTone
+    var holder: String
+    var statusTitle: String
+    var tone: MergeTone
     /// 1 = next to be claimed; nil unless queued.
-    public var position: Int?
+    var position: Int?
     /// One engine-composed line: where it stands, what landed, or why it failed or bounced (conflict names are agent-controlled:
     /// one line each, at most `MergeOrientation.maxConflictFiles`; `Text(verbatim:)`).
-    public var detail: String
+    var detail: String
     /// The commit the row is about, sha7: what landed, else the candidate being landed, else the pinned verified head.
-    public var commit: String
+    var commit: String
     /// When the request was queued (the QUEUED column), `yyyy-MM-dd HH:mm` in the owner's zone.
-    public var when: String
+    var when: String
     /// Only a `failed` request is retried from here; a bounce goes back to its holder.
-    public var canRetry: Bool
-    public var status: MergeRequestStatus
+    var canRetry: Bool
+    var status: MergeRequestStatus
+    /// When it was queued (the `when` column, drawn as engine text).
+    var enqueuedAt: Date = Date(timeIntervalSince1970: 0)
 }
 
-public enum MergeRows {
+enum MergeRows {
     /// Running and landing first, then the queue in order, then the history newest first.
-    public static func make(_ m: MergeSnapshot, itemKeys: [String: String], itemTitles: [String: String] = [:], holders: [String: String],
+    static func make(_ m: MergeSnapshot, itemKeys: [String: String], itemTitles: [String: String] = [:], holders: [String: String],
                             handles: [String: String], timeZone: TimeZone = .current) -> [MergeRow] {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -59,7 +62,8 @@ public enum MergeRows {
             return MergeRow(id: r.id, ref: r.ref, itemKey: itemKeys[r.itemId] ?? r.itemId, title: itemTitles[r.itemId].map(oneLine) ?? "",
                             holder: holder, statusTitle: r.status.title.uppercased(), tone: MergeTone(r.status), position: position,
                             detail: detail(r, position: position), commit: sha7(r.mergedCommit ?? r.candidateCommit ?? r.headCommit),
-                            when: f.string(from: r.enqueuedAt), canRetry: r.status == .failed, status: r.status)
+                            when: f.string(from: r.enqueuedAt), canRetry: r.status == .failed, status: r.status,
+                            enqueuedAt: r.enqueuedAt)
         }
         return (active + queued + m.recent).map(row)
     }
@@ -117,28 +121,29 @@ public enum MergeRows {
 
 /// The queue panel's header strip: held (with the engine's reason and a Resume button), busy, or idle; `main`'s head and any
 /// batch the engine is still finishing from its journal.
-public struct MergeHeader: Equatable, Sendable {
-    public var title: String
-    public var tone: MergeTone
+/// Raw (Plan G6: internal; a view draws `ShownMergeHeader`).
+struct MergeHeader: Equatable, Sendable {
+    var title: String
+    var tone: MergeTone
     /// One line: the hold's reason (engine-written) when held, then any unfinished batch, then `main`'s head.
-    public var detail: String
-    public var canResume: Bool
+    var detail: String
+    var canResume: Bool
     /// `MAIN <sha7>`, or `MAIN —` before the first engine-accepted commit.
-    public var main: String
+    var main: String
     /// `BATCH <n>`: the owner's batch size.
-    public var batch: String
+    var batch: String
     /// The strategy's title ("Rebase + fast-forward").
-    public var strategy: String
+    var strategy: String
     /// `MAIN CHECK <command>` (agent-controlled: `Text(verbatim:)`, one trimmed line), or `MAIN CHECK NONE`.
-    public var mainCheck: String
+    var mainCheck: String
     /// Whether a main check is set (the chip's weight; never read off the text, a command may end in "NONE").
-    public var hasMainCheck: Bool
+    var hasMainCheck: Bool
     /// `HELD: <reason>` while the queue is held (a `warning` chip with the Resume button).
-    public var held: String?
+    var held: String?
     /// `BATCH AT <STEP>` while the engine is still finishing a batch from its journal (a `running` chip).
-    public var unfinishedBatch: String?
+    var unfinishedBatch: String?
 
-    public init(title: String, tone: MergeTone, detail: String, canResume: Bool, main: String = "MAIN —", batch: String = "BATCH 1",
+    init(title: String, tone: MergeTone, detail: String, canResume: Bool, main: String = "MAIN —", batch: String = "BATCH 1",
                 strategy: String = MergeStrategy.ff.title, mainCheck: String = "MAIN CHECK NONE", hasMainCheck: Bool = false,
                 held: String? = nil, unfinishedBatch: String? = nil) {
         self.title = title; self.tone = tone; self.detail = detail; self.canResume = canResume
@@ -146,7 +151,7 @@ public struct MergeHeader: Equatable, Sendable {
         self.held = held; self.unfinishedBatch = unfinishedBatch
     }
 
-    public static func make(_ m: MergeSnapshot) -> MergeHeader {
+    static func make(_ m: MergeSnapshot) -> MergeHeader {
         var detail = m.mainCommit.map { "main at " + MergeRows.sha7($0) } ?? "no main yet"
         if let b = m.unfinishedBatch { detail = "batch #\(b.number) at \(b.step.rawValue) · " + detail }
         var h = MergeHeader(title: "QUEUE IDLE", tone: .muted, detail: detail, canResume: false,
@@ -170,7 +175,7 @@ public struct MergeHeader: Equatable, Sendable {
 /// redacted tail the engine stored. A conflict shows the engine's conflict line only (3a's brief to the holder has the files).
 public struct ItemMergeDetail: Equatable, Sendable {
     public var branch: BranchInfo?
-    public var verifiedCommit: String?
+    var verifiedCommit: String?
     public var request: MergeRequest?
     /// 1 = next to be claimed; nil unless the request is queued.
     public var position: Int?
@@ -197,25 +202,25 @@ public struct ItemMergeDetail: Equatable, Sendable {
     // MARK: Presentation
 
     /// `item/ACME-3 @abc1234`, or `item/ACME-3 (gone)` once the branch is deleted (landed), or "—" before any work.
-    public var branchLine: String {
+    var branchLine: String {
         guard let b = branch else { return "—" }
         return b.branch + (b.head.map { " @" + MergeRows.sha7($0) } ?? " (gone)")
     }
     /// `2 / 0` (ahead / behind), or "—".
-    public var aheadBehind: String { branch.flatMap { $0.head == nil ? nil : "\($0.ahead) / \($0.behind)" } ?? "—" }
+    var aheadBehind: String { branch.flatMap { $0.head == nil ? nil : "\($0.ahead) / \($0.behind)" } ?? "—" }
     /// `3 files +10 −2`, or "—".
-    public var diffLine: String {
+    var diffLine: String {
         guard let b = branch, b.head != nil else { return "—" }
         return "\(b.diff.files) \(b.diff.files == 1 ? "file" : "files") +\(b.diff.insertions) −\(b.diff.deletions)"
     }
-    public var verifiedLine: String { verifiedCommit.map(MergeRows.sha7) ?? "—" }
+    var verifiedLine: String { verifiedCommit.map(MergeRows.sha7) ?? "—" }
     /// The request's status chip label (`MERGED`), or nil when the item has never been queued.
-    public var statusTitle: String? { request.map { $0.status.title.uppercased() } }
-    public var tone: MergeTone? { request.map { MergeTone($0.status) } }
+    var statusTitle: String? { request.map { $0.status.title.uppercased() } }
+    var tone: MergeTone? { request.map { MergeTone($0.status) } }
     /// Where it stands or what happened: `MergeRows.detail`'s line (`2nd in queue`, `main at abc1234`, `conflicts in a.swift`).
-    public var mergeLine: String? { request.map { MergeRows.detail($0, position: position) } }
+    var mergeLine: String? { request.map { MergeRows.detail($0, position: position) } }
     /// The redacted output tail of a failed or bounced check; nil for a conflict (its files are on `mergeLine`).
-    public var failureTail: String? {
+    var failureTail: String? {
         guard let r = request, r.status == .failed || r.status == .bounced, r.failure != .conflict,
               let tail = r.outputTail, !tail.isEmpty else { return nil }
         return tail
@@ -224,31 +229,21 @@ public struct ItemMergeDetail: Equatable, Sendable {
 
 /// Final wave B6 (item 18): what the MERGE section draws — `ItemMergeDetail`'s lines, so the same section shows the backlog
 /// inspector's own lines or the gated copy a ref body carries (`gated(_:)`).
-public struct ItemMergeLines: Equatable, Sendable {
-    public var branchLine = "—"
-    public var aheadBehind = "—"
-    public var diffLine = "—"
-    public var verifiedLine = "—"
-    public var statusTitle: String?
-    public var tone: MergeTone?
-    public var requestRef: String?
-    public var mergeLine: String?
-    public var failureTail: String?
-    public init() {}
-
-    /// Every line gated as its final string (a tail as a block: withheld whole when it holds a value).
-    public func gated(_ gate: GlobalSearch.TextGate) -> ItemMergeLines {
-        func one(_ s: String) -> String { gate.final(s, max: 400) ?? RefBodies.withheldLine }
-        var g = self
-        g.branchLine = one(branchLine); g.aheadBehind = one(aheadBehind); g.diffLine = one(diffLine); g.verifiedLine = one(verifiedLine)
-        g.statusTitle = statusTitle.map(one); g.requestRef = requestRef.map(one); g.mergeLine = mergeLine.map(one)
-        g.failureTail = failureTail.map { gate.holdsSecret($0) ? RefBodies.withheldText : $0 }
-        return g
-    }
+struct ItemMergeLines: Equatable, Sendable {
+    var branchLine = "—"
+    var aheadBehind = "—"
+    var diffLine = "—"
+    var verifiedLine = "—"
+    var statusTitle: String?
+    var tone: MergeTone?
+    var requestRef: String?
+    var mergeLine: String?
+    var failureTail: String?
+    init() {}
 }
 
 extension ItemMergeDetail {
-    public var lines: ItemMergeLines {
+    var lines: ItemMergeLines {
         var l = ItemMergeLines()
         l.branchLine = branchLine; l.aheadBehind = aheadBehind; l.diffLine = diffLine; l.verifiedLine = verifiedLine
         l.statusTitle = statusTitle; l.tone = tone; l.requestRef = request?.ref; l.mergeLine = mergeLine; l.failureTail = failureTail
@@ -258,11 +253,15 @@ extension ItemMergeDetail {
 
 /// The owner's merge settings sheet. Text fields hold what was typed; `validate` names the first rule broken and `settings` is
 /// what `Store.setMergeSettings` is given (a blank command clears the main check).
-public struct MergeSettingsForm: Equatable, Sendable {
-    public var batchSize: String
+public struct MergeSettingsForm: Equatable, Sendable, PrefilledForm {
+    var batchSize: String
     public var strategy: MergeStrategy
-    public var mainCheckCommand: String
-    public var timeoutSeconds: String
+    var mainCheckCommand: String
+    var timeoutSeconds: String
+    /// Ruling G-R15 (`PrefilledForm`): fields that opened withheld and read-only (kept as stored by the save), and fields that
+    /// opened redacted.
+    public internal(set) var lockedFields: Set<Field> = []
+    public internal(set) var redactedFields: Set<Field> = []
 
     public static let batchSizeMessage = "Batch size must be 1–8"
     public static let timeoutMessage = "Timeout must be 1–3600 seconds"
@@ -275,6 +274,19 @@ public struct MergeSettingsForm: Equatable, Sendable {
         mainCheckCommand = s.mainCheck?.command ?? ""
         timeoutSeconds = String(s.mainCheck?.timeoutSeconds ?? Self.defaultTimeout)
     }
+
+    /// Ruling G-R15: the sheet's form over the stored settings through the company's gate. The main check command is stored
+    /// config that can hold a value (a token pasted into it): it opens redacted, or withheld and locked; so does the timeout.
+    /// With the values unread every non-empty field is locked.
+    public init(_ s: MergeSettings, gate: DisplayGate) {
+        self.init(s)
+        gateFields(gate)
+    }
+
+    /// Ruling G-R15: a gate change while the sheet is open (`PrefilledForm.regatedForm`).
+    public func regated(by gate: DisplayGate) -> (form: MergeSettingsForm, notice: Shown?) { regatedForm(by: gate) }
+    /// Ruling G-R15: why Save is off (a placeholder left in a field it writes), gated.
+    public func saveRefusal(opened: MergeSettingsForm?, gate: DisplayGate) -> Shown? { prefillRefusal(opened: opened, gate: gate) }
 
     var command: String { mainCheckCommand.trimmingCharacters(in: .whitespacesAndNewlines) }
 

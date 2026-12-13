@@ -9,18 +9,20 @@ struct CompanyRail: View {
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(model.snapshot.companies) { summary in
-                        RailTile(initials: summary.initials,
-                                 selected: summary.id == model.selectedCompanyId,
+                        // Plan G7: each company's name through its own observed gate.
+                        let name = model.displayGate(for: summary.id).line(summary.company.name)
+                        RailTile(initials: name.isWithheld ? .engine("··") : model.displayGate(for: summary.id).line(summary.gatedInitials),
+                                 selected: summary.id == model.selectedCompany?.id,
                                  running: summary.company.status == .running,
                                  badge: summary.badge)
                             .onTapGesture { Task { await model.selectCompany(summary.id) } }
-                            .help(summary.company.name)
+                            .help(shown: name)
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(Text(verbatim: summary.company.name))
-                            .accessibilityAddTraits(summary.id == model.selectedCompanyId ? [.isButton, .isSelected] : .isButton)
+                            .accessibilityLabel(shown: name)
+                            .accessibilityAddTraits(summary.id == model.selectedCompany?.id ? [.isButton, .isSelected] : .isButton)
                             .contextMenu {
                                 let running = summary.company.status == .running
-                                Button(running ? "Pause" : "Resume") {
+                                Button(shown: running ? .engine("Pause") : .engine("Resume")) {
                                     Task { await model.setCompanyRunning(!running, companyId: summary.id) }
                                 }
                             }

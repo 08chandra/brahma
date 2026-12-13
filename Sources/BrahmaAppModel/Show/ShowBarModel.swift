@@ -4,7 +4,8 @@ import BrahmaCore
 
 /// One row of the Show dropdown: a group header, the fact answer, a hit, "See all <n> message results", or the ASK row (always last).
 public enum ShowRow: Equatable, Sendable {
-    case header(String)
+    /// Plan G12a: the group, drawn as its engine title (`ShowGroup.shownTitle`).
+    case header(ShowGroup)
     case answer(FactAnswer)
     case hit(ShowHit)
     case seeAll(Int)
@@ -17,7 +18,7 @@ public enum ShowKey: Equatable, Sendable {
 
 /// What the owner asks for from the ASK row: the query as typed, show or explain, the routed target and an attached ref.
 public struct ShowAskDraft: Equatable, Sendable {
-    public var query: String
+    var query: String
     public var kind: ShowKind
     public var target: RoutedTarget
     public var attachedRef: WorkRef?
@@ -125,10 +126,19 @@ public final class ShowBarModel {
     public private(set) var askTarget: RoutedTarget = ShowBarBackend.concierge
     /// The Tab cycle: Brahma, then the agents the routing rules name.
     public private(set) var targets: [RoutedTarget] = [ShowBarBackend.concierge]
-    public private(set) var filterChips: [String] = []
+    private(set) var filterChips: [String] = []
+    /// Plan G12b: the filter chips as drawn, each with its id for removal (`removeFilterChip(_:)`).
+    public func shownFilterChips(_ gate: DisplayGate) -> [ShownChoice] { filterChips.map { ShownChoice(id: EntityID($0), shown: gate.line($0, max: 400)) } }
+    public var hasFilterChips: Bool { !filterChips.isEmpty }
     public private(set) var result: ShowResult?
     /// The refusal shown instead of results (the stored values couldn't be read, the engine failed).
-    public private(set) var error: String?
+    var error: String?
+    /// Plan G12b: the search's refusal as drawn.
+    public func shownError(_ gate: DisplayGate) -> Shown? {
+        // G12b review: as `AppModel.shownError`, the engine's sentence under an unread gate.
+        error.map { gate.isRead ? gate.line($0, max: 400) : EngineLabels.errorHidden }
+    }
+    public var hasError: Bool { error != nil }
     public private(set) var isOpen = false
     /// `.explain` when opened from "Ask to explain" on a ref (`attachedRef`).
     public var kind: ShowKind = .show
@@ -207,7 +217,10 @@ public final class ShowBarModel {
     }
 
     /// Removes the filter `chip` (`"BY @ENG-3"`, `"THIS WEEK"`, `"BLOCKED"`, `"KIND:COMMIT"`, `"IN #ENG"`) from the query and resolves again.
-    public func removeFilterChip(_ chip: String) async {
+    /// Plan G12b: by the chip's id.
+    public func removeFilterChip(_ id: EntityID) async { await removeFilterChip(id.raw) }
+
+    func removeFilterChip(_ chip: String) async {
         let lower = chip.lowercased()
         var candidates: [String] = []
         if lower.hasPrefix("by @") {
@@ -342,12 +355,12 @@ public final class ShowBarModel {
         let top = Array(r.hits.filter { $0.group == .top }.prefix(ShowResolver.groupLimit))
         func addTop() {
             guard !top.isEmpty else { return }
-            rows.append(.header(groupTitle(.top)))
+            rows.append(.header(.top))
             rows += top.map(ShowRow.hit)
         }
         func addAnswer() {
             guard let a = r.answer else { return }
-            rows.append(.header(groupTitle(.answer)))
+            rows.append(.header(.answer))
             rows.append(.answer(a))
         }
         if r.intent == .fact { addAnswer(); addTop() } else { addTop(); addAnswer() }
@@ -356,7 +369,7 @@ public final class ShowBarModel {
             let hits = Array(r.hits.filter { $0.group == g }.prefix(ShowResolver.groupLimit))
             guard !hits.isEmpty else { continue }
             if g == .messages { shownMessages = hits.count }
-            rows.append(.header(groupTitle(g)))
+            rows.append(.header(g))
             rows += hits.map(ShowRow.hit)
         }
         if let total = r.groupTotals[.messages], total > shownMessages { rows.append(.seeAll(total)) }

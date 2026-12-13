@@ -6,7 +6,7 @@ import BrahmaAppModel
 /// `Revoke`, and the presets panel.
 struct GrantsView: View {
     let model: AppModel
-    @State private var confirmRevoke: GrantRow?
+    @State private var confirmRevoke: ShownGrantRow?
 
     private var access: AccessModel { model.access }
 
@@ -19,18 +19,18 @@ struct GrantsView: View {
             .padding(BrahmaTheme.spaceS)
         }
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) { await access.reload() }
+        .task(id: model.selectedCompany?.id) { await access.reload() }
         // The presented row is handed to the action: the binding's reset on dismissal never changes what is revoked.
-        .alert(Text(verbatim: "Revoke this grant?"), isPresented: Binding(get: { confirmRevoke != nil }, set: { if !$0 { confirmRevoke = nil } }),
+        .alert("Revoke this grant?", isPresented: Binding(get: { confirmRevoke != nil }, set: { if !$0 { confirmRevoke = nil } }),
                presenting: confirmRevoke) { row in
             Button("Revoke", role: .destructive) { Task { await access.revoke(number: row.number) } }
             Button("Cancel", role: .cancel) {}
         } message: { row in
-            Text(verbatim: access.revokeConfirmation(row))
+            Text(shown: access.revokeConfirmation(number: row.number))
         }
     }
 
-    private static let columns: [(String, CGFloat?)] = [
+    private static let columns: [(StaticString, CGFloat?)] = [
         ("Ref", 48), ("Kind", 110), ("Value", nil), ("Scope", 150), ("Expires", 130), ("Approved by", 150), ("Uses", 44), ("Last used", 120),
     ]
 
@@ -38,7 +38,7 @@ struct GrantsView: View {
         Panel(title: "Grants", padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceM) {
                 if access.cards.count > 0 {
-                    Button { model.select(.inbox) } label: { MonoChip(text: "\(access.cards.count) waiting", color: .white, fill: BrahmaTheme.accent) }
+                    Button { model.select(.inbox) } label: { MonoChip(text: Shown.engine("\(access.cards.count) waiting"), color: .white, fill: BrahmaTheme.accent) }
                         .buttonStyle(.plain)
                         .help("Access requests waiting in the Inbox")
                 }
@@ -63,12 +63,13 @@ struct GrantsView: View {
                 .frame(height: BrahmaTheme.denseRowHeight)
                 .background(BrahmaTheme.bg3)
                 Hairline()
-                if access.grants.isEmpty {
+                let grants = access.shownGrants(gate: model.companyGate)
+                if grants.isEmpty {
                     MonoEmptyState(access.showInactive ? "No grants" : "No active grants",
                                    detail: "Approve an access request in the Inbox to grant a domain or a read path.")
                         .frame(height: 90)
                 } else {
-                    ForEach(Array(access.grants.enumerated()), id: \.element.id) { index, row in
+                    ForEach(Array(grants.enumerated()), id: \.element.id) { index, row in
                         HStack(spacing: BrahmaTheme.spaceS) {
                             cell(row.ref, 48, mono: true, color: row.isActive ? BrahmaTheme.text0 : BrahmaTheme.text2)
                             cell(row.kind, 110, mono: true, color: BrahmaTheme.text1)
@@ -91,17 +92,17 @@ struct GrantsView: View {
                         .accessibilityElement(children: .combine)
                     }
                 }
-                if let error = access.error {
+                if let error = access.shownError(gate: model.companyGate) {
                     Hairline()
-                    Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                    GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                         .textSelection(.enabled).padding(BrahmaTheme.panelPadding)
                 }
             }
         })
     }
 
-    private func cell(_ text: String, _ width: CGFloat?, mono: Bool, color: Color) -> some View {
-        Text(verbatim: text)
+    private func cell(_ text: Shown, _ width: CGFloat?, mono: Bool, color: Color) -> some View {
+        GatedText(text)
             .font(mono ? BrahmaTheme.monoSmall : BrahmaTheme.body)
             .foregroundStyle(color)
             .lineLimit(1)
@@ -122,19 +123,19 @@ struct GrantsView: View {
                         .tint(BrahmaTheme.accent)
                         .controlSize(.small)
                         .labelsHidden()
-                        .accessibilityLabel(Text(verbatim: row.title))
+                        .accessibilityLabel(shown: row.shownTitle)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: BrahmaTheme.spaceS) {
-                                Text(verbatim: row.title).font(BrahmaTheme.bodyStrong).foregroundStyle(BrahmaTheme.text0)
-                                Text(verbatim: row.preset.rawValue).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                                Text(shown: row.shownTitle).font(BrahmaTheme.bodyStrong).foregroundStyle(BrahmaTheme.text0)
+                                Text(shown: row.shownPresetCode).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                             }
-                            Text(verbatim: row.detail).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
+                            Text(shown: row.shownDetail).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
                 Hairline()
-                Text(verbatim: AccessModel.presetsCaption)
+                Text(shown: AccessModel.presetsCaption)
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
             }
         }

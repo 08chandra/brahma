@@ -10,7 +10,7 @@ import BrahmaCore
 public final class ReplayModel {
     public nonisolated static let transcriptLineCap = 2000
 
-    public let companyId: String
+    let companyId: String
     public private(set) var subject: ReplaySubject
     /// The owner's time zone: the day stepper and every time shown.
     public let timeZone: TimeZone
@@ -20,18 +20,20 @@ public final class ReplayModel {
     public private(set) var allEntries: [ReplayEntry] = []
     public private(set) var isLoading = false
     public private(set) var loaded = false
-    /// The last failure, verbatim.
-    public var error: String?
+    /// The last failure, raw (drawn as `shownError`).
+    var error: String?
     /// The open transcript pane: its turn, its sanitized text, and whether it was cut. The pane is open while
     /// `transcriptTurnId` is set: with `transcript`, or with `transcriptError` when it could not be read.
-    public private(set) var transcript: String?
-    public private(set) var transcriptTurnId: String?
+    private(set) var transcript: String?
+    private(set) var transcriptTurnId: String?
     public private(set) var transcriptTruncated = false
     /// Why the open transcript could not be shown (missing or corrupt file, a hash mismatch, another company's turn), shown
     /// in the pane itself.
-    public private(set) var transcriptError: String?
+    private(set) var transcriptError: String?
     /// Set when a purge report lists this transcript: it may still hold the purged content (`Replay.transcriptNotice`).
-    public private(set) var transcriptNotice: String?
+    private(set) var transcriptNotice: String?
+    /// Plan G7: the company's observed display gate (set by `AppModel`; `.unread` on its own: everything withheld).
+    @ObservationIgnored public var displayGate: @MainActor () -> DisplayGate = { .unread }
 
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let paths: BrahmaPaths
@@ -53,6 +55,26 @@ public final class ReplayModel {
 
     // MARK: Reads
 
+    /// Plan G7: the lines shown, as drawn through the observed gate: the actor and text of each (company text) gated, the
+    /// time and the kind engine text.
+    public var shownEntries: [ShownReplayEntry] {
+        let gate = displayGate()
+        return entries.enumerated().map { i, e in
+            ShownReplayEntry(index: i, kind: e.kind, time: gate.line(time(e)), label: e.kind.shownLabel,
+                             actor: gate.line("@" + e.actor), text: gate.line(e.text, max: 1000),
+                             transcriptTurnId: e.kind == .transcript ? e.turnId ?? "" : nil)
+        }
+    }
+
+    /// Plan G7: the day stepper's day, the last failure, and the open transcript's text, failure and notice, as drawn.
+    public var shownDay: Shown? { day.map { displayGate().line($0) } }
+    public var shownError: Shown? { error.map { displayGate().line($0, max: 400) } }
+    public var shownTranscript: Shown? { transcript.map { displayGate().show($0) } }
+    public var shownTranscriptError: Shown? { transcriptError.map { displayGate().show($0) } }
+    public var shownTranscriptNotice: Shown? { transcriptNotice.map { displayGate().line($0, max: 400) } }
+    /// The open transcript pane's title (`Transcript <turn id's first 8>`).
+    public var shownTranscriptTitle: Shown? { transcriptTurnId.map { displayGate().line("Transcript " + $0.prefix(8)) } }
+
     /// The lines shown (the kind filter applied).
     public var entries: [ReplayEntry] {
         guard let kindFilter else { return allEntries }
@@ -60,7 +82,7 @@ public final class ReplayModel {
     }
 
     /// The agent's day (`yyyy-MM-dd` in the owner's time zone); nil for an item's history.
-    public var day: String? {
+    var day: String? {
         if case .agentDay(_, let day) = subject { return day }
         return nil
     }
@@ -204,6 +226,7 @@ extension AppModel {
         guard let companyId = selectedCompanyId else { return nil }
         let model = ReplayModel(store: store, paths: paths, companyId: companyId, subject: subject, timeZone: ownerTimeZone,
                                 clock: clock)
+        model.displayGate = { [weak self] in self?.displayGate(for: companyId) ?? .unread }
         replay = model
         Task { await model.load() }
         return model
@@ -221,5 +244,35 @@ extension AppModel {
     public func isReplaying(itemId: String) -> Bool {
         if case .item(let id)? = replay?.subject { return id == itemId }
         return false
+    }
+}
+
+/// Plan G7: a replay line as drawn.
+public struct ShownReplayEntry: Equatable, Identifiable, Sendable {
+    public var index: Int
+    public var kind: ReplayKind
+    public var time: Shown
+    public var label: Shown
+    public var actor: Shown
+    public var text: Shown
+    /// The turn a transcript line opens (an action value), nil for other kinds.
+    var transcriptTurnId: String?
+    public var id: Int { index }
+}
+
+extension ReplayKind {
+    /// Plan G7: the kind's uppercase label as drawn (engine text).
+    public var shownLabel: Shown {
+        switch self {
+        case .turn: .engine("TURN")
+        case .toolUse: .engine("TOOL")
+        case .message: .engine("MESSAGE")
+        case .itemEvent: .engine("ITEM")
+        case .ask: .engine("ASK")
+        case .handbook: .engine("HANDBOOK")
+        case .memory: .engine("MEMORY")
+        case .resource: .engine("RESOURCE")
+        case .transcript: .engine("TRANSCRIPT")
+        }
     }
 }

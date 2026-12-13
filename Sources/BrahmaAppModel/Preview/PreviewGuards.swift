@@ -18,7 +18,7 @@ public enum PreviewGuards {
     /// Runs at document start in the main frame: inserts the CSP `<meta>`, and `x-dns-prefetch-control: off` (a page's
     /// `<link rel=dns-prefetch>` is a DNS lookup, not a load the rule list sees; Task 12 probe), as the first children of
     /// `<head>` as soon as `<head>` exists (a mutation observer, which fires before the first parser-inserted script runs). No bridge to the app.
-    public static let cspScript: String = {
+    static let cspScript: String = {
         let policy = contentSecurityPolicy.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         return """
             (function () {
@@ -77,7 +77,7 @@ public enum PreviewGuards {
     /// `loadFileURL(_:allowingReadAccessTo:)`, so nothing it names may leave the disk: no http(s), no websockets, no `data:`
     /// (its images sit beside it). Top-level navigation is held to the copy's folder by
     /// `PreviewNavigationPolicy.allowsArtifact` as well.
-    public static let artifactRuleList: String = {
+    static let artifactRuleList: String = {
         let rules: [[String: Any]] = [
             ["trigger": ["url-filter": ".*"], "action": ["type": "block"]],
             ["trigger": ["url-filter": "^file:"], "action": ["type": "ignore-previous-rules"]],
@@ -93,13 +93,15 @@ public enum PreviewGuards {
 
     /// Builds the rule list for `origin` and compiles it with `compile(identifier, json)` (WebKit's
     /// `WKContentRuleListStore` in the app). Any failure is `.failed`: the caller shows an error state and makes no web view.
+    /// Ruling G-R14: with `gated`, the list is `gatedRuleList(origin:)` (only the origin under its gated scheme passes), for a
+    /// web view whose every load goes through the engine's scheme handler.
     @MainActor
-    public static func prepare<R>(origin: URL, compile: (String, String) async throws -> R) async -> PreviewGuardState<R> {
+    public static func prepare<R>(origin: URL, gated: Bool = false, compile: (String, String) async throws -> R) async -> PreviewGuardState<R> {
         let json: String
         let identifier: String
         do {
-            json = try ruleList(origin: origin)
-            identifier = "brahma.preview." + StableHash.fnv1a64(try Self.origin(of: origin).absoluteString)
+            json = gated ? try gatedRuleList(origin: origin) : try ruleList(origin: origin)
+            identifier = "brahma.preview." + (gated ? "gated." : "") + StableHash.fnv1a64(try Self.origin(of: origin).absoluteString)
         } catch {
             return .failed("The preview's address can't be guarded, so it isn't shown.")
         }

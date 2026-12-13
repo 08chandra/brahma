@@ -58,7 +58,7 @@ struct ChangesDiffView: View {
         Binding(get: { model.review != nil && !draftHidden }, set: { shown in
             guard !shown else { return }
             // Closed with nothing typed: the review ends; with text: kept for the DRAFT chip.
-            if model.review?.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+            if model.reviewIsBlank {
                 model.cancelReview()
             } else {
                 draftHidden = true
@@ -68,24 +68,24 @@ struct ChangesDiffView: View {
 
     @ViewBuilder private var reviewPopover: some View {
         if let session = model.review {
-            ReviewPopover(session: session, holder: row?.agent, canPost: model.canPostReview,
-                          text: Binding(get: { model.review?.draft.text ?? "" }, set: { model.setReviewText($0) }),
+            ReviewPopover(session: session, holder: row?.gatedAgent, canPost: model.canPostReview,
+                          text: Binding(get: { model.editedReviewText() }, set: { model.setReviewText($0) }),
                           post: { revert in Task { await app.postReview(isRevert: revert) } },
                           cancel: { model.cancelReview() })
         }
     }
 
-    private var row: BoardRowView? { model.rows.first { $0.key == model.selectedKey } }
+    private var row: BoardRowView? { model.selectedRow }
     /// The diff was verified against the engine's sections and nothing was refused.
-    private var verified: Bool { model.error == nil && model.diff != nil }
+    private var verified: Bool { !model.hasError && model.diff != nil }
     private var showsLive: Bool { verified && model.isLive && model.snapshot?.target == "worktree" }
 
     /// The model's chips as drawn: never LIVE over a refused or unverified diff (the model shows UNVERIFIED itself since R2-4; this is depth);
     /// LIVE and UNCOMMITTED become the one pulsing `LIVE · UNCOMMITTED` chip; CHANGED SINCE SHOWN when set.
     private var chips: [RefChip] {
         var out = embedded ? [] : model.chips
-        if !verified { out.removeAll { $0.text == "LIVE" } }
-        if showsLive { out.removeAll { $0.text == "LIVE" || $0.text == "UNCOMMITTED" } }
+        if !verified { out.removeAll { $0.isLive } }
+        if showsLive { out.removeAll { $0.isLive || $0.isUncommitted } }
         if model.changedSinceShown { out.append(RefChip(text: "CHANGED SINCE SHOWN", tone: .warn)) }
         return out
     }
@@ -104,10 +104,10 @@ struct ChangesDiffView: View {
                             .fixedSize()
                             .help("Back to the changes board")
                     }
-                    if let key = model.selectedKey {
-                        Text(verbatim: key).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).fixedSize()
-                        if let title = row?.title {
-                            Text(verbatim: "· " + title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
+                    if let key = model.gatedSelectedKey {
+                        Text(shown: app.companyGate.line(key)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).fixedSize()
+                        if let title = row?.gatedTitle {
+                            Text(shown: app.companyGate.line("· " + title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
                         }
                     }
                     if showsLive {
@@ -120,12 +120,12 @@ struct ChangesDiffView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     ComparePicker(compare: model.compare, revisions: model.revisions, choose: choose)
-                    Segmented(options: [(DiffViewMode.unified, "Unified"), (.split, "Split")], selection: model.mode, label: "Diff layout (⌘⇧D)") {
+                    Segmented(options: [(DiffViewMode.unified, "Unified" as StaticString), (.split, "Split")], selection: model.mode, label: "Diff layout (⌘⇧D)") {
                         model.mode = $0
                     }
                     stepper
                     if let snapshot = model.snapshot {
-                        Text(verbatim: BoardRows.stats(added: snapshot.added, removed: snapshot.removed, files: snapshot.files.count))
+                        Text(shown: app.companyGate.line(BoardRows.stats(added: snapshot.added, removed: snapshot.removed, files: snapshot.files.count)))
                             .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).fixedSize()
                     }
                     if embedded { updated }
@@ -137,7 +137,7 @@ struct ChangesDiffView: View {
                     ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in RefChipView(chip: chip) }
                     if let session = model.review, draftHidden {
                         Button { draftHidden = false } label: {
-                            Label("Draft on \(session.draft.anchor.path):\(session.draft.anchor.line)", systemImage: "square.and.pencil")
+                            Label(shown: app.companyGate.line("Draft on \(session.draft.anchor.path):\(session.draft.anchor.line)"), systemImage: "square.and.pencil")
                                 .lineLimit(1)
                         }
                         .buttonStyle(.brahma)
@@ -155,7 +155,7 @@ struct ChangesDiffView: View {
     @ViewBuilder private var updated: some View {
         if let computed = model.snapshot?.computedAt {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Text(verbatim: "updated \(max(0, Int(ctx.date.timeIntervalSince(computed)))) s ago")
+                Text(shown: Shown.engine("updated \(max(0, Int(ctx.date.timeIntervalSince(computed)))) s ago"))
                     .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).fixedSize()
             }
         }
@@ -167,12 +167,12 @@ struct ChangesDiffView: View {
             Button { model.previousChange() } label: { Image(systemName: "chevron.left") }
                 .buttonStyle(.brahma)
                 .help("Previous change (⌘↑)")
-                .accessibilityLabel(Text("Previous change"))
+                .accessibilityLabel("Previous change")
             Button { model.nextChange() } label: { Image(systemName: "chevron.right") }
                 .buttonStyle(.brahma)
                 .help("Next change (⌘↓)")
-                .accessibilityLabel(Text("Next change"))
-            Text(verbatim: model.stopIndex.map { "\($0 + 1)/\(count)" } ?? "\(count) \(count == 1 ? "CHANGE" : "CHANGES")")
+                .accessibilityLabel("Next change")
+            Text(shown: model.stopIndex.map { Shown.engine("\($0 + 1)/\(count)") } ?? (count == 1 ? Shown.engine("1 CHANGE") : Shown.engine("\(count) CHANGES")))
                 .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).padding(.leading, 2)
         }
         .disabled(count == 0)
@@ -180,8 +180,8 @@ struct ChangesDiffView: View {
     }
 
     private func choose(_ mode: CompareMode) {
-        if embedded, let key = model.selectedKey {
-            Task { await app.openRef(mode.ref(key: key), origin: .owner) }
+        if embedded, let ref = model.selectedRef(mode) {
+            Task { await app.openRef(ref, origin: .owner) }
         } else {
             model.setCompare(mode)
         }
@@ -190,9 +190,9 @@ struct ChangesDiffView: View {
     // MARK: Body
 
     @ViewBuilder private var content: some View {
-        if let error = model.error {
+        if let error = model.gatedError {
             // A refusal first: a refused or unverified generation never draws the previous diff, and is never LIVE.
-            RefUnavailableView(caption: "NOT SHOWN", text: error)
+            RefUnavailableView(caption: .engine("NOT SHOWN"), text: app.companyGate.line(error, max: 400))
         } else if let diff = model.diff, let snapshot = model.snapshot {
             if model.files.isEmpty {
                 MonoEmptyState("NO CHANGES", detail: snapshot.target == "worktree" ? "Nothing differs in the worktree yet." : "Nothing differs between these revisions.")
@@ -200,12 +200,12 @@ struct ChangesDiffView: View {
                 HStack(spacing: 0) {
                     fileList(snapshot).frame(width: listWidth)
                     SplitDivider(width: $listWidth, range: 110...360)
-                    DiffPane(diff: diff, mode: model.mode, stop: model.currentStop, stopMoves: model.stopMoves,
+                    DiffPane(diff: diff, gate: app.companyGate, mode: model.mode, stop: model.currentStop, stopMoves: model.stopMoves,
                              rescrollsOnYield: model.rescrollsOnYield, version: snapshot.patchHash, markers: markerIndex,
                              review: reviewContext, onOwnerScroll: { model.ownerScrolled() }, jump: $jump)
                 }
             }
-        } else if model.selectedKey == nil {
+        } else if !model.hasSelection {
             MonoEmptyState("NO CHANGE SELECTED")
         } else {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -217,7 +217,7 @@ struct ChangesDiffView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(model.files.enumerated()), id: \.offset) { i, file in
                     let numbers = snapshot.files.indices.contains(i) ? snapshot.files[i] : nil
-                    let outdated = model.outdated[file.path] ?? 0
+                    let outdated = model.outdatedCount(file)
                     Button {
                         guard let f = file.fileIndex else { return }
                         // A jump to a file is the owner moving off the current stop: yields leave it there.
@@ -226,11 +226,11 @@ struct ChangesDiffView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(verbatim: file.status)
+                                Text(shown: app.companyGate.line(file.gatedStatus))
                                     .font(BrahmaTheme.monoTiny.weight(.bold))
-                                    .foregroundStyle(Self.statusColor(file.status))
+                                    .foregroundStyle(Self.statusColor(file))
                                     .frame(width: 10)
-                                Text(verbatim: file.path)
+                                Text(shown: app.companyGate.line(file.gatedPath, max: 400))
                                     .font(BrahmaTheme.monoSmall)
                                     .foregroundStyle(BrahmaTheme.text0)
                                     .lineLimit(1)
@@ -240,15 +240,15 @@ struct ChangesDiffView: View {
                                 DiffCounts(added: numbers?.added ?? 0, removed: numbers?.removed ?? 0)
                                 StatBar(added: numbers?.added ?? 0, removed: numbers?.removed ?? 0)
                                 if outdated > 0 {
-                                    Text(verbatim: "\(outdated) OUTDATED")
+                                    Text(shown: Shown.engine("\(outdated) OUTDATED"))
                                         .font(BrahmaTheme.monoTiny)
                                         .foregroundStyle(BrahmaTheme.text2)
-                                        .help(outdated == 1 ? "1 comment no longer matches a line" : "\(outdated) comments no longer match a line")
+                                        .help(shown: outdated == 1 ? .engine("1 comment no longer matches a line") : Shown.engine("\(outdated) comments no longer match a line"))
                                 }
                             }
                             .padding(.leading, 16)
-                            if let summary = file.summary {
-                                Text(verbatim: summary)
+                            if let summary = file.gatedSummary {
+                                Text(shown: app.companyGate.line(summary, max: 400))
                                     .font(BrahmaTheme.monoTiny)
                                     .foregroundStyle(BrahmaTheme.text2)
                                     .lineLimit(1)
@@ -260,8 +260,8 @@ struct ChangesDiffView: View {
                     }
                     .buttonStyle(.plain)
                     .tableRow(index: i, selected: file.fileIndex != nil && model.currentStop?.file == file.fileIndex,
-                              height: file.summary == nil ? 40 : 54)
-                    .help(Text(verbatim: file.path))
+                              height: file.gatedSummary == nil ? 40 : 54)
+                    .help(shown: app.companyGate.line(file.gatedPath, max: 4000))
                 }
             }
         }
@@ -269,13 +269,11 @@ struct ChangesDiffView: View {
     }
 
     /// A added `success`, D deleted `danger`, R renamed `accent`, M modified `text1`.
-    static func statusColor(_ status: String) -> Color {
-        switch status {
-        case "A": BrahmaTheme.success
-        case "D": BrahmaTheme.danger
-        case "R": BrahmaTheme.accent
-        default: BrahmaTheme.text1
-        }
+    static func statusColor(_ file: ChangedFileRow) -> Color {
+        if file.isAdded { return BrahmaTheme.success }
+        if file.isDeleted { return BrahmaTheme.danger }
+        if file.isRenamed { return BrahmaTheme.accent }
+        return BrahmaTheme.text1
     }
 
     // MARK: Review
@@ -285,7 +283,7 @@ struct ChangesDiffView: View {
     private var markerIndex: DiffMarkerIndex {
         var out: DiffMarkerIndex = [:]
         for (key, comments) in model.markers {
-            out[key.section, default: [:]][key.side, default: [:]][key.line, default: []] += comments
+            out[key.section, default: [:]][key.isOld ? "old" : "new", default: [:]][key.line, default: []] += comments
         }
         return out
     }
@@ -293,9 +291,9 @@ struct ChangesDiffView: View {
     /// The gutter's anchor builder (`ChangesTabModel.anchor`) and the start of a review (`ChangesTabModel.beginReview`); posting is
     /// `AppModel.postReview` from the popover (the owner principal's path).
     private var reviewContext: DiffReviewContext? {
-        guard verified, model.selectedKey != nil else { return nil }
+        guard verified, model.hasSelection else { return nil }
         let model = self.model
-        return DiffReviewContext(holder: row?.agent, anchor: { f, h, i, side in model.anchor(fileIndex: f, hunk: h, index: i, side: side) },
+        return DiffReviewContext(holder: row?.gatedAgent, anchor: { f, h, i, side in model.anchor(fileIndex: f, hunk: h, index: i, side: side) },
                                  begin: { anchor in
                                      // A draft with text in it is never replaced by another line's "+": it is reopened instead.
                                      model.beginReview(anchor)
@@ -307,11 +305,8 @@ struct ChangesDiffView: View {
 
     /// The selected item's worktree while a live compare of it streams, for a key the engine lists as a leased worktree in place.
     private var nudgeTarget: NudgeTarget? {
-        guard model.isRunning, model.compare.isLive, let key = model.selectedKey, app.selectedCompanyId == model.companyId,
-              app.snapshot.preview.worktreeKeys.contains(key),
-              let workspace = app.selectedCompany?.company.workspacePath, !workspace.isEmpty else { return nil }
-        let path = GitWorkspace(root: URL(fileURLWithPath: workspace, isDirectory: true)).worktreePath(key: key).path
-        return NudgeTarget(companyId: model.companyId, key: key, path: path)
+        guard let target = app.changesNudgeTarget(model) else { return nil }
+        return NudgeTarget(companyId: target.companyId, key: target.key, path: target.path)
     }
 }
 
@@ -369,6 +364,8 @@ struct ChangesMenuItems: View {
 /// own controls). The pane draws only a diff its caller verified (`ChangesTabModel.verify`, `RefBodies.verifiedDiff`).
 struct DiffPane: View {
     let diff: DiffModel
+    /// Plan G12a: the company's gate, for paths (engine-gated final strings, drawn as `Shown`).
+    let gate: DisplayGate
     var mode: DiffViewMode = .unified
     /// The current change stop (`ChangesTabModel.currentStop`): marked with the accent bar and kept in view.
     var stop: DiffStop?
@@ -524,11 +521,11 @@ struct DiffPane: View {
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(BrahmaTheme.text2)
                     .frame(width: 10)
-                if let old = file.displayOldPath {
-                    Text(verbatim: old).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                if let old = file.gatedDisplayOldPath {
+                    Text(shown: gate.line(old, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                     Text(verbatim: "→").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                 }
-                Text(verbatim: file.displayPath).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                Text(shown: gate.line(file.gatedDisplayPath, max: 400)).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                 DiffCounts(added: file.added, removed: file.removed)
                 StatBar(added: file.added, removed: file.removed)
                 Spacer(minLength: BrahmaTheme.spaceL)
@@ -540,7 +537,7 @@ struct DiffPane: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: (isClosed ? "Expand " : "Collapse ") + file.displayPath))
+        .accessibilityLabel(shown: gate.line((isClosed ? "Expand " : "Collapse ") + file.gatedDisplayPath, max: 4000))
     }
 
     private func hunkHeader(_ f: Int, _ h: Int) -> some View {
@@ -549,7 +546,7 @@ struct DiffPane: View {
         let first = hunk.lines.firstIndex { $0.kind != .ctx } ?? 0
         let target = hunk.lines.indices.contains(first)
             ? review.map { ReviewTarget(context: $0, file: f, hunk: h, index: first, side: hunk.lines[first].kind == .del ? "old" : "new") } : nil
-        return HunkHeaderRow(text: DiffAnchoring.headerRange(hunk.header) ?? "@@ -\(hunk.oldStart) +\(hunk.newStart) @@", review: target)
+        return HunkHeaderRow(text: hunk.shownHeaderRange(gate) ?? Shown.engine("@@ -\(hunk.oldStart) +\(hunk.newStart) @@"), review: target)
     }
 
     private func foldRow(_ item: DiffRowItem) -> some View {
@@ -558,7 +555,7 @@ struct DiffPane: View {
             Button { withAnimation(BrahmaTheme.fast) { _ = expanded.insert(item) } } label: {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Image(systemName: "arrow.up.and.down").font(.system(size: 8, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
-                    Text(verbatim: DiffRowItem.foldText(count)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    Text(shown: DiffRowItem.shownFoldText(count)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 16 + 88)
@@ -568,7 +565,7 @@ struct DiffPane: View {
             }
             .buttonStyle(.plain)
             .help("Show the unchanged lines")
-            .accessibilityLabel(Text(verbatim: "Expand " + DiffRowItem.foldText(count)))
+            .accessibilityLabel(shown: DiffRowItem.shownExpandLabel(count))
         )
     }
 
@@ -641,7 +638,7 @@ struct DiffPane: View {
 
     static func lineSpans(_ spans: [[[[CodeSpan]]]]?, _ f: Int, _ h: Int, _ i: Int, _ line: DiffLine) -> [CodeSpan] {
         if let spans, spans.indices.contains(f), spans[f].indices.contains(h), spans[f][h].indices.contains(i) { return spans[f][h][i] }
-        return InvisibleMarkers.mark(line.text).spans
+        return line.markedSpans
     }
 
     /// Every file's lines through the model's highlighter (`DiffModel.highlighted`, markers included), split back per hunk; a
@@ -653,7 +650,7 @@ struct DiffPane: View {
             return diff.files[f].hunks.map { hunk in
                 hunk.lines.map { line -> [CodeSpan] in
                     defer { next += 1 }
-                    return next < rows.count ? rows[next] : InvisibleMarkers.mark(line.text).spans
+                    return next < rows.count ? rows[next] : line.markedSpans
                 }
             }
         }
@@ -690,7 +687,7 @@ enum PaneRow: Identifiable {
 /// What the gutter "+" needs: the model's anchor builder and post action, and the line it is on.
 struct DiffReviewContext {
     /// `@eng-1`, the lease holder the comment goes to (nil when the board has no row for the item).
-    let holder: String?
+    let holder: CompanyText?
     /// `ChangesTabModel.anchor(fileIndex:hunk:index:side:)`: the engine's display path, the header as numbers, the shown text.
     let anchor: @MainActor (_ file: Int, _ hunk: Int, _ index: Int, _ side: String) -> DiffAnchor?
     /// Starts the review on the clicked line (`ChangesTabModel.beginReview`); the popover is the CHANGES view's.
@@ -714,8 +711,8 @@ struct DiffCounts: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(verbatim: "+\(added)").foregroundStyle(BrahmaTheme.success)
-            Text(verbatim: "\u{2212}\(removed)").foregroundStyle(BrahmaTheme.danger)
+            Text(shown: Shown.engine("+\(added)")).foregroundStyle(BrahmaTheme.success)
+            Text(shown: Shown.engine("\u{2212}\(removed)")).foregroundStyle(BrahmaTheme.danger)
         }
         .font(BrahmaTheme.monoTiny)
     }
@@ -723,14 +720,15 @@ struct DiffCounts: View {
 
 /// A hunk header (numbers only, `accent`), with the gutter "+" on hover when review is on.
 private struct HunkHeaderRow: View {
-    let text: String
+    /// Plan G12a: the hunk's range as its gate drew it.
+    let text: Shown
     let review: ReviewTarget?
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 0) {
             ReviewGutter(review: review, hovered: hovered, comments: [])
-            Text(verbatim: text)
+            Text(shown: text)
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(BrahmaTheme.accent)
                 .padding(.horizontal, BrahmaTheme.spaceS)
@@ -756,13 +754,15 @@ struct DiffLineView: View {
     var wraps = false
     var isStop = false
     @State private var hovered = false
+    /// Plan G12a: the company's gate (from the window's root), for the line's text.
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             ReviewGutter(review: review, hovered: hovered, comments: comments)
             if numbers != .new { number(line.oldNo) }
             if numbers != .old { number(line.newNo) }
-            Text(verbatim: sign)
+            Text(shown: sign)
                 .font(BrahmaTheme.mono)
                 .foregroundStyle(signColor)
                 .frame(width: 16)
@@ -780,13 +780,13 @@ struct DiffLineView: View {
 
     @ViewBuilder private var code: some View {
         if wraps {
-            RefStyle.text(spans)
+            RefStyle.text(spans, gate: gate)
                 .font(BrahmaTheme.mono)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            RefStyle.text(spans)
+            RefStyle.text(spans, gate: gate)
                 .font(BrahmaTheme.mono)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -795,18 +795,18 @@ struct DiffLineView: View {
     }
 
     private func number(_ n: Int?) -> some View {
-        Text(verbatim: n.map(String.init) ?? "")
+        Text(shown: n.map { Shown.engine("\($0)") } ?? .empty)
             .font(BrahmaTheme.monoSmall)
             .foregroundStyle(BrahmaTheme.text2)
             .frame(width: 40, alignment: .trailing)
             .padding(.trailing, 4)
     }
 
-    private var sign: String {
+    private var sign: Shown {
         switch line.kind {
-        case .add: "+"
-        case .del: "\u{2212}"
-        case .ctx: " "
+        case .add: .engine("+")
+        case .del: .engine("\u{2212}")
+        case .ctx: .engine(" ")
         }
     }
 
@@ -842,8 +842,8 @@ private struct ReviewGutter: View {
                     Circle().fill(BrahmaTheme.accent).frame(width: 7, height: 7).frame(width: 16, height: 16).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(comments.count == 1 ? "1 comment" : "\(comments.count) comments")
-                .accessibilityLabel(Text(verbatim: comments.count == 1 ? "Show 1 comment" : "Show \(comments.count) comments"))
+                .help(shown: comments.count == 1 ? .engine("1 comment") : Shown.engine("\(comments.count) comments"))
+                .accessibilityLabel(shown: comments.count == 1 ? .engine("Show 1 comment") : Shown.engine("Show \(comments.count) comments"))
                 .popover(isPresented: $showingThread, arrowEdge: .leading) { DiffThreadPopover(comments: comments) }
             } else if let review, hovered {
                 Button {
@@ -859,7 +859,7 @@ private struct ReviewGutter: View {
                 }
                 .buttonStyle(.plain)
                 .help("Comment on this line")
-                .accessibilityLabel(Text("Comment on this line"))
+                .accessibilityLabel("Comment on this line")
             }
         }
         .frame(width: 16)

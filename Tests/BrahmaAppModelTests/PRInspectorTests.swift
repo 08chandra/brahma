@@ -9,9 +9,9 @@ import Foundation
     typealias World = PRModelTests.World
     static let secret = PRModelTests.secret
 
-    /// Task 10 fix round 1 (X8-51): the inspector header draws the title through the stored-value gate (withheld when it holds
-    /// one, or when the values can't be read), and a backlog row whose item is outside content (`WorkItem.untrustedMarker`)
-    /// carries the EXTERNAL chip; the item's own work does not.
+    /// Task 10 fix round 1 (X8-51), Plan G: the inspector header draws the card's title, a line through the company's gate
+    /// (withheld when it holds a stored value, or when the values can't be read), and a backlog row whose item is outside
+    /// content (`WorkItem.untrustedMarker`) carries the EXTERNAL chip; the item's own work does not.
     @Test func inspectorTitleIsGatedAndBacklogRowsMarkExternal() async throws {
         let s = try await World.make()
         let w = s.w
@@ -28,26 +28,32 @@ import Foundation
         let leaking = try imported(8, "Use \(Self.secret) for the charge")
         let own = try w.item("Own work")
         await w.refresh()
+        await w.model.refreshDisplayGates(force: true)
 
-        #expect(await w.model.gatedItemTitle(itemKey: plain.key) == "Fix the login page")
-        #expect(await w.model.gatedItemTitle(itemKey: leaking.key) == RefBodies.withheldLine)
-        #expect(await w.model.gatedItemTitle(itemKey: own.key) == "Own work")
-        #expect(await w.model.gatedItemTitle(itemKey: "NOPE-1") == nil)
+        func title(_ item: WorkItem) throws -> Shown {
+            w.model.itemCard(try #require(w.model.item(key: item.key)), detail: nil, merge: nil).row.title
+        }
+        #expect(try title(plain).text == "Fix the login page")
+        #expect(try title(leaking) == .withheldLine)
+        #expect(try title(own).text == "Own work")
 
-        let rows = Dictionary(uniqueKeysWithValues: w.model.backlogRows.map { ($0.key, $0) })
+        let rows = Dictionary(uniqueKeysWithValues: w.model.backlogRows.map { ($0.actionKey, $0) })
         #expect(rows[plain.key]?.external == true && rows[leaking.key]?.external == true)
         #expect(rows[own.key]?.external == false)
+        #expect(rows[leaking.key]?.title == .withheldLine, "the backlog row's title is the same gated line")
         // The narrow row's icon says what the chip says (tooltip and accessibility label).
+        #expect(EngineLabels.externalHelp.text == ItemRow.externalHelp)
         #expect(ItemRow.externalHelp == "External: imported from outside, untrusted")
-        #expect(w.model.boardColumns.flatMap(\.rows).first { $0.key == plain.key }?.external == true)
+        #expect(w.model.boardColumns.flatMap(\.rows).first { $0.actionKey == plain.key }?.external == true)
 
-        // No owner principal: the values are not read, the title is withheld (fail closed).
-        w.model.owner = nil
-        #expect(await w.model.gatedItemTitle(itemKey: plain.key) == RefBodies.withheldLine)
+        // The values can't be read: the title is withheld (fail closed).
+        let card = ShownRows.itemCard(item: plain, row: ItemRows.row(plain, handles: [:], run: nil), detail: nil, merge: nil,
+                                      gate: .unread, timeZone: .current)
+        #expect(card.row.title == .withheldLine)
     }
 
-    /// Task 10 fix round 2 (Ruling 5): the backlog row titles and the inspector's "Waits for" titles go through the same gate as
-    /// the header — withheld when one holds a stored value, every one withheld when the values can't be read.
+    /// Task 10 fix round 2 (Ruling 5), Plan G: the backlog row titles and the inspector's "Waits for" titles are lines through
+    /// the same gate as the header — withheld when one holds a stored value, every one withheld when the values can't be read.
     @Test func backlogAndDependencyTitlesAreGated() async throws {
         let s = try await World.make()
         let w = s.w
@@ -63,20 +69,23 @@ import Foundation
         try w.store.addDependency(itemId: waiting.id, dependsOn: leaking.id, by: .owner)
         try w.store.addDependency(itemId: waiting.id, dependsOn: plain.id, by: .owner)
         await w.refresh()
+        await w.model.refreshDisplayGates(force: true)
 
-        let titles = await w.model.gatedRowTitles(w.model.backlogRows)
-        #expect(titles[leaking.key] == RefBodies.withheldLine)
-        #expect(titles[plain.key] == "Plain dependency" && titles[waiting.key] == "Waits on both")
-        #expect(!titles.values.contains { $0.contains(Self.secret) })
+        let titles = Dictionary(uniqueKeysWithValues: w.model.backlogRows.map { ($0.actionKey, $0.title) })
+        #expect(titles[leaking.key] == .withheldLine)
+        #expect(titles[plain.key]?.text == "Plain dependency" && titles[waiting.key]?.text == "Waits on both")
+        #expect(!titles.values.contains { $0.text.contains(Self.secret) })
 
         let detail = try #require(await w.model.itemDetail(key: waiting.key))
-        let deps = Dictionary(uniqueKeysWithValues: detail.dependencies.map { ($0.key, $0.title) })
-        #expect(deps[leaking.key] == RefBodies.withheldLine && deps[plain.key] == "Plain dependency", "\(deps)")
+        let card = w.model.itemCard(try #require(w.model.item(key: waiting.key)), detail: detail, merge: nil)
+        let deps = Dictionary(uniqueKeysWithValues: (card.detail?.dependencies ?? []).map { ($0.id, $0.title) })
+        #expect(deps[leaking.key] == .withheldLine && deps[plain.key]?.text == "Plain dependency", "\(deps)")
 
-        // No owner principal: the values are not read, every title is withheld (fail closed).
-        w.model.owner = nil
-        #expect(await w.model.gatedRowTitles(w.model.backlogRows).values.allSatisfy { $0 == RefBodies.withheldLine })
-        #expect(try #require(await w.model.itemDetail(key: waiting.key)).dependencies.allSatisfy { $0.title == RefBodies.withheldLine })
+        // The values can't be read: every title is withheld (fail closed).
+        let unread = ShownRows.itemCard(item: waiting, row: ItemRows.row(waiting, handles: [:], run: nil), detail: detail, merge: nil,
+                                        gate: .unread, timeZone: .current)
+        #expect(unread.row.title == .withheldLine)
+        #expect(unread.detail?.dependencies.allSatisfy { $0.title == .withheldLine } == true)
     }
 
     /// Task 10 fix round 1 (X8-53): GitHub's words in the inspector carry the EXTERNAL chip beside "GitHub said:", with the
@@ -87,7 +96,7 @@ import Foundation
         var landing = PRLanding(itemId: own.id, companyId: s.w.company.id, branch: "brahma/\(own.key)-own", pushedSHA: String(repeating: "a", count: 40),
                                 prNumber: 3, prURL: "https://github.com/acme/app/pull/3", state: .checksFailed, lastError: "lint failed",
                                 updatedAt: Date(), holdOrigin: .remote)
-        let gate = GlobalSearch.TextGate(knownValues: [("STRIPE_KEY", Self.secret)])
+        let gate = PRModelTests.gate
         let remote = ItemPRLines.make(item: own, landing: landing, gate: gate)
         #expect(remote.holdFromGitHub && remote.holdExternalNote == PRText.gitHubWordsNote)
         #expect(!remote.external, "the item itself is the company's own work")
@@ -115,20 +124,21 @@ import Foundation
         try record(.prOpened, 3, "GitHub said \(Self.secret)", .sending)
         try record(.prOpened, 4, nil, .posted)
         await w.refresh()
+        await w.model.refreshDisplayGates(force: true)
         let lines = try #require(await w.model.itemPRLines(itemKey: item.key))
-        #expect(lines.heldComments.map(\.id) == ["\(item.id)-picked-up", "\(item.id)-pr-3"])
-        #expect(lines.heldComments.first?.note == "Issue comment held: issue #7 has more than 10 pages of comments")
-        #expect(lines.heldComments.last?.note == RefBodies.withheldLine, "a stored value is withheld")
+        #expect(lines.heldComments.map(\.id) == [EntityID("\(item.id)-picked-up"), EntityID("\(item.id)-pr-3")])
+        #expect(lines.heldComments.first?.note.text == "Issue comment held: issue #7 has more than 10 pages of comments")
+        #expect(lines.heldComments.last?.note == .withheldLine, "a stored value is withheld")
         #expect(!lines.isEmpty)
 
         let owner = w.model.owner
         w.model.owner = nil
-        #expect(await w.model.skipIssueComment(requestId: "\(item.id)-picked-up") == false)
+        #expect(await w.model.skipIssueComment(requestId: EntityID("\(item.id)-picked-up")) == false)
         #expect(w.model.errorMessage != nil)
         #expect(try w.store.issueComments(itemId: item.id).first { $0.kind == .pickedUp }?.state == .pending)
         w.model.owner = owner
-        #expect(await w.model.skipIssueComment(requestId: "\(item.id)-picked-up"))
+        #expect(await w.model.skipIssueComment(requestId: EntityID("\(item.id)-picked-up")))
         #expect(try w.store.issueComments(itemId: item.id).first { $0.kind == .pickedUp }?.state == .skipped)
-        #expect(try #require(await w.model.itemPRLines(itemKey: item.key)).heldComments.map(\.id) == ["\(item.id)-pr-3"])
+        #expect(try #require(await w.model.itemPRLines(itemKey: item.key)).heldComments.map(\.id) == [EntityID("\(item.id)-pr-3")])
     }
 }

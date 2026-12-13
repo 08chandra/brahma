@@ -7,9 +7,9 @@ import BrahmaAppModel
 /// re-lays out on every change. Glyphs are drawn with CoreText at `scale`× (2×), so a sprite showing one of these
 /// textures should be sized `texture.size() / LabelTextures.scale` points.
 ///
-/// Callers pass `MapText.clean` output only: every string here is already length-capped and stripped of control,
-/// bidi and invisible scalars, and nothing is re-cleaned (a clean string is idempotent under `clean`, but the cap
-/// a caller chose is theirs to keep).
+/// G7b (Ruling G-R7b): callers pass `Shown` only (made by the controller's observed gate from `MapText.clean` output, or an
+/// engine literal), so SpriteKit can draw no string the gate did not pass. Nothing is re-cleaned (the cap a caller chose is
+/// theirs to keep).
 @MainActor
 public final class LabelTextures {
     public static let shared = LabelTextures()
@@ -36,27 +36,32 @@ public final class LabelTextures {
     /// The number of cached textures (tests).
     var count: Int { cache.count }
 
-    /// A texture of `s` (already `MapText.clean`ed) in the system font, SF Mono when `mono`, in the `0xRRGGBB` color.
-    public func text(_ s: String, size: CGFloat, weight: NSFont.Weight = .regular, mono: Bool, color: UInt32) -> SKTexture {
+    /// Every string a cached texture shows (tests: a snapshot never draws a stored value).
+    var drawnStrings: [String] { cache.keysByRecency.map(\.string) }
+
+    /// A texture of `shown` (gated) in the system font, SF Mono when `mono`, in the `0xRRGGBB` color.
+    public func text(_ shown: Shown, size: CGFloat, weight: NSFont.Weight = .regular, mono: Bool, color: UInt32) -> SKTexture {
+        let s = shown.text
         let key = Key(string: s, size: size, weight: weight.rawValue, mono: mono, color: color)
         if let hit = cache[key] { return hit }
         let font = mono ? NSFont.monospacedSystemFont(ofSize: size, weight: weight)
                         : NSFont.systemFont(ofSize: size, weight: weight)
-        let texture = Self.draw(s, font: font, color: MapPalette.color(color))
+        let texture = Self.draw(shown, font: font, color: MapPalette.color(color))
         cache[key] = texture
         return texture
     }
 
-    /// A texture of an emoji string (already `MapText.clean`ed). Color glyphs ignore the foreground color, so this is
-    /// `text` in the regular system font and `text0`.
-    public func emoji(_ s: String, size: CGFloat) -> SKTexture {
+    /// A texture of an emoji string (gated). Color glyphs ignore the foreground color, so this is `text` in the regular system
+    /// font and `text0`.
+    public func emoji(_ s: Shown, size: CGFloat) -> SKTexture {
         text(s, size: size, weight: .regular, mono: false, color: ThemeHex.text0)
     }
 
-    /// Draws one line with CoreText into a `scale`× bitmap. Empty or blank strings still yield a 1×1 clear texture.
-    static func draw(_ s: String, font: NSFont, color: NSColor) -> SKTexture {
+    /// Draws one line with CoreText into a `scale`× bitmap. Empty or blank strings still yield a 1×1 clear texture. Private:
+    /// `text(_: Shown, …)` is the only way in.
+    private static func draw(_ shown: Shown, font: NSFont, color: NSColor) -> SKTexture {
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: attributes))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: shown.text, attributes: attributes))
         var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
         let advance = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
         // Color emoji and italics overhang the advance; the image bounds cover them.

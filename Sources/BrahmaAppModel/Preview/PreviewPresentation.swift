@@ -39,19 +39,20 @@ public enum PreviewTabID {
 
 public struct PreviewTab: Equatable, Identifiable, Sendable {
     /// A `PreviewTabID`.
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// The surface name uppercased, or "LIVE".
-    public var title: String
-    public var statusTitle: String
+    var title: String
+    var statusTitle: String
     public var tone: PreviewTone
-    public var surfaceId: String?
+    var surfaceId: String?
 
     public init(id: String, title: String, statusTitle: String, tone: PreviewTone, surfaceId: String?) {
-        self.id = id; self.title = title; self.statusTitle = statusTitle; self.tone = tone; self.surfaceId = surfaceId
+        self.idText = id; self.title = title; self.statusTitle = statusTitle; self.tone = tone; self.surfaceId = surfaceId
     }
 
     /// Only the OPENED tab closes; product tabs (surfaces, ARTIFACTS, LIVE) never do.
-    public var closable: Bool { id == PreviewTabID.ref }
+    public var closable: Bool { idText == PreviewTabID.ref }
 }
 
 public enum PreviewTabs {
@@ -88,15 +89,15 @@ public enum PreviewTabs {
     /// The first running surface, else ARTIFACTS, else LIVE, else the first tab: with no preview running, the latest artifact
     /// shows (R-192).
     public static func defaultSelection(_ tabs: [PreviewTab]) -> String? {
-        tabs.first { $0.surfaceId != nil && $0.tone == .good }?.id
-            ?? tabs.first { $0.id == PreviewTabID.artifacts }?.id
-            ?? tabs.first { $0.id == PreviewTabID.live }?.id
-            ?? tabs.first?.id
+        tabs.first { $0.surfaceId != nil && $0.tone == .good }?.idText
+            ?? tabs.first { $0.idText == PreviewTabID.artifacts }?.idText
+            ?? tabs.first { $0.idText == PreviewTabID.live }?.idText
+            ?? tabs.first?.idText
     }
 
     /// `selection` when it names one of `tabs`; otherwise (nil, reserved or unknown) the default selection.
     public static func resolve(_ selection: String?, _ tabs: [PreviewTab]) -> String? {
-        if let selection, tabs.contains(where: { $0.id == selection }) { return selection }
+        if let selection, tabs.contains(where: { $0.id.raw == selection }) { return selection }
         return defaultSelection(tabs)
     }
 }
@@ -105,16 +106,16 @@ public enum PreviewTabs {
 /// ends in `default:` (`MonoEmptyState("UNSUPPORTED PREVIEW")`).
 public enum PreviewBody: Equatable, Sendable {
     case empty(String)
-    /// `logTail` is agent-controlled text (`Text(verbatim:)`).
-    case status(title: String, detail: String?, logTail: [String])
+    /// `logTail` is agent-controlled text, gated line by line (Plan G3, H1; `[.withheld]` when withheld whole).
+    case status(title: String, detail: String?, logTail: [Shown])
     /// `builtBy`: "@devops-1" for a surface, "R-3" for the live site.
     case web(url: URL, origin: URL, builtBy: String)
     /// A ran CLI demo (4a): its sealed output, agent-controlled (`AnsiText`), under "exit <n> · <sha7>".
-    case terminal(lines: [String], footer: String)
+    case terminal(lines: [Shown], footer: String)
     /// A running backend (4a): its smoke rows, log tail (agent-controlled) and the operations of the engine's OpenAPI copy.
     /// `operationsNote` is the engine-written reason the operations section is empty (the copy could not be read as OpenAPI, or
     /// its parse timed out); the engine-produced smoke rows and log stay whatever the agent-authored copy holds.
-    case backend(smoke: [SmokeRow], logTail: [String], operations: [OpenAPIOperation], operationsNote: String? = nil)
+    case backend(smoke: [ShownSmokeRow], logTail: [Shown], operations: [ShownOpenAPIOperation], operationsNote: Shown? = nil)
     /// A running iOS app (4a): the Simulator's frames (`SimulatorScreenshotSource`).
     case simulator(udid: String)
     /// A running macOS app (4a): its window, captured by pid.
@@ -132,8 +133,9 @@ public enum PreviewBodies {
     public static let noPreview = "No preview yet. When DevOps sets a preview command, the product appears here."
 
     /// `selectedArtifactId`: the artifact the ARTIFACTS tab shows; nil or unknown shows the newest.
+    /// Plan G3: every log line, smoke row and operation is gated by `gate` (the company's display gate), on every call.
     public static func body(for tabId: String?, snapshot p: PreviewSnapshot, logTail: (URL) -> [String],
-                            selectedArtifactId: String? = nil) -> PreviewBody {
+                            selectedArtifactId: String? = nil, gate: DisplayGate) -> PreviewBody {
         let tabs = PreviewTabs.make(p)
         guard let id = PreviewTabs.resolve(tabId, tabs) else { return .empty(noPreview) }
         if id == PreviewTabID.live, let live = p.live { return .web(url: live, origin: live, builtBy: p.liveRef ?? "LIVE") }
@@ -151,21 +153,22 @@ public enum PreviewBodies {
             guard let path else { return [] }
             return Array(logTail(URL(fileURLWithPath: path)).suffix(lines))
         }
+        func gated(_ path: String?, _ lines: Int) -> [Shown] { LineGate.lines(tail(path, lines), gate: gate) }
         switch state?.status ?? .idle {
         case .building, .starting:
             let at = state?.commit.map { " AT " + String($0.prefix(7)) } ?? ""
-            return .status(title: "BUILDING \(name)\(at)", detail: state?.message, logTail: tail(state?.logPath, logLines))
+            return .status(title: "BUILDING \(name)\(at)", detail: state?.message, logTail: gated(state?.logPath, logLines))
         case .failed:
-            return .status(title: "\(name) FAILED", detail: state?.message, logTail: tail(state?.logPath, logLines))
+            return .status(title: "\(name) FAILED", detail: state?.message, logTail: gated(state?.logPath, logLines))
         case .idle, .stopped:
             return .status(title: "\(name) STOPPED", detail: state?.message, logTail: [])
         case .unavailable:
             return .status(title: "\(name) UNAVAILABLE", detail: state?.message, logTail: [])
         case .ran:
-            if kind == .cli { return terminal(state: state, tail: tail) }
-            return .status(title: "\(name) RAN", detail: state?.message, logTail: tail(state?.logPath, logLines))
+            if kind == .cli { return terminal(state: state, tail: tail, gate: gate) }
+            return .status(title: "\(name) RAN", detail: state?.message, logTail: gated(state?.logPath, logLines))
         case .running:
-            return running(kind: kind, name: name, surfaceId: sid, surface: surface, state: state, snapshot: p, tail: tail)
+            return running(kind: kind, name: name, surfaceId: sid, surface: surface, state: state, snapshot: p, tail: tail, gate: gate)
         }
     }
 }

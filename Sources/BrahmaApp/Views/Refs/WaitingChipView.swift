@@ -6,11 +6,13 @@ import BrahmaAppModel
 struct WaitingChipView: View {
     let chip: WaitingChip
     let cancel: () -> Void
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         HStack(spacing: 5) {
             ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
-            Text(verbatim: chip.text)
+            Text(shown: chip.shownText(gate))
                 .font(BrahmaTheme.monoTiny)
                 .foregroundStyle(BrahmaTheme.text1)
                 .lineLimit(1)
@@ -21,7 +23,7 @@ struct WaitingChipView: View {
             }
             .buttonStyle(.plain)
             .help("Cancel this request")
-            .accessibilityLabel(Text("Cancel this request"))
+            .accessibilityLabel("Cancel this request")
         }
         .padding(.horizontal, 6)
         .frame(minHeight: 18)

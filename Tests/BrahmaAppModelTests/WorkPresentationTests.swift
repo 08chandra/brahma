@@ -12,7 +12,7 @@ import BrahmaCore
         let urgent = try w.item("Urgent", priority: 0)
         let low = try w.item("Low", priority: 4)
         await w.refresh()
-        let rows = w.model.backlogRows
+        let rows = w.model.backlogItemRows
         #expect(rows.map(\.title) == ["Urgent", "Epic", "Story", "Late child", "Low"])
         #expect(rows.map(\.depth) == [0, 0, 1, 2, 0])
         #expect(rows.first { $0.id == epic.id }?.hasChildren == true)
@@ -27,9 +27,9 @@ import BrahmaCore
         let finished = try w.item("Finished")
         try w.setStatus(finished, .done)
         await w.refresh()
-        #expect(w.model.backlogRows.map(\.id) == [open.id])
+        #expect(w.model.backlogItemRows.map(\.id) == [open.id])
         w.model.showDoneItems = true
-        #expect(Set(w.model.backlogRows.map(\.id)) == [open.id, finished.id])
+        #expect(Set(w.model.backlogItemRows.map(\.id)) == [open.id, finished.id])
     }
 
     @Test func boardColumnsOrderAndSprintFilter() async throws {
@@ -38,7 +38,7 @@ import BrahmaCore
         try w.setStatus(a, .ready); try w.setStatus(b, .inProgress); try w.setStatus(c, .inReview)
         try w.setStatus(d, .blocked); try w.setStatus(e, .done)
         await w.refresh()
-        let columns = w.model.boardColumns
+        let columns = w.model.boardItemColumns
         #expect(columns.map(\.title) == ["Backlog", "Ready", "In progress", "In review", "Blocked", "Done"])
         #expect(columns.map { $0.rows.map(\.title) } == [[], ["A"], ["B"], ["C"], ["D"], ["E"]])
         // A sprint filter keeps only that sprint's items.
@@ -48,7 +48,7 @@ import BrahmaCore
         }
         await w.refresh()
         w.model.boardSprintId = sprintId
-        #expect(w.model.boardColumns.flatMap(\.rows).map(\.title) == ["B"])
+        #expect(w.model.boardItemColumns.flatMap(\.rows).map(\.title) == ["B"])
     }
 
     @Test func checkLabels() {

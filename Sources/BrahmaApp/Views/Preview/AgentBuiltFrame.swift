@@ -1,4 +1,5 @@
 import SwiftUI
+import BrahmaAppModel
 
 /// The height of the `AGENT-BUILT CONTENT` strip.
 let agentBuiltStripHeight: CGFloat = 18
@@ -7,10 +8,11 @@ let agentBuiltStripHeight: CGFloat = 18
 /// `AGENT-BUILT CONTENT · <builtBy>`, drawn by the app outside the web view, so the page cannot cover or restyle it.
 /// Secure fields, approvals and Inbox UI are never placed inside this frame.
 struct AgentBuiltFrame<Content: View>: View {
-    let label: String
+    /// Plan G12a: who built it (`@handle` or `YOU`), as the company's gate drew it.
+    let label: Shown
     @ViewBuilder var content: Content
 
-    init(label: String, @ViewBuilder content: () -> Content) {
+    init(label: Shown, @ViewBuilder content: () -> Content) {
         self.label = label
         self.content = content()
     }
@@ -21,7 +23,7 @@ struct AgentBuiltFrame<Content: View>: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(BrahmaTheme.warning)
-                Text(verbatim: "AGENT-BUILT CONTENT · " + label)
+                (Text(verbatim: "AGENT-BUILT CONTENT · ") + Text(shown: label))
                     .font(BrahmaTheme.monoTiny)
                     .tracking(BrahmaTheme.labelTracking)
                     .foregroundStyle(BrahmaTheme.warning)
@@ -31,7 +33,7 @@ struct AgentBuiltFrame<Content: View>: View {
             .padding(.horizontal, BrahmaTheme.spaceS)
             .frame(maxWidth: .infinity, minHeight: agentBuiltStripHeight, maxHeight: agentBuiltStripHeight)
             .background(BrahmaTheme.warning.opacity(0.12))
-            .accessibilityLabel(Text(verbatim: "Agent-built content, by " + label))
+            .accessibilityLabel("Agent-built content, by ", shown: label)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

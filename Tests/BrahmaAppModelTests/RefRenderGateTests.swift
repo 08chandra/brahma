@@ -125,7 +125,7 @@ import GRDB
                     createdAt: now, updatedAt: now).insert(db)
         }
         var ctx = try w.renderContext()
-        ctx.knownValues = [("STRIPE", Self.secret)]
+        ctx = try ctx.with(knownValues: [("STRIPE", Self.secret)])
         let body = try await RefBodies.body(for: try w.resolve("A-7"), store: w.store, companyId: w.company.id, context: ctx)
         #expect(body.header.title.hasPrefix("A-7 " + OwnerImpersonation.digestPrefix), "\(body.header.title)")
         #expect(body.content == .ask(askId: "ask-7"))
@@ -153,7 +153,7 @@ import GRDB
                                 outputTail: "ok line\n\(split)\nlast line", createdAt: now).insert(db)
         }
         var ctx = try w.renderContext()
-        ctx.knownValues = [("STRIPE", s)]
+        ctx = try ctx.with(knownValues: [("STRIPE", s)])
         let run = try await RefBodies.body(for: try w.resolve("run:run-1"), store: w.store, companyId: w.company.id, context: ctx)
         guard case .run(let lines, _) = run.content else {
             Issue.record("not a run: \(run.content)")
@@ -220,7 +220,7 @@ import GRDB
         // Chat: the message carries the marker for the view.
         let chat = ChatModel(store: w.store, companyId: cId, target: .dm(handle: "eng-1"))
         await chat.refresh()
-        let shown = try #require(chat.messages.first { $0.id == dm.id })
+        let shown = try #require(chat.messages.first { $0.id.raw == dm.id })
         #expect(shown.isTainted && shown.taintSource == "ref:F-12")
     }
 
@@ -352,10 +352,10 @@ import GRDB
         }
         var ctx = try w.renderContext()
         // A stored value that is exactly the joined title: the join is gated, so the title is withheld.
-        ctx.knownValues = [("JOINED", "A-9 Which API?")]
+        ctx = try ctx.with(knownValues: [("JOINED", "A-9 Which API?")])
         let body = try await RefBodies.body(for: try w.resolve("A-9"), store: w.store, companyId: w.company.id, context: ctx)
         #expect(body.header.title == "A-9 " + FileRequestCard.withheld)
-        ctx.knownValues = []
+        ctx = try ctx.with(knownValues: [])
         let plain = try await RefBodies.body(for: try w.resolve("A-9"), store: w.store, companyId: w.company.id, context: ctx)
         #expect(plain.header.title == "A-9 Which API?")
     }

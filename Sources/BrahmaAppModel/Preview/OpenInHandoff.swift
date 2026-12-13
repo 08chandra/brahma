@@ -40,6 +40,10 @@ public enum OpenInHandoff {
     /// The largest file handed over: the largest artifact (a video).
     public static let maxBytes = ArtifactPolicy.maxVideoBytes
 
+    /// Re-review minor: the largest file the hand-off check reads into memory to scan (`readVetted`): the largest non-video
+    /// artifact, far below `maxBytes`. A larger file is refused before it is read.
+    public static let maxCheckedBytes = ArtifactPolicy.maxFileBytes
+
     /// Copies older than this are removed from the folder at the next hand-off.
     public static let copyLifetime: TimeInterval = 24 * 3600
 
@@ -57,6 +61,8 @@ public enum OpenInHandoff {
         /// `EngineFiles.copyProblem`: another hard link, another owner.
         case unsafeFile(String)
         case tooLarge
+        /// Re-review minor: larger than `maxCheckedBytes`, so it can't be read to check it.
+        case tooLargeToCheck
         /// Missing, or could not be opened or read.
         case unreadable
         /// The copy could not be written (the reason, engine-written).
@@ -76,6 +82,8 @@ public enum OpenInHandoff {
             ext.isEmpty ? "Not opened: the file has no artifact kind" : "Not opened: only CAD, 3D model and image files are handed to other apps (this is .\(ext))"
         case .unsafeFile(let problem): "Not opened: the file \(problem)"
         case .tooLarge: "Not opened: the file is larger than \(ByteCountFormatter.string(fromByteCount: Int64(maxBytes), countStyle: .file))"
+        case .tooLargeToCheck:
+            "Not opened: the file is larger than \(ByteCountFormatter.string(fromByteCount: Int64(maxCheckedBytes), countStyle: .file)), too large to check for stored secrets"
         case .unreadable: "Not opened: the file couldn't be read"
         case .copyFailed(let reason): "Not opened: a copy couldn't be made (\(reason))"
         case .noApp: "No app opens this kind of file"
@@ -110,10 +118,13 @@ public enum OpenInHandoff {
     }
 
     /// Why `url` would be refused right now, or nil when it would be handed over (nothing is copied): what disables a button
-    /// and shows the reason before the click. Cheap (an open, an fstat, a close).
-    public static func vet(_ url: URL, kinds: Set<ArtifactKind>? = allowedKinds) -> Refusal? {
+    /// and shows the reason before the click. Cheap (an open, an fstat, a close). G re-review minor: the same size limit as
+    /// the hand-off check (`readVetted`, `cap`), so a file the check would refuse is refused here, up front.
+    public static func vet(_ url: URL, kinds: Set<ArtifactKind>? = allowedKinds, cap: Int = maxCheckedBytes) -> Refusal? {
         switch vetted(url, kinds: kinds) {
-        case .success(let opened): close(opened.fd); return nil
+        case .success(let opened):
+            close(opened.fd)
+            return Int64(opened.stat.st_size) > Int64(cap) ? .tooLargeToCheck : nil
         case .failure(let refusal): return refusal
         }
     }
@@ -132,9 +143,12 @@ public enum OpenInHandoff {
         } catch {
             return .failure(.copyFailed("the folder couldn't be made"))
         }
-        sweep(folder)
-        let copy = folder.appending(path: copyName(for: url.lastPathComponent, ext: ext))
-        let out = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard let dir = openFolder(folder) else { return .failure(.copyFailed("the folder is a link")) }
+        defer { close(dir) }
+        sweep(dir)
+        let name = copyName(for: url.lastPathComponent, ext: ext)
+        let copy = folder.appending(path: name)
+        let out = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard out >= 0 else { return .failure(.copyFailed(String(cString: strerror(errno)))) }
         defer { close(out) }
         // The source descriptor is still non-blocking from the opener; a regular file never blocks anyway.
@@ -147,17 +161,17 @@ public enum OpenInHandoff {
             if n == 0 { break }
             guard n > 0 else {
                 if errno == EINTR { continue }
-                unlink(copy.path)
+                unlinkat(dir, name, 0)
                 return .failure(.copyFailed("read: " + String(cString: strerror(errno))))
             }
             copied += n
-            guard copied <= maxBytes else { unlink(copy.path); return .failure(.tooLarge) }
+            guard copied <= maxBytes else { unlinkat(dir, name, 0); return .failure(.tooLarge) }
             var offset = 0
             while offset < n {
                 let w = buffer.withUnsafeBytes { write(out, $0.baseAddress! + offset, n - offset) }
                 guard w >= 0 else {
                     if errno == EINTR { continue }
-                    unlink(copy.path)
+                    unlinkat(dir, name, 0)
                     return .failure(.copyFailed("write: " + String(cString: strerror(errno))))
                 }
                 offset += w
@@ -169,6 +183,86 @@ public enum OpenInHandoff {
         let quarantine = String(format: "0083;%08x;Brahma;", UInt32(Date().timeIntervalSince1970))
         _ = quarantine.withCString { fsetxattr(out, "com.apple.quarantine", $0, strlen($0), 0, 0) }
         return .success(copy)
+    }
+
+    /// G6–G9 fix round 1: vets `url` and reads its bytes from that one descriptor (nothing is re-resolved by path), for the
+    /// hand-off check (`AppModel.handoffCheck`), which scans these bytes and writes the copy from them (`writeCopy`): the
+    /// bytes checked are the bytes handed over.
+    static func readVetted(_ url: URL, kinds: Set<ArtifactKind>?, cap: Int = maxCheckedBytes) -> Result<(data: Data, ext: String), Refusal> {
+        let fd: Int32, ext: String, size: Int64
+        switch vetted(url, kinds: kinds) {
+        case .success(let opened): (fd, ext, size) = (opened.fd, opened.ext, Int64(opened.stat.st_size))
+        case .failure(let refusal): return .failure(refusal)
+        }
+        defer { close(fd) }
+        // Re-review minor: the buffer is capped at `cap` (the stat says so before anything is read; the read stops there too,
+        // should the file grow).
+        guard size <= cap else { return .failure(.tooLargeToCheck) }
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 { _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) }
+        var data = Data()
+        data.reserveCapacity(Int(size))
+        var buffer = [UInt8](repeating: 0, count: 1 << 18)
+        while true {
+            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if n == 0 { break }
+            guard n > 0 else {
+                if errno == EINTR { continue }
+                return .failure(.unreadable)
+            }
+            guard data.count + n <= cap else { return .failure(.tooLargeToCheck) }
+            data.append(contentsOf: buffer[0..<n])
+        }
+        return .success((data, ext))
+    }
+
+    /// G6–G9 fix round 1: `data` (bytes `readVetted` read and the check scanned) written as an engine-named copy in `folder`
+    /// (0700), mode 0600 and quarantined, as `prepare` writes one.
+    static func writeCopy(_ data: Data, originalName: String, ext: String, into folder: URL) -> Result<URL, Refusal> {
+        do {
+            try BrahmaPaths.ensurePrivateDirectory(folder)
+        } catch {
+            return .failure(.copyFailed("the folder couldn't be made"))
+        }
+        guard let dir = openFolder(folder) else { return .failure(.copyFailed("the folder is a link")) }
+        defer { close(dir) }
+        sweep(dir)
+        let name = copyName(for: originalName, ext: ext)
+        let copy = folder.appending(path: name)
+        let out = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard out >= 0 else { return .failure(.copyFailed(String(cString: strerror(errno)))) }
+        defer { close(out) }
+        let failed: String? = data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let w = write(out, raw.baseAddress! + offset, raw.count - offset)
+                if w < 0 {
+                    if errno == EINTR { continue }
+                    return "write: " + String(cString: strerror(errno))
+                }
+                offset += w
+            }
+            return nil
+        }
+        if let failed { unlinkat(dir, name, 0); return .failure(.copyFailed(failed)) }
+        _ = fchmod(out, 0o600)
+        let quarantine = String(format: "0083;%08x;Brahma;", UInt32(Date().timeIntervalSince1970))
+        _ = quarantine.withCString { fsetxattr(out, "com.apple.quarantine", $0, strlen($0), 0, 0) }
+        return .success(copy)
+    }
+
+    /// Removes a copy the owner declined to hand over. Re-review minor: only a regular file directly inside `folder` (the
+    /// copies' folder): the name is resolved against the folder's own descriptor (`O_NOFOLLOW`), never by path, and anything
+    /// else (another folder, a nested path, a link) is left alone.
+    public static func discard(_ copy: URL, folder: URL) {
+        let name = copy.lastPathComponent
+        guard ContainedRemoval.isComponent(name),
+              copy.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path else { return }
+        guard let dir = openFolder(folder) else { return }
+        defer { close(dir) }
+        var st = stat()
+        guard fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG else { return }
+        unlinkat(dir, name, 0)
     }
 
     /// `prepare` off the main actor, then `opener` on the main actor with the copy (never the original). The copy's URL on
@@ -195,14 +289,30 @@ public enum OpenInHandoff {
         return plain ? "\(base)-\(token).\(ext)" : "\(base)-\(token)"
     }
 
-    /// Removes copies older than `copyLifetime` (regular files only, by `unlink`, which follows nothing).
+    /// Safety audit: `folder` opened as a real directory (not a link to one: `ensurePrivateDirectory` follows an existing
+    /// link), or nil. G re-review minor: the copy is then created, swept and removed relative to this descriptor, so the
+    /// folder checked is the folder written.
+    static func openFolder(_ folder: URL) -> Int32? {
+        let dir = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        return dir >= 0 ? dir : nil
+    }
+
+    /// Removes copies older than `copyLifetime`: regular files directly in `folder`, never a subfolder. Safety audit: the
+    /// folder is opened without following a link (a linked copies folder is left alone, so day-old files where it points
+    /// stay), and each name is checked and unlinked against that descriptor (`fstatat`/`unlinkat`, no path re-resolved).
     static func sweep(_ folder: URL, now: Date = Date()) {
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
-            let path = folder.appending(path: name).path
+        guard let dir = openFolder(folder) else { return }
+        defer { close(dir) }
+        sweep(dir, now: now)
+    }
+
+    /// The sweep on the copies folder's open descriptor (names listed from it, by their bytes).
+    static func sweep(_ dir: Int32, now: Date = Date()) {
+        for name in ContainedRemoval.entryNames(dir) {
             var st = stat()
-            guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { continue }
+            guard fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFREG else { continue }
             let modified = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
-            if now.timeIntervalSince(modified) > copyLifetime { unlink(path) }
+            if now.timeIntervalSince(modified) > copyLifetime { unlinkat(dir, name, 0) }
         }
     }
 }

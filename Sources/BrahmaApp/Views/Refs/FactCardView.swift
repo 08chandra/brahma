@@ -9,6 +9,8 @@ import BrahmaAppModel
 /// none), and opens the ref.
 struct FactCardView: View {
     let answer: FactAnswer
+    /// Plan G12a: the company's gate (the answer's strings are the model's gated final text, drawn as `Shown`).
+    let gate: DisplayGate
     var timeZone: TimeZone = .current
     var compact = false
     var open: ((WorkRef) -> Void)?
@@ -16,13 +18,13 @@ struct FactCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: answer.title)
+                Text(shown: gate.line(answer.title, max: 400))
                     .font(BrahmaTheme.panelTitle)
                     .tracking(BrahmaTheme.labelTracking)
                     .foregroundStyle(BrahmaTheme.text1)
                     .lineLimit(1)
                 Spacer(minLength: BrahmaTheme.spaceS)
-                Text(verbatim: "as of " + TimeText.hm(answer.asOf, timeZone: timeZone))
+                Text(shown: Shown.engine("as of \(answer.asOf, pattern: "HH:mm", timeZone: timeZone)"))
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text2)
             }
@@ -31,7 +33,7 @@ struct FactCardView: View {
             .background(BrahmaTheme.bg3)
             .overlay(alignment: .bottom) { Hairline() }
             if answer.lines.isEmpty {
-                Text(verbatim: answer.emptyText ?? "Nothing to show.")
+                Text(shown: answer.emptyText.map { gate.line($0, max: 400) } ?? .engine("Nothing to show."))
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text2)
                     .padding(BrahmaTheme.spaceS)
@@ -39,13 +41,13 @@ struct FactCardView: View {
             } else {
                 ForEach(Array(answer.lines.enumerated()), id: \.offset) { i, line in
                     HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: line.text)
+                        Text(shown: gate.line(line.text, max: 1000))
                             .font(BrahmaTheme.body)
                             .foregroundStyle(BrahmaTheme.text0)
                             .lineLimit(compact ? 1 : 3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         ForEach(Array(line.refs.enumerated()), id: \.offset) { i, ref in
-                            RefLinkChip(label: line.refLabels.indices.contains(i) ? line.refLabels[i] : OpenedRef.kindChip(for: ref)) { open?(ref) }
+                            RefLinkChip(label: gate.line(line.refLabels.indices.contains(i) ? line.refLabels[i] : OpenedRef.kindChip(for: ref), max: 400)) { open?(ref) }
                         }
                     }
                     .tableRow(index: i, height: compact ? BrahmaTheme.denseRowHeight : BrahmaTheme.rowHeight)
@@ -60,13 +62,13 @@ struct FactCardView: View {
 
 /// A small mono chip that opens a ref (an engine label: a kind, `[2] FILE`). Never a link.
 struct RefLinkChip: View {
-    let label: String
+    let label: Shown
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Text(verbatim: label)
+                Text(shown: label)
                 Image(systemName: "arrow.up.right").font(.system(size: 7, weight: .bold))
             }
             .font(BrahmaTheme.monoTiny)
@@ -79,7 +81,7 @@ struct RefLinkChip: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel(Text(verbatim: "Open " + label))
+        .accessibilityLabel("Open ", shown: label)
     }
 }
 
@@ -88,6 +90,8 @@ struct RefLinkChip: View {
 /// agent-written and gated by the model (withheld whole when it held a value): `Text(verbatim:)` with markers.
 struct AnswerClaimsView: View {
     let claims: [Claim]
+    /// Plan G12a: the company's gate (labels and the author line drawn as `Shown`).
+    let gate: DisplayGate
     let refs: [WorkRef]
     /// The agent's per-ref notes, gated by the model (impersonation flagged, a value withholds the note).
     var refNotes: [String?] = []
@@ -105,19 +109,19 @@ struct AnswerClaimsView: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 CapsLabel("Answer")
-                Text(verbatim: "from " + by).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                Text(shown: gate.line("from " + by, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 if !verified { WarningChip(label: "Unverified") }
                 Spacer(minLength: 0)
             }
             ForEach(Array(cited.enumerated()), id: \.offset) { _, claim in
                 VStack(alignment: .leading, spacing: 3) {
-                    RefStyle.marked(claim.text).font(BrahmaTheme.bodyLarge).textSelection(.enabled)
+                    RefStyle.marked(gate.show(claim.text)).font(BrahmaTheme.bodyLarge).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     if !claim.cites.isEmpty {
                         HStack(spacing: BrahmaTheme.spaceXS) {
                             ForEach(Array(claim.cites.enumerated()), id: \.offset) { _, n in
                                 if refs.indices.contains(n - 1) {
-                                    RefLinkChip(label: "[\(n)] " + label(n - 1)) { open?(refs[n - 1]) }
+                                    RefLinkChip(label: gate.line("[\(n)] " + label(n - 1), max: 400)) { open?(refs[n - 1]) }
                                 }
                             }
                         }
@@ -129,7 +133,7 @@ struct AnswerClaimsView: View {
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.warning)
                 ForEach(Array(uncited.enumerated()), id: \.offset) { _, claim in
-                    RefStyle.marked(claim.text, color: BrahmaTheme.text1).font(BrahmaTheme.body)
+                    RefStyle.marked(gate.show(claim.text), color: BrahmaTheme.text1).font(BrahmaTheme.body)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, BrahmaTheme.spaceS)
                         .overlay(alignment: .leading) { Rectangle().fill(BrahmaTheme.warning).frame(width: 2) }
@@ -140,9 +144,9 @@ struct AnswerClaimsView: View {
                 CapsLabel("Sources")
                 ForEach(Array(refs.enumerated()), id: \.offset) { i, ref in
                     HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                        RefLinkChip(label: "[\(i + 1)] " + label(i)) { open?(ref) }
+                        RefLinkChip(label: gate.line("[\(i + 1)] " + label(i), max: 400)) { open?(ref) }
                         if refNotes.indices.contains(i), let note = refNotes[i] {
-                            RefStyle.marked(note, color: BrahmaTheme.text1).font(BrahmaTheme.body).lineLimit(2)
+                            RefStyle.marked(gate.show(note), color: BrahmaTheme.text1).font(BrahmaTheme.body).lineLimit(2)
                         }
                         Spacer(minLength: 0)
                     }

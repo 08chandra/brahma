@@ -10,9 +10,9 @@ struct ChangesTabBody: View {
 
     var body: some View {
         if let changes = model.changes {
-            if changes.selectedKey == nil || showingBoard {
-                ChangesBoardView(changes: changes) { key in
-                    changes.select(key)
+            if !changes.hasSelection || showingBoard {
+                ChangesBoardView(changes: changes, gate: model.companyGate) { key in
+                    changes.select(row: key)
                     showingBoard = false
                 }
             } else {
@@ -30,7 +30,9 @@ struct ChangesTabBody: View {
 /// (`BoardRowView`) or built from its numbers; titles and handles are `Text(verbatim:)`.
 struct ChangesBoardView: View {
     let changes: ChangesTabModel
-    let open: (String) -> Void
+    /// Plan G12a: the company's gate; each drawn string goes through it whole (a join is gated as one string).
+    let gate: DisplayGate
+    let open: (EntityID) -> Void
 
     private static let columns: (key: CGFloat, agent: CGFloat, files: CGFloat, counts: CGFloat, edited: CGFloat, check: CGFloat) =
         (62, 80, 34, 64, 56, 74)
@@ -39,12 +41,12 @@ struct ChangesBoardView: View {
     var body: some View {
         Panel(title: "Changes", padded: false, accessory: {
             if !changes.rows.isEmpty {
-                MonoChip(text: "\(changes.rows.count) \(changes.rows.count == 1 ? "WORKTREE" : "WORKTREES")", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                MonoChip(text: changes.rows.count == 1 ? Shown.engine("1 WORKTREE") : Shown.engine("\(changes.rows.count) WORKTREES"), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
             }
         }, content: {
             if changes.rows.isEmpty {
-                if let error = changes.error {
-                    RefUnavailableView(caption: "NOT SHOWN", text: error)
+                if let error = changes.gatedError {
+                    RefUnavailableView(caption: .engine("NOT SHOWN"), text: gate.line(error, max: 400))
                 } else {
                     MonoEmptyState("NO ACTIVE WORKTREES")
                 }
@@ -63,7 +65,7 @@ struct ChangesBoardView: View {
                     headerRow
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         LazyVStack(spacing: 0) {
-                            ForEach(Array(changes.rows.enumerated()), id: \.element.key) { i, row in
+                            ForEach(Array(changes.rows.enumerated()), id: \.element.id) { i, row in
                                 rowView(i, row, now: ctx.date)
                             }
                         }
@@ -97,16 +99,16 @@ struct ChangesBoardView: View {
     }
 
     private func rowView(_ i: Int, _ row: BoardRowView, now: Date) -> some View {
-        let numbers = changes.board.first { $0.key == row.key }
-        return Button { open(row.key) } label: {
+        let numbers = changes.numbers(row)
+        return Button { open(row.id) } label: {
             HStack(spacing: 0) {
-                Text(verbatim: row.key)
+                Text(shown: gate.line(row.gatedKey))
                     .font(BrahmaTheme.mono.weight(.medium))
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineLimit(1)
                     .frame(width: Self.columns.key, alignment: .leading)
                 HStack(spacing: BrahmaTheme.spaceXS) {
-                    Text(verbatim: row.title)
+                    Text(shown: gate.line(row.gatedTitle, max: 400))
                         .font(BrahmaTheme.body)
                         .foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(1)
@@ -118,10 +120,10 @@ struct ChangesBoardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 5) {
                     Circle().fill(RefStyle.tone(row.agentTone)).frame(width: 6, height: 6)
-                    Text(verbatim: row.agent).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
+                    Text(shown: gate.line(row.gatedAgent)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
                 }
                 .frame(width: Self.columns.agent, alignment: .leading)
-                Text(verbatim: numbers.map { "\($0.files)" } ?? "—")
+                Text(shown: numbers.map { Shown.engine("\($0.files)") } ?? .engine("—"))
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text1)
                     .frame(width: Self.columns.files, alignment: .trailing)
@@ -130,7 +132,7 @@ struct ChangesBoardView: View {
                 }
                 .frame(width: Self.columns.counts, alignment: .trailing)
                 // Ticks between board reloads, from the engine's newest edit time.
-                Text(verbatim: Self.edited(numbers?.lastEdit, now: now))
+                Text(shown: gate.line(Self.edited(numbers?.lastEdit, now: now)))
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text2)
                     .lineLimit(1)
@@ -139,15 +141,15 @@ struct ChangesBoardView: View {
                     .padding(.leading, 6)
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    StatusChip(label: Self.check(row.check), color: RefStyle.tone(row.checkTone), pulse: row.checkTone == .busy).fixedSize()
+                    StatusChip(label: gate.line(row.gatedCheckChip.uppercased()), color: RefStyle.tone(row.checkTone), pulse: row.checkTone == .busy).fixedSize()
                 }
                 .frame(width: Self.columns.check)
             }
         }
         .buttonStyle(.plain)
-        .tableRow(index: i, selected: changes.selectedKey == row.key)
-        .help(Text(verbatim: [row.key, row.edited, row.reviewer.map { "reviewer " + $0 }].compactMap { $0 }.joined(separator: " · ")))
-        .accessibilityLabel(Text(verbatim: "\(row.key), \(row.title), \(row.agent), \(row.stats), \(row.edited), \(row.check)"))
+        .tableRow(index: i, selected: changes.isSelected(row))
+        .help(shown: row.shownHelp(gate))
+        .accessibilityLabel(shown: row.shownAccessibilityLabel(gate))
     }
 
     /// `12 s ago` (the model's `edited` without its verb; the column says EDITED), `—` for no edits yet (the row's help and
@@ -159,8 +161,4 @@ struct ChangesBoardView: View {
     }
 
     /// The model's check chip without the word the column already says: `PASSED`, `FAILED`, `RUNNING`, `NONE`.
-    static func check(_ text: String) -> String {
-        if text == "NO CHECK" { return "NONE" }
-        return text.hasPrefix("CHECK ") ? String(text.dropFirst("CHECK ".count)) : text
-    }
 }

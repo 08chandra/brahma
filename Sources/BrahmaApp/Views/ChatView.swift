@@ -7,7 +7,7 @@ struct ChatView: View {
     /// Plan C C7a: the app (cards open in the inspector split; Reply in thread, Quote and the ref actions go through it).
     let model: AppModel
     /// The message a search hit opened: scrolled to, tinted for 2 s, then cleared.
-    @Binding var highlightedId: String?
+    @Binding var highlightedId: EntityID?
     var timeZone: TimeZone = .current
     @Environment(\.controlActiveState) private var controlActiveState
 
@@ -34,7 +34,7 @@ struct ChatView: View {
     private var conversation: some View {
         let replies = Self.replyCounts(chat.messages)
         return VStack(spacing: 0) {
-            ChatHeader(title: chat.title, count: chat.messages.count)
+            ChatHeader(title: chat.shownTitle, count: chat.messages.count)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
@@ -48,9 +48,9 @@ struct ChatView: View {
                             .frame(maxWidth: .infinity)
                         }
                         ForEach(chat.messages) { item in
-                            MessageRow(item: item, role: chat.role(of: item.senderHandle), handles: Set(chat.handles),
-                                       highlighted: item.id == highlightedId, timeZone: timeZone, model: model,
-                                       cards: chat.attachments[item.id] ?? [], replies: replies[item.id] ?? 0)
+                            MessageRow(item: item, shown: chat.shown(item, timeZone: timeZone), role: chat.role(of: item),
+                                       highlighted: item.id == highlightedId, model: model,
+                                       cards: chat.cards(for: item.message.id), replies: replies[item.message.id] ?? 0)
                                 .id(item.id)
                         }
                     }
@@ -85,7 +85,7 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BrahmaTheme.bg0)
-        .navigationTitle(Text(verbatim: chat.title))
+        .navigationTitle(shown: chat.shownTitle)
     }
 
     /// Plan C C7a: the replies of each loaded root (the thread affordance's count).
@@ -107,17 +107,17 @@ struct ChatView: View {
 
 /// 28 pt strip naming the conversation (verbatim, not uppercased: handles keep their case).
 private struct ChatHeader: View {
-    let title: String
+    let title: Shown
     let count: Int
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: title)
+            GatedText(title)
                 .font(BrahmaTheme.mono.weight(.semibold))
                 .foregroundStyle(BrahmaTheme.text0)
                 .lineLimit(1)
             Spacer()
-            CapsLabel("\(count) msgs", font: BrahmaTheme.monoTiny)
+            CapsLabel(Shown.engine("\(count) MSGS"), font: BrahmaTheme.monoTiny)
         }
         .padding(.horizontal, BrahmaTheme.spaceL)
         .frame(height: BrahmaTheme.panelHeaderHeight)
@@ -127,39 +127,35 @@ private struct ChatHeader: View {
 }
 
 private struct MessageRow: View {
+    /// Plan G12a: the company's gate as drawn.
+    private var gate: DisplayGate { model.companyGate }
     let item: ChatMessage
+    /// Plan G7: the message as drawn (`ChatModel.shown`).
+    let shown: ShownChatMessage
+    /// The sender's role, for the avatar's color only (drawn as `shown.role`).
     let role: String?
-    let handles: Set<String>
     var highlighted = false
-    var timeZone: TimeZone = .current
     /// Plan C C7a: the app, the message's attachment cards and how many replies its thread holds.
     let model: AppModel
     var cards: [AttachmentCard] = []
     var replies = 0
     @State private var hovered = false
 
-    /// "You", "Concierge" (C4c, Ruling 60: the concierge's answers are never engine text), or "@handle".
-    private var senderName: String {
-        if item.isOwner { return "You" }
-        if item.isConcierge { return "Concierge" }
-        return "@" + item.senderHandle
-    }
-
     var body: some View {
         HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
-            MonogramAvatar(monogram: String(item.senderHandle.prefix(2)).uppercased(),
+            MonogramAvatar(gatedMonogram: item.gatedMonogram,
                            color: item.isOwner ? BrahmaTheme.accent : BrahmaTheme.roleColor(role))
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(verbatim: senderName)
+                    GatedText(shown.sender)
                         .font(BrahmaTheme.bodyStrong)
                         .foregroundStyle(BrahmaTheme.text0)
                     if item.isConcierge { MonoChip(text: "CONCIERGE", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4) }
-                    if let role, !item.isOwner, !item.isConcierge {
-                        Text(verbatim: role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
+                    if let role = shown.role {
+                        GatedText(role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
                     }
-                    Text(verbatim: TimeText.hm(item.message.createdAt, timeZone: timeZone))
+                    GatedText(shown.time)
                         .font(BrahmaTheme.monoSmall)
                         .foregroundStyle(BrahmaTheme.text2)
                     // Task 10: the sender's text claims to be the owner; the owner speaks only as "You".
@@ -172,7 +168,7 @@ private struct MessageRow: View {
                         WarningChip(label: "Untrusted").help("Written by a session that read outside content.")
                     }
                     if item.message.parentId != nil {
-                        Button { RefActions.replyInThread(model: model, messageId: item.message.parentId ?? item.id) } label: {
+                        Button { RefActions.replyInThread(model: model, messageId: item.message.parentId ?? item.message.id) } label: {
                             Text(verbatim: "IN THREAD").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.accent)
                         }
                         .buttonStyle(.plain)
@@ -180,14 +176,15 @@ private struct MessageRow: View {
                     }
                     Spacer(minLength: 0)
                     if hovered && item.message.parentId == nil {
-                        Button { RefActions.replyInThread(model: model, messageId: item.id) } label: {
+                        Button { RefActions.replyInThread(model: model, messageId: item.message.id) } label: {
                             Label("Reply in thread", systemImage: "arrowshape.turn.up.left")
                         }
                         .buttonStyle(.brahma)
                         .controlSize(.small)
                     }
                 }
-                Text(Self.styled(MessageText.attributed(item.message.text, handles: handles)))
+                // Plan G7: gated whole first (`ChatModel.shown`), then styled.
+                Text(shown: Self.styled(gate.markdown(shown.attributed)))
                     .font(BrahmaTheme.bodyLarge)
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineSpacing(2)
@@ -197,14 +194,14 @@ private struct MessageRow: View {
                 if !cards.isEmpty {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                         ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
-                            AttachmentCardView(model: model, card: card, messageId: item.id)
+                            AttachmentCardView(model: model, card: card, messageId: item.message.id)
                         }
                     }
                     .padding(.top, BrahmaTheme.spaceXS)
                 }
                 if replies > 0 {
-                    Button { RefActions.replyInThread(model: model, messageId: item.id) } label: {
-                        Text(verbatim: "\(replies) \(replies == 1 ? "REPLY" : "REPLIES") · OPEN THREAD")
+                    Button { RefActions.replyInThread(model: model, messageId: item.message.id) } label: {
+                        Text(shown: replies == 1 ? .engine("1 REPLY · OPEN THREAD") : Shown.engine("\(replies) REPLIES · OPEN THREAD"))
                             .font(BrahmaTheme.monoTiny)
                             .foregroundStyle(BrahmaTheme.accent)
                     }
@@ -215,17 +212,16 @@ private struct MessageRow: View {
         .padding(.vertical, 2)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .refContextMenu(model: model, ref: WorkRef(kind: .message, id: item.id), messageId: item.id, threadRoot: item.message.parentId)
+        .refContextMenu(model: model, ref: WorkRef(kind: .message, id: item.message.id), messageId: item.message.id, threadRoot: item.message.parentId)
         .background(RoundedRectangle(cornerRadius: BrahmaTheme.radius).fill(BrahmaTheme.accent.opacity(highlighted ? 0.15 : 0)))
         .animation(BrahmaTheme.medium, value: highlighted)
     }
 
     /// D4: the model marks known @handles `.stronglyEmphasized`; display them in `accent`.
-    static func styled(_ text: AttributedString) -> AttributedString {
-        var out = text
-        for run in text.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
-            out[run.range].foregroundColor = BrahmaTheme.accent
+    /// Plan G12a: bold runs in `accent` (attributes only; `ShownMarkdown.styled` keeps the characters).
+    static func styled(_ text: ShownMarkdown) -> ShownMarkdown {
+        text.styled { out, range, attributes in
+            if attributes.inlinePresentationIntent?.contains(.stronglyEmphasized) == true { out[range].foregroundColor = BrahmaTheme.accent }
         }
-        return out
     }
 }

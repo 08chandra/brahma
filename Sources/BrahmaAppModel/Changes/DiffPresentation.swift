@@ -36,24 +36,24 @@ public enum DiffStops {
 /// One row of the changes board as the view draws it. Every string is the engine's gated final text or built here from the
 /// engine's numbers; `agent` and `title` are agent-controlled (`Text(verbatim:)`).
 public struct BoardRowView: Equatable, Identifiable, Sendable {
-    public var key: String
-    public var title: String
+    var key: String
+    var title: String
     /// `@eng-1`.
-    public var agent: String
+    var agent: String
     /// `"+120 −34 · 6 files"`.
-    public var stats: String
+    var stats: String
     /// `"edited 12 s ago"`, `"no edits yet"`.
-    public var edited: String
+    var edited: String
     /// `CHECK PASSED`, `CHECK FAILED`, `CHECK RUNNING` or `NO CHECK`.
-    public var check: String
+    var check: String
     public var checkTone: PreviewTone
     public var agentTone: PreviewTone
     /// `@qa-2` when the item has a reviewer.
-    public var reviewer: String?
+    var reviewer: String?
     /// The TAINTED chip (`warning`): the live diff carries outside content.
     public var tainted: Bool
 
-    public var id: String { key }
+    public var id: EntityID { EntityID(key) }
 
     /// C7c fix round 1 (m-6): the row's chips as the board draws them (TAINTED `warning` when the live diff carries outside content).
     public var chips: [RefChip] { tainted ? [RefChip(text: "TAINTED", tone: .warn)] : [] }
@@ -109,17 +109,17 @@ public enum BoardRows {
 /// hunks in the parsed `DiffModel` (nil for a binary, large or otherwise summarized file with no hunks to open). The index is the
 /// engine's `patchIndex` (I-1): the display path never has to equal the raw one.
 public struct ChangedFileRow: Equatable, Identifiable, Sendable {
-    public var path: String
-    public var oldPath: String?
+    var path: String
+    var oldPath: String?
     /// `A`, `M`, `D` or `R`.
-    public var status: String
+    var status: String
     /// `"+3 −0"`.
-    public var stats: String
+    var stats: String
     /// `"binary · 1.2 MB → 1.3 MB"`, `"large file · 4.1 MB, diff not shown"`, `"1,500 more lines not shown"` — the engine's words.
-    public var summary: String?
+    var summary: String?
     public var fileIndex: Int?
 
-    public var id: String { path }
+    public var id: EntityID { EntityID(path) }
 }
 
 public enum ChangesFiles {

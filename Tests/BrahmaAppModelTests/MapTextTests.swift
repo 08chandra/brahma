@@ -19,7 +19,7 @@ import BrahmaCore
         #expect(MapText.errorText(WorkError.invalid("unknown role x")) == "unknown role x")
         #expect(MapText.errorText(WorkError.forbidden("not in your company")) == "not in your company")
         #expect(MapText.errorText(WorkError.conflict("bad\u{202E}\nname")) == "bad name")
-        #expect(MapText.errorText(MapControllerError.replaying) == MapControllerError.replaying.errorDescription)
+        #expect(MapText.errorText(MapControllerError.replaying) == MapControllerError.replaying.message)
         #expect(MapText.errorText(StoreError.notFound) == StoreError.notFound.errorDescription)
     }
 

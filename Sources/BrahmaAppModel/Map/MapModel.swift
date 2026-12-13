@@ -27,27 +27,28 @@ public struct MapInputs: Equatable, Sendable {
 
 // MARK: - Agent, edges, cards
 
-/// An agent as the map draws it. Every string is `MapText.clean` output.
+/// An agent as the map draws it. Every string is `MapText.clean` output. G12b: the text is internal; the chart draws
+/// `MapModel.shownAgent`, the menus `label`.
 public struct MapAgent: Equatable, Sendable, Identifiable {
-    public var id: String
+    public var id: EntityID
     /// "@" + the cleaned handle.
-    public var handle: String
-    public var role: String
+    var handle: String
+    var role: String
     public var state: AgentState
     public var paused: Bool
-    public var team: String?
+    var team: String?
     public var department: Department
     /// The cleaned blocker line, or "" when the agent has none.
-    public var blocker: String
-    public var item: String?
+    var blocker: String
+    var item: String?
     public var trust: MapTrust?
-    public var perks: [String]
+    var perks: [String]
     public var meter: MapMeter?
 
     public init(id: String, handle: String, role: String, state: AgentState, paused: Bool = false, team: String? = nil,
                 department: Department, blocker: String = "", item: String? = nil, trust: MapTrust? = nil,
                 perks: [String] = [], meter: MapMeter? = nil) {
-        self.id = id; self.handle = handle; self.role = role; self.state = state; self.paused = paused; self.team = team
+        self.id = EntityID(id); self.handle = handle; self.role = role; self.state = state; self.paused = paused; self.team = team
         self.department = department; self.blocker = blocker; self.item = item; self.trust = trust; self.perks = perks
         self.meter = meter
     }
@@ -71,19 +72,20 @@ public enum MapEdges {
     public static func thickness(_ w: Double) -> Double { 1 + min(4, log2(1 + Swift.max(0, w))) }
 }
 
+/// G12b: the card's text is internal; the panel draws `shown(gate:)`.
 public struct MapHoverCard: Equatable, Sendable {
-    public var handle: String
-    public var role: String
-    public var stateLabel: String
-    public var blocker: String
-    public var department: String
+    var handle: String
+    var role: String
+    var stateLabel: String
+    var blocker: String
+    var department: String
     public var state: AgentState
-    public var team: String?
-    public var item: String?
-    public var manager: String?
+    var team: String?
+    var item: String?
+    var manager: String?
     public var reports: Int
     public var trust: MapTrust?
-    public var perks: [String]
+    var perks: [String]
     public var meter: MapMeter?
 
     public init(handle: String, role: String, stateLabel: String, blocker: String, department: String, state: AgentState,
@@ -96,26 +98,27 @@ public struct MapHoverCard: Equatable, Sendable {
 }
 
 public struct MapTeamMember: Equatable, Sendable, Identifiable {
-    public var id: String
-    public var handle: String
+    public var id: EntityID
+    var handle: String
     /// The member's cleaned role.
-    public var label: String
+    var label: String
     public var state: AgentState
 
-    public init(id: String, handle: String, label: String, state: AgentState) {
+    init(id: EntityID, handle: String, label: String, state: AgentState) {
         self.id = id; self.handle = handle; self.label = label; self.state = state
     }
 }
 
+/// G12b: the card's text is internal; the panel draws `shown(gate:)`.
 public struct MapTeamCard: Equatable, Sendable {
     /// "TEAM-1 · ENGINEERING".
-    public var title: String
-    public var lead: String
+    var title: String
+    var lead: String
     public var counts: StateCounts
     public var members: [MapTeamMember]
     public var vacancies: Int
 
-    public init(title: String, lead: String, counts: StateCounts, members: [MapTeamMember], vacancies: Int) {
+    init(title: String, lead: String, counts: StateCounts, members: [MapTeamMember], vacancies: Int) {
         self.title = title; self.lead = lead; self.counts = counts; self.members = members; self.vacancies = vacancies
     }
 }
@@ -128,9 +131,10 @@ public struct MapModel: Sendable {
     /// Queue and fan-out limits; `ingest` reads `maxFanout`, `step` the rest.
     public var throttle = MapThrottle.standard
 
-    public private(set) var agents: [String: MapAgent] = [:]
-    public private(set) var tree = OrgTree(nodes: ["owner": OrgNode(id: "owner", tier: .board, parentId: nil, childIds: [],
-                                                                     depth: 0)], order: ["owner"])
+    public private(set) var agents: [EntityID: MapAgent] = [:]
+    public private(set) var tree = OrgTree(nodes: [OrgTree.boardId: OrgNode(id: OrgTree.boardId, tier: .board, parentId: nil,
+                                                                             childIds: [], depth: 0)],
+                                           order: [OrgTree.boardId])
     public private(set) var groups: [MapGroup] = []
     public private(set) var meetings: [Meeting] = []
     public private(set) var vacancies: [Vacancy] = []
@@ -146,6 +150,9 @@ public struct MapModel: Sendable {
     var queue = QueueState()
 
     private var raw: [String: Agent] = [:]
+    /// G7b: the snapshot's text as it arrived (before `MapText.clean`), so a drawn field is withheld when its raw source holds a
+    /// value even where cleaning cut or joined it (`shownAgent`, `shownVacancy`, `shownMeetingTitle`). Never drawn.
+    private var rawText = RawText()
     private var roleKinds: [String: RoleKind] = [:]
     private var reportIds: [String: [String]] = [:]
     private var trustLabels: [String: String] = [:]
@@ -186,19 +193,22 @@ public struct MapModel: Sendable {
         roleKinds = kinds
         raw = newRaw
 
-        var mapped: [String: MapAgent] = [:]
+        var mapped: [EntityID: MapAgent] = [:]
         mapped.reserveCapacity(newRaw.count)
         var trust: [String: String] = [:]
         for (id, a) in newRaw {
             let m = Self.makeAgent(a, kinds: kinds, item: inputs.currentItems[id], blocker: inputs.blockers[id],
                                    people: inputs.people)
-            mapped[id] = m
+            mapped[m.id] = m
             if let t = m.trust { trust[id] = t.label }
         }
         agents = mapped
         trustLabels = trust
+        rawText = RawText(items: inputs.currentItems, blockers: inputs.blockers, people: inputs.people,
+                          vacancies: Dictionary(inputs.vacancies.map { ($0.cleaned().id, $0) }, uniquingKeysWith: { first, _ in first }),
+                          meetings: Dictionary(inputs.meetings.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }))
 
-        var seen = Set<String>()
+        var seen = Set<EntityID>()
         vacancies = inputs.vacancies.map { $0.cleaned() }.filter { seen.insert($0.id).inserted }
         dotted = inputs.dotted.map { var d = $0; d.itemKey = MapText.clean(d.itemKey, max: 40); return d }
         meetings = inputs.meetings.compactMap { m in
@@ -277,14 +287,15 @@ public struct MapModel: Sendable {
     private mutating func diff(old: [String: Agent], oldTrust: [String: String], oldMeetings: [Meeting], now: TimeInterval) {
         for id in raw.keys.sorted() {
             let new = raw[id]!
-            guard let was = old[id] else { emit(.hire, from: .agent(id), now: now); continue }
+            let agent = MapEndpoint.agent(EntityID(id))
+            guard let was = old[id] else { emit(.hire, from: agent, now: now); continue }
             if was.state != new.state {
-                if new.state == .killed { emit(.leave, from: .agent(id), now: now) }
-                else { emit(.stateChange(from: was.state, to: new.state), from: .agent(id), now: now) }
+                if new.state == .killed { emit(.leave, from: agent, now: now) }
+                else { emit(.stateChange(from: was.state, to: new.state), from: agent, now: now) }
             }
-            if was.managerId != new.managerId || was.team != new.team { emit(.reorg, from: .agent(id), now: now) }
+            if was.managerId != new.managerId || was.team != new.team { emit(.reorg, from: agent, now: now) }
             if let from = oldTrust[id], let to = trustLabels[id], from != to {
-                emit(.promotion(from: from, to: to), from: .agent(id), now: now)
+                emit(.promotion(from: from, to: to), from: agent, now: now)
             }
         }
         let oldIds = Set(oldMeetings.map(\.id)), newIds = Set(meetings.map(\.id))
@@ -339,9 +350,10 @@ public struct MapModel: Sendable {
     }
 
     private func endpoint(_ id: String) -> MapEndpoint? {
-        if id == "owner" { return .owner }
+        if id == OrgTree.boardText { return .owner }
         if id == "system" { return nil }
-        return agents[id] != nil ? .agent(id) : nil
+        let agent = EntityID(id)
+        return agents[agent] != nil ? .agent(agent) : nil
     }
 
     private mutating func ingestMessage(_ f: MessageFlow, now: TimeInterval) {
@@ -356,14 +368,14 @@ public struct MapModel: Sendable {
         for r in recipients { bump(EdgeKey(sender, r), now: now) }
         for r in recipients.prefix(throttle.maxFanout) { emit(.message, from: sender, to: r, now: now) }
         if recipients.isEmpty {
-            emit(.broadcast, from: teamLead(f.team).map { .agent($0) } ?? sender, now: now)
+            emit(.broadcast, from: teamLead(f.team).map { .agent(EntityID($0)) } ?? sender, now: now)
         } else if recipients.count > throttle.maxFanout {
             emit(.broadcast, from: sender, now: now)
         }
     }
 
     private func teamLead(_ team: String?) -> String? {
-        guard let team, let id = groups.first(where: { $0.id == "team:\(team)" })?.leadId,
+        guard let team, let id = groups.first(where: { $0.id.raw == "team:\(team)" })?.leadId,
               let lead = raw[id], lead.state != .killed else { return nil }
         return id
     }
@@ -425,6 +437,73 @@ public struct MapModel: Sendable {
         return result.sorted { ($0.key.a, $0.key.b) < ($1.key.a, $1.key.b) }
     }
 
+    // MARK: Gated text (G7b)
+
+    struct RawText: Sendable {
+        var items: [String: String] = [:]
+        var blockers: [String: String] = [:]
+        var people = MapPeople.empty
+        var vacancies: [EntityID: Vacancy] = [:]
+        var meetings: [EntityID: String] = [:]
+    }
+
+    /// G7b (Ruling G-R7b): an agent's card text as SpriteKit draws it, through `gate` (the controller's observed gate). Each
+    /// field is withheld when the drawn (cleaned) text or its raw source holds a value.
+    public func shownAgent(_ id: EntityID, gate: DisplayGate) -> ShownMapAgent? {
+        guard let a = agents[id] else { return nil }
+        let key = id.raw
+        let r = raw[key], people = rawText.people
+        let rawPerks = people.perks[key] ?? []
+        return ShownMapAgent(
+            id: id, state: a.state, paused: a.paused,
+            handle: gate.mapLine(a.handle, raw: [r?.name]), role: gate.mapLine(a.role, raw: [r?.role]),
+            item: a.item.map { gate.mapLine($0, raw: [rawText.items[key]]) },
+            trust: a.trust.map { ShownMapAgent.Trust(label: gate.mapLine($0.label, raw: [people.trust[key]?.label]), tier: $0.tier) },
+            perks: a.perks.map { gate.mapLine($0, raw: rawPerks) }, meterFraction: a.meter?.fraction)
+    }
+
+    /// G7b: an open seat's card text: `OPEN · <ROLE TITLE>` (withheld when the title, raw or cleaned, holds a value in any
+    /// case) and the note (nil when empty).
+    public func shownVacancy(_ v: Vacancy, gate: DisplayGate) -> ShownMapVacancy {
+        let source = rawText.vacancies[v.id]
+        let title = gate.holds(v.roleTitle) || gate.holds(v.roleTitle.uppercased())
+            ? Shown.withheldLine : gate.mapLine(("OPEN · " + v.roleTitle).uppercased(), raw: [source?.roleTitle, source?.roleTitle.uppercased()])
+        return ShownMapVacancy(title: title, note: v.note.isEmpty ? nil : gate.mapLine(v.note, raw: [source?.note]))
+    }
+
+    /// G7b: a meeting hull's title.
+    public func shownMeetingTitle(_ m: Meeting, gate: DisplayGate) -> Shown {
+        gate.mapLine(m.title, raw: [rawText.meetings[m.id]])
+    }
+
+    /// G7b: a team band's label: the team card's title (the team uppercased, so the raw team is checked as written and
+    /// uppercased), or the department's engine title.
+    public func shownBandTitle(managerId: EntityID, department: Department, gate: DisplayGate) -> Shown {
+        guard let card = teamCard(managerId: managerId) else { return gate.line(department.title) }
+        let team = raw[managerId.raw]?.team
+        return gate.mapLine(card.title, raw: [team, team?.uppercased()])
+    }
+
+    /// G12b: a team band's department: its team group's, else the manager's own, else engineering.
+    public func bandDepartment(managerId: EntityID) -> Department {
+        let agent = agents[managerId]
+        return groups.first { $0.id.raw == "team:" + (agent?.team ?? "") }?.department ?? agent?.department ?? .engineering
+    }
+
+    // MARK: Labels (G12b)
+
+    /// G12b: the living agents by handle (then id): the header's follow menu.
+    public func livingLabels() -> [MapAgentLabel] {
+        agents.values.filter { $0.state != .killed }.sorted { ($0.handle, $0.id) < ($1.handle, $1.id) }.map(\.label)
+    }
+
+    /// G12b: a find row, `@handle · role` through `gate`; nil for an agent not on the map, or when the row holds a stored
+    /// value (the find is no oracle for a value's characters).
+    public func shownSearchRow(_ id: EntityID, gate: DisplayGate) -> Shown? {
+        guard let a = agents[id], !gate.holds(a.handle + " · " + a.role) else { return nil }
+        return gate.line("\(a.handle) · \(a.role)")
+    }
+
     // MARK: Cards
 
     /// A paused agent that is not killed renders like a sleeping one.
@@ -434,29 +513,50 @@ public struct MapModel: Sendable {
 
     private static func displayState(_ a: Agent) -> AgentState { displayState(a.state, paused: a.paused) }
 
-    public func hoverCard(agentId: String) -> MapHoverCard? {
-        guard let a = agents[agentId], let r = raw[agentId] else { return nil }
-        let managerId = tree.nodes[agentId] != nil ? tree.nodes[agentId]?.parentId : r.managerId
+    public func hoverCard(agentId: EntityID) -> MapHoverCard? {
+        guard let a = agents[agentId], let r = raw[agentId.raw] else { return nil }
+        let managerId = tree.nodes[agentId] != nil ? tree.nodes[agentId]?.parentId : r.managerId.map(EntityID.init)
         return MapHoverCard(handle: a.handle, role: a.role, stateLabel: AgentBadge.label(r), blocker: a.blocker,
                             department: a.department.title, state: Self.displayState(a.state, paused: a.paused), team: a.team, item: a.item,
-                            manager: managerId.flatMap { agents[$0]?.handle }, reports: reportIds[agentId]?.count ?? 0,
+                            manager: managerId.flatMap { agents[$0]?.handle }, reports: reportIds[agentId.raw]?.count ?? 0,
                             trust: a.trust, perks: a.perks, meter: a.meter)
     }
 
     /// The card of a team band, keyed by the band's manager. Members are the manager's active direct reports.
-    public func teamCard(managerId: String) -> MapTeamCard? {
-        guard let lead = agents[managerId], let manager = raw[managerId],
+    public func teamCard(managerId: EntityID) -> MapTeamCard? {
+        guard let lead = agents[managerId], let manager = raw[managerId.raw],
               let label = tree.teamLabel(managerId, agents: raw) else { return nil }
-        let department = groups.first { $0.id == "team:\(manager.team ?? "")" }?.department ?? lead.department
-        let members = (reportIds[managerId] ?? []).compactMap { agents[$0] }
+        let department = groups.first { $0.id.raw == "team:\(manager.team ?? "")" }?.department ?? lead.department
+        let members = (reportIds[managerId.raw] ?? []).compactMap { agents[EntityID($0)] }
         // A generated team is already "TEAM-1"; a named one ("core") gets the prefix.
         let name = label.hasPrefix("TEAM") ? label : "TEAM-" + label
         return MapTeamCard(title: name + " · " + department.title, lead: lead.handle,
-                           counts: StateCounts(members.compactMap { raw[$0.id] }.map { var a = $0; a.state = Self.displayState(a); return a }),
+                           counts: StateCounts(members.compactMap { raw[$0.id.raw] }.map { var a = $0; a.state = Self.displayState(a); return a }),
                            members: members.map {
                                MapTeamMember(id: $0.id, handle: $0.handle, label: $0.role,
                                              state: Self.displayState($0.state, paused: $0.paused))
                            },
                            vacancies: vacancies.filter { $0.managerId == managerId }.count)
     }
+}
+
+// MARK: - Labels (G12b)
+
+/// An agent's handle and role as a menu holds them: identity, and text drawn only through a gate.
+public struct MapAgentLabel: Equatable, Sendable, Identifiable {
+    public let id: EntityID
+    /// "@" + the cleaned handle.
+    let handle: String
+    let role: String
+
+    /// The handle as drawn.
+    public func shownHandle(_ gate: DisplayGate) -> Shown { gate.line(handle) }
+}
+
+extension MapAgent {
+    /// G12b: the agent's handle and role for a menu.
+    public var label: MapAgentLabel { MapAgentLabel(id: id, handle: handle, role: role) }
+
+    /// G12b: the handle as drawn.
+    public func shownHandle(_ gate: DisplayGate) -> Shown { gate.line(handle) }
 }

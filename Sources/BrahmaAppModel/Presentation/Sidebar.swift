@@ -23,13 +23,27 @@ public enum SidebarItem: Hashable, Sendable {
     case dm(handle: String)
 }
 
+/// A sidebar conversation row, raw (Plan G7: its title is internal; a view draws `shown(gate:)`).
 public struct SidebarRow: Equatable, Identifiable, Sendable {
     public var item: SidebarItem
-    public var title: String
+    var title: String
     public var unread: Int
     public var id: SidebarItem { item }
 
-    public init(item: SidebarItem, title: String, unread: Int) {
+    /// Plan G7: the row as drawn: the glyph (`#`, `@` or none: engine), the name (a channel slug or DM name, gated whole
+    /// with its glyph) and the accessibility label.
+    public func shown(gate: DisplayGate) -> ShownSidebarRow {
+        let glyph: Shown = title.hasPrefix("#") ? .engine("#") : title.hasPrefix("@") ? .engine("@") : .engine("")
+        let name: Shown
+        if gate.holds(title) {
+            name = .withheldLine
+        } else {
+            name = gate.line(title.hasPrefix("#") || title.hasPrefix("@") ? String(title.dropFirst()) : title)
+        }
+        return ShownSidebarRow(item: item, glyph: glyph, name: name, label: gate.line(title), unread: unread)
+    }
+
+    init(item: SidebarItem, title: String, unread: Int) {
         self.item = item
         self.title = title
         self.unread = unread
@@ -60,4 +74,15 @@ public struct SidebarSections: Equatable, Sendable {
             }
         }
     }
+}
+
+/// Plan G7: a sidebar conversation row as drawn.
+public struct ShownSidebarRow: Equatable, Identifiable, Sendable {
+    public var item: SidebarItem
+    public var glyph: Shown
+    public var name: Shown
+    /// The accessibility label (the title whole, gated).
+    public var label: Shown
+    public var unread: Int
+    public var id: SidebarItem { item }
 }

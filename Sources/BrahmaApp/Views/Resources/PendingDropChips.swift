@@ -13,11 +13,14 @@ struct PendingDropChips: View {
             HStack(spacing: BrahmaTheme.spaceS) {
                 ScopeMenu(model: model)
                 if model.showsAdvisory {
-                    WarningChip(label: "Advisory").help(Text(verbatim: ResourceDropModel.advisoryText))
+                    WarningChip(label: "Advisory").help(shown: ResourceDropModel.shownAdvisoryText)
                 }
                 Spacer(minLength: 0)
             }
-            ForEach(model.pending) { drop in PendingDropRow(model: model, drop: drop) }
+            // Plan G8: drawn through the observed gate.
+            ForEach(Array(zip(model.pending, model.shownPending)), id: \.0.id) { drop, shown in
+                PendingDropRow(model: model, drop: drop, shown: shown)
+            }
         }
     }
 }
@@ -25,19 +28,20 @@ struct PendingDropChips: View {
 private struct PendingDropRow: View {
     let model: ResourceDropModel
     let drop: PendingDrop
+    let shown: ShownPendingDrop
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                StatusChip(label: drop.kindLabel, color: BrahmaTheme.text1)
-                Text(verbatim: drop.name)
+                StatusChip(label: shown.kindLabel, color: BrahmaTheme.text1)
+                GatedText(shown.name)
                     .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                     .lineLimit(1).truncationMode(.middle)
-                if !drop.sizeText.isEmpty {
-                    Text(verbatim: drop.sizeText).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                if let size = shown.sizeText {
+                    GatedText(size).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 }
-                if let skipped = drop.skippedNote {
-                    MonoChip(text: skipped, color: BrahmaTheme.text1).help(Text(verbatim: drop.plan.skipped.joined(separator: "\n")))
+                if let skipped = shown.skippedNote {
+                    MonoChip(text: skipped, color: BrahmaTheme.text1).help(shown: shown.skippedHelp)
                 }
                 switch drop.secretChoice {
                 case .uploadRedacted: WarningChip(label: "Redacted")
@@ -51,9 +55,9 @@ private struct PendingDropRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("Remove")
-                .accessibilityLabel(Text(verbatim: "Remove \(drop.name)"))
+                .accessibilityLabel(shown: shown.removeLabel)
             }
-            TrustChipView(chip: drop.chip) { model.setTrust(drop.id, drop.chip.actionChoice) }
+            TrustChipView(chip: drop.chip, tooltip: shown.trustTooltip) { model.setTrust(drop.id, drop.chip.actionChoice) }
         }
         .padding(.vertical, 2)
     }
@@ -62,26 +66,22 @@ private struct PendingDropRow: View {
 /// `EXTERNAL · agents read it as untrusted data; … · [I vouch for this file]` or `FROM YOU · [Mark untrusted]`.
 struct TrustChipView: View {
     let chip: TrustChip
+    /// Plan G8: the tooltip as drawn (`ResourceDropModel.shownTooltip`, `ShownResourceRow.trustTooltip`).
+    let tooltip: Shown
     var action: (() -> Void)?
 
     var body: some View {
-        let parts = chip.text.components(separatedBy: " · ")
         HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-            StatusChip(label: parts[0], color: chip.isExternal ? BrahmaTheme.warning : BrahmaTheme.success)
-                .help(Text(verbatim: Self.tooltip(chip)))
-            if parts.count > 1 {
-                Text(verbatim: parts.dropFirst().joined(separator: " · "))
+            StatusChip(label: chip.shownLabel, color: chip.isExternal ? BrahmaTheme.warning : BrahmaTheme.success)
+                .help(shown: tooltip)
+            if let detail = chip.shownDetail {
+                Text(shown: detail)
                     .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let action { Button(chip.action, action: action).buttonStyle(.brahma) }
+            if let action { Button(shown: chip.shownAction, action: action).buttonStyle(.brahma) }
         }
         .accessibilityElement(children: .combine)
-    }
-
-    static func tooltip(_ chip: TrustChip) -> String {
-        if case .external(let reason) = chip { return chip.text + " (" + reason + ")" }
-        return chip.text
     }
 }
 
@@ -90,22 +90,22 @@ private struct ScopeMenu: View {
     let model: ResourceDropModel
 
     var body: some View {
-        let teams = model.teamChoices, itemKeys = model.itemChoices
+        let teams = model.teamScopes, itemKeys = model.itemScopes
         Menu {
             Button("This conversation's default") { set(.contextDefault, future: false) }
             Button("Company") { set(.company, future: false) }
             if !teams.isEmpty {
-                Section("Team") { ForEach(teams, id: \.self) { t in Button { set(.team(t), future: false) } label: { Text(verbatim: t) } } }
+                Section("Team") { ForEach(teams, id: \.self) { t in Button { set(t, future: false) } label: { Text(shown: model.shownChoice(t)) } } }
             }
             if !itemKeys.isEmpty {
-                Section("Item") { ForEach(itemKeys, id: \.self) { k in Button { set(.item(k), future: false) } label: { Text(verbatim: k) } } }
+                Section("Item") { ForEach(itemKeys, id: \.self) { k in Button { set(k, future: false) } label: { Text(shown: model.shownChoice(k)) } } }
             }
             if isItemScope {
                 Toggle("And future holders", isOn: Binding(get: { model.futureHolders },
                                                            set: { set(model.scope, future: $0) }))
             }
         } label: {
-            MonoChip(text: (model.scopeLabel.isEmpty ? "SCOPE · …" : model.scopeLabel).uppercased(), color: BrahmaTheme.text0)
+            MonoChip(text: model.shownScopeLabel, color: BrahmaTheme.text0)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

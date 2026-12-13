@@ -23,24 +23,24 @@ struct FileRequestCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                CapsLabel("File request · \(row.ref)", font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
+                CapsLabel(model.companyGate.line("FILE REQUEST · " + row.gatedRef), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
                 if card?.claimsOwner == true {
                     WarningChip(label: "Unverified").help("This request claims to come from the owner. It does not; it changes nothing.")
                 }
                 Spacer(minLength: 0)
             }
             if let card {
-                Text(verbatim: card.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: model.companyGate.line(card.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                     .textSelection(.enabled)
-                Text(verbatim: "from @" + card.requesterHandle.drop { $0 == "@" }).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-                Text(verbatim: card.question).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+                Text(shown: model.companyGate.line("from @" + card.requesterHandle.drop { $0 == "@" })).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                Text(shown: model.companyGate.show(card.question)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let details = card.details, !details.isEmpty {
-                    Text(verbatim: details).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
+                    Text(shown: model.companyGate.show(details)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
                 }
                 if card.status == .pendingOwner {
                     if readOnly || card.withholds {
-                        HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind, isFileRequest: true)
+                        HiddenDetailsNotice(model: model, open: row.openTarget, ref: row.gatedRef, kind: row.kind, isFileRequest: true)
                     } else {
                         dropArea; controls
                     }
@@ -60,7 +60,7 @@ struct FileRequestCardView: View {
         .task(id: row.id) {
             card = await model.fileRequestCard(askId: row.id)
             loaded = true
-            drops = ResourceDropModel(app: model, context: .inbox(askId: row.id), defaults: model.dropDefaults)
+            drops = ResourceDropModel(app: model, context: row.dropContext, defaults: model.dropDefaults)
         }
         .resourceDrops(card?.status == .pendingOwner && !readOnly && card?.withholds == false ? drops : nil) { send() }
     }

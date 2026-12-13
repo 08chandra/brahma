@@ -5,56 +5,60 @@ import BrahmaAppModel
 /// Company › Settings › MODELS (Plan X1 Task 18): the route table (scope, class, provider/model) with a form that sets a route
 /// as `brahma company models` / `brahma agent model` do (setting one queues its probe), and the probe results per model with
 /// each step's score. Provider keys are entered only through the secret sheet (SECRETS, linked here); no key is ever shown.
-/// Every string shown is `BillingModel`'s, gated against the company's stored values.
+/// Plan G over X1: every string drawn is one of `BillingModel`'s projections, through the company's observed gate.
 struct ModelsPanel: View {
     let billing: BillingModel
+    let gate: DisplayGate
     /// Scrolls Company › Settings to SECRETS.
     let showSecrets: () -> Void
     @State private var scope: RouteScope = .company
-    @State private var subject = ""
+    /// X1-52: the role or agent picker's tag (the raw role or agent id, never drawn).
+    @State private var subject: EntityID?
     @State private var modelClass: ModelClass = .deep
     @State private var target = ""
 
     var body: some View {
+        let routeRows = billing.routeRows(gate)
+        let probeRows = billing.probeRows(gate)
         Panel(title: "Models", padded: false, accessory: {
             Button { showSecrets() } label: { Label("Provider keys in Secrets", systemImage: "key") }.buttonStyle(.brahma)
         }, content: {
             VStack(alignment: .leading, spacing: 0) {
                 routeHeader
                 Hairline()
-                if billing.routeRows.isEmpty {
+                if routeRows.isEmpty {
                     MonoEmptyState("No routes", detail: "Every class runs on the runtime default.").frame(height: 64)
                 }
-                ForEach(Array(billing.routeRows.enumerated()), id: \.element.id) { index, row in
+                ForEach(Array(routeRows.enumerated()), id: \.element.id) { index, row in
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: row.scope).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-                            .lineLimit(1).frame(width: 140, alignment: .leading).help(row.scope)
-                        Text(verbatim: row.modelClass).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).frame(width: 80, alignment: .leading)
-                        Text(verbatim: row.target).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
-                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(row.target)
+                        GatedText(row.scope).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                            .lineLimit(1).frame(width: 140, alignment: .leading).help(shown: row.scope)
+                        GatedText(row.modelClass).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).frame(width: 80, alignment: .leading)
+                        GatedText(row.target).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(shown: row.target)
                         Button("Remove") { Task { await billing.clearRoute(row) } }.buttonStyle(.brahma).frame(width: 64, alignment: .trailing)
                     }
                     .tableRow(index: index)
                 }
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Segmented(options: RouteScope.allCases.map { ($0, $0.rawValue) }, selection: scope, label: "Route scope") {
-                            scope = $0; subject = ""
+                        Segmented(options: RouteScope.allCases.map { ($0, $0.shownTitle) as (RouteScope, Shown) }, selection: scope, label: "Route scope") {
+                            scope = $0; subject = nil
                         }
                         if scope == .role {
                             Picker("Role", selection: $subject) {
-                                Text(verbatim: "Role…").tag("")
-                                ForEach(billing.roleChoices, id: \.id) { Text(verbatim: $0.label).tag($0.id) }   // X1-52: the raw role, the gated label
+                                Text(verbatim: "Role…").tag(EntityID?.none)
+                                ForEach(billing.roleChoices(gate)) { Text(shown: $0.shown).tag(Optional($0.id)) }   // X1-52: the raw role, the gated label
                             }
                             .labelsHidden().frame(width: 140)
                         } else if scope == .agent {
                             Picker("Agent", selection: $subject) {
-                                Text(verbatim: "Agent…").tag("")
-                                ForEach(billing.agentChoices, id: \.id) { Text(verbatim: $0.label).tag($0.id) }
+                                Text(verbatim: "Agent…").tag(EntityID?.none)
+                                ForEach(billing.agentChoices(gate)) { Text(shown: $0.shown).tag(Optional($0.id)) }
                             }
                             .labelsHidden().frame(width: 140)
                         }
-                        Segmented(options: ModelClass.allCases.map { ($0, $0.rawValue) }, selection: modelClass, label: "Model class") { modelClass = $0 }
+                        Segmented(options: ModelClass.allCases.map { ($0, $0.shownTitle) as (ModelClass, Shown) }, selection: modelClass, label: "Model class") { modelClass = $0 }
                     }
                     HStack(spacing: BrahmaTheme.spaceS) {
                         TextField("Provider and model", text: $target, prompt: Text(verbatim: "anthropic/claude-sonnet-5-5")).brahmaField().font(BrahmaTheme.mono)
@@ -62,36 +66,36 @@ struct ModelsPanel: View {
                             let (sc, su, c, t) = (scope, subject, modelClass, target)
                             Task {
                                 await billing.setRoute(scope: sc, subject: su, modelClass: c, target: t)
-                                if billing.error(.models) == nil { target = "" }
+                                if !billing.hasError(.models) { target = "" }
                             }
                         }
                         .buttonStyle(.brahmaPrimary)
-                        .disabled(target.trimmingCharacters(in: .whitespaces).isEmpty || (scope != .company && subject.isEmpty))
+                        .disabled(target.trimmingCharacters(in: .whitespaces).isEmpty || (scope != .company && subject == nil))
                     }
                     Text(verbatim: "An agent's route wins over its role's, which wins over the company's. The model must have a price; setting a route queues a capability probe.")
                         .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
-                    SettingsErrorLine(error: billing.error(.models))
+                    SettingsErrorLine(error: billing.shownError(.models, gate: gate))
                 }
                 .padding(BrahmaTheme.panelPadding)
                 Hairline()
                 probeHeader
                 Hairline()
-                if billing.probeRows.isEmpty {
+                if probeRows.isEmpty {
                     MonoEmptyState("No probes yet").frame(height: 56)
                 }
-                ForEach(Array(billing.probeRows.enumerated()), id: \.element.id) { index, row in
+                ForEach(Array(probeRows.enumerated()), id: \.element.id) { index, row in
                     HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: row.target).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
-                            .lineLimit(1).truncationMode(.middle).frame(width: 220, alignment: .leading).help(row.target)
-                        StatusChip(label: row.level, color: levelColor(row.level)).frame(width: 100, alignment: .leading)
+                        GatedText(row.target).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                            .lineLimit(1).truncationMode(.middle).frame(width: 220, alignment: .leading).help(shown: row.target)
+                        StatusChip(label: row.levelLabel, color: levelColor(row.level)).frame(width: 100, alignment: .leading)
                         HStack(spacing: BrahmaTheme.spaceXS) {
                             ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
                                 MonoChip(text: step.text, color: step.passed ? BrahmaTheme.text1 : BrahmaTheme.danger)
-                                    .help(step.detail)
+                                    .help(shown: step.detail)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(verbatim: row.date).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).frame(width: 90, alignment: .trailing)
+                        GatedText(row.date).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).frame(width: 90, alignment: .trailing)
                     }
                     .tableRow(index: index)
                 }
@@ -99,11 +103,11 @@ struct ModelsPanel: View {
         })
     }
 
-    private func levelColor(_ level: String) -> Color {
+    private func levelColor(_ level: ModelProbeLevel) -> Color {
         switch level {
-        case ModelProbeLevel.agent.rawValue: BrahmaTheme.ready
-        case ModelProbeLevel.textOnly.rawValue: BrahmaTheme.warning
-        default: BrahmaTheme.danger
+        case .agent: BrahmaTheme.ready
+        case .textOnly: BrahmaTheme.warning
+        case .unavailable: BrahmaTheme.danger
         }
     }
 

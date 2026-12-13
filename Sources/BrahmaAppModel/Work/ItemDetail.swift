@@ -2,36 +2,37 @@ import Foundation
 import BrahmaCore
 
 /// What the backlog inspector shows besides the item's own fields: its newest events, what it waits for, and where its work lives.
+/// Plan G6: its text is internal (raw); a view draws `ShownItemDetail` (`AppModel.itemCard`).
 public struct ItemDetail: Equatable, Sendable {
-    public struct EventLine: Equatable, Sendable, Identifiable {
-        public var id: Int64
-        public var time: Date
-        public var actor: String
-        public var kind: String
-        public var text: String
+    struct EventLine: Equatable, Sendable, Identifiable {
+        var id: Int64
+        var time: Date
+        var actor: String
+        var kind: String
+        var text: String
     }
 
-    public struct Dependency: Equatable, Sendable, Identifiable {
-        public var key: String
-        public var title: String
-        public var status: WorkItemStatus
-        public var id: String { key }
+    struct Dependency: Equatable, Sendable, Identifiable {
+        var key: String
+        var title: String
+        var status: WorkItemStatus
+        var id: String { key }
     }
 
     /// The inspector shows this many events, newest first.
     public static let eventLimit = 20
 
-    public var key: String
-    public var events: [EventLine] = []
-    public var dependencies: [Dependency] = []
+    var key: String
+    var events: [EventLine] = []
+    var dependencies: [Dependency] = []
     /// The mono tail of the newest check run's output, nil when there is none.
-    public var checkTail: String?
+    var checkTail: String?
     /// "item/<KEY>" while the item has a branch or a lease.
-    public var branch: String?
-    public var worktree: String?
-    public var parentKey: String?
+    var branch: String?
+    var worktree: String?
+    var parentKey: String?
 
-    public static func load(store: Store, item: WorkItem, handles: [String: String], workspace: String) throws -> ItemDetail {
+    static func load(store: Store, item: WorkItem, handles: [String: String], workspace: String) throws -> ItemDetail {
         var d = ItemDetail(key: item.key)
         let events = try store.itemEvents(itemId: item.id, limit: eventLimit)
         d.events = events.reversed().compactMap { e in
@@ -58,25 +59,13 @@ public struct ItemDetail: Equatable, Sendable {
 }
 
 extension AppModel {
-    /// The inspector's extra detail for an item, read off the main actor. Task 10 fix round 2 (Ruling 5): the "Waits for"
-    /// titles go through the inspector header's gate (`gatedItemTitle`): withheld when one holds a stored value, every one
-    /// withheld when the values can't be read.
+    /// The inspector's extra detail for an item, read off the main actor, raw. Task 10 fix round 2 (Ruling 5) under Plan G:
+    /// the "Waits for" titles are drawn through the company's gate with the card (`ShownRows.itemDetail`): withheld when one
+    /// holds a stored value, every one withheld when the values can't be read.
     public func itemDetail(key: String) async -> ItemDetail? {
         guard let item = item(key: key) else { return nil }
         let store = self.store, handles = self.handles, workspace = work.workspace
-        let loading = Task.detached { () throws -> ItemDetail in
-            try ItemDetail.load(store: store, item: item, handles: handles, workspace: workspace)
-        }
-        guard var detail = try? await loading.value else { return nil }
-        if !detail.dependencies.isEmpty {
-            let gate = await cardGate()
-            detail.dependencies = detail.dependencies.map { dep in
-                var dep = dep
-                dep.title = gate?.final(dep.title, max: SafeTitle.max) ?? RefBodies.withheldLine
-                return dep
-            }
-        }
-        return detail
+        return try? await Task.detached { try ItemDetail.load(store: store, item: item, handles: handles, workspace: workspace) }.value
     }
 
     /// The company's own auto-merge toggle (off by default; turning it off revokes). Never goes through `updateCompany`.

@@ -591,10 +591,13 @@ public enum SecretGate {
         return Store.flat(redacted, max: 200)
     }
 
-    /// White space, controls, and the format characters `Store.clean` removes or a renderer may not show.
+    /// White space, controls, and the format characters `Store.clean` removes or a renderer may not show. Ruling G-R13: every
+    /// Unicode default-ignorable code point too (U+034F, the variation selectors U+FE00–FE0F and U+E0100–E01EF, the Hangul
+    /// fillers U+115F/1160/3164, the Mongolian selectors U+180B–180D, …): a renderer draws none of them.
     static func isInvisible(_ s: Unicode.Scalar) -> Bool {
         CharacterSet.whitespacesAndNewlines.contains(s) || CharacterSet.controlCharacters.contains(s)
-            || s.properties.generalCategory == .format || s.value == 0x2028 || s.value == 0x2029
+            || s.properties.generalCategory == .format || s.properties.isDefaultIgnorableCodePoint
+            || s.value == 0x2028 || s.value == 0x2029
     }
 
     static func refusal(_ canonical: String, _ finding: ScanFinding, knownValues: [(name: String, value: String)]) -> WorkError {

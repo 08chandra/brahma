@@ -73,7 +73,7 @@ private func toolbox(litestream: Bool) throws -> BackupTools {
     @Test func walToggleDisabledWithoutLitestream() async throws {
         let (model, store, _) = try make(litestream: false)
         #expect(model.walToggleDisabled)
-        #expect(model.walNote == "Install litestream to enable")
+        #expect(model.walNote?.text == "Install litestream to enable")
         await model.setWAL(enabled: true, replica: try tempDir().path)
         #expect(!model.walEnabled && model.error != nil)
         #expect(try store.walShipping() == nil)

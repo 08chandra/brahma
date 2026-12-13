@@ -9,7 +9,7 @@ public enum SafeMarkdownError: Error, Equatable, Sendable {
 }
 
 extension SafeMarkdownError {
-    public var message: String {
+    var message: String {
         switch self {
         case .outsideWorkspace: "This document is outside the company workspace, so Brahma won't open it."
         case .tooLarge: "This document is too large to show here."

@@ -80,6 +80,9 @@ public enum SelectTarget: Equatable, Sendable {
         case "new-item": self = .sheet(.newItem)
         case "hire": self = .sheet(.hire)
         case "new-company": self = .sheet(.newCompany)
+        // Plan G13: the map's vacancy sheets (Mission Control's map is opened under them): `vacancy` adds a seat under the
+        // Board, `vacancy:<handle>` under that agent, `fill-vacancy:<seat>` fills the open seat the map shows as `<seat>`.
+        case "vacancy": self = .sheet(.vacancy(managerHandle: nil))
         case "map": self = .map
         case "changes": self = .changes(key: nil)
         default:
@@ -113,6 +116,8 @@ public enum SelectTarget: Equatable, Sendable {
                 self = .ref(companyId: companyId, canonical: canonical)
             case "find": self = .find(value)
             case "changes": self = .changes(key: value.uppercased())
+            case "vacancy": self = .sheet(.vacancy(managerHandle: value.lowercased()))
+            case "fill-vacancy": self = .sheet(.fillVacancy(handle: EntityID(value.lowercased())))
             default: return nil
             }
         }
@@ -138,11 +143,11 @@ public struct LaunchOptions: Equatable, Sendable {
     public var smokeCloseWindow = false
     /// `--smoke-release=<path>`: the smoke hold ends as soon as this file exists (the script creates it once it has seen
     /// what it waits for); `smokeHold` is then only the upper bound.
-    public var smokeRelease: String?
-    public var snapshotPath: String?
+    public var smokeRelease: String? // not drawn: a launch flag (a file path the smoke script watches)
+    public var snapshotPath: String? // not drawn: a launch flag (where a snapshot is written)
     public var select: SelectTarget?
     /// Company name to select first (snapshots of the work screens use the seeded Initech).
-    public var company: String?
+    public var company: String? // not drawn: a launch flag (the company to select)
     /// `--map-demo`: install the synthetic map company.
     public var mapDemo = false
     /// `--map-demo-agents=<n>`, clamped to `OrgGenerator.range`.
@@ -150,6 +155,10 @@ public struct LaunchOptions: Equatable, Sendable {
     /// `--map-bench=<seconds>`: run the map benchmark for that long. It implies `--map-demo` (the bench runs on the demo
     /// company's map window), so `--map-demo` need not be given with it.
     public var mapBench: Double?
+    /// `--ui-text-dump <file>` (Plan G13): once the snapshot is taken (or the smoke hold ends), every string of the app's
+    /// visible windows' accessibility trees (labels, values, titles, help and tooltips), the notices a recording poster was
+    /// handed, and the pasteboard after Select All + Copy, one per line.
+    public var textDump: URL?
 
     public init() {}
 
@@ -190,6 +199,8 @@ public struct LaunchOptions: Equatable, Sendable {
                 if i + 1 < args.count, let v = Double(args[i + 1]) { o.smokeHold = v; i += 1 }
             case "--ui-snapshot":
                 if i + 1 < args.count { o.snapshotPath = args[i + 1]; i += 1 }
+            case "--ui-text-dump":
+                if i + 1 < args.count { o.textDump = URL(fileURLWithPath: args[i + 1]); i += 1 }
             case "--company":
                 if i + 1 < args.count { o.company = args[i + 1]; i += 1 }
             case "--select":

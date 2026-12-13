@@ -5,16 +5,6 @@ import BrahmaCore
 import BrahmaAppModel
 import BrahmaKeychain
 
-struct BootError: Error {
-    var path: String
-    var message: String
-    /// The first row of a failed `PRAGMA integrity_check`: the database was not opened (the view offers a restore).
-    var integrityProblem: String? = nil
-    /// DB1-R16 wave: the database's schema is not this build's (a newer Brahma wrote it, or a migration is pending this process
-    /// does not run): the view offers to stop the agents another engine still runs (`EmergencyStop.signalWithoutDatabase`).
-    var schemaMismatch = false
-}
-
 /// What a successful boot produced: the model and the owner-key store resolved for this data home (the Keychain,
 /// or the dev/demo file store when `BRAHMA_OWNER_KEY_STORE=file`, never for the default data home).
 struct Booted {
@@ -135,7 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 FileHandle.standardError.write(Data("brahma: \(warning)\n".utf8))
                 log.warning("\(warning, privacy: .public)")
             }
-            if !warnings.isEmpty { model.startupNotice = warnings.joined(separator: "; ") }
+            if !warnings.isEmpty { model.setStartupNotice(warnings.joined(separator: "; ")) }
             return .success(Booted(model: model, ownerKeyStore: selection.store, secretVault: secrets.vault))
         } catch let error as StoreError {
             var mismatch = false
@@ -215,9 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case .failure(let error):
             if options.snapshotPath != nil {
-                Harness.snapshotFail("store \(error.message)")
+                Harness.snapshotFail("store \(String(describing: error))")
             } else if options.smokeTest {
-                Harness.finishFail("store \(error.message)")
+                Harness.finishFail("store \(String(describing: error))")
             }
         }
     }

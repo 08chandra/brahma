@@ -29,11 +29,11 @@ struct ImagePreviewView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(.tooLarge(let w, let h))?:
                 VStack(spacing: BrahmaTheme.spaceS) {
                     card
-                    Text(verbatim: "\(w) × \(h) px is more than this preview decodes")
+                    Text(shown: Shown.engine("\(w) × \(h) px is more than this preview decodes"))
                         .font(BrahmaTheme.monoSmall)
                         .foregroundStyle(BrahmaTheme.text2)
                 }
@@ -45,10 +45,10 @@ struct ImagePreviewView: View {
                         .aspectRatio(contentMode: .fit)
                         .padding(BrahmaTheme.spaceS)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel(Text(verbatim: url.lastPathComponent))
+                        .accessibilityLabel("Image preview")
                     Hairline()
                     HStack {
-                        MonoChip(text: "\(w) × \(h)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                        MonoChip(text: Shown.engine("\(w) × \(h)"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, BrahmaTheme.spaceS)

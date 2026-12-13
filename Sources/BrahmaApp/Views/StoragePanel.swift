@@ -7,14 +7,16 @@ import BrahmaAppModel
 struct StoragePanel: View {
     let storage: StorageModel
     let timeZone: TimeZone
+    /// Plan G11: the company's gate (a refusal can quote a path).
+    let gate: DisplayGate
 
     var body: some View {
-        Panel(title: StorageModel.title, accessory: {
+        Panel(title: StorageModel.shownTitle, accessory: {
             HStack(spacing: BrahmaTheme.spaceS) {
                 if storage.isMeasuring {
                     CapsLabel("Measuring…")
                 } else if let measured = storage.measuredLine(timeZone: timeZone) {
-                    Text(verbatim: measured).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                    Text(shown: gate.line(measured)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 }
                 Button { Task { await storage.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .buttonStyle(.brahma)
@@ -22,8 +24,8 @@ struct StoragePanel: View {
             }
         }, content: {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                if let error = storage.error {
-                    Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                if let error = storage.shownError(gate: gate) {
+                    GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if storage.rows.isEmpty {
@@ -32,11 +34,11 @@ struct StoragePanel: View {
                     Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BrahmaTheme.spaceL, verticalSpacing: 6) {
                         ForEach(storage.rows) { row in
                             GridRow {
-                                CapsLabel(row.label).gridColumnAlignment(.leading)
-                                Text(verbatim: row.value)
+                                CapsLabel(row.shownLabel(gate)).gridColumnAlignment(.leading)
+                                Text(shown: row.shownValue(gate))
                                     .font(BrahmaTheme.mono)
-                                    .foregroundStyle(row.warning ? BrahmaTheme.warning : (row.label == "TOTAL" ? BrahmaTheme.text0 : BrahmaTheme.text1))
-                                    .fontWeight(row.label == "TOTAL" ? .semibold : .regular)
+                                    .foregroundStyle(row.warning ? BrahmaTheme.warning : (row.isTotal ? BrahmaTheme.text0 : BrahmaTheme.text1))
+                                    .fontWeight(row.isTotal ? .semibold : .regular)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                     .textSelection(.enabled)
                             }
@@ -48,7 +50,7 @@ struct StoragePanel: View {
                     .frame(maxWidth: 420, alignment: .leading)
                 }
                 Hairline()
-                Text(verbatim: StorageModel.footer)
+                Text(shown: StorageModel.footer)
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text2)
                     .fixedSize(horizontal: false, vertical: true)

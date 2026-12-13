@@ -8,6 +8,8 @@ struct NewDMPicker: View {
 
     var body: some View {
         let agents = model.snapshot.agents.filter { $0.state != .killed }
+        // Plan G7: handles and roles are company text: drawn through the observed gate.
+        let gate = model.companyGate
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: "New direct message")
             if agents.isEmpty {
@@ -21,15 +23,15 @@ struct NewDMPicker: View {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         MonogramAvatar(monogram: String(agent.name.prefix(2)).uppercased(),
                                        color: BrahmaTheme.roleColor(agent.role), size: 16)
-                        Text(verbatim: "@" + agent.name).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
-                        Text(verbatim: agent.role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
+                        GatedText(gate.line("@" + agent.name)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                        GatedText(gate.line(agent.role)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
                         Spacer(minLength: BrahmaTheme.spaceS)
                         Circle().fill(BrahmaTheme.statusColor(for: agent.state)).frame(width: 6, height: 6)
                     }
                 }
                 .buttonStyle(.plain)
                 .tableRow(index: index, selected: false)
-                .accessibilityLabel(Text(verbatim: "@\(agent.name) — \(agent.role)"))
+                .accessibilityLabel(shown: gate.line("@\(agent.name) — \(agent.role)", max: 400))
             }
         }
         .frame(minWidth: 240)

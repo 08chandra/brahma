@@ -4,15 +4,15 @@ import Foundation
 
 @Suite(.scratch) struct AppSheetTests {
     @Test func existingCasesKeepTheirIds() {
-        #expect(AppSheet.newCompany.id == "newCompany")
-        #expect(AppSheet.hire.id == "hire")
-        #expect(AppSheet.newItem.id == "newItem")
+        #expect(AppSheet.newCompany.id.raw == "newCompany")
+        #expect(AppSheet.hire.id.raw == "hire")
+        #expect(AppSheet.newItem.id.raw == "newItem")
     }
 
     @Test func vacancySheetIds() {
-        #expect(AppSheet.vacancy(managerHandle: nil).id == "vacancy:board")
-        #expect(AppSheet.vacancy(managerHandle: "cto").id == "vacancy:cto")
-        #expect(AppSheet.fillVacancy(handle: "eng-4").id == "fill:eng-4")
+        #expect(AppSheet.vacancy(managerHandle: nil).id.raw == "vacancy:board")
+        #expect(AppSheet.vacancy(managerHandle: "cto").id.raw == "vacancy:cto")
+        #expect(AppSheet.fillVacancy(handle: "eng-4").id.raw == "fill:eng-4")
         let all: Set<AppSheet> = [.newCompany, .hire, .newItem, .vacancy(managerHandle: nil), .vacancy(managerHandle: "cto"),
                                   .fillVacancy(handle: "eng-4")]
         #expect(Set(all.map(\.id)).count == all.count)
@@ -20,7 +20,7 @@ import Foundation
 
     @Test func sendableAndSelectTarget() {
         let sheet = AppSheet.fillVacancy(handle: "eng-4")
-        let read: @Sendable () -> String = { sheet.id }
+        let read: @Sendable () -> String = { sheet.id.raw }
         #expect(read() == "fill:eng-4")
         #expect(SelectTarget("new-item") == .sheet(.newItem))
         #expect(SelectTarget("hire") == .sheet(.hire))

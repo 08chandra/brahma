@@ -26,11 +26,25 @@ struct FileBodyView: View {
     /// Ruling FW-B6-6: renders a Markdown file only when neither its text nor its rendered text holds a stored value
     /// (`AppModel.renderGatedMarkdown`); nil withholds it. The default withholds every Markdown file (fail closed).
     var renderMarkdown: @MainActor (String) async -> AttributedString? = { _ in nil }
+    /// Plan G4 (H4): the company's current gate. A table's or a text file's decoded text is gated whole at render against it
+    /// (a value stored after the copy was made withholds it), and its cells and lines are drawn through it. The default
+    /// withholds both (fail closed).
+    var gate: DisplayGate = .unread
+    /// Plan G9 (owner decision 6): "Open in…" checks the file first (`AppModel.handoffCheck`); the default refuses
+    /// (fail closed).
+    var handoffCheck: @MainActor (URL) async -> HandoffCheck = { _ in HandoffCheck(verdict: .refused(.engine("Not opened: this file can't be checked"))) }
+    /// Removes a check's copy that was not handed over (`AppModel.discardHandoffCopy`).
+    var discardCopy: @MainActor (HandoffCheck?) -> Void = { _ in }
 
     init(body: FileBody, provenance: Provenance, builtBy: String = "", publishedBy: String = "",
          phoneFrameOverride: Bool? = nil, onPhoneFrame: ((Bool) -> Void)? = nil, scripts: Bool = false,
-         renderMarkdown: @escaping @MainActor (String) async -> AttributedString? = { _ in nil }) {
+         renderMarkdown: @escaping @MainActor (String) async -> AttributedString? = { _ in nil }, gate: DisplayGate = .unread,
+         handoffCheck: @escaping @MainActor (URL) async -> HandoffCheck = { _ in HandoffCheck(verdict: .refused(.engine("Not opened: this file can't be checked"))) },
+         discardCopy: @escaping @MainActor (HandoffCheck?) -> Void = { _ in }) {
+        self.handoffCheck = handoffCheck
+        self.discardCopy = discardCopy
         self.renderMarkdown = renderMarkdown
+        self.gate = gate
         self.file = body
         self.provenance = provenance
         self.builtBy = builtBy
@@ -38,13 +52,6 @@ struct FileBodyView: View {
         self.phoneFrameOverride = phoneFrameOverride
         self.onPhoneFrame = onPhoneFrame
         self.scripts = scripts
-    }
-
-    /// Stats the file (never reads it) and shows it.
-    init(url: URL, kind: ArtifactKind, root: URL, provenance: Provenance, builtBy: String = "", publishedBy: String = "",
-         phoneFrameOverride: Bool? = nil, onPhoneFrame: ((Bool) -> Void)? = nil, scripts: Bool = false) {
-        self.init(body: FileBody.make(url: url, kind: kind, root: root), provenance: provenance, builtBy: builtBy, publishedBy: publishedBy,
-                  phoneFrameOverride: phoneFrameOverride, onPhoneFrame: onPhoneFrame, scripts: scripts)
     }
 
     private var isAgentMade: Bool {
@@ -55,7 +62,8 @@ struct FileBodyView: View {
     }
 
     private var card: FileCardView {
-        FileCardView(name: file.url.lastPathComponent, kind: file.kind, bytes: file.bytes, publishedBy: publishedBy, url: file.url)
+        FileCardView(name: file.url.lastPathComponent, kind: file.kind, bytes: file.bytes, publishedBy: publishedBy, url: file.url,
+                     gate: gate, handoffCheck: handoffCheck, discardCopy: discardCopy)
     }
 
     var body: some View {
@@ -67,7 +75,7 @@ struct FileBodyView: View {
                 // only once WebRTC is verified off.
                 let web = ArtifactWebView(entry: file.url, root: file.root, kind: file.kind, javaScript: scripts && file.kind != .image)
                 if isAgentMade {
-                    AgentBuiltFrame(label: builtBy) { web }
+                    AgentBuiltFrame(label: gate.line(builtBy, max: 200)) { web }
                 } else {
                     web.overlay(Rectangle().strokeBorder(BrahmaTheme.line, lineWidth: 1))
                 }
@@ -79,11 +87,11 @@ struct FileBodyView: View {
             case .image:
                 ImagePreviewView(url: file.url, card: card)
             case .table:
-                CSVFileView(url: file.url)
+                CSVFileView(url: file.url, gate: gate)
             case .fileCard:
                 card
             case .text:
-                TextFileView(url: file.url)
+                TextFileView(url: file.url, gate: gate)
             case .gltf:
                 // Only gltf/glb ≤ 20 MB arrive here (`FileBody.make`); the mesh is parsed in process by the bounds-checked loader.
                 ModelPreviewView(url: file.url)
@@ -98,12 +106,24 @@ struct FileBodyView: View {
 // MARK: - Loading
 
 /// What a file renderer has: nothing yet, its parsed content, or why not (`CAN'T SHOW THIS FILE` with the reason).
+/// Plan G12a: a `FileLoad.failed` as drawn: the engine's words (a detail can quote a path or a tool's message) through the
+/// company's gate (from the window's root).
+struct GatedFileLoadFailure: View {
+    let title: String
+    let detail: String?
+    @Environment(\.displayGate) private var gate
+
+    var body: some View { FileLoadFailure(title: gate.line(title), detail: detail.map { gate.line($0, max: 400) }) }
+}
+
 enum FileLoad<T> {
     case ready(T)
     case failed(title: String, detail: String?)
 
     static var timedOut: FileLoad { .failed(title: PreviewBodies.cantShowTitle, detail: PreviewBodies.tookTooLong) }
     static var unreadable: FileLoad { .failed(title: PreviewBodies.cantShowTitle, detail: "it couldn't be read") }
+    /// Plan G4: the text holds a stored value, or the values can't be read.
+    static var withheld: FileLoad { .failed(title: FileWithheld.title, detail: FileWithheld.detail) }
     static func tooLarge(_ maxBytes: Int) -> FileLoad {
         .failed(title: PreviewBodies.cantShowTitle, detail: "it is larger than \(ByteCount.string(Int64(maxBytes)))")
     }
@@ -118,18 +138,38 @@ enum FileLoad<T> {
             return .timedOut
         } catch RendererCaps.FileReadFailure.tooLarge {
             return .tooLarge(maxBytes)
+        } catch is FileWithheld {
+            return .withheld
         } catch {
             return .unreadable
         }
     }
 }
 
+/// Plan G4 (H4): thrown by a parse whose decoded text the gate holds (`FileLoad.withheld`).
+struct FileWithheld: Error {
+    static let title = "WITHHELD"
+    static let detail = "This file holds one of your stored values, or they can't be read, so it isn't shown."
+}
+
+/// A renderer's load is redone when the file or the gate changes (Plan G4).
+struct GateTaskKey: Hashable {
+    var url: URL
+    var gate: String
+}
+
 /// `FileLoad.failed` as the body: the empty-state title and reason.
 struct FileLoadFailure: View {
-    let title: String
-    let detail: String?
+    let title: ThemeText
+    let detail: ThemeText?
 
-    var body: some View { MonoEmptyState(title, detail: detail) }
+    init(title: StaticString, detail: Shown?) { self.title = ThemeText(title); self.detail = detail.map { .shown($0) } }
+
+    init(title: StaticString, detail: StaticString) { self.title = ThemeText(title); self.detail = ThemeText(detail) }
+
+    init(title: Shown, detail: Shown?) { self.title = .shown(title); self.detail = detail.map { .shown($0) } }
+
+    var body: some View { MonoEmptyState(themeTitle: title, detail: detail) }
 }
 
 /// Byte counts for the file card and the size reasons (`1.2 MB`).
@@ -151,6 +191,8 @@ enum ByteCount {
 /// WebRTC is always off (`WebRTCGuard`); when it cannot be turned off an HTML page runs without scripts and the body says so
 /// (`ArtifactScripts.webRTCNotice`). A change of `javaScript` makes a new web view (WebKit reads it only when the view is made).
 private struct ArtifactWebView: View {
+    /// Plan G12a: the company's gate (from the window's root), for the engine's refusal.
+    @Environment(\.displayGate) private var gate
     let entry: URL
     let root: URL
     let kind: ArtifactKind
@@ -171,13 +213,13 @@ private struct ArtifactWebView: View {
             case nil:
                 Color.clear
             case .failed(let message)?:
-                MonoEmptyState("PREVIEW NOT SHOWN", detail: message)
+                MonoEmptyState("PREVIEW NOT SHOWN", detail: gate.line(message, max: 400))
             case .ready(let list)?:
                 ArtifactFileWebView(entry: entry, root: root, javaScript: javaScript, rules: list)
                     .id(javaScript)
                 if let webRTCSwitch, let notice = ArtifactScripts.webRTCNotice(kind: kind, webRTCOff: webRTCSwitch) {
                     VStack {
-                        StatusChip(label: notice, color: BrahmaTheme.warning)
+                        StatusChip(label: gate.line(notice.uppercased(), max: 400), color: BrahmaTheme.warning)
                             .padding(BrahmaTheme.spaceS)
                         Spacer(minLength: 0)
                     }
@@ -199,7 +241,7 @@ private struct ArtifactWebView: View {
     @MainActor private static func compile() async throws -> WKContentRuleList {
         guard let store = WKContentRuleListStore.default() else { throw WorkError.invalid("no content rule list store") }
         guard let list = try await store.compileContentRuleList(forIdentifier: PreviewGuards.artifactRuleListIdentifier,
-                                                                 encodedContentRuleList: PreviewGuards.artifactRuleList) else {
+                                                                 encodedContentRuleList: PreviewGuards.artifactContentRules()) else {
             throw WorkError.invalid("no content rule list")
         }
         return list
@@ -288,6 +330,8 @@ private struct MarkdownFileView: View {
     let url: URL
     let render: @MainActor (String) async -> AttributedString?
     @State private var load: FileLoad<AttributedString>?
+    /// Plan G12a: the company's gate (from the window's root); the rendered document is gated on its characters as drawn.
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         Group {
@@ -295,10 +339,10 @@ private struct MarkdownFileView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let document)?:
                 ScrollView {
-                    Text(document)
+                    Text(shown: gate.markdown(document))
                         .font(BrahmaTheme.body)
                         .foregroundStyle(BrahmaTheme.text0)
                         .textSelection(.enabled)
@@ -336,6 +380,7 @@ private struct MarkdownFileView: View {
 /// 4 KB): a `bg3` header row, then dense rows; a `TRUNCATED` chip when the parser left anything out.
 private struct CSVFileView: View {
     let url: URL
+    let gate: DisplayGate
     @State private var load: FileLoad<CSVTable>?
 
     static let cellWidth: CGFloat = 140
@@ -346,25 +391,30 @@ private struct CSVFileView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let table)?:
                 grid(table)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BrahmaTheme.bg2)
-        .task(id: url) {
+        .task(id: GateTaskKey(url: url, gate: gate.fingerprint)) {
             load = nil
             let separator: Character = ArtifactKind.ext(of: url.lastPathComponent) == "tsv" ? "\t" : ","
+            let gate = self.gate
+            // Plan G4 (H4): the decoded text gated whole at render; a table that holds a value is not parsed at all.
             let result = await FileLoad<CSVTable>.load(url, maxBytes: ArtifactPolicy.maxFileBytes) { data in
-                CSVTable.parse(String(decoding: data, as: UTF8.self), separator: separator)
+                let text = String(decoding: data, as: UTF8.self)
+                if StreamGate.holds(text, gate: gate) { throw FileWithheld() }
+                return CSVTable.parse(text, separator: separator)
             }
             if let result { load = result }
         }
     }
 
     private func grid(_ table: CSVTable) -> some View {
-        let columns = max(table.header.count, table.rows.map(\.count).max() ?? 0)
+        let columns = max(table.headerCount, table.rows.map(\.count).max() ?? 0)
+        let header = table.shownHeader(gate)
         return VStack(spacing: 0) {
             if columns == 0 {
                 MonoEmptyState("EMPTY TABLE")
@@ -376,7 +426,7 @@ private struct CSVFileView: View {
                             ForEach(Array(table.rows.enumerated()), id: \.offset) { index, row in
                                 HStack(spacing: 0) {
                                     ForEach(0..<columns, id: \.self) { c in
-                                        Text(verbatim: c < row.count ? row[c] : "")
+                                        GatedText(c < row.count ? gate.show(row[c], multiline: false) : .empty)
                                             .font(BrahmaTheme.monoSmall)
                                             .foregroundStyle(BrahmaTheme.text0)
                                             .lineLimit(1)
@@ -390,7 +440,7 @@ private struct CSVFileView: View {
                         } header: {
                             HStack(spacing: 0) {
                                 ForEach(0..<columns, id: \.self) { c in
-                                    ColumnHeader(c < table.header.count ? table.header[c] : "")
+                                    ColumnHeader(c < header.count ? header[c] : .empty)
                                         .frame(width: Self.cellWidth, alignment: .leading)
                                         .padding(.trailing, BrahmaTheme.spaceS)
                                 }
@@ -408,8 +458,8 @@ private struct CSVFileView: View {
             }
             Hairline()
             HStack(spacing: BrahmaTheme.spaceS) {
-                MonoChip(text: "\(table.rows.count) ROWS", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
-                MonoChip(text: "\(columns) COLS", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: Shown.engine("\(table.rows.count) ROWS"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: Shown.engine("\(columns) COLS"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                 if table.truncated { StatusChip(label: "Truncated", color: BrahmaTheme.warning) }
                 Spacer(minLength: 0)
             }
@@ -426,6 +476,7 @@ private struct CSVFileView: View {
 /// `RendererCaps.truncateLine`, the first `AnsiText.maxLines` shown (the terminal's cap) with a count of what is not.
 private struct TextFileView: View {
     let url: URL
+    let gate: DisplayGate
     @State private var load: FileLoad<TextLines>?
 
     struct TextLines: Sendable {
@@ -439,13 +490,13 @@ private struct TextFileView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let text)?:
                 VStack(spacing: 0) {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(text.shown.enumerated()), id: \.offset) { _, line in
-                                Text(verbatim: line.isEmpty ? " " : line)
+                                GatedText(line.isEmpty ? .engine(" ") : gate.show(line, multiline: false))
                                     .font(BrahmaTheme.monoSmall)
                                     .foregroundStyle(BrahmaTheme.text0)
                                     .textSelection(.enabled)
@@ -459,7 +510,7 @@ private struct TextFileView: View {
                     if text.omitted > 0 {
                         Hairline()
                         HStack {
-                            MonoChip(text: "+\(text.omitted) MORE LINES", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                            MonoChip(text: Shown.engine("+\(text.omitted) MORE LINES"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, BrahmaTheme.spaceS)
@@ -471,10 +522,13 @@ private struct TextFileView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BrahmaTheme.bg0)
-        .task(id: url) {
+        .task(id: GateTaskKey(url: url, gate: gate.fingerprint)) {
             load = nil
+            let gate = self.gate
             let result = await FileLoad<TextLines>.load(url, maxBytes: RendererCaps.maxTextBytes) { data in
                 let text = String(decoding: data, as: UTF8.self)
+                // Plan G4 (H4): gated whole at render, against the gate the view has now.
+                if StreamGate.holds(text, gate: gate) { throw FileWithheld() }
                 var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
                 if lines.last?.isEmpty == true { lines.removeLast() }
                 let shown = lines.prefix(AnsiText.maxLines).map { RendererCaps.truncateLine($0) }

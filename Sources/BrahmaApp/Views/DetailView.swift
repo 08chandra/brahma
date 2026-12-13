@@ -39,9 +39,9 @@ struct DetailView: View {
                 case .inboxGrants:
                     GrantsView(model: model)
                 case .inboxDigest:
-                    DigestView(model: model.digest)
+                    DigestView(model: model.digest, gate: model.companyGate)
                 case .settingsBackups:
-                    BackupsView(model: model.backups)
+                    BackupsView(model: model.backups, gate: model.appWideGate)
                 case .releases:
                     ReleasesView(model: model)
                 case .mergeQueue:
@@ -57,7 +57,7 @@ struct DetailView: View {
                 case .channel, .dm:
                     if let chat = model.chat {
                         VSplitView {
-                            ChatView(chat: chat, model: model, highlightedId: Bindable(model).highlightedMessageId, timeZone: model.ownerTimeZone)
+                            ChatView(chat: chat, model: model, highlightedId: Bindable(model).highlightedMessage, timeZone: model.ownerTimeZone)
                                 .id(chat.target)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .frame(minHeight: 200)

@@ -17,10 +17,10 @@ struct PreviewPane<Accessory: View>: View {
 
     var body: some View {
         let tabs = model.previewTabs
-        let selected = PreviewTabs.resolve(model.selectedPreviewTab, tabs)
+        let selected = model.resolvedPreviewTab(tabs)
         Panel(title: "Preview", padded: false, accessory: {
-            if let tab = tabs.first(where: { $0.id == selected }) {
-                MonoChip(text: tab.statusTitle, color: Self.toneColor(tab.tone), fill: BrahmaTheme.bg4)
+            if let tab = tabs.first(where: { $0.isSelected(selected) }) {
+                MonoChip(text: tab.shownStatus(model.companyGate), color: Self.toneColor(tab.tone), fill: BrahmaTheme.bg4)
             }
         }, content: {
             VStack(spacing: 0) {
@@ -37,18 +37,18 @@ struct PreviewPane<Accessory: View>: View {
 
     /// One body with its header buttons and no tab strip. The pane's own body uses the same function.
     static func inspector(body: PreviewBody, model: AppModel, tabId: String? = nil) -> some View {
-        PreviewBodyView(body: body, model: model, tabId: tabId ?? PreviewTabs.resolve(model.selectedPreviewTab, model.previewTabs))
+        PreviewBodyView(body: body, model: model, tabId: tabId ?? model.resolvedPreviewTab(model.previewTabs))
     }
 
     private func tabStrip(_ tabs: [PreviewTab], selected: String?) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: BrahmaTheme.spaceXS) {
                 ForEach(tabs) { tab in
-                    let isSelected = tab.id == selected
+                    let isSelected = tab.isSelected(selected)
                     Button { model.selectPreviewTab(tab.id) } label: {
                         HStack(spacing: 5) {
                             Circle().fill(Self.toneColor(tab.tone)).frame(width: 6, height: 6)
-                            Text(verbatim: tab.title).font(BrahmaTheme.monoTiny)
+                            Text(shown: tab.shownTitle(model.companyGate)).font(BrahmaTheme.monoTiny)
                         }
                         .foregroundStyle(isSelected ? BrahmaTheme.text0 : BrahmaTheme.text1)
                         .padding(.horizontal, 6)
@@ -60,8 +60,8 @@ struct PreviewPane<Accessory: View>: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(Text(verbatim: "\(tab.title) · \(tab.statusTitle)"))
-                    .accessibilityLabel(Text(verbatim: "\(tab.title), \(tab.statusTitle)"))
+                    .help(shown: tab.shownHelp(model.companyGate))
+                    .accessibilityLabel(shown: tab.shownAccessibilityLabel(model.companyGate))
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     // Plan C C7a: only the OPENED tab closes (history keeps it for Back).
                     if tab.closable {
@@ -71,7 +71,7 @@ struct PreviewPane<Accessory: View>: View {
                         }
                         .buttonStyle(.plain)
                         .help("Close")
-                        .accessibilityLabel(Text("Close the opened ref"))
+                        .accessibilityLabel("Close the opened ref")
                     }
                 }
             }
@@ -106,6 +106,8 @@ private struct PreviewBodyView: View {
     @State private var customViewport = ""
     @State private var customShown = false
     @State private var customError: String?
+    /// Why Open in Browser didn't open the link (`linkHandoffRefusal`).
+    @State private var openRefusal: Shown?
 
     init(body: PreviewBody, model: AppModel, tabId: String?) {
         self.body_ = body
@@ -128,6 +130,12 @@ private struct PreviewBodyView: View {
             viewport = PreviewViewportStore.load(tabId: tabId)
             path = "/"
             pathDraft = "/"
+        }
+        .alert("Link not opened", isPresented: Binding(get: { openRefusal != nil }, set: { if !$0 { openRefusal = nil } }),
+               presenting: openRefusal) { _ in
+            Button("OK", role: .cancel) { openRefusal = nil }
+        } message: { why in
+            Text(shown: why)
         }
     }
 
@@ -157,7 +165,12 @@ private struct PreviewBodyView: View {
                 .help("Restart this preview")
             }
             if case .web(let url, _, _) = body_ {
-                Button { NSWorkspace.shared.open(url) } label: {
+                // Fix wave (should-fix 4): the URL is checked at the click against the values read now (ReleasesView's shape).
+                Button {
+                    Task { @MainActor in
+                        if let why = await model.linkHandoffRefusal(url) { openRefusal = why } else { NSWorkspace.shared.open(url) }
+                    }
+                } label: {
                     Label("Open in Browser", systemImage: "safari").labelStyle(compact ? AnyLabelStyle.iconOnly : .titleAndIcon)
                 }
                 .buttonStyle(.brahma)
@@ -168,7 +181,7 @@ private struct PreviewBodyView: View {
                     .brahmaField()
                     .frame(minWidth: compact ? 56 : 80, maxWidth: 220)
                     .onSubmit { path = pathDraft }
-                    .accessibilityLabel(Text("Preview path"))
+                    .accessibilityLabel("Preview path")
                 viewportMenu(compact: compact)
             }
             if case .simulator(let udid) = body_ {
@@ -199,7 +212,7 @@ private struct PreviewBodyView: View {
             Divider()
             Button("Custom…") { customShown = true }
         } label: {
-            MonoChip(text: (compact ? "" : "VIEWPORT · ") + viewport.title, color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
+            MonoChip(text: model.companyGate.line(compact ? viewport.gatedTitle : "VIEWPORT · " + viewport.gatedTitle), color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -216,7 +229,7 @@ private struct PreviewBodyView: View {
                 .brahmaField()
                 .onSubmit(applyCustom)
             if let customError {
-                Text(verbatim: customError).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                Text(shown: model.companyGate.line(customError, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
@@ -252,16 +265,21 @@ private struct PreviewBodyView: View {
     @ViewBuilder private var content: some View {
         switch body_ {
         case .empty(let text):
-            MonoEmptyState("NO PREVIEW", detail: text)
+            MonoEmptyState("NO PREVIEW", detail: model.companyGate.line(text, max: 400))
         case .status(let title, let detail, let logTail):
             VStack(spacing: 0) {
-                MonoEmptyState(title, detail: detail)
-                if !logTail.isEmpty {
+                // Upper-cased before the gate (the component upper-cases engine literals only).
+                MonoEmptyState(model.companyGate.line(title.uppercased()), detail: detail.map { model.companyGate.line($0, max: 400) })
+                if LineGate.isWithheldWhole(logTail) {
+                    // Plan G3 (H1, D4): a tail whose kept lines still hold a value is withheld whole.
+                    Hairline()
+                    MonoEmptyState("LOG WITHHELD", detail: "it held a stored secret")
+                } else if !logTail.isEmpty {
                     Hairline()
                     ScrollView {
                         VStack(alignment: .leading, spacing: 1) {
                             ForEach(Array(logTail.enumerated()), id: \.offset) { _, line in
-                                Text(verbatim: line)
+                                GatedText(line)
                                     .font(BrahmaTheme.monoSmall)
                                     .foregroundStyle(BrahmaTheme.text2)
                                     .textSelection(.enabled)
@@ -295,7 +313,8 @@ private struct PreviewBodyView: View {
         default:
             // `.web`, and the cases Collab adds to the open enum (L-1).
             if case .web(let url, let origin, let builtBy) = body_ {
-                WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: builtBy, reloadKey: reloadKey)
+                WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: model.companyGate.line(builtBy, max: 200), reloadKey: reloadKey,
+                               recordWithheld: { reason in Task { try? await model.recordWebPreviewWithheld(reason) } })
             } else {
                 MonoEmptyState("UNSUPPORTED PREVIEW")
             }
@@ -313,7 +332,7 @@ private struct PreviewBodyView: View {
     /// The surface's commit, or the live release's ref: a change reloads the page.
     private var reloadKey: String {
         if let surfaceId { return model.snapshot.preview.states[surfaceId]?.commit ?? "" }
-        return isLive ? (model.snapshot.preview.liveRef ?? "") : ""
+        return isLive ? (model.snapshot.preview.liveNumber.map { "R-\($0)" } ?? "") : ""
     }
 }
 
@@ -342,6 +361,10 @@ struct AnyLabelStyle: LabelStyle {
     static let titleAndIcon = AnyLabelStyle(iconOnlyStyle: false)
 
     func makeBody(configuration: Configuration) -> some View {
-        if iconOnlyStyle { Label(configuration).labelStyle(IconOnlyLabelStyle()) } else { Label(configuration).labelStyle(TitleAndIconLabelStyle()) }
+        if iconOnlyStyle {
+            Label { configuration.title } icon: { configuration.icon }.labelStyle(IconOnlyLabelStyle())
+        } else {
+            Label { configuration.title } icon: { configuration.icon }.labelStyle(TitleAndIconLabelStyle())
+        }
     }
 }

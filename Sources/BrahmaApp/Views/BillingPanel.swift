@@ -4,26 +4,30 @@ import BrahmaAppModel
 
 /// Company › Settings › BILLING (Plan X1 Task 18): the mode picker (with the caps api-key and fallback need first), the
 /// provider policy, and per provider its key state ("set"/"not set", never a value), caps and today's and this month's spend
-/// in a zebra table of mono numbers. Every string shown is `BillingModel`'s, gated against the company's stored values.
+/// in a zebra table of mono numbers. Plan G over X1: every string drawn is one of `BillingModel`'s projections, through the
+/// company's observed gate.
 struct BillingPanel: View {
     let billing: BillingModel
+    let gate: DisplayGate
     @State private var monthly = ""
     @State private var daily = ""
-    @State private var capsProvider = ""
+    /// X1-52: the caps picker's tag (the provider's raw id, never drawn).
+    @State private var capsProvider: EntityID?
     @State private var capsMonthly = ""
     @State private var capsDaily = ""
 
     var body: some View {
+        let capRows = billing.capRows(gate)
         Panel(title: "Billing", padded: false, accessory: {
             if billing.mode == .subscription { StatusChip(label: "Personal mode", color: BrahmaTheme.warning) }
         }, content: {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                    Text(verbatim: billing.modeLine).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                    GatedText(billing.modeLine(gate)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     HStack(spacing: BrahmaTheme.spaceS) {
                         CapsLabel("Mode")
-                        Segmented(options: BillingMode.allCases.map { ($0, $0.rawValue) }, selection: billing.mode, label: "Billing mode") { mode in
+                        Segmented(options: BillingMode.allCases.map { ($0, $0.shownTitle) as (BillingMode, Shown) }, selection: billing.mode, label: "Billing mode") { mode in
                             let (m, d) = (Self.dollars(monthly), Self.dollars(daily))
                             Task { await billing.setMode(mode, monthlyCap: m, dailyCap: d) }
                         }
@@ -31,44 +35,45 @@ struct BillingPanel: View {
                         TextField("Monthly cap", text: $monthly, prompt: Text(verbatim: "monthly $")).brahmaField().font(BrahmaTheme.mono).frame(width: 90)
                         TextField("Daily cap", text: $daily, prompt: Text(verbatim: "daily $ (÷20)")).brahmaField().font(BrahmaTheme.mono).frame(width: 110)
                     }
-                    Text(verbatim: "api-key and fallback need an anthropic monthly cap first; the daily cap defaults to a twentieth of it. "
-                         + BillingModel.onboarding)
+                    Text(verbatim: "api-key and fallback need an anthropic monthly cap first; the daily cap defaults to a twentieth of it.")
                         .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
-                    Text(verbatim: billing.policyLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                    GatedText(BillingModel.onboarding)
+                        .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
+                    GatedText(billing.policyLine(gate)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 }
                 .padding(BrahmaTheme.panelPadding)
                 Hairline()
                 header
                 Hairline()
-                ForEach(Array(billing.capRows.enumerated()), id: \.element.id) { index, row in
+                ForEach(Array(capRows.enumerated()), id: \.element.id) { index, row in
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: row.provider).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
-                            .lineLimit(1).truncationMode(.middle).frame(width: 130, alignment: .leading).help(row.provider)
-                        StatusChip(label: "Key \(row.key)", color: row.key == "set" ? BrahmaTheme.ready : BrahmaTheme.text2)
+                        GatedText(row.provider).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                            .lineLimit(1).truncationMode(.middle).frame(width: 130, alignment: .leading).help(shown: row.provider)
+                        StatusChip(label: row.key, color: row.keySet ? BrahmaTheme.ready : BrahmaTheme.text2)
                             .frame(width: 150, alignment: .leading)
-                        Text(verbatim: row.caps).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                        GatedText(row.caps).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(verbatim: row.today).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 80, alignment: .trailing)
-                        Text(verbatim: row.month).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 90, alignment: .trailing)
+                        GatedText(row.today).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 80, alignment: .trailing)
+                        GatedText(row.month).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 90, alignment: .trailing)
                     }
                     .tableRow(index: index)
                 }
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         Picker("Provider", selection: $capsProvider) {
-                            Text(verbatim: "Provider…").tag("")
-                            ForEach(billing.capRows) { Text(verbatim: $0.provider).tag($0.providerId) }   // X1-52: the raw id, the gated label
+                            Text(verbatim: "Provider…").tag(EntityID?.none)
+                            ForEach(capRows) { Text(shown: $0.provider).tag(Optional($0.id)) }   // X1-52: the raw id, the gated label
                         }
                         .labelsHidden().frame(width: 160)
                         TextField("Monthly cap", text: $capsMonthly, prompt: Text(verbatim: "monthly $")).brahmaField().font(BrahmaTheme.mono).frame(width: 90)
                         TextField("Daily cap", text: $capsDaily, prompt: Text(verbatim: "daily $ (÷20)")).brahmaField().font(BrahmaTheme.mono).frame(width: 110)
                         Button("Set caps") {
                             let (p, m, d) = (capsProvider, Self.dollars(capsMonthly), Self.dollars(capsDaily))
-                            Task { if let m { await billing.setCaps(provider: p, monthly: m, daily: d) } }
+                            Task { if let p, let m { await billing.setCaps(provider: p, monthly: m, daily: d) } }
                         }
-                        .buttonStyle(.brahma).disabled(capsProvider.isEmpty || Self.dollars(capsMonthly) == nil)
+                        .buttonStyle(.brahma).disabled(capsProvider == nil || Self.dollars(capsMonthly) == nil)
                     }
-                    SettingsErrorLine(error: billing.error(.billing))
+                    SettingsErrorLine(error: billing.shownError(.billing, gate: gate))
                 }
                 .padding(BrahmaTheme.panelPadding)
             }
@@ -95,13 +100,13 @@ struct BillingPanel: View {
     }
 }
 
-/// A `monoSmall` `danger` line for a panel's last refusal (already gated by its model).
+/// A `monoSmall` `danger` line for a panel's last refusal (drawn through the company's gate by its model).
 struct SettingsErrorLine: View {
-    let error: String?
+    let error: Shown?
 
     var body: some View {
         if let error {
-            Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+            GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
