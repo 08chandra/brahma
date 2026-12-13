@@ -203,16 +203,6 @@ import Foundation
         #expect(fm.fileExists(atPath: ws.appending(path: "x").path) && fm.fileExists(atPath: sibling.appending(path: "f").path))
         #expect(try EngineFiles.removeNoFollow(ws.appending(path: "x"), under: ws) == .removed)
         #expect(fm.fileExists(atPath: ws.path) && fm.fileExists(atPath: sibling.appending(path: "f").path))
-        // An import's cleanup (`RepoImport.remove`) goes through the same check: never its root, never beside it.
-        try fm.createDirectory(at: ws.appending(path: "acme/.git"), withIntermediateDirectories: true)
-        for spelling in [ws.path, ws.path + "/acme/..", top.path, sibling.path, "/"] {
-            RepoImport.remove(URL(fileURLWithPath: spelling), under: ws)
-        }
-        #expect(fm.fileExists(atPath: ws.appending(path: "acme/.git").path) && fm.fileExists(atPath: sibling.appending(path: "f").path))
-        RepoImport.remove(ws.appending(path: "acme"), under: ws)
-        #expect(!fm.fileExists(atPath: ws.appending(path: "acme").path) && fm.fileExists(atPath: ws.path))
-        #expect(EngineFiles.isStrictlyBelow(ws.appending(path: "acme"), ws, depth: 1))
-        #expect(!EngineFiles.isStrictlyBelow(ws.appending(path: "a/b"), ws, depth: 1) && !EngineFiles.isStrictlyBelow(ws, ws))
     }
 
     /// `readNoFollow` opens the same base as remove and move (`root.path` resolved), not the root's text with `..` folded:

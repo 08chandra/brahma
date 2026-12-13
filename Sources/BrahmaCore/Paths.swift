@@ -77,16 +77,21 @@ public struct BrahmaPaths: Sendable, Equatable {
 
     /// Ruling S15-R6: the owner's config as the engine reads it at its start (the app's boot, the owner CLI's `openStore`):
     /// the workspaces root canonical (realpath) when it exists, so a root behind the owner's own link is the real place.
-    /// Never at turn time, never in an agent process, and never the leaf of a company's workspace. A root missing at boot is
-    /// made first (as `Store.createCompany` makes it), so `workspaces` is the canonical root the stored rows were built from
-    /// rather than the configured spelling until the next start.
+    /// Never at turn time, never in an agent process, and never the leaf of a company's workspace. Nothing is created here
+    /// (the source-tree guard runs before any folder is made; `Store.createCompany` makes the root): a root missing at boot is
+    /// its nearest existing ancestor canonical with the missing parts appended as spelled, which is the path
+    /// `createCompany`'s realpath gives once it has made it, so `workspaces` matches the stored rows from the first start.
     public func ownerCanonical() -> BrahmaPaths {
+        var existing = workspaces.standardizedFileURL
+        var tail: [String] = []
         var st = stat()
-        if lstat(workspaces.path, &st) != 0, errno == ENOENT {
-            bestEffort("make the workspaces folder at boot") { try FileManager.default.createDirectory(at: workspaces, withIntermediateDirectories: true) }
+        while lstat(existing.path, &st) != 0, errno == ENOENT, existing.path != "/" {
+            tail.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
         }
-        guard let real = SandboxPath.canonical(workspaces.path) else { return self }
-        return BrahmaPaths(home: home, workspaces: URL(fileURLWithPath: real, isDirectory: true))
+        guard let real = SandboxPath.canonical(existing.path) else { return self }
+        let url = tail.reduce(URL(fileURLWithPath: real, isDirectory: true)) { $0.appending(path: $1, directoryHint: .isDirectory) }
+        return BrahmaPaths(home: home, workspaces: url)
     }
 
     /// The paths an owner command opens with (the CLI's `openStore`): `ownerCanonical()` unless `environment` carries any

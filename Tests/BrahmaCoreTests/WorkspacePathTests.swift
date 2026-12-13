@@ -106,11 +106,12 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let f = try Fixture()
         let paths = BrahmaPaths(home: f.base.appending(path: "home"), workspaces: f.linked).ownerCanonical()
         #expect(paths.workspaces.path == f.real.path)
-        // A root missing at boot is made, then canonical: `paths.workspaces` matches the rows a company creation stores.
-        let missing = BrahmaPaths(home: f.base, workspaces: f.linked.appending(path: "nope"))
+        // A root missing at boot is not made (the source-tree guard comes first); it is canonical through its nearest existing
+        // ancestor, so `paths.workspaces` matches the rows a company creation stores once it has made it.
+        let missing = BrahmaPaths(home: f.base, workspaces: f.linked.appending(path: "nope/deeper"))
         let made = missing.ownerCanonical()
-        #expect(made.workspaces.path == f.real.appending(path: "nope").path)
-        #expect(FileManager.default.fileExists(atPath: f.real.appending(path: "nope").path))
+        #expect(made.workspaces.path == f.real.appending(path: "nope/deeper").path)
+        #expect(!FileManager.default.fileExists(atPath: f.real.appending(path: "nope").path))
         let s = try Store.inMemory()
         let c = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: missing.workspaces)
         #expect(c.workspacePath == made.workspaces.appending(path: "acme", directoryHint: .isDirectory).path)

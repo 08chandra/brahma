@@ -1043,13 +1043,6 @@ public enum EngineFiles {
         Array(text.utf8).split(separator: 0x2f, omittingEmptySubsequences: true).map(Array.init)
     }
 
-    /// Whether `url` lies strictly below `root`, by text (`partsUnder`), and `depth` parts below it when given: the check
-    /// every recursive removal makes before it starts.
-    public static func isStrictlyBelow(_ url: URL, _ root: URL, depth: Int? = nil) -> Bool {
-        guard let parts = partsUnder(root, url), parts.allSatisfy(isValidName) else { return false }
-        return depth.map { parts.count == $0 } ?? true
-    }
-
     /// The parts of `url` under `root` (both by text, `lexicalPath`, compared as bytes), or nil unless `url` lies strictly
     /// below `root`: at least one part, never `root` itself, never above or beside it. A root of `/` has nothing under it.
     static func partsUnder(_ root: URL, _ url: URL) -> [[UInt8]]? {
