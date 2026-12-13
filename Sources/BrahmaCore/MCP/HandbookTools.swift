@@ -73,16 +73,16 @@ extension CompanyTools {
             let n = shown.count + 1
             let from = Provenance.author(hit.authorId)
             if hit.tainted {
-                let line: FieldLine = "\(n). \(shown: ref, from: from) (untrusted) — read it with kb_read; that marks this session as having read outside content"
+                let line: FieldLine = "\(n). \(shown: ref, from: from, taint: .clean) (untrusted) — read it with kb_read; that marks this session as having read outside content"
                 if !gate.holdsSecret(line.renderedText) { shown.append(([line], nil)) }
                 continue
             }
-            let line: FieldLine = "\(n). \(shown: ref, from: from) — \(shown: gate.final(hit.title, max: MemoryPolicy.maxTitleChars) ?? ref, from: from)"
+            let line: FieldLine = "\(n). \(shown: ref, from: from, taint: .clean) — \(shown: gate.final(hit.title, max: MemoryPolicy.maxTitleChars) ?? ref, from: from, taint: .clean)"
             guard !gate.holdsSecret(line.renderedText) else { continue }
             var lines = [line]
             if hit.level == .full, let body = try memoryDocBody(hit.docId),
                let snippet = gate.snippet(body, around: query, max: MemoryPolicy.snippetChars) {
-                let snippetLine: FieldLine = "    | \(shown: snippet, from: from)"
+                let snippetLine: FieldLine = "    | \(shown: snippet, from: from, taint: .clean)"
                 if !gate.holdsSecret(snippetLine.renderedText) { lines.append(snippetLine) }
             }
             shown.append((lines, lines.count > 1 ? hit.docId : nil))

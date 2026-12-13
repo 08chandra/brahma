@@ -59,8 +59,16 @@ public struct ToolError: Error {
     public init(output: RenderedPrompt) { self.output = output }
 
     /// An engine error's text (`WorkError`, `ThreadError`, a `GitError`'s description) as one flattened field: it may echo
-    /// what the caller passed.
-    public init(engineText: String) { self.init(message: "\(engine: engineText)") }
+    /// what the caller passed. S14 fix round 1 (ruling R10): cut at `maxEngineText` characters.
+    public init(engineText: String) {
+        self.init(message: "\(Untrusted.engine(engineText), max: Self.maxEngineText, whenTainted: .frame, style: FieldStyle(trim: false))")
+    }
+
+    /// Any other error's description (a database error, a failed `beforeCall`), as `init(engineText:)` shows it.
+    public init(unexpected error: any Error) { self.init(engineText: String(describing: error)) }
+
+    /// The most of an engine error's text a refusal shows.
+    public static let maxEngineText = 2000
 }
 
 /// The tools one agent can call. Every call is attributed to `agentId` and writes straight to the shared store.
@@ -513,7 +521,7 @@ public struct CompanyTools: Sendable {
             throw ToolError(message: "unknown channel: \(engine: Store.normalizeChannelName(name))")
         }
         guard try store.members(channelId: channel.id).contains(agentId) else {
-            throw ToolError(message: "you are not a member of #\(engine: channel.name)")
+            throw ToolError(message: "you are not a member of #\(echo(channel.name))")
         }
         let handles = Dictionary(try store.agents(companyId: companyId).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         let iso = ISO8601DateFormatter()
@@ -587,7 +595,7 @@ public struct CompanyTools: Sendable {
             if !ids.contains(a.id) { ids.append(a.id) }
         }
         let channel = try store.createChannel(companyId: companyId, name: name, members: ids)
-        return out("Created #\(engine: channel.name) with \(engine: ids.count) members.")
+        return out("Created #\(echo(channel.name)) with \(engine: ids.count) members.")
     }
 
     private func setBlocked(on: String, reason: String, ask askRef: String?) throws -> ToolOutput {
@@ -685,13 +693,15 @@ public struct CompanyTools: Sendable {
 // MARK: Typed tool text (Plan S Task S14b)
 
 extension CompanyTools {
-    /// The caller's taint now: what it passes and gets echoed back is framed when its session read outside content. A row
-    /// that can't be read counts as tainted (fail closed).
+    /// The caller's taint now: what it passes and gets echoed back is framed when its session read outside content — by its
+    /// agent row or, like `refuseUnderTaint`, the turn's flag file (S14 fix round 1, item 5). A row that can't be read counts
+    /// as tainted (fail closed).
     var callerTaint: TaintState {
         do {
             guard let me = try store.agent(id: agentId) else { return .tainted(reason: "unknown session") }
-            guard me.sessionTainted else { return .clean }
-            return .tainted(reason: try store.latestTaintSource(agentId: agentId) ?? "outside content")
+            if me.sessionTainted { return .tainted(reason: try store.latestTaintSource(agentId: agentId) ?? "outside content") }
+            if let flag = taintFlag, TaintFlag.exists(flag) { return .tainted(reason: TaintFlag.source(flag) ?? "outside content") }
+            return .clean
         } catch {
             return .tainted(reason: "unknown session")
         }

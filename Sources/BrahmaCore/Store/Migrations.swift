@@ -2064,6 +2064,11 @@ enum Migrations {
             }
             try db.alter(table: "ownerPrefs") { t in t.add(column: "holdClaudeUpdates", .boolean).notNull().defaults(to: false) }
         }
+        m.registerMigration("vS-ask-filed-taint") { db in
+            // Plan S S14 fix round 1 (S14-R13 item 5): the requester's taint when it filed the ask (`Ask.filedTaint`). Additive;
+            // older asks have none. Literal SQL (S14 fix round 2 ruling).
+            try db.execute(sql: "ALTER TABLE ask ADD COLUMN filedTaint TEXT")
+        }
     }
 }
 

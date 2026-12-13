@@ -102,6 +102,16 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(ExtensionTry.summary(result).contains("demo@dev"))
     }
 
+    /// S14 fix round 1, ruling R3: the owner's try prompt keeps its lines (it was one flattened field); hidden characters are
+    /// still markers.
+    @Test func tryPromptKeepsTheOwnersLines() async throws {
+        let w = try TryWorld()
+        w.script()
+        _ = try await w.run(try PluginFixture(), prompt: "Step 1: use the skill.\nStep 2: report\u{202E} back.\u{2028}Done.")
+        let r = try #require(w.world.fake.requests.first)
+        #expect(r.prompt.text == "Step 1: use the skill.\nStep 2: report⟦U+202E⟧ back.\nDone.", "\(r.prompt.text)")
+    }
+
     /// R4-6 (c), ruling 35: the trial turn writes no turn row, so a purge's running-turn check can't see it; it takes the
     /// company's purge fence shared for its whole run instead. While a purge holds it the trial is refused (nothing runs);
     /// while the trial runs a purge can't take it.

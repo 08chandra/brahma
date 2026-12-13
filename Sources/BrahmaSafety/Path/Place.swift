@@ -52,15 +52,16 @@ public struct Place: Hashable, Sendable {
             for part in parts.dropLast() { dir = try dir.child(part) }
             guard let st = dir.status(of: name) else { throw UnsafeEngineFile(path: path, problem: "does not exist") }
             guard st.st_mode & S_IFMT == S_IFDIR else {
-                throw UnsafeEngineFile(path: path, problem: st.st_mode & S_IFMT == S_IFLNK ? "is a symbolic link" : "is not a directory")
+                if st.st_mode & S_IFMT == S_IFLNK { throw UnsafeEngineFile(path: path, problem: "is a symbolic link", kind: .link) }
+                throw UnsafeEngineFile(path: path, problem: "is not a directory", kind: .notRegular)
             }
             opened = dir.real + "/" + name
         case .file:
-            guard let name = parts.last else { throw UnsafeEngineFile(path: path, problem: "is a directory, not a file") }
+            guard let name = parts.last else { throw UnsafeEngineFile(path: path, problem: "is a directory, not a file", kind: .notRegular) }
             for part in parts.dropLast() { dir = try dir.child(part) }
             let (fd, st) = try dir.openEntry(name)
             defer { close(fd) }
-            guard st.st_mode & S_IFMT == S_IFREG else { throw UnsafeEngineFile(path: path, problem: "is not a regular file") }
+            guard st.st_mode & S_IFMT == S_IFREG else { throw UnsafeEngineFile(path: path, problem: "is not a regular file", kind: .notRegular) }
             guard let real = EngineFiles.path(of: fd) else { throw UnsafeEngineFile(path: path, problem: "cannot be located") }
             opened = real
         }

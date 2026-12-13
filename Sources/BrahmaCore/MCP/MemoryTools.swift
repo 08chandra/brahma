@@ -110,18 +110,18 @@ extension CompanyTools {
                 var lines = [line]
                 // The fact is the doc's whole text: shown only when it holds no value at all.
                 if body != nil, let fact = gate.final(entry.fact, max: MemoryPolicy.maxFactChars) {
-                    let factLine: FieldLine = "    | \(shown: fact, from: from)"
+                    let factLine: FieldLine = "    | \(shown: fact, from: from, taint: .clean)"
                     if !gate.holdsSecret(factLine.renderedText) { lines.append(factLine) }
                 }
                 shown.append((lines, lines.count > 1 ? hit.docId : nil))
                 continue
             }
             let title = gate.final(hit.title, max: MemoryPolicy.maxTitleChars) ?? ref
-            let line: FieldLine = "\(n). \(engine: ref) · \(engine: hit.source.rawValue) · \(engine: labels.author(hit.authorId)) · \(engine: labels.date(hit.updatedAt)) — \(shown: title, from: from)"
+            let line: FieldLine = "\(n). \(engine: ref) · \(engine: hit.source.rawValue) · \(engine: labels.author(hit.authorId)) · \(engine: labels.date(hit.updatedAt)) — \(shown: title, from: from, taint: .clean)"
             guard !gate.holdsSecret(line.renderedText) else { continue }
             var lines = [line]
             if let body, let snippet = gate.snippet(body, around: query, max: MemoryPolicy.snippetChars) {
-                let snippetLine: FieldLine = "    | \(shown: snippet, from: from)"
+                let snippetLine: FieldLine = "    | \(shown: snippet, from: from, taint: .clean)"
                 if !gate.holdsSecret(snippetLine.renderedText) { lines.append(snippetLine) }
             }
             shown.append((lines, lines.count > 1 ? hit.docId : nil))
@@ -252,7 +252,7 @@ extension CompanyTools {
                 b.untrustedBlock(sourceLine: "\(ref) (\(Untrusted.engine(reason), max: 120, whenTainted: .frame, style: FieldStyle(trim: false)))",
                                  Untrusted(shown, from: from, taint: .tainted(reason: reason)), maxLines: 1)
             } else {
-                b.fields("\(ref) is a link to \(shown: shown, from: from); it was not fetched.")
+                b.fields("\(ref) is a link to \(shown: shown, from: from, taint: .clean); it was not fetched.")
             }
         case .folder:
             b.fields("\(ref) is a folder (\(engine: ResourceText.size(r.bytes))). Its contents can't be read as text yet.")
@@ -316,9 +316,12 @@ extension CompanyTools {
         case .confirmed(let e): return out("Already remembered as \(engine: e.ref); confirmed.")
         case .contradicts(let new, let old):
             // A trusted session is not shown what a tainted one wrote: the old fact stays one recall (that taints) away.
-            let quoted = old.tainted && !new.tainted
-                ? "untrusted: read it with recall(ref: \"\(old.ref)\")" : "\"\(Store.flat(old.fact, max: 80))\""
-            return out("Remembered \(engine: new.ref). It contradicts \(engine: old.ref) (\(engine: quoted)); both are kept and the newer ranks first.")
+            if old.tainted && !new.tainted {
+                return out("Remembered \(PromptTokens.ref(new.ref)). It contradicts \(PromptTokens.ref(old.ref)) (untrusted: read it with recall(ref: \"\(PromptTokens.ref(old.ref))\")); both are kept and the newer ranks first.")
+            }
+            // S14 fix round 1 (S14-R13 item 4): the old fact is its writer's text, framed with its own taint.
+            let fact = Untrusted(old.fact, from: .author(old.authorId), taint: .marked(old.tainted, old.taintReason ?? "outside content"))
+            return out("Remembered \(PromptTokens.ref(new.ref)). It contradicts \(PromptTokens.ref(old.ref)) (\"\(fact, max: 80, whenTainted: .frame, style: FieldStyle(inertQuotes: true))\"); both are kept and the newer ranks first.")
         }
     }
 

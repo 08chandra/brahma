@@ -82,7 +82,7 @@ public struct UltraWorkflow: Equatable, Sendable {
 }
 
 /// Who approved the run: named in the digest line, never claimed falsely.
-public enum UltraApprover: String, Codable, Sendable, Equatable {
+public enum UltraApprover: String, Codable, CaseIterable, Sendable, Equatable {
     case owner, policy
 
     /// `owner` or `Brahma policy`, as the digest line names it.

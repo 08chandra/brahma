@@ -206,11 +206,26 @@ public final class Store: Sendable {
     /// workspace (the staging area is on the same volume), `ensureRepo` adopts its `main`, the company records where it came
     /// from, and the import taint mark (`import: <host>`) is set in the same transaction, so no turn of the company ever runs
     /// without it. A workspace folder already at the company's path refuses the import (nothing is merged into one).
+    /// S14 fix round 1, ruling R2: the company's name and goal reach every agent's role prompt (flattened there); they are
+    /// capped where they are stored.
+    public static let maxCompanyName = 200
+    public static let maxCompanyGoal = 4000
+
+    static func checkCompanyText(name: String, goal: String) throws {
+        guard name.count <= maxCompanyName else { throw WorkError.invalid("the company name is at most \(maxCompanyName) characters") }
+        guard goal.count <= maxCompanyGoal else { throw WorkError.invalid("the company goal is at most \(maxCompanyGoal) characters") }
+    }
+
     public func createCompany(name: String, goal: String, workspacesRoot: URL, packId: String = "software",
                               packVersion: Int? = nil, importing staged: RepoImport.Staged? = nil) throws -> Company {
         guard let pack = catalog.pack(packId) else { throw OrgError.unknownPack }
+        try Store.checkCompanyText(name: name, goal: goal)
         let base = Store.slug(for: name).isEmpty ? "company" : Store.slug(for: name)
         let createdAt = Store.now()
+        // Ruling S15-R6: the owner's workspaces root, made and then canonical (realpath), so a root behind the owner's own link
+        // is stored as the real place; the slug is appended after and the leaf is never resolved.
+        try FileManager.default.createDirectory(at: workspacesRoot, withIntermediateDirectories: true)
+        let root = try Store.canonicalWorkspacesRoot(workspacesRoot)
         return try writer.write { db in
             var slug = base
             var n = 2
@@ -218,7 +233,9 @@ public final class Store: Sendable {
                 slug = "\(base)-\(n)"
                 n += 1
             }
-            let dir = workspacesRoot.appending(path: slug, directoryHint: .isDirectory)
+            let dir = root.appending(path: slug, directoryHint: .isDirectory)
+            try Store.checkWorkspacePlacement(dir.path, others: try String.fetchAll(db, sql: "SELECT workspacePath FROM company"),
+                                              dataHome: dataHome)
             var company = Company(
                 id: UUID().uuidString, name: name, slug: slug, goal: goal, workspacePath: dir.path,
                 status: .running, usageMode: .balanced, priorityWeight: 1, createdAt: createdAt,
@@ -236,7 +253,6 @@ public final class Store: Sendable {
                 guard !existed else {
                     throw RepoImportError(message: "the workspace folder \(dir.path) already exists; move it away or pick another name")
                 }
-                try FileManager.default.createDirectory(at: workspacesRoot, withIntermediateDirectories: true)
                 try FileManager.default.moveItem(at: staged.directory, to: dir)
             } else {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -292,8 +308,10 @@ public final class Store: Sendable {
         try writer.write { db in
             var kept = c
             let row = try Row.fetchOne(db, sql: """
-                SELECT mainCommit, pendingMainCommit, autoMergeCount, autoMergeSmall FROM company WHERE id = ?
+                SELECT mainCommit, pendingMainCommit, autoMergeCount, autoMergeSmall, name, goal FROM company WHERE id = ?
                 """, arguments: [c.id])
+            // A name or goal this update changes is capped (an older over-cap value it leaves alone stays).
+            if (row?["name"] as String?) != c.name || (row?["goal"] as String?) != c.goal { try Store.checkCompanyText(name: c.name, goal: c.goal) }
             kept.mainCommit = row?["mainCommit"]
             kept.pendingMainCommit = row?["pendingMainCommit"]
             kept.autoMergeCount = row?["autoMergeCount"] ?? 0

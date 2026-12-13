@@ -318,7 +318,7 @@ extension CompanyTools {
         }
         // Plan S Task S14a: every hit field is a gated display string (a tainted source shows only its engine title, the gate's
         // `taintedSubtitle` hit), placed by the renderer.
-        func shown(_ s: String) -> FieldLine { "\(shown: s, from: .engine)" }
+        func shown(_ s: String) -> FieldLine { "\(shown: s, from: .engine, taint: .clean)" }
         var lines: [FieldLine] = []
         // C4b: a fact answer comes first (`Answer (<title>, as of HH:mm):`, then one line per fact line with its ref chips).
         // Fix round 1 (I-3): gated as the assembled block (`FactsResolver.block`), the wrapper included.

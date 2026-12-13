@@ -53,7 +53,7 @@ extension CompanyTools {
             guard let flag = remove.boolValue else { throw ToolError(message: "argument remove must be a boolean") }
             if flag {
                 let gone = try store.removePreviewSurface(companyId: companyId, name: name, by: .agent(agentId))
-                return out("Preview \(engine: gone.name) removed.")
+                return out("Preview \(echo(gone.name)) removed.")
             }
         }
         let kind = try string(args, "kind").trimmingCharacters(in: .whitespaces).lowercased()
@@ -63,7 +63,7 @@ extension CompanyTools {
                                  appPath: try optionalString(args, "app_path"), bundleId: try optionalString(args, "bundle_id"),
                                  device: try optionalString(args, "device"))
         let surface = try store.upsertPreviewSurface(companyId: companyId, by: .agent(agentId), draft)
-        return out("Preview \(engine: surface.name) (\(engine: surface.kind)) set; the engine builds it from main.")
+        return out("Preview \(echo(surface.name)) (\(engine: surface.kind)) set; the engine builds it from main.")
     }
 
     /// An optional array-of-strings argument; absent or null is empty.

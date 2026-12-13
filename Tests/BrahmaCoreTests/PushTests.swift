@@ -554,7 +554,7 @@ extension PushTests {
         do {
             let s = try Store(path: path)
             try s.setOwnerTimeZone("America/New_York")
-            let c = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
+            let c = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir().appending(path: "ws"))
             let e = try s.hire(companyId: c.id, name: "eng", role: "engineer", model: "sonnet")
             try s.setSecret(companyId: c.id, name: "STRIPE_KEY", value: "sk_live_abcdef123456", isTest: false, vault: MemoryVault())
             try s.setPush(provider: .ntfy, topic: "abc")

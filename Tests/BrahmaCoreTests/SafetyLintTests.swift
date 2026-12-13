@@ -10,7 +10,8 @@ import Foundation
 /// happens. Same scan style as `EngineGitGuardTests` (comments blanked with its `code`).
 enum SafetyLint {
     enum Rule: String, CaseIterable {
-        case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject, prompt
+        case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject, prompt,
+             trustedToken, promptEscape
 
         /// The code-only pattern (spec §6.8.2). `alertScope` is matched by `alertScopeHits` instead, which reads the argument
         /// list up to the matching `)`. `failOpen` also holds spec §6.7's two other bans (S4): a `catch` with an empty body
@@ -29,7 +30,9 @@ enum SafetyLint {
             switch self {
             case .spawn: return #"\bProcess\(\)|\bposix_spawn\(|"/usr/bin/env"|\[\s*"git""#
             case .sandboxPolicy: return #"\bSandboxPolicy\(|\blegacyExtract\("#
-            case .descriptor: return #"\b(open|openat|fstatat|lstat|readlink|realpath)\(|\bO_NOFOLLOW\b"#
+            // S15: a method call (`fs.open(`, `dir.openEntry(`: the kernel's own APIs) is not a raw descriptor call; a
+            // module-qualified one (`Darwin.realpath(`) is.
+            case .descriptor: return #"(?:(?<![\w.])|\b(?:Darwin|Glibc|Foundation)\.)(?:open|openat|fstatat|lstat|readlink|realpath)\(|\bO_NOFOLLOW\b"#
             case .fileAPI: return #"FileManager\.default|Data\(contentsOf:|String\(contentsOf|\.write\(to:|FileHandle\(for"#
             case .dirWalk: return #"enumerator\(at:|contentsOfDirectory\(|\bopendir\(|\bfdopendir\(|\breaddir\("#
             case .loopbackHTTP: return #"URLSessionHTTPProbe|URLSession|HTTPProbing"#
@@ -42,6 +45,21 @@ enum SafetyLint {
                 return #"\bpublic\s+(?:(?:static|class|final|nonisolated|override|mutating|@\w+)\s+)*func\b[^{]*?->\s*Bool\b"#
             // S14b (spec §6.6.5): every tool output is built by the renderer; the temporary shim is gone for good.
             case .prompt: return #"\bToolOutputLegacy\b|\.legacy\(|\bfunc\s+legacy\("#
+            // S14 fix round 1 (S14-R13 item 2): a `TrustedToken` conformance makes a type's text engine text; only the kernel's
+            // `Trusted.swift` and the engine's `PromptTokens.swift` declare one (`zeroExempt`).
+            case .trustedToken:
+                return #"\b(?:extension|struct|enum|class|actor|protocol)\s+[\w.]+(?:<[^>{]*>)?\s*:[^{]*?\bTrustedToken\b"#
+            // The prompt escape hatches: engine-assembled strings shown as clean values (`\(engine:)`, both overloads,
+            // `Untrusted.engine`, `PromptJSON.engine`, `engineLines`, `ToolError(engineText:)`), gated strings (`\(shown:)`) and
+            // agent text by author (`Untrusted.agent`). Per file, baseline-bounded: the count only shrinks.
+            // S14 fix round 2: also every literal clean taint argument (`taint: .clean`, a trailing positional `.clean`,
+            // `TaintState.clean`: covers `.agent(…, .clean)` (a trailing `.clean` after the comma the `.agent(` alternative
+            // took is still counted: lookbehind), `Untrusted(…, taint: .clean)` and
+            // `.optional(…, taint: .clean)`), owner text (`Untrusted.owner(`, always spelled out) and `EnumSpelling(`.
+            case .promptEscape:
+                return #"\\\(\s*(?:engine|shown)\s*:|\bUntrusted\.(?:engine|agent|owner)\(|\bPromptJSON\.engine\(|(?<![\w.])\.engine\(|"#
+                    + #"(?<![\w.])\.agent\([^()\n:]*,|\bengineLines\(|\bToolError\(\s*engineText\s*:|"#
+                    + #"\btaint:\s*\.clean\b|(?<=,)\s*\.clean\s*\)|\bTaintState\.clean\b|\bEnumSpelling\("#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -53,7 +71,7 @@ enum SafetyLint {
             switch self {
             case .publicBool: return Self.policyAndPrincipal
             case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject,
-                 .prompt:
+                 .prompt, .trustedToken, .promptEscape:
                 return nil
             }
         }
@@ -73,6 +91,7 @@ enum SafetyLint {
             case .spawn: return ["Sources/BrahmaCore/", "Sources/brahma/"]
             case .failOpen: return ["Sources/BrahmaSafety/", "Sources/BrahmaCore/Principal/"]
             case .alertScope, .idSubject, .prompt: return SafetyLint.scanned.map { $0 + "/" }
+            case .trustedToken: return (SafetyLint.scanned + Self.appAndHelpers).map { $0 + "/" }
             case .publicBool: return Self.policyAndPrincipal
             // S7: every Seatbelt policy comes from `SandboxPolicyFactory` (spec §6.3.4): a policy literal (or the one legacy
             // entry) appears only in the kernel's `Policy/`, everywhere else none: the app, its model, the Keychain and
@@ -83,7 +102,10 @@ enum SafetyLint {
             // S9: every loopback request of a preview goes through the helper (`PreviewLoopback`); the engine sends none
             // from `Preview/` (spec §6.8.2).
             case .loopbackHTTP: return ["Sources/BrahmaCore/Preview/"]
-            case .descriptor, .fileAPI, .dirWalk, .turnScope:
+            // S15 (spec §6.8.2): raw file APIs are zero in the agent-facing directories. S15 split (ruling S15-R1): `Refs/`,
+            // `Preview/` and `MCP/` now; `Merge/`, `Changes/` and `Store/Store+Artifacts.swift` join when S10–S12 land.
+            case .descriptor, .fileAPI, .dirWalk: return Self.agentFacing
+            case .turnScope, .promptEscape:
                 return []
             }
         }
@@ -92,12 +114,46 @@ enum SafetyLint {
         /// other module too, while their other hits (file APIs, spawns) stay outside the baseline.
         var alsoScanned: [String] {
             switch self {
-            case .sandboxPolicy: return Self.appAndHelpers
+            case .sandboxPolicy, .trustedToken: return Self.appAndHelpers
             case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject,
-                 .prompt:
+                 .prompt, .promptEscape:
                 return []
             }
         }
+
+        /// The agent-facing directories of spec §6.8.2 that are zero for the raw file APIs so far (S15 split).
+        static let agentFacing = ["Sources/BrahmaCore/Refs/", "Sources/BrahmaCore/Preview/", "Sources/BrahmaCore/MCP/"]
+
+        /// S15 split (ruling S15-R1): files in `agentFacing` whose raw file APIs stay until their task, each bounded by the
+        /// baseline meanwhile.
+        static let rawFileExempt: [String: String] = [
+            "Sources/BrahmaCore/Refs/SafeGit.swift":
+                "S10: the live diff (`worktreeDiff`, `worktreeStatus`) moves into the helper; its call dirs and copies go with it",
+            "Sources/BrahmaCore/Refs/TextExtract.swift":
+                "S12: text extraction moves into the helper (`extractText`); the archive's 0700 call dir goes with it",
+            "Sources/BrahmaCore/Refs/SandboxedPDFReader.swift":
+                "S12: PDF text moves into the helper (`extractText`); the 0700 call dir and the reader lookup go with it",
+            "Sources/BrahmaCore/Refs/RefTaint.swift":
+                "S11: the artifact copy listing (`ArtifactCopyListing`, a no-follow descriptor walk of `.brahma/artifacts`) moves into the helper with `stageCopy`",
+            "Sources/BrahmaCore/Preview/BackendAdapter.swift":
+                "S11: the OpenAPI copy moves into the helper (`stageCopy`)",
+            "Sources/BrahmaCore/Preview/AppleAdapters.swift":
+                "remaining S15 work after S10–S12: the agent-built app bundle (`realpath` containment, Info.plist, executable) and the engine-written simulator log go to `Place`/`SafeFS`",
+            "Sources/BrahmaCore/Preview/CLIAdapter.swift":
+                "remaining S15 work after S10–S12: the engine-written preview log is sealed by path (`O_NOFOLLOW` at the end only); it goes to `EngineFiles.openFileNoFollow`",
+            "Sources/BrahmaCore/Refs/Purge.swift":
+                "engine-owned: the purge fence's lock and holder files under the data home's `run` (never an agent place)",
+            "Sources/BrahmaCore/Refs/Vault.swift":
+                "engine-owned: a fresh 0700 directory under the data home's `tmp`",
+            "Sources/BrahmaCore/Refs/OpenRef.swift":
+                "engine-owned: removes its own 0700 temp directory under the data home's `tmp`",
+            "Sources/BrahmaCore/Refs/RefResolver.swift":
+                "engine-owned: its own 0700 temp directories under the data home's `tmp` (or the process temp dir)",
+            "Sources/BrahmaCore/MCP/ExtensionTools.swift":
+                "engine-owned: removes the extension staging directory it made under the data home",
+        ]
+
+        static func stem(_ path: String) -> String { String(path.split(separator: "/").last ?? "").replacingOccurrences(of: ".swift", with: "") }
 
         static let appAndHelpers = ["Sources/BrahmaApp", "Sources/BrahmaAppModel", "Sources/BrahmaKeychain", "Sources/BrahmaMapKit",
                                     "Sources/brahma-pdf"]
@@ -115,7 +171,19 @@ enum SafetyLint {
             case .loopbackHTTP:
                 return ["Sources/BrahmaCore/Preview/Supervision.swift":
                             "defines `HTTPProbing` and `URLSessionHTTPProbe` for the engine's non-loopback users (the deployed-site smoke until S9b, the release executor's and provider probe's owner-configured endpoints); no preview sends through them since S9"]
-            case .descriptor, .fileAPI, .dirWalk, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .prompt:
+            case .trustedToken:
+                return ["Sources/BrahmaSafety/Prompt/Trusted.swift":
+                            "the kernel's tokens: grammar-checked values, engine enum spellings, clocks and amounts",
+                        "Sources/BrahmaCore/Turns/PromptTokens.swift":
+                            "the engine enums whose every raw value is a case the engine declares"]
+            // Each rule exempts only the files it has a hit in (an exemption names a file the baseline bounds).
+            case .descriptor:
+                return Self.rawFileExempt.filter { ["Purge", "RefTaint", "SafeGit", "AppleAdapters", "BackendAdapter", "CLIAdapter"].contains(Self.stem($0.key)) }
+            case .fileAPI:
+                return Self.rawFileExempt.filter { ["OpenRef", "Purge", "RefResolver", "SafeGit", "SandboxedPDFReader", "TextExtract", "Vault", "ExtensionTools"].contains(Self.stem($0.key)) }
+            case .dirWalk:
+                return Self.rawFileExempt.filter { Self.stem($0.key) == "Purge" }
+            case .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .prompt, .promptEscape:
                 return [:]
             }
         }
@@ -208,6 +276,9 @@ enum SafetyLint {
     }
 
     /// The checked-in baseline, or nil when there is none yet.
+    /// Controller ruling S15-R3: the baseline is shrink-only except for `BrahmaSafety/Path/EngineFiles.swift`, the kernel file
+    /// where raw descriptor calls belong; its `descriptor` count rose 55 → 68 with the S15-R2 round-3 anchored-root helpers
+    /// (accepted; 67 after ruling S15-R5). The JSON has no comment field (any key must be a rule), so rulings are recorded here and in the plan.
     static func baseline(root: URL) throws -> [Rule: [String: Int]]? {
         let url = root.appending(path: baselinePath)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
@@ -494,6 +565,40 @@ enum SafetyLint {
         #expect(prompt("ToolOutputLegacy.allowed.contains(n)") == 1)
         #expect(prompt("public static func legacy(_ s: String) -> RenderedPrompt") == 1)
         #expect(prompt("SandboxPolicyFactory.legacyExtract(x); b.literal(t)") == 0)
+        // `trustedToken` (S14 fix round 1, item 2): a conformance in any spelling; never a use of the protocol.
+        func token(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.trustedToken.pattern).count }
+        #expect(token("extension AgentState: TrustedToken {}") == 1)
+        #expect(token("public struct Name: Sendable, TrustedToken {\n    let trustedText: String\n}") == 1)
+        #expect(token("enum Kind: String,\n    Codable, TrustedToken { case a }") == 1)
+        #expect(token("struct Box<T>: TrustedToken where T: Sendable { }") == 1)
+        #expect(token("extension Swift.String: BrahmaSafety.TrustedToken {}") == 1)
+        #expect(token("protocol Sneaky: TrustedToken {}") == 1)
+        #expect(token("func f(_ t: some TrustedToken) {}\nlet x: any TrustedToken = y\nextension TrustedToken where Self: RawRepresentable {}") == 0)
+        #expect(token("struct Plain: Sendable { var t: TrustedToken? }") == 0)
+        #expect(counts[.trustedToken]?.keys.sorted() == ["Sources/BrahmaCore/Turns/PromptTokens.swift", "Sources/BrahmaSafety/Prompt/Trusted.swift"],
+                "trustedToken: \(counts[.trustedToken] ?? [:])")
+        // S15 `descriptor`: a raw call (bare or module-qualified) counts; a method of the kernel's types does not.
+        func descriptor(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.descriptor.pattern).count }
+        #expect(descriptor("let fd = open(p, O_RDONLY | O_NOFOLLOW); lstat(p, &st); Darwin.realpath(p, nil); Glibc.openat(d, n, 0)") == 5)
+        #expect(descriptor("let file = try fs.open(rel, inWorktree: k, maxBytes: 1); try dir.openEntry(n); x.realpath(p)") == 0)
+        // `promptEscape`: every escape hatch, by any spelling the engine uses; never a label or another type's member.
+        func escape(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.promptEscape.pattern).count }
+        #expect(escape(#"b.fields("x \(engine: s) y \( engine : n) z")"#) == 2)
+        #expect(escape(#"let l: FieldLine = "\(shown: t, from: f, taint: .clean)""#) == 2, "the hatch and its clean taint")
+        #expect(escape("let u = Untrusted.engine(s); b.quote(nil, .engine(t), maxChars: 1, maxLines: 1, whenTainted: .frame)") == 2)
+        #expect(escape(#"o["a"] = PromptJSON.engine(x); o["b"] = .engine("@" + y)"#) == 2)
+        #expect(escape("return engineLines(text)\nthrow ToolError(engineText: e.message)\nthrow ToolError( engineText : m)") == 3)
+        #expect(escape("let t = Untrusted.agent(a.title, a.id, .clean)\nb.field(\"T: \", .agent(item.title, author, spec), max: 1, whenTainted: .frame)") == 3, "two hatches and a clean taint")
+        #expect(escape("let p = ToolPaths.engine(); store.agent(id: x); store.agent(companyId: c, name: n); from: .agent(id)") == 0)
+        #expect(escape("Provenance.agent(id); .agent(workspace: w, denied: d); func engine(_ s: String) -> Untrusted") == 0)
+        #expect(escape("throw ToolError(message: \"no\")") == 0)
+        // S14 fix round 2: literal clean taints, owner text and engine-enum spellings.
+        #expect(escape("Untrusted(s, from: f, taint: .clean); .optional(x, from: f, taint: .clean, whenTainted: .frame)") == 2)
+        #expect(escape("b.quote(nil, .agent(tail(x), id, .clean), maxChars: 1); let t = TaintState.clean") == 2)
+        // S14 round 2 minors: the bare form is the hatch and its clean taint, two.
+        #expect(escape("b.quote(nil, .agent(a, b, .clean), maxChars: 1)") == 2)
+        #expect(escape("b.quote(nil, Untrusted.owner(card), maxChars: 1); EnumSpelling(t) { $0.label }") == 2)
+        #expect(escape("let t: TaintState = .marked(a, r); guard x else { return .clean }; .from(c.taint)") == 0)
         func idSubject(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.idSubject.pattern).count }
         #expect(idSubject("let set = resolver.resolve(.preview(surfaceId: surface.id))") == 1)
         #expect(idSubject("r.resolve( .mainSmoke(companyId: cid)); r.resolve(.release(releaseId: id))") == 2)

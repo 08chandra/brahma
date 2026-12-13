@@ -80,7 +80,7 @@ public enum ReviewDigest {
         if !dependencies.isEmpty {
             b.line("Depends on:")
             for d in dependencies.prefix(20) {
-                b.fields("- \(PromptTokens.key(d.key)) (\(d.status)): \(Untrusted.agent(d.title, d.authorId), max: 120, whenTainted: .frame)")
+                b.fields("- \(PromptTokens.key(d.key)) (\(d.status)): \(Untrusted.agent(d.title, d.authorId, .marked(d.taintedOrigin, "relayed: \(d.key) (written by a session that read outside content)")), max: 120, whenTainted: .frame)")
             }
         }
 
@@ -368,9 +368,10 @@ public enum AuditDigest {
             let taint = TaintState.marked(item.taintedOrigin, "relayed: \(item.key) (written by a session that read outside content)")
             func agent(_ text: String) -> Untrusted { .agent(text, item.authorId, taint) }
             b.section("")
-            b.fields("Item \(PromptTokens.key(item.key)) (\(Untrusted.engine(item.type.rawValue), max: 40, whenTainted: .frame), tier "
-                     + "\(PromptTokens.tier(item.tier))): \(Untrusted.agent(item.title, item.authorId), max: 200, whenTainted: .frame)")
+            // S14 fix round 1: the title carries the item's taint, so the engine's frame opens before it and covers it.
             if item.taintedOrigin { b.frame(ReviewDigest.untrustedNoticeText) }
+            b.fields("Item \(PromptTokens.key(item.key)) (\(Untrusted.engine(item.type.rawValue), max: 40, whenTainted: .frame), tier "
+                     + "\(PromptTokens.tier(item.tier))): \(Untrusted.agent(item.title, item.authorId, taint), max: 200, whenTainted: .frame)")
             let author: FieldLine = e.author.map { "@\(Untrusted.engine($0), max: 64, whenTainted: .frame)" } ?? "unknown"
             let merged: Trusted = e.mergedCommit.map { PromptTokens.commit($0) } ?? "?"
             b.fields("Merged at \(merged); author " + author)

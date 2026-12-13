@@ -366,13 +366,18 @@ import GRDB
         let dir = try tempDir()
         try "x".write(to: dir.appending(path: "in.md"), atomically: true, encoding: .utf8)
         try FileManager.default.createSymbolicLink(at: ws.appending(path: "linkdir"), withDestinationURL: dir)
-        let msg = WorkError.invalid("document_path must be inside the workspace")
-        #expect(throws: msg) { try w.propose(.prd, payload: AskPayload(documentPath: "link.md")) }
-        #expect(throws: msg) { try w.propose(.prd, payload: AskPayload(documentPath: "linkdir/in.md")) }
-        // A symlink that stays inside is fine.
+        // Final fix wave (4): no path is resolved or looked at before the descriptor walk, which refuses any link.
+        let link = WorkError.invalid("document_path is not a plain file of this user (it is a symbolic link); refused")
+        #expect(throws: link) { try w.propose(.prd, payload: AskPayload(documentPath: "link.md")) }
+        #expect(throws: WorkError.self) { try w.propose(.prd, payload: AskPayload(documentPath: "linkdir/in.md")) }
+        // A symlink that stays inside is refused too: the document is the file at the name, never what a link names.
         _ = try w.writeDoc("real.md", "inside")
         try FileManager.default.createSymbolicLink(at: ws.appending(path: "alias.md"), withDestinationURL: ws.appending(path: "real.md"))
-        #expect(try w.propose(.prd, payload: AskPayload(documentPath: "alias.md")).detailsHash == StableHash.fnv1a64("inside"))
+        #expect(throws: link) { try w.propose(.prd, payload: AskPayload(documentPath: "alias.md")) }
+        // A dangling link answers the same as any other link (no existence probe through it).
+        try FileManager.default.createSymbolicLink(at: ws.appending(path: "dangling.md"), withDestinationURL: ws.appending(path: "nothere.md"))
+        #expect(throws: link) { try w.propose(.prd, payload: AskPayload(documentPath: "dangling.md")) }
+        #expect(try w.propose(.prd, payload: AskPayload(documentPath: "./real.md")).detailsHash == StableHash.fnv1a64("inside"))
     }
 
     // MARK: Decision brief
@@ -574,9 +579,9 @@ import GRDB
         #expect(throws: WorkError.invalid("document_path is not a regular file")) {
             try w.propose(.prd, payload: AskPayload(documentPath: "pipe.md"))
         }
-        // A symlink to a FIFO is refused the same way.
+        // A symlink to a FIFO is refused (as a link: it is never followed).
         try FileManager.default.createSymbolicLink(at: ws.appending(path: "alias.md"), withDestinationURL: ws.appending(path: "pipe.md"))
-        #expect(throws: WorkError.invalid("document_path is not a regular file")) {
+        #expect(throws: WorkError.self) {
             try w.propose(.prd, payload: AskPayload(documentPath: "alias.md"))
         }
         // A document swapped for a FIFO after it was proposed counts as changed and never blocks the approval.

@@ -64,9 +64,14 @@ public indirect enum PromptJSON: Sendable, Encodable {
 
     var isNull: Bool { if case .null = self { return true } else { return false } }
 
+    /// A framed tainted value here, or in an array here (at any depth): the object holding it carries the note. A nested
+    /// object carries its own (S14 fix round 1, item 7).
     var framedHere: Bool {
-        if case .value(let u, let how) = self, u.isTainted, how == .frame { return true }
-        return false
+        switch self {
+        case .value(let u, let how): return u.isTainted && how == .frame
+        case .array(let a): return a.contains(where: \.framedHere)
+        default: return false
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -80,7 +85,13 @@ public indirect enum PromptJSON: Sendable, Encodable {
             if u.isTainted, case .withhold(let w) = how { try c.encode(w.text) } else {
                 try c.encode(PromptText.visible(u.text, keepBreaks: true))
             }
-        case .array(let a): try c.encode(a)
+        case .array(let a):
+            // A top-level array holding a framed value has no object for the note: it becomes one (`items` and the note).
+            if encoder.codingPath.isEmpty, a.contains(where: \.framedHere) {
+                try c.encode(PromptJSON.object(["items": .array(a), "untrusted": .trusted(Self.untrustedNote)]))
+            } else {
+                try c.encode(a)
+            }
         case .object(var o):
             if o.values.contains(where: \.framedHere), o["untrusted"] == nil || o["untrusted"]?.isNull == true {
                 o["untrusted"] = .trusted(Self.untrustedNote)

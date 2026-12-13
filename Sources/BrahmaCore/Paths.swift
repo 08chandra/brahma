@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 public struct BrahmaPaths: Sendable, Equatable {
     public let home: URL
@@ -73,6 +74,14 @@ public struct BrahmaPaths: Sendable, Equatable {
     /// checkouts under `run/checkouts` (`checkoutDir(runId:)`) and merge-check exports under `run/exports` (`exportDir(runId:)`).
     public var checksDir: URL { home.appending(path: "checks", directoryHint: .isDirectory) }
     public func companyDir(_ id: String) -> URL { home.appending(path: "companies/\(id)", directoryHint: .isDirectory) }
+
+    /// Ruling S15-R6: the owner's config as the engine reads it at its start (the app's boot, the owner CLI's `openStore`):
+    /// the workspaces root canonical (realpath) when it exists, so a root behind the owner's own link is the real place.
+    /// Never at turn time, never in an agent process, and never the leaf of a company's workspace.
+    public func ownerCanonical() -> BrahmaPaths {
+        guard let real = SandboxPath.canonical(workspaces.path) else { return self }
+        return BrahmaPaths(home: home, workspaces: URL(fileURLWithPath: real, isDirectory: true))
+    }
 
     public static func fromEnvironment() -> BrahmaPaths {
         from(environment: ProcessInfo.processInfo.environment)

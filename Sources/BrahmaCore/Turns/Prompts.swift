@@ -208,7 +208,7 @@ public enum InboxDigest {
     static func threadLabel(_ root: Message?) -> FieldLine {
         guard let root, !root.taintedOrigin, !root.fromTaintedSession, root.flag != OwnerImpersonation.flag else { return "" }
         let style = FieldStyle(inertQuotes: true, collapseSpaces: true, keep: threadLabelChars - 1)
-        return " \"\(Untrusted.agent(root.text, root.senderId), max: threadLabelChars, whenTainted: .frame, style: style)\""
+        return " \"\(Untrusted.agent(root.text, root.senderId, .clean), max: threadLabelChars, whenTainted: .frame, style: style)\""
     }
 }
 

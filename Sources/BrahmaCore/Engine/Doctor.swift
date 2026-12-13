@@ -165,6 +165,25 @@ public enum Doctor {
         }
     }
 
+    /// Ruling S15-R6: a stored workspace path that goes through a link (a row made before the workspaces root was stored
+    /// canonical, or a link put on the way since) refuses plan turns (`EngineFiles.openRealPath`). Warn-only: one item per
+    /// such company, pointing at the owner's repair; nothing is changed here.
+    public static func workspaceLinkItems(companies: [Company]) -> [DoctorItem] {
+        companies.compactMap { company in
+            do {
+                _ = try EngineFiles.openRealPath(URL(fileURLWithPath: company.workspacePath, isDirectory: true))
+                return nil
+            } catch let error as UnsafeEngineFile where error.kind == .link {
+                let fix = Store.repair(for: company) == nil
+                    ? "give it its real path" : "run 'brahma workspaces repair-paths' to store its real path"
+                return DoctorItem(name: "workspace-path", status: .warn,
+                                  detail: "\(company.slug): \(company.workspacePath) \(error.problem); plan turns refuse until you \(fix)")
+            } catch {
+                return nil
+            }
+        }
+    }
+
     /// Plan C Task C4c: what Collab's tools add to every turn's prompt (`CollabToolBudget`), against its budget.
     public static func collabToolsItem(tokens: Int = CollabToolBudget.addedTokens()) -> DoctorItem {
         tokens <= CollabToolBudget.maxTokens

@@ -55,7 +55,9 @@ public final class MCPServer {
             let text: String, isError: Bool
             do { try beforeCall(); text = try tools.call(name: name, arguments: args).text; isError = false }
             catch let e as ToolError { text = e.message; isError = true }
-            catch { text = "\(error)"; isError = true }
+            // S14 fix round 1 (S14-R13 item 6): any other error (a database error, a failed `beforeCall`) is the renderer's
+            // flattened engine text too, never its raw description.
+            catch { text = ToolError(unexpected: error).message; isError = true }
             return respond(id: id, result: .object([
                 "content": .array([.object(["type": .string("text"), "text": .string(text)])]),
                 "isError": .bool(isError),

@@ -724,7 +724,7 @@ private let rsa = "-----BEGIN RSA " + "PRIVATE KEY-----"
         let path = home.appending(path: "brahma.sqlite").path
         let vault = MemoryVault()
         let first = try Store(path: path)
-        let company = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: home.appending(path: "ws"))
+        let company = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir().appending(path: "ws"))
         try first.setSecret(companyId: company.id, name: "LOG_KEY", value: "log-key-value-12345", isTest: true, vault: vault)
         try first.close()
         let reopened = try Store(path: path)

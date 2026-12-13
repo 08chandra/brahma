@@ -1060,7 +1060,7 @@ public struct GitWorkspace: Sendable {
                     current = data
                 } catch let problem as UnsafeEngineFile {
                     // Swapped since the look, or a read that failed part-way: left as it is (never rewritten from a part).
-                    report(UnsafeEngineFile(path: problem.path, problem: "\(problem.problem); left as it is"))
+                    report(UnsafeEngineFile(path: problem.path, problem: "\(problem.problem); left as it is", kind: problem.kind))
                     return
                 }
             }
@@ -2779,12 +2779,29 @@ public struct GitWorkspace: Sendable {
 
     /// Enough of `lstat` to see that a file changed without reading it (size, modification time, inode, device, mode).
     struct FileStamp: Equatable, Sendable {
-        var size: Int64, seconds: Int, nanoseconds: Int, inode: UInt64, device: Int32, mode: UInt16
-        static let missing = FileStamp(size: -1, seconds: 0, nanoseconds: 0, inode: 0, device: 0, mode: 0)
+        var size: Int64, seconds: Int, nanoseconds: Int, inode: UInt64, device: Int32, mode: UInt16, links: UInt64
+        /// S15-R2 round 4: the inode's change time, which no caller can set: a same-length edit with the modification time
+        /// put back (`utimes`) still moves it. TODO(untested off Darwin; Linux is not a target): `st_ctimespec` is Darwin's
+        /// spelling (Glibc's is `st_ctim`), as for the `st_mtimespec` this file already reads.
+        var changeSeconds: Int, changeNanoseconds: Int
+        static let missing = FileStamp(size: -1, seconds: 0, nanoseconds: 0, inode: 0, device: 0, mode: 0, links: 0,
+                                       changeSeconds: 0, changeNanoseconds: 0)
+        init(size: Int64, seconds: Int, nanoseconds: Int, inode: UInt64, device: Int32, mode: UInt16, links: UInt64,
+             changeSeconds: Int, changeNanoseconds: Int) {
+            self.size = size; self.seconds = seconds; self.nanoseconds = nanoseconds; self.inode = inode; self.device = device
+            self.mode = mode; self.links = links; self.changeSeconds = changeSeconds; self.changeNanoseconds = changeNanoseconds
+        }
+        init(_ st: stat) {
+            self.init(size: Int64(st.st_size), seconds: st.st_mtimespec.tv_sec, nanoseconds: st.st_mtimespec.tv_nsec,
+                      inode: UInt64(st.st_ino), device: st.st_dev, mode: st.st_mode, links: UInt64(st.st_nlink),
+                      changeSeconds: st.st_ctimespec.tv_sec, changeNanoseconds: st.st_ctimespec.tv_nsec)
+        }
     }
 
     /// One file of the repository: its content and permission bits, or a symlink's target (`special` for anything else).
-    struct RepoFile: Equatable, Sendable { var data: Data?; var mode: UInt16; var link: String? }
+    /// S15-R2 round 3: a `special` entry (a file the barrier does not read: another hard link, another user's, a FIFO) carries
+    /// its `stamp` (device, inode, links, size, modification and change time, mode), so any change to it is still found.
+    struct RepoFile: Equatable, Sendable { var data: Data?; var mode: UInt16; var link: String?; var stamp: FileStamp? = nil }
 
     struct RefValue: Equatable, Sendable { var oid: String; var symref: String }
 
@@ -2800,7 +2817,7 @@ public struct GitWorkspace: Sendable {
         let ignored = try ignoredFiles(git, in: dir)
         let (refs, itemBranches) = try refList(git, key: key)
         let index = try barrierRun(git, ["ls-files", "-s", "-v", "-z"])
-        let captured = repoFiles(key: key)
+        let captured = try repoFiles(key: key)
         if let over = captured.oversize.first {
             throw GitError.failed(command: "barrier", status: -1, stderr: "repository file \(Self.shown(over)) is larger than \(Self.repoFileLimit) bytes")
         }
@@ -2823,8 +2840,12 @@ public struct GitWorkspace: Sendable {
         // The repository's own files. New ones go first, deepest first, so a directory or link put in place of a file goes too.
         // Files over the size cap and entries over the count cap are not read: new ones are deleted, and either fails the check.
         let indexKey = "worktrees/\(key)/index"
-        let captured = repoFiles(key: key)
-        let after = captured.files
+        // S15-R2 round 3: a capture that fails fails the check (thrown below); nothing is put back from a capture with a hole.
+        var captured = RepoCapture()
+        var after = before.files
+        do { captured = try repoFiles(key: key); after = captured.files } catch {
+            failures.append("repository files: \(error)")
+        }
         func known(_ rel: String) -> Bool { before.files[rel] != nil || before.files.keys.contains { $0.hasPrefix(rel + "/") } }
         func put(_ rel: String, _ file: RepoFile) {
             do { try Self.restore(file, at: gitDir.appending(path: rel), under: root) } catch { failures.append("restore \(Self.shown(rel)): \(error)") }
@@ -2984,46 +3005,52 @@ public struct GitWorkspace: Sendable {
     static let indexFileLimit = 256 << 20
     static let repoEntryLimit = 500
 
-    private func repoFiles(key: String) -> RepoCapture {
+    /// S15-R2 round 3: through the git dir's descriptor, opened once (ruling S15-R5: walked from `/`, no link on the way but
+    /// macOS's system links); any entry that cannot be looked at or read throws (fail
+    /// closed: no plan turn starts on a snapshot with a hole, and an after-turn capture that fails fails the check).
+    private func repoFiles(key: String) throws -> RepoCapture {
         var capture = RepoCapture()
+        let top = try EngineFiles.openRealPath(gitDir)
         // Each root has its own budget, so a pile planted in one cannot hide what is in another.
-        for rel in Self.barrierPaths + ["worktrees/\(key)"] { capture.seen = 0; Self.capture(gitDir, rel, into: &capture) }
+        for rel in Self.barrierPaths + ["worktrees/\(key)"] { capture.seen = 0; try Self.capture(top, rel, into: &capture) }
         return capture
     }
 
-    /// Up to `limit + 1` names of a directory, so a directory of millions of entries is never listed whole.
-    private static func names(of path: String, limit: Int) -> [String] {
-        guard let dir = opendir(path) else { return [] }
-        defer { closedir(dir) }
-        var out: [String] = []
-        while out.count <= limit, let entry = readdir(dir) {
-            let name = withUnsafePointer(to: &entry.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) { String(cString: $0) } }
-            if name != "." && name != ".." { out.append(name) }
-        }
-        return out
-    }
-
-    private static func capture(_ base: URL, _ rel: String, into capture: inout RepoCapture) {
-        let url = base.appending(path: rel)
-        var st = stat()
-        guard lstat(url.path, &st) == 0 else { return }
-        let mode = UInt16(st.st_mode & 0o7777)
-        if st.st_mode & S_IFMT == S_IFDIR {
+    /// One entry of the git dir and what is under it, reached by descriptors only from the git dir's (`EngineFiles.look`:
+    /// every directory on the way `O_NOFOLLOW | O_DIRECTORY`, a directory listed through its own descriptor, at most
+    /// `repoEntryLimit + 1` names, a link read with `readlinkat`). S15-R2 round 2/3: an item turn writes its own admin dir
+    /// (`worktrees/<KEY>`), so a file there may be an owner file it hard-linked in: such a file (another hard link, another
+    /// user's) is never read, and is kept as `special` with its stamp, so a change to it is found and `restore` removes
+    /// whatever is then at the name without writing anything back.
+    private static func capture(_ top: EngineFiles.OpenDirectory, _ rel: String, into capture: inout RepoCapture) throws {
+        let look = try EngineFiles.look(in: top, relative: rel)
+        if case .directory(let dir, _) = look {
             // A directory that would take the root over its budget is named whole and not read.
-            let listed = names(of: url.path, limit: repoEntryLimit)
+            let listed = try dir.names(limit: repoEntryLimit, byteLimit: repoEntryLimit * Int(NAME_MAX + 1))
             guard capture.seen + listed.count <= repoEntryLimit else { capture.overflow.append(rel); return }
-            for name in listed.sorted() { Self.capture(base, rel + "/" + name, into: &capture) }
+            for name in listed.sorted() { try Self.capture(top, rel + "/" + name, into: &capture) }
             return
         }
-        guard capture.seen < repoEntryLimit else { capture.overflow.append(rel); return }
+        if case .missing = look { return }
+        guard capture.seen < repoEntryLimit else {
+            if case .file(let fd, _) = look { close(fd) }
+            capture.overflow.append(rel); return
+        }
         capture.seen += 1
-        switch st.st_mode & S_IFMT {
-        case S_IFREG:
+        switch look {
+        case .missing, .directory: return
+        case .file(let fd, let st):
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            let mode = UInt16(st.st_mode & 0o7777)
             let limit = rel.hasPrefix("worktrees/") && rel.hasSuffix("/index") && rel.split(separator: "/").count == 3 ? indexFileLimit : repoFileLimit
             if st.st_size > limit { capture.oversize.append(rel); return }
-            capture.files[rel] = RepoFile(data: FileManager.default.contents(atPath: url.path) ?? Data(), mode: mode, link: nil)
-        case S_IFLNK: capture.files[rel] = RepoFile(data: nil, mode: mode, link: (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) ?? "")
-        default: capture.files[rel] = RepoFile(data: nil, mode: mode, link: "special")
+            let data = try handle.read(upToCount: limit + 1) ?? Data()
+            if data.count > limit { capture.oversize.append(rel); return }
+            capture.files[rel] = RepoFile(data: data, mode: mode, link: nil)
+        case .link(let target, let st):
+            capture.files[rel] = RepoFile(data: nil, mode: UInt16(st.st_mode & 0o7777), link: String(decoding: target, as: UTF8.self))
+        case .unread(_, let st), .other(let st):
+            capture.files[rel] = RepoFile(data: nil, mode: UInt16(st.st_mode & 0o7777), link: "special", stamp: FileStamp(st))
         }
     }
 
@@ -3049,8 +3076,7 @@ public struct GitWorkspace: Sendable {
         var st = stat()
         let ok = (path + [0]).withUnsafeBytes { raw in lstat(raw.baseAddress!.assumingMemoryBound(to: CChar.self), &st) } == 0
         guard ok else { return .missing }
-        return FileStamp(size: Int64(st.st_size), seconds: st.st_mtimespec.tv_sec, nanoseconds: st.st_mtimespec.tv_nsec,
-                         inode: UInt64(st.st_ino), device: st.st_dev, mode: st.st_mode)
+        return FileStamp(st)
     }
 
     /// Deletes `relative` under `dir` unless it would leave the checkout (absolute, `..`, or a parent that resolves outside).

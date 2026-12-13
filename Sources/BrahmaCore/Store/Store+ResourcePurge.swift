@@ -509,10 +509,10 @@ extension Store {
                         throw UnsafeEngineFile(path: "\(parentShown)/\(name)", problem: "cannot be inspected")
                     }
                     if st.st_mode & S_IFMT == S_IFLNK {
-                        throw UnsafeEngineFile(path: "\(parentShown)/\(name)", problem: "is a symbolic link")
+                        throw UnsafeEngineFile(path: "\(parentShown)/\(name)", problem: "is a symbolic link", kind: .link)
                     }
-                    if st.st_mode & S_IFMT != S_IFDIR, let problem = EngineFiles.copyProblem(st) {
-                        throw UnsafeEngineFile(path: "\(parentShown)/\(name)", problem: problem)
+                    if st.st_mode & S_IFMT != S_IFDIR, let issue = EngineFiles.copyIssue(st) {
+                        throw UnsafeEngineFile(path: "\(parentShown)/\(name)", issue)
                     }
                     try parent.remove(name)
                     result.removed.append(name)
@@ -529,8 +529,8 @@ extension Store {
                         if errno == ENOENT { continue }
                         throw UnsafeEngineFile(path: "\(shown)/\(name)", problem: "cannot be inspected")
                     }
-                    if st.st_mode & S_IFMT == S_IFLNK { throw UnsafeEngineFile(path: "\(shown)/\(name)", problem: "is a symbolic link") }
-                    if let problem = EngineFiles.copyProblem(st) { throw UnsafeEngineFile(path: "\(shown)/\(name)", problem: problem) }
+                    if st.st_mode & S_IFMT == S_IFLNK { throw UnsafeEngineFile(path: "\(shown)/\(name)", problem: "is a symbolic link", kind: .link) }
+                    if let issue = EngineFiles.copyIssue(st) { throw UnsafeEngineFile(path: "\(shown)/\(name)", issue) }
                     if names.contains(name) { present[name] = Self.mirrorFingerprint(st); continue }
                     try dir.remove(name)
                     result.removed.append(name)
@@ -765,7 +765,7 @@ extension Store {
 }
 
 /// Reading a mirror file outside `Store` (whose `close()` would shadow the descriptor call).
-private enum MirrorFile {
+enum MirrorFile {
     /// The SHA-256 of mirror file `name`, read through one descriptor (`O_NOFOLLOW`, `copyProblem` on it), and that
     /// descriptor's fingerprint when it was the same before and after the read (nil when the file changed meanwhile). Nil
     /// when the name is missing; a file over `limit` bytes hashes to "" (a mismatch). A link or odd file → `UnsafeEngineFile`.
@@ -775,12 +775,14 @@ private enum MirrorFile {
         if fd < 0 {
             let err = errno
             if err == ENOENT { return nil }
-            throw UnsafeEngineFile(path: shown, problem: err == ELOOP ? "is a symbolic link" : "cannot be opened (\(String(cString: strerror(err))))")
+            if err == ELOOP { throw UnsafeEngineFile(path: shown, problem: "is a symbolic link", kind: .link) }
+            throw UnsafeEngineFile(path: shown, problem: "cannot be opened (\(String(cString: strerror(err))))")
         }
         defer { close(fd) }
         var before = stat()
         guard fstat(fd, &before) == 0 else { throw UnsafeEngineFile(path: shown, problem: "cannot be inspected") }
-        if let problem = EngineFiles.copyProblem(before) { throw UnsafeEngineFile(path: shown, problem: problem) }
+        // S15 ruling S15-R2: still the name's only link after the open (an agent's place: `.brahma/resources/company`).
+        if let issue = EngineFiles.copyIssue(before, openedAt: dir.fd, name: name) { throw UnsafeEngineFile(path: shown, issue) }
         guard Int64(before.st_size) <= limit else { return ("", nil) }
         var hasher = SHA256.Hasher()
         var offset: off_t = 0

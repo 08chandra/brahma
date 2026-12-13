@@ -25,6 +25,17 @@ public struct PreviewDraft: Equatable, Sendable {
 }
 
 extension Store {
+    /// S14 fix round 1 (S14-R13 item 7): the taint source of the session that set one of `surfaces`, as of when it set it
+    /// (`TaintHistory`); nil when every setter was clean then, the owner or the engine.
+    public func previewSettersTaint(_ surfaces: [PreviewSurface]) throws -> String? {
+        try writer.read { db in
+            for s in surfaces where s.setById != "owner" && s.setById != "system" {
+                if let source = try TaintHistory.load(db: db, agentId: s.setById).taint(at: s.updatedAt) { return source }
+            }
+            return nil
+        }
+    }
+
     static let previewCapMessage = "a company can have at most \(PreviewSurface.maxPerCompany) previews"
     static let previewRestartForbidden = "only the owner or the agent who set a preview may restart it"
     static let noSuchPreview = "no such preview"

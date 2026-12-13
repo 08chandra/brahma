@@ -103,7 +103,24 @@ extension CompanyTools {
         let (ask, deduped) = try store.requestHumanTask(companyId: companyId, by: agentId, template: template, args: templateArgs,
                                                         title: try optionalString(args, "title"), steps: steps, links: links,
                                                         fields: fields, itemId: item?.id, reason: reason)
-        return engineLines(deduped ? Store.alreadyRequestedText(ask) : Store.requestedHumanTaskText(ask))
+        return Self.requestedReply(ask, deduped: deduped, taint: callerTaint)
+    }
+
+    /// Final fix wave (5): `Store.requestedHumanTaskText` / `alreadyRequestedText` as a tool's answer. The title is the
+    /// requester's text (or a template's): one flattened field (framed when the caller's session is tainted), never split
+    /// into lines of engine text.
+    static func requestedReply(_ ask: Ask, deduped: Bool, taint: TaintState) -> ToolOutput {
+        var b = PromptBuilder()
+        if deduped {
+            b.fields("Already requested as \(PromptTokens.ref(ask.ref)).")
+        } else {
+            // A template's title is the engine's (a tainted session may file only a template without agent arguments).
+            let title = HumanTask.from(ask)?.template != nil
+                ? Untrusted(ask.title, from: .engine, taint: TaintState.clean)
+                : Untrusted(ask.title, from: .agent(ask.requesterId), taint: taint)
+            b.fields("Requested \(PromptTokens.ref(ask.ref)) (\(title, max: 500, whenTainted: .frame, style: FieldStyle(trim: false))). The owner will do it; you'll get a notice when it's done.")
+        }
+        return b.build()
     }
 
     /// The agent's session is tainted: its row, or the fail-closed flag file. An unreadable row counts as tainted.

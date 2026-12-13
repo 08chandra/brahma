@@ -7,11 +7,31 @@ import Glibc
 
 /// Something in the way of an engine file under `<workspace>/.brahma/`: a link, or not a regular file or directory. Agents can
 /// write `.brahma/`, so the engine never writes or reads through what it finds there.
+/// Plan S Task S15 (spec §6.9 item 4): `kind` says what is in the way, so a caller maps the refusal by kind, never by the
+/// English of `problem` (which is for people).
 public struct UnsafeEngineFile: Error, Equatable, CustomStringConvertible, Sendable {
+    /// What is in the way: a symbolic link; not a regular file or directory (a FIFO, a device, the wrong one of the two);
+    /// a file with another hard link; a file of another user; something too large; anything else (missing, cannot be
+    /// opened, read, listed, created, moved meanwhile).
+    /// `changedDuringOpen` (S15 review): the name no longer names the opened file (renamed, removed or replaced meanwhile).
+    public enum UnsafeKind: String, CaseIterable, Sendable {
+        case link, notRegular, multiplyLinked, notOwned, tooLarge, changedDuringOpen, io
+    }
+
+    /// A problem with its kind, as `EngineFiles.copyIssue` finds it on an open descriptor.
+    public struct Issue: Equatable, Sendable {
+        public let kind: UnsafeKind
+        public let problem: String
+        public init(_ kind: UnsafeKind, _ problem: String) { self.kind = kind; self.problem = problem }
+    }
+
     public let path: String
     public let problem: String
+    public let kind: UnsafeKind
 
-    public init(path: String, problem: String) { self.path = path; self.problem = problem }
+    public init(path: String, problem: String, kind: UnsafeKind = .io) { self.path = path; self.problem = problem; self.kind = kind }
+
+    public init(path: String, _ issue: Issue) { self.init(path: path, problem: issue.problem, kind: issue.kind) }
 
     public var description: String { "\(path) \(problem)" }
 }
@@ -109,20 +129,49 @@ public enum EngineFiles {
     /// nil only for a regular file with a single link that this user owns. Anything else is treated like a link and never
     /// copied: a second hard link may be an owner secret an agent linked into a place it can write (S7, confused deputy), and
     /// a file of another user is not the engine's to pass on.
-    public static func copyProblem(_ st: stat) -> String? {
-        guard st.st_mode & S_IFMT == S_IFREG else { return "is not a regular file" }
-        guard st.st_nlink == 1 else { return "has another hard link" }
-        guard st.st_uid == getuid() else { return "is owned by another user (uid \(st.st_uid))" }
+    public static func copyProblem(_ st: stat) -> String? { copyIssue(st)?.problem }
+
+    /// `copyIssue` of a file just opened at `name` in `dfd`, plus (S15, found by `PathFuzzTests`) that the name is still that
+    /// file's only link: otherwise an agent could hard-link an owner file into its place, let the engine open it, and remove
+    /// its own link before the `fstat`, leaving a single-link descriptor to the owner's bytes. With the name re-checked as
+    /// the inode's only link, the owner's own link (which an agent cannot remove) always shows.
+    public static func copyIssue(_ st: stat, openedAt dfd: Int32, name: String) -> UnsafeEngineFile.Issue? {
+        copyIssue(st, openedAt: dfd, nameBytes: Array(name.utf8))
+    }
+
+    /// As `copyIssue(_:openedAt:name:)` for a name kept as its raw bytes (S15 review: never re-decoded, so a name that is
+    /// not UTF-8 is re-checked as itself).
+    public static func copyIssue(_ st: stat, openedAt dfd: Int32, nameBytes: [UInt8]) -> UnsafeEngineFile.Issue? {
+        if let issue = copyIssue(st) { return issue }
+        var now = stat()
+        guard withCName(nameBytes, { fstatat(dfd, $0, &now, AT_SYMLINK_NOFOLLOW) }) == 0 else {
+            return .init(.changedDuringOpen, "was moved while it was opened")
+        }
+        return relinkIssue(opened: st, now: now)
+    }
+
+    /// The opened file `st` against what its name holds `now`: another file (moved meanwhile), or another link to it.
+    private static func relinkIssue(opened st: stat, now: stat) -> UnsafeEngineFile.Issue? {
+        guard now.st_dev == st.st_dev, now.st_ino == st.st_ino else { return .init(.changedDuringOpen, "was moved while it was opened") }
+        guard now.st_nlink == 1 else { return .init(.multiplyLinked, "was linked again while it was opened") }
+        return nil
+    }
+
+    /// `copyProblem` with its kind (S15).
+    public static func copyIssue(_ st: stat) -> UnsafeEngineFile.Issue? {
+        guard st.st_mode & S_IFMT == S_IFREG else { return .init(.notRegular, "is not a regular file") }
+        guard st.st_nlink == 1 else { return .init(.multiplyLinked, "has another hard link") }
+        guard st.st_uid == getuid() else { return .init(.notOwned, "is owned by another user (uid \(st.st_uid))") }
         return nil
     }
 
     /// At most `limit` bytes of `name`; nil when it does not exist. Throws `UnsafeEngineFile` when it is a link, or fails
     /// `copyProblem` (not a regular file, another hard link, another owner) on the opened descriptor, or a read fails part-way
     /// (never a truncated result).
-    /// `problem` replaces `copyProblem` as the check on the opened descriptor (a stricter one, such as the canary probe file's
-    /// exact mode).
+    /// `problem` is a further check on the opened descriptor after `copyProblem` (a stricter one, such as the canary probe
+    /// file's exact mode); what it finds is refused as `.io`.
     public static func read(workspace: URL, dir relative: String, name: String, limit: Int = defaultReadLimit,
-                            problem: (stat) -> String? = copyProblem) throws -> Data? {
+                            problem: (stat) -> String? = { _ in nil }) throws -> Data? {
         let dfd = try openDirectory(workspace: workspace, relative)
         defer { close(dfd) }
         let shown = logical(workspace, relative).appending(path: name).path
@@ -131,12 +180,13 @@ public enum EngineFiles {
         if fd < 0 {
             let err = errno
             if err == ENOENT { return nil }
-            if err == ELOOP { throw UnsafeEngineFile(path: shown, problem: "is a symbolic link") }
+            if err == ELOOP { throw UnsafeEngineFile(path: shown, problem: "is a symbolic link", kind: .link) }
             throw UnsafeEngineFile(path: shown, problem: "cannot be opened (\(String(cString: strerror(err))))")
         }
         defer { close(fd) }
         var st = stat()
         guard fstat(fd, &st) == 0 else { throw UnsafeEngineFile(path: shown, problem: "cannot be read") }
+        if let issue = copyIssue(st, openedAt: dfd, name: name) { throw UnsafeEngineFile(path: shown, issue) }
         if let found = problem(st) { throw UnsafeEngineFile(path: shown, problem: found) }
         return try readAll(fd: fd, limit: limit, shown: shown)
     }
@@ -183,7 +233,7 @@ public enum EngineFiles {
             let err = errno
             unlinkat(dfd, temp, 0)
             if err == EISDIR || err == ENOTEMPTY || err == EEXIST {
-                throw UnsafeEngineFile(path: shown, problem: "is a directory, not a file")
+                throw UnsafeEngineFile(path: shown, problem: "is a directory, not a file", kind: .notRegular)
             }
             throw UnsafeEngineFile(path: shown, problem: "cannot be written (\(String(cString: strerror(err))))")
         }
@@ -219,7 +269,7 @@ public enum EngineFiles {
     /// Throws `UnsafeEngineFile` when the entry is there and cannot be removed, or `url` is not under `root`.
     @discardableResult
     public static func removeNoFollow(_ url: URL, under root: URL) throws -> Removal {
-        let base = root.standardizedFileURL.path, target = url.standardizedFileURL.path
+        let base = lexicalPath(root), target = lexicalPath(url)
         guard target.hasPrefix(base + "/") else { throw UnsafeEngineFile(path: url.path, problem: "is not under \(base)") }
         let parts = target.dropFirst(base.count + 1).split(separator: "/").map { Array(String($0).utf8) }
         return try removeNoFollow(parts: parts, under: root, shown: url.path)
@@ -230,7 +280,7 @@ public enum EngineFiles {
     /// nothing is lost. The trash directory is created (0700) without following a link.
     @discardableResult
     public static func moveNoFollow(_ url: URL, under root: URL, toDirectory trash: String, name: String) throws -> Removal {
-        let base = root.standardizedFileURL.path, target = url.standardizedFileURL.path
+        let base = lexicalPath(root), target = lexicalPath(url)
         guard target.hasPrefix(base + "/") else { throw UnsafeEngineFile(path: url.path, problem: "is not under \(base)") }
         let parts = target.dropFirst(base.count + 1).split(separator: "/").map { Array(String($0).utf8) }
         guard let last = parts.last, isValidName(last), let entryName = String(bytes: last, encoding: .utf8) else {
@@ -311,9 +361,9 @@ public enum EngineFiles {
             let next = withCName(part) { openat(fd, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
             if next < 0 {
                 let err = errno
-                let problem = withCName(part) { openProblem(dfd: fd, String(cString: $0), errno: err) }
+                let issue = withCName(part) { openProblem(dfd: fd, String(cString: $0), errno: err) }
                 close(fd)
-                return err == ENOENT ? .missing : .blocked(UnsafeEngineFile(path: reached, problem: problem), errno: err)
+                return err == ENOENT ? .missing : .blocked(UnsafeEngineFile(path: reached, issue), errno: err)
             }
             close(fd)
             fd = next
@@ -374,7 +424,7 @@ public enum EngineFiles {
     /// this user's). `root` is resolved (the owner may have put it behind a link); every part of `url` under it is opened
     /// without following a link. Nil otherwise, and on a read error part-way.
     public static func readNoFollow(_ url: URL, under root: URL, limit: Int = defaultReadLimit) -> Data? {
-        let base = root.standardizedFileURL.path, target = url.standardizedFileURL.path
+        let base = lexicalPath(root), target = lexicalPath(url)
         guard target.hasPrefix(base + "/"), let real = resolved(base) else { return nil }
         let parts = target.dropFirst(base.count + 1).split(separator: "/").map(String.init)
         guard let name = parts.last, !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
@@ -390,7 +440,7 @@ public enum EngineFiles {
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var st = stat()
-        guard fstat(fd, &st) == 0, copyProblem(st) == nil else { return nil }
+        guard fstat(fd, &st) == 0, copyIssue(st, openedAt: dfd, name: name) == nil else { return nil }
         do {
             return try readAll(fd: fd, limit: limit, shown: url.path)
         } catch {
@@ -421,11 +471,12 @@ public enum EngineFiles {
         guard fd >= 0 else {
             let err = errno
             if err == ENOENT { return nil }
-            throw UnsafeEngineFile(path: shown, problem: err == ELOOP ? "is a symbolic link" : "cannot be opened (\(String(cString: strerror(err))))")
+            if err == ELOOP { throw UnsafeEngineFile(path: shown, problem: "is a symbolic link", kind: .link) }
+            throw UnsafeEngineFile(path: shown, problem: "cannot be opened (\(String(cString: strerror(err))))")
         }
         var st = stat()
         guard fstat(fd, &st) == 0 else { close(fd); throw UnsafeEngineFile(path: shown, problem: "cannot be inspected") }
-        if let problem = copyProblem(st) { close(fd); throw UnsafeEngineFile(path: shown, problem: problem) }
+        if let issue = copyIssue(st, openedAt: dfd, nameBytes: name) { close(fd); throw UnsafeEngineFile(path: shown, issue) }
         return fd
     }
 
@@ -578,7 +629,7 @@ public enum EngineFiles {
             let fd = openat(self.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard fd >= 0 else {
                 let err = errno
-                if err == ELOOP { throw UnsafeEngineFile(path: shownEntry, problem: "is a symbolic link") }
+                if err == ELOOP { throw UnsafeEngineFile(path: shownEntry, problem: "is a symbolic link", kind: .link) }
                 if err == ENOENT { throw UnsafeEngineFile(path: shownEntry, problem: "does not exist") }
                 throw UnsafeEngineFile(path: shownEntry, problem: "cannot be opened (\(String(cString: strerror(err))))")
             }
@@ -661,7 +712,7 @@ public enum EngineFiles {
             if err == ELOOP {
                 var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX) + 1)
                 let n = withCName(name) { readlinkat(dfd, $0, &buffer, buffer.count - 1) }
-                guard n > 0 else { return .refused(UnsafeEngineFile(path: shown, problem: "is a symbolic link that cannot be read")) }
+                guard n > 0 else { return .refused(UnsafeEngineFile(path: shown, problem: "is a symbolic link that cannot be read", kind: .link)) }
                 return .link(target: Array(buffer[0..<Int(n)]))
             }
             return .refused(UnsafeEngineFile(path: shown, problem: "cannot be opened (\(String(cString: strerror(err))))"))
@@ -672,7 +723,9 @@ public enum EngineFiles {
             return .refused(UnsafeEngineFile(path: shown, problem: "cannot be inspected"))
         }
         if st.st_mode & S_IFMT == S_IFDIR { close(fd); return .directory }
-        if let problem = copyProblem(st) { close(fd); return .refused(UnsafeEngineFile(path: shown, problem: problem)) }
+        if let issue = copyIssue(st, openedAt: dfd, nameBytes: name) {
+            close(fd); return .refused(UnsafeEngineFile(path: shown, issue))
+        }
         return .file(fd: fd, size: Int64(st.st_size), executable: st.st_mode & S_IXUSR != 0)
     }
 
@@ -684,10 +737,251 @@ public enum EngineFiles {
         case .file(let fd, _, _):
             defer { close(fd) }
             return try readAll(fd: fd, limit: limit, shown: shown)
-        case .link: throw UnsafeEngineFile(path: shown, problem: "is a symbolic link")
-        case .directory: throw UnsafeEngineFile(path: shown, problem: "is a directory, not a file")
+        case .link: throw UnsafeEngineFile(path: shown, problem: "is a symbolic link", kind: .link)
+        case .directory: throw UnsafeEngineFile(path: shown, problem: "is a directory, not a file", kind: .notRegular)
         case .unreachable(let problem), .refused(let problem): throw problem
         }
+    }
+
+    // MARK: Anchored roots (S15-R2 round 3)
+
+    /// `url` opened ONCE as a real directory (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`; the parts above it are the caller's
+    /// choice and may be links, the directory itself may not), for a caller that then reads, writes and renames under it
+    /// only relative to this descriptor (`readStaged`, `openFile(in:relative:flags:)`, `replaceFile`, `renameFile`): a root
+    /// swapped for a link after it was opened is never followed, and the root is never re-resolved per file.
+    public static func openAnchored(_ url: URL) throws -> OpenDirectory {
+        let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            let err = errno
+            var st = stat()
+            if err == ELOOP || (lstat(url.path, &st) == 0 && st.st_mode & S_IFMT == S_IFLNK) {
+                throw UnsafeEngineFile(path: url.path, problem: "is a symbolic link, not a real directory", kind: .link)
+            }
+            throw UnsafeEngineFile(path: url.path, problem: "cannot be opened as a directory (\(String(cString: strerror(err))))",
+                                   kind: err == ENOTDIR ? .notRegular : .io)
+        }
+        guard let real = path(of: fd) else {
+            close(fd)
+            throw UnsafeEngineFile(path: url.path, problem: "cannot be opened as a real directory")
+        }
+        return OpenDirectory(fd: fd, real: real, shown: url)
+    }
+
+    /// Splits a relative path into raw parts; throws for an empty, `.` or `..` part.
+    static func parts(_ relative: String, shown: String) throws -> [[UInt8]] {
+        let parts = relative.split(separator: "/", omittingEmptySubsequences: true).map { Array($0.utf8) }
+        guard !parts.isEmpty, parts.allSatisfy(isValidName) else { throw UnsafeEngineFile(path: shown, problem: "is not a valid path") }
+        return parts
+    }
+
+    /// The regular file `relative` under the anchored `top` opened with `flags` (plus `O_NOFOLLOW | O_NONBLOCK |
+    /// O_CLOEXEC`), every directory on the way opened `O_NOFOLLOW | O_DIRECTORY` from `top`'s descriptor, with the `fstat`
+    /// of the open descriptor; nil when it does not exist. Throws `UnsafeEngineFile` for a link on the way or at the name,
+    /// and for every `copyIssue` (not regular, another link, another owner, the name no longer its only link).
+    public static func openFile(in top: OpenDirectory, relative: String, flags: Int32) throws -> (fd: Int32, st: stat)? {
+        let shown = top.shown.appending(path: relative).path
+        let parts = try parts(relative, shown: shown)
+        let dfd: Int32
+        switch walkWay(from: top.fd, parts.dropLast(), shown: shown) {
+        case .missing: return nil
+        case .blocked(let problem, _): throw problem
+        case .open(let fd): dfd = fd
+        }
+        defer { if dfd != top.fd { close(dfd) } }
+        let name = parts[parts.count - 1]
+        let fd = withCName(name) { openat(dfd, $0, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
+        guard fd >= 0 else {
+            let err = errno
+            if err == ENOENT { return nil }
+            if err == ELOOP { throw UnsafeEngineFile(path: shown, problem: "is a symbolic link", kind: .link) }
+            throw UnsafeEngineFile(path: shown, problem: "cannot be opened (\(String(cString: strerror(err))))")
+        }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { close(fd); throw UnsafeEngineFile(path: shown, problem: "cannot be inspected") }
+        if let issue = copyIssue(st, openedAt: dfd, nameBytes: name) { close(fd); throw UnsafeEngineFile(path: shown, issue) }
+        return (fd, st)
+    }
+
+    /// `data` as the file `relative` under the anchored `top` (mode `mode`): written to a fresh name beside it (`O_CREAT |
+    /// O_EXCL | O_NOFOLLOW`, fsynced), then `renameat` over the name, all relative to descriptors from `top`. A name that is
+    /// there and is not a plain regular file of this user (a link, a directory, another hard link) is refused, and a link
+    /// planted after that look is replaced by the rename, never followed.
+    public static func replaceFile(in top: OpenDirectory, relative: String, data: Data, mode: mode_t = 0o644) throws {
+        let shown = top.shown.appending(path: relative).path
+        let parts = try parts(relative, shown: shown)
+        let dfd: Int32
+        switch walkWay(from: top.fd, parts.dropLast(), shown: shown) {
+        case .missing: throw UnsafeEngineFile(path: shown, problem: "has a directory on the way that does not exist")
+        case .blocked(let problem, _): throw problem
+        case .open(let fd): dfd = fd
+        }
+        defer { if dfd != top.fd { close(dfd) } }
+        let name = parts[parts.count - 1]
+        var st = stat()
+        if withCName(name, { fstatat(dfd, $0, &st, AT_SYMLINK_NOFOLLOW) }) == 0 {
+            if st.st_mode & S_IFMT == S_IFLNK { throw UnsafeEngineFile(path: shown, problem: "is a symbolic link", kind: .link) }
+            if let issue = copyIssue(st) { throw UnsafeEngineFile(path: shown, issue) }
+        }
+        let temp = ".\(String(decoding: name, as: UTF8.self)).\(UUID().uuidString).tmp"
+        guard try create(data, dfd: dfd, name: temp, shown: shown, mode: mode, exactMode: true) else {
+            throw UnsafeEngineFile(path: shown, problem: "cannot be written (its temporary name is taken)")
+        }
+        let renamed = withCName(name) { renameat(dfd, temp, dfd, $0) } == 0
+        guard renamed else {
+            let err = errno
+            unlinkat(dfd, temp, 0)
+            throw UnsafeEngineFile(path: shown, problem: "cannot be replaced (\(String(cString: strerror(err))))")
+        }
+    }
+
+    /// Renames the entry `from` to `to` (which must not exist), both under the anchored `top`, with `renameat` between
+    /// descriptors walked from `top` (no link followed on either way; the entry itself is moved, never followed).
+    public static func renameFile(in top: OpenDirectory, from: String, to: String) throws {
+        let shownFrom = top.shown.appending(path: from).path, shownTo = top.shown.appending(path: to).path
+        let fromParts = try parts(from, shown: shownFrom), toParts = try parts(to, shown: shownTo)
+        func way(_ parts: [[UInt8]], _ shown: String) throws -> Int32 {
+            switch walkWay(from: top.fd, parts.dropLast(), shown: shown) {
+            case .missing: throw UnsafeEngineFile(path: shown, problem: "has a directory on the way that does not exist")
+            case .blocked(let problem, _): throw problem
+            case .open(let fd): return fd
+            }
+        }
+        let src = try way(fromParts, shownFrom)
+        defer { if src != top.fd { close(src) } }
+        let dst = try way(toParts, shownTo)
+        defer { if dst != top.fd { close(dst) } }
+        let a = fromParts[fromParts.count - 1], b = toParts[toParts.count - 1]
+        #if canImport(Darwin)
+        let ok = withCName(a) { pa in withCName(b) { pb in renameatx_np(src, pa, dst, pb, UInt32(RENAME_EXCL)) } } == 0
+        #else
+        // TODO(untested off Darwin; Linux is not a target): renameat2(RENAME_NOREPLACE = 1), the kernel refusing an existing
+        // `to` atomically.
+        let ok = withCName(a) { pa in withCName(b) { pb in renameat2(src, pa, dst, pb, 1) } } == 0
+        #endif
+        guard ok else {
+            let err = errno
+            throw UnsafeEngineFile(path: shownTo, problem: err == EEXIST ? "already exists" : "cannot be renamed (\(String(cString: strerror(err))))")
+        }
+    }
+
+    /// What is at `relative` under the anchored `top`, reached by descriptors only (S15-R2 round 3, the plan barrier's
+    /// capture): every directory on the way opened `O_NOFOLLOW | O_DIRECTORY`, the entry looked at with
+    /// `fstatat(AT_SYMLINK_NOFOLLOW)`. A directory comes back open (`OpenDirectory.child`), a link with its `readlinkat`
+    /// target, a regular file open for reading when its descriptor passes every `copyIssue`; one that is another hard link
+    /// or another user's is `unread` (never opened for its bytes), with its `lstat` so a caller can still tell a change.
+    public enum Look {
+        case missing
+        case directory(OpenDirectory, stat)
+        case file(fd: Int32, st: stat)
+        case link(target: [UInt8], st: stat)
+        case unread(UnsafeEngineFile, stat)
+        case other(stat)
+    }
+
+    /// See `Look`. Throws `UnsafeEngineFile` when a directory on the way is a link or not a directory, when the entry cannot
+    /// be inspected or opened, or when it changed between the look and the open (fail closed).
+    public static func look(in top: OpenDirectory, relative: String) throws -> Look {
+        let shown = top.shown.appending(path: relative).path
+        let parts = try parts(relative, shown: shown)
+        let dfd: Int32
+        switch walkWay(from: top.fd, parts.dropLast(), shown: shown) {
+        case .missing: return .missing
+        case .blocked(let problem, _): throw problem
+        case .open(let fd): dfd = fd
+        }
+        defer { if dfd != top.fd { close(dfd) } }
+        let name = parts[parts.count - 1]
+        var st = stat()
+        guard withCName(name, { fstatat(dfd, $0, &st, AT_SYMLINK_NOFOLLOW) }) == 0 else {
+            if errno == ENOENT { return .missing }
+            throw UnsafeEngineFile(path: shown, problem: "cannot be inspected (\(String(cString: strerror(errno))))")
+        }
+        switch st.st_mode & S_IFMT {
+        case S_IFDIR:
+            let fd = withCName(name) { openat(dfd, $0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
+            guard fd >= 0 else {
+                let err = errno
+                throw UnsafeEngineFile(path: shown, withCName(name) { openProblem(dfd: dfd, String(cString: $0), errno: err) })
+            }
+            guard let real = path(of: fd) else { close(fd); throw UnsafeEngineFile(path: shown, problem: "cannot be opened as a real directory") }
+            return .directory(OpenDirectory(fd: fd, real: real, shown: top.shown.appending(path: relative, directoryHint: .isDirectory)), st)
+        case S_IFLNK:
+            var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX) + 1)
+            let n = withCName(name) { readlinkat(dfd, $0, &buffer, buffer.count - 1) }
+            guard n >= 0 else { throw UnsafeEngineFile(path: shown, problem: "is a symbolic link that cannot be read", kind: .link) }
+            return .link(target: Array(buffer[0..<Int(n)]), st: st)
+        case S_IFREG:
+            if let issue = copyIssue(st), issue.kind == .multiplyLinked || issue.kind == .notOwned {
+                return .unread(UnsafeEngineFile(path: shown, issue), st)
+            }
+            let fd = withCName(name) { openat(dfd, $0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
+            guard fd >= 0 else { throw UnsafeEngineFile(path: shown, problem: "cannot be opened (\(String(cString: strerror(errno))))") }
+            var opened = stat()
+            guard fstat(fd, &opened) == 0, opened.st_dev == st.st_dev, opened.st_ino == st.st_ino else {
+                close(fd); throw UnsafeEngineFile(path: shown, problem: "was moved while it was opened", kind: .changedDuringOpen)
+            }
+            if let issue = copyIssue(opened, openedAt: dfd, nameBytes: name) {
+                close(fd)
+                if issue.kind == .multiplyLinked || issue.kind == .notOwned { return .unread(UnsafeEngineFile(path: shown, issue), opened) }
+                throw UnsafeEngineFile(path: shown, issue)
+            }
+            return .file(fd: fd, st: opened)
+        default:
+            return .other(st)
+        }
+    }
+
+    /// Whether anything (of any kind, never followed) is at `relative` under the anchored `top`.
+    public static func exists(in top: OpenDirectory, relative: String) -> Bool {
+        let parts: [[UInt8]]
+        do { parts = try self.parts(relative, shown: relative) } catch { return false }
+        guard case .open(let dfd) = walkWay(from: top.fd, parts.dropLast(), shown: relative) else { return false }
+        defer { if dfd != top.fd { close(dfd) } }
+        var st = stat()
+        return withCName(parts[parts.count - 1]) { fstatat(dfd, $0, &st, AT_SYMLINK_NOFOLLOW) } == 0
+    }
+
+    /// macOS's fixed system links (Ruling S15-R5): the only links an owner-given path may go through, taken by putting
+    /// their `/private` target in first.
+    static let systemLinks = ["/var": "/private/var", "/tmp": "/private/tmp", "/etc": "/private/etc"]
+
+    /// Ruling S15-R5: an owner-given folder (ext try, ext lint, a folder or bare-skill import, a plan barrier's git dir)
+    /// opened by a descriptor walk from `/`, every part `openat(O_NOFOLLOW | O_DIRECTORY)` from the one before. Only macOS's
+    /// fixed system links (`systemLinks`) are taken, by their prefix; any other link anywhere in the path refuses ("the
+    /// path goes through a link (<part>); give the real path"). Fail closed by construction: no workspace list, alias or
+    /// containment check is consulted, so none can be missing or wrong.
+    public static func openRealPath(_ url: URL) throws -> OpenDirectory {
+        var path = url.standardizedFileURL.path
+        for (link, target) in systemLinks where path == link || path.hasPrefix(link + "/") {
+            path = target + path.dropFirst(link.count)
+        }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map { Array($0.utf8) }
+        guard parts.allSatisfy(isValidName) else { throw UnsafeEngineFile(path: url.path, problem: "is not a valid path") }
+        // Part by part through `walkWay` (`openat(O_NOFOLLOW | O_DIRECTORY)` from the one before), from `/` itself.
+        let top = try openAnchored(URL(fileURLWithPath: "/", isDirectory: true))
+        var fd = dup(top.fd)
+        guard fd >= 0 else { throw UnsafeEngineFile(path: url.path, problem: "cannot open /") }
+        for part in parts {
+            let name = String(decoding: part, as: UTF8.self)
+            switch walkWay(from: fd, [part][...], shown: url.path) {
+            case .open(let next):
+                close(fd)
+                fd = next
+            case .missing:
+                close(fd)
+                throw UnsafeEngineFile(path: url.path, problem: "does not exist (at \(name))")
+            case .blocked(let problem, let err):
+                close(fd)
+                if err == ELOOP || problem.kind == .link {
+                    throw UnsafeEngineFile(path: url.path, problem: "the path goes through a link (\(name)); give the real path", kind: .link)
+                }
+                throw problem
+            }
+        }
+        guard let real = self.path(of: fd) else {
+            close(fd); throw UnsafeEngineFile(path: url.path, problem: "cannot be opened as a real directory")
+        }
+        return OpenDirectory(fd: fd, real: real, shown: url)
     }
 
     /// What the directory way `parts` under `top` is, walked with `O_NOFOLLOW | O_DIRECTORY` part by part.
@@ -721,12 +1015,26 @@ public enum EngineFiles {
                 let problem = withCName(part) { openProblem(dfd: fd, String(cString: $0), errno: err) }
                 if fd != from { close(fd) }
                 if err == ENOENT { return .missing }
-                return .blocked(UnsafeEngineFile(path: shown, problem: "has \(String(decoding: part, as: UTF8.self)) on the way that \(problem)"), errno: err)
+                return .blocked(UnsafeEngineFile(path: shown, problem: "has \(String(decoding: part, as: UTF8.self)) on the way that \(problem.problem)",
+                                                 kind: problem.kind), errno: err)
             }
             if fd != from { close(fd) }
             fd = next
         }
         return .open(fd)
+    }
+
+    /// `url`'s path with `.` and `..` parts resolved by its text alone. Not `standardizedFileURL`: Foundation drops a
+    /// leading `/private` from a path that exists and keeps it on one that does not, so an existing root under
+    /// `/private/var` (a workspace stored canonical, ruling S15-R6) and a missing entry under it would stop sharing a prefix.
+    static func lexicalPath(_ url: URL) -> String {
+        var out: [Substring] = []
+        for part in url.path.split(separator: "/", omittingEmptySubsequences: true) {
+            if part == "." { continue }
+            if part == ".." { if !out.isEmpty { out.removeLast() }; continue }
+            out.append(part)
+        }
+        return "/" + out.joined(separator: "/")
     }
 
     /// Tests only: called with the directory's path and the name of each directory entry about to be removed.
@@ -776,9 +1084,9 @@ public enum EngineFiles {
                 next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             }
             if next < 0 {
-                let problem = openProblem(dfd: fd, part, errno: errno)
+                let issue = openProblem(dfd: fd, part, errno: errno)
                 close(fd)
-                throw UnsafeEngineFile(path: shown.path, problem: problem)
+                throw UnsafeEngineFile(path: shown.path, issue)
             }
             close(fd)
             fd = next
@@ -796,18 +1104,18 @@ public enum EngineFiles {
     /// `name` in `dfd` opened as a real directory, never through a link.
     private static func openChild(_ dfd: Int32, _ name: String, shown: URL) throws -> Int32 {
         let fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw UnsafeEngineFile(path: shown.path, problem: openProblem(dfd: dfd, name, errno: errno)) }
+        guard fd >= 0 else { throw UnsafeEngineFile(path: shown.path, openProblem(dfd: dfd, name, errno: errno)) }
         return fd
     }
 
-    private static func openProblem(dfd: Int32, _ name: String, errno err: Int32) -> String {
+    private static func openProblem(dfd: Int32, _ name: String, errno err: Int32) -> UnsafeEngineFile.Issue {
         var st = stat()
         if err == ELOOP || (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_mode & S_IFMT == S_IFLNK) {
-            return "is a symbolic link, not a real directory"
+            return .init(.link, "is a symbolic link, not a real directory")
         }
-        if err == ENOTDIR { return "is not a directory" }
-        if err == ENOENT { return "does not exist" }
-        return "cannot be opened as a real directory (\(String(cString: strerror(err))))"
+        if err == ENOTDIR { return .init(.notRegular, "is not a directory") }
+        if err == ENOENT { return .init(.io, "does not exist") }
+        return .init(.io, "cannot be opened as a real directory (\(String(cString: strerror(err))))")
     }
 
     /// Removes `name` from the directory open at `dfd`, never following a link and never rebuilding a path. A directory is
@@ -1032,14 +1340,16 @@ public enum EngineFiles {
             throw UnsafeEngineFile(path: shown, problem: "cannot be inspected")
         }
         switch st.st_mode & S_IFMT {
-        case S_IFREG: return copyProblem(st).map { .unsafe(UnsafeEngineFile(path: shown, problem: $0)) } ?? .regular
-        case S_IFLNK: return .unsafe(UnsafeEngineFile(path: shown, problem: "is a symbolic link"))
-        case S_IFDIR: return .unsafe(UnsafeEngineFile(path: shown, problem: "is a directory, not a file"))
-        default: return .unsafe(UnsafeEngineFile(path: shown, problem: "is not a regular file"))
+        case S_IFREG: return copyIssue(st).map { .unsafe(UnsafeEngineFile(path: shown, $0)) } ?? .regular
+        case S_IFLNK: return .unsafe(UnsafeEngineFile(path: shown, problem: "is a symbolic link", kind: .link))
+        case S_IFDIR: return .unsafe(UnsafeEngineFile(path: shown, problem: "is a directory, not a file", kind: .notRegular))
+        default: return .unsafe(UnsafeEngineFile(path: shown, problem: "is not a regular file", kind: .notRegular))
         }
     }
 
-    private static func create(_ data: Data, dfd: Int32, name: String, shown: String, mode: mode_t = 0o644) throws -> Bool {
+    /// `exactMode` (S15-R2 round 4, `replaceFile`): the new file is `fchmod`ed to `mode`, not left to the umask.
+    private static func create(_ data: Data, dfd: Int32, name: String, shown: String, mode: mode_t = 0o644,
+                               exactMode: Bool = false) throws -> Bool {
         try checkName(name, shown)
         let fd = openat(dfd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
         if fd < 0 {
@@ -1047,7 +1357,7 @@ public enum EngineFiles {
             if err == EEXIST || err == ELOOP { return false }
             throw UnsafeEngineFile(path: shown, problem: "cannot be created (\(String(cString: strerror(err))))")
         }
-        var ok = true
+        var ok = !exactMode || fchmod(fd, mode) == 0
         data.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {

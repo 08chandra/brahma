@@ -91,7 +91,7 @@ public struct SandboxLayout: Equatable, Sendable {
         // The workspace must already be a repository: creating `.git/refs/...` in a workspace without one would leave a
         // `.git` directory that `GitWorkspace.ensureRepo` then takes for a repository.
         guard SandboxPath.kind(gitDir.path) == .directory else {
-            throw UnsafeEngineFile(path: gitDir.path, problem: "is not a real directory (the workspace has no repository)")
+            throw UnsafeEngineFile(path: gitDir.path, problem: "is not a real directory (the workspace has no repository)", kind: .notRegular)
         }
         let ws = workspace
         try EngineFiles.directory(workspace: ws, homeRelative, mode: 0o700)
@@ -115,7 +115,7 @@ public struct SandboxLayout: Equatable, Sendable {
         switch SandboxPath.kind(dotGit.path) {
         case .directory: return
         case .missing: break
-        default: throw UnsafeEngineFile(path: dotGit.path, problem: "is not a real directory")
+        default: throw UnsafeEngineFile(path: dotGit.path, problem: "is not a real directory", kind: .notRegular)
         }
         // The lab directory was just walked without links; git creates `.git` inside it.
         try GitWorkspace.initStandaloneRepository(at: lab)

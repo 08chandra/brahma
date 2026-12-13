@@ -106,7 +106,8 @@ public enum ExtensionTry {
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
         let staged = scratch.appending(path: "staged", directoryHint: .isDirectory)
-        try ExtensionImporter.copyTree(from: path, to: staged)
+        // Ruling S15-R5: the owner's path walked by descriptor from `/`; a link on the way refuses.
+        try ExtensionImporter.copyTree(from: PackageRoot(ownerPath: path), to: staged)
         let options = ValidationOptions(installedBins: try store.installedBins(companyId: company.id, paths: paths))
         let lint = ExtensionValidator.validate(staged: staged, options: options)
         guard lint.errors.isEmpty, let manifest = lint.manifest else { throw ExtensionError(issues: lint.errors) }
@@ -256,7 +257,7 @@ extension Orchestrator {
                                 maxBudgetUSD: ModeCaps.quick.budgetSonnetLE, maxTurns: ModeCaps.quick.maxTurns,
                                 wallClock: ModeCaps.quick.wallClock, quotas: ModeCaps.quick.quotas, reasons: ["ext try: Quick (haiku low)"])
         // Plan S Task S13: the role prompt, then the engine's trial line (the extension id a field); the owner's try prompt is
-        // `Untrusted(from: .owner)`, one flattened field.
+        // `Untrusted(from: .owner)`, placed as the owner's own lines (ruling R3).
         var system = PromptBuilder()
         system.include(RolePrompt.prompt(agent: agent, company: company, template: template, tools: [], sandboxed: true))
         system.blank()
@@ -264,7 +265,8 @@ extension Orchestrator {
                       + "You have no company tools in this turn.")
         let systemPrompt = system.build()
         var turn = PromptBuilder()
-        turn.field("", .owner(prompt), max: ExtensionTry.maxPrompt, whenTainted: .frame, style: FieldStyle(trim: false))
+        // S14 fix round 1, ruling R3: the owner's prompt keeps its lines (`ownerText`).
+        turn.ownerText(Untrusted.owner(prompt), maxChars: ExtensionTry.maxPrompt)
         try await blocking.tryRun { try SettingsFile.writePrivate(Data("{\"mcpServers\":{}}".utf8), to: mcpConfig) }
         var request = TurnRequest(agent: agent, company: company, prompt: turn.build(), appendSystemPrompt: systemPrompt,
                                   mcpConfigPath: mcpConfig.path, workingDirectory: prepared.scope.cwd.path, profile: .sandboxed,

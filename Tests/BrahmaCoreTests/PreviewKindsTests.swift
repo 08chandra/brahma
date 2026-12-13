@@ -429,7 +429,7 @@ final class RecordingAdapter: PreviewAdapter, @unchecked Sendable {
         state = try x.state("tool")
         #expect(state.status == .ran && state.exits.isEmpty)
         // The digest names the kind and its result.
-        let line = try #require(TurnDigest.previewLine([(try x.surface("tool"), state)]))
+        let line = try #require(TurnDigest.previewLine([(try x.surface("tool"), state)], taint: .clean))
         #expect(line.hasPrefix("Previews: tool (CLI) Ran: exit 0 @"), "\(line)")
         await x.runner.stopAll()
         // The engine's stop leaves a finished run as it was.

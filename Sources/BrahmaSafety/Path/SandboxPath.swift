@@ -43,6 +43,14 @@ public enum SandboxPath {
         return candidate
     }
 
+    /// Ruling S15-R6: realpath(3) of an existing path (every link followed), nil when it does not exist or cannot be resolved.
+    /// Only for an owner-configured folder at registration or at the engine's start (the workspaces root); never a turn-time
+    /// fallback.
+    public static func canonical(_ path: String) -> String? {
+        guard path.hasPrefix("/"), !isUnsafe(path) else { return nil }
+        return realpathString(path)
+    }
+
     private static func parentOf(_ path: String) -> String {
         guard let slash = path.lastIndex(of: "/"), path != "/" else { return "/" }
         let up = String(path[..<slash])

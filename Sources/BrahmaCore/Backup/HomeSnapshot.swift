@@ -368,6 +368,7 @@ public enum HomeSnapshot {
         // A rollback-journal database with a hot journal (the journal magic at its start: a writer crashed or is mid-
         // transaction) would be copied torn without it; it is refused instead. An empty or zeroed (cold) journal is no reason.
         if HomeFiles.status(dir, name + "-journal") != nil {
+            // No sole-link re-check (S15-R2): only its 8-byte magic is read to decide, nothing is copied out of it.
             let journal = try HomeFiles.openRead(dir, name + "-journal")
             defer { close(journal) }
             var head = [UInt8](repeating: 0, count: 8)
@@ -564,6 +565,9 @@ public enum HomeSnapshot {
             } catch let error as UnsafeEngineFile { refuse(relative, error); continue }
             let staging = ".brahma-restoring-\(UUID().uuidString)"
             do {
+                // No sole-link re-check (S15-R2): a snapshot tree (hard links between snapshots by design) under the data
+                // home, which `SandboxScope.forTurn` puts in every turn's denied roots (no sandboxed agent reads or writes
+                // it); a Full agent is unsandboxed and needs no deputy to read what it could read itself.
                 let source = try HomeFiles.openRead(try treeParents.directory(dirs), name)
                 defer { close(source) }
                 try HomeFiles.copy(from: source, toNew: dir, staging)

@@ -58,9 +58,14 @@ struct Doctor: AsyncParsableCommand {
         }
         // F9 (Task 14u): why Ultra cannot run, per running company (informational; never fails the doctor).
         let fingerprint = claude.flatMap { try? CLIFingerprint.of(claudePath: $0).key }
-        for company in (try? store.companies()) ?? [] where company.status == .running {
+        let listed = (try? store.companies()) ?? []
+        for company in listed where company.status == .running {
             let reasons = store.ultraStatus(companyId: company.id, fingerprint: fingerprint)
             if !reasons.isEmpty { print("INFO  ultra  \(safe(company.slug)): \(safe(reasons.joined(separator: "; ")))") }
+        }
+        // Ruling S15-R6: stored workspace paths through a link (warn-only).
+        for item in BrahmaCore.Doctor.workspaceLinkItems(companies: listed) {
+            print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
         }
         for item in await BrahmaCore.Doctor.backupItems(store: store) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")

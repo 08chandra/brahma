@@ -296,7 +296,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
             dir = try tempDir()
             path = dir.appending(path: "brahma.sqlite").path
             let owner = try Store(path: path)
-            company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
+            company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir().appending(path: "ws"))
             ceo = try owner.hire(companyId: company.id, name: "ceo", role: "ceo", model: "sonnet")
             _ = try MessageRouter(store: owner).sendDM(companyId: company.id, from: .owner, to: "ceo", text: "please start")
             try owner.setSecret(companyId: company.id, name: "API_KEY", value: "api-key-value-123", isTest: false, vault: inner)
@@ -415,7 +415,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         // A fresh process on a database with no secrets is not held either.
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
         let first = try Store(path: path)
-        _ = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: dir)
+        _ = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         let fresh = try Store(path: path)
         #expect(!fresh.secretsHeld)
         try fresh.prepareForToolCall(vault: UnavailableVault())
@@ -502,7 +502,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         // Before any load attempt in this process.
         let fresh = try Store(path: try { () throws -> String in
             let d = try tempDir(); let p = d.appending(path: "b.sqlite").path
-            let o = try Store(path: p); let c = try o.createCompany(name: "X", goal: "g", workspacesRoot: d)
+            let o = try Store(path: p); let c = try o.createCompany(name: "X", goal: "g", workspacesRoot: try tempDir())
             try o.setSecret(companyId: c.id, name: "X_KEY", value: "x-value-1234567", isTest: false, vault: MemoryVault())
             return p }())
         #expect(fresh.secretsHoldText()?.contains("can't read 1 secret(s)") == true, "\(fresh.secretsHoldText() ?? "nil")")
@@ -542,7 +542,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
     @Test func concurrentReloadsNeverLeaveAStaleFailedLoad() throws {
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
         let owner = try Store(path: path)
-        let company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: dir)
+        let company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         let vault = MemoryVault()
         for (n, v) in [("A_KEY", "a-value-1234567"), ("B_KEY", "b-value-1234567"), ("C_KEY", "c-value-1234567")] {
             try owner.setSecret(companyId: company.id, name: n, value: v, isTest: false, vault: vault)

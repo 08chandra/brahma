@@ -36,7 +36,7 @@ public struct Trusted: ExpressibleByStringLiteral, ExpressibleByStringInterpolat
 }
 
 /// Values whose every possible spelling is engine-validated: item keys (3a grammar), agent handles, ref canonicals (C1b
-/// grammar), enum raw values of engine enums, formatted clocks and durations, absolute engine paths. A token never holds a
+/// grammar), enum raw values of engine enums, formatted clocks and durations. A token never holds a
 /// newline, a control, a bidirectional or a zero-width character.
 public protocol TrustedToken { var trustedText: String { get } }
 
@@ -47,9 +47,13 @@ extension TrustedToken where Self: RawRepresentable, Self.RawValue == String {
 
 /// The spelling of one value of an engine enum by an engine function (`status.title`, `tier.label`): every spelling is
 /// one the engine wrote. A spelling that would hold a hidden or line-breaking character is shown with markers.
+/// S14 fix round 2: only an enum of finitely many string-backed cases (`CaseIterable`, raw `String`) has a spelling, so a
+/// struct wrapping a runtime string (`AskKind`) cannot pass as one; the uses are counted by the `promptEscape` lint. The
+/// compiler cannot stop a type from conforming to `CaseIterable` by hand (a struct listing `allCases` itself): the lint's
+/// count, reviewed per use, is the check on that.
 public struct EnumSpelling: TrustedToken, Sendable {
     public let trustedText: String
-    public init<E: RawRepresentable>(_ value: E, as spell: (E) -> String) {
+    public init<E: RawRepresentable & CaseIterable>(_ value: E, as spell: (E) -> String) where E.RawValue == String {
         trustedText = PromptText.flat(spell(value), max: 200)
     }
 }
@@ -69,13 +73,6 @@ public struct GrammarToken: TrustedToken, Sendable, Equatable {
     public static func commit(_ s: String) -> GrammarToken? { matching(s, #"^[0-9a-f]{4,64}$"#) }
     /// Company tool names.
     public static func toolName(_ s: String) -> GrammarToken? { matching(s, #"^[a-z][a-z0-9_]{0,63}$"#) }
-    /// An absolute engine path: starts with `/`, no hidden or line-breaking character, at most 4096.
-    public static func enginePath(_ s: String) -> GrammarToken? {
-        guard s.hasPrefix("/"), s.count <= 4096, !s.unicodeScalars.contains(where: { PromptText.isHidden($0) || $0 == "\n" || $0 == "\t" })
-        else { return nil }
-        return GrammarToken(trustedText: s)
-    }
-
     static func matching(_ s: String, _ pattern: String) -> GrammarToken? {
         s.range(of: pattern, options: .regularExpression) != nil ? GrammarToken(trustedText: s) : nil
     }

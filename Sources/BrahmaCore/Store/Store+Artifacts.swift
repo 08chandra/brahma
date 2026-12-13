@@ -424,7 +424,8 @@ extension Store {
         let ext = ArtifactKind.ext(of: name)
         if ArtifactKind.playlistExtensions.contains(ext) { throw WorkError.invalid(ArtifactMessages.playlist) }
         guard let kind = ArtifactKind.from(ext: ext) else { throw WorkError.invalid(ArtifactMessages.unsupported(ext: ext)) }
-        if EngineFiles.copyProblem(st) != nil { throw WorkError.invalid(ArtifactMessages.notRegular) }
+        // S15 ruling S15-R2: and still the name's only link after the open.
+        if EngineFiles.copyIssue(st, openedAt: parentFd, name: name) != nil { throw WorkError.invalid(ArtifactMessages.notRegular) }
         let (cap, capMessage) = fileCap(kind)
         if Int64(st.st_size) > cap { throw WorkError.invalid(capMessage) }
         if ext == "gltf", st.st_size > maxGLTFJSONBytes { throw WorkError.invalid(ArtifactMessages.largeGLTF) }
@@ -481,7 +482,7 @@ extension Store {
                     defer { closeFD(file) }
                     var fst = stat()
                     guard fstat(file, &fst) == 0, FileIdentity(est).sameFile(fst) else { throw WorkError.conflict(ArtifactMessages.moved) }
-                    let copied = try copyMember(file: file, st: fst, name: name, into: dst, budget: &budget, hooks: hooks)
+                    let copied = try copyMember(file: file, st: fst, name: name, parentFd: src, into: dst, budget: &budget, hooks: hooks)
                     budget.bytes += copied
                 default:
                     throw WorkError.invalid(ArtifactMessages.notRegular)
@@ -499,9 +500,10 @@ extension Store {
     /// A file inside a folder or a glTF set: regular and single-linked, not a playlist or an executable type, under its own cap
     /// and what is left of the set's; counted while copied; its content checked when its kind is known (a file of no known kind,
     /// such as a web font or a glTF buffer, is copied as bytes: nothing in the engine reads it).
-    static func copyMember(file: Int32, st: stat, name: String, into dir: Int32, budget: inout ArtifactBudget,
+    static func copyMember(file: Int32, st: stat, name: String, parentFd: Int32, into dir: Int32, budget: inout ArtifactBudget,
                            hooks: ArtifactPublishHooks) throws -> Int64 {
-        if EngineFiles.copyProblem(st) != nil { throw WorkError.invalid(ArtifactMessages.notRegular) }
+        // S15 ruling S15-R2: and still the name's only link after the open.
+        if EngineFiles.copyIssue(st, openedAt: parentFd, name: name) != nil { throw WorkError.invalid(ArtifactMessages.notRegular) }
         let ext = ArtifactKind.ext(of: name)
         if ArtifactKind.playlistExtensions.contains(ext) { throw WorkError.invalid(ArtifactMessages.playlist) }
         if ResourcePolicy.refusedExt.contains(ext) { throw WorkError.invalid(ArtifactMessages.unsupported(ext: ext)) }
@@ -547,7 +549,7 @@ extension Store {
             defer { closeFD(file) }
             var st = stat()
             guard fstat(file, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw WorkError.invalid(ArtifactMessages.notRegular) }
-            let bytes = try copyMember(file: file, st: st, name: uri, into: dir, budget: &budget, hooks: hooks)
+            let bytes = try copyMember(file: file, st: st, name: uri, parentFd: parentFd, into: dir, budget: &budget, hooks: hooks)
             budget.bytes += bytes
             total += bytes
         }

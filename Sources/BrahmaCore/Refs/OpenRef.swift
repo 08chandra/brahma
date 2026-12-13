@@ -218,7 +218,7 @@ extension Store {
                              maxLines: OpenRefLimits.maxLines)
         } else {
             if ref.kind == .resource, from == .owner, reader != .owner { b.line(Self.ownerFraming) }
-            b.fields("\(shown: Self.gatedCard(content.card(total: allLines.count), ref: ref, knownValues: knownValues), from: from)")
+            b.fields("\(shown: Self.gatedCard(content.card(total: allLines.count), ref: ref, knownValues: knownValues), from: from, taint: .clean)")
             if !shown.isEmpty { b.quoteLines(Untrusted(shown.joined(separator: "\n"), from: from, taint: .clean), whenTainted: .frame) }
         }
         if let footer { b.line(footer) }

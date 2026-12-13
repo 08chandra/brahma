@@ -226,7 +226,7 @@ public enum HandbookExporter {
                         default:
                             if kind == .link, dirKeys.contains(key) || fileKeys.contains(key) {
                                 flag(UnsafeEngineFile(path: workspace.appending(path: "\(base(relative))/\(name)").path,
-                                                      problem: "is a symbolic link"))
+                                                      problem: "is a symbolic link", kind: .link))
                             }
                             try fault?(.sweep, child)
                             try EngineFiles.remove(workspace: workspace, dir: base(relative), name: name)

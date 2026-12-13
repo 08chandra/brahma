@@ -45,6 +45,10 @@ public struct TurnContext: Sendable {
     public var timeZone: TimeZone
     /// The reviewer's notes when the item came back with changes requested (full text).
     public var reviewNotes: String?
+    /// S14 fix round 2: the review notes' write-time taint (a relay-tainted reviewer can still request changes).
+    public var reviewNotesTaint: String? = nil
+    /// S14 round 2 minors: who wrote the review notes (the `changesRequested` event's actor, not the item's current reviewer).
+    public var reviewNotesBy: String? = nil
     /// The newest plan recorded for the item (a plan turn's result).
     public var plan: String?
     /// The agent's own asks that are still open.
@@ -70,6 +74,8 @@ public struct TurnContext: Sendable {
     public var budget: String? = nil
     /// The company's preview surfaces with their states, in position order (the `Previews:` line).
     public var previews: [(surface: PreviewSurface, state: PreviewState?)] = []
+    /// S14 fix round 1 (item 7): the taint of the sessions that set those surfaces, when they set them (nil: clean).
+    public var previewsTaint: String? = nil
     /// Resources the owner added since the agent's previous turn started that it can read in full, as orientation lines
     /// (`Store.newResourceLines`); `TurnDigest` shows at most `maxNewResources`. Never makes a turn actionable by itself.
     public var newResources: [String] = []
@@ -133,6 +139,7 @@ public struct TurnContext: Sendable {
         }
         let states = try store.previewStates(companyId: company.id)
         c.previews = try store.previewSurfaces(companyId: company.id).map { ($0, states[$0.id]) }
+        c.previewsTaint = try store.previewSettersTaint(c.previews.map(\.surface))
         c.newResources = try store.newResourceLines(agent: agent)
         if let latest = try store.latestArtifact(companyId: company.id) {
             let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
@@ -164,7 +171,11 @@ public struct TurnContext: Sendable {
         if let returned = events.last(where: { $0.kind == .changesRequested }),
            !events.contains(where: { $0.kind == .submitted && ($0.id ?? 0) > (returned.id ?? 0) }) {
             c.reviewNotes = returned.text
-            if returned.taintedOrigin, c.relayedTaint == nil { c.relayedTaint = "relayed: \(item.key) review notes" }
+            c.reviewNotesBy = returned.actorId
+            if returned.taintedOrigin {
+                c.reviewNotesTaint = "relayed: \(item.key) review notes"
+                if c.relayedTaint == nil { c.relayedTaint = c.reviewNotesTaint }
+            }
         }
         // B7: the author taint of what the digest frames. A commit's is C's (`reviewDiffTaint`, fail closed there); the check
         // command's, the blocked reason's and the review flags' are the write-time marks of the events that set them.
@@ -229,12 +240,12 @@ public enum TurnDigest {
             if let template = task?.template {
                 line += "\(template)"
             } else {
-                line += "\(Untrusted.agent(task?.title ?? ask.title, ask.requesterId), max: 100, whenTainted: .frame)"
+                line += "\(Untrusted.agent(task?.title ?? ask.title, ask.requesterId, .from(ask.filedTaint)), max: 100, whenTainted: .frame)"
             }
             let answer = Store.humanTaskAnswer(ask)
             for field in task?.fields ?? [] {
                 guard let value = answer[field.name] else { continue }
-                let name = Untrusted.agent(field.name, ask.requesterId)
+                let name = Untrusted.agent(field.name, ask.requesterId, .from(ask.filedTaint))
                 line += field.isSecret
                     ? " · \(name, max: 100, whenTainted: .frame) = saved (in the vault)"
                     : " · \(name, max: 100, whenTainted: .frame) = \"\(Untrusted.owner(value), max: maxAnswerValue, whenTainted: .frame)\""
@@ -247,11 +258,12 @@ public enum TurnDigest {
     /// `Previews: <name>[ (<Kind>)] <status>[: <reason>][ <url>] @<sha7> · …` (the kind for every kind but web; the
     /// engine's message when it ran or is unavailable — e.g. waiting for the owner's Simulator approval; the URL while
     /// running), one flattened line of at most `maxPreviewLine` characters (a cut line ends in …); nil without surfaces.
-    public static func previewLine(_ previews: [(surface: PreviewSurface, state: PreviewState?)]) -> String? {
-        previewPrompt(previews)?.text
+    public static func previewLine(_ previews: [(surface: PreviewSurface, state: PreviewState?)], taint: TaintState) -> String? {
+        previewPrompt(previews, taint: taint)?.text
     }
 
-    static func previewPrompt(_ previews: [(surface: PreviewSurface, state: PreviewState?)]) -> RenderedPrompt? {
+    /// S14 fix round 1 (item 7): the line carries the taint its setters had (`TurnContext.previewsTaint`).
+    static func previewPrompt(_ previews: [(surface: PreviewSurface, state: PreviewState?)], taint: TaintState) -> RenderedPrompt? {
         guard !previews.isEmpty else { return nil }
         let parts = previews.map { surface, state -> String in
             let kind = surface.previewKind.flatMap { $0 == .web ? nil : " (\($0.title))" } ?? ""
@@ -265,7 +277,7 @@ public enum TurnDigest {
         }
         // The surface names and URLs are agent-set: the whole line is one flattened field.
         var b = PromptBuilder()
-        b.field("", .agent("Previews: " + parts.joined(separator: " · "), previews.first?.surface.setById), max: maxPreviewLine - 1,
+        b.field("", .agent("Previews: " + parts.joined(separator: " · "), previews.first?.surface.setById, taint), max: maxPreviewLine - 1,
                 whenTainted: .frame)
         return b.build()
     }
@@ -352,13 +364,13 @@ public enum TurnDigest {
     /// The orientation every turn opens with: role card, operating rules, org, previews, roster, sprint, notes, done tasks.
     static func orientation(_ c: TurnContext, into b: inout PromptBuilder) {
         b.section("# Orientation")
-        b.quote("Role card (re-read from file every turn):", .owner(c.roleCard), maxChars: maxRoleCard, maxLines: anyLines,
+        b.quote("Role card (re-read from file every turn):", Untrusted.owner(c.roleCard), maxChars: maxRoleCard, maxLines: anyLines,
                 whenTainted: .frame)
         b.line("Operating rules:")
         b.line(OperatingRules.rules)
         if let playbook = c.playbook {
             b.fields("Playbook (\(Untrusted.engine(playbook.type), max: 40, whenTainted: .frame)):")
-            b.quote(nil, .owner(playbook.text), maxChars: maxPlaybook, maxLines: anyLines, whenTainted: .frame)
+            b.quote(nil, Untrusted.owner(playbook.text), maxChars: maxPlaybook, maxLines: anyLines, whenTainted: .frame)
         }
 
         let reports: Trusted = c.reports.isEmpty ? "none" : PromptTokens.handles(c.reports, max: maxReports)
@@ -368,7 +380,7 @@ public enum TurnDigest {
         } else {
             b.fields(org + "none")
         }
-        if let previews = previewPrompt(c.previews) { b.include(previews) }
+        if let previews = previewPrompt(c.previews, taint: .from(c.previewsTaint)) { b.include(previews) }
         if let latest = c.latestArtifact { b.include(artifactPrompt(latest.artifact, entryPath: latest.entryPath)) }
         b.line("Team roster:")
         if c.roster.isEmpty { b.line("- (nobody else yet)") }
@@ -378,7 +390,7 @@ public enum TurnDigest {
         if c.roster.count > maxRoster { b.line("(\(c.roster.count - maxRoster) more: use list_agents)") }
         if let s = c.sprint {
             b.fields("Sprint: Sprint \(s.number) · \(s.status) · \(c.sprintDone)/\(c.sprintTotal) done · goal: "
-                     + "\(Untrusted.agent(s.goal, s.leadId), max: 200, whenTainted: .frame)")
+                     + "\(Untrusted.agent(s.goal, s.leadId, .clean), max: 200, whenTainted: .frame)")
         }
         if let path = c.notesPath { b.field("Your notes: ", .engine(path), max: 4096, whenTainted: .frame) }
         if let done = answeredTasks(c.answeredTasks) { b.include(done) }
@@ -443,7 +455,7 @@ public enum TurnDigest {
             b.fields("Check (rev \(item.checkRevision)): \(Untrusted.agent(check.command, author, .from(c.checkTaint)), max: 400, whenTainted: .frame)"
                      + " — last run: \(runText(c.latestRun, zone))")
             if let run = c.latestRun, run.status == .failed || run.status == .timedOut || run.status == .error {
-                b.quote(nil, .agent(tail(run.outputTail ?? ""), item.ownerId), maxChars: Store.tailLimit, maxLines: anyLines,
+                b.quote(nil, .agent(tail(run.outputTail ?? ""), item.ownerId, spec), maxChars: Store.tailLimit, maxLines: anyLines,
                         whenTainted: .frame, empty: "(no output)")
             }
         } else {
@@ -459,7 +471,7 @@ public enum TurnDigest {
             b.quote(nil, .engine(""), maxChars: 10, maxLines: 1, whenTainted: .frame)
         } else {
             for commit in c.recentCommits.prefix(maxCommits) {
-                let subject = PromptBuilder.flatten(.agent(commit, item.ownerId), max: 200)
+                let subject = PromptBuilder.flatten(.agent(commit, item.ownerId, .from(c.commitsTaint)), max: 200)
                 b.quote(nil, .agent(subject, item.ownerId, .from(c.commitsTaint)), maxChars: 400, maxLines: anyLines, whenTainted: .frame)
             }
         }
@@ -484,7 +496,7 @@ public enum TurnDigest {
                     whenTainted: .frame)
         }
         if let notes = c.reviewNotes {
-            b.quote("Review feedback (changes requested; address every point):", .agent(notes, item.reviewerId), maxChars: maxReviewNotes,
+            b.quote("Review feedback (changes requested; address every point):", .agent(notes, c.reviewNotesBy, .from(c.reviewNotesTaint)), maxChars: maxReviewNotes,
                     maxLines: anyLines, whenTainted: .frame)
         }
     }
@@ -514,7 +526,7 @@ public enum TurnDigest {
             b.line("Your open asks:")
             for a in c.openAsks.prefix(maxAsks) {
                 b.fields("- \(PromptTokens.ref(a.ref)) · \(Untrusted.engine(a.kind.rawValue), max: 40, whenTainted: .frame) · \(a.status) · "
-                         + "\(Untrusted.agent(a.title, a.requesterId), max: 200, whenTainted: .frame)")
+                         + "\(Untrusted.agent(a.title, a.requesterId, .from(a.filedTaint)), max: 200, whenTainted: .frame)")
             }
         }
         // A fresh session always points at the item's progress file, even with nothing else to carry over.
@@ -544,7 +556,8 @@ public enum TurnDigest {
 
     /// What the item's merge request is doing, under the commits block: `Merge: M-<n> queued (position <p>)`,
     /// `Merge: M-<n> merging`, or `Merge: M-<n> not merged — <reason>` (a failed check adds its quoted last lines; a
-    /// conflict keeps 3a's brief). The reason is the engine's; the quoted output is agent-controlled, so it is quoted.
+    /// conflict keeps 3a's brief). The reason and the quoted output can hold agent text: both are the item author's, framed
+    /// with the item's taint (`MergeOrientation.author`, `.taint`).
     public static func mergeLines(_ merge: MergeOrientation?) -> [String] {
         var b = PromptBuilder()
         mergeLines(merge, into: &b)
@@ -559,9 +572,13 @@ public enum TurnDigest {
         case .queued: b.line("Merge: \(ref) queued (position \(merge.position ?? 1))")
         case .running, .landing: b.line("Merge: \(ref) merging")
         case .bounced, .failed:
-            b.fields("Merge: \(ref) not merged — \(Untrusted.engine(request.detail ?? "the merge did not complete"), max: 300, whenTainted: .frame)")
+            // S14 fix round 1 (item 3): the detail and the check output are the item's author's, framed with its taint.
+            let detail = request.detail.map { Untrusted($0, from: merge.author, taint: merge.taint) }
+                ?? Untrusted("the merge did not complete", from: .engine, taint: .clean)
+            b.fields("Merge: \(ref) not merged — \(detail, max: 300, whenTainted: .frame)")
             if request.failure == .itemCheckFailed || request.failure == .mainCheckFailed, let output = request.outputTail, !output.isEmpty {
-                b.quote(nil, .engine(tail(output)), maxChars: Store.tailLimit, maxLines: anyLines, whenTainted: .frame, empty: "(no output)")
+                b.quote(nil, Untrusted(tail(output), from: merge.author, taint: merge.taint), maxChars: Store.tailLimit, maxLines: anyLines,
+                        whenTainted: .frame, empty: "(no output)")
             }
         case .merged, .cancelled: return
         }

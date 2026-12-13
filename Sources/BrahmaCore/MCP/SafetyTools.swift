@@ -100,7 +100,7 @@ extension CompanyTools {
         }
         let result = try store.requestSecret(companyId: companyId, agentId: agentId, name: name, reason: reason, test: test)
         if result.deduped { return out("Already requested as \(engine: result.ask.ref).") }
-        return out("Requested \(engine: result.ask.ref) (\(engine: name)). The owner provides secrets in the app.")
+        return out("Requested \(engine: result.ask.ref) (\(echo(name))). The owner provides secrets in the app.")
     }
 
     /// `use_secret {name}`: opens a use of a test key for the item the agent holds (`Store.openSecretUse`). The value is
@@ -108,6 +108,6 @@ extension CompanyTools {
     private func useSecret(_ args: [String: JSONValue]) throws -> ToolOutput {
         let name = try string(args, "name").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let opened = try store.openSecretUse(companyId: companyId, agentId: agentId, name: name)
-        return out("\(engine: name) will be in your environment from your next turn while you work on \(engine: opened.key)")
+        return out("\(echo(name)) will be in your environment from your next turn while you work on \(engine: opened.key)")
     }
 }

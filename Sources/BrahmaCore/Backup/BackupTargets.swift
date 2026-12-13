@@ -406,6 +406,9 @@ public enum BackupTargets {
             if let first = placed[key], linkWithin(first, to: to, temp) {
                 // Same source inode as a file already mirrored this run: the same mirror inode.
             } else {
+                // No sole-link re-check (S15-R2): `from` is a snapshot tree (hard links by design) under the data home,
+                // which `SandboxScope.forTurn` puts in every turn's denied roots (no sandboxed agent reads or writes it); a
+                // Full agent is unsandboxed and needs no deputy to read what it could read itself.
                 let input = try HomeFiles.openRead(from, name)
                 defer { close(input) }
                 try HomeFiles.copy(from: input, toNew: to, temp)

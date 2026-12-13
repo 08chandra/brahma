@@ -2045,7 +2045,8 @@ public actor Orchestrator {
 
     /// The newest plan file: only regular, non-symlink, single-link `.md` files of this user (`EngineFiles.copyProblem`, S7)
     /// that really sit in `directory`, at most `maxPlanBytes` of it. The file is opened without following a link and must
-    /// still be the file that was checked.
+    /// still be the file that was checked. (S15 ruling S15-R2: no re-check after the open is needed here: the `lstat` that
+    /// chose the file saw one link, and the descriptor must be that inode; an owner file linked in always shows two.)
     nonisolated static func readPlan(in directory: URL, limit: Int = maxPlanBytes) -> String? {
         let fm = FileManager.default
         guard (try? fm.attributesOfItem(atPath: directory.path))?[.type] as? FileAttributeType == .typeDirectory else { return nil }

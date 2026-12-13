@@ -66,6 +66,12 @@ public enum SafeRead {
         guard fstat(fd, &st) == 0 else { throw SafeReadError.io("\(root.appending(path: relative).path) cannot be inspected") }
         guard st.st_mode & S_IFMT == S_IFREG else { throw SafeReadError.notRegular }
         guard st.st_nlink == 1 else { throw SafeReadError.multiplyLinked }
+        // S15: still the name's only link (`EngineFiles.copyIssue(_:openedAt:name:)`).
+        switch EngineFiles.copyIssue(st, openedAt: dir.fd, name: name)?.kind {
+        case .multiplyLinked?: throw SafeReadError.multiplyLinked
+        case .changedDuringOpen?: throw SafeReadError.io("\(root.appending(path: relative).path) changed while it was opened")
+        default: break   // another user's file: the next guard
+        }
         guard st.st_uid == getuid() else { throw SafeReadError.notOwned }
         guard st.st_size <= limit else { throw SafeReadError.tooLarge(limit) }
         let bytes = try readUpTo(limit + 1, fd: fd, shown: root.appending(path: relative).path)

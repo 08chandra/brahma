@@ -17,7 +17,9 @@ nonisolated(unsafe) var cliTimeZone: TimeZone = .current
 /// `lazySecrets: false` for the engine (`brahma run`): it reloads the secrets in its own Blocking bodies, never through the
 /// CLI's loader (which would read the vault on the Orchestrator actor).
 func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
-    let paths = BrahmaPaths.fromEnvironment()
+    // Ruling S15-R6: the owner's workspaces root canonical (never in an agent's shell).
+    let configured = BrahmaPaths.fromEnvironment()
+    let paths = ProcessInfo.processInfo.environment["BRAHMA_AGENT_ID"] == nil ? configured.ownerCanonical() : configured
     // The secret store is chosen before anything else: a refused choice fails the command, never falls back.
     do { try PlatformSecretVault.refuseMemory(try PlatformSecretVault.resolve(paths: paths)) } catch { throw fail("\(error)") }
     try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)

@@ -167,6 +167,11 @@ public struct MergeOrientation: Equatable, Sendable {
     public var request: MergeRequest
     /// 1 = next; nil unless the request is queued.
     public var position: Int?
+    /// S14 fix round 1 (S14-R13 item 3): the item's author and taint. The request's `detail` can hold agent text (a tampered
+    /// file's name, git's error text) and its check output is the item's code's: both are shown as the author's, framed
+    /// with the item's taint.
+    public var author: Provenance
+    public var taint: TaintState
 
     /// Conflict files shown in the conflict brief of an orientation (3a's brief keeps its own list).
     public static let maxConflictFiles = 20
@@ -176,6 +181,7 @@ public struct MergeOrientation: Equatable, Sendable {
         // A request that landed or was withdrawn is history once the item is not waiting on it any more.
         if request.status == .merged || request.status == .cancelled { return nil }
         let position = request.status == .queued ? try store.mergePosition(of: request) : nil
-        return MergeOrientation(request: request, position: position)
+        return MergeOrientation(request: request, position: position, author: .author(item.authorId),
+                                taint: .marked(item.taintedOrigin, "relayed: \(item.key) (written by a session that read outside content)"))
     }
 }

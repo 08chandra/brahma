@@ -941,7 +941,7 @@ import GRDB
         try cf.store.markTainted(agentId: cf.fx.eng3.id, source: "docs.swift.org")
         let handoff = try cf.store.writeHandoff(itemId: cf.fx.item.id, by: .agent(cf.fx.eng3.id), draft: HandoffDraft(goal: "finish it"))
         #expect(handoff.taintedOrigin)
-        let relative = String(handoff.path.dropFirst(cf.workspace.standardizedFileURL.path.count + 1))
+        let relative = String(handoff.path.dropFirst(cf.workspace.path.count + 1))
         #expect(relative.hasPrefix(".brahma/handoffs/ENG-1/"))
         let ref = try cf.fx.ref(relative)
         #expect(try cf.store.refTaint(ref, companyId: cf.c.id).tainted)

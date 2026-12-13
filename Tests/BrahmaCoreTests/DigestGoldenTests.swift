@@ -241,7 +241,8 @@ import GRDB
             var r = MergeRequest(id: "mr", companyId: f.company.id, itemId: hostileItem.id, number: 3, status: .bounced,
                                  headCommit: "abc", enqueuedAt: f.now)
             r.failure = .itemCheckFailed; r.detail = "the item's check failed\n" + Self.hostileLine; r.outputTail = Self.hostileLine
-            return MergeOrientation(request: r, position: nil)
+            return MergeOrientation(request: r, position: nil, author: .agent(f.eng.id),
+                                    taint: .tainted(reason: "relayed: \(hostileItem.key) (written by a session that read outside content)"))
         }()
         // B7 (Plan S Task S13): the commit subjects, the check command, the blocked reason and the review flags of a tainted
         // author are framed.

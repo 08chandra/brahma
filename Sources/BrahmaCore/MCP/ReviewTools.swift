@@ -57,7 +57,12 @@ extension CompanyTools {
             switch request.status {
             case .queued: return out("Approved \(engine: target.key); it is queued to merge as \(engine: request.ref).")
             case .bounced where reviewed.status == .inProgress:
-                return out("Approved \(engine: target.key); it was not queued: \(engine: request.detail ?? "it could not be merged"). It went back to its holder.")
+                // S14 fix round 1 (item 3): the detail can hold agent text; the item author's, framed with its taint.
+                let detail = request.detail.map {
+                    Untrusted($0, from: .author(target.authorId),
+                              taint: .marked(target.taintedOrigin, "relayed: \(target.key) (written by a session that read outside content)"))
+                } ?? Untrusted("it could not be merged", from: .engine, taint: .clean)
+                return out("Approved \(engine: target.key); it was not queued: \(detail, max: 300, whenTainted: .frame). It went back to its holder.")
             default: break
             }
         }

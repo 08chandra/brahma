@@ -274,11 +274,14 @@ extension CompanyTools {
                             "text": .value(Untrusted(e.text, from: from, taint: taint), whenTainted: .frame)])
         }
         let parent = try i.parentId.flatMap { try store.workItem(id: $0)?.key }
-        // The item's newest merge request (Plan 4a). Its reason is the engine's own text, never agent output.
+        // The item's newest merge request (Plan 4a). Its failure kind is the engine's; its detail can hold agent text (a tampered
+        // file's name, git's error text): the item author's, framed with the item's taint (S14 fix round 1, item 3).
         var merge: PromptJSON = .null
         if let request = try store.latestMergeRequest(itemId: i.id) {
+            let itemTaint = TaintState.marked(i.taintedOrigin, "relayed: \(i.key) (written by a session that read outside content)")
             merge = .object(["ref": .engine(request.ref), "status": .engine(request.status.rawValue),
-                             "failure": .engine(request.failure?.rawValue), "detail": .engine(request.detail)])
+                             "failure": .engine(request.failure?.rawValue),
+                             "detail": .optional(request.detail, from: .author(i.authorId), taint: itemTaint, whenTainted: .frame)])
         }
         return PromptJSON.object([
             "key": .engine(i.key), "type": .engine(i.type.rawValue), "title": text(i.title), "status": .token(i.status),

@@ -62,6 +62,8 @@ public enum ExtensionImporter {
     /// Stages `source` under the limits and decomposes it. `userHome` is the owner's home for the plugin-cache import (the
     /// account's home by default); `environment` is the process environment (an agent turn, `BRAHMA_AGENT_ID`, may never
     /// import from the owner's Claude Code); `sandbox` runs `unzip` for a zip source.
+    /// A folder or bare-skill source is the owner's path, opened by `PackageRoot(ownerPath:)` (ruling S15-R5: walked by
+    /// descriptor from `/`, a link on the way refused).
     public static func stage(source: ExtensionSource, paths: BrahmaPaths, userHome: URL? = nil,
                              environment: [String: String] = ProcessInfo.processInfo.environment,
                              sandbox: any SandboxedRunner,
@@ -89,14 +91,14 @@ public enum ExtensionImporter {
         }
         switch source {
         case .folder(let url):
-            noticeSkipped(try copyTree(from: url, to: dir, topLevelFilter: isCopiedTopLevel))
+            noticeSkipped(try copyTree(from: PackageRoot(ownerPath: url), to: dir, topLevelFilter: isCopiedTopLevel))
             facts = ExtensionSourceFacts(publisher: ExtensionPublisher.local, sourceType: "folder", sourceUrl: url.path, sourceSha: nil)
         case .bareSkill(let url):
-            guard FileManager.default.fileExists(atPath: url.appending(path: "SKILL.md").path) else {
-                throw ExtensionError.message("\(url.path) holds no SKILL.md")
-            }
+            // S15-R2 round 4: the folder opened once; SKILL.md looked for and the tree copied through that descriptor.
+            let package = try PackageRoot(ownerPath: url)
+            guard package.exists("SKILL.md") else { throw ExtensionError.message("\(url.path) holds no SKILL.md") }
             bare = true
-            _ = try copyTree(from: url, to: dir.appending(path: ".skill"))
+            _ = try copyTree(from: package, to: dir.appending(path: ".skill"))
             facts = ExtensionSourceFacts(publisher: ExtensionPublisher.local, sourceType: "bareSkill", sourceUrl: url.path, sourceSha: nil)
         case .zip(let url):
             let unzipped = try await extractZip(url, under: dir, sandbox: sandbox)
@@ -194,13 +196,19 @@ public enum ExtensionImporter {
     /// when `topLevelFilter` says the entry is not copied anyway (it is skipped and returned). Returns the skipped names.
     @discardableResult
     public static func copyTree(from source: URL, to dest: URL, topLevelFilter: ((String) throws -> Bool)? = nil) throws -> [String] {
+        // Opened once (no link at the root, a directory); `PackageRoot` refuses anything else.
+        return try copyTree(from: PackageRoot(source), to: dest, topLevelFilter: topLevelFilter)
+    }
+
+    /// `copyTree` from a package root opened once (S15-R2 round 3): the walk and every read are relative to its descriptor.
+    @discardableResult
+    public static func copyTree(from package: PackageRoot, to dest: URL, topLevelFilter: ((String) throws -> Bool)? = nil) throws -> [String] {
         let fm = FileManager.default
-        guard SandboxPath.kind(source.path) == .directory else { throw ExtensionError.message("\(source.path) is not a directory") }
         try fm.createDirectory(at: dest, withIntermediateDirectories: true)
         var count = 0
         var total: Int64 = 0
         var skipped: [String] = []
-        for f in try PackageWalk.files(root: source, includeDirectories: true) {
+        for f in try package.files(includeDirectories: true) {
             let name = f.url.lastPathComponent
             let top = String(f.relative.split(separator: "/").first ?? "")
             if skipped.contains(top) { continue }
@@ -228,17 +236,19 @@ public enum ExtensionImporter {
                 guard count <= ExtensionLimits.maxFiles else { throw ExtensionError.message("more than \(ExtensionLimits.maxFiles) files") }
                 guard total <= Int64(ExtensionLimits.maxBytes) else { throw ExtensionError.message("larger than \(ExtensionLimits.maxBytes) bytes") }
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                // Opened without following a link (the walk saw a regular file; a swap meanwhile is caught here).
-                let fd = open(f.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-                guard fd >= 0 else { throw ExtensionError.message("cannot read \(f.relative)") }
-                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                var st = stat()
-                guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1 else {
-                    throw ExtensionError.message("\(f.relative) is not a plain file (a hard link or a swap); refused")
+                // S15-R2 round 3: opened relative to the package root's descriptor, opened once before the walk (every
+                // directory on the way `openat` with `O_NOFOLLOW | O_DIRECTORY`, the file `O_NOFOLLOW`), never by its path and
+                // never from the root re-resolved: the walk listed the package first, so the root or a directory on the way
+                // swapped for a link meanwhile must be refused, not followed. The open descriptor must pass every
+                // `copyIssue` (regular, one link, this user's) and the name must still be its only link (a lab can be an
+                // agent's). Its mode is taken from that descriptor, not from the listing.
+                guard let (fd, st) = try package.openFile(f.relative, flags: O_RDONLY) else {
+                    throw ExtensionError.message("cannot read \(f.relative)")
                 }
-                let data = try handle.readToEnd() ?? Data()
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                let data = try handle.read(upToCount: ExtensionLimits.maxBytes + 1) ?? Data()
                 guard data.count <= ExtensionLimits.maxBytes else { throw ExtensionError.message("cannot read \(f.relative)") }
-                let executable = f.relative.hasPrefix("bin/") || (f.mode & 0o111) != 0
+                let executable = f.relative.hasPrefix("bin/") || (st.st_mode & 0o111) != 0
                 try data.write(to: target)
                 try fm.setAttributes([.posixPermissions: f.relative.hasPrefix("bin/") && executable ? 0o755 : 0o644], ofItemAtPath: target.path)
             }

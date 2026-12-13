@@ -255,7 +255,7 @@ extension CompanyTools {
                                                  cadence: cadence, milestoneKey: try optionalText(args, "milestone_key"))
         var waitingOn = "owner"
         if ask.status == .pendingInternal, let id = ask.internalApproverId, let approver = try store.agent(id: id) { waitingOn = approver.name }
-        return out("Planned \(engine: sprint.name) (\(engine: ask.ref)); waiting on @\(engine: waitingOn).")
+        return out("Planned \(echo(sprint.name)) (\(engine: ask.ref)); waiting on @\(engine: waitingOn).")
     }
 
     private func closeSprint(_ args: [String: JSONValue]) throws -> ToolOutput {
@@ -280,6 +280,17 @@ extension CompanyTools {
     /// Says what the ask is now. A repeated `request_id` returns the existing ask, which may be of another kind or already
     /// decided, so the text follows its actual kind and status.
     private func describe(_ ask: Ask, expecting kind: AskKind, deduped: Bool) throws -> ToolOutput {
+        // S14 fix round 1 (item 5): the ask is echoed with the taint it was filed under (stored on the ask), never the caller's
+        // at a later call. An ask this call just filed under a taint only the flag file shows records it now.
+        var filed = ask.filedTaint
+        if !deduped, filed == nil, case .tainted(let reason) = callerTaint {
+            try store.recordAskFiledTaint(askId: ask.id, source: reason)
+            filed = reason
+        }
+        let taint = TaintState.from(filed)
+        func echo(_ s: String, max: Int) -> FieldLine {
+            "\(Untrusted(s, from: .author(ask.requesterId), taint: taint), max: max, whenTainted: .frame, style: FieldStyle(trim: false))"
+        }
         let title = try store.displayTitle(ask)
         if ask.kind != kind {
             return out("That request_id already belongs to \(engine: ask.ref) (\(echo(title, max: 400)), \(engine: ask.status.rawValue)); nothing new was filed.")

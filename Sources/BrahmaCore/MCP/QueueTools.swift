@@ -55,7 +55,15 @@ extension CompanyTools {
         }
         let artifact = try store.publishArtifact(companyId: companyId, by: .agent(agentId), sourcePath: path, title: title,
                                                  itemKey: item, baseDirectory: base)
-        return engineLines(artifact.publishedLine)
+        return Self.publishedReply(artifact, taint: callerTaint)
+    }
+
+    /// Final fix wave (5): `Artifact.publishedLine` as a tool's answer. The title is the publisher's text: one flattened
+    /// field (framed when the caller's session is tainted), never split into lines of engine text.
+    static func publishedReply(_ a: Artifact, taint: TaintState) -> ToolOutput {
+        var b = PromptBuilder()
+        b.fields("Published \(PromptTokens.ref(a.ref)) “\(Untrusted(a.title, from: a.provenance, taint: taint), max: ArtifactPolicy.titleMax, whenTainted: .frame, style: FieldStyle(trim: false))” (\(EnumSpelling(a.kind) { $0.rawValue })); it shows in the preview pane.")
+        return b.build()
     }
 
     private func setMainCheck(_ args: [String: JSONValue]) throws -> ToolOutput {

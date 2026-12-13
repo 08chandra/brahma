@@ -84,7 +84,7 @@ public struct TranscriptCapture: Sendable {
                 start = 0
             }
             guard size > start else { return .nothingNew }
-            var slice = try Self.read(file.url, from: start, upTo: min(size, start + Int64(Self.maxChunk)))
+            var slice = try Self.read(under: source.projectsDir, file.relative, from: start, upTo: min(size, start + Int64(Self.maxChunk)))
             // Only whole lines: the writer may be mid-line.
             guard let lastNewline = slice.lastIndex(of: 0x0A) else { return .nothingNew }
             slice = slice.prefix(through: lastNewline)
@@ -109,7 +109,7 @@ public struct TranscriptCapture: Sendable {
     public func captureDevRun(sessionId: String, companyId: String, label: String, store: Store) -> String? {
         guard !store.secretsHeld, Self.isSessionId(sessionId), Self.isSessionId(companyId), Self.isSessionId(label),
               let file = newestFile(sessionId: sessionId), file.size > 0,
-              var slice = try? Self.read(file.url, from: 0, upTo: min(Int64(file.size), Int64(Self.maxChunk))),
+              var slice = try? Self.read(under: source.projectsDir, file.relative, from: 0, upTo: min(Int64(file.size), Int64(Self.maxChunk))),
               let lastNewline = slice.lastIndex(of: 0x0A) else { return nil }
         slice = slice.prefix(through: lastNewline)
         let redacted = redact(slice, with: store.redactor)
@@ -208,19 +208,25 @@ public struct TranscriptCapture: Sendable {
         }
     }
 
-    /// `projects/*/<sessionId>.jsonl`, the newest by modification time. Links are not followed.
-    func newestFile(sessionId: String) -> (url: URL, size: Int)? {
-        let fm = FileManager.default
-        guard let projects = try? fm.contentsOfDirectory(atPath: source.projectsDir.path) else { return nil }
-        var best: (url: URL, size: Int, mtime: Double)?
+    /// `projects/*/<sessionId>.jsonl`, the newest by modification time. Links are not followed. S15-R2 round 3: the projects
+    /// directory (resolved: it may sit behind a link the owner chose) is opened once, each project entered with
+    /// `openat(O_NOFOLLOW | O_DIRECTORY)` from its descriptor and the session file looked at with
+    /// `fstatat(AT_SYMLINK_NOFOLLOW)` from the project's; nothing is looked at by path. `read` then opens the one picked.
+    func newestFile(sessionId: String) -> (url: URL, relative: String, size: Int)? {
+        let projectsDir = URL(fileURLWithPath: SandboxPath.resolve(source.projectsDir.path), isDirectory: true)
+        let top: EngineFiles.OpenDirectory, projects: [String]
+        do { top = try EngineFiles.openAnchored(projectsDir); projects = try top.names() } catch { return nil }
+        var best: (url: URL, relative: String, size: Int, mtime: Double)?
         for name in projects.sorted() {
-            let url = source.projectsDir.appending(path: name).appending(path: "\(sessionId).jsonl")
-            var st = stat()
-            guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
+            let project: EngineFiles.OpenDirectory
+            do { project = try top.child(name) } catch { continue }
+            guard let st = project.status(of: "\(sessionId).jsonl"), (st.st_mode & S_IFMT) == S_IFREG else { continue }
             let mtime = Self.modificationTime(st)
-            if best == nil || mtime > best!.mtime { best = (url, Int(st.st_size), mtime) }
+            if best == nil || mtime > best!.mtime {
+                best = (source.projectsDir.appending(path: name).appending(path: "\(sessionId).jsonl"), "\(name)/\(sessionId).jsonl", Int(st.st_size), mtime)
+            }
         }
-        return best.map { ($0.url, $0.size) }
+        return best.map { ($0.url, $0.relative, $0.size) }
     }
 
     static func modificationTime(_ st: stat) -> Double {
@@ -231,21 +237,29 @@ public struct TranscriptCapture: Sendable {
         #endif
     }
 
-    static func read(_ url: URL, from start: Int64, upTo end: Int64) throws -> Data {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw CompressorError.failed("cannot open \(url.lastPathComponent) (errno \(errno))") }
+    /// Bytes `start..<end` of `<root>/<relative>`. S7: the session file sits where the agent can write; one with another
+    /// hard link (an owner file linked in) or of another user is never copied into the data home. S15-R2 round 2: opened
+    /// through descriptors from `root` (`EngineFiles.openFileNoFollow`: every directory on the way `O_NOFOLLOW |
+    /// O_DIRECTORY`, the file `O_NOFOLLOW`, every `copyIssue` on the open descriptor, and the name still its only link), so
+    /// neither a link at the name nor a project directory swapped for a link reaches an owner file.
+    static func read(under root: URL, _ relative: String, from start: Int64, upTo end: Int64) throws -> Data {
+        let shown = URL(fileURLWithPath: relative).lastPathComponent
+        let fd: Int32
+        do {
+            guard let opened = try EngineFiles.openFileNoFollow(under: root, relative, flags: O_RDONLY) else {
+                throw CompressorError.failed("cannot open \(shown) (it is gone)")
+            }
+            fd = opened
+        } catch let error as UnsafeEngineFile {
+            throw CompressorError.failed("\(shown) \(error.problem); not captured")
+        }
         defer { close(fd) }
-        // S7: the session file sits where the agent can write; one with another hard link (an owner file linked in) or of
-        // another user is never copied into the data home.
-        var st = stat()
-        guard fstat(fd, &st) == 0 else { throw CompressorError.failed("cannot examine \(url.lastPathComponent) (errno \(errno))") }
-        if let problem = EngineFiles.copyProblem(st) { throw CompressorError.failed("\(url.lastPathComponent) \(problem); not captured") }
         var remaining = Int(end - start)
         var data = Data(count: remaining)
         var done = 0
         while remaining > 0 {
             let n = data.withUnsafeMutableBytes { raw in pread(fd, raw.baseAddress! + done, remaining, off_t(start) + off_t(done)) }
-            if n < 0 { if errno == EINTR { continue }; throw CompressorError.failed("cannot read \(url.lastPathComponent) (errno \(errno))") }
+            if n < 0 { if errno == EINTR { continue }; throw CompressorError.failed("cannot read \(shown) (errno \(errno))") }
             if n == 0 { break }
             done += n; remaining -= n
         }

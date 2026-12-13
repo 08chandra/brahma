@@ -100,8 +100,10 @@ public final class SafeFile: @unchecked Sendable {
 public final class SafeFS: @unchecked Sendable {
     public static let brahmaAllowlist = ["artifacts", "progress", "handoffs", "resources/company"]
 
-    /// Tests only: called with the index of each intermediate component right after it is opened.
+    #if DEBUG
+    /// Tests only (debug builds): called with the index of each intermediate component right after it is opened.
     public var testHookAfterComponent: ((Int) -> Void)?
+    #endif
 
     let workspace: URL
     let ownHandle: String?
@@ -224,7 +226,9 @@ public final class SafeFS: @unchecked Sendable {
             }
             state = try classify(directory: next, name: name, under: state)
             dir = next
+            #if DEBUG
             testHookAfterComponent?(index)
+            #endif
         }
         let name = parts[parts.count - 1]
         let place: SafeFSPlace
@@ -249,6 +253,13 @@ public final class SafeFS: @unchecked Sendable {
         defer { if !keep { close(opened.fd) } }
         guard st.st_mode & S_IFMT == S_IFREG else { throw SafeFSError.notRegular }
         guard st.st_nlink == 1 else { throw SafeFSError.linked }
+        // S15: still the name's only link (`EngineFiles.copyIssue(_:openedAt:name:)`): an agent cannot drop its own link
+        // to an owner file between the open and the `fstat`.
+        switch EngineFiles.copyIssue(st, openedAt: dir.fd, name: name)?.kind {
+        case .multiplyLinked?: throw SafeFSError.linked
+        case .changedDuringOpen?: throw SafeFSError.io("\(Self.sanitized(name)) changed while it was opened")
+        default: break   // another user's file: the next guard
+        }
         guard st.st_dev == device else { throw SafeFSError.crossDevice }
         guard st.st_uid == getuid() else { throw SafeFSError.notAllowed }
         guard st.st_size <= maxBytes else { throw SafeFSError.tooLarge(Int(st.st_size)) }
@@ -300,7 +311,11 @@ public final class SafeFS: @unchecked Sendable {
     /// The components of an agent-named relative path, each checked (`checkComponent`); `.badPath` otherwise.
     public static func components(_ path: String) throws -> [String] {
         guard !path.isEmpty else { throw SafeFSError.badPath }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        // Split on the scalar `/`, not the Character: a combining mark after `/` would otherwise fuse with it into one
+        // Character and the path would not split there (S15, `unicodeNamesRoundTripOrBadPath`).
+        let parts = path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
+        // S15 (`PathFuzzTests.depthAndFanOutAreCapped`): a path deeper than any place holds is refused before the walk.
+        guard parts.count <= maxComponents else { throw SafeFSError.badPath }
         for part in parts { try checkComponent(part) }
         return parts
     }
@@ -315,9 +330,18 @@ public final class SafeFS: @unchecked Sendable {
         }
     }
 
-    /// Refuses `..`, `.`, an empty component, NUL, C0 and C1 controls, DEL, bidi and zero-width characters.
+    /// The most components an agent-named path may have: a worktree path as deep as the live diff lists
+    /// (`WorktreeListing.maxDepth`, 256) under `.brahma/wt/<KEY>` and a few more, so a deep file never fails the diff or
+    /// drops out of `SafeGit.blobSizes` (S15 review; `SafeFSTests.componentCapCoversTheListing`).
+    public static let maxComponents = 264
+    /// The longest component, in UTF-8 bytes (`NAME_MAX`).
+    public static let maxComponentBytes = 255
+
+    /// Refuses `..`, `.`, an empty component, one longer than `maxComponentBytes` (S15), NUL, C0 and C1 controls, DEL,
+    /// bidi and zero-width characters. Other format characters and the line and paragraph separators are allowed: a file
+    /// so named opens (`PathFuzzTests.unicodeNamesRoundTripOrBadPath`) and every place that shows its name flattens it.
     static func checkComponent(_ name: String) throws {
-        guard !name.isEmpty, name != ".", name != ".." else { throw SafeFSError.badPath }
+        guard !name.isEmpty, name != ".", name != "..", name.utf8.count <= maxComponentBytes else { throw SafeFSError.badPath }
         for scalar in name.unicodeScalars {
             let v = scalar.value
             if v < 0x20 || (0x7F...0x9F).contains(v) || v == 0x2F { throw SafeFSError.badPath }
@@ -333,10 +357,13 @@ public final class SafeFS: @unchecked Sendable {
         String(name.unicodeScalars.prefix(64).map { (0x21...0x7E).contains($0.value) ? Character($0) : "?" })
     }
 
-    private static func map(_ e: UnsafeEngineFile) -> SafeFSError {
-        if e.problem.contains("symbolic link") { return .linked }
-        if e.problem.contains("another hard link") { return .linked }
-        if e.problem.contains("not a directory") || e.problem.contains("not a regular file") { return .notRegular }
-        return .io(e.description)
+    /// By the refusal's kind, never its text (S15, spec §6.9 item 4).
+    static func map(_ e: UnsafeEngineFile) -> SafeFSError {
+        switch e.kind {
+        case .link, .multiplyLinked: return .linked
+        case .notRegular: return .notRegular
+        case .notOwned: return .notAllowed
+        case .tooLarge, .changedDuringOpen, .io: return .io(e.description)
+        }
     }
 }
