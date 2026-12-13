@@ -1768,6 +1768,8 @@ import Foundation
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = argv
+        var env = env
+        env["GIT_CEILING_DIRECTORIES"] = Scratch.gitCeilings   // never a repository above the scratch root
         p.environment = env
         p.currentDirectoryURL = dir
         let input = Pipe(), out = Pipe()
@@ -2480,6 +2482,7 @@ import Foundation
         var env = ProcessInfo.processInfo.environment
         env["GIT_CONFIG_GLOBAL"] = "/dev/null"
         for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"] { env[k] = nil }
+        env["GIT_CEILING_DIRECTORIES"] = Scratch.gitCeilings   // never a repository above the scratch root
         p.environment = env
         p.standardInput = FileHandle.nullDevice; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
         try p.run(); p.waitUntilExit()
@@ -2604,7 +2607,7 @@ import Foundation
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = ["git", "-C", f.root.path, "-c", "core.precomposeunicode=false", "update-index", "--index-info"]
-        p.environment = ProcessInfo.processInfo.environment.merging(env.merging(["GIT_CONFIG_GLOBAL": "/dev/null"]) { $1 }) { $1 }
+        p.environment = ProcessInfo.processInfo.environment.merging(env.merging(["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CEILING_DIRECTORIES": Scratch.gitCeilings]) { $1 }) { $1 }
         p.standardInput = try FileHandle(forReadingFrom: infoFile)
         try p.run(); p.waitUntilExit()
         #expect(p.terminationStatus == 0)

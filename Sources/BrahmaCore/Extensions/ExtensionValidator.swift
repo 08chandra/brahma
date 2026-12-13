@@ -842,6 +842,9 @@ public enum ExtensionValidator {
 /// and YAML parsers read code units (N-1b).
 extension StringProtocol {
     func bytePrefix(_ p: String) -> Bool { utf8.starts(with: p.utf8) }
+    /// The text after `p`, cut by bytes (nil unless it starts with `p`): a Character `dropFirst(p.count)` after a byte check
+    /// drops a combining mark fused with `p`'s last character (`- \u{301}x`). Plan S combine (minor).
+    func byteDropping(_ p: String) -> String? { PathBytes.dropping(self, prefix: p) }
     func byteSuffix(_ p: String) -> Bool { utf8.reversed().starts(with: p.utf8.reversed()) }
     func byteContains(_ p: String) -> Bool {
         let hay = Array(utf8), needle = Array(p.utf8)
@@ -992,7 +995,7 @@ struct Frontmatter {
     /// Anchors, aliases, tags and flow collections at the start of a value (or a list item) are refused.
     static func badValueStart(_ value: String) -> String? {
         var v = value
-        if v.bytePrefix("- ") { v = String(v.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+        if let rest = v.byteDropping("- ") { v = rest.trimmingCharacters(in: .whitespaces) }
         else if let colon = v.firstIndex(of: ":"), !v.bytePrefix("\""), !v.bytePrefix("'"), !v.bytePrefix("["), !v.bytePrefix("{") {
             // a nested `key: value` line: check its value
             v = String(v[v.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
@@ -1093,7 +1096,7 @@ struct Frontmatter {
             items += inline.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             for c in e.continuation {
                 let t = c.trimmingCharacters(in: .whitespaces)
-                if t.bytePrefix("- ") { items.append(String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces)) }
+                if let rest = t.byteDropping("- ") { items.append(rest.trimmingCharacters(in: .whitespaces)) }
             }
             return items.filter { !$0.isEmpty }.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
         }
@@ -1248,8 +1251,8 @@ struct Frontmatter {
         for l in lines {
             guard l.prefix(while: { $0 == " " }).count == indent else { throw Refusal("list items must share one indentation") }
             let t = String(l.dropFirst(indent))
-            guard t.bytePrefix("- ") else { throw Refusal("a list holds only `- item` lines") }
-            out.append(try listItem(String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces)))
+            guard let rest = t.byteDropping("- ") else { throw Refusal("a list holds only `- item` lines") }
+            out.append(try listItem(rest.trimmingCharacters(in: .whitespaces)))
         }
         return out
     }

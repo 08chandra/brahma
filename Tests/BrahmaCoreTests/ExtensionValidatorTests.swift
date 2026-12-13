@@ -229,6 +229,17 @@ import Foundation
 
     /// N-1: ordinary frontmatter (dashes that are not a fence mark, a `---` rule in the body) is unaffected, and the canonical
     /// writer never emits a fence mark inside the body.
+    /// Plan S combine (minor): a list item is cut after `- ` by bytes, so a combining mark fused with the space stays in
+    /// the item (a Character `dropFirst(2)` dropped it silently, so the item read as plain `x`).
+    @Test func listItemCutByBytes() throws {
+        // Kept (or refused as a bad value start): never read as the plain `x`.
+        if let items = try? Frontmatter.blockList(["- \u{301}x", "- y"]) {
+            #expect(items.first?.unicodeScalars.first == "\u{301}", "\(items)")
+            #expect(items.last == "y")
+        }
+        #expect(try Frontmatter.blockList(["- x", "- y"]) == ["x", "y"])
+    }
+
     @Test func fenceMarkOnlyRefusedInsideFrontmatter() throws {
         let text = "---\nname: demo\ndescription: a -- b - c\n---\nBody\n\n---\n\nMore.\n"
         let f = try PluginFixture(files: ["skills/demo/SKILL.md": text])

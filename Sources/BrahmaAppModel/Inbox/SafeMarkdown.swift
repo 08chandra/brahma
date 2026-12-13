@@ -110,7 +110,10 @@ public enum SafeMarkdown {
         let root = URL(fileURLWithPath: workspace).standardizedFileURL.resolvingSymlinksInPath()
         let candidate = PathBytes.isAbsolute(trimmed) ? URL(fileURLWithPath: trimmed) : URL(fileURLWithPath: workspace).appending(path: trimmed)
         let resolved = candidate.standardizedFileURL.resolvingSymlinksInPath()
-        guard PathBytes.hasPrefix(resolved.path, dir: root.path), !PathBytes.equal(resolved.path, root.path) else {
+        // Plan S combine (minor): a workspace that is `/` (empty, or a link to `/`) holds nothing; by bytes it would hold
+        // every absolute path.
+        guard !PathBytes.equal(root.path, "/"), PathBytes.hasPrefix(resolved.path, dir: root.path),
+              !PathBytes.equal(resolved.path, root.path) else {
             return .failure(.outsideWorkspace)
         }
         var isDirectory: ObjCBool = false

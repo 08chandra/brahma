@@ -256,6 +256,9 @@ struct GitCommand: Sendable {
         // Always pinned: without it git follows a `commondir` file in the git dir (the workspace's own `.git` included) to
         // a config, attributes and refs the engine never checked.
         env["GIT_COMMON_DIR"] = (commonDir ?? gitDir).path
+        // Plan S combine (minor): pinned too, though `GIT_DIR` already stops discovery: no git this command starts (a
+        // submodule's, a hook's) ever looks for a repository above the work tree's folder.
+        env["GIT_CEILING_DIRECTORIES"] = workTree.deletingLastPathComponent().path
         if let indexFile { env["GIT_INDEX_FILE"] = indexFile.path }
         for (name, value) in GitHardening.environment { env[name] = value }
         if let homeDirectory {
