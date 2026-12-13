@@ -256,8 +256,11 @@ public enum EmergencyStop {
         -> (groups: Signalled, engine: Int32?) {
         var engine: Int32?
         if let pid = OrchestratorLock.holder(paths: paths), pid != getpid(), signalEngine(pid, SIGTERM) == 0 { engine = pid }
-        let groups = Store.recordedTurnLeaders(paths: paths).union(ChildGroups.liveLeaders(in: ChildGroups.directory(runDir: paths.runDir)))
-        return (signalGroups(groups, grace: grace), engine)
+        // Plan S final minors (10): what could not be read (the child-group records) is in `problems`, as `signalEngineGroups`.
+        let children = ChildGroups.liveLeadersReporting(in: ChildGroups.directory(runDir: paths.runDir))
+        var out = signalGroups(Store.recordedTurnLeaders(paths: paths).union(children.leaders), grace: grace)
+        out.problems = children.problems + out.problems
+        return (out, engine)
     }
 
     /// The groups of the preview servers recorded `building`, `starting` or `running`, each only while its pid still leads

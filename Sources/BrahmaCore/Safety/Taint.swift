@@ -747,9 +747,13 @@ public enum PostToolHook {
                     // lookup would have cleared (`company:`) taints here (fail closed).
                     // When the pending file cannot be written (an unwritable `run/taint-pending`), the sticky hook-error flag
                     // is the last resort: it outlives the mismatch, but the source is never lost (DB1-R16 wave, fail closed).
+                    // Plan S final minors (9): when the flag cannot be written either, nothing was recorded anywhere: that is
+                    // `.unrecorded` (as `failClosed`'s double failure), never a stopped turn that exits 0.
                     if let source = TaintPolicy.source(toolName: tool, toolInput: toolInput),
-                       !PendingTaint.add(home: home, agentId: agentId, source: source) {
-                        TaintFlag.write(home: home, agentId: agentId, source: TaintPolicy.hookErrorSource)
+                       !PendingTaint.add(home: home, agentId: agentId, source: source),
+                       !TaintFlag.write(home: home, agentId: agentId, source: TaintPolicy.hookErrorSource) {
+                        schemaNotice(database: database, error: error, now: now)
+                        return .unrecorded("\(error); neither the pending taint file nor the taint flag could be written")
                     }
                     schemaNotice(database: database, error: error, now: now)
                     return .stoppedTurn("\(error)")

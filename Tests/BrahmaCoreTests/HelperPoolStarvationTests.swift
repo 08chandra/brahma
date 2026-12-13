@@ -47,6 +47,33 @@ import Foundation
         #expect(pool.inUse == 0)
     }
 
+    /// Plan S final minors (12): the off-pool threads are capped (`HelperPool.threadLimit`): a call past the cap is refused
+    /// `.busy` at once, without a thread; the calls under it are served, and the count goes back to zero.
+    @Test func offPoolThreadsAreCapped() async throws {
+        let home = try HelperClientTests.home()
+        var transport = InProcessHelperTransport(helperDirectory: home)
+        transport.offPool = true
+        transport.blockingDelay = .milliseconds(1500)
+        let pool = HelperPool(capacity: 1, maxWait: .seconds(30), threadLimit: 1)
+        let client = HelperClientTests.client(transport, home: home, pool: pool)
+        let first = Task { () -> HelperError? in
+            do throws(HelperError) { try await HelperClientTests.selftest(client).finish(); return nil } catch { return error }
+        }
+        let deadline = AwakeTime.uptime() + 20
+        while pool.offPoolThreads == 0, AwakeTime.uptime() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(pool.offPoolThreads == 1)
+        let refusedAt = AwakeTime.uptime()
+        var second: HelperError?
+        do throws(HelperError) { try await HelperClientTests.selftest(client).finish() } catch { second = error }
+        #expect(second == .busy, "\(String(describing: second))")
+        #expect(AwakeTime.uptime() - refusedAt < 5, "the call past the cap waited")
+        #expect(await first.value == nil)
+        #expect(pool.offPoolThreads == 0 && pool.inUse == 0)
+        var third: HelperError?
+        do throws(HelperError) { try await HelperClientTests.selftest(client).finish() } catch { third = error }
+        #expect(third == nil, "\(String(describing: third))")
+    }
+
     /// A cancelled async caller waiting off the pool leaves the line: it is refused, and the slot is never given to nobody.
     @Test func cancelledOffPoolWaiterLeavesTheLine() async throws {
         let home = try HelperClientTests.home()

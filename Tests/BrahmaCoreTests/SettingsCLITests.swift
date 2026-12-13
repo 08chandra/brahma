@@ -50,8 +50,10 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             #expect(help.contains(block), "\(help)")
         }
         #expect(help.contains("auth subscription [--unattended]"), "auth is documented (discussion): \(help)")
-        #expect(try brahma(["settings", "--help"], home: home).stdout
-            .hasPrefix("OVERVIEW: Owner-wide settings: time zone, plan tier and weekly share.\n"))
+        let settingsHelp = try brahma(["settings", "--help"], home: home).stdout
+        #expect(settingsHelp.hasPrefix("OVERVIEW: Owner-wide settings: time zone, plan tier and weekly share.\n"))
+        // Plan S final minors (11): the hold on claude updates is named in the help, after main's frozen overview line.
+        #expect(settingsHelp.contains("Also the hold on claude updates: 'brahma settings claude-updates hold|allow'."), "\(settingsHelp)")
     }
 
     @Test func timezoneShowsSetsAndValidates() throws {

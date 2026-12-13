@@ -7,10 +7,17 @@ public final class HelperPool: @unchecked Sendable {
     public static let capacity = 4
     public static let maxWait: Duration = .seconds(30)
 
+    /// Plan S final minors (12): the most threads `HelperClient` runs off the cooperative pool at once (one per async call over
+    /// a transport that `callsOffPool`, waiting for a slot or holding one). Past it a call is refused `.busy` at once, so a
+    /// burst of async callers cannot grow the process's threads without bound (each would otherwise wait up to `maxWait`).
+    public static let threadLimit = 64
+
     let capacity: Int
     let maxWait: Duration
+    let threadLimit: Int
     private let lock = NSLock()
     private var running = 0
+    private var threads = 0
     private var waiters: [(id: UInt64, resume: @Sendable (Granted) -> Void)] = []
     private var nextId: UInt64 = 0
     /// Tests only: runs on the waiting thread right after `acquireBlocking`'s look at the pool, before it waits (S10 fix
@@ -29,9 +36,24 @@ public final class HelperPool: @unchecked Sendable {
 
     enum Granted: Sendable { case slot, timedOut, cancelled }
 
-    public init(capacity: Int = HelperPool.capacity, maxWait: Duration = HelperPool.maxWait) {
-        self.capacity = max(1, capacity); self.maxWait = maxWait
+    public init(capacity: Int = HelperPool.capacity, maxWait: Duration = HelperPool.maxWait, threadLimit: Int = HelperPool.threadLimit) {
+        self.capacity = max(1, capacity); self.maxWait = maxWait; self.threadLimit = max(1, threadLimit)
     }
+
+    /// An off-pool thread starts (`HelperClient.runOffPool`): false, and nothing counted, when `threadLimit` run already.
+    func enterThread() -> Bool {
+        lock.withLock {
+            guard threads < threadLimit else { return false }
+            threads += 1
+            return true
+        }
+    }
+
+    /// An off-pool thread is done.
+    func exitThread() { lock.withLock { threads = max(0, threads - 1) } }
+
+    /// The off-pool threads running now (tests).
+    var offPoolThreads: Int { lock.withLock { threads } }
 
     /// The calls holding a slot now (tests, the doctor).
     public var inUse: Int { lock.withLock { running } }

@@ -47,6 +47,10 @@ struct StopCommand: ParsableCommand {
         let killed = signalled.killed.isEmpty ? "" : " (\(signalled.killed.count) needed SIGKILL)"
         print("signalled \(signalled.terminated.count) turn, check or merge process group(s)\(killed)")
         print("Agents were stopped, but nothing keeps them stopped: open the Brahma build that matches this database to stop for good.")
+        // Plan S final minors (10): additive, on stderr as the database path says it; the lines above are unchanged.
+        for problem in signalled.problems {
+            FileHandle.standardError.write(Data("brahma stop: not checked: \(safe(problem))\n".utf8))
+        }
         throw ExitCode.failure
     }
 }

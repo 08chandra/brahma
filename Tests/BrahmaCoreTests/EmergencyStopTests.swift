@@ -475,6 +475,30 @@ private final class GroupEvents: @unchecked Sendable {
         #expect(child.hasExited(), "a recorded group survived brahma stop")
     }
 
+    /// Plan S final minors (10): the stop without a database reports what it could not read (the child-group records), as
+    /// the stop with one does: an additive stderr line; the stdout lines are exactly as before.
+    @Test func cliStopWithoutDatabaseReportsWhatItCouldNotRead() throws {
+        let owner = try OwnerTestHome()
+        let paths = ownerPaths(owner.url)
+        let store = try Store(path: paths.database.path, migrations: .apply)
+        try store.writer.writeWithoutTransaction { db in try db.execute(sql: "INSERT INTO grdb_migrations VALUES ('vZZ-future')") }
+        try store.close()
+        let children = ChildGroups.directory(runDir: paths.runDir)
+        try FileManager.default.createDirectory(at: children, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: children.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: children.path) }   // exec-bit fixture: a directory mode
+        let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0) { _, _ in -1 }
+        #expect(out.groups.problems.contains { $0.contains(children.path) }, "\(out.groups.problems)")
+        let stop = try cli(["stop"], home: owner.url)
+        #expect(stop.status != 0)
+        let lines = stop.stdout.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(lines.count == 5 && lines[0].hasPrefix("brahma stop: cannot record the stop: ") && lines[4].isEmpty, "\(stop.stdout)")
+        #expect(Array(lines.dropFirst().prefix(3)) == ["no running engine found", "signalled 0 turn, check or merge process group(s)",
+                                                       "Agents were stopped, but nothing keeps them stopped: open the Brahma build that matches this database to stop for good."],
+                "\(stop.stdout)")
+        #expect(stop.stderr.contains("brahma stop: not checked: could not list the child-group records in \(children.path)"), "\(stop.stderr)")
+    }
+
     /// X1 final wave (merge of DB-1): an engine's start (`acquireForEngine`) records the holder on its first attempt and on
     /// its retry, so a `brahma stop` that cannot open the database still finds the engine.
     @Test func engineStartRecordsHolderOnFirstAttemptAndRetry() async throws {

@@ -329,6 +329,30 @@ import GRDB
         #expect(TaintFlag.source(flag) == TaintPolicy.hookErrorSource)
     }
 
+    /// Plan S final minors (9): on a schema mismatch, when neither the pending file nor the sticky flag can be written,
+    /// nothing was recorded: the hook says `.unrecorded` (the CLI exits 1), never a stopped turn that exits 0.
+    @Test func hookOnSchemaMismatchUnrecordedWhenPendingAndFlagUnwritable() throws {
+        let pending = try StoreOpenGuardTests.oldDatabase()
+        let home = URL(fileURLWithPath: pending).deletingLastPathComponent()
+        let flagDir = try #require(TaintFlag.url(home: home, agentId: "a1")).deletingLastPathComponent()
+        let fm = FileManager.default
+        for dir in [PendingTaint.directory(home: home), flagDir] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)  // exec-bit fixture: an unwritable directory
+        }
+        defer {
+            for dir in [PendingTaint.directory(home: home), flagDir] {
+                try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)  // exec-bit fixture: restored
+            }
+        }
+        let out = PostToolHook.handle(stdin: Self.hookInput("WebFetch", ["url": .string("https://x")]), database: pending,
+                                      agentId: "a1", environment: [:], pause: { _ in })
+        guard case .unrecorded(let why) = out else { Issue.record("expected unrecorded, got \(out)"); return }
+        #expect(why.contains("neither the pending taint file nor the taint flag could be written"), "\(why)")
+        #expect(PostToolHook.output(out) == nil)
+        #expect(!TaintFlag.exists(try #require(TaintFlag.url(home: home, agentId: "a1"))))
+    }
+
     /// DB1-R16 wave (4): the live MCP gate treats the agent's pending file as tainted before the engine absorbs it.
     @Test func gateRefusesWhilePendingTaintFileExists() throws {
         let h = try Home()

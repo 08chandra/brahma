@@ -229,16 +229,20 @@ public final class HelperClient: Sendable {
                                                                           network: NetworkScope, git: String?) async throws(HelperError) -> HelperReply<R> {
         let cancel = GroupRun.CancelFlag()
         let waiter = HelperPool.Waiter()
+        // Plan S final minors (12): at most `HelperPool.threadLimit` such threads at once; past it, `.busy` now.
+        guard pool.enterThread() else { throw .busy }
         let outcome: Result<HelperReply<R>, HelperError> = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Result<HelperReply<R>, HelperError>, Never>) in
                 let thread = Thread { [self] in
+                    let result: Result<HelperReply<R>, HelperError>
                     do throws(HelperError) {
-                        let reply: HelperReply<R> = try holdingSlot(op, args: args, principals: principals, places: places, network: network,
-                                                                    git: git, waiter: waiter, cancel: cancel)
-                        continuation.resume(returning: .success(reply))
+                        result = .success(try holdingSlot(op, args: args, principals: principals, places: places, network: network,
+                                                          git: git, waiter: waiter, cancel: cancel))
                     } catch {
-                        continuation.resume(returning: .failure(error))
+                        result = .failure(error)
                     }
+                    pool.exitThread()
+                    continuation.resume(returning: result)
                 }
                 thread.name = "brahma-helper-slot"
                 thread.start()

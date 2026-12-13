@@ -5,6 +5,8 @@ import BrahmaCore
 struct SettingsGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "settings", abstract: "Owner-wide settings: time zone, plan tier and weekly share.",
+        // Plan S final minors (11): the abstract is main's frozen text (SettingsCLITests); the hold is named after it.
+        discussion: "Also the hold on claude updates: 'brahma settings claude-updates hold|allow'.",
         subcommands: [TimeZoneSetting.self, Plan.self, Share.self, HotPaths.self, AutoMerge.self, AutoMergePaths.self, UltraShare.self,
                       ModelPrice.self, ProviderPolicy.self, Pacing.self, ClaudeUpdates.self])
 
