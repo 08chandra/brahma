@@ -32,6 +32,11 @@ struct InProcessHelperTransport: HelperTransport {
     var forge: (@Sendable (HelperOp, Data, URL) -> Data)?
     /// Plan S Task S12b: sees each request's bytes as the helper would read them (nil: none).
     var onRequest: (@Sendable (HelperOp, Data) -> Void)?
+    /// Plan S combine (should-fix 6): `HelperClient.run` holds its slot off the cooperative pool (`callsOffPool`), as over
+    /// the live transport; and each blocking call is held this long first.
+    var offPool = false
+    var blockingDelay: Duration = .zero
+    var callsOffPool: Bool { offPool }
     /// The egress proxy port it reports for any allow-list (nil: none, `.unavailable`).
     var proxyPort: UInt16? = 47_998
 
@@ -65,6 +70,7 @@ struct InProcessHelperTransport: HelperTransport {
         onCall?(op)
         onGit?(git)
         defer { onReturn?(op) }
+        if blockingDelay > .zero { usleep(UInt32(blockingDelay.components.attoseconds / 1_000_000_000_000) + UInt32(blockingDelay.components.seconds) * 1_000_000) }
         let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
         onRequest?(op, request)
         var response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,

@@ -26,6 +26,15 @@ public protocol HelperTransport: Sendable {
     /// without one (a test fake) is `.unavailable`.
     func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
                                                                     callDir: URL, limits: HelperLimits.Op) throws(HelperError) -> HelperTransportReply<R>
+    /// Plan S combine (should-fix 6): true when `HelperClient.run` should hold its slot on a dedicated thread and call
+    /// `callBlocking(…, cancel:)` there: a slot is then taken and given back without the cooperative pool, so synchronous
+    /// callers parked in `HelperPool.acquireBlocking` on pool threads can never starve the slot's release. Default false
+    /// (a test transport with only an async `call`).
+    var callsOffPool: Bool { get }
+    /// `callBlocking` that stops when `cancel` is set (the awaiting task was cancelled). Default: `callBlocking`.
+    func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
+                                                                    callDir: URL, limits: HelperLimits.Op,
+                                                                    cancel: GroupRun.CancelFlag) throws(HelperError) -> HelperTransportReply<R>
     /// Plan S Task S9b: the port of the egress proxy whose allow-list is `allow` (an `httpsProbe` call's one host), the one the
     /// call's profile lets out. A transport with no proxies is `.unavailable`.
     func egressProxyPort(for allow: [String]) throws(HelperError) -> UInt16
@@ -35,6 +44,12 @@ extension HelperTransport {
     public func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
                                                                            callDir: URL, limits: HelperLimits.Op) throws(HelperError) -> HelperTransportReply<R> {
         throw .unavailable("this helper transport has no blocking call")
+    }
+    public var callsOffPool: Bool { false }
+    public func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
+                                                                           callDir: URL, limits: HelperLimits.Op,
+                                                                           cancel: GroupRun.CancelFlag) throws(HelperError) -> HelperTransportReply<R> {
+        try callBlocking(op, args: args, git: git, policy: policy, callDir: callDir, limits: limits)
     }
 }
 
@@ -178,6 +193,9 @@ public final class HelperClient: Sendable {
     public func run<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, principals: PrincipalSet, places: HelperTargets,
                                                                   network: NetworkScope) async throws(HelperError) -> HelperReply<R> {
         let git = try preflight(op)
+        if transport.callsOffPool {
+            return try await runOffPool(op, args: args, principals: principals, places: places, network: network, git: git)
+        }
         try await pool.acquire()
         let (dir, policy) = try prepare(op, principals: principals, places: places, network: network, git: git)
         let reply: HelperTransportReply<R>
@@ -198,11 +216,49 @@ public final class HelperClient: Sendable {
     public func runBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, principals: PrincipalSet, places: HelperTargets,
                                                                           network: NetworkScope) throws(HelperError) -> HelperReply<R> {
         let git = try preflight(op)
-        try pool.acquireBlocking()
+        return try holdingSlot(op, args: args, principals: principals, places: places, network: network, git: git,
+                               waiter: nil, cancel: GroupRun.CancelFlag())
+    }
+
+    /// Plan S combine (should-fix 6): `run` over a transport that `callsOffPool`. The slot is waited for, held and given back
+    /// on a thread of its own, never the cooperative pool: a release never waits for a pool thread, so synchronous callers
+    /// parked in `acquireBlocking` on every pool thread cannot stall it (before, the release ran in the awaiting task, which
+    /// needed a pool thread to resume: 30 s of `.busy` under such a load). Cancelling the task takes the waiter out of line
+    /// or stops the running call.
+    private func runOffPool<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, principals: PrincipalSet, places: HelperTargets,
+                                                                          network: NetworkScope, git: String?) async throws(HelperError) -> HelperReply<R> {
+        let cancel = GroupRun.CancelFlag()
+        let waiter = HelperPool.Waiter()
+        let outcome: Result<HelperReply<R>, HelperError> = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Result<HelperReply<R>, HelperError>, Never>) in
+                let thread = Thread { [self] in
+                    do throws(HelperError) {
+                        let reply: HelperReply<R> = try holdingSlot(op, args: args, principals: principals, places: places, network: network,
+                                                                    git: git, waiter: waiter, cancel: cancel)
+                        continuation.resume(returning: .success(reply))
+                    } catch {
+                        continuation.resume(returning: .failure(error))
+                    }
+                }
+                thread.name = "brahma-helper-slot"
+                thread.start()
+            }
+        } onCancel: {
+            cancel.set()
+            waiter.cancel()
+        }
+        return try outcome.get()
+    }
+
+    /// One call on this thread, start to end: a slot (`acquireBlocking`), the call, the slot given back here.
+    private func holdingSlot<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, principals: PrincipalSet, places: HelperTargets,
+                                                                           network: NetworkScope, git: String?, waiter: HelperPool.Waiter?,
+                                                                           cancel: GroupRun.CancelFlag) throws(HelperError) -> HelperReply<R> {
+        try pool.acquireBlocking(waiter)
         let (dir, policy) = try prepare(op, principals: principals, places: places, network: network, git: git)
         let reply: HelperTransportReply<R>
         do throws(HelperError) {
-            reply = try transport.callBlocking(op, args: args, git: git, policy: policy, callDir: dir.url, limits: limits(op))
+            reply = try transport.callBlocking(op, args: args, git: git, policy: policy, callDir: dir.url, limits: limits(op), cancel: cancel)
         } catch {
             pool.release()
             dir.remove(log: log)

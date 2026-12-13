@@ -74,7 +74,9 @@ public final class HelperPool: @unchecked Sendable {
 
     /// `acquire` for a synchronous caller (Plan S Task S10, `HelperClient.runBlocking`): this thread waits in the same line,
     /// at most `maxWait` (then `.busy`). It never needs the cooperative pool.
-    public func acquireBlocking() throws(HelperError) {
+    /// `waiter` (Plan S combine, should-fix 6): a handle another thread may `cancel()` to take this caller out of line.
+    public func acquireBlocking(_ waiter: Waiter? = nil) throws(HelperError) {
+        if waiter?.isCancelled == true { throw .unavailable("the call was cancelled while it waited for a helper slot") }
         // One look, under one lock (S10 fix round 1, MUST 2): a free slot is taken now, otherwise this waiter joins the line
         // in the same critical section, so a `release` from here on hands it the slot (never one released into an empty line
         // while this thread was between two looks).
@@ -87,6 +89,8 @@ public final class HelperPool: @unchecked Sendable {
             return id
         }
         guard let id else { return }
+        // A cancel that came before the id was known leaves the line now; one that comes after does it itself.
+        if let waiter, waiter.joined(id, pool: self) { leave(id, as: .cancelled) }
         afterFirstLook?()
         if !box.wait(timeout: maxWait), !leave(id, as: .timedOut) {
             // S10 fix round 2: `release` took this waiter off the line just as its time ran out, and is handing it the slot:
@@ -114,13 +118,33 @@ public final class HelperPool: @unchecked Sendable {
     /// A waiter leaves the line (timed out or cancelled), unless it was served already; false when it was (its grant, a
     /// slot, is on its way).
     @discardableResult
-    private func leave(_ id: UInt64, as outcome: Granted) -> Bool {
+    fileprivate func leave(_ id: UInt64, as outcome: Granted) -> Bool {
         let waiter: (@Sendable (Granted) -> Void)? = lock.withLock {
             guard let i = waiters.firstIndex(where: { $0.id == id }) else { return nil }
             return waiters.remove(at: i).resume
         }
         waiter?(outcome)
         return waiter != nil
+    }
+}
+
+extension HelperPool {
+    /// A blocking waiter's handle (Plan S combine, should-fix 6): `cancel()`, from any thread, takes it out of line (its
+    /// `acquireBlocking` throws `.unavailable`) unless it was served already.
+    public final class Waiter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var line: (id: UInt64, pool: HelperPool)?
+        public init() {}
+        var isCancelled: Bool { lock.withLock { cancelled } }
+        /// Records the waiter's place in line; true when it was cancelled before (the caller leaves the line itself).
+        func joined(_ id: UInt64, pool: HelperPool) -> Bool {
+            lock.withLock { line = (id, pool); return cancelled }
+        }
+        public func cancel() {
+            let place: (id: UInt64, pool: HelperPool)? = lock.withLock { cancelled = true; return line }
+            if let place { place.pool.leave(place.id, as: .cancelled) }
+        }
     }
 }
 

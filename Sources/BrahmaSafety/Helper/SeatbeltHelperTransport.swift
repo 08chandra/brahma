@@ -85,8 +85,19 @@ public struct SeatbeltHelperTransport: HelperTransport {
     /// Plan S Task S10: `call` on the current thread (`HelperClient.runBlocking`).
     public func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
                                                                            callDir: URL, limits: HelperLimits.Op) throws(HelperError) -> HelperTransportReply<R> {
+        try callBlocking(op, args: args, git: git, policy: policy, callDir: callDir, limits: limits, cancel: GroupRun.CancelFlag())
+    }
+
+    /// Plan S combine (should-fix 6): the async `HelperClient.run` holds its slot on a thread of its own and calls here.
+    public var callsOffPool: Bool { true }
+
+    /// `callBlocking` that a set `cancel` stops (the awaiting task was cancelled). `onReturn` runs on this thread at the end.
+    public func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
+                                                                           callDir: URL, limits: HelperLimits.Op,
+                                                                           cancel: GroupRun.CancelFlag) throws(HelperError) -> HelperTransportReply<R> {
         let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
-        let outcome = runBlocking(op, request: request, policy: policy, callDir: callDir, limits: limits, cancel: GroupRun.CancelFlag())
+        let outcome = runBlocking(op, request: request, policy: policy, callDir: callDir, limits: limits, cancel: cancel)
+        onReturn?()
         return try HelperWire.reply(try outcome.get())
     }
 
