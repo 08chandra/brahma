@@ -115,7 +115,7 @@
   "failOpen" : {
     "Sources/BrahmaCore/Access/Grants.swift" : 4,
     "Sources/BrahmaCore/Backup/BackupJobs.swift" : 1,
-    "Sources/BrahmaCore/Backup/BackupService.swift" : 9,
+    "Sources/BrahmaCore/Backup/BackupService.swift" : 8,
     "Sources/BrahmaCore/Backup/BackupTargets.swift" : 6,
     "Sources/BrahmaCore/Backup/CompanyExporter.swift" : 5,
     "Sources/BrahmaCore/Backup/HomeFiles.swift" : 1,

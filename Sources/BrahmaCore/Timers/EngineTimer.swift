@@ -134,7 +134,7 @@ public struct TimerJobRegistry: Sendable {
         var registry = TimerJobRegistry()
         for name in SystemTimers.jobNames { registry.register(name) { _ in } }
         registry.register("backup.hourly", BackupJobs.hourly)
-        registry.register("backup.repos", BackupJobs.repos)
+        registry.register("backup.repos") { try await BackupJobs.repos($0) }
         registry.register("backup.home", BackupJobs.home)
         registry.register("backup.targets") { try await BackupJobs.targets($0) }
         registry.register("digest.daily", DigestJobs.daily)

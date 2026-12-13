@@ -53,6 +53,8 @@ public struct BackupService: Sendable {
     /// Test seams.
     var now: @Sendable () -> Date = { Date() }
     var integrityCheck: @Sendable (URL) -> [String] = { BackupService.integrity(of: $0) }
+    /// Removes one old bundle strictly under its company's folder (`BoundedRemoval`).
+    var pruneBundle: @Sendable (URL, URL) throws -> Void = { try BoundedRemoval.remove($0, strictlyUnder: $1) }
     /// The restore's search-index rebuild and check (step 7 of `restore`).
     var searchRebuild: @Sendable (Database) throws -> Void = { db in try BackupService.rebuildSearchIndexes(db, check: true) }
     /// The restore's put-back of the data home's files (step 8 of `restore` with `withFiles`); B6 NB-1 forces its failure in a test.
@@ -182,6 +184,21 @@ public struct BackupService: Sendable {
         public enum Outcome: Equatable, Sendable { case created(URL), unchanged, empty, failed(String) }
         public let companyId: String
         public let outcome: Outcome
+        /// Why old bundles were left in place (a refused removal), in the owner's words; nil when pruning worked or was not
+        /// needed. The new bundle itself is kept either way.
+        public var pruneRefusal: String? = nil
+
+        public init(companyId: String, outcome: Outcome, pruneRefusal: String? = nil) {
+            self.companyId = companyId; self.outcome = outcome; self.pruneRefusal = pruneRefusal
+        }
+    }
+
+    /// The owner's words for an old bundle `BoundedRemoval` refused to remove: the home-folder refusal said plainly.
+    static func pruneRefusalText(_ error: any Error, dir: URL) -> String {
+        if let refusal = error as? BoundedRemovalError, PathBytes.equal(refusal.reason, BoundedRemoval.homeRefusal) {
+            return "the backup folder \(dir.path) is your home folder (or holds it); old bundles aren't pruned"
+        }
+        return "old bundles in \(dir.path) aren't pruned: \(error)"
     }
 
     /// For each company: `git bundle create --all` into `repoBackups/<companyId>/<yyyyMMdd>.bundle`, skipped when the
@@ -189,10 +206,14 @@ public struct BackupService: Sendable {
     /// verify is deleted and not counted), then prune to `keepBundles`. All of it is `GitCommand` (hardened git), so blocking:
     /// the caller runs it inside a `Blocking` body.
     public func bundleRepos(companies: [Company], workspace: (Company) -> GitWorkspace) -> [BundleResult] {
-        companies.map { BundleResult(companyId: $0.id, outcome: bundle(company: $0, git: workspace($0))) }
+        companies.map { company in
+            var refusal: String?
+            let outcome = bundle(company: company, git: workspace(company), pruneRefusal: &refusal)
+            return BundleResult(companyId: company.id, outcome: outcome, pruneRefusal: refusal)
+        }
     }
 
-    private func bundle(company: Company, git: GitWorkspace) -> BundleResult.Outcome {
+    private func bundle(company: Company, git: GitWorkspace, pruneRefusal: inout String?) -> BundleResult.Outcome {
         do {
             let dir = repoBackups.appending(path: company.id, directoryHint: .isDirectory)
             let digestFile = dir.appending(path: ".refs")
@@ -221,7 +242,12 @@ public struct BackupService: Sendable {
             }
             try Data(digest.utf8).write(to: digestFile, options: .atomic)
             chmod(digestFile.path, 0o600)
-            for old in bundles(in: dir).dropLast(Self.keepBundles) { try? BoundedRemoval.remove(old, strictlyUnder: dir) }   // the owner's target: bounded
+            // Bounded; a refused removal is reported (`pruneRefusal`), never silent: bundles would pile up unseen.
+            for old in bundles(in: dir).dropLast(Self.keepBundles) {
+                do { try pruneBundle(old, dir) } catch {
+                    pruneRefusal = pruneRefusal ?? Self.pruneRefusalText(error, dir: dir)
+                }
+            }
             return .created(destination)
         } catch {
             return .failed("\(error)")

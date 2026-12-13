@@ -1317,17 +1317,33 @@ S13, S14a and S14b may run as a parallel lane after S4.
 
 - **Owner MCP response typing (minor 3, narrowed).** `OwnerTools` builds each response as `PromptJSON` where it is built
   (the blanket `promptJSON` shim is gone): engine values `.engine`, the owner's words (a company's slug and name, a ref the
-  client typed) `.owner`, an item's or ask's title and body by its writer (`Provenance.author`). **Follow-up F12:** a
-  search hit's title, subtitle and snippet, a fact line, a ref canonical and a stall reason stay typed `.engine` (the
-  engine's `UntrustedBlock` around them): they quote text of several writers and `GlobalSearch.Hit`/`FactLine` carry no
-  author to type them by. Carry the writer on the hit (or type them as unattributed agent text) when the resolver records
-  one. Rendering does not change with the kind (only a tainted value is framed or withheld). **Lint baseline rise,
+  client typed) `.owner`, an item's or ask's title and body by its writer (`Provenance.author`). **Follow-up F12 (done,
+  2026-12-13):** a search hit's title, subtitle and snippet, a fact line, a ref canonical and a stall reason (agent
+  handles, hold and doctor detail, paths) quote writers the line does not name (`ShowHit`, `FactLine` and `StallReport`
+  carry no author), so each whole line is typed as its least-trusted part, agent-made company text
+  (`OwnerTools.companyText`, `.agent("workspace")`, the resolver's fail-closed writer); a resolved ref's title and
+  subtitle, and its `[tainted]` title (`taintedTitle` takes `from:` with no default), by `ResolvedRef.provenance`, never
+  above company text (`leastTrusted`). The fact answer's own title and empty text stay `.engine`. Rendering does not
+  change with the kind (only a tainted value is framed or withheld): the output text is the same. **Lint baseline rise,
   `promptEscape` in `MCP/OwnerTools.swift` (11 → 30):** the shim was one `.engine(` hit covering every string of every
   response; each engine value is now named where it is built (`.engine(…)`, one `taint: .clean`), so the escape hatches
   are counted one by one. Shrink-only from 30.
 - **`BoundedRemoval` roots (minor 5).** `/`, the owner's home (as `getpwuid` and `HOME` name it, given and resolved) and
   every folder that holds it are refused as a removal root. A workspaces root set to the home itself fails safe: a failed
   create's folder is left, never removed from the home.
+  **Follow-up (2026-12-13):** the repository bundles' prune no longer drops a refused removal (`try?`): the first refusal
+  is `BundleResult.pruneRefusal` ("the backup folder … is your home folder (or holds it); old bundles aren't pruned", or
+  the refusal itself), and `backup.repos` tells the owner once a day ("Backup bundles not pruned"). A folder backup target
+  that is the home folder or holds it (as given or resolved) is refused when it is set (`BackupTargets.validate`), after
+  the existing Brahma-data check, so that check's message is unchanged. Note: the bundle folder is
+  `<data home>/backups/repos/<company>`, so in practice a refusal there comes from the other `BoundedRemoval` rules (a
+  source tree, a root that cannot be opened); it is reported the same way. The database and data-home snapshot prunes
+  (fixed folders under the data home) still use `try?` (a later follow-up if wanted).
+- **Declined extension staging, spelled differently (minor 6 follow-up, 2026-12-13).** The stored staged path is built
+  from `paths.home`, the staging area from the store's data home; with two spellings (a symbolic link, a trailing slash)
+  the byte compare missed and the declined folder was left behind. `ExtensionLibrary.stagedLeaf` now compares the folder
+  holding the stored path with the staging area by identity (device and inode), takes one plain leaf name, and removes
+  only `<staging>/<leaf>` in the engine's own spelling (a real directory, not a link), strictly under the staging area.
 - **Restore's fixed-name siblings (minor 7).** Kept allowlisted (`pathRemoveAllowed`), with the reason as it is: fixed
   names beside the database in the data home (`<db>.restoring`, `-wal`/`-shm`, older `<db>.pre-restore-*` copies), not
   unique ones.

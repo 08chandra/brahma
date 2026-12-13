@@ -101,6 +101,23 @@ import Glibc
         #expect(!EngineListeners.holds(port), "a stopped proxy's port is dropped")
     }
 
+    /// The model gateway's loopback port is one of the engine's own listeners too (follow-up to Ruling S9-R1): a preview
+    /// naming it is refused, and the port is dropped once the gateway stops.
+    @Test func gatewayPortRefused() async throws {
+        let h = GatewayHarness()
+        let port = Int(try h.server.start())
+        #expect(EngineListeners.holds(port))
+        let t = try PreviewStoreTests.T()
+        let surface = try t.store.upsertPreviewSurface(companyId: t.acme.id, by: .owner,
+                                                       PreviewDraft(name: "web", kind: "web", run: "npm start", url: "http://127.0.0.1:\(port)/"))
+        let engines = "port \(port) is one of the engine's own; use {port} in run and url"
+        #expect(PreviewStoreTests.message { _ = try PortAllocator.port(for: surface, store: t.store) } == engines)
+        h.server.stop()
+        #expect(!EngineListeners.holds(port), "a stopped gateway's port is dropped")
+        h.server.stop()
+        #expect(!EngineListeners.holds(port), "a second stop drops nothing more")
+    }
+
     /// The decision: every listener in the group and one on exactly `127.0.0.1` (none on `*`) is own; another group's, the engine's pid,
     /// an unreadable group or a non-preview group is foreign; none (or could not tell) is not listening.
     @Test func ownershipDecision() {

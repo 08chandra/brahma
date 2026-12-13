@@ -23,6 +23,79 @@ import GRDB
 
     // MARK: folders
 
+    /// Follow-up (Plan S notes, minor 5): a folder target that is the owner's home folder, or a folder that holds it, is
+    /// refused when set (old backups are never pruned there), with a clear reason; a folder inside the home is fine.
+    @Test func homeFolderTargetRefused() throws {
+        let homes = [try #require(BoundedRemoval.parts("/Users/me"))]
+        for bad in ["/Users/me", "/Users/me/", "/Users", "/"] {
+            let why = try #require(BackupTargets.homeRefusal(path: bad, resolved: bad, homes: homes), "\(bad)")
+            #expect(why == "\(bad) is your home folder (or holds it); old backups could not be pruned there. "
+                    + "Pick a folder for backups only (for example on a drive under /Volumes)")
+        }
+        #expect(BackupTargets.homeRefusal(path: "/link", resolved: "/Users/me", homes: homes) != nil, "resolved through a link")
+        #expect(BackupTargets.homeRefusal(path: "/Users/me/Backups", resolved: "/Users/me/Backups", homes: homes) == nil)
+        #expect(BackupTargets.homeRefusal(path: "/Volumes/drive", resolved: "/Volumes/drive", homes: homes) == nil)
+        // The real home folder, through `validate`.
+        let env = try BackupEnv()
+        let home = NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory()   // raw-temp-api: read-only, the home is only validated, never written
+        #expect(throws: BackupTargetError.self) { try BackupTargets.validate(.folder(path: home), paths: env.paths) }
+    }
+
+    /// Review minors: a home-folder target can't be stored either (`setBackupTargets`), and one stored earlier or arriving
+    /// in a restored database fails its sync check (`recheck`) each run: nothing is mirrored into the home, and the owner is
+    /// told through the failed job. It can still be removed.
+    @Test func storedHomeTargetStopsSyncing() async throws {
+        let env = try BackupEnv()
+        let home = NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory()   // raw-temp-api: read-only, never written
+        _ = try env.service().snapshot(reason: .manual)
+        #expect(throws: BackupTargetError.self) { try env.store.setBackupTargets([.folder(path: home)]) }
+        #expect(throws: BackupTargetError.self) { try env.store.addBackupTarget(.folder(path: home)) }
+        #expect(try env.store.backupTargets().isEmpty)
+        // As a restored database would hold it.
+        let json = String(decoding: try JSONEncoder().encode([BackupTarget.folder(path: home)]), as: UTF8.self)
+        try await env.store.writer.write { db in try db.execute(sql: "UPDATE ownerPrefs SET backupTargets = ? WHERE id = 1", arguments: [json]) }
+        let host = "brahma-review-\(UUID().uuidString.prefix(8))"
+        let outcome = BackupTargets.sync(.folder(path: home), paths: env.paths, hostname: host)
+        guard case .failed(let why) = outcome else { Issue.record("a home target synced: \(outcome)"); return }
+        #expect(why.contains("is your home folder (or holds it)"), "\(why)")
+        #expect(!FileManager.default.fileExists(atPath: URL(fileURLWithPath: home).appending(path: host).path))
+        let now = Date(timeIntervalSince1970: 1_781_107_200)
+        try SystemTimers.ensure(store: env.store, now: now)
+        let timer = try #require(env.store.timers(companyId: nil).first { $0.name == "backup.targets" })
+        try await BackupJobs.targets(TimerContext(store: env.store, paths: env.paths, timer: timer, now: now, blocking: Blocking()),
+                                     hostname: host)
+        #expect(try env.store.allNotices().contains { $0.title == "Backup failed" && $0.body.contains("is your home folder") })
+        #expect(!FileManager.default.fileExists(atPath: URL(fileURLWithPath: home).appending(path: host).path))
+        // Removing it still works, as does keeping a good target beside it.
+        let drive = try folder()
+        try await env.store.writer.write { db in
+            let both = String(decoding: try JSONEncoder().encode([BackupTarget.folder(path: home), .folder(path: drive.path)]), as: UTF8.self)
+            try db.execute(sql: "UPDATE ownerPrefs SET backupTargets = ? WHERE id = 1", arguments: [both])
+        }
+        #expect(try env.store.removeBackupTarget(number: 1) == .folder(path: home))
+        #expect(try env.store.backupTargets() == [.folder(path: drive.path)])
+    }
+
+    /// Review minors: a WAL replica in the home folder is refused at engine start with one owner notice a day, never a
+    /// silent stop; litestream is not started.
+    @Test func homeReplicaIsRefusedWithANotice() async throws {
+        let env = try BackupEnv()
+        let dir = try tempDir(), marker = dir.appending(path: "started")
+        let (_, tools) = try fakeBin(["litestream": "echo started >> \"$TMPDIR/started\"\nexec sleep 30"], env: ["TMPDIR": dir.path])
+        let home = NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory()   // raw-temp-api: read-only, never written
+        try env.store.setWALShipping(WALShippingConfig(replica: home))
+        for _ in 0..<2 {
+            let o = Orchestrator(store: env.store, runner: FakeTurnRunner(), paths: env.paths, mcpExecutable: "/usr/local/bin/brahma",
+                                 vault: MemoryVault(), backupTools: tools)
+            try await o.start()
+            await o.stopWALShipping()
+        }
+        let notices = try env.store.allNotices().filter { $0.title == Orchestrator.walNotStartedTitle }
+        #expect(notices.count == 1, "\(notices.map(\.body))")
+        #expect(notices.first?.body.contains("is your home folder (or holds it)") == true, "\(notices.map(\.body))")
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
     @Test func folderTargetMirrorsAndRefusesInsideHome() throws {
         let env = try BackupEnv()
         let acme = try env.company()
