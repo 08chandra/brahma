@@ -332,3 +332,6 @@ Tests/BrahmaTestSupport/MeasureFixtures.swift         builders for landed items,
   `SoakHarnessProcessTests.killNineThenRecover` stays ungated: it takes about 2 s and uses a company with no agents. A live
   fake-claude turn at the kill was not feasible in the test, because a turn needs the doctor and a passed sandbox canary,
   which `brahma run --skip-doctor` in a test home does not have. The owner's 72-hour script covers a live turn.
+- **X6a-R12 (MEASURE on Budget, accepted):** the MEASURE panel lives on Work › Budget. Spec §5's Insights screen does not
+  exist on this tree; Budget is the nearest read-only numbers screen. Accepted at review; it moves when an Insights screen is
+  approved. This closes T8's "flagged for a ruling".
