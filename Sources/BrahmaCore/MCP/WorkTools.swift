@@ -349,7 +349,12 @@ extension CompanyTools {
             "reviewFlags": .array(i.reviewFlags.map(text)), "specConfirmed": .bool(i.specConfirmedBy != nil),
             "stopped": i.stopReason.map(text) ?? .null, "merge": merge,
             // Plan X8 Task 7: where an imported item came from, and the EXTERNAL marker when its content is outside content.
-            "origin": i.origin.map { o in .object(["url": .engine(o.url), "author": .engine(o.author), "id": .engine(o.id), "trusted": .bool(o.trusted)]) } ?? .null,
+            // Plan S final minors (1): the author is the provider's report (a GitHub login, a Linear email): outside text, with
+            // the item's taint, so an untrusted import's origin is framed like its other text.
+            "origin": i.origin.map { o in
+                .object(["url": .engine(o.url), "id": .engine(o.id), "trusted": .bool(o.trusted),
+                         "author": .optional(o.author, from: .external(o.url), taint: Self.itemTaint(i), whenTainted: .frame)])
+            } ?? .null,
             "untrusted": Self.itemUntrustedJSON(i),
             "lease": lease, "dependencies": .array(try store.dependencies(itemId: i.id).map(link)),
             "dependents": .array(try store.dependents(itemId: i.id).map(link)), "events": .array(events),

@@ -145,7 +145,7 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
             throw ToolError(engineText: why)
         }
         do {
-            let body: JSONValue
+            let body: PromptJSON
             switch name {
             case "status":
                 body = try status(arguments)
@@ -202,42 +202,38 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
     static let withheldOutput = PromptJSON.object(["error": .trusted("withheld: the response held a stored secret")]).rendered()
 
     /// Plan S Task S14a: the body as the renderer's JSON, then gated whole.
-    private func finish(_ body: JSONValue, gates: [GlobalSearch.TextGate]) throws -> ToolOutput {
-        let output = Self.promptJSON(body).rendered()
+    private func finish(_ body: PromptJSON, gates: [GlobalSearch.TextGate]) throws -> ToolOutput {
+        let output = body.rendered()
         return Self.finish(output.text, gates: gates) == Self.withheldResponse ? Self.withheldOutput : output
     }
 
-    /// Plan S Task S14a: a response body built here as the renderer's JSON. Every string in it is engine words or a field this
-    /// file already gated (`TextGate.final`) and, when an agent, the concierge or the web wrote it, wrapped in an
-    /// `UntrustedBlock` (`field`, `taintedTitle`, `refField`): engine-assembled text, shown with its hidden characters as markers.
-    static func promptJSON(_ v: JSONValue) -> PromptJSON {
-        switch v {
-        case .null: .null
-        case .bool(let b): .bool(b)
-        case .number(let n): .number(n)
-        case .string(let s): .engine(s)
-        case .array(let a): .array(a.map(promptJSON))
-        case .object(let o): .object(o.mapValues(promptJSON))
-        }
-    }
+    /// Plan S final minors (3): every string of a response is typed where it is built, by who wrote it: engine values (keys,
+    /// statuses, kinds, refs the engine made) are `.engine`; the owner's own words (a company's slug and name) `.owner`; an
+    /// item's or ask's title and body their writer's (`Provenance.author`). A search hit, a fact line, a ref canonical and a
+    /// stall reason are engine-composed around text of several writers that the hit does not name (`GlobalSearch.Hit`,
+    /// `FactLine` carry no author): they are the engine's `UntrustedBlock` around that text, typed `.engine` (follow-up in
+    /// the plan: carry the writer on the hit). Rendering is the same for every kind (only a tainted value is framed or
+    /// withheld); a tainted title is already the `[tainted]` block (`taintedTitle`), so no value here is tainted.
+    static func text(_ s: String, from: Provenance) -> PromptJSON { .value(Untrusted(s, from: from, taint: .clean), whenTainted: .frame) }
 
-    /// One field: gated, cut, and wrapped when `author` is not the owner or the engine. Nil when the field holds a value.
-    static func field(_ raw: String, max: Int, gate: GlobalSearch.TextGate, untrustedSource: String?) -> JSONValue {
+    /// One field: gated, cut, and wrapped in an `UntrustedBlock` when `untrustedSource` names one; typed as `from` wrote it.
+    /// Null when the gate holds the value.
+    static func field(_ raw: String, max: Int, gate: GlobalSearch.TextGate, untrustedSource: String?, from: Provenance) -> PromptJSON {
         guard let shown = gate.final(raw, max: max) else { return .null }
-        guard let source = untrustedSource else { return .string(shown) }
+        guard let source = untrustedSource else { return text(shown, from: from) }
         let wrapped = UntrustedBlock.render(source: source, text: shown)
-        return gate.holdsSecret(wrapped) ? .null : .string(wrapped)
+        return gate.holdsSecret(wrapped) ? .null : text(wrapped, from: from)
     }
 
     /// Fix round 1 (C6): a tainted row's title, marked `[tainted]` and served inside an `UntrustedBlock`.
-    static func taintedTitle(_ raw: String, gate: GlobalSearch.TextGate) -> JSONValue {
+    static func taintedTitle(_ raw: String, gate: GlobalSearch.TextGate, from: Provenance = .engine) -> PromptJSON {
         guard let shown = gate.final(raw, max: 120) else { return .null }
-        return field("[tainted] " + shown, max: 140, gate: gate, untrustedSource: "a title written by a session that read outside content")
+        return field("[tainted] " + shown, max: 140, gate: gate, untrustedSource: "a title written by a session that read outside content", from: from)
     }
 
     /// Fix round 1 (C6): a ref's canonical form can carry agent-chosen text (a path, a branch, a commit subject): wrapped.
-    static func refField(_ canonical: String, gate: GlobalSearch.TextGate) -> JSONValue {
-        field(canonical, max: 200, gate: gate, untrustedSource: "a ref that may quote agent text")
+    static func refField(_ canonical: String, gate: GlobalSearch.TextGate) -> PromptJSON {
+        field(canonical, max: 200, gate: gate, untrustedSource: "a ref that may quote agent text", from: .engine)
     }
 
     /// Who wrote it, as the untrusted source line; nil for the owner and the engine (their words are plain).
@@ -305,7 +301,7 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
 
     // MARK: Proposals (O4)
 
-    private func propose(_ name: String, _ c: Company, _ args: [String: JSONValue]) throws -> JSONValue {
+    private func propose(_ name: String, _ c: Company, _ args: [String: JSONValue]) throws -> PromptJSON {
         let allowed: Set<String> = switch name {
         case "file_item": ["company", "title", "description", "type"]
         case "file_ask": ["company", "kind", "category", "title", "question"]
@@ -323,18 +319,20 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
                 let item = try store.proposeItemFromClient(companyId: c.id, title: try string(args, "title"),
                                                            description: optional("description"), type: type, principal: principal,
                                                            sessionTaint: sessionTaintSource)
-                return .object(["filed": .string(item.key), "status": .string(item.status.rawValue), "confirmed": .bool(false)])
+                return .object(["filed": .engine(item.key), "status": .engine(item.status.rawValue), "confirmed": .bool(false)])
             case "file_ask":
                 let kind = AskKind(rawValue: try string(args, "kind"))
                 let ask = try store.fileClientAsk(companyId: c.id, kind: kind, category: args["category"]?.stringValue,
                                                   title: try string(args, "title"), question: try longString(args, "question"),
                                                   principal: principal, sessionTaint: sessionTaintSource)
-                return .object(["filed": .string(ask.ref), "status": .string(ask.status.rawValue), "confirmed": .bool(false)])
+                return .object(["filed": .engine(ask.ref), "status": .engine(ask.status.rawValue), "confirmed": .bool(false)])
             default:
                 let event = try store.commentFromClient(companyId: c.id, itemKey: try string(args, "ref").uppercased(),
                                                         text: try longString(args, "text"), principal: principal,
                                                         sessionTaint: sessionTaintSource)
-                return .object(["commented": .string("\(try string(args, "ref").uppercased())#\(event.id ?? 0)"), "confirmed": .bool(false)])
+                // The owner's client named the ref (an item key it typed); the event number is the engine's.
+                return .object(["commented": Self.text("\(try string(args, "ref").uppercased())#\(event.id ?? 0)", from: .owner),
+                                "confirmed": .bool(false)])
             }
         } catch let e as WorkError {
             throw ToolError(engineText: Store.flat(e.message, max: 300))
@@ -351,18 +349,18 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
 
     // MARK: Tools
 
-    private func status(_ args: [String: JSONValue]) throws -> JSONValue {
+    private func status(_ args: [String: JSONValue]) throws -> PromptJSON {
         let list = args["company"] == nil ? try visibleCompanies() : [try company(args)]
-        var out: [JSONValue] = []
+        var out: [PromptJSON] = []
         for c in list {
             let gate = try gate(c)
             let agents = try store.agents(companyId: c.id)
             let running = agents.filter { $0.state == .running }.count
-            var row: [String: JSONValue] = [
-                "company": Self.field(c.slug, max: 80, gate: gate, untrustedSource: nil),
-                "name": Self.field(c.name, max: 80, gate: gate, untrustedSource: nil),
-                "status": .string(c.status.rawValue),
-                "usageMode": .string(c.usageMode.rawValue),
+            var row: [String: PromptJSON] = [
+                "company": Self.field(c.slug, max: 80, gate: gate, untrustedSource: nil, from: .owner),
+                "name": Self.field(c.name, max: 80, gate: gate, untrustedSource: nil, from: .owner),
+                "status": .engine(c.status.rawValue),
+                "usageMode": .engine(c.usageMode.rawValue),
                 "inboxWaiting": .number(Double(try store.ownerWaitingCount(companyId: c.id))),
                 "mergeQueueOpen": .number(Double(try store.mergeRequests(companyId: c.id, statuses: [.queued, .running, .landing],
                                                                          limit: 1000).count)),
@@ -370,79 +368,82 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
                 "running": .number(Double(running)),
             ]
             if running == 0, let reason = try store.stallReport(companyId: c.id).reasons.first {
-                row["stall"] = Self.field(reason, max: 200, gate: gate, untrustedSource: "a stall reason naming agent work")
+                row["stall"] = Self.field(reason, max: 200, gate: gate, untrustedSource: "a stall reason naming agent work", from: .engine)
             }
             out.append(.object(row))
         }
-        var body: [String: JSONValue] = ["companies": .array(out)]
-        if try store.engineStopped() != nil { body["engine"] = .string("stopped") }
+        var body: [String: PromptJSON] = ["companies": .array(out)]
+        if try store.engineStopped() != nil { body["engine"] = .engine("stopped") }
         return .object(body)
     }
 
-    private func facts(_ c: Company, query: String, gate: GlobalSearch.TextGate) throws -> JSONValue {
+    private func facts(_ c: Company, query: String, gate: GlobalSearch.TextGate) throws -> PromptJSON {
         guard let answer = try FactsResolver(store: store).answer(query, filters: SearchFilters(), companyId: c.id, reader: .owner,
                                                                     now: Store.now(), gate: gate) else {
             return .object(["answer": .null])
         }
         // Fact lines are engine-composed around agent text (titles, handles): served as untrusted.
-        let lines: [JSONValue] = answer.lines.map { line in
-            .object(["text": Self.field(line.text, max: 300, gate: gate, untrustedSource: "a fact line quoting agent text"),
+        let lines: [PromptJSON] = answer.lines.map { line in
+            .object(["text": Self.field(line.text, max: 300, gate: gate, untrustedSource: "a fact line quoting agent text", from: .engine),
                      "refs": .array(line.refs.map { Self.refField($0.canonical, gate: gate) })])
         }
-        return .object(["kind": .string(answer.kind.rawValue),
-                        "title": Self.field(answer.title, max: 120, gate: gate, untrustedSource: nil),
+        // The answer's title and empty text are the resolver's own words.
+        return .object(["kind": .engine(answer.kind.rawValue),
+                        "title": Self.field(answer.title, max: 120, gate: gate, untrustedSource: nil, from: .engine),
                         "lines": .array(lines),
-                        "empty": answer.emptyText.map { Self.field($0, max: 200, gate: gate, untrustedSource: nil) } ?? .null])
+                        "empty": answer.emptyText.map { Self.field($0, max: 200, gate: gate, untrustedSource: nil, from: .engine) } ?? .null])
     }
 
-    private func search(_ c: Company, query: String, gate: GlobalSearch.TextGate) throws -> JSONValue {
+    private func search(_ c: Company, query: String, gate: GlobalSearch.TextGate) throws -> PromptJSON {
         let resolver = ShowResolver(store: store, files: CompanyTools.searchFiles, commits: CompanyTools.searchCommits)
         let result = try resolver.resolveNow(query, companyId: c.id, reader: .owner, gate: gate, now: Store.now())
-        let hits: [JSONValue] = result.hits.prefix(Self.searchLimit).compactMap { hit in
+        let hits: [PromptJSON] = result.hits.prefix(Self.searchLimit).compactMap { hit in
             guard gate.final(hit.ref.canonical, max: 200) != nil else { return nil }
             return .object([
                 "ref": Self.refField(hit.ref.canonical, gate: gate),
-                "group": .string("\(hit.group)"),
-                "title": Self.field(hit.title, max: 160, gate: gate, untrustedSource: "a search hit that may quote agent text"),
-                "subtitle": Self.field(hit.subtitle, max: 160, gate: gate, untrustedSource: "a search hit that may quote agent text"),
-                "snippet": hit.snippet.map { Self.field($0, max: 160, gate: gate, untrustedSource: "a search hit that may quote agent text") }
+                "group": .engine("\(hit.group)"),
+                "title": Self.field(hit.title, max: 160, gate: gate, untrustedSource: "a search hit that may quote agent text", from: .engine),
+                "subtitle": Self.field(hit.subtitle, max: 160, gate: gate, untrustedSource: "a search hit that may quote agent text", from: .engine),
+                "snippet": hit.snippet.map { Self.field($0, max: 160, gate: gate, untrustedSource: "a search hit that may quote agent text", from: .engine) }
                     ?? .null,
             ])
         }
         return .object(["hits": .array(hits)])
     }
 
-    private func openRef(_ c: Company, ref raw: String, gate: GlobalSearch.TextGate) throws -> JSONValue {
+    func openRef(_ c: Company, ref raw: String, gate: GlobalSearch.TextGate) throws -> PromptJSON {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let item = try store.workItem(companyId: c.id, key: text.uppercased()) {
             let resolved = try? store.resolveRef(WorkRef(kind: .item, id: item.key), for: .owner, companyId: c.id)
             let isTainted = item.taintedOrigin || resolved?.tainted == true
             let src = try source("an item", authorId: item.authorId)
-            var row: [String: JSONValue] = [
-                "ref": .string(item.key), "type": .string(item.type.rawValue), "status": .string(item.status.rawValue),
+            let writer = Provenance.author(item.authorId)
+            var row: [String: PromptJSON] = [
+                "ref": .engine(item.key), "type": .engine(item.type.rawValue), "status": .engine(item.status.rawValue),
                 "priority": .number(Double(item.priority)),
             ]
             if isTainted {
-                row["title"] = Self.taintedTitle(item.title, gate: gate)
-                row["body"] = .null; row["withheld"] = .string("tainted")
+                row["title"] = Self.taintedTitle(item.title, gate: gate, from: writer)
+                row["body"] = .null; row["withheld"] = .engine("tainted")
             } else {
-                row["title"] = Self.field(item.title, max: 200, gate: gate, untrustedSource: src.map { "\($0) (title)" })
-                row["body"] = Self.field(item.description, max: 4000, gate: gate, untrustedSource: src)
+                row["title"] = Self.field(item.title, max: 200, gate: gate, untrustedSource: src.map { "\($0) (title)" }, from: writer)
+                row["body"] = Self.field(item.description, max: 4000, gate: gate, untrustedSource: src, from: writer)
             }
             return .object(row)
         }
         if let ask = try store.ask(companyId: c.id, ref: text.uppercased()) {
             let src = try source("an ask", authorId: ask.requesterId)
-            var row: [String: JSONValue] = [
-                "ref": .string("A-\(ask.number)"), "kind": .string(ask.kind.rawValue), "status": .string(ask.status.rawValue),
-                "risk": .string(ask.risk.rawValue),
+            let writer = Provenance.author(ask.requesterId)
+            var row: [String: PromptJSON] = [
+                "ref": .engine("A-\(ask.number)"), "kind": .engine(ask.kind.rawValue), "status": .engine(ask.status.rawValue),
+                "risk": .engine(ask.risk.rawValue),
             ]
             if ask.taintedOrigin {
-                row["title"] = Self.taintedTitle(ask.title, gate: gate)
-                row["body"] = .null; row["withheld"] = .string("tainted")
+                row["title"] = Self.taintedTitle(ask.title, gate: gate, from: writer)
+                row["body"] = .null; row["withheld"] = .engine("tainted")
             } else {
-                row["title"] = Self.field(ask.title, max: 200, gate: gate, untrustedSource: src.map { "\($0) (title)" })
-                row["body"] = Self.field(ask.summary, max: 4000, gate: gate, untrustedSource: src)
+                row["title"] = Self.field(ask.title, max: 200, gate: gate, untrustedSource: src.map { "\($0) (title)" }, from: writer)
+                row["body"] = Self.field(ask.summary, max: 4000, gate: gate, untrustedSource: src, from: writer)
             }
             return .object(row)
         }
@@ -454,10 +455,10 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
         let canonical = Self.refField(ref.canonical, gate: gate)
         if resolved.tainted {
             return .object(["ref": canonical, "title": Self.taintedTitle(resolved.title, gate: gate),
-                            "body": .null, "withheld": .string("tainted")])
+                            "body": .null, "withheld": .engine("tainted")])
         }
         return .object(["ref": canonical,
-                        "title": Self.field(resolved.title, max: 200, gate: gate, untrustedSource: "a ref that may quote agent text"),
-                        "subtitle": Self.field(resolved.subtitle, max: 200, gate: gate, untrustedSource: "a ref that may quote agent text")])
+                        "title": Self.field(resolved.title, max: 200, gate: gate, untrustedSource: "a ref that may quote agent text", from: .engine),
+                        "subtitle": Self.field(resolved.subtitle, max: 200, gate: gate, untrustedSource: "a ref that may quote agent text", from: .engine)])
     }
 }

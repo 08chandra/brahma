@@ -464,7 +464,9 @@ public enum TurnDigest {
 
     private static func currentWork(_ item: WorkItem, _ c: TurnContext, into b: inout PromptBuilder) {
         let zone = c.timeZone
-        let spec = TaintState.marked(item.taintedOrigin, "relayed: \(item.key) (written by a session that read outside content)")
+        // Plan S final minors (2): `carriesTaint`, as ReviewDigest, AuditDigest and WorkTools read it: an untrusted import's
+        // text (however its trust was narrowed) is never a clean field. `taintSource` names the issue, or the relayed session.
+        let spec = TaintState.marked(item.carriesTaint, item.taintSource)
         let author = item.authorId
         var head: FieldLine = "\(PromptTokens.key(item.key)) · \(Untrusted.engine(item.type.rawValue), max: 40, whenTainted: .frame) · tier "
             + "\(PromptTokens.tier(item.tier)) · \(PromptTokens.status(item.status))"
