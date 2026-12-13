@@ -234,8 +234,8 @@ import Foundation
         // A directory that cannot be written: nothing anywhere.
         let locked = dir.appending(path: "locked", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)  // exec-bit fixture: a read-only directory
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }  // exec-bit fixture: restored
         #expect(throws: MeasureError.self) { try before.write(to: locked.appending(path: "c.json")) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: locked.path).isEmpty)
     }
