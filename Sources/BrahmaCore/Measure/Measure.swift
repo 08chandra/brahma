@@ -28,10 +28,22 @@ public enum Measure {
     /// only, when it has one.
     public static func report(store: Store, companyId: String, window: MeasureWindow, now: Date) throws -> MeasureReport {
         guard let company = try store.company(id: companyId) else { throw MeasureError.notFound("no such company") }
-        let root = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
-        let hasRepository = FileManager.default.fileExists(atPath: root.appending(path: ".git").path)
-        return try report(store: store, git: hasRepository ? store.gitWorkspace(root: root, companyId: company.id) : nil,
+        let root = repositoryRoot(company.workspacePath)
+        return try report(store: store, git: root.map { store.gitWorkspace(root: $0, companyId: company.id) },
                           companyId: companyId, window: window, now: now)
+    }
+
+    /// The company's workspace repository root, or nil (fix round 2, safety audit): only an absolute path whose `.git` is a
+    /// real directory, never a symlink or a `gitdir:` file. A relative or empty path would resolve against the process's working
+    /// directory (in tests, a worktree of the Brahma repository itself), and a `.git` file would send git to another repository's
+    /// admin directory.
+    static func repositoryRoot(_ workspacePath: String) -> URL? {
+        guard workspacePath.hasPrefix("/") else { return nil }
+        let root = URL(fileURLWithPath: workspacePath, isDirectory: true).standardizedFileURL
+        guard root.path != "/" else { return nil }
+        var st = stat()
+        guard lstat(root.appending(path: ".git").path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return nil }
+        return root
     }
 
     /// Every metric of the company over the window. `git` is the company's workspace repository for the git-derived metrics

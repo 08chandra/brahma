@@ -26,6 +26,10 @@ import Foundation
         let acme = try company(f, "Acme")
         let zeta = try company(f, "Zeta")
         // Zeta's repository is gone: acme's report never needs it.
+        // Safety audit (fix round 2): the one recursive delete X6a's tests make is of a fixture strictly below this process's
+        // scratch root, never the root itself or anything above it.
+        let scratch = Scratch.root.standardizedFileURL.path
+        try #require(zeta.root.standardizedFileURL.path.hasPrefix(scratch + "/") && zeta.root.lastPathComponent == "ws")
         try FileManager.default.removeItem(at: zeta.root)
         let report = try Measure.report(store: f.store, companyId: acme.id, window: MeasureFixtures.window, now: MeasureFixtures.now)
         let revert = try #require(report.metric(.revertRate))
@@ -36,5 +40,30 @@ import Foundation
             .metric(.revertRate))
         #expect(z.numerator == 0)
         #expect(z.basis.contains("exact-inverse detection not run"))
+    }
+
+    /// Safety audit (fix round 2): the scan reads a repository only at an absolute workspace path whose `.git` is a real
+    /// directory. An empty or relative path would resolve against the working directory (under `swift test`, a worktree of the
+    /// Brahma repository itself, whose `.git` is a `gitdir:` file pointing into the owner's real repository).
+    @Test func scanReadsOnlyARealRepositoryAtAnAbsolutePath() throws {
+        for path in ["", ".", "./", "relative/ws", "/"] {
+            #expect(Measure.repositoryRoot(path) == nil, "\(path)")
+        }
+        let real = try GitFixture(files: ["app.txt": "one\n"])
+        #expect(Measure.repositoryRoot(real.root.path)?.path == real.root.standardizedFileURL.path)
+        // A `gitdir:` file (a linked worktree) and a symlinked `.git` are refused.
+        let linked = try tempDir()
+        try "gitdir: \(real.root.appending(path: ".git").path)\n".write(to: linked.appending(path: ".git"), atomically: true, encoding: .utf8)
+        #expect(Measure.repositoryRoot(linked.path) == nil)
+        let symlinked = try tempDir()
+        try FileManager.default.createSymbolicLink(at: symlinked.appending(path: ".git"), withDestinationURL: real.root.appending(path: ".git"))
+        #expect(Measure.repositoryRoot(symlinked.path) == nil)
+        // A company whose workspace path is empty: no git runs, and the basis says so.
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.exec("UPDATE company SET workspacePath = '' WHERE id = ?", [c])
+        let revert = try #require(try Measure.report(store: f.store, companyId: c, window: MeasureFixtures.window, now: MeasureFixtures.now)
+            .metric(.revertRate))
+        #expect(revert.basis.contains("exact-inverse detection not run (no repository)"), "\(revert.basis)")
     }
 }
