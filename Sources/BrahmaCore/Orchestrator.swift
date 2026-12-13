@@ -1744,8 +1744,14 @@ public actor Orchestrator {
                     if var c = ctx, !showTurn {
                         c.fresh = true
                         ctx = c
-                        turnPrompt = TurnDigest.render(c, agent: agent, company: company)
-                        if ultraReserved, let w = mode.workflow { turnPrompt += "\n\n" + UltraDigest.line(w) }
+                        turnPrompt = TurnDigest.prompt(c, agent: agent, company: company)
+                        if ultraReserved, let w = mode.workflow {
+                            var b = PromptBuilder()
+                            b.include(turnPrompt)
+                            b.blank()
+                            b.line(UltraDigest.text(w))
+                            turnPrompt = b.build()
+                        }
                     }
                 }
             }

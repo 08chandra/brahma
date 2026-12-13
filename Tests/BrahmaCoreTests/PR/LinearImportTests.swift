@@ -74,7 +74,7 @@ import GRDB
         func opened(_ item: WorkItem, by name: String) throws -> (shown: String, reader: Agent) {
             let reader = try store.hire(companyId: company.id, name: name, role: "engineer", model: "sonnet")
             let shown = try CompanyTools(store: store, companyId: company.id, agentId: reader.id)
-                .call(name: "show_work_item", arguments: ["key": .string(item.key)])
+                .call(name: "show_work_item", arguments: ["key": .string(item.key)]).text
             return (shown, try #require(try store.agent(id: reader.id)))
         }
     }

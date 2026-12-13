@@ -177,6 +177,7 @@ public enum StageCopyOp {
             defer { close(parent) }
             let fd = try openEntry(parent, (args.source as NSString).lastPathComponent)
             defer { close(fd) }
+            try checkOpened(fd: fd, parent: parent, name: (args.source as NSString).lastPathComponent)
             let kind = try copier.file(fd: fd, ext: ext, entry: args.entry)
             let siblings = try copier.gltfSiblings(gltf: args.entry, from: parent)
             return try finish(copier, kind: kind.rawValue, entry: args.entry, siblings: siblings, callDir: callDir)
@@ -254,6 +255,17 @@ public enum StageCopyOp {
         guard let here = currentPath(fd), here == path else { close(fd); throw Refusal(code: moved, detail: "the source moved") }
         #endif
         return fd
+    }
+
+    /// Plan S combine (lane B's sole-link race, on the helper's copy): the file opened as `name` in `parent` is still the
+    /// single link that name holds. A hard link to another file, opened and then unlinked so the count reads 1, is refused:
+    /// the name is gone or names another file (`EngineFiles.copyIssue(_:openedAt:name:)`).
+    static func checkOpened(fd: Int32, parent: Int32, name: String) throws {
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { throw Refusal(code: notRegular, detail: "the source cannot be inspected") }
+        if let issue = EngineFiles.copyIssue(st, openedAt: parent, name: name) {
+            throw Refusal(code: issue.kind == .changedDuringOpen ? moved : notRegular, detail: "the source \(issue.problem)")
+        }
     }
 
     /// `name` in `dir`, not followed and never blocking.
@@ -391,6 +403,7 @@ public enum StageCopyOp {
                     guard fstat(file, &fst) == 0, fst.st_dev == est.st_dev, fst.st_ino == est.st_ino else {
                         throw Refusal(code: moved, detail: "")
                     }
+                    try checkOpened(fd: file, parent: src, name: name)
                     try member(file: file, st: fst, name: name, shownName: prefix + name, into: dst)
                 default:
                     throw Refusal(code: notRegular, detail: "")
@@ -450,6 +463,7 @@ public enum StageCopyOp {
                 defer { close(file) }
                 var st = stat()
                 guard fstat(file, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw Refusal(code: notRegular, detail: "") }
+                try StageCopyOp.checkOpened(fd: file, parent: parent, name: uri)
                 try member(file: file, st: st, name: uri, shownName: uri, into: out)
                 siblings.append(uri)
             }

@@ -333,10 +333,10 @@ import GRDB
     @Test func gateRefusesWhilePendingTaintFileExists() throws {
         let h = try Home()
         #expect(PendingTaint.add(home: h.dir, agentId: h.eng.id, source: "WebFetch"))
-        let why = Self.refusal { try h.tools(h.eng).call(name: "request_from_owner", arguments: [:]) }
+        let why = Self.refusal { try h.tools(h.eng).call(name: "request_from_owner", arguments: [:]).text }
         #expect(why == TaintPolicy.refusal(tool: "request_from_owner", source: "WebFetch"))
         // Another agent's pending file is not this agent's.
-        let other = Self.refusal { try h.tools(h.ceo).call(name: "request_from_owner", arguments: [:]) }
+        let other = Self.refusal { try h.tools(h.ceo).call(name: "request_from_owner", arguments: [:]).text }
         #expect(other != TaintPolicy.refusal(tool: "request_from_owner", source: "WebFetch"))
     }
 

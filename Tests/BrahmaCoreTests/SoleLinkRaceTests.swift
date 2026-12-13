@@ -474,11 +474,10 @@ import Glibc
             }
             var st = stat()
             try #require(fstat(fd, &st) == 0 && st.st_nlink == 1)
-            if name.hasSuffix(".md") {
-                _ = try Store.copyArtifactFile(fd: fd, st: st, name: name, parentFd: parent, into: dst, hooks: ArtifactPublishHooks())
-            } else {
-                var budget = Store.ArtifactBudget()
-                _ = try Store.copyMember(file: fd, st: st, name: name, parentFd: parent, into: dst, budget: &budget, hooks: ArtifactPublishHooks())
+            // Plan S combine: the copy is the helper's (lane A, `StageCopyOp`); its re-check of every file it opens by name.
+            _ = st
+            do { try StageCopyOp.checkOpened(fd: fd, parent: parent, name: name) } catch {
+                throw WorkError.invalid("refused: \(error)")
             }
         }
         for name in ["notes.md", "font.woff2"] {

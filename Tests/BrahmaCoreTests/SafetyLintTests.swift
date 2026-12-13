@@ -155,7 +155,7 @@ enum SafetyLint {
             case .slashLiteral: return SiteExempt.slashLiteral
             case .pathPrefix: return SiteExempt.pathPrefix
             case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool,
-                 .idSubject, .prompt, .trustedToken, .promptEscape, .pathSplit:
+                 .idSubject, .companyWorkspace, .prompt, .trustedToken, .promptEscape, .pathSplit:
                 return [:]
             }
         }

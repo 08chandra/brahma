@@ -25,10 +25,11 @@ import Foundation
         }
     }
 
-    /// S15 review: the component cap covers every path the live diff lists (`WorktreeListing.maxDepth` under
-    /// `.brahma/wt/<KEY>`): a deep worktree file opens, and `SafeGit.checkPath` (so `blobSizes`) keeps it.
+    /// S15 review: the component cap covers the deep paths the live diff lists (lane B's `WorktreeListing` capped them at
+    /// 256 levels; after the combine the helper's `worktreeStatus` lists them) under `.brahma/wt/<KEY>`: a deep worktree file
+    /// opens, and `SafeGit.checkPath` (so `blobSizes`) keeps it.
     @Test func componentCapCoversTheListing() throws {
-        #expect(SafeFS.maxComponents >= WorktreeListing.maxDepth + 3)
+        #expect(SafeFS.maxComponents >= 256 + 3)
         let f = try Fixture()
         let deep = (Array(repeating: "d", count: 200) + ["f.txt"]).joined(separator: "/")
         try f.write(".brahma/wt/ENG-1/\(deep)", "deep")
