@@ -182,10 +182,13 @@ extension Store {
 
     /// `brahma settings ultra-share <co> <0–50>`: the owner's share of the company's weekly share for Ultra (0 turns it off).
     public func setUltraShare(companyId: String, percent: Int) throws {
+        try ProcessRole.refuseInAgentProcess()  // Plan O: an owner setting, never from an agent process
         guard (0...50).contains(percent) else { throw SettingsError.invalid("ultra share must be between 0 and 50 percent") }
         try writer.write { db in
-            guard try Company.fetchOne(db, key: companyId) != nil else { throw StoreError.notFound }
+            guard let before = try Company.fetchOne(db, key: companyId) else { throw StoreError.notFound }
             try db.execute(sql: "UPDATE company SET ultraShare = ? WHERE id = ?", arguments: [Double(percent) / 100, companyId])
+            try Store.recordSettingChange(db: db, companyId: companyId, kind: .ultraShare, from: String(Int((before.ultraShare * 100).rounded())),
+                                          to: String(percent), now: Store.now())
         }
     }
 

@@ -1,0 +1,12 @@
+exit 0
+Initech [initech]  running  balanced mode  weight 1
+  inbox: 1 waiting
+  merge queue: 0 open
+  0 running: 1 ask waits for you (oldest 1m)
+  @ceo  ready  no turns yet
+  @cpo  sleeping  no turns yet
+  @cto  sleeping  no turns yet
+  @mgr-1  sleeping  no turns yet
+  @devops-1  sleeping  no turns yet
+  @eng-1  sleeping  no turns yet
+usage: no data yet

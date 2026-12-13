@@ -94,7 +94,9 @@ public struct TurnContext: Sendable {
         let card = (try? RoleCards.load(paths: paths, agent: agent, company: company, template: template))
             ?? String(template.prompt.prefix(RoleCards.maxChars))
         let everyone = try store.agents(companyId: company.id)
-        let handles = Dictionary(everyone.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        var handles = Dictionary(everyone.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        // Plan O: an owner client's rows render as @client:<name>.
+        for client in (try? store.ownerClients()) ?? [] { handles[Sender.ownerClientActorId(client.id)] = "client:\(client.name)" }
         let live = everyone.filter { $0.state != .killed }
         let manager = agent.managerId.flatMap { id in live.first { $0.id == id }?.name }
         let reports = live.filter { $0.managerId == agent.id }.map(\.name).sorted()

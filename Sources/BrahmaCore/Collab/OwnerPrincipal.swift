@@ -4,16 +4,25 @@ import Foundation
 /// CLI) or an agent's (`brahma mcp`, anything a turn runs). Sticky towards `.agent`: once a process is an agent's, nothing turns it
 /// back.
 public enum ProcessRole: Equatable, Sendable {
-    case unknown, owner, agent
+    /// Plan O (spec §6.1.3): `ownerClient` is `brahma owner-mcp serve`, the owner's own MCP client's server. Sticky like
+    /// `agent`: nothing lifts it to `owner`. It can never mint an `OwnerPrincipal`; it acts only through `OwnerClientPrincipal`.
+    case unknown, owner, agent, ownerClient
 
     /// Controller Ruling C6-4, the interim guard until the final wave threads `OwnerPrincipal` through every owner API: the
     /// generic refusal (`WorkError.forbidden`) in an agent process, before any lookup; silent in an owner's. Called first thing by
     /// the public entry points of the owner decisions (`ownerDecide`, `ownerAnswer`, `ownerRescind`, `acknowledge`), the vouches
     /// (`vouchFile`, `vouchResource`, `vouchItem` takes the token), `purgeResource`, `setResourceScope`, `approveAccess`,
     /// `provideSecret`, `declineFileRequest` and `answerFileRequest`. The `db:` overloads the engine's own presets use are not guarded.
+    ///
+    /// Plan O (spec §6.1.3): an owner client's process (`.ownerClient`) is refused exactly like an agent's, with the same
+    /// generic text (no oracle about which role it is). `refuseUnlessOwnerProcess` is the same check under its Plan O name.
     public static func refuseInAgentProcess() throws {
-        guard OwnerPrincipal.processRole != .agent else { throw WorkError.forbidden(OwnerPrincipal.refusal) }
+        let role = OwnerPrincipal.processRole
+        guard role != .agent, role != .ownerClient else { throw WorkError.forbidden(OwnerPrincipal.refusal) }
     }
+
+    /// Plan O's name for `refuseInAgentProcess`: refuses in every process that is not allowed to act as the owner.
+    public static func refuseUnlessOwnerProcess() throws { try refuseInAgentProcess() }
 
     /// Final wave B3 (item 28, FW-B1 re-review Named risk 3): the interim guard for a mutator that takes a plain `Sender` and
     /// serves agents through their tools as well (preview surfaces, re-adopt). A `.owner` sender in an agent process is a forgery
@@ -49,34 +58,58 @@ public struct OwnerPrincipal: Sendable, Equatable {
     /// the other tests run under. Round 4, N-1: a `Bool` that only `simulatingAgentProcess` sets, and only to `true` — private, so no
     /// code can bind it to `false` or to any role, and `effectiveRole` never lets it lift a process that is an agent's.
     @TaskLocal private static var simulatedAgent = false
+    /// Plan O: the same seam for the owner client's role; only ever set to `true`, and it only narrows.
+    @TaskLocal private static var simulatedOwnerClient = false
 
     /// Tests only (debug builds): runs `body` as if this process were an agent's. It can only force agent mode, never lift it.
     static func simulatingAgentProcess<R>(_ body: () throws -> R) rethrows -> R {
         try $simulatedAgent.withValue(true, operation: body)
     }
+
+    /// Tests only (debug builds): runs `body` as if this process were `brahma owner-mcp serve`. It can only narrow: an agent's
+    /// process stays an agent's.
+    static func simulatingOwnerClientProcess<R>(_ body: () throws -> R) rethrows -> R {
+        try $simulatedOwnerClient.withValue(true, operation: body)
+    }
     #endif
 
-    /// The role `mint` and the guard read: the sticky process-wide role, forced to `.agent` by a test's simulation. Narrow-only —
-    /// a stored `.agent` is `.agent` whatever else holds (round 4, N-1).
-    static func effectiveRole(stored: ProcessRole, simulatedAgent: Bool) -> ProcessRole {
-        (stored == .agent || simulatedAgent) ? .agent : stored
+    /// The role `mint` and the guard read: the sticky process-wide role, narrowed by a test's simulation. Narrow-only —
+    /// a stored `.agent` is `.agent` whatever else holds (round 4, N-1); a stored or simulated `.ownerClient` is never `.owner`.
+    static func effectiveRole(stored: ProcessRole, simulatedAgent: Bool, simulatedOwnerClient: Bool = false) -> ProcessRole {
+        if stored == .agent || simulatedAgent { return .agent }
+        if stored == .ownerClient || simulatedOwnerClient { return .ownerClient }
+        return stored
     }
 
     /// This process's role.
     public static var processRole: ProcessRole {
         let stored = roleLock.withLock { role }
         #if DEBUG
-        return effectiveRole(stored: stored, simulatedAgent: simulatedAgent)
+        return effectiveRole(stored: stored, simulatedAgent: simulatedAgent, simulatedOwnerClient: simulatedOwnerClient)
         #else
         return effectiveRole(stored: stored, simulatedAgent: false)
         #endif
     }
 
     /// An agent's process (`brahma mcp`, a turn's entry point): from here on `mint` throws. Sticky.
-    public static func enterAgentProcess() { roleLock.withLock { role = .agent } }
+    public static func enterAgentProcess() { roleLock.withLock { role = transition(from: role, entering: .agent) } }
 
-    /// An owner surface (the app, the owner CLI). Ignored once the process is an agent's.
-    public static func enterOwnerProcess() { roleLock.withLock { if role != .agent { role = .owner } } }
+    /// An owner surface (the app, the owner CLI). Ignored once the process is an agent's or an owner client's.
+    public static func enterOwnerProcess() { roleLock.withLock { role = transition(from: role, entering: .owner) } }
+
+    /// Plan O (spec §6.1.4 check 2): `brahma owner-mcp serve`, before any Store opens. Sticky: `enterOwnerProcess` can never
+    /// lift it. An agent's process stays an agent's.
+    public static func enterOwnerClientProcess() { roleLock.withLock { role = transition(from: role, entering: .ownerClient) } }
+
+    /// The role after entering `next` from `current`: narrow-only. `.agent` is final; `.ownerClient` yields only to `.agent`;
+    /// `.owner` and `.unknown` take whatever is entered.
+    static func transition(from current: ProcessRole, entering next: ProcessRole) -> ProcessRole {
+        switch current {
+        case .agent: return .agent
+        case .ownerClient: return next == .agent ? .agent : .ownerClient
+        case .owner, .unknown: return next
+        }
+    }
 
     /// What a server or turn entry point asserts before it opens a Store: refuses unless the role is `.agent` (an unknown role is a
     /// wiring mistake, fail closed).
@@ -102,6 +135,10 @@ public struct OwnerPrincipal: Sendable, Equatable {
             log("owner principal refused: this is an agent process")
             throw OwnerPrincipalError.refused("an agent process can't act as the owner")
         }
+        if processRole == .ownerClient || role == .ownerClient {
+            log("owner principal refused: this is an owner client's process")
+            throw OwnerPrincipalError.refused("an owner client's process can't act as the owner")
+        }
         if let why = OwnerShellGuard.refusal(environment: environment, ancestors: ancestors, runningTurnPids: runningTurnPids) {
             log("owner principal refused: \(why)")
             throw OwnerPrincipalError.refused(why)
@@ -121,4 +158,9 @@ extension Store {
         guard let owner else { throw WorkError.forbidden(OwnerPrincipal.refusal) }
         return owner
     }
+}
+
+extension ProcessRole {
+    /// Plan O: whether this process is the owner client's server (`brahma owner-mcp serve`, or the test seam).
+    public static var isOwnerClientProcess: Bool { OwnerPrincipal.processRole == .ownerClient }
 }

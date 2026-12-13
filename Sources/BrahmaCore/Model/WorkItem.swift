@@ -188,6 +188,14 @@ public struct WorkItem: Codable, Equatable, Sendable, FetchableRecord, Persistab
     /// A session that had read outside content created, edited or worked on the item (Task 10 fix round 2, S18): its readers
     /// are tainted, its review frames it as untrusted and it is never auto-approved. Sticky until the item is done.
     public var taintedOrigin: Bool = false
+    /// Plan O (spec §7): the owner client that proposed the item (`Store.proposeItemFromClient`), else nil.
+    public var viaClientId: String? = nil
+    /// Plan O second review item 1: when the owner confirmed the client's proposal (`Store.confirmClientProposal`).
+    public var clientConfirmedAt: Date? = nil
+    /// Plan O second review item 2: proposed by a client while the owner allowed clients on Workspace/Full profiles.
+    public var clientUnauthenticated: Bool = false
+    /// Plan O (M13): the client session's taint, the floor taint source of what it filed (nil: the session had read nothing untrusted).
+    public var clientTaintSource: String? = nil
     /// Where an imported item came from (Plan X8, `"vX5-pr"`; see `ItemOrigin`): the issue's URL, unique per company, its
     /// author's login, whether that author was trusted when the snapshot was taken (false for an item created inside Brahma:
     /// "has an origin" is `originURL != nil`), and the issue number or identifier. Read them through `origin`.
@@ -364,6 +372,14 @@ public struct WorkItemEvent: Codable, Equatable, Sendable, FetchableRecord, Muta
     public var taintedOrigin: Bool = false
     /// Plan C Task C3b: the message a `referenced` event came from.
     public var sourceMessageId: String? = nil
+    /// Plan O (spec §7): the owner client that wrote the comment, else nil.
+    public var viaClientId: String? = nil
+    /// Plan O second review item 1: when the owner confirmed the client's comment.
+    public var clientConfirmedAt: Date? = nil
+    /// Plan O second review item 2: written by a client while the owner allowed clients on Workspace/Full profiles.
+    public var clientUnauthenticated: Bool = false
+    /// Plan O (M13): the client session's taint, the floor taint source of what it filed (nil: the session had read nothing untrusted).
+    public var clientTaintSource: String? = nil
 
     public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
 }

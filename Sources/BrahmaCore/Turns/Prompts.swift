@@ -186,11 +186,18 @@ public enum WorkNoticeDigest {
             let actor: String
             switch n.event.actorId {
             case "owner", "system": actor = n.event.actorId
+            case let id where Sender.isOwnerClientActor(id): actor = handles[id] ?? "client"
             default: actor = handles[n.event.actorId] ?? "unknown"
             }
             let flat = String(String.UnicodeScalarView(n.event.text.unicodeScalars.map { blockedInline.contains($0) ? " " : $0 }))
             let text = flat.count > maxText ? String(flat.prefix(maxText)) + "…" : flat
-            if n.event.taintedOrigin {
+            if Sender.isOwnerClientActor(n.event.actorId) {
+                // Plan O (spec §6.1.3): an owner client's words are never the owner's: relayed, untrusted, labelled.
+                let label = n.event.clientUnauthenticated ? "@\(actor) (unauthenticated client)" : "@\(actor), the owner's client"
+                let state = n.event.clientConfirmedAt == nil ? "not confirmed by the owner" : "confirmed by the owner"
+                out += "\n- \(TaintPolicy.relayedPrefix)\(n.itemKey) \(n.event.kind.rawValue) by @\(actor):\n"
+                    + UntrustedBlock.render(source: "\(label), \(state)", text: text, maxLines: 1)
+            } else if n.event.taintedOrigin {
                 // Plan X8 Task 4: GitHub's feedback names GitHub (the event's own source line), not a session.
                 let source = n.event.kind == .prFeedback ? PRFeedback.taintSource(ofEventText: n.event.text) ?? "GitHub"
                     : "@\(actor), a session that read outside content"

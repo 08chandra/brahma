@@ -13,6 +13,7 @@ struct Brahma: AsyncParsableCommand {
             StopCommand.self, ResumeCommand.self, ModeGroup.self, CanaryGroup.self, PreviewGroup.self, HostingCommand.self, ReleaseGroup.self, HumanTaskGroup.self, MilestonesCommand.self,
             MemoryCommand.self, KBCommand.self, ResourceCommand.self, ReplayCommand.self, MergeGroup.self, ArtifactsGroup.self, VouchGroup.self, IssuesGroup.self,
             ProvidersGroup.self, AgentGroup.self, BillingCommand.self, MeasureCommand.self,
+            OwnerMCPGroup.self,
         ]
     )
 }

@@ -57,7 +57,9 @@ extension Store {
         try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): decides what lands without the owner; never from an agent process
         try writer.write { db in
             try Store.ensureOwnerSettings(db)
+            let before = try Store.ownerAutoMerge(db: db)
             try db.execute(sql: "UPDATE ownerSettings SET autoMerge = ? WHERE id = 1", arguments: [on])
+            try Store.recordSettingChange(db: db, companyId: nil, kind: .autoMerge, from: before ? "on" : "off", to: on ? "on" : "off", now: now)
             if !on { try revokeAutoApprovals(db: db, companyId: nil, now: now) }
         }
     }
@@ -67,8 +69,10 @@ extension Store {
     public func setAutoMergeSmall(companyId: String, _ on: Bool, now: Date = Store.now()) throws {
         try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): decides what lands without the owner; never from an agent process
         try writer.write { db in
-            guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
+            guard let before = try Company.fetchOne(db, key: companyId) else { throw WorkError.notFound("no such company") }
             _ = try Company.filter(key: companyId).updateAll(db, Column("autoMergeSmall").set(to: on))
+            try Store.recordSettingChange(db: db, companyId: companyId, kind: .autoMergeSmall, from: before.autoMergeSmall ? "on" : "off",
+                                          to: on ? "on" : "off", now: now)
             if !on { try revokeAutoApprovals(db: db, companyId: companyId, now: now) }
         }
     }

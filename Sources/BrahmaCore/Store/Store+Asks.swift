@@ -41,6 +41,11 @@ extension Store {
         switch sender {
         case .owner: throw WorkError.invalid("the owner does not file asks")
         case .system: return ("system", "system")
+        case .ownerClient(let clientId):
+            guard let client = try OwnerClient.fetchOne(db, key: clientId), client.revokedAt == nil else {
+                throw WorkError.forbidden("this client is not paired")
+            }
+            return (Sender.ownerClientActorId(clientId), "client:\(client.name)")
         case .agent(let id):
             guard let a = try Agent.fetchOne(db, key: id), a.companyId == companyId else { throw WorkError.forbidden("not in your company") }
             guard a.state != .killed else { throw WorkError.forbidden("this agent is not active in the company") }
@@ -391,6 +396,8 @@ extension Store {
                       statusSinceActive: active, createdAt: now, updatedAt: now, requestId: rid, decisionClass: decisionClass)
         ask.subjectId = subjectId
         ask.supersedesId = supersedes
+        // Plan O review item 3: the taint at filing, kept as filed.
+        ask.taintedOrigin = try askTaintAtFiling(db: db, requesterId: requester.id, itemId: itemId)
 
         let approver = viaOwner ? nil : try internalApprover(db, company: company, kind: kind, requesterId: requester.id)
         if let approver {
@@ -470,6 +477,15 @@ extension Store {
         }
     }
 
+    /// Plan O review item 3 (spec §6.2.2, §7): whether an ask is tainted at the moment it is filed: its requester's session
+    /// had read outside content (`writesTainted`: the session mark or the hook's flag; an unknown agent counts as tainted), or
+    /// its item is a tainted-origin item. Written once into `ask.taintedOrigin`; a later change of either never rewrites it.
+    func askTaintAtFiling(db: Database, requesterId: String, itemId: String?) throws -> Bool {
+        if try writesTainted(db: db, actorId: requesterId) { return true }
+        guard let itemId else { return false }
+        return try Bool.fetchOne(db, sql: "SELECT taintedOrigin FROM workItem WHERE id = ?", arguments: [itemId]) ?? false
+    }
+
     /// A question for the owner (`info` ask). `expiresInHours` counts company-active time. `AskQuota` applies in the same
     /// write to every agent requester; only the dev hook passes `quotaExempt: .devHook`.
     @discardableResult
@@ -477,6 +493,15 @@ extension Store {
                                  expiresInHours: Double? = nil, requestId: String? = nil,
                                  quotaExempt: AskQuota.Exemption? = nil, now: Date = Store.now()) throws -> Ask {
         try writer.write { db in
+            try requestFromOwner(db: db, companyId: companyId, by: sender, title: title, question: question, details: details,
+                                 expiresInHours: expiresInHours, requestId: requestId, quotaExempt: quotaExempt, now: now)
+        }
+    }
+
+    /// `requestFromOwner` in the caller's transaction (Plan O: a client's ask is counted and filed in one write).
+    func requestFromOwner(db: Database, companyId: String, by sender: Sender, title: String, question: String, details: String?,
+                          expiresInHours: Double?, requestId: String?, quotaExempt: AskQuota.Exemption?, now: Date) throws -> Ask {
+        do {
             let company = try requireCompany(db, companyId)
             let requester = try askRequester(db, sender, companyId: companyId)
             let rid = Store.cleanRequestId(requestId)
@@ -496,6 +521,7 @@ extension Store {
                           requesterId: requester.id, title: cleanTitle, summary: q, payload: body, status: .pendingOwner,
                           createdActive: active, statusSinceActive: active, createdAt: now, updatedAt: now, requestId: rid)
             ask.expiresActive = expiresInHours.map { active + $0 * 3600 }
+            ask.taintedOrigin = try askTaintAtFiling(db: db, requesterId: requester.id, itemId: nil)
             try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id), now: now)
             try ask.insert(db)
             return ask
@@ -843,8 +869,10 @@ extension Store {
     public func setAutonomy(companyId: String, _ preset: AutonomyPreset, owner: OwnerPrincipal) throws {
         try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
-            guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
+            guard let before = try Company.fetchOne(db, key: companyId) else { throw WorkError.notFound("no such company") }
             _ = try Company.filter(key: companyId).updateAll(db, Column("autonomy").set(to: preset.rawValue))
+            try Store.recordSettingChange(db: db, companyId: companyId, kind: .autonomy, from: before.autonomy.rawValue,
+                                          to: preset.rawValue, now: Store.now())
         }
     }
 }

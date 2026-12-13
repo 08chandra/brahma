@@ -175,7 +175,9 @@ extension Store {
     /// Whether the company has anything for its queue to do: a queued request, an unfinished batch, or an approval with none.
     func hasMergeWork(companyId: String) throws -> Bool {
         try writer.read { db in
-            if try MergeRequest.filter(Column("companyId") == companyId && Column("status") == MergeRequestStatus.queued.rawValue).fetchCount(db) > 0 {
+            // A request held for the owner (client config files) is not work until the owner decides.
+            if try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM mergeRequest WHERE companyId = ? AND status = 'queued' AND \(Store.notConfigHeldSQL)",
+                                arguments: [companyId]) ?? 0 > 0 {
                 return true
             }
             // An unfinished batch is work too: its leftovers (`running` inside the journal) are finished by the queue's recovery.
@@ -248,8 +250,11 @@ extension Store {
                     SELECT 1 FROM workItem WHERE workItem.id = mergeRequest.itemId AND workItem.companyId = mergeRequest.companyId
                         AND workItem.status = 'inReview' AND workItem.mergeState = 'pending')
                 """, arguments: [now, companyId])
-            let queued = try MergeRequest.filter(Column("companyId") == companyId && Column("status") == MergeRequestStatus.queued.rawValue)
-                .order(Column("number")).limit(size).fetchAll(db)
+            // A request held for the owner's say on client config files (`ClientConfigWatch`) waits.
+            let queued = try MergeRequest.fetchAll(db, sql: """
+                SELECT * FROM mergeRequest WHERE companyId = ? AND status = 'queued' AND \(Store.notConfigHeldSQL)
+                ORDER BY number LIMIT ?
+                """, arguments: [companyId, size])
             let batchId = UUID().uuidString
             var claimed: [MergeRequest] = []
             for var request in queued {

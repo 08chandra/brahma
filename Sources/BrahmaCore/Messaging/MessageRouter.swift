@@ -121,6 +121,7 @@ public struct MessageRouter: Sendable {
         switch sender {
         case .owner: return "owner"
         case .system: return "system"
+        case .ownerClient: throw RouterError.invalidSender
         case .agent(let id):
             guard let a = try Agent.fetchOne(db, key: id) else { throw StoreError.notFound }
             return a.name
@@ -194,6 +195,7 @@ public struct MessageRouter: Sendable {
             case _ where thread != nil: allowed = false
             case .owner: allowed = true
             case .system: allowed = false
+            case .ownerClient: allowed = false
             case .agent(let id):
                 if let agent = try Agent.fetchOne(db, key: id) {
                     let kind = store.catalog.template(role: agent.role, pack: try Company.fetchOne(db, key: agent.companyId)?.packId ?? "software").kind

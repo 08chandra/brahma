@@ -26,12 +26,21 @@ public enum Sender: Equatable, Sendable {
     case agent(String)
     /// The engine itself (notices). Channel posts from it never wake anyone; it needs no membership.
     case system
+    /// Plan O (spec §6.1.3): the owner's paired MCP client, by client id. Never privileged: treated like an agent that is in
+    /// no company (`OwnerImpersonation` flags it, its text is relayed and untrusted, its @mentions wake no one). Every switch
+    /// over `Sender` names it explicitly.
+    case ownerClient(String)
+
+    /// The stored id of an owner client's rows (`authorId`, `actorId`, `requesterId`): never "owner" and never an agent id.
+    public static func ownerClientActorId(_ clientId: String) -> String { "client:" + clientId }
+    public static func isOwnerClientActor(_ id: String) -> Bool { id.hasPrefix("client:") }
 
     var id: String {
         switch self {
         case .owner: "owner"
         case .system: "system"
         case .agent(let id): id
+        case .ownerClient(let id): Self.ownerClientActorId(id)
         }
     }
 }
