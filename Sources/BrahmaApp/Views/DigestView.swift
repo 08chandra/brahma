@@ -11,7 +11,7 @@ struct DigestView: View {
         Panel(title: "Digest", padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceM) {
                 if let period = model.periodLine {
-                    Text(verbatim: period.uppercased()).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                    Text(shown: gate.line(period.uppercased())).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                 }
                 Button { Task { await model.buildNow() } } label: {
                     Label(model.isBuilding ? "Building" : "Build now", systemImage: "arrow.clockwise")
@@ -24,13 +24,13 @@ struct DigestView: View {
                 if let rendered = model.rendered {
                     ScrollView {
                         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                            Text(rendered)
+                            Text(shown: gate.markdown(rendered))
                                 .font(BrahmaTheme.body)
                                 .foregroundStyle(BrahmaTheme.text0)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let error = model.error {
-                                Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                                Text(shown: gate.line(error, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                             }
                         }
                         .padding(BrahmaTheme.spaceM)

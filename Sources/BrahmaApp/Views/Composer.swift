@@ -8,6 +8,8 @@ struct Composer: View {
     @Bindable var chat: ChatModel
     /// Plan C C7a: the app, for "Request a file" in an agent DM (nil: no Collab menu).
     var model: AppModel? = nil
+    /// Plan G12a: the company's gate (from the window's root), for the send refusal.
+    @Environment(\.displayGate) private var gate
     @FocusState private var focused: Bool
     @State private var requestingFile = false
 
@@ -79,14 +81,14 @@ struct Composer: View {
                         return .handled
                     }
                 }
-                Text(verbatim: chat.drops == nil ? "↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE"
-                                                 : "↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE · DROP FILES · ⌘V IMAGE")
+                Text(shown: chat.drops == nil ? .engine("↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE")
+                                              : .engine("↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE · DROP FILES · ⌘V IMAGE"))
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text2)
                     .accessibilityHidden(true)
             }
             if let error = chat.sendError {
-                Text(verbatim: error).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+                Text(shown: gate.line(error, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
             }
         }
         .padding(.horizontal, BrahmaTheme.spaceL)

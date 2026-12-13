@@ -99,12 +99,14 @@ struct InboxRowCard: View {
 /// Ruling FW-B6-3b: a pending access request whose card can't be built: read-only, no Approve (never the generic card).
 private struct UnavailableAccessCard: View {
     let row: InboxRow
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
-            Text(verbatim: "ACCESS REQUEST · " + row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
-            Text(verbatim: "The details of this request are unavailable, so it can't be decided here. Open it again later, or check "
-                 + "and decide it in Terminal (brahma inbox show <company> \(row.ref)).")
+            Text(shown: gate.line("ACCESS REQUEST · " + row.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            Text(shown: gate.line("The details of this request are unavailable, so it can't be decided here. Open it again later, or check "
+                 + "and decide it in Terminal (brahma inbox show <company> \(row.ref)).", max: 400))
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(BrahmaTheme.spaceM)
@@ -119,12 +121,16 @@ private struct UnavailableAccessCard: View {
 private struct UncheckedLiveCard: View {
     let row: InboxRow
     let checking: Bool
+    /// Plan G12a: the company's gate (from the window's root). The values may be unreadable here: the ref and the hint then
+    /// draw withheld, and the engine's sentence alone says why.
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
-            Text(verbatim: row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
-            Text(verbatim: checking ? "Checking this card against your stored values…"
-                 : "Your stored values can't be read, so this card is hidden. Read it with `brahma inbox show <company> \(row.ref)` in Terminal.")
+            Text(shown: gate.line(row.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            Text(shown: checking ? .engine("Checking this card against your stored values…")
+                 : gate.isRead ? gate.line("Your stored values can't be read, so this card is hidden. Read it with `brahma inbox show <company> \(row.ref)` in Terminal.", max: 400)
+                 : .engine("Your stored values can't be read, so this card is hidden. Read it with `brahma inbox show` in Terminal."))
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(BrahmaTheme.spaceM)
@@ -157,7 +163,7 @@ struct HiddenDetailsNotice: View {
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             // Ruling FW-B6-5: the exact commands that show the ask in full and decide it.
-            Text(verbatim: model.hiddenDetailsNotice(ref: ref, kind: kind, isFileRequest: isFileRequest)).textSelection(.enabled)
+            Text(shown: model.companyGate.line(model.hiddenDetailsNotice(ref: ref, kind: kind, isFileRequest: isFileRequest), max: 1000)).textSelection(.enabled)
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if inRefBody {
@@ -228,8 +234,7 @@ private struct InboxCard: View {
             Button("Vouch for this file") { run { await model.vouchFile(askId: row.id, acknowledgeAmbiguity: true) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(verbatim: "Their names show the same. Only the file this alert is about (its id and sha256 above) is vouched. "
-                 + "If it is a PDF, Brahma shares only a flattened re-render of its visible pages.")
+            Text(shown: .engine("Their names show the same. Only the file this alert is about (its id and sha256 above) is vouched. If it is a PDF, Brahma shares only a flattened re-render of its visible pages."))
         }
     }
 
@@ -246,10 +251,10 @@ private struct InboxCard: View {
                             if side.isThisAlert { StatusChip(label: "This alert", color: BrahmaTheme.accent) }
                             if side.vouched { StatusChip(label: "Vouched", color: BrahmaTheme.text2) }
                         }
-                        Text(verbatim: side.shown).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
-                        Text(verbatim: "id " + side.id).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
-                        Text(verbatim: "sha256 " + side.sha256).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
-                        Text(verbatim: "refused " + side.refusedAt.formatted(date: .abbreviated, time: .standard))
+                        Text(shown: gate.line(side.shown, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+                        Text(shown: gate.line("id " + side.id)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
+                        Text(shown: gate.line("sha256 " + side.sha256)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
+                        Text(shown: Shown.engine("refused \(side.refusedAt, format: Date.FormatStyle(date: .abbreviated, time: .standard))"))
                             .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                     }
                     .padding(BrahmaTheme.spaceS)
@@ -271,7 +276,7 @@ private struct InboxCard: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: gate.line(row.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 StatusChip(label: gate.line(row.kindTitle.uppercased()), color: BrahmaTheme.ready)
                 if !row.categoryLabel.isEmpty {
                     if row.isReserved { StatusChip(label: gate.line((row.categoryLabel + " · reserved").uppercased()), color: BrahmaTheme.warning) }
@@ -283,18 +288,18 @@ private struct InboxCard: View {
                 if row.documentChanged { WarningChip(label: "Changed since proposed") }
                 Spacer(minLength: 0)
             }
-            Text(verbatim: row.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            Text(shown: gate.line(row.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 .textSelection(.enabled)
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: "from " + row.requester).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                Text(shown: gate.line("from " + row.requester)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 if !row.internalLine.isEmpty {
                     Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2)
-                    Text(verbatim: row.internalLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.success)
+                    Text(shown: gate.line(row.internalLine, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.success)
                         .lineLimit(2)
                 }
                 if !row.decidedLine.isEmpty {
                     Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2)
-                    Text(verbatim: row.decidedLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                    Text(shown: gate.line(row.decidedLine, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 }
             }
         }
@@ -310,7 +315,7 @@ private struct InboxCard: View {
             label("Options")
             ForEach(Array(row.options.enumerated()), id: \.offset) { _, option in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: option.label).font(BrahmaTheme.bodyStrong).foregroundStyle(BrahmaTheme.text0)
+                    Text(shown: gate.line(option.label, max: 400)).font(BrahmaTheme.bodyStrong).foregroundStyle(BrahmaTheme.text0)
                     if !option.pros.isEmpty { prose("+ " + option.pros, BrahmaTheme.success) }
                     if !option.cons.isEmpty { prose("− " + option.cons, BrahmaTheme.danger) }
                     if !option.effort.isEmpty || !option.risk.isEmpty {
@@ -326,7 +331,7 @@ private struct InboxCard: View {
         }
         if let stakes = row.stakes, !stakes.isEmpty { label("Stakes"); verbatim(stakes, color: BrahmaTheme.text1) }
         if let reversible = row.reversibleLabel {
-            Text(verbatim: reversible).font(BrahmaTheme.monoSmall)
+            Text(shown: gate.line(reversible, max: 400)).font(BrahmaTheme.monoSmall)
                 .foregroundStyle(reversible.hasPrefix("One way") ? BrahmaTheme.warning : BrahmaTheme.text1)
         }
         if let proposal = row.proposal, !proposal.isEmpty { label("Proposal"); verbatim(proposal, color: BrahmaTheme.text1) }
@@ -344,7 +349,7 @@ private struct InboxCard: View {
             switch document {
             case .success(let text):
                 ScrollView {
-                    Text(text)
+                    Text(shown: gate.markdown(text))
                         .font(BrahmaTheme.body)
                         .foregroundStyle(BrahmaTheme.text0)
                         .textSelection(.enabled)
@@ -356,7 +361,7 @@ private struct InboxCard: View {
                 .background(BrahmaTheme.bg0)
                 .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
             case .failure(let error):
-                Text(verbatim: "Document not shown: " + error.message).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                Text(shown: gate.line("Document not shown: " + error.message, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
             }
         }
     }
@@ -394,7 +399,7 @@ private struct InboxCard: View {
                     .buttonStyle(.brahmaPrimary)
                     .disabled(busy || (!hasDrops && answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 if drops != nil {
-                    Text(verbatim: ResourceDropModel.inboxHint.uppercased())
+                    Text(shown: gate.line(ResourceDropModel.inboxHint.uppercased(), max: 400))
                         .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 }
                 Spacer()

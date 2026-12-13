@@ -330,6 +330,8 @@ private struct MarkdownFileView: View {
     let url: URL
     let render: @MainActor (String) async -> AttributedString?
     @State private var load: FileLoad<AttributedString>?
+    /// Plan G12a: the company's gate (from the window's root); the rendered document is gated on its characters as drawn.
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         Group {
@@ -340,7 +342,7 @@ private struct MarkdownFileView: View {
                 GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let document)?:
                 ScrollView {
-                    Text(document)
+                    Text(shown: gate.markdown(document))
                         .font(BrahmaTheme.body)
                         .foregroundStyle(BrahmaTheme.text0)
                         .textSelection(.enabled)

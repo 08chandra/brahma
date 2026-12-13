@@ -74,7 +74,7 @@ struct HumanTaskCardView: View {
             CapsLabel("Steps")
             ForEach(Array(card.steps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                    Text(verbatim: "\(index + 1).").font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text2).frame(width: 22, alignment: .trailing)
+                    Text(shown: Shown.engine("\(index + 1).")).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text2).frame(width: 22, alignment: .trailing)
                     verbatim(step, color: BrahmaTheme.text0)
                 }
             }
@@ -134,16 +134,16 @@ struct HumanTaskCardView: View {
                     HStack(spacing: BrahmaTheme.spaceXS) {
                         CapsLabel(gate.line((field.label + (field.required ? "" : " (optional)")).uppercased()))
                         if let prefix = field.prefix {
-                            Text(verbatim: "· starts with " + prefix).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                            Text(shown: gate.line("· starts with " + prefix)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                         }
                     }
                     if field.isSecret {
-                        SecureField(field.label, text: binding(field.name), prompt: Text(verbatim: field.prefix.map { $0 + "…" } ?? "Paste the key"))
+                        SecureField(field.label, text: binding(field.name), prompt: Text(shown: field.prefix.map { gate.line($0 + "…") } ?? .engine("Paste the key")))
                             .brahmaField()
                         Text(verbatim: "Saved to your Keychain. Test keys are given to agents; other keys stay with the engine.")
                             .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     } else {
-                        TextField(field.label, text: binding(field.name), prompt: Text(verbatim: field.kind == .url ? "https://…" : "Paste the value"))
+                        TextField(field.label, text: binding(field.name), prompt: Text(shown: field.kind == .url ? .engine("https://…") : .engine("Paste the value")))
                             .font(BrahmaTheme.mono)
                             .brahmaField()
                     }

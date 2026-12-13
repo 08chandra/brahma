@@ -383,8 +383,9 @@ enum DisplayLint {
     @Test func scanFindsKnownSites() throws {
         let counts = try DisplayLint.scan()
         #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/Preview/PreviewPane.swift"] ?? 0 > 0)
-        // Plan G6: BacklogView's verbatim sites are gone; InboxView's are G-later work.
-        #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/InboxView.swift"] ?? 0 > 0)
+        // Plan G6/G12a: BacklogView's and InboxView's verbatim sites and every rendered-Markdown `Text(_:)` are gone.
+        #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/InboxView.swift"] == nil)
+        #expect(counts[.textInit] == nil || counts[.textInit]?.isEmpty == true)
         // G12a: the modifier rule sees `shown:` arguments and is zero everywhere.
         #expect(counts[.modifier] == nil || counts[.modifier]?.isEmpty == true)
         // Plan G9: the Copy link button goes through `Pasteboard.copy`.

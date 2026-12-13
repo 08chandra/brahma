@@ -96,11 +96,7 @@
 
   },
   "textInit" : {
-    "Sources\/BrahmaApp\/Views\/ChatView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/DigestView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Handbook\/KBPageView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/InboxView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/FileBodyView.swift" : 1
+
   },
   "themeString" : {
 
@@ -132,13 +128,8 @@
     "Sources\/BrahmaApp\/Views\/Changes\/ChangesDiffView.swift" : 16,
     "Sources\/BrahmaApp\/Views\/Changes\/ComparePicker.swift" : 1,
     "Sources\/BrahmaApp\/Views\/CompanySettingsView.swift" : 12,
-    "Sources\/BrahmaApp\/Views\/Composer.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/DigestView.swift" : 2,
     "Sources\/BrahmaApp\/Views\/GrantsView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/HumanTaskCardView.swift" : 4,
-    "Sources\/BrahmaApp\/Views\/InboxView.swift" : 19,
     "Sources\/BrahmaApp\/Views\/ItemEditorSheet.swift" : 3,
-    "Sources\/BrahmaApp\/Views\/LiveCardFallbackView.swift" : 1,
     "Sources\/BrahmaApp\/Views\/Map\/MapScrubber.swift" : 1,
     "Sources\/BrahmaApp\/Views\/MergeSettingsSheet.swift" : 3,
     "Sources\/BrahmaApp\/Views\/NewCompanySheet.swift" : 1,

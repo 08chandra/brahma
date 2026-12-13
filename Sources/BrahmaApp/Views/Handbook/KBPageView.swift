@@ -196,7 +196,7 @@ struct KBPageView: View {
                 HandbookChip(label: chip)
             }
             if !block.isEmpty {
-                Text(block.rendered)
+                Text(shown: block.rendered)
                     .font(BrahmaTheme.body)
                     .foregroundStyle(BrahmaTheme.text0)
                     .textSelection(.enabled)

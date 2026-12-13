@@ -61,7 +61,7 @@ struct LiveCardFallbackView: View {
     private var popover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
             CapsLabel(gate.line((fallback.canReject ? "REJECT " : "CAN'T DO ") + row.ref))
-            TextField("Why", text: $note, prompt: Text(verbatim: noteRequired ? "Note (required)" : "Note (optional)"), axis: .vertical)
+            TextField("Why", text: $note, prompt: Text(shown: noteRequired ? .engine("Note (required)") : .engine("Note (optional)")), axis: .vertical)
                 .lineLimit(1...4).brahmaField()
             HStack {
                 Spacer()

@@ -187,7 +187,7 @@ public final class HandbookModel {
         blocks.map { b in
             ShownKBBlock(id: b.id, heading: b.heading.map { $0 == RefBodies.withheldText ? .withheld : shownText($0) }, level: b.level,
                          restrictedChip: b.restrictedChip.map(shownText),
-                         rendered: b.markdown.isEmpty ? AttributedString() : SafeMarkdown.renderPrechecked(b.markdown), isEmpty: b.markdown.isEmpty)
+                         rendered: gateNow().markdown(b.markdown.isEmpty ? AttributedString() : SafeMarkdown.renderPrechecked(b.markdown)), isEmpty: b.markdown.isEmpty)
         }
     }
 

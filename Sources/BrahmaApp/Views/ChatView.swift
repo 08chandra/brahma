@@ -127,6 +127,8 @@ private struct ChatHeader: View {
 }
 
 private struct MessageRow: View {
+    /// Plan G12a: the company's gate as drawn.
+    private var gate: DisplayGate { model.companyGate }
     let item: ChatMessage
     /// Plan G7: the message as drawn (`ChatModel.shown`).
     let shown: ShownChatMessage
@@ -182,7 +184,7 @@ private struct MessageRow: View {
                     }
                 }
                 // Plan G7: gated whole first (`ChatModel.shown`), then styled.
-                Text(Self.styled(shown.attributed))
+                Text(shown: Self.styled(gate.markdown(shown.attributed)))
                     .font(BrahmaTheme.bodyLarge)
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineSpacing(2)
@@ -216,11 +218,10 @@ private struct MessageRow: View {
     }
 
     /// D4: the model marks known @handles `.stronglyEmphasized`; display them in `accent`.
-    static func styled(_ text: AttributedString) -> AttributedString {
-        var out = text
-        for run in text.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
-            out[run.range].foregroundColor = BrahmaTheme.accent
+    /// Plan G12a: bold runs in `accent` (attributes only; `ShownMarkdown.styled` keeps the characters).
+    static func styled(_ text: ShownMarkdown) -> ShownMarkdown {
+        text.styled { out, range, attributes in
+            if attributes.inlinePresentationIntent?.contains(.stronglyEmphasized) == true { out[range].foregroundColor = BrahmaTheme.accent }
         }
-        return out
     }
 }

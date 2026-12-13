@@ -259,7 +259,7 @@ public struct ShownKBBlock: Equatable, Identifiable, Sendable {
     public var level: Int
     public var restrictedChip: Shown?
     /// The section's Markdown rendered (`SafeMarkdown.renderPrechecked`): withheld whole when it held a value
-    /// (`HandbookPresentation.blocks`). Empty for a heading with no text.
-    public var rendered: AttributedString
+    /// (`HandbookPresentation.blocks`), then through the gate as drawn (Plan G12a). Empty for a heading with no text.
+    public var rendered: ShownMarkdown
     public var isEmpty: Bool
 }
