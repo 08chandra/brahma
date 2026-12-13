@@ -39,7 +39,7 @@ struct LiveModeTests {
 
     /// The built `brahma` binary sits next to the test resource bundle; the pre-tool hook runs from it.
     private func brahmaExecutable() throws -> String {
-        let url = Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma")
+        let url = builtProduct("brahma")
         try #require(FileManager.default.isExecutableFile(atPath: url.path), "build the brahma product first")
         return url.path
     }

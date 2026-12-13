@@ -9,7 +9,7 @@ import Testing
 @Suite(.scratch, .serialized, .enabled(if: ProcessInfo.processInfo.environment["BRAHMA_LIVE"] == "1"))
 struct LiveUltraTests {
     private func brahmaExecutable() throws -> String {
-        let url = Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma")
+        let url = builtProduct("brahma")
         try #require(FileManager.default.isExecutableFile(atPath: url.path), "build the brahma product first")
         return url.path
     }
