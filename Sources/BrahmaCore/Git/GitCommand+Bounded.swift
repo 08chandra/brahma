@@ -23,9 +23,8 @@ extension GitCommand {
         let label = args.joined(separator: " ")
         let (argv, environment) = try commandLine(args)
         EngineGitGuard.willRunGit("git \(label)")
-        guard let executable = Self.resolveGit(path: environment["PATH"]) else {
-            throw GitError.failed(command: label, status: -1, stderr: "no git executable on an absolute PATH entry")
-        }
+        // The engine's git (`ToolPaths.git`, B9), as `run` starts it: never a lookup on the child's PATH.
+        let executable = try Self.executable(command: label)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = argv

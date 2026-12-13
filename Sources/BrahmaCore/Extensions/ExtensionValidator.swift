@@ -143,10 +143,14 @@ public struct ClaudeCheck: Sendable {
     public var scratch: URL
     public var timeout: Duration = .seconds(120)
     public var userHome: URL
+    /// The owner's hold on claude updates (S7c, B17): these `claude` runs carry it like every turn.
+    public var holdClaudeUpdates: Bool
 
-    public init(runner: any SandboxedRunner, claudePath: String, scratch: URL, timeout: Duration = .seconds(120), userHome: URL? = nil) {
+    public init(runner: any SandboxedRunner, claudePath: String, scratch: URL, timeout: Duration = .seconds(120), userHome: URL? = nil,
+                holdClaudeUpdates: Bool = false) {
         self.runner = runner; self.claudePath = claudePath; self.scratch = scratch; self.timeout = timeout
         self.userHome = userHome ?? ExtensionImporter.ownerHome()
+        self.holdClaudeUpdates = holdClaudeUpdates
     }
 }
 
@@ -666,7 +670,8 @@ public enum ExtensionValidator {
             try fm.createDirectory(at: config, withIntermediateDirectories: true)
             try fm.createDirectory(at: home, withIntermediateDirectories: true)
         } catch { return unavailable("\(error)") }
-        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
+        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general,
+                                        holdClaudeUpdates: check.holdClaudeUpdates)
         env["HOME"] = home.path
         env["CLAUDE_CONFIG_DIR"] = config.path
         env.removeValue(forKey: "TMPDIR")
@@ -674,10 +679,21 @@ public enum ExtensionValidator {
         guard let readable = readableClaudeDirectory(check.claudePath, userHome: check.userHome) else {
             return unavailable("the claude binary at \(check.claudePath) sits in a directory the sandbox may not read whole")
         }
-        let policy = SandboxPolicy(writable: [check.scratch], readable: readable, network: .none, toolchain: false)
+        // Plan S Task S7: the factory's `.extensionValidate` rule: the scratch (its parent resolved, itself never followed)
+        // writable, the claude binary's resolved directory readable; the subject is the package (`.external`).
+        let decision: PolicyDecision
+        do {
+            decision = SandboxPolicyFactory.decide(.extensionValidate, principals: PrincipalSet(companyId: "", members: [.external(source: id)],
+                                                                                                 ownerProfile: .sandboxed),
+                                                   places: .extensionValidate(scratch: try Place.atResolvedParent(check.scratch, kind: .directory),
+                                                                              readable: try readable.map { try Place.resolved($0, kind: .directory) }),
+                                                   network: .none, baseline: check.runner.policyBaseline())
+        } catch {
+            decision = .refused("the check's places are not safe to use (\(error))")
+        }
         let validateOut = await check.runner.run(command: claudeCommand(check.claudePath, ["plugin", "validate", "--strict", copy.path]),
                                                  cwd: check.scratch, environment: env, timeout: check.timeout,
-                                                 outputURL: check.scratch.appending(path: "validate.log"), policy: policy)
+                                                 outputURL: check.scratch.appending(path: "validate.log"), decision: decision)
         switch validateOut.exitCode {
         case 0?: break
         case nil:
@@ -692,7 +708,7 @@ public enum ExtensionValidator {
         }
         let detailsOut = await check.runner.run(command: claudeCommand(check.claudePath, ["--plugin-dir", copy.path, "plugin", "details", id]),
                                                 cwd: check.scratch, environment: env, timeout: check.timeout,
-                                                outputURL: check.scratch.appending(path: "details.log"), policy: policy)
+                                                outputURL: check.scratch.appending(path: "details.log"), decision: decision)
         if detailsOut.exitCode == 0, let tokens = alwaysOnTokens(in: detailsOut.tail) {
             out.alwaysOnTokens = tokens
         } else {
@@ -703,8 +719,10 @@ public enum ExtensionValidator {
     }
 
     /// The directory of the resolved `claude` binary as the one readable policy entry, `[]` when it is `/`, or nil when reading it
-    /// whole would reach the owner's home, an ancestor of it, or a protected path.
+    /// whole would reach the owner's home, an ancestor of it, or a protected path, or when `claudePath` is not absolute (N2: a
+    /// bare or relative name would be judged against the current directory).
     static func readableClaudeDirectory(_ claudePath: String, userHome: URL) -> [URL]? {
+        guard claudePath.hasPrefix("/") else { return nil }
         let dir = URL(fileURLWithPath: claudePath).resolvedForSandbox.deletingLastPathComponent()
         if dir.path == "/" { return [] }
         let home = userHome.resolvedForSandbox.path

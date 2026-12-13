@@ -73,26 +73,57 @@ struct DevHostSandbox: SandboxedRunner {
     let hostDir: URL
 
     func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-             policy: SandboxPolicy) async -> CheckOutcome {
-        await base.run(command: command, cwd: cwd, environment: environment, timeout: timeout, outputURL: outputURL,
-                       policy: granted(command, policy))
+             policy: ValidatedPolicy) async -> CheckOutcome {
+        switch granted(command, policy) {
+        case .sandboxed(let p):
+            return await base.run(command: command, cwd: cwd, environment: environment, timeout: timeout, outputURL: outputURL, policy: p)
+        case let other:
+            return await base.run(command: command, cwd: cwd, environment: environment, timeout: timeout, outputURL: outputURL, decision: other)
+        }
     }
 
-    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: SandboxPolicy) throws -> any SandboxedProcess {
-        try base.spawn(command: command, cwd: cwd, environment: environment, logURL: logURL, policy: granted(command, policy))
+    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: ValidatedPolicy) throws -> any SandboxedProcess {
+        switch granted(command, policy) {
+        case .sandboxed(let p): return try base.spawn(command: command, cwd: cwd, environment: environment, logURL: logURL, policy: p)
+        case .refused(let why): throw SandboxError.invalidPath(why)
+        case .fullOptOut: throw SandboxError.invalidPath("the dev host's copy step runs only sandboxed")
+        }
     }
+
+    func policyBaseline() -> SandboxBaseline { base.policyBaseline() }
 
     /// The copy step's policy with the dev-host folder writable (kept off `writable[0]`, the TMPDIR, and the last entry, the
-    /// toolchain HOME); any other policy as it is.
-    func granted(_ command: String, _ policy: SandboxPolicy) -> SandboxPolicy {
+    /// toolchain HOME); any other policy as it is. Plan S Task S7: the widened policy is the factory's `.releaseTool`
+    /// decision over the step's own places plus the folder (a verified place), so it is validated like any other.
+    func granted(_ command: String, _ policy: ValidatedPolicy) -> PolicyDecision {
         let copy = ShellQuote.joinArgv([LocalCopyHostingAdapter.copy, "-R"], rawRefs: []) + " "
         let quoted = ShellQuote.quote(hostDir.path + "/")
         let target = " " + (quoted.hasPrefix("'") ? String(quoted.dropLast()) : quoted)
-        guard command.hasPrefix(copy), command.contains(target), !policy.writable.isEmpty else { return policy }
-        var p = policy
-        p.writable.insert(hostDir.resolvedForSandbox, at: 1)
-        return p
+        guard command.hasPrefix(copy), command.contains(target), !policy.writable.isEmpty else { return .sandboxed(policy) }
+        var writable = policy.writable.map { URL(fileURLWithPath: $0, isDirectory: false) }
+        writable.insert(hostDir.resolvedForSandbox, at: 1)
+        return ReleaseExecutor.toolDecision(writable: writable, readable: policy.readable.map { URL(fileURLWithPath: $0, isDirectory: false) },
+                                            network: policy.allowedDomains ?? [], baseline: base.policyBaseline())
     }
+}
+
+/// The loopback ports a dev host the engine started listens on now (Plan S Task S9b): the only `http://127.0.0.1:<port>`
+/// base a release smoke goes to (`SmokeTransport.route`). A subset of `EngineListeners`, which also holds the egress
+/// proxies no smoke may reach. Lock-protected; a port registered twice stays until both dropped it.
+enum DevHosts {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var counts: [UInt16: Int] = [:]
+
+    static func register(_ port: UInt16) { lock.withLock { counts[port, default: 0] += 1 } }
+
+    static func unregister(_ port: UInt16) {
+        lock.withLock {
+            guard let n = counts[port] else { return }
+            if n <= 1 { counts.removeValue(forKey: port) } else { counts[port] = n - 1 }
+        }
+    }
+
+    static func holds(_ port: UInt16) -> Bool { lock.withLock { counts[port] != nil } }
 }
 
 /// A loopback static file server for the dev host (`http://127.0.0.1:<port>/`), in-process, read-only: `GET` and `HEAD` of
@@ -136,6 +167,8 @@ final class DevHostServer: @unchecked Sendable {
         }
         fd = s
         port = Int(UInt16(bigEndian: addr.sin_port))
+        EngineListeners.register(UInt16(port))   // S9-R1: no preview may name or reach it
+        DevHosts.register(UInt16(port))          // S9b: a release smoke may (`SmokeTransport.devHost`)
         let thread = Thread { [self] in serve() }
         thread.name = "brahma dev host"
         thread.start()
@@ -157,6 +190,8 @@ final class DevHostServer: @unchecked Sendable {
         guard first else { return }
         done.wait()
         close(fd)
+        EngineListeners.unregister(UInt16(port))
+        DevHosts.unregister(UInt16(port))
     }
 
     private var isStopped: Bool { lock.withLock { stopped } }

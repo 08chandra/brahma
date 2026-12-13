@@ -51,7 +51,7 @@ extension Store {
                 """, arguments: [hold.turnId, hold.companyId, hold.agentId, payload, now])
             guard alert, before == 0, try Company.fetchOne(db, key: hold.companyId) != nil else { return }
             try EngineAlerts.raise(store: self, db: db, text: Self.taintHoldText, now: now, reason: Self.taintHoldReason(hold.companyId),
-                                   companyId: hold.companyId)
+                                   scope: .company(hold.companyId))
         }
     }
 

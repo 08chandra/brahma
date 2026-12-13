@@ -203,16 +203,28 @@ public struct RepoAhead: Equatable, Sendable {
     }
 }
 
+/// A company whose repo could not be checked for commits after the snapshot (S5 fix 3, R1): git refused (the tools are not
+/// resolved, `ToolPathsError.notInstalled`) or failed. Said, never dropped: the commits it may hold are not adopted either way.
+public struct RepoUnchecked: Equatable, Sendable {
+    public let company: String
+    /// One line.
+    public let reason: String
+    public var warning: String { "could not check \(company)'s repo for commits after the snapshot: \(reason)" }
+}
+
 public struct RestorePlan: Equatable, Sendable {
     public let snapshot: URL
     public let snapshotDate: Date?
     public let reposAhead: [RepoAhead]
+    public let reposUnchecked: [RepoUnchecked]
     /// The newest data-home snapshot at or before the database snapshot: what `restore(_:withFiles:)` puts the files back to.
     public let homeSnapshot: HomeSnapshotInfo?
-    public var warnings: [String] { reposAhead.map(\.warning) }
+    public var warnings: [String] { reposAhead.map(\.warning) + reposUnchecked.map(\.warning) }
 
-    public init(snapshot: URL, snapshotDate: Date?, reposAhead: [RepoAhead], homeSnapshot: HomeSnapshotInfo? = nil) {
-        self.snapshot = snapshot; self.snapshotDate = snapshotDate; self.reposAhead = reposAhead; self.homeSnapshot = homeSnapshot
+    public init(snapshot: URL, snapshotDate: Date?, reposAhead: [RepoAhead], reposUnchecked: [RepoUnchecked] = [],
+                homeSnapshot: HomeSnapshotInfo? = nil) {
+        self.snapshot = snapshot; self.snapshotDate = snapshotDate; self.reposAhead = reposAhead
+        self.reposUnchecked = reposUnchecked; self.homeSnapshot = homeSnapshot
     }
 }
 
@@ -277,7 +289,8 @@ extension BackupService {
         if !openers.isEmpty { throw RestoreError.dbOpenElsewhere(openers) }
         try validate(snapshot: snapshot)
         let date = explicitDate ?? Self.parse(name: snapshot.lastPathComponent)?.date
-        return RestorePlan(snapshot: snapshot, snapshotDate: date, reposAhead: reposAhead(of: snapshot),
+        let repos = reposAhead(of: snapshot)
+        return RestorePlan(snapshot: snapshot, snapshotDate: date, reposAhead: repos.ahead, reposUnchecked: repos.unchecked,
                            homeSnapshot: date.flatMap { HomeSnapshot.newest(atOrBefore: $0, paths: lockPaths) })
     }
 
@@ -287,22 +300,122 @@ extension BackupService {
     }
 
     /// Companies whose `main` has commits the snapshot's record of it does not: they survive a restore (git is not touched).
-    private func reposAhead(of snapshot: URL) -> [RepoAhead] {
-        guard let queue = try? Self.openForReading(snapshot) else { return [] }
+    /// A repo git cannot count (tools not installed, git refused or failed) is `unchecked`, never silently left out (S5 fix 3, R1).
+    private func reposAhead(of snapshot: URL) -> (ahead: [RepoAhead], unchecked: [RepoUnchecked]) {
+        guard let queue = try? Self.openForReading(snapshot) else { return ([], []) }
         defer { try? queue.close() }
         let rows = (try? queue.read { db in
             try Row.fetchAll(db, sql: "SELECT name, workspacePath, mainCommit FROM company WHERE mainCommit IS NOT NULL ORDER BY createdAt, rowid")
         }) ?? []
         var ahead: [RepoAhead] = []
+        var unchecked: [RepoUnchecked] = []
         for row in rows {
             let name: String = row["name"], path: String = row["workspacePath"], recorded: String = row["mainCommit"]
             guard FileManager.default.fileExists(atPath: path + "/.git") else { continue }
             let git = GitWorkspace(root: URL(fileURLWithPath: path, isDirectory: true))
-            if let n = try? git.commitCount(from: recorded, to: GitWorkspace.mainRef), n > 0 {
-                ahead.append(RepoAhead(company: name, commitsAfterSnapshot: n))
+            do {
+                guard let n = try git.commitCount(from: recorded, to: GitWorkspace.mainRef) else {
+                    unchecked.append(RepoUnchecked(company: name, reason: "git could not count the commits from the recorded main "
+                        + "(\(Self.flatText(recorded))) to main"))
+                    continue
+                }
+                if n > 0 { ahead.append(RepoAhead(company: name, commitsAfterSnapshot: n)) }
+            } catch {
+                // One line, whole: the reason is the point (not `flatText`'s 200-character cut).
+                unchecked.append(RepoUnchecked(company: name, reason: "\(error)".split(whereSeparator: \.isNewline).joined(separator: " ")))
             }
         }
-        return ahead
+        return (ahead, unchecked)
+    }
+
+    /// The workspace of every company row in `snapshot` (the table `reposAhead` reads): `brahma restore`'s forbidden roots for
+    /// its tools, with the current database's (S5 fix 3, R1). Throws when the file or the table cannot be read.
+    public func workspacePaths(snapshot: URL) throws -> [String] {
+        try Self.companyWorkspacePaths(in: try Self.openForReading(snapshot))
+    }
+
+    /// The same, from the current database, read without touching it (Ruling S5-8; a dry run reads it too). Its file and its
+    /// WAL are copied into a private directory outside the data home (the WAL first), and the copy is read. SQLite never
+    /// opens the live files, so no read mark lands in their `-shm` and no close checkpoints their WAL. Rows that are only in
+    /// the WAL (an engine that was killed) are read too, which `?mode=ro&immutable=1` would miss. If either file changed while
+    /// it was copied, the copy is made again, at most `liveCopyAttempts` times. No current database (a fresh home): nothing
+    /// to list. Throws when it cannot be read: not a regular file, a WAL with no database, a copy that keeps changing, or a
+    /// file SQLite cannot read.
+    public func liveWorkspacePaths() throws -> [String] {
+        let db = database.path, wal = database.path + "-wal"
+        let fm = FileManager.default
+        guard let dbStamp = try Self.fileStamp(db, fm) else {
+            if try Self.fileStamp(wal, fm) != nil { throw BackupError.io("\(database.lastPathComponent)-wal is there without its database") }
+            return []
+        }
+        var stamps = (dbStamp, try Self.fileStamp(wal, fm))
+        for _ in 0..<Self.liveCopyAttempts {
+            let dir = fm.temporaryDirectory.appending(path: "brahma-restore-live-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { bestEffort("remove the copy of the current database read for its workspaces") { try fm.removeItem(at: dir) } }
+            let copy = dir.appending(path: "live.sqlite")
+            if stamps.1 != nil { try fm.copyItem(atPath: wal, toPath: copy.path + "-wal") }
+            try fm.copyItem(atPath: db, toPath: copy.path)
+            let now = (try Self.fileStamp(db, fm), try Self.fileStamp(wal, fm))
+            guard now.0 == stamps.0, now.1 == stamps.1 else {
+                guard let changed = now.0 else { throw BackupError.io("\(database.lastPathComponent) went away while it was read") }
+                stamps = (changed, now.1)
+                continue
+            }
+            return try Self.companyWorkspacePaths(in: try DatabaseQueue(path: copy.path))
+        }
+        throw BackupError.io("\(database.lastPathComponent) kept changing while it was copied to be read")
+    }
+
+    /// How many times `liveWorkspacePaths` copies a database that changed while it was copied.
+    static let liveCopyAttempts = 3
+
+    /// What says a file changed: inode, size and modification time. Nil when there is no such file. Throws when it is not a
+    /// regular file (a link is never followed: `attributesOfItem` describes the link itself) or cannot be read.
+    private static func fileStamp(_ path: String, _ fm: FileManager) throws -> String? {
+        let attributes: [FileAttributeKey: Any]
+        do { attributes = try fm.attributesOfItem(atPath: path) } catch CocoaError.fileReadNoSuchFile { return nil } catch {
+            throw BackupError.io("\(path) cannot be read: \(error)")
+        }
+        guard attributes[.type] as? FileAttributeType == .typeRegular else { throw BackupError.io("\(path) is not a regular file") }
+        let inode = attributes[.systemFileNumber].map { "\($0)" } ?? "?"
+        let size = attributes[.size].map { "\($0)" } ?? "?"
+        let mtime = (attributes[.modificationDate] as? Date).map { "\($0.timeIntervalSinceReferenceDate)" } ?? "?"
+        return "\(inode) \(size) \(mtime)"
+    }
+
+    private static func companyWorkspacePaths(in queue: DatabaseQueue) throws -> [String] {
+        defer { bestEffort("close a database read for its workspaces") { try queue.close() } }
+        return try queue.read { db in try String.fetchAll(db, sql: "SELECT workspacePath FROM company ORDER BY createdAt, rowid") }
+    }
+
+    /// Ruling S-c1 for `brahma restore` (S5 fix 3, R1): it runs engine git (`reposAhead`, the restore epoch's listing) and,
+    /// with WAL shipping, litestream, without opening the store, so it installs the engine's tools here first, from `path`.
+    /// The forbidden roots are the data home, the workspaces directory and the workspace of every company that the current
+    /// database (`liveWorkspacePaths`, which never touches it, so a dry run reads it too) and `snapshot` list.
+    /// Ruling S5-8: never against a partial list. When either list cannot be read, or neither lists a workspace, the real
+    /// roots are unknown: nothing is installed (every git then refuses with `notInstalled`), and the returned note says the
+    /// git checks were skipped and why. Nil when installed.
+    public func installRestoreTools(paths: BrahmaPaths, snapshot: URL?,
+                                    path: String = ProcessInfo.processInfo.environment["PATH"] ?? "") -> String? {
+        var workspaces: [String] = []
+        var lists: [(what: String, read: () throws -> [String])] = [("the current database", { try liveWorkspacePaths() })]
+        if let snapshot { lists.append(("the snapshot", { try workspacePaths(snapshot: snapshot) })) }
+        for list in lists {
+            do { workspaces += try list.read() } catch {
+                let why = "\(error)".split(whereSeparator: \.isNewline).joined(separator: " ")
+                return Self.toolsSkipped("the company workspaces \(list.what) lists could not be read (\(why))")
+            }
+        }
+        guard !workspaces.isEmpty else {
+            return Self.toolsSkipped("neither the current database nor the snapshot lists a company workspace")
+        }
+        ToolPaths.installForEngine(paths: paths, workspacePaths: Array(Set(workspaces)).sorted(), path: path)
+        return nil
+    }
+
+    static func toolsSkipped(_ why: String) -> String {
+        "git checks were skipped: \(why), so Brahma did not resolve its tools (it resolves them only outside every workspace it knows)"
     }
 
     // MARK: Restore

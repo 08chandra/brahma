@@ -31,12 +31,13 @@ extension Orchestrator {
     func previewEnded() { previewTask = nil }
 
     /// The default preview dependencies: the platform sandbox (Seatbelt on macOS, else fail closed) with the checks' baseline
-    /// (`checkBaseline`), the real probes and a fresh process table; Full companies' previews use `UnsandboxedPreviewRunner`.
-    static func defaultPreviewDependencies(store: Store, paths: BrahmaPaths) -> PreviewDependencies {
+    /// (`checkBaseline`), the engine's helper (Plan S Task S9: every loopback request), the real listen probe and a fresh
+    /// process table; Full companies' previews use `UnsandboxedPreviewRunner`.
+    static func defaultPreviewDependencies(store: Store, paths: BrahmaPaths, helper: HelperClient) -> PreviewDependencies {
         let baseline: @Sendable () -> SandboxBaseline = { checkBaseline(store: store, paths: paths) }
         return .live(sandbox: SandboxRunners.platformDefault(baseline: baseline, proxies: EgressProxyPool(), onStraggler: { report in
             let pids = (report.killed + report.survivors).map(String.init).joined(separator: ", ")
             FileHandle.standardError.write(Data("brahma orchestrator: a preview left processes outside its group (pid \(pids))\n".utf8))
-        }))
+        }), helper: helper)
     }
 }

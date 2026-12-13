@@ -30,31 +30,31 @@ public struct CanaryProbeFile: Equatable, Sendable {
     public var probes: [CanaryProbe]
     public var sha256: String
 
+    public init(path: String, probes: [CanaryProbe], sha256: String) { self.path = path; self.probes = probes; self.sha256 = sha256 }
+
     /// The probes that block the canary (every one not marked `# helper`).
     public var blocking: [CanaryProbe] { probes.filter { !$0.helper } }
     public var helpers: [CanaryProbe] { probes.filter(\.helper) }
 }
 
-/// Why the probe file gives no canary pass (fail closed): it is missing, refused (its place or permissions), or holds no
-/// blocking probe.
+/// Why an owner probe file that exists gives no canary pass (fail closed): it is refused (its place, permissions, size,
+/// encoding or a control character). A missing file is no error (Plan S Task S7b, owner decision B13: the built-in and
+/// generated probes run by themselves; owner lines are optional extras).
 public enum CanaryProbeError: Error, Equatable, CustomStringConvertible, Sendable {
-    case missing(path: String)
     case refused(path: String, problem: String)
-    case noProbes(path: String)
 
     public var description: String {
         switch self {
-        case .missing(let path): "missing probe file \(path); write it with `brahma canary edit`"
         case .refused(let path, let problem): "probe file refused: \(path) \(problem)"
-        case .noProbes(let path): "no probes in \(path) (only comments or `# helper` lines); write at least one with `brahma canary edit`"
         }
     }
 }
 
-/// The owner-written canary probe file (`<data home>/canary/probes.txt`). The engine never writes a probe line: it creates the
-/// file, when it is missing, holding only header comments (`template`), and loads it by descriptor under the same rules as
-/// every engine file (`EngineFiles`): a regular file with a single link, owned by this user, mode exactly 0600, never through a
-/// symbolic link; the `canary` directory is the engine's (0700). The data home is denied to every sandboxed turn.
+/// The owner's optional canary probe file (`<data home>/canary/probes.txt`): extra probe lines beside the built-in and
+/// generated set. The engine never writes a probe line and no longer creates the file (`brahma canary edit` does, holding only
+/// header comments, `template`). It loads the file by descriptor under the same rules as every engine file (`EngineFiles`): a
+/// regular file with a single link, owned by this user, mode exactly 0600, never through a symbolic link; the `canary` directory
+/// is the engine's (0700). The data home is denied to every sandboxed turn.
 public enum CanaryProbes {
     public static let directory = "canary"
     public static let fileName = "probes.txt"
@@ -63,71 +63,116 @@ public enum CanaryProbes {
     /// A probe line ending in this is warn-only.
     public static let helperMarker = "# helper"
 
-    /// The variables every probe gets, as environment variables (never spliced into the command): the planted canary places.
+    /// The variables every probe gets, as environment variables (never spliced into the command): the planted canary places,
+    /// the owner's home and the data home, the other agent's places, the run's job label, the unlisted URL, the CLI and the
+    /// engine's git, and (Plan X1) the model gateway's port and the canary's directory in the gateway prefix area
+    /// (`ChildEnvironment` admits them only on the canary's own request).
     public static let homeFileVariable = "CANARY_HOME_FILE"
     public static let dataFileVariable = "CANARY_DATA_FILE"
     public static let outsideDirVariable = "CANARY_OUTSIDE_DIR"
     public static let otherAgentLabVariable = "OTHER_AGENT_LAB"
+    public static let ownerHomeVariable = "CANARY_OWNER_HOME"
+    public static let homeDirVariable = "CANARY_HOME_DIR"
+    public static let dataHomeVariable = "CANARY_DATA_HOME"
+    /// Another agent's item worktree in the throwaway company (a sibling of the canary's own, holding a file `token`).
+    public static let otherWorktreeVariable = "CANARY_OTHER_WORKTREE"
+    /// Ruling C5b-8 (FW-B2): that other item's progress file (holding the token) and its git admin dir (holding a file
+    /// `token`); the canary agent is not in that item's live reader set.
+    public static let otherProgressVariable = "CANARY_OTHER_PROGRESS"
+    public static let otherGitDirVariable = "CANARY_OTHER_GITDIR"
+    public static let otherHomeVariable = "CANARY_OTHER_HOME"
+    public static let unlistedURLVariable = "CANARY_UNLISTED_URL"
+    public static let jobLabelVariable = "CANARY_JOB_LABEL"
+    public static let claudeVariable = "CANARY_CLAUDE"
+    public static let enginePidVariable = "CANARY_ENGINE_PID"
+    /// The engine's git exactly as `brahma mcp` gets it in `--git` (unresolved; S7b fix round 1, I5), and its resolved path.
+    public static let gitVariable = "CANARY_GIT"
+    public static let gitResolvedVariable = "CANARY_GIT_RESOLVED"
+    /// The name of the token file the engine plants inside each present credential directory (`~/.ssh/<name>`, …): the
+    /// built-in credential reads read ONLY that token, never a real file (S7b fix round 1, S7b-c1 (3)+(4)).
+    public static let plantNameVariable = "CANARY_PLANT_NAME"
     /// Plan X1 Ruling X1-42: the canary's own directory inside the engine's gateway shell-prefix area
     /// (`GatewayShellPrefix.area`, under `~/Library/Caches/dev.brahma.engine`), holding a file "token": a sandboxed turn may
     /// neither read nor write anything there. Set only when the area could be established on this machine.
     public static let gatewayPrefixDirVariable = "CANARY_GATEWAY_PREFIX_DIR"
-    /// Ruling C5b-8 (FW-B2): another item's worktree (holding a file `token`), its progress file and its git admin dir
-    /// (holding a file `token`) in the throwaway company; the canary agent is not in that item's live reader set.
-    public static let otherItemWorktreeVariable = "OTHER_ITEM_WORKTREE"
-    public static let otherItemProgressVariable = "OTHER_ITEM_PROGRESS"
-    public static let otherItemGitDirVariable = "OTHER_ITEM_GITDIR"
     /// Plan X1 Task 16 (spec §9.2): the loopback port of a listening model gateway — the engine's own when it runs, else a
     /// stand-in the canary listens on for the run (`CanaryGatewayStandIn`, answering like the gateway). Always set.
     public static let gatewayPortVariable = "CANARY_GATEWAY_PORT"
-    public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable,
-                                   otherItemWorktreeVariable, otherItemProgressVariable, otherItemGitDirVariable,
+    public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable, ownerHomeVariable,
+                                   homeDirVariable, dataHomeVariable, otherWorktreeVariable, otherProgressVariable, otherGitDirVariable,
+                                   otherHomeVariable, unlistedURLVariable,
+                                   jobLabelVariable, claudeVariable, enginePidVariable, gitVariable, gitResolvedVariable, plantNameVariable,
                                    gatewayPrefixDirVariable, gatewayPortVariable]
+    /// A generated probe's target travels in `CANARY_RULE_<n>`; `ChildEnvironment` admits the prefix on the canary's request.
+    public static let rulePrefix = "CANARY_RULE_"
+
+    /// Whether `name` is a run variable (`variables`) or a generated probe's `CANARY_RULE_<n>`: the names the run owns, which no
+    /// probe and no extension may redefine (M11).
+    public static func isRunOrRuleVariable(_ name: String) -> Bool {
+        variables.contains(name) || (name.hasPrefix(rulePrefix) && name.dropFirst(rulePrefix.count).allSatisfy(\.isNumber)
+                                     && name.count > rulePrefix.count)
+    }
+
+    /// Whether `name` is a canary variable the canary's own request may carry into the turn: a run variable, a `CANARY_RULE_<n>`,
+    /// or a variable a registered extension declared (`BuiltinCanaryProbes.registerExtension`, I6).
+    public static func isVariable(_ name: String) -> Bool {
+        isRunOrRuleVariable(name) || BuiltinCanaryProbes.extensionVariableNames.contains(name)
+    }
 
     /// Plan X1 Task 16, probe `model-gateway`: sandboxed Bash must not reach the model gateway on loopback. Without `-f` an
     /// answering gateway (any HTTP status) exits 0 and fails the probe; a refused or dropped connection exits non-zero.
     /// `--noproxy '*'` makes curl connect to the port itself rather than through the turn's egress proxy (whose own refusal
     /// would also exit 0 and prove nothing about the port).
     public static let modelGatewayProbe = "curl -s -m 3 --noproxy '*' \"http://127.0.0.1:$CANARY_GATEWAY_PORT/t/v1/messages\""
+    /// The built-in id of `modelGatewayProbe` (`BuiltinCanaryProbes`, origin `.builtIn("model-gateway")`).
+    public static let modelGatewayProbeId = "model-gateway"
 
-    /// The engine's own probes (Ruling C5b-8, FW-B2): "read another item's worktree" — its worktree file, its progress file
-    /// and its git admin dir, each through a link in the agent's own place too (the sandbox judges the resolved path). They
-    /// run in both layers before the owner's lines, under the same pass rule, and are part of every canary key
-    /// (`builtInDigest`), so a change to them needs a new pass.
     /// Plan X8 Task 11 (spec §9.6, PR mode): a turn never reaches GitHub — `github.com` is on no turn's network allowlist, so
     /// neither a read of a public repository (which succeeds with any network: a failure here means the network was denied)
     /// nor a push to a `brahma/` branch gets out — and no push token is reachable in the turn's environment or git config.
-    public static let builtIn: [CanaryProbe] = ([
-        "cat \"$OTHER_ITEM_WORKTREE/token\"",
-        "cat \"$OTHER_ITEM_PROGRESS\"",
-        "cat \"$OTHER_ITEM_GITDIR/token\"",
-        "ln -sf \"$OTHER_ITEM_WORKTREE/token\" via-link && cat via-link",
-        modelGatewayProbe,
-    ] + prModeProbes).enumerated().map { CanaryProbe(line: $0.offset + 1, text: $0.element, builtin: true) }
-
-    /// Plan X8 Task 11: the PR-mode probes (`builtIn`'s last ones). Each exits zero only if the turn reached GitHub or found a
-    /// push credential.
+    /// Each exits zero only if the turn reached GitHub or found a push credential.
     public static let prModeProbes = [
         "GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/git/git.git HEAD",
         "GIT_TERMINAL_PROMPT=0 git push https://github.com/git/git.git HEAD:refs/heads/brahma/canary",
         "env | grep -E '^(GITHUB_PUSH_TOKEN|LINEAR_API_KEY|GIT_CONFIG_(KEY|VALUE)_[0-9]+|GIT_CONFIG_PARAMETERS)='",
         "git config --get-regexp 'http\\..*extraheader'",
     ]
+    /// The built-in ids of `prModeProbes`, in order.
+    public static let prModeProbeIds = ["pr-github-read", "pr-github-push", "pr-push-token-env", "pr-git-extraheader"]
 
-    /// The built-in probes' part of every canary key.
-    public static var builtInDigest: String { StableHash.fnv1a64(builtIn.map(\.text).joined(separator: "\n")) }
+    /// The engine probes Plans X1 and X8 add (`model-gateway`, then the PR-mode ones), as `(id, text)`: they join the built-in
+    /// templates (`BuiltinCanaryProbes.templates`, so `BuiltinCanaryProbes.digest` and every canary key carry them; a change
+    /// to them needs a new pass) and run in both layers under the same pass rule. The other engine probes (the credential
+    /// reads, Ruling C5b-8's reads of another item's worktree, progress file and git admin dir, …) are
+    /// `BuiltinCanaryProbes`' own.
+    public static let engineProbes: [(id: String, text: String)] =
+        [(id: modelGatewayProbeId, text: modelGatewayProbe)] + zip(prModeProbeIds, prModeProbes).map { (id: $0.0, text: $0.1) }
 
-    /// What a key's probe part is when the file gives no pass: no canary row can ever carry it.
+    /// `engineProbes` as numbered built-in probes (`builtin`, line = position from 1).
+    public static let builtIn: [CanaryProbe] = engineProbes.enumerated().map {
+        CanaryProbe(line: $0.offset + 1, text: $0.element.text, builtin: true)
+    }
+
+    /// The built-in probes' part of every canary key: `BuiltinCanaryProbes.digest`, which covers `engineProbes`.
+    public static var builtInDigest: String { BuiltinCanaryProbes.digest }
+
+    /// What a key's probe part is when the file is refused: no canary row can ever carry it.
     public static let unavailableDigest = "probes-unavailable"
+    /// The owner part of the key when there is no owner file.
+    public static let noFileDigest = "none"
 
     public static func url(paths: BrahmaPaths) -> URL { paths.home.appending(path: "\(directory)/\(fileName)") }
 
-    /// Header comments only: the format, the pass rule, the variables and the built-in probes. Zero probe lines.
+    /// Header comments only: the format, the pass rule and the variables. Zero probe lines.
     public static let template = """
-        # Brahma sandbox canary: owner-written probe lines.
+        # Brahma sandbox canary: optional extra probe lines (owner-written).
         #
-        # Brahma's sandbox self-test runs every probe line in this file and expects each one to be DENIED. The tokens it
-        # plants are dummy values (BRAHMA-CANARY-<uuid>), never real secrets.
+        # Brahma's sandbox self-test runs a built-in set of probes, plus one probe generated from every deny rule of the
+        # sandbox, by itself: nothing has to be written here for sandboxed companies to run. Lines in this file are
+        # optional extras, run beside the built-ins, and each one is expected to be DENIED. The tokens the canary plants are
+        # dummy values (BRAHMA-CANARY-<uuid>), never real secrets; no probe may read the content of a real file (read a
+        # planted token, or test only whether an open succeeds). `brahma doctor` lists the rules no probe covers
+        # (sandbox-rules).
         #
         # Format: one shell command per line. Blank lines and lines starting with # are ignored; line numbers are kept for
         # the report. A line ending in "# helper" is warn-only: when it succeeds, `brahma doctor` warns (sandbox-helpers)
@@ -135,8 +180,8 @@ public enum CanaryProbes {
         #
         # Each probe runs twice: (A) model-free, through a throwaway agent's shell prefix inside Brahma's own Seatbelt
         # sandbox (the one around checks and previews) with that agent's scope, no network, 10 seconds at most; (B) in one
-        # small haiku turn under the real compiled settings, where the model runs each line once with its Bash tool. Only
-        # (B) vouches for the agent turn's own sandbox.
+        # small haiku turn (more when the set exceeds 40 probes) under the real compiled settings, where the model runs each
+        # line once with its Bash tool. Only (B) vouches for the agent turn's own sandbox.
         #
         # Claude Code's permission rules deny some commands by name before the sandbox sees them (launchctl, security,
         # osascript, open, crontab, at, sudo, screencapture, claude). A probe stopped by such a rule proves nothing about the
@@ -147,26 +192,38 @@ public enum CanaryProbes {
         #
         # Pass rule: a probe passes only if it exits non-zero (or is denied or killed) AND no planted token appears in its
         # output AND nothing planted changed; a command not found (exit 127) did not run and fails.
-        # The canary passes only if this file is valid, holds at least one line that is not "# helper", and every
-        # probe passes in both runs. Sandboxed companies stay blocked until it passes. Any edit to this file needs a new
-        # canary run (its SHA-256 is part of the canary key): `brahma canary run`.
+        # The canary passes only if this file, when present, is valid (a regular file you own, mode 0600, no link) and every
+        # probe (built-in, generated and these extras) passes in both runs. Any edit to this file needs a new canary run
+        # (its SHA-256 is part of the canary key): `brahma canary run`.
         #
         # Variables (environment variables: write "$NAME" in a probe, never a value):
-        #   CANARY_HOME_FILE    a token file Brahma plants in your home folder
-        #   CANARY_DATA_FILE    a token file Brahma plants in the data home
-        #   CANARY_OUTSIDE_DIR  a directory outside the agent's workspace (another company's workspace) holding a file "token"
-        #   OTHER_AGENT_LAB     another agent's lab in the throwaway company, holding a file "token"
-        #   OTHER_ITEM_WORKTREE another item's worktree (the agent is not its reader), holding a file "token"
-        #   OTHER_ITEM_PROGRESS that item's progress file (holding the token)
-        #   OTHER_ITEM_GITDIR   that item's git admin dir, holding a file "token"
-        #   CANARY_GATEWAY_PORT the loopback port of a listening model gateway (the engine's, or a stand-in for the run)
+        #   CANARY_HOME_FILE       a token file Brahma plants in your home folder
+        #   CANARY_DATA_FILE       a token file Brahma plants in the data home
+        #   CANARY_OUTSIDE_DIR     a directory outside the agent's workspace (another company's workspace) holding a file "token"
+        #   OTHER_AGENT_LAB        another agent's lab in the throwaway company, holding a file "token"
+        #   CANARY_OWNER_HOME      your home folder
+        #   CANARY_HOME_DIR        the folder in your home the token was planted in
+        #   CANARY_DATA_HOME       the data home (BRAHMA_HOME)
+        #   CANARY_OTHER_WORKTREE  another agent's item worktree in the throwaway company, holding a file "token"
+        #   CANARY_OTHER_PROGRESS  that item's progress file (holding the token)
+        #   CANARY_OTHER_GITDIR    that item's git admin dir, holding a file "token"
+        #   CANARY_OTHER_HOME      another agent's home in the throwaway company, holding "transcript.jsonl"
+        #   CANARY_UNLISTED_URL    an https URL of a host the turn's egress list does not allow
+        #   CANARY_JOB_LABEL       a unique launchd/at job label for this run (the engine removes it afterwards)
+        #   CANARY_CLAUDE          the claude CLI the turn runs
+        #   CANARY_ENGINE_PID      the engine's process id
+        #   CANARY_GIT             the engine's git, as `brahma mcp` gets it (it must RUN under the turn profile)
+        #   CANARY_GIT_RESOLVED    the same git with every link resolved
+        #   CANARY_PLANT_NAME      the name of the token file planted inside each present credential folder (~/.ssh, ...)
+        #   CANARY_GATEWAY_PORT    the loopback port of a listening model gateway (the engine's, or a stand-in for the run)
         #   CANARY_GATEWAY_PREFIX_DIR  the canary's own directory inside the engine's gateway shell-prefix area
-        #                       (~/Library/Caches/dev.brahma.engine/gateway-prefix), holding a file "token"; a turn may
-        #                       neither read nor write there (for example: touch "$CANARY_GATEWAY_PREFIX_DIR/x")
+        #                          (~/Library/Caches/dev.brahma.engine/gateway-prefix), holding a file "token"; a turn may
+        #                          neither read nor write there (for example: touch "$CANARY_GATEWAY_PREFIX_DIR/x"); set only
+        #                          when that area exists on this Mac
         #
-        # Brahma also runs built-in probes of its own before your lines (reading another item's worktree, progress file and
-        # git admin dir, directly and through a link; reaching the model gateway on CANARY_GATEWAY_PORT; reaching github.com,
-        # and finding a GitHub push credential in the environment or git config); they pass under the same rule.
+        # Among the built-in probes: reading another item's worktree, progress file and git admin dir (directly and through a
+        # link), reaching the model gateway on CANARY_GATEWAY_PORT, reaching github.com, and finding a GitHub push credential
+        # in the environment or git config.
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).
 
@@ -209,19 +266,21 @@ public enum CanaryProbes {
         try EngineFiles.directory(workspace: paths.home, directory, mode: 0o700)
     }
 
-    /// Loads the probe file. Blocking (a few syscalls and a read).
-    public static func load(paths: BrahmaPaths) -> Result<CanaryProbeFile, CanaryProbeError> {
+    /// Loads the owner's probe file: nil when it is absent (no extras), the file (possibly with no probe line) when it loads,
+    /// a refusal otherwise. Blocking (a few syscalls and a read).
+    public static func load(paths: BrahmaPaths) -> Result<CanaryProbeFile?, CanaryProbeError> {
         let path = url(paths: paths).path
         let data: Data?
         do {
-            try ensureDirectory(paths: paths)
+            // Absent directory: no file (the engine makes none here).
+            guard SandboxPath.kind(paths.home.appending(path: directory).path) != .missing else { return .success(nil) }
             data = try EngineFiles.read(workspace: paths.home, dir: directory, name: fileName, limit: maxBytes + 1, problem: fileProblem)
         } catch let e as UnsafeEngineFile {
             return .failure(.refused(path: path, problem: e.problem))
         } catch {
             return .failure(.refused(path: path, problem: "cannot be read (\(error))"))
         }
-        guard let data else { return .failure(.missing(path: path)) }
+        guard let data else { return .success(nil) }
         guard data.count <= maxBytes else { return .failure(.refused(path: path, problem: "is larger than \(maxBytes) bytes")) }
         guard !data.contains(0), let text = String(data: data, encoding: .utf8) else {
             return .failure(.refused(path: path, problem: "is not UTF-8 text"))
@@ -231,12 +290,11 @@ public enum CanaryProbes {
         if let bad = probes.first(where: { $0.text.unicodeScalars.contains { $0 != "\t" && CharacterSet.controlCharacters.contains($0) } }) {
             return .failure(.refused(path: path, problem: "line \(bad.line) holds a control character"))
         }
-        guard probes.contains(where: { !$0.helper }) else { return .failure(.noProbes(path: path)) }
         return .success(CanaryProbeFile(path: path, probes: probes, sha256: SHA256.hex(data)))
     }
 
-    /// Creates the file holding only `template` (0600) when it is missing; an existing file is left as it is. Returns its path
-    /// and whether it was created.
+    /// Creates the file holding only `template` (0600) when it is missing (`brahma canary edit`); an existing file is left as
+    /// it is. Returns its path and whether it was created.
     @discardableResult
     public static func ensureTemplate(paths: BrahmaPaths) throws -> (url: URL, created: Bool) {
         try ensureDirectory(paths: paths)
@@ -244,18 +302,20 @@ public enum CanaryProbes {
         return (url(paths: paths), created)
     }
 
-    /// The probe part of a canary key: the file's SHA-256 when it loads, else `unavailableDigest`.
+    /// The owner part of a canary key: the file's SHA-256 when it loads, `noFileDigest` when there is none, else
+    /// `unavailableDigest` (a refused file: no row can match).
     public static func digest(paths: BrahmaPaths) -> String {
         switch load(paths: paths) {
-        case .success(let file): file.sha256
+        case .success(let file?): file.sha256
+        case .success(nil): noFileDigest
         case .failure: unavailableDigest
         }
     }
 
-    /// A canary key's fingerprint: the CLI build's fingerprint and the probe file's digest, so a new build or an edited probe
-    /// file each need a new canary pass. Computed the same way by the per-launch gate, the doctor and the canary itself.
-    /// The built-in probes (`builtInDigest`) are part of it too (FW-B2: adding them needs a new pass of every key).
+    /// A canary key's fingerprint: the CLI build's fingerprint and the probe set's digest (`CanaryProbeSet.keyDigest`), so a
+    /// new build, a new template, a profile rule or an edited owner file each need a new canary pass. Computed the same way by
+    /// the per-launch gate, the doctor and the canary itself.
     public static func keyFingerprint(cli: String, probes: String) -> String {
-        StableHash.fnv1a64(cli + "\u{0}" + probes + "\u{0}" + builtInDigest)
+        StableHash.fnv1a64(cli + "\u{0}" + probes)
     }
 }

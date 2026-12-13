@@ -7,6 +7,7 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// The engine's preview runner: fresh exports of `main`, restarts on merges (debounced), on changes and on the owner's flag,
 /// the crash loop, memory pressure, pauses, failure notices, the safety cap and shutdown. A file-backed store (so exports go
@@ -403,23 +404,32 @@ import Glibc
         await o.previewRunner.stopAll()
     }
 
-    /// Fix I2: the Full-mode route mirrors the checks' (`Orchestrator.checkRoute`).
+    /// Fix I2: the Full-mode route mirrors the checks' (`Orchestrator.checkRoute`). S6 re-point: `PreviewRunner.unsandboxed`
+    /// is gone (spec §7.3); the start resolves `.preview(surfaceId:)` and takes the shared Full route (`runsUnsandboxed`), so the
+    /// company's profiles are recorded and the owner-set surface is a second surface the owner set.
     @Test func routingFollowsChecks() throws {
         let x = try Fx()
         let byAgent = try x.surface("web")
-        var byOwner = byAgent; byOwner.setById = "owner"
-        var c = x.company
-        c.permissionProfile = .workspace
-        #expect(!PreviewRunner.unsandboxed(store: x.store, company: c, surface: byAgent))
-        #expect(!PreviewRunner.unsandboxed(store: x.store, company: c, surface: byOwner))
-        c.permissionProfile = .sandboxed
-        #expect(!PreviewRunner.unsandboxed(store: x.store, company: c, surface: byAgent))
-        c.permissionProfile = .full
-        #expect(PreviewRunner.unsandboxed(store: x.store, company: c, surface: byAgent), "Full company, Full role")
-        #expect(PreviewRunner.unsandboxed(store: x.store, company: c, surface: byOwner), "an owner-set surface follows the company")
-        c.roleProfiles = [x.devops.role: .workspace]
-        #expect(!PreviewRunner.unsandboxed(store: x.store, company: c, surface: byAgent), "Full company, non-Full setter role")
-        #expect(PreviewRunner.unsandboxed(store: x.store, company: c, surface: byOwner))
+        let byOwner = try x.store.upsertPreviewSurface(companyId: x.company.id, by: .owner,
+                                                       PreviewDraft(name: "site", run: "sleep 300", url: "http://127.0.0.1:{port}/"), now: x.now)
+        #expect(byOwner.setById == "owner")
+        func unsandboxed(_ surface: PreviewSurface) -> Bool {
+            PrincipalResolver(store: x.store, ceiling: nil).resolve(.preview(surfaceId: surface.id)).runsUnsandboxed
+        }
+        func profile(_ p: PermissionProfile, roles: [String: PermissionProfile]? = nil) throws {
+            try x.store.updateSandbox(companyId: x.company.id, SandboxPatch(profile: p, roleProfiles: roles), userHome: try tempDir())
+        }
+        try profile(.workspace)
+        #expect(!unsandboxed(byAgent))
+        #expect(!unsandboxed(byOwner))
+        try profile(.sandboxed)
+        #expect(!unsandboxed(byAgent))
+        try profile(.full)
+        #expect(unsandboxed(byAgent), "Full company, Full role")
+        #expect(unsandboxed(byOwner), "an owner-set surface follows the company")
+        try profile(.full, roles: [x.devops.role: .workspace])
+        #expect(!unsandboxed(byAgent), "Full company, non-Full setter role")
+        #expect(unsandboxed(byOwner))
     }
 
     @Test func fullCompanyPreviewRunsUnsandboxed() async throws {
@@ -623,7 +633,7 @@ import Glibc
         let x = try Fx(run: "sleep 301")
         try x.set("api")
         let gated = GatedSandbox(marker: "sleep 301")
-        let deps = PreviewDependencies(sandbox: gated, http: x.http, listen: x.listen, processes: SpawnedProcesses(),
+        let deps = PreviewDependencies(sandbox: gated, helper: x.deps.helper, listen: x.listen, processes: SpawnedProcesses(),
                                        unsandboxed: FakeSandbox())
         let paths = x.w.paths
         let runner = PreviewRunner(store: x.store, paths: paths, deps: deps,
@@ -723,17 +733,19 @@ final class ExitGate: @unchecked Sendable {
 
 /// A FakeSandbox whose servers with `marker` in their command go through `ExitGate`.
 final class GatedSandbox: SandboxedRunner, @unchecked Sendable {
+    func policyBaseline() -> SandboxBaseline { inner.policyBaseline() }
+
     let inner = FakeSandbox()
     let gate = ExitGate()
     let marker: String
     init(marker: String) { self.marker = marker }
 
     func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-             policy: SandboxPolicy) async -> CheckOutcome {
+             policy: ValidatedPolicy) async -> CheckOutcome {
         await inner.run(command: command, cwd: cwd, environment: environment, timeout: timeout, outputURL: outputURL, policy: policy)
     }
 
-    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: SandboxPolicy) throws -> any SandboxedProcess {
+    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: ValidatedPolicy) throws -> any SandboxedProcess {
         let process = try inner.spawn(command: command, cwd: cwd, environment: environment, logURL: logURL, policy: policy)
         return command.contains(marker) ? GatedProcess(inner: process, gate: gate) : process
     }

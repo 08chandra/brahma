@@ -46,6 +46,23 @@ extension CompanyTools {
     /// Every check is the store's (`Store.publishArtifact`); there is no URL argument.
     private func publishArtifact(_ args: [String: JSONValue]) throws -> String {
         let path = try string(args, "path"), title = try string(args, "title"), item = try optionalString(args, "item")
+        // Plan S Task S11: inside a turn (an engine route set) the engine publishes (`EngineOp.publishArtifact`): it derives
+        // the base, decides the taint and dedupes a repeat within the turn. This process only reads the row it names.
+        if let route = store.engineRoute {
+            let number: Int
+            do throws(EngineRouteError) {
+                number = try route.call(.publishArtifact, EnginePublishArgs(path: path, title: title, item: item), as: EnginePublishResult.self).number
+            } catch {
+                switch error {
+                case .refused(_, let message): throw ToolError(message: message)
+                case .unavailable: throw ToolError(message: "the artifact could not be published: \(error)")
+                }
+            }
+            guard let artifact = try store.artifact(companyId: companyId, number: number) else {
+                throw ToolError(message: "the artifact could not be published: the engine's record is missing")
+            }
+            return artifact.publishedLine
+        }
         guard let company = try store.company(id: companyId) else { throw ToolError(message: "no such company") }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         var base = workspace

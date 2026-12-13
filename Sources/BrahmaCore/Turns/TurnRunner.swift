@@ -29,8 +29,12 @@ extension TurnRunning {
 public struct ControlTranscript: Equatable, Sendable {
     public var exitStatus: Int32?
     public var lines: [String]
+    /// Why the session never started (no `claude` to start), as the doctor names it; nil when it ran.
+    public var failure: String?
 
-    public init(exitStatus: Int32?, lines: [String]) { self.exitStatus = exitStatus; self.lines = lines }
+    public init(exitStatus: Int32?, lines: [String], failure: String? = nil) {
+        self.exitStatus = exitStatus; self.lines = lines; self.failure = failure
+    }
 }
 
 public enum TurnError: Error, Equatable {
@@ -95,7 +99,8 @@ typealias TurnSpawn = @Sendable (_ executable: String, _ arguments: [String], _ 
 /// by the request's runtime (`RuntimeCatalog.runtime(request.runtime)`; an unknown one fails closed before anything starts) and
 /// its stdout parsed by that runtime's parser. Today the catalog has Claude (`claude -p`, stream-json) alone.
 public struct RuntimeProcessRunner: TurnRunning {
-    /// The Claude CLI: a command name looked up via `/usr/bin/env`, or an absolute path launched directly.
+    /// The Claude CLI: an absolute path launched directly, or a bare name (`claude`) resolved once per engine to its absolute
+    /// path in the safe `PATH` directories (`ToolPaths`, B9). Never started through `/usr/bin/env`.
     public var claudePath: String
     /// The wall clock of a turn whose request names none (`TurnProfile.wallClock`): the Plan 1 fallback.
     public var maxTurnDuration: Duration
@@ -188,47 +193,80 @@ public struct RuntimeProcessRunner: TurnRunning {
         let claude = launch.executable
         let env = launch.environment
         let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+        let cwd = URL(fileURLWithPath: request.workingDirectory, isDirectory: true)
         return await Task.detached { () -> ControlTranscript? in
-            let process = Process()
-            if claude.hasPrefix("/") {
-                process.executableURL = URL(fileURLWithPath: claude); process.arguments = args
-            } else {
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/env"); process.arguments = [claude] + args
+            // `claude` by its absolute path (a bare name: `ToolPaths.claude`), as argv[0], through `Spawn`; it leads its own
+            // process group, as Foundation's `Process` made it too. No `claude` to start: a failed session (it was `env`'s
+            // exit 127 before), never a skipped one, and it says why (M6).
+            let executable: String
+            do { executable = try Self.executable(claude) } catch let missing as ToolPathsError {
+                return ControlTranscript(exitStatus: nil, lines: [], failure: "claude was not found: \(missing)")
+            } catch {
+                return ControlTranscript(exitStatus: nil, lines: [], failure: "claude could not be started: \(error)")
             }
-            process.environment = env
-            process.currentDirectoryURL = URL(fileURLWithPath: request.workingDirectory, isDirectory: true)
-            let stdin = Pipe(), stdout = Pipe()
-            process.standardInput = stdin
-            process.standardOutput = stdout
-            process.standardError = FileHandle.nullDevice
-            let collected = ControlLines(waitingFor: ids)
-            stdout.fileHandleForReading.readabilityHandler = { h in
-                let data = h.availableData
-                if data.isEmpty { h.readabilityHandler = nil } else { collected.append(data) }
-            }
-            do { try process.run() } catch {
-                stdout.fileHandleForReading.readabilityHandler = nil
+            let stdin: (read: Int32, write: Int32), stdout: (read: Int32, write: Int32), child: Spawn.Child
+            do {
+                stdin = try Spawn.pipePair()
+                do { stdout = try Spawn.pipePair() } catch { close(stdin.read); close(stdin.write); throw error }
+                do {
+                    child = try Spawn.start(executable, args, cwd: cwd, env: env, stdin: .descriptor(stdin.read),
+                                            stdout: .descriptor(stdout.write), stderr: .null)
+                } catch {
+                    for fd in [stdin.read, stdin.write, stdout.read, stdout.write] { close(fd) }
+                    throw error
+                }
+            } catch {
                 return nil
             }
-            #if canImport(Darwin)
-            _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-            #endif
-            try? stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-            let deadline = AwakeTime.uptime() + seconds
-            while AwakeTime.uptime() < deadline, process.isRunning, !collected.done { usleep(20_000) }
-            let exitedByItself = !process.isRunning
-            try? stdin.fileHandleForWriting.close()
-            if process.isRunning {
-                process.terminate()
-                let killAt = AwakeTime.uptime() + Self.killGrace
-                while process.isRunning, AwakeTime.uptime() < killAt { usleep(20_000) }
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            close(stdin.read); close(stdout.write)
+            let collected = ControlLines(waitingFor: ids)
+            let reader = Thread {
+                var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+                while true {
+                    let n = buffer.withUnsafeMutableBytes { read(stdout.read, $0.baseAddress, $0.count) }
+                    if n < 0, errno == EINTR { continue }
+                    if n <= 0 { break }
+                    collected.append(Data(buffer[0..<n]))
+                }
+                close(stdout.read)
             }
-            process.waitUntilExit()
+            reader.start()
+            // A CLI that exits before reading it all: EPIPE, never a SIGPIPE to the engine (C1).
+            _ = Data(input.utf8).withUnsafeBytes { Spawn.writeAll(stdin.write, $0) }
+            let deadline = AwakeTime.uptime() + seconds
+            while AwakeTime.uptime() < deadline, child.isAlive(), !collected.done { usleep(20_000) }
+            let exitedByItself = !child.isAlive()
+            close(stdin.write)
+            // SIGTERM, `killGrace`, SIGKILL; then swept and reaped.
+            child.stop(grace: Self.killGrace)
             usleep(50_000)
-            stdout.fileHandleForReading.readabilityHandler = nil
-            return ControlTranscript(exitStatus: exitedByItself ? process.terminationStatus : nil, lines: collected.lines)
+            // Foundation's convention, as before: the exit code, or the number of the signal that ended it.
+            let raw = child.waitStatus()
+            let status: Int32 = raw & 0x7f == 0 ? (raw >> 8) & 0xff : raw & 0x7f
+            return ControlTranscript(exitStatus: exitedByItself && !child.lostTrack ? status : nil, lines: collected.lines)
         }.value
+    }
+
+    /// The environment of a turn's `claude` (a turn, or a control session with no secrets) as the Claude runtime compiles it
+    /// for a subscription turn (`ClaudeRuntime.childEnvironment`): `ChildEnvironment`'s allowlist, the compiled per-turn
+    /// variables, the turn's test keys, and the owner's hold on claude updates (S7c, B17).
+    static func childEnvironment(_ request: TurnRequest, _ profile: TurnProfile, base: [String: String], secrets: Bool) -> [String: String] {
+        ClaudeRuntime.childEnvironment(request, profile, base: base, secrets: secrets ? request.secrets : [:])
+    }
+
+    /// The executable a configured `claudePath` (or a compiled launch's executable) names: an absolute path as is; a bare
+    /// name (`claude`) the engine's `ToolPaths.claude` (B9: resolved once at engine start from the safe absolute PATH
+    /// directories); anything else is refused (`Spawn.validate`). Never `/usr/bin/env`.
+    /// `engineTool` is `ToolPaths.engineTool(named:)` (a seam for tests); it throws `notInstalled` before the process
+    /// installed its tools (Ruling S-c1), which refuses the start.
+    static func executable(_ claudePath: String,
+                           engineTool: (String) throws -> String? = { try ToolPaths.engineTool(named: $0) }) throws -> String {
+        if claudePath.hasPrefix("/") { return claudePath }
+        if claudePath.isEmpty || claudePath.contains("/"), case .deny(let why) = Spawn.validate(claudePath) {
+            throw Spawn.Failure(message: why)
+        }
+        guard let found = try engineTool(claudePath) else { throw ToolPathsError.claudeMissing }
+        return found
     }
 
     private func execute(_ request: TurnRequest, yield: (StreamEvent) -> Void) async throws {
@@ -273,14 +311,9 @@ public struct RuntimeProcessRunner: TurnRunning {
             }
         }
         let args = launch.arguments
-        let executable: String, argv: [String]
-        if launch.executable.hasPrefix("/") {
-            executable = launch.executable
-            argv = [launch.executable] + leadingArguments + args
-        } else {
-            executable = "/usr/bin/env"
-            argv = ["env", launch.executable] + leadingArguments + args
-        }
+        // The runtime's CLI by its absolute path, as argv[0] (B9; a bare name is `ToolPaths.claude`), never `/usr/bin/env`.
+        let executable = try Self.executable(launch.executable)
+        let argv = [executable] + leadingArguments + args
         let environment = launch.environment
 
         // The parent's ends are close-on-exec, so no other child ever holds them; the child's ends are dup'ed onto 0, 1, 2.
@@ -369,17 +402,13 @@ public struct RuntimeProcessRunner: TurnRunning {
             }
         }
 
-        // Write the prompt off-thread: a large prompt can fill the pipe before the child starts reading.
-        #if canImport(Darwin)
-        // If the child exits without reading stdin, the write must fail with EPIPE, not kill us with SIGPIPE.
-        // Linux has no per-fd equivalent; a Linux host must ignore SIGPIPE process-wide.
-        _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
-        #endif
+        // Write the prompt off-thread: a large prompt can fill the pipe before the child starts reading. If the child exits
+        // without reading stdin, the write fails with EPIPE, never a SIGPIPE to the engine (`Spawn.writeAll`, C1).
         // A turn stopped because it could not be recorded never gets its prompt (Task 9c fix round 4): it is booked as not
         // launched, so it must not do any work in the grace before its kill lands.
         let prompt = unrecorded == nil && !startUnreadable ? Data(launch.stdin.utf8) : Data()
         DispatchQueue.global().async {
-            if !prompt.isEmpty { try? input.write(contentsOf: prompt) }
+            if !prompt.isEmpty { _ = prompt.withUnsafeBytes { Spawn.writeAll(input.fileDescriptor, $0) } }
             try? input.close()
         }
 

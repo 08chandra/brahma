@@ -93,6 +93,32 @@ public actor Orchestrator {
     var fingerprintCache: (value: CLIFingerprint, at: Double)?
     /// The canary probe file's digest (`CanaryProbes.digest`), re-read as often as the fingerprint.
     var probesDigestCache: (value: String, at: Double)?
+    /// Plan S Task S7c (addendum §6): key text → a key the engine wants verified with no agent asking (engine start and the
+    /// watch), and the standard work turn its run is built for (`canarySpecs`; a key an agent asked for runs with that turn's
+    /// settings instead).
+    var canaryWanted: [String: SandboxCanaryKey] = [:]
+    var canarySpecs: [String: SandboxCanary.TurnSpec] = [:]
+    /// The canary turn's settings shape per standard work turn (`SandboxCanary.compiledShape`), compiled once per process.
+    var canarySpecShapes: [String: String] = [:]
+    /// Key text → the CLI build alone (`CLIFingerprint.key`) the key was computed from: what a pass records as tested.
+    var canaryCliKeys: [String: String] = [:]
+    /// Agent id → the CLI build a Workspace or Full turn waits on under the hold on claude updates (S7c, addendum §7); the agent
+    /// is in `canaryWaiting` too, with the standard-shape key scheduled for that build.
+    var buildWaiting: [String: String] = [:]
+    /// When the canary keys were last watched (awake seconds). Nil until the engine's start ran the prewarm (S7c fix round 1,
+    /// M6): `canaryWatch()` does nothing before it.
+    var canaryWatchedAt: Double?
+    /// S7c fix round 2 (I-new): spec cache key (`specShapeCacheKey`) → the key whose run verified another shape (M5). Its
+    /// failure state (`canaryFailedAt`, `canaryFailures`) is kept while the record lives, so a recompile to the same shape (the
+    /// same key text) keeps its back-off. Dropped on a pass, when the spec's key changes, or when no turn uses the spec any more.
+    var canaryStaleSpecKeys: [String: SandboxCanaryKey] = [:]
+    /// How many refreshes of the engine's canary wants (`refreshCanaryWants`: the prewarm and each watch) have finished, and
+    /// what kept the last one from computing a key (S7c fix round 2, m4).
+    var canaryWatches = 0
+    var canaryWatchProblem: String?
+    /// The claude build the concierge waits on under the hold with no canary wanted for it, and the watch count when that was
+    /// first seen (S7c fix round 2, m4).
+    var conciergeUncheckedBuild: (cliKey: String, since: Int)?
 
     /// In-memory: turns this orchestrator has in flight, per company. The DB `running` state is the durable record.
     var runningByCompany: [String: Int] = [:]
@@ -157,6 +183,10 @@ public actor Orchestrator {
     var secretsTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
     /// C3b Ruling 48: the pass answering turns' gate requests (`Store.serveGateRequests`), off the actor; never overlaps itself.
     var gateTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    /// Plan S Task S10a: the pump answering turns' engine requests (`Store.serveEngineRequests`) every
+    /// `engineRequestInterval`, from the engine's start to its shutdown (not counted as in-flight work).
+    var requestPump: Task<Void, Never>?
+    static let engineRequestInterval: Duration = .milliseconds(50)
     /// When the tick last swept what failed shares left (`gateTick`).
     var lastShareSweep: Date?
     /// Final wave B1, controller Ruling 23: turns whose end could not record their taint, by turn id (`TaintHold`), and whether
@@ -205,6 +235,21 @@ public actor Orchestrator {
     public nonisolated let releaseExecutor: ReleaseExecutor
     var releaseTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
 
+    /// The engine's tools (B9), resolved once at init (`ToolPaths.installForEngine`); `start` logs them.
+    public nonisolated let tools: Result<ToolPaths, ToolPathsError>
+    /// Plan S Task S8 (spec §6.4): `brahma-helper` beside `mcpExecutable`, verified once at init (`HelperBinary.verify`;
+    /// the doctor's `helper` item), and the one client every helper-assigned operation goes through (no in-process
+    /// fallback). An unverified helper makes every call `.unavailable`; the owner's emergency stop lets only the read-only
+    /// ops through (`HelperGate`).
+    public nonisolated let helperBinary: Decision<URL>
+    public nonisolated let helper: HelperClient
+    /// The engine's git, handed to every turn's `brahma mcp` as `--git` (Ruling S5-4); nil when the engine has none (the
+    /// server's git then refuses too).
+    nonisolated var engineGit: String? {
+        if case .success(let resolved) = tools { return resolved.git }
+        return nil
+    }
+
     static let usageRetry: TimeInterval = 15 * 60
     static let hour: TimeInterval = 3600
 
@@ -213,7 +258,7 @@ public actor Orchestrator {
                 clock: @escaping @Sendable () -> Date = { .now },
                 memory: any MemoryPressureSource = DispatchMemoryPressureSource(),
                 connectivity: any ConnectivityProbe = HTTPSProbe(), disk: any DiskSpace = SystemDiskSpace(),
-                exec: @escaping Doctor.Exec = Doctor.defaultExec, claudePath: String = "claude",
+                exec: Doctor.Exec? = nil, claudePath: String = "claude",
                 checkRunner: (any CheckRunning)? = nil,
                 checkBaseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
                 planSelector: (@Sendable (Agent, WorkItem, Company) -> Bool)? = nil,
@@ -240,6 +285,31 @@ public actor Orchestrator {
         self.engineGateway = gateway
         self.gatewayProblem = gatewayProblem
         self.ownerPresence = ownerPresence
+        // B9 (spec §6.5): the engine's tools by absolute path, resolved once here from the safe PATH directories outside
+        // every company workspace and the data home, and installed for every child the engine starts (git, claude, tar …).
+        // A store that cannot list its companies installs nothing (Ruling S-c1: never without the real forbidden roots); the
+        // engine then has what an earlier install of this process set (the CLI's `openStore`), else `notInstalled`.
+        var companyWorkspaces: [String]?
+        do {
+            let workspaces = try store.companies().map(\.workspacePath)
+            companyWorkspaces = workspaces
+            self.tools = ToolPaths.installForEngine(paths: paths, workspacePaths: workspaces)
+        } catch {
+            self.tools = ToolPaths.engine()
+        }
+        // Plan S Task S8 (spec §6.4.2): the helper is the sibling of the engine's own executable, checked against the same
+        // forbidden roots as the tools (the data home, the workspaces directory, every company workspace); without the
+        // company list nothing can be checked, so it is unavailable (fail closed).
+        let helperTools: ToolPaths?
+        if case .success(let resolved) = tools { helperTools = resolved } else { helperTools = nil }
+        let (helperBinary, helperClient) = Orchestrator.liveHelper(store: store, paths: paths, executable: mcpExecutable,
+                                                                   companyWorkspaces: companyWorkspaces, tools: helperTools,
+                                                                   log: { FileHandle.standardError.write(Data("brahma orchestrator: \($0)\n".utf8)) })
+        self.helperBinary = helperBinary
+        self.helper = helperClient
+        // Plan S Task S10: the store's worktree diffs and status checks go through this helper (a test process keeps its
+        // in-process default).
+        if Store.testDefaultHelper == nil { store.useHelper(helperClient) }
         let engineBlocking = Blocking()
         self.blocking = engineBlocking
         let engineId = UUID().uuidString
@@ -248,22 +318,25 @@ public actor Orchestrator {
         self.smokeSlots = slots
         // Releases (Plan L): the executor runs its release smoke through the same entry as `runSmoke` (this engine's slot,
         // Blocking and clock), its steps through the platform sandbox by default (`defaultReleaseDependencies`).
-        let smokes = smokeChecks ?? Orchestrator.defaultSmokeChecks(store: store, paths: paths, environment: checkBaseEnvironment)
+        // The engine's ceiling (`profile`) reaches every main smoke, release build and preview as it reaches checks (B2),
+        // whichever runners the host injected.
+        var smokes = smokeChecks ?? Orchestrator.defaultSmokeChecks(store: store, paths: paths, environment: checkBaseEnvironment)
+        smokes.ceiling = profile
         self.smokeChecks = smokes
         let releaseDeps = releaseDeps ?? Orchestrator.defaultReleaseDependencies(store: store, paths: paths)
         let executor = ReleaseExecutor(
-            store: store, paths: paths, sandbox: releaseDeps.sandbox, unsandboxed: releaseDeps.unsandboxed, vault: vault, http: releaseDeps.http,
+            store: store, paths: paths, sandbox: releaseDeps.sandbox, unsandboxed: releaseDeps.unsandboxed, vault: vault, helper: releaseDeps.helper ?? helperClient,
             smoke: Orchestrator.smokeEntry(store: store, checks: smokes, slots: slots, blocking: engineBlocking, clock: clock,
                                            engineId: engineId),
             adapters: releaseDeps.adapters, sleep: releaseDeps.sleep, clock: clock, blocking: engineBlocking,
-            environment: releaseDeps.environment ?? checkBaseEnvironment)
+            environment: releaseDeps.environment ?? checkBaseEnvironment, ceiling: profile, smokeBudget: releaseDeps.smokeBudget)
         self.releaseExecutor = executor
         // Previews (Plan L): the platform sandbox with the checks' baseline by default (`defaultPreviewDependencies`).
-        let previewDeps = previewDeps ?? Orchestrator.defaultPreviewDependencies(store: store, paths: paths)
+        let previewDeps = previewDeps ?? Orchestrator.defaultPreviewDependencies(store: store, paths: paths, helper: helperClient)
         let previews = PreviewRunner(store: store, paths: paths, deps: previewDeps,
                                      sandboxLayout: { SandboxLayout(paths: paths, company: $0, agentHandle: "preview") },
                                      timeouts: PreviewTimeouts(), memory: { memory.current != .normal }, clock: clock,
-                                     blocking: engineBlocking, environment: checkBaseEnvironment, adapters: previewDeps.adapters)
+                                     blocking: engineBlocking, environment: checkBaseEnvironment, ceiling: profile, adapters: previewDeps.adapters)
         self.previewRunner = previews
         // Checks run sandboxed by default (`SandboxedCheckRunner`; Seatbelt on macOS, fail closed elsewhere).
         let checkRunner = checkRunner ?? Orchestrator.defaultCheckRunner(store: store, paths: paths, ceiling: profile)
@@ -287,14 +360,20 @@ public actor Orchestrator {
         self.mcpExecutable = mcpExecutable; self.profileCeiling = profile; self.clock = clock
         self.mcpEnvironment = mcpEnvironment
         self.sandboxEnvironment = sandboxEnvironment
-        self.memory = memory; self.connectivity = connectivity; self.disk = disk; self.exec = exec
+        self.memory = memory; self.connectivity = connectivity; self.disk = disk
+        // S7c fix round 1 (M1): the engine's own `claude --version` / `--help` (the periodic check, the doctor) carry the owner's
+        // hold, read at each run (a failed read holds).
+        self.exec = exec ?? { [store] executable, arguments in
+            try await Doctor.exec(holdClaudeUpdates: store.holdClaudeUpdatesForSpawn())(executable, arguments)
+        }
         self.claudePath = claudePath
         // The real CLI is always gated; a fake runner only when the host asks for it.
         self.sandboxCanary = sandboxCanary ?? (runner is ClaudeProcessRunner
             ? SandboxCanaryGate(canary: SandboxCanary(environment: sandboxEnvironment,
                                                       sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
                                                       hookExecutable: mcpExecutable,
-                                                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)),
+                                                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
+                                                      cleanup: .live, holdClaudeUpdates: { store.holdClaudeUpdatesForSpawn() }),
                                 runner: runner, claudePath: claudePath)
             : nil)
         self.checkRunner = checkRunner
@@ -319,6 +398,8 @@ public actor Orchestrator {
         try await EngineGitGuard.$engine.withValue(engineId) {
             // Raise the descriptor limit so the egress proxies' pooled sockets cannot starve the engine's own files (A-I2).
             if let raised = FileLimit.raise() { log("file descriptor limit: \(raised)") }
+            log("tools: \(Doctor.toolPathsItem(tools).detail)")
+            log("helper: \(Doctor.helperItem(helperBinary).detail)")
             // The first load of the secrets, in a Blocking body (vault reads may block; never on the actor).
             let (store, vault) = (self.store, self.vault)
             let failure: String? = await blocking.run {
@@ -332,17 +413,32 @@ public actor Orchestrator {
             let paths = self.paths
             let workspaces = try store.companies().map(\.workspacePath)
             try await blocking.tryRun { try DataHomeGuard.validate(paths: paths, workspacePaths: workspaces) }
+            // Plan S step 0: neither the workspaces folder nor the data home is (in, or holds) a source tree it does not manage.
+            try await blocking.tryRun { try SourceTreeGuard.validate(paths: paths, workspacePaths: workspaces) }
+            // Fix round 1: a checkout below the workspaces folder no company uses is reported, never refused or touched.
+            for warning in await blocking.run({ SourceTreeGuard.warnings(workspaces: paths.workspaces, managed: workspaces) }) {
+                log("workspaces: \(warning)")
+            }
             // One that cannot be made private (a link, a file) is logged, never followed; the owner sees it in the log.
             if let problem = await blocking.run({ () -> String? in
                 do { try DataHomeGuard.lockDown(paths: paths); return nil } catch { return "\(error)" }
             }) { log("data home: \(problem)") }
-            // What an interrupted sandbox canary left (a crash mid-run): its throwaway company, tokens and run files (M6). Only
-            // with a gate: without one no canary of this engine ever ran.
-            if sandboxCanary != nil {
+            // Plan S Task S8 (spec §6.4.5 step 10): helper call dirs an earlier engine left (older than an hour), and every
+            // quarantined one, go by descriptor.
+            for problem in await blocking.run({ HelperClient.removeStaleCallDirs(home: paths.home) }) { log("helper call dirs: \(problem)") }
+            // What an interrupted sandbox canary left (a crash mid-run): its throwaway company, tokens and run files, and (S7b
+            // fix round 1, M6) its `dev.brahma.canary.*` jobs, plist and preference through the canary's cleanup transport.
+            // Only with a gate: without one no canary of this engine ever ran.
+            if let sandboxCanary {
                 let userHome = sandboxEnvironment.userHome
-                for removed in await blocking.run({ SandboxCanary.sweepStale(paths: paths, userHome: userHome) }) {
+                // S7b fix round 2 (M-a): the gate's canary is the `SandboxCanary` (the gate itself never is one).
+                let cleanup = (sandboxCanary.canary as? SandboxCanary)?.cleanup
+                for removed in await blocking.run({ SandboxCanary.sweepStale(paths: paths, userHome: userHome, cleanup: cleanup) }) {
                     log("removed a stale sandbox canary leftover: \(removed)")
                 }
+                // Plan S Task S7c (B14): the canary runs by itself for the shapes the running sandboxed companies use, before
+                // any agent asks (nothing under the owner's stop).
+                await canaryPrewarm()
             }
             // The shell prefix's backstop: only an unsandboxed process can read it (the sandbox denies the data home).
             if let sentinel = await blocking.run({ () -> String? in
@@ -411,6 +507,31 @@ public actor Orchestrator {
             try SystemTimers.ensure(store: store, now: now, digestTime: store.ownerPrefs().digestHourMinute)
             ensuredTimerCompanies = Set(try store.companies().map(\.id))
             startWALShipping()
+            // Plan S Task S10a: requests an earlier engine left are answered `unavailable`, then the pump starts.
+            attempt { _ = try store.sweepStaleEngineRequests(now: now) }
+            startRequestPump()
+        }
+    }
+
+    /// Plan S Task S10a: starts the engine-request pump (once). Each pass that finds a pending request serves the waiting ones
+    /// in a Blocking body (the store's helper; outside every turn's sandbox), at most `HelperPool.capacity` at a time.
+    /// One tick of the request pump: `serveEngineRequests` (its deletes and sweep run whether or not a request waits).
+    /// The failure's text, or nil.
+    nonisolated static func engineRequestTick(_ store: Store, now: Date = Store.now()) -> String? {
+        do { try store.serveEngineRequests(now: now); return nil } catch { return "\(error)" }
+    }
+
+    func startRequestPump() {
+        guard requestPump == nil else { return }
+        let (store, blocking) = (self.store, self.blocking)
+        requestPump = Task.detached { [self] in   // scope-escape: the engine's request pump, cancelled at shutdown
+            while !Task.isCancelled {
+                // Every tick (S10a re-review): the old and future-dated rows go and stale work is swept even with nothing
+                // pending; then whatever is pending is served.
+                let failure: String? = await blocking.run { Self.engineRequestTick(store) }
+                if let failure { log("engine requests failed: \(failure)") }
+                do { try await Task.sleep(for: Self.engineRequestInterval) } catch { break }
+            }
         }
     }
 
@@ -587,6 +708,7 @@ public actor Orchestrator {
         add("push", pushTask)
         add("stop observers", stopObserverTask)
         add("preview pass", previewTask)
+        add("engine requests", requestPump)
         steps.append(EngineShutdown.Step(name: "previews") { [previewRunner] in await previewRunner.stopAll() })
         steps.append(EngineShutdown.Step(name: "turn children") { [runner] in await runner.waitForChildren() })
         if let gateway = engineGateway { steps.append(EngineShutdown.Step(name: "model gateway") { await gateway.stop() }) }
@@ -900,6 +1022,8 @@ public actor Orchestrator {
         let mergingHolders = (try? store.agentsLockedOutByMerges()) ?? []
         // Agents waiting for a sandbox canary get no slot (I1): otherwise they would win fair share every tick and be dropped
         // at launch, starving the Workspace and Full companies. From memory, no I/O.
+        // Plan S Task S7c: every `canaryWatchSeconds` the canary keys are computed again; a changed key runs before anyone asks.
+        canaryWatch()
         let canaryHeldIds = canaryTick(ready: ready, companies: byId)
         // Plan X1 Task 13 (Rulings 15, 68): the capability probe pass, right after the canary pass and before the candidates.
         modelProbeTick(now: now, held: held, taintUnknown: taintUnknown, taintHeld: taintHeld)
@@ -1009,7 +1133,7 @@ public actor Orchestrator {
         let vault = Vault(paths: paths, companyId: companyId, content: ContentVault(paths: paths))
         let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
         return SandboxedUnzipReader(runner: Orchestrator.ownerSandboxRunner(store: store, paths: paths), scratch: { try vault.makeTempDir() },
-                                    pdfHelper: SandboxedPDFReader.locate(executable: executable))
+                                    pdfHelper: SandboxedPDFReader.locate(executable: executable), helper: store.helper)   // S12: Office text
     }
 
     private func logPressure(_ level: MemoryPressure, now: Date) {
@@ -1155,6 +1279,18 @@ public actor Orchestrator {
             var sent = agent
             // The company's profile for this role, under the engine's ceiling.
             let profile = turnProfile(agent: agent, company: company)
+            // Plan S Task S7c (B17): the owner's hold on claude updates, read once for this turn's `claude` (its build gate and
+            // its Ultra probe use this value too, M4). A hold that cannot be read refuses the turn (S7c fix round 1, M2).
+            let holdClaudeUpdates: Bool
+            do { holdClaudeUpdates = try store.holdClaudeUpdates() } catch {
+                throw SandboxRefusal(reason: "the owner's hold on claude updates could not be read (\(error)); the turn did not start")
+            }
+            // Plan S Task S7c (B17), before anything of the turn is consumed or created and before any `claude` of it starts
+            // (S7c fix round 2, m2: Ultra's control probe below): under the owner's hold on claude updates a Workspace or Full
+            // turn never runs on a CLI build without a canary pass (a sandboxed turn's key carries the build already).
+            if profile != .sandboxed, let buildGate = sandboxCanary {
+                try await requireBuildTested(gate: buildGate, agent: agent, company: company, held: holdClaudeUpdates)
+            }
             var sandboxed: SandboxedTurn?
             // The system prompt is byte-stable per agent and role: the roster, items and times ride in the orientation.
             var systemPrompt = RolePrompt.render(agent: agent, company: company, template: template, sandboxed: profile == .sandboxed)
@@ -1374,7 +1510,7 @@ public actor Orchestrator {
             // Task 14u: the item's approved Ultra run is admitted (eligible, every hard gate, a fresh get_usage) or refused.
             let ultra = await ultraPreflight(kind: review != nil ? .review : audit != nil ? .audit : kind, itemBudget: review == nil && itemBudget,
                                              facts: facts, inputs: inputs, agent: agent, company: company, profile: profile,
-                                             relayedTaint: ctx?.relayedTaint != nil)
+                                             relayedTaint: ctx?.relayedTaint != nil, holdClaudeUpdates: holdClaudeUpdates)
             if showTurn { inputs.showDirectRefsOnly = showRequests.allSatisfy { store.showCandidatesAreDirect($0, company: company) } }
             inputs.ultraTrigger = ultra.trigger
             inputs.ultra = ultra.plan?.admission
@@ -1453,6 +1589,7 @@ public actor Orchestrator {
                     environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,
                                   "BRAHMA_WORKSPACES": paths.workspaces.path])
                 request.kind = review != nil ? .review : audit != nil ? .audit : kind
+                request.holdClaudeUpdates = holdClaudeUpdates
                 request.mounts = mounts.map(\.url)
                 request.planDirectory = planDirectory
                 request.mode = mode
@@ -1642,7 +1779,7 @@ public actor Orchestrator {
             try store.setTurnMode(turnId: turn.id, decision: mode)
             var request = try turnRequest(
                 mcpConfigPath: try MCPConfig.write(paths: paths, executable: mcpExecutable, agent: agent, turnToken: turnToken,
-                                                   reviewItem: review?.item.key, audit: audit != nil,
+                                                   git: engineGit, reviewItem: review?.item.key, audit: audit != nil,
                                                    environment: mcpEnvironment))
             // The test keys the holder took with `use_secret` (Task 4-wire): only a work turn on the leased item, applied by the
             // runner after `ChildEnvironment`'s drop step; a plan, review, audit or notice turn gets none. Read after the sandbox
@@ -1869,7 +2006,8 @@ public actor Orchestrator {
                 if agent.consecutiveFailures == 0 {
                     attempt {
                         try EngineAlerts.raise(store: store, text: "@\(agent.name)'s turns do not start: \(notLaunched.reason). Set an "
-                                               + "allowed model (haiku, sonnet, opus or auto).", now: now, reason: "model-pin")
+                                               + "allowed model (haiku, sonnet, opus or auto).", now: now, reason: "model-pin",
+                                               scope: .company(agent.companyId))
                     }
                 }
                 end = .failed(notLaunched.reason)
@@ -2146,10 +2284,11 @@ public actor Orchestrator {
             _ = await blocking.run { capture.capture(turn: turn, sessionId: sessionId, store: store, now: ended) }
         }
         if let why = abortReason {
+            // The hold first, on its own (S4 fix round 1, M9): an alert that throws never skips it.
+            attempt { try store.holdForDoctor(agentId: agent.id, reason: why, now: now) }
             attempt {
                 try EngineAlerts.raise(store: store, text: "A turn of @\(agent.name) was stopped at start: \(why). Its next turn "
-                                       + "waits until `brahma doctor` passes again.", now: now, reason: "init")
-                try store.holdForDoctor(agentId: agent.id, reason: why, now: now)
+                                       + "waits until `brahma doctor` passes again.", now: now, reason: "init", scope: .allCompanies(.cli))
             }
         } else if let r = result, let sentRequest {
             auditResult(r, request: sentRequest, initModel: initModel, agent: agent, turn: turn, now: now)
@@ -2174,7 +2313,7 @@ public actor Orchestrator {
                     text: "@\(agent.name)'s last \(Self.maxUnrecordedTurns) turns were stopped before they ran: the engine could not "
                         + "record their process (its start time could not be read, or the record could not be written). It keeps "
                         + "retrying every \(Int(EngineHealth.infraCooldown)) s. If this goes on, relaunch Brahma.",
-                    now: now, reason: Self.unrecordedTurnReason, companyId: agent.companyId)
+                    now: now, reason: Self.unrecordedTurnReason, scope: .company(agent.companyId))
             }
         }
         let outcome = end.outcome
@@ -2294,7 +2433,7 @@ public actor Orchestrator {
     func alertUnwrittenHold(_ hold: TaintHold, now: Date) -> Bool {
         do {
             try EngineAlerts.raise(store: store, text: Store.taintHoldText + " " + Self.taintHoldUnwrittenNote, now: now,
-                                   reason: Store.taintHoldReason(hold.companyId), companyId: hold.companyId)
+                                   reason: Store.taintHoldReason(hold.companyId), scope: .company(hold.companyId))
             return true
         } catch {
             log("the alert for the taint hold of turn \(hold.turnId) could not be raised either (\(error)); retried next tick")
@@ -2332,7 +2471,8 @@ public actor Orchestrator {
             log("the taint holds could not be read (\(error)); no turn, merge or release starts this tick")
             // M-1: one alert per outage (its DMs and activity lines once), not one per tick.
             if !taintHoldsUnreadableAlerted,
-               (try? EngineAlerts.raise(store: store, text: Self.taintHoldsUnreadableText, now: now, reason: Self.taintHoldsUnreadableReason)) != nil {
+               (try? EngineAlerts.raise(store: store, text: Self.taintHoldsUnreadableText, now: now, reason: Self.taintHoldsUnreadableReason,
+                                        scope: .allCompanies(.taintHolds))) != nil {
                 taintHoldsUnreadableAlerted = true
             }
         }
@@ -2662,5 +2802,26 @@ extension Store {
             }
             return infraClass
         }
+    }
+}
+
+extension Orchestrator {
+    /// Plan S Task S8 (spec §6.4.2): the helper is the sibling of `executable` (the engine's own), checked against the same
+    /// forbidden roots as the tools (the data home, the workspaces directory, every company workspace); without the company
+    /// list nothing can be checked, so it is unavailable (fail closed). S10: also the owner CLI's (`openStore`), so its
+    /// worktree status checks and diffs run in the helper too.
+    public static func liveHelper(store: Store, paths: BrahmaPaths, executable: String, companyWorkspaces: [String]?, tools: ToolPaths?,
+                                  log: @escaping @Sendable (String) -> Void) -> (Decision<URL>, HelperClient) {
+        let helperBinary: Decision<URL> = companyWorkspaces.map { workspaces in
+            HelperBinary.verifySibling(of: executable, forbiddenRoots: [paths.home, paths.workspaces]
+                                       + workspaces.map { URL(fileURLWithPath: $0, isDirectory: true) },
+                                       protected: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)().protected)
+        } ?? .deny("the company list could not be read, so the helper's place cannot be checked")
+        let client = HelperClient.live(binary: helperBinary, tools: tools, home: paths.home,
+                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
+                                       groups: ChildGroups(dir: ChildGroups.directory(runDir: paths.runDir), kind: "helper"),
+                                       gate: { [store] op in HelperGate.decide(op, stopped: Result { try store.engineStopped() != nil }) },
+                                       log: log)
+        return (helperBinary, client)
     }
 }

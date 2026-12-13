@@ -20,6 +20,12 @@ public enum ChangesLimits {
     /// run over 6 lines). Every reading of the changes path (the live stream, the board, comments, a show's `at` hash) uses it,
     /// so one patch hash means one patch.
     public static let contextLines = 10
+    /// B10 (Plan S Task S10, spec §8): the live diff's cadence follows its measured cost, `measured × 4`, at least
+    /// `refreshInterval` (2 s) and at most `maxAdaptiveInterval` (10 s), so a large worktree's diff is not recomputed back to back.
+    public static let maxAdaptiveInterval: Duration = .seconds(10)
+    public static func adaptiveInterval(measured: Duration, floor: Duration = refreshInterval) -> Duration {
+        max(floor, min(measured * 4, maxAdaptiveInterval))
+    }
 }
 
 /// What a changes view compares (design: Codex-style live diffs). `main` is the live worktree against the merge base with
@@ -173,7 +179,7 @@ extension Store {
     public func changesSnapshot(companyId: String, key: String, compare: CompareMode, reader: Reader,
                                 knownValues: [(name: String, value: String)], now: Date) throws -> ChangesSnapshot {
         try checkChangesAccess(companyId: companyId, key: key, compare: compare, reader: reader)
-        let raw = try changesRaw(companyId: companyId, key: key, compare: compare)
+        let raw = try changesRaw(companyId: companyId, key: key, compare: compare, caller: reader)
         return Self.finishChanges(raw, knownValues: knownValues, now: now)
     }
 
@@ -248,7 +254,8 @@ extension Store {
     /// `SafeGit.worktreeDiff` on a temp index (the agent's own `.git`/index is never read or written); committed pairs
     /// through `SafeGit.diff`. Binary and over-cap files get a summary and no hunks; a file's hunks are cut at
     /// `ChangesLimits.maxFileHunkLines`.
-    func changesRaw(companyId: String, key: String, compare: CompareMode) throws -> RawChanges {
+    /// `caller`: who the raw changes are for (Ruling S10-R3: an unheld item's live diff is the owner's alone).
+    func changesRaw(companyId: String, key: String, compare: CompareMode, caller: Reader) throws -> RawChanges {
         guard let company = try company(id: companyId),
               let item = try writer.read({ db in try RefAccess.item(db, companyId, key) }) else { throw WorkError.notFound(Self.refUnavailable) }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
@@ -283,12 +290,10 @@ extension Store {
                 (patch, files, truncated) = Self.assemble(parsed, files: files, truncated: truncated, bytes: sizes,
                                                            oldSize: { path in try? git.blobSize(rev: base, path: path) })
             } else {
-                let fs = try SafeFS(workspace: workspace, ownHandle: nil)
-                let temp = try refTempDirectory()
-                defer { try? FileManager.default.removeItem(at: temp) }
-                let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
-                let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs,
-                                                patchSkipOver: ChangesLimits.maxFileBytes, context: ChangesLimits.contextLines)
+                // Plan S Task S10: the diff is the helper's (its sizes and times are `lstat`s in the helper).
+                let diff = try worktreeDiffBlocking(companyId: item.companyId, key: item.key, against: base,
+                                                    patchSkipOver: ChangesLimits.maxFileBytes, context: ChangesLimits.contextLines,
+                                                    caller: caller)
                 let parsed = ChangesPatch.parse(diff.patch)
                 let binaryByParse = Set(parsed.filter(\.binary).map(\.path))
                 let skipped = Set(diff.skipped)
@@ -301,10 +306,10 @@ extension Store {
                 }
                 (patch, files, truncated) = Self.assemble(parsed, files: files, truncated: diff.truncated, bytes: sizes,
                                                            oldSize: { path in try? git.blobSize(rev: base, path: path) })
-                // The newest edit among the changed files that are present, by the descriptor SafeFS checked.
-                for f in files where f.status != "D" && !f.path.hasSuffix("/") {
-                    guard let file = try? fs.open(f.path, inWorktree: item.key, maxBytes: SafeGit.maxBinaryBytes) else { continue }
-                    if lastEdit.map({ file.modifiedAt > $0 }) ?? true { lastEdit = file.modifiedAt }
+                // The newest edit among the changed files that are present (their times from the helper's `lstat`).
+                for f in diff.files where f.status != "D" {
+                    guard let mtime = f.mtime else { continue }
+                    if lastEdit.map({ mtime > $0 }) ?? true { lastEdit = mtime }
                 }
             }
         } catch let e as WorkError {

@@ -51,23 +51,25 @@ public enum ArtifactMessages {
     static func missing(_ path: String) -> String { "nothing to publish at \(ReviewDigest.flat(path, max: 200))" }
 }
 
-/// Test seams of `Store.publishArtifact`: right after the source was resolved (before anything is opened), and after each
-/// chunk copied (with the bytes counted so far).
+/// Test seams of `Store.publishArtifact`: right after the source was resolved (before the helper is called).
 struct ArtifactPublishHooks {
     var afterResolve: (() -> Void)?
-    var duringCopy: ((Int64) -> Void)?
+    /// Plan S Task S11: given the staged copy's digest (`StagedArtifactDigest`; nil when it could not be read), an artifact
+    /// already published for the same request in this turn, which is returned instead (the staged copy goes, nothing is
+    /// recorded). The engine's per-turn dedupe.
+    var existing: ((String?) throws -> Artifact?)?
 
-    init(afterResolve: (() -> Void)? = nil, duringCopy: ((Int64) -> Void)? = nil) {
-        self.afterResolve = afterResolve; self.duringCopy = duringCopy
+    init(afterResolve: (() -> Void)? = nil) {
+        self.afterResolve = afterResolve
     }
 }
 
 extension Store {
-    /// Bytes an artifact archive may claim uncompressed (zip containers: xlsx, docx, pptx, key, pages, numbers, usdz).
-    static let artifactArchiveUncompressed: Int64 = 2 << 30
-    /// Directory entries a folder walk visits, and how deep it goes, before the folder is refused whole.
+    /// Directory entries the staged copy's digest visits, and how deep it goes (`StagedArtifactDigest`).
     static let artifactWalkEntries = 10_000
     static let artifactWalkDepth = 32
+    /// The most of a .gltf the helper reads to find its siblings (the app's in-process glTF cap, `RendererCaps`).
+    static let maxGLTFJSONBytes = StageCopyOp.maxGLTFJSONBytes
 
     // MARK: Publish
 
@@ -76,13 +78,13 @@ extension Store {
     /// - Who: the owner, or an agent of this company whose role has `publish_artifact` (`not in your company` otherwise), at
     ///   most `ArtifactPolicy.publishesPerHour` per agent per rolling hour. `itemKey` must name an item of this company.
     /// - Where: `sourcePath` (relative to `baseDirectory`) is resolved with `realpath`, and must lie inside the resolved
-    ///   workspace, outside `.git` and outside `.brahma/` except the caller's own leased worktree.
-    /// - How: every directory from the workspace down is opened relative to the one before with `O_NOFOLLOW` (so a part
-    ///   swapped for a link after the check is never followed), the file itself with `O_NOFOLLOW | O_NONBLOCK`; `fstat` must
-    ///   show a regular file with one link that this user owns (`EngineFiles.copyProblem`). The copy is read from that
-    ///   descriptor and counted while it is copied: it stops as soon as a cap is passed. The copy's first bytes must match its
-    ///   extension, and a zip container's directory must pass `ArchiveRatio.stats`. A folder needs `index.html` and may hold no
-    ///   link; a glTF file brings only the bare-name siblings it names.
+    ///   workspace, outside `.git` and outside `.brahma/` except the caller's own leased worktree. The source is then a
+    ///   verified `Place` (a file, a folder, or a .gltf's folder) inside the publisher's helper reach.
+    /// - How (Plan S Task S11): the helper's `stageCopy` makes the copy under its call dir with 4a's rules (no link followed,
+    ///   regular single-link files, the per-kind and folder caps and the quota counted while copying, the sniff, the zip
+    ///   ratio, `index.html`, glTF bare-name siblings). The engine never opens the agent's file for its bytes: it re-checks
+    ///   the quiescent copy (`recheckStaged`: names, kinds, caps, regular, one link, size and SHA-256 as listed, the first
+    ///   bytes against each extension) as it streams it into a fresh staging folder of its artifacts folder.
     /// - Then, in one transaction: the rate and the company quota, the number, the copy moved into place, the row, its
     ///   memory doc (`MemorySource.artifact`, company access) and the activity line. Any refusal leaves nothing behind.
     public func publishArtifact(companyId: String, by sender: Sender, sourcePath: String, title: String, itemKey: String?,
@@ -132,58 +134,36 @@ extension Store {
             return c
         }
 
-        // Where: resolved, confined, then opened without following anything.
+        // Where: resolved and confined, then the source a verified place of the publisher's reach.
         let workspace = URL(fileURLWithPath: caller.company.workspacePath, isDirectory: true)
         let source = try Self.resolveArtifactSource(sourcePath, base: baseDirectory, workspace: workspace,
                                                     ownWorktreeKey: caller.worktreeKey)
         hooks.afterResolve?()
-        let rootFd = open(source.root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard rootFd >= 0 else { throw WorkError.invalid("the company workspace can't be opened") }
-        defer { closeFD(rootFd) }
-        let opened = try Self.openArtifactSource(rootFd, source.parts, shown: sourcePath)
-        defer {
-            closeFD(opened.fd)
-            if opened.parent != rootFd { closeFD(opened.parent) }
-        }
-        if let here = Self.currentPath(of: opened.fd), here.lowercased() != source.resolved.lowercased() {
-            throw WorkError.conflict(ArtifactMessages.moved)
-        }
-        var st = stat()
-        guard fstat(opened.fd, &st) == 0 else { throw WorkError.invalid(ArtifactMessages.notRegular) }
-        // The quota, before a byte is copied (checked again, with the bytes copied, when the artifact is recorded).
+        // The quota, before anything is copied (the helper counts each file against what is left; checked again, with the
+        // bytes copied, when the artifact is recorded).
         let usedBefore = try artifactBytes(companyId: companyId)
-        let pending = st.st_mode & S_IFMT == S_IFREG ? Int64(st.st_size) : 0
-        if usedBefore + pending > ArtifactPolicy.companyQuotaBytes || usedBefore >= ArtifactPolicy.companyQuotaBytes {
-            throw WorkError.conflict(ArtifactMessages.quota(usedBytes: usedBefore))
+        if usedBefore >= ArtifactPolicy.companyQuotaBytes { throw WorkError.conflict(ArtifactMessages.quota(usedBytes: usedBefore)) }
+        let call = try stageCall(source: source, shown: sourcePath, companyId: companyId,
+                                 agent: caller.isAgent ? (caller.id, caller.worktreeKey) : nil,
+                                 neutralName: caller.taint != nil, remaining: ArtifactPolicy.companyQuotaBytes - usedBefore)
+        let reply: HelperReply<StageCopyResult>
+        do throws(HelperError) {
+            reply = try helper.runBlocking(.stageCopy, args: call.args, principals: call.principals, places: call.places, network: .none)
+        } catch {
+            throw Self.stageError(error, shown: sourcePath, usedBefore: usedBefore)
         }
-        let quota = ArtifactBudget.Quota(used: usedBefore)
+        defer { reply.finish() }
 
-        // The copy, made in a fresh staging folder of the engine's artifacts folder.
-        let artifactsFd: Int32
-        do { artifactsFd = try EngineFiles.openDirectory(workspace: workspace, ".brahma/artifacts") } catch let e as UnsafeEngineFile {
-            throw WorkError.invalid("the artifacts folder is unsafe: \(e.problem)")
-        }
-        defer { closeFD(artifactsFd) }
-        let shownDir = workspace.appending(path: ".brahma/artifacts").path
-        Self.sweepStaleStaging(artifactsFd, shownDir: shownDir, now: Date())
-        let staging = "\(Self.stagingPrefix)\(UUID().uuidString)"
-        guard mkdirat(artifactsFd, staging, 0o755) == 0 else { throw WorkError.invalid("the artifact could not be stored") }
+        // The copy, re-checked as it is streamed into a fresh staging folder of the engine's artifacts folder.
+        let staging = try ArtifactStaging.make(workspace: workspace)
+        defer { staging.closeAll() }
         var placed: String?
         do {
-            let stagingFd = openat(artifactsFd, staging, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard stagingFd >= 0 else { throw WorkError.invalid("the artifact could not be stored") }
-            defer { closeFD(stagingFd) }
-            let copied: CopiedArtifact
-            switch st.st_mode & S_IFMT {
-            case S_IFREG:
-                copied = try Self.copyArtifactFile(fd: opened.fd, st: st, name: source.parts.last ?? "", parentFd: opened.parent,
-                                                   into: stagingFd, neutralName: caller.taint != nil, quota: quota, hooks: hooks)
-            case S_IFDIR:
-                copied = try Self.copyArtifactFolder(fd: opened.fd, into: stagingFd, quota: quota, hooks: hooks)
-            default:
-                throw WorkError.invalid(ArtifactMessages.notRegular)
+            let copied = try Self.recheckStaged(reply, args: call.args, into: staging.fd)
+            if let existing = hooks.existing, let earlier = try existing(StagedArtifactDigest.of(directory: staging.fd)) {
+                try staging.remove(staging.name)
+                return earlier
             }
-
             // A tainted session's words name nothing an agent's prompt shows (the digest's path).
             let slug = caller.taint != nil ? "artifact" : String(Store.slug(for: cleanTitle).prefix(60))
             return try writer.write { db in
@@ -195,14 +175,7 @@ extension Store {
                 }
                 let number = try Self.nextArtifactNumber(db, companyId: companyId)
                 let folder = "\(number)-\(slug.isEmpty ? "artifact" : slug)"
-                // A leftover of an earlier crash under the new name is the engine's own: it goes.
-                var existing = stat()
-                if fstatat(artifactsFd, folder, &existing, AT_SYMLINK_NOFOLLOW) == 0 {
-                    try EngineFiles.removeEntry(dfd: artifactsFd, name: folder, shown: shownDir + "/" + folder)
-                }
-                guard renameat(artifactsFd, staging, artifactsFd, folder) == 0 else {
-                    throw WorkError.invalid("the artifact could not be stored")
-                }
+                try staging.place(as: folder)
                 placed = folder
                 let artifact = Artifact(id: UUID().uuidString, companyId: companyId, number: number, title: cleanTitle, kind: copied.kind,
                                         storedPath: ".brahma/artifacts/\(folder)", entryFile: copied.entryFile,
@@ -223,8 +196,8 @@ extension Store {
                 return artifact
             }
         } catch {
-            if let placed { try? EngineFiles.removeEntry(dfd: artifactsFd, name: placed, shown: shownDir + "/" + placed) }
-            try? EngineFiles.removeEntry(dfd: artifactsFd, name: staging, shown: shownDir + "/" + staging)
+            if let placed { try? staging.remove(placed) }
+            try? staging.remove(staging.name)
             throw error
         }
     }
@@ -280,27 +253,6 @@ extension Store {
 
     // MARK: Rules
 
-    static let stagingPrefix = ".staging-"
-    /// The most of a .gltf the engine reads to find its siblings (the app's in-process glTF cap, `RendererCaps`).
-    static let maxGLTFJSONBytes = 20_971_520
-    /// A staging folder older than this was left by a publish that never finished (the engine stopped mid-copy).
-    static let staleStaging: TimeInterval = 3600
-
-    /// Removes, by descriptor, the staging folders a publish that never finished left behind.
-    static func sweepStaleStaging(_ artifactsFd: Int32, shownDir: String, now: Date) {
-        for name in DirectoryListing.names(fd: artifactsFd, limit: 10_000) ?? [] where name.hasPrefix(stagingPrefix) {
-            var st = stat()
-            guard fstatat(artifactsFd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
-            #if canImport(Darwin)
-            let modified = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
-            #else
-            let modified = Date(timeIntervalSince1970: TimeInterval(st.st_mtim.tv_sec))
-            #endif
-            guard now.timeIntervalSince(modified) > staleStaging else { continue }
-            try? EngineFiles.removeEntry(dfd: artifactsFd, name: name, shown: shownDir + "/" + name)
-        }
-    }
-
     /// One line, trimmed, 1…`ArtifactPolicy.titleMax` characters.
     static func artifactTitle(_ raw: String) throws -> String {
         let flat = Store.flattened(raw).trimmingCharacters(in: .whitespaces)
@@ -351,285 +303,166 @@ extension Store {
         }
         return ArtifactSource(root: root, resolved: resolved, parts: parts)
     }
+}
 
-    /// Each directory of `parts` opened relative to the one before with `O_NOFOLLOW | O_DIRECTORY`, then the last part with
-    /// `O_NOFOLLOW | O_NONBLOCK` (a FIFO opens at once and is refused by its type). Returns the last part's descriptor and its
-    /// directory's (which is `rootFd` for a part directly in the workspace).
-    static func openArtifactSource(_ rootFd: Int32, _ parts: [String], shown: String) throws -> (parent: Int32, fd: Int32) {
-        guard !parts.isEmpty else { throw WorkError.forbidden(ArtifactMessages.engineFolder) }
-        var dir = rootFd
-        for (i, part) in parts.enumerated() {
-            let last = i == parts.count - 1
-            let flags = last ? (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            let next = openat(dir, part, flags)
-            if next < 0 {
-                let err = errno
-                if dir != rootFd { closeFD(dir) }
-                if err == ENOENT { throw WorkError.notFound(ArtifactMessages.missing(shown)) }
-                throw WorkError.invalid(ArtifactMessages.notRegular)
-            }
-            if last { return (dir, next) }
-            if dir != rootFd { closeFD(dir) }
-            dir = next
-        }
-        throw WorkError.invalid(ArtifactMessages.notRegular)
+// MARK: The helper's copy (Plan S Task S11)
+
+/// What the engine verified of a staged copy (`Store.recheckStaged`): the artifact's kind, its entry file and its bytes.
+struct VerifiedStagedCopy: Equatable {
+    var kind: ArtifactKind
+    var entryFile: String
+    var bytes: Int64
+}
+
+extension Store {
+    struct StageCall {
+        let args: StageCopyArgs
+        let principals: PrincipalSet
+        let places: HelperTargets
     }
 
-    static func realPath(_ path: String) -> String? {
-        guard let p = realpath(path, nil) else { return nil }
-        defer { free(p) }
-        return String(cString: p)
-    }
-
-    /// Where the descriptor's file is now (nil where the platform can't say).
-    static func currentPath(of fd: Int32) -> String? {
-        #if canImport(Darwin)
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
-        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        #else
-        return try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\(fd)")
-        #endif
-    }
-
-    // MARK: Copying
-
-    struct CopiedArtifact { var kind: ArtifactKind; var entryFile: String; var bytes: Int64 }
-
-    /// What is left of a folder's (or a glTF set's) caps.
-    struct ArtifactBudget {
-        /// What the company's artifacts already hold: a set is refused before a file would take it past the quota.
-        struct Quota { var used: Int64 }
-
-        var files = 0
-        var bytes: Int64 = 0
-        var quota: Quota?
-        mutating func take(file size: Int64) throws {
-            files += 1
-            if files > ArtifactPolicy.maxFiles || bytes + size > Int64(ArtifactPolicy.maxFolderBytes) {
-                throw WorkError.invalid(ArtifactMessages.folderCap)
-            }
-            if let quota, quota.used + bytes + size > ArtifactPolicy.companyQuotaBytes {
-                throw WorkError.conflict(ArtifactMessages.quota(usedBytes: quota.used))
-            }
-        }
-        var remaining: Int64 { Int64(ArtifactPolicy.maxFolderBytes) - bytes }
-    }
-
-    /// One file at `fd`: its kind by extension (playlists and unknown kinds refused), the size cap, the counted copy, the
-    /// content checks on the copy, and for glTF the bare-name siblings it names (from `parentFd`).
-    /// `neutralName`: the copy is named `artifact.<ext>`, not from the agent's file name (a tainted publisher).
-    static func copyArtifactFile(fd: Int32, st: stat, name: String, parentFd: Int32, into dir: Int32, neutralName: Bool = false,
-                                 quota: ArtifactBudget.Quota? = nil, hooks: ArtifactPublishHooks) throws -> CopiedArtifact {
+    /// The `stageCopy` call for a resolved source: its mode (a folder; a .gltf, whose folder is the target; else a file), the
+    /// source as a verified place under the workspace (a link or a non-regular file swapped in since it was resolved is
+    /// refused here, as before), the entry name the engine chose, and the publisher's subjects (`ActionSubject.publish`) with
+    /// the reach `HelperReach.of` builds for them (an agent's holds its leased worktree).
+    func stageCall(source: ArtifactSource, shown: String, companyId: String, agent: (id: String, worktreeKey: String?)?,
+                   neutralName: Bool, remaining: Int64) throws -> StageCall {
+        let root = URL(fileURLWithPath: source.root, isDirectory: true)
+        let name = source.parts.last ?? ""
         let ext = ArtifactKind.ext(of: name)
-        if ArtifactKind.playlistExtensions.contains(ext) { throw WorkError.invalid(ArtifactMessages.playlist) }
-        guard let kind = ArtifactKind.from(ext: ext) else { throw WorkError.invalid(ArtifactMessages.unsupported(ext: ext)) }
-        if EngineFiles.copyProblem(st) != nil { throw WorkError.invalid(ArtifactMessages.notRegular) }
-        let (cap, capMessage) = fileCap(kind)
-        if Int64(st.st_size) > cap { throw WorkError.invalid(capMessage) }
-        if ext == "gltf", st.st_size > maxGLTFJSONBytes { throw WorkError.invalid(ArtifactMessages.largeGLTF) }
-        let entry = neutralName ? "artifact.\(ext)" : ResourceIntake.sanitizeName(name)
-        var total = try copyCounting(from: fd, into: dir, name: entry, cap: cap, capMessage: capMessage, hooks: hooks)
-        try checkContent(dir: dir, name: entry, kind: kind, ext: ext)
-        if ext == "gltf" {
-            var budget = ArtifactBudget(quota: quota)
-            try budget.take(file: total)
-            budget.bytes = total
-            total += try copyGLTFSiblings(gltf: entry, into: dir, from: parentFd, budget: &budget, hooks: hooks)
-        }
-        return CopiedArtifact(kind: kind, entryFile: entry, bytes: total)
-    }
-
-    /// A folder at `fd`: `index.html` at its top, no link anywhere in it, every regular file copied under the folder caps
-    /// (and its own per-file cap), its content checked when its kind is known. `.git` and `.DS_Store` are left out.
-    static func copyArtifactFolder(fd: Int32, into dir: Int32, quota: ArtifactBudget.Quota? = nil,
-                                   hooks: ArtifactPublishHooks) throws -> CopiedArtifact {
-        var index = stat()
-        guard fstatat(fd, "index.html", &index, AT_SYMLINK_NOFOLLOW) == 0, index.st_mode & S_IFMT == S_IFREG else {
-            throw WorkError.invalid(ArtifactMessages.needsIndex)
-        }
-        var budget = ArtifactBudget(quota: quota)
-        var visited = 0
-        func walk(_ src: Int32, _ dst: Int32, depth: Int) throws {
-            guard let names = DirectoryListing.names(fd: src, limit: artifactWalkEntries - visited + 1) else {
-                throw WorkError.invalid("the folder can't be read")
+        let mode: StageMode
+        let target: Place
+        do {
+            if SandboxPath.kind(source.resolved) == .directory {
+                mode = .folder
+                target = try Place.verify(URL(fileURLWithPath: source.resolved, isDirectory: true), kind: .directory, under: root)
+            } else if ext == "gltf" {
+                mode = .gltf
+                // The siblings are read from the .gltf's own folder; the .gltf itself must still be a regular file there.
+                _ = try Place.verify(URL(fileURLWithPath: source.resolved), kind: .file, under: root)
+                let folder = URL(fileURLWithPath: source.resolved).deletingLastPathComponent()
+                target = try Place.verify(folder, kind: .directory, under: root)
+            } else {
+                mode = .file
+                target = try Place.verify(URL(fileURLWithPath: source.resolved), kind: .file, under: root)
             }
-            for name in names.sorted() {
-                visited += 1
-                if visited > artifactWalkEntries { throw WorkError.invalid(ArtifactMessages.folderCap) }
-                if name == ".DS_Store" || name == ".git" { continue }
-                var est = stat()
-                guard fstatat(src, name, &est, AT_SYMLINK_NOFOLLOW) == 0 else { throw WorkError.invalid(ArtifactMessages.notRegular) }
-                switch est.st_mode & S_IFMT {
-                case S_IFLNK:
-                    throw WorkError.invalid(ArtifactMessages.folderSymlink)
-                case S_IFDIR:
-                    if depth + 1 > artifactWalkDepth { throw WorkError.invalid(ArtifactMessages.folderCap) }
-                    let child = openat(src, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                    guard child >= 0 else { throw WorkError.invalid(ArtifactMessages.notRegular) }
-                    defer { closeFD(child) }
-                    var cst = stat()
-                    guard fstat(child, &cst) == 0, FileIdentity(est).sameFile(cst) else { throw WorkError.conflict(ArtifactMessages.moved) }
-                    guard mkdirat(dst, name, 0o755) == 0 else { throw WorkError.invalid("the artifact could not be stored") }
-                    let out = openat(dst, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                    guard out >= 0 else { throw WorkError.invalid("the artifact could not be stored") }
-                    defer { closeFD(out) }
-                    try walk(child, out, depth: depth + 1)
-                case S_IFREG:
-                    let file = openat(src, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                    guard file >= 0 else { throw WorkError.invalid(ArtifactMessages.notRegular) }
-                    defer { closeFD(file) }
-                    var fst = stat()
-                    guard fstat(file, &fst) == 0, FileIdentity(est).sameFile(fst) else { throw WorkError.conflict(ArtifactMessages.moved) }
-                    let copied = try copyMember(file: file, st: fst, name: name, into: dst, budget: &budget, hooks: hooks)
-                    budget.bytes += copied
-                default:
-                    throw WorkError.invalid(ArtifactMessages.notRegular)
-                }
-            }
+        } catch let e as WorkError {
+            throw e
+        } catch {
+            throw WorkError.invalid(ArtifactMessages.notRegular)
         }
-        try walk(fd, dir, depth: 0)
-        // What was copied is what counts: `index.html` may have gone between the first look and the walk.
-        guard fstatat(dir, "index.html", &index, AT_SYMLINK_NOFOLLOW) == 0, index.st_mode & S_IFMT == S_IFREG else {
-            throw WorkError.invalid(ArtifactMessages.needsIndex)
+        let entry = mode == .folder ? "index.html" : (neutralName ? "artifact.\(ext)" : ResourceIntake.sanitizeName(name))
+        let args = StageCopyArgs(source: source.resolved, mode: mode, ext: mode == .folder ? "" : ext, entry: entry, remainingQuota: remaining)
+        let principals = PrincipalResolver(store: self, ceiling: nil).resolve(.publish(companyId: companyId, agentId: agent?.id))
+        guard let workspace = try companyWorkspace(id: companyId) else { throw WorkError.notFound("no such company") }
+        var handles: [String: String] = [:]
+        for member in principals.members {
+            guard case .agent(let a) = member, let row = try self.agent(id: a.agentId), row.companyId == companyId else { continue }
+            handles[a.agentId] = row.name
         }
-        return CopiedArtifact(kind: .html, entryFile: "index.html", bytes: budget.bytes)
+        let keys = agent?.worktreeKey.map { [$0] } ?? []
+        let reach = HelperReach.of(principals, workspace: workspace) { a in
+            handles[a.agentId].map { HelperReach.AgentLayout(handle: $0, itemKeys: keys) }
+        }
+        return StageCall(args: args, principals: principals, places: HelperTargets(targets: [target], reach: reach))
     }
 
-    /// A file inside a folder or a glTF set: regular and single-linked, not a playlist or an executable type, under its own cap
-    /// and what is left of the set's; counted while copied; its content checked when its kind is known (a file of no known kind,
-    /// such as a web font or a glTF buffer, is copied as bytes: nothing in the engine reads it).
-    static func copyMember(file: Int32, st: stat, name: String, into dir: Int32, budget: inout ArtifactBudget,
-                           hooks: ArtifactPublishHooks) throws -> Int64 {
-        if EngineFiles.copyProblem(st) != nil { throw WorkError.invalid(ArtifactMessages.notRegular) }
-        let ext = ArtifactKind.ext(of: name)
-        if ArtifactKind.playlistExtensions.contains(ext) { throw WorkError.invalid(ArtifactMessages.playlist) }
-        if ResourcePolicy.refusedExt.contains(ext) { throw WorkError.invalid(ArtifactMessages.unsupported(ext: ext)) }
-        let kind = ArtifactKind.from(ext: ext)
-        let (fileCap, fileMessage) = fileCap(kind)
-        if Int64(st.st_size) > fileCap { throw WorkError.invalid(fileMessage) }
-        try budget.take(file: Int64(st.st_size))
-        let folderLimited = budget.remaining < fileCap
-        let copied = try copyCounting(from: file, into: dir, name: name, cap: min(fileCap, budget.remaining),
-                                      capMessage: folderLimited ? ArtifactMessages.folderCap : fileMessage, hooks: hooks)
-        if let kind { try checkContent(dir: dir, name: name, kind: kind, ext: ext) }
-        return copied
+    /// A `stageCopy` failure as 4a's refusal: the helper's own refusal codes map to `ArtifactMessages`; anything else (the
+    /// helper unavailable, busy, failed, timed out, the policy) refuses the publish with the helper's reason.
+    static func stageError(_ error: HelperError, shown: String, usedBefore: Int64) -> WorkError {
+        guard case .refused(let r) = error else { return WorkError.invalid("the artifact could not be copied: \(error)") }
+        let detail = ReviewDigest.flat(r.detail, max: 100)
+        switch r.code {
+        case StageCopyOp.notRegular, StageCopyOp.unreadable: return .invalid(ArtifactMessages.notRegular)
+        case StageCopyOp.missing: return .notFound(ArtifactMessages.missing(shown))
+        case StageCopyOp.unsupported: return .invalid(ArtifactMessages.unsupported(ext: detail))
+        case StageCopyOp.playlist: return .invalid(ArtifactMessages.playlist)
+        case StageCopyOp.fileCap: return .invalid(ArtifactMessages.fileCap)
+        case StageCopyOp.videoCap: return .invalid(ArtifactMessages.videoCap)
+        case StageCopyOp.folderCap: return .invalid(ArtifactMessages.folderCap)
+        case StageCopyOp.needsIndex: return .invalid(ArtifactMessages.needsIndex)
+        case StageCopyOp.folderSymlink: return .invalid(ArtifactMessages.folderSymlink)
+        case StageCopyOp.archive: return .invalid(ArtifactMessages.archive)
+        case StageCopyOp.largeGLTF: return .invalid(ArtifactMessages.largeGLTF)
+        case StageCopyOp.gltfResource: return .invalid(ArtifactMessages.unsupportedGLTF(r.detail))
+        case StageCopyOp.gltfMissing: return .notFound("the glTF resource \(detail) is missing")
+        case StageCopyOp.mismatch: return .invalid(ArtifactSniffer.mismatch(ext: ReviewDigest.flat(r.detail, max: 20)))
+        case StageCopyOp.quota: return .conflict(ArtifactMessages.quota(usedBytes: usedBefore))
+        case StageCopyOp.moved: return .conflict(ArtifactMessages.moved)
+        default: return .invalid("the artifact could not be copied: \(error)")
+        }
     }
 
-    /// The glTF's `buffers[].uri` and `images[].uri`, read from the copy: `data:` URIs stay embedded; anything else must be a
-    /// bare file name next to it (letters, digits, `-`, `_`, `.` and spaces, not starting with a dot), opened from its folder
-    /// without following a link. Returns the bytes copied.
-    static func copyGLTFSiblings(gltf: String, into dir: Int32, from parentFd: Int32, budget: inout ArtifactBudget,
-                                 hooks: ArtifactPublishHooks) throws -> Int64 {
-        let copy = openat(dir, gltf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard copy >= 0 else { throw WorkError.invalid("the artifact could not be stored") }
-        // The copy is at most `maxGLTFJSONBytes` (checked before it was made); a longer read is refused, never parsed.
-        let data = (try? readAll(fd: copy, limit: maxGLTFJSONBytes)) ?? Data()
-        closeFD(copy)
-        guard data.count <= maxGLTFJSONBytes else { throw WorkError.invalid(ArtifactMessages.largeGLTF) }
-        // JSON that does not parse names no siblings: the .gltf alone is published (the app's bounded loader refuses it).
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return 0 }
-        var uris: [String] = []
-        for key in ["buffers", "images"] {
-            for entry in json[key] as? [[String: Any]] ?? [] { if let uri = entry["uri"] as? String { uris.append(uri) } }
+    /// The engine's re-check of the helper's quiescent copy (spec §6.4.4, §6.4.6), as it streams each listed file into the
+    /// staging folder `stagingFd` (`HelperReply.copy`: regular, one link, the listed size and SHA-256). It never trusts the
+    /// helper's verdicts: the result's kind and entry must be the ones the request implies (the entry byte for byte: a
+    /// canonically equal spelling is another name; the entry recorded is the engine's own); every name must be valid (one
+    /// name for a file or a glTF set, a relative path for a folder), unique, none a `.git` in any case, and none a playlist
+    /// or an executable type; a single file is exactly the entry; a folder holds `index.html`; the per-kind, glTF, folder
+    /// (count before any copy, bytes as they add up) and quota caps hold; each file whose kind is known has first bytes that
+    /// match its extension (`ArtifactSniffer`); and a zip container's central directory, read from the staged copy, passes
+    /// the same ratio, size, entry, link and name checks as the helper's (fix round 1: the helper's verdict is not read).
+    /// Any mismatch is 4a's refusal.
+    static func recheckStaged(_ reply: HelperReply<StageCopyResult>, args: StageCopyArgs, into stagingFd: Int32) throws -> VerifiedStagedCopy {
+        let result = reply.result
+        let files = reply.files
+        let mismatch = WorkError.invalid(ArtifactSniffer.mismatch(ext: args.mode == .folder ? "html" : args.ext))
+        let notStored = WorkError.invalid("the artifact could not be stored")
+        let entry = args.mode == .folder ? "index.html" : args.entry
+        func same(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+        guard let kind = ArtifactKind(rawValue: result.kind) else { throw mismatch }
+        switch args.mode {
+        case .folder: guard kind == .html, same(result.entry, entry) else { throw mismatch }
+        case .file, .gltf: guard kind == ArtifactKind.from(ext: args.ext), same(result.entry, entry) else { throw mismatch }
+        case .openapi: throw notStored
         }
-        var seen: Set<String> = [gltf]
+        guard !files.isEmpty, Set(files.map(\.name)).count == files.count, files.contains(where: { same($0.name, entry) }) else {
+            throw notStored
+        }
+        if args.mode != .file, files.count > ArtifactPolicy.maxFiles { throw WorkError.invalid(ArtifactMessages.folderCap) }
         var total: Int64 = 0
-        for uri in uris {
-            if uri.lowercased().hasPrefix("data:") { continue }
-            guard isBareSiblingName(uri) else { throw WorkError.invalid(ArtifactMessages.unsupportedGLTF(uri)) }
-            guard seen.insert(uri).inserted else { continue }
-            let file = openat(parentFd, uri, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            if file < 0 {
-                if errno == ENOENT { throw WorkError.notFound("the glTF resource \(uri) is missing") }
-                throw WorkError.invalid(ArtifactMessages.notRegular)
+        for file in files {
+            guard let parts = try? SafeFS.components(file.name) else { throw notStored }
+            switch args.mode {
+            case .file: guard files.count == 1, parts.count == 1 else { throw notStored }
+            case .gltf: guard parts.count == 1, same(file.name, entry) || StageCopyOp.isBareSiblingName(file.name) else { throw notStored }
+            case .folder, .openapi: break
             }
-            defer { closeFD(file) }
-            var st = stat()
-            guard fstat(file, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw WorkError.invalid(ArtifactMessages.notRegular) }
-            let bytes = try copyMember(file: file, st: st, name: uri, into: dir, budget: &budget, hooks: hooks)
-            budget.bytes += bytes
-            total += bytes
-        }
-        return total
-    }
-
-    static func isBareSiblingName(_ s: String) -> Bool {
-        guard !s.isEmpty, s.utf8.count <= 200, !s.hasPrefix(".") else { return false }
-        return s.unicodeScalars.allSatisfy { u in
-            (u.isASCII && (CharacterSet.alphanumerics.contains(u))) || u == "-" || u == "_" || u == "." || u == " "
-        }
-    }
-
-    /// The per-file cap of a kind and its refusal.
-    static func fileCap(_ kind: ArtifactKind?) -> (Int64, String) {
-        kind == .video ? (Int64(ArtifactPolicy.maxVideoBytes), ArtifactMessages.videoCap)
-            : (Int64(ArtifactPolicy.maxFileBytes), ArtifactMessages.fileCap)
-    }
-
-    /// Copies from `fd` (read with `pread` from offset 0, never reopened by path) into a new `name` in `dir` (created with
-    /// `O_EXCL | O_NOFOLLOW`), counting while it copies: past `cap` it stops and throws `capMessage`.
-    static func copyCounting(from fd: Int32, into dir: Int32, name: String, cap: Int64, capMessage: String,
-                             hooks: ArtifactPublishHooks) throws -> Int64 {
-        let out = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
-        guard out >= 0 else { throw WorkError.invalid("the artifact could not be stored") }
-        defer { closeFD(out) }
-        var buffer = [UInt8](repeating: 0, count: 1 << 20)
-        var total: Int64 = 0
-        while true {
-            let want = Int(min(Int64(buffer.count), max(cap - total, 0) + 1))
-            let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, want, off_t(total)) }
-            if n < 0 {
-                if errno == EINTR { continue }
-                throw WorkError.invalid("the file can't be read")
+            if parts.contains(where: { $0.lowercased() == ".git" }) { throw notStored }
+            let ext = ArtifactKind.ext(of: file.name)
+            if ArtifactKind.playlistExtensions.contains(ext) { throw WorkError.invalid(ArtifactMessages.playlist) }
+            if ArtifactKind.executableExtensions.contains(ext) { throw WorkError.invalid(ArtifactMessages.unsupported(ext: ext)) }
+            if ext == "gltf", file.size > StageCopyOp.maxGLTFJSONBytes { throw WorkError.invalid(ArtifactMessages.largeGLTF) }
+            let fileKind = ArtifactKind.from(ext: ext)
+            let (cap, capMessage) = fileKind == .video ? (Int64(ArtifactPolicy.maxVideoBytes), ArtifactMessages.videoCap)
+                : (Int64(ArtifactPolicy.maxFileBytes), ArtifactMessages.fileCap)
+            if Int64(file.size) > cap { throw WorkError.invalid(capMessage) }
+            total += Int64(file.size)
+            if total > args.remainingQuota { throw WorkError.conflict(ArtifactMessages.quota(usedBytes: ArtifactPolicy.companyQuotaBytes - args.remainingQuota)) }
+            if args.mode != .file, total > Int64(ArtifactPolicy.maxFolderBytes) { throw WorkError.invalid(ArtifactMessages.folderCap) }
+            var archiveRefused = false
+            let inspect: ((Int32) -> Bool)? = ArtifactKind.isZipContainer(ext: ext) ? { fd in
+                archiveRefused = !Self.zipContainerPasses(fd: fd)
+                return !archiveRefused
+            } : nil
+            let head: Data
+            do throws(HelperError) { head = try reply.copy(file, into: stagingFd, inspect: inspect) } catch {
+                throw archiveRefused ? WorkError.invalid(ArtifactMessages.archive) : notStored
             }
-            if n == 0 { break }
-            total += Int64(n)
-            if total > cap { throw WorkError.invalid(capMessage) }
-            var written = 0
-            while written < n {
-                let w = buffer.withUnsafeBytes { write(out, $0.baseAddress! + written, n - written) }
-                if w < 0 {
-                    if errno == EINTR { continue }
-                    throw WorkError.invalid("the artifact could not be stored")
-                }
-                written += w
+            if let fileKind, !ArtifactSniffer.matches(kind: fileKind, ext: ext, head: head) {
+                throw WorkError.invalid(ArtifactSniffer.mismatch(ext: ext))
             }
-            hooks.duringCopy?(total)
         }
-        return total
+        return VerifiedStagedCopy(kind: kind, entryFile: entry, bytes: total)
     }
 
-    /// The copy's first bytes must match its extension (`ArtifactSniffer`); a zip container's central directory must not claim
-    /// more than `ResourcePolicy.maxArchiveRatio` times its size or more than 2 GB, too many entries, a link or an unsafe name.
-    static func checkContent(dir: Int32, name: String, kind: ArtifactKind, ext: String) throws {
-        let fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw WorkError.invalid("the artifact could not be stored") }
-        defer { closeFD(fd) }
-        var head = [UInt8](repeating: 0, count: ArtifactSniffer.headBytes)
-        let n = head.withUnsafeMutableBytes { pread(fd, $0.baseAddress, ArtifactSniffer.headBytes, 0) }
-        guard n >= 0 else { throw WorkError.invalid("the artifact could not be stored") }
-        guard ArtifactSniffer.matches(kind: kind, ext: ext, head: Data(head.prefix(n))) else {
-            throw WorkError.invalid(ArtifactSniffer.mismatch(ext: ext))
-        }
-        guard ArtifactKind.isZipContainer(ext: ext) else { return }
-        guard let stats = try? ArchiveRatio.stats(fd: fd), stats.ratio <= Double(ResourcePolicy.maxArchiveRatio),
-              stats.uncompressedBytes <= artifactArchiveUncompressed, stats.entries <= ResourcePolicy.maxArchiveEntries,
-              !stats.hasSymlink, !stats.hasUnsafeName else {
-            throw WorkError.invalid(ArtifactMessages.archive)
-        }
-    }
-
-    /// At most `limit` bytes from offset 0 of `fd`.
-    static func readAll(fd: Int32, limit: Int) throws -> Data {
-        var out = Data()
-        var buffer = [UInt8](repeating: 0, count: 1 << 16)
-        while out.count <= limit {
-            let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(out.count)) }
-            if n < 0 { if errno == EINTR { continue }; throw WorkError.invalid("the file can't be read") }
-            if n == 0 { break }
-            out.append(contentsOf: buffer[0..<n])
-        }
-        return out
+    /// The staged copy of a zip container (open at `fd`): its central directory claims no more than `ArchiveCaps.maxRatio`
+    /// times its size, nor more than `StageCopyOp.archiveUncompressed` in all or `ArchiveCaps.maxEntries` entries, and holds
+    /// no link and no unsafe name (the helper's `checkContent` rule, run again by the engine on its own copy).
+    static func zipContainerPasses(fd: Int32) -> Bool {
+        let stats: ArchiveStats
+        do { stats = try ArchiveRatio.stats(fd: fd) } catch { return false }
+        return stats.ratio <= Double(ArchiveCaps.maxRatio) && stats.uncompressedBytes <= StageCopyOp.archiveUncompressed
+            && stats.entries <= ArchiveCaps.maxEntries && !stats.hasSymlink && !stats.hasUnsafeName
     }
 }

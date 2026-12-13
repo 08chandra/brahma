@@ -61,10 +61,11 @@ public enum ExtensionImporter {
 
     /// Stages `source` under the limits and decomposes it. `userHome` is the owner's home for the plugin-cache import (the
     /// account's home by default); `environment` is the process environment (an agent turn, `BRAHMA_AGENT_ID`, may never
-    /// import from the owner's Claude Code); `sandbox` runs `unzip` for a zip source.
+    /// import from the owner's Claude Code); `helper` reads a zip source's members (Plan S Task S12b: `extractText`; without one a
+    /// zip source is refused).
     public static func stage(source: ExtensionSource, paths: BrahmaPaths, userHome: URL? = nil,
                              environment: [String: String] = ProcessInfo.processInfo.environment,
-                             sandbox: any SandboxedRunner,
+                             helper: HelperClient?,
                              labArchive: ((_ agentId: String, _ path: String, _ commit: String, _ into: URL) throws -> Void)? = nil) async throws -> StagedExtension {
         let staging = paths.extensionsDir.staging
         try BrahmaPaths.ensurePrivateDirectory(paths.extensionsDir.root)
@@ -72,7 +73,7 @@ public enum ExtensionImporter {
         let dir = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
-            return try await stage(source: source, into: dir, paths: paths, userHome: userHome, environment: environment, sandbox: sandbox, labArchive: labArchive)
+            return try await stage(source: source, into: dir, paths: paths, userHome: userHome, environment: environment, helper: helper, labArchive: labArchive)
         } catch {
             try? FileManager.default.removeItem(at: dir)
             throw error
@@ -80,7 +81,7 @@ public enum ExtensionImporter {
     }
 
     private static func stage(source: ExtensionSource, into dir: URL, paths: BrahmaPaths, userHome: URL?, environment: [String: String],
-                              sandbox: any SandboxedRunner, labArchive: ((String, String, String, URL) throws -> Void)?) async throws -> StagedExtension {
+                              helper: HelperClient?, labArchive: ((String, String, String, URL) throws -> Void)?) async throws -> StagedExtension {
         var notices: [String] = []
         let facts: ExtensionSourceFacts
         var bare = false
@@ -99,7 +100,7 @@ public enum ExtensionImporter {
             _ = try copyTree(from: url, to: dir.appending(path: ".skill"))
             facts = ExtensionSourceFacts(publisher: ExtensionPublisher.local, sourceType: "bareSkill", sourceUrl: url.path, sourceSha: nil)
         case .zip(let url):
-            let unzipped = try await extractZip(url, under: dir, sandbox: sandbox)
+            let unzipped = try await extractZip(url, under: dir, helper: helper)
             // One top-level folder (the package) or the package files themselves.
             let entries = try FileManager.default.contentsOfDirectory(atPath: unzipped.path).filter { $0 != "__MACOSX" }
             let root = entries.count == 1 && SandboxPath.kind(unzipped.appending(path: entries[0]).path) == .directory
@@ -251,12 +252,13 @@ public enum ExtensionImporter {
     /// Inventories the archive (its central directory, never the entry data) and refuses more than `maxFiles` entries, more than
     /// `maxBytes` declared uncompressed, a compression ratio over `ZipLimits.maxRatio`, a symlink entry, an absolute name, a `..`
     /// component, an unsafe name, a duplicate name or zip64. Final wave B1, controller Ruling 39: no shell pipeline ever runs
-    /// over the archive. The members come out of `SandboxedUnzipReader` (unzip itself, no shell, no `head`, confined to unzip
-    /// under the deny-default profile, no network, its output capped at `maxBytes` and checked member by member against the
-    /// central directory's sizes and CRC-32s), at most `ArchiveLimits.maxMembers` per run; the engine writes them under the
+    /// over the archive. The members come out of `SandboxedUnzipReader` (Plan S Task S12b: read in the helper, `extractText`:
+    /// one `unzip -p`, no shell, under the helper's sandbox, no network, at most `maxBytes`, each member checked against the
+    /// central directory's size and CRC-32 there and again in the engine), at most `ArchiveLimits.maxMembers` per call; the
+    /// engine writes them under the
     /// returned directory itself. A file name the reader can't ask for literally (`SandboxedUnzipReader.isPlain`) refuses the
     /// archive. What came out is checked against the limits again by `copyTree`.
-    static func extractZip(_ zip: URL, under dir: URL, sandbox: any SandboxedRunner) async throws -> URL {
+    static func extractZip(_ zip: URL, under dir: URL, helper: HelperClient?) async throws -> URL {
         var st = stat()
         guard stat(zip.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw ExtensionError.message("\(zip.path) is not a file") }
         guard st.st_size <= ExtensionLimits.maxBytes else { throw ExtensionError.message("the zip is larger than \(ExtensionLimits.maxBytes) bytes") }
@@ -304,17 +306,18 @@ public enum ExtensionImporter {
             }
             wanted.append(e)
         }
+        guard let helper else { throw ExtensionError.message("zip archives can't be extracted on this machine (no helper); import the folder instead") }
         let unzipped = dir.appending(path: ".unzip", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: unzipped, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
             let scratchRoot = dir.appending(path: ".zipread", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: scratchRoot) }
-            let reader = SandboxedUnzipReader(runner: sandbox, scratch: {
+            let reader = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: {
                 let d = scratchRoot.appending(path: UUID().uuidString, directoryHint: .isDirectory)
                 try FileManager.default.createDirectory(at: d, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 return d
-            })
+            }, helper: helper)
             let limits = ArchiveLimits(bytes: ExtensionLimits.maxBytes, ratio: Double(ZipLimits.maxRatio))
             for d in directories {
                 try FileManager.default.createDirectory(at: unzipped.appending(path: d, directoryHint: .isDirectory), withIntermediateDirectories: true,
@@ -554,109 +557,12 @@ public enum ExtensionImporter {
     }
 }
 
-/// A reader of a zip's central directory: the entries' names, sizes and kinds, never their data.
+/// A reader of a zip's central directory (Plan S Task S12: the parser is the kernel's `ZipDirectory`, which the helper's
+/// `extractText` uses too); its refusals as `ExtensionError` texts, as before.
 enum ZipInventory {
-    struct Entry: Equatable, Sendable {
-        var name: String
-        var compressedSize: Int
-        var uncompressedSize: Int
-        var isSymlink: Bool
-        var isDirectory: Bool
-        /// The central directory's compression method and general-purpose flags (bit 0: encrypted), and the local header's
-        /// flags. Read by Plan C's `ArchiveMemberScan`; no other caller uses them.
-        var method: Int = 0
-        var flags: Int = 0
-        var localFlags: Int = 0
-        /// The central directory's CRC-32 of the entry's data (C2b fix round 4: the sandboxed unzip's output is checked
-        /// against it).
-        var crc: UInt32 = 0
-    }
+    typealias Entry = ZipDirectory.Entry
 
     static func entries(of data: Data) throws -> [Entry] {
-        let bytes = [UInt8](data)
-        func u16(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
-        func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
-        // The end-of-central-directory record: signature 0x06054b50 within the last 64 KB + 22 bytes.
-        guard bytes.count >= 22 else { throw ExtensionError.message("not a zip archive") }
-        var eocd = -1
-        var i = bytes.count - 22
-        let floor = max(0, bytes.count - 22 - 65535)
-        while i >= floor {
-            if bytes[i] == 0x50, bytes[i + 1] == 0x4b, bytes[i + 2] == 0x05, bytes[i + 3] == 0x06 { eocd = i; break }
-            i -= 1
-        }
-        guard eocd >= 0 else { throw ExtensionError.message("not a zip archive (no central directory)") }
-        if eocd >= 20, bytes[eocd - 20] == 0x50, bytes[eocd - 19] == 0x4b, bytes[eocd - 18] == 0x06, bytes[eocd - 17] == 0x07 {
-            throw ExtensionError.message("zip64 archives are refused")
-        }
-        // I-2: the inventory must be self-consistent, exactly as a standard archive is laid out, so no reader can see an entry
-        // it does not: one disk; entries on this disk == total; no data after the EOCD but its comment; the central directory
-        // ends exactly at the EOCD; the walk of exactly `count` headers consumes exactly `cdSize` bytes; every local header
-        // matches its central entry; the local entries tile the archive from byte 0 up to the central directory.
-        func refuse(_ why: String) -> ExtensionError { ExtensionError.message("the zip's directory is not self-consistent (\(why)); refused") }
-        let disk = u16(eocd + 4), cdDisk = u16(eocd + 6), onDisk = u16(eocd + 8)
-        let count = u16(eocd + 10), cdSize = u32(eocd + 12), cdOffset = u32(eocd + 16), commentLength = u16(eocd + 20)
-        guard count != 0xFFFF, cdSize != 0xFFFFFFFF, cdOffset != 0xFFFFFFFF else { throw ExtensionError.message("zip64 archives are refused") }
-        guard disk == 0, cdDisk == 0, onDisk == count else { throw refuse("multi-disk fields") }
-        guard eocd + 22 + commentLength == bytes.count else { throw refuse("data after the end record") }
-        guard cdOffset + cdSize == eocd else { throw refuse("the central directory does not end at the end record") }
-        struct Local { var offset: Int; var end: Int }
-        var locals: [Local] = []
-        var out: [Entry] = []
-        var p = cdOffset
-        for _ in 0..<count {
-            guard p + 46 <= eocd, bytes[p] == 0x50, bytes[p + 1] == 0x4b, bytes[p + 2] == 0x01, bytes[p + 3] == 0x02 else {
-                throw refuse("a central header is missing")
-            }
-            let flags = u16(p + 8), method = u16(p + 10), crc = u32(p + 16)
-            let compressed = u32(p + 20), uncompressed = u32(p + 24)
-            let nameLength = u16(p + 28), extraLength = u16(p + 30), entryComment = u16(p + 32)
-            let entryDisk = u16(p + 34), external = u32(p + 38), localOffset = u32(p + 42)
-            guard compressed != 0xFFFFFFFF, uncompressed != 0xFFFFFFFF, localOffset != 0xFFFFFFFF else { throw ExtensionError.message("zip64 archives are refused") }
-            guard entryDisk == 0 else { throw refuse("an entry on another disk") }
-            let nameStart = p + 46
-            guard nameStart + nameLength + extraLength + entryComment <= eocd else { throw refuse("a central header runs past the directory") }
-            let nameBytes = Array(bytes[nameStart..<nameStart + nameLength])
-            // The local header: same name, method, sizes and CRC (sizes and CRC may be deferred to a data descriptor, bit 3).
-            let l = localOffset
-            guard l + 30 <= cdOffset, bytes[l] == 0x50, bytes[l + 1] == 0x4b, bytes[l + 2] == 0x03, bytes[l + 3] == 0x04 else {
-                throw refuse("an entry's local header is missing")
-            }
-            let localFlags = u16(l + 6), localNameLength = u16(l + 26), localExtra = u16(l + 28)
-            guard l + 30 + localNameLength + localExtra <= cdOffset, Array(bytes[(l + 30)..<(l + 30 + localNameLength)]) == nameBytes,
-                  u16(l + 8) == method, (localFlags & 0x08) == (flags & 0x08) else { throw refuse("a local header differs from its central entry") }
-            if flags & 0x08 == 0 {
-                guard u32(l + 14) == crc, u32(l + 18) == compressed, u32(l + 22) == uncompressed else { throw refuse("a local header's sizes differ") }
-            }
-            var dataEnd = l + 30 + localNameLength + localExtra + compressed
-            if flags & 0x08 != 0 {
-                let signed = dataEnd + 4 <= cdOffset && bytes[dataEnd] == 0x50 && bytes[dataEnd + 1] == 0x4b && bytes[dataEnd + 2] == 0x07 && bytes[dataEnd + 3] == 0x08
-                dataEnd += signed ? 16 : 12
-            }
-            guard dataEnd <= cdOffset else { throw refuse("an entry's data runs into the central directory") }
-            locals.append(Local(offset: l, end: dataEnd))
-            let name = String(decoding: nameBytes, as: UTF8.self)
-            // N-2: Info-ZIP honours Unix mode bits in the high 16 bits for several made-by hosts (Unix, VMS, Atari, BeOS,
-            // AtheOS, …), so they are read whatever the host: a symlink is flagged, and any type that is neither a regular file
-            // nor a directory refuses the archive.
-            let unixMode = (external >> 16) & 0xFFFF
-            let type = unixMode & 0o170000
-            let isSymlink = type == 0o120000
-            guard type == 0 || type == 0o100000 || type == 0o040000 || isSymlink else {
-                throw ExtensionError.message("the zip holds an entry of an unsupported file type (\(Store.flat(name, max: 80)))")
-            }
-            let isDirectory = name.hasSuffix("/") || type == 0o040000 || (external & 0x10) != 0
-            out.append(Entry(name: name, compressedSize: compressed, uncompressedSize: uncompressed, isSymlink: isSymlink, isDirectory: isDirectory,
-                             method: method, flags: flags, localFlags: localFlags, crc: UInt32(truncatingIfNeeded: crc)))
-            p = nameStart + nameLength + extraLength + entryComment
-        }
-        guard p == cdOffset + cdSize else { throw refuse("the central directory holds more or fewer headers than the end record counts") }
-        var at = 0
-        for local in locals.sorted(by: { $0.offset < $1.offset }) {
-            guard local.offset == at else { throw refuse(local.offset < at ? "entries overlap" : "bytes between entries") }
-            at = local.end
-        }
-        guard at == cdOffset else { throw refuse("bytes between the last entry and the central directory") }
-        return out
+        do { return try ZipDirectory.entries(of: data) } catch let e as ZipDirectoryError { throw ExtensionError.message(e.message) }
     }
 }

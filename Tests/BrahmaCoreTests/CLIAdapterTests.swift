@@ -6,7 +6,7 @@ import Foundation
 /// fresh export; the engine captures the demo's output (redacted, capped at 1 MB) and the result is `ran`. FakeSandbox runs
 /// real commands (unsandboxed, the policy recorded).
 @Suite(.scratch) struct CLIAdapterTests {
-    static let policy = SandboxPolicy(writable: [URL(fileURLWithPath: "/nowhere")], readable: [], network: .none, toolchain: false)
+    static let policy = ValidatedPolicy.fixture(writable: [URL(fileURLWithPath: "/nowhere")])
 
     struct Setup {
         let dir: URL
@@ -89,7 +89,7 @@ import Foundation
         // No sandbox on this platform: unavailable, nothing ran.
         var u = try Self.setup()
         u = Setup(dir: u.dir, context: u.context, sandbox: u.sandbox,
-                  deps: PreviewDependencies(sandbox: UnavailableSandboxRunner(), http: FakeHTTPProbe(), listen: FakeListenProbe(),
+                  deps: PreviewDependencies(sandbox: UnavailableSandboxRunner(), listen: FakeListenProbe(),
                                             processes: SpawnedProcesses()), redactor: u.redactor)
         let off = await u.adapter.start(u.context)
         #expect(off.status == .unavailable && off.message == UnavailableSandboxRunner.tail, "\(off)")

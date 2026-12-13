@@ -34,9 +34,8 @@ public struct LivePushRunner: GitPushRunning {
         guard env["GIT_DIR"] != nil, let workTree = env["GIT_WORK_TREE"], workTree != "." else {
             throw GitError.failed(command: "push", status: -1, stderr: "git environment without GIT_DIR or with an anchored work tree")
         }
-        guard let executable = GitCommand.resolveGit(path: env["PATH"]) else {
-            throw GitError.failed(command: "push", status: -1, stderr: "no git executable on an absolute PATH entry")
-        }
+        // The engine's git (`ToolPaths.git`, B9), as `GitCommand.run` starts it: never a lookup on the child's PATH.
+        let executable = try GitCommand.executable(command: args.contains("fetch") ? "fetch" : "push")
         EngineGitGuard.willRunGit(args.contains("fetch") ? "git fetch" : "git push")
         let baseline = sizeWatch.map { EngineFiles.treeBytes($0.directory) }
         var environment = env

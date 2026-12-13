@@ -426,10 +426,10 @@ import Foundation
         let g = try PluginFixture()
         for n in 0..<ExtensionLimits.maxFiles { try g.write("assets/f\(n).txt", "x") }
         let paths = ownerPaths(try tempDir())
-        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .folder(g.root), paths: paths, sandbox: RecordingRunner()) }
+        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .folder(g.root), paths: paths, helper: nil) }
         // A name with a control or bidi character is refused by the stager too.
         let h = try PluginFixture(files: ["assets/evil\u{202E}txt.md": "x"])
-        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .folder(h.root), paths: paths, sandbox: RecordingRunner()) }
+        await #expect(throws: ExtensionError.self) { try await ExtensionImporter.stage(source: .folder(h.root), paths: paths, helper: nil) }
     }
 
     @Test func lintFlagsAreWarnings() throws {

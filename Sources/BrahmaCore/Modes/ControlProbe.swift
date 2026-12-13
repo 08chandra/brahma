@@ -27,8 +27,9 @@ public enum ControlProbe {
 
     /// A fresh `get_usage`, or nil when the runner cannot run a control session (test fakes without a responder), the CLI did
     /// not answer, or the answer had no five-hour reading.
-    public static func getUsage(runner: any TurnRunning, paths: BrahmaPaths, hookExecutable: String = "brahma") async -> UsageReading? {
-        guard let response = await session(runner: runner, paths: paths, hookExecutable: hookExecutable,
+    public static func getUsage(runner: any TurnRunning, paths: BrahmaPaths, hookExecutable: String = "brahma",
+                                holdClaudeUpdates: Bool = false) async -> UsageReading? {
+        guard let response = await session(runner: runner, paths: paths, hookExecutable: hookExecutable, holdClaudeUpdates: holdClaudeUpdates,
                                            messages: [ModeCanary.message("ci", "initialize"),
                                                       ModeCanary.message("cu", "get_usage", ["skip_behaviors": .bool(true)])],
                                            want: "cu") else { return nil }
@@ -37,13 +38,15 @@ public enum ControlProbe {
     }
 
     /// `get_settings` (`applied` and `effective`), or nil.
-    public static func getSettings(runner: any TurnRunning, paths: BrahmaPaths, hookExecutable: String = "brahma") async -> [String: JSONValue]? {
-        await session(runner: runner, paths: paths, hookExecutable: hookExecutable,
+    public static func getSettings(runner: any TurnRunning, paths: BrahmaPaths, hookExecutable: String = "brahma",
+                                   holdClaudeUpdates: Bool = false) async -> [String: JSONValue]? {
+        await session(runner: runner, paths: paths, hookExecutable: hookExecutable, holdClaudeUpdates: holdClaudeUpdates,
                       messages: [ModeCanary.message("ci", "initialize"), ModeCanary.message("cs", "get_settings")], want: "cs")
     }
 
-    static func session(runner: any TurnRunning, paths: BrahmaPaths, hookExecutable: String, messages: [JSONValue],
-                        want: String) async -> [String: JSONValue]? {
+    /// `holdClaudeUpdates` (S7c, B17): the control session's `claude` carries the owner's hold.
+    static func session(runner: any TurnRunning, paths: BrahmaPaths, hookExecutable: String, holdClaudeUpdates: Bool = false,
+                        messages: [JSONValue], want: String) async -> [String: JSONValue]? {
         let dir = paths.tmpDir.appending(path: "control-probe-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
         defer { _ = try? EngineFiles.removeNoFollow(dir, under: paths.tmpDir) }
         let config = dir.appending(path: "empty.mcp.json")
@@ -62,6 +65,7 @@ public enum ControlProbe {
                                   workingDirectory: dir.path, profile: .workspace, environment: ["BRAHMA_AGENT_ID": agent.id])
         request.mode = quick
         request.hookExecutable = hookExecutable
+        request.holdClaudeUpdates = holdClaudeUpdates
         guard let transcript = await runner.control(request, messages: messages, timeout: timeout) else { return nil }
         return ModeCanary.parse(transcript.lines)[want]
     }

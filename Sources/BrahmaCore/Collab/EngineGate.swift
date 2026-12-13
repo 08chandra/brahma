@@ -61,6 +61,9 @@ public struct EngineGateArchives: ArchiveReader {
     public func pdfParts(of data: Data, maxBytes: Int, timeout: Duration) throws -> [PDFPart] { throw NeedsEngineGate() }
 
     public func flattenPDF(of data: Data, maxBytes: Int, timeout: Duration) throws -> Data { throw NeedsEngineGate() }
+
+    /// Plan S Task S12: Office text is the engine's too (its helper, `.render`).
+    public func officeText(ext: String, data: Data) throws -> String { throw NeedsEngineGate() }
 }
 
 /// A gate in the tool's process reached a helper: the engine must gate this ref.

@@ -112,14 +112,11 @@ extension Store {
             }
         case .diff(let item) where ref.isWorktree && ref.params["snapshot"] == nil:
             guard let paths else { throw WorkError.invalid("an uncommitted diff is kept as a vault snapshot; it needs the data home") }
-            let fs = try SafeFS(workspace: workspace, ownHandle: nil)
-            let temp = try refTempDirectory()
-            defer { try? FileManager.default.removeItem(at: temp) }
-            let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
             // C5b: against the compare's base (`main` by default: the merge base with main), resolved from engine records.
+            // Plan S Task S10: the diff is the helper's.
             let git = try refGit(workspace)
             let base = try changesBases(companyId: companyId, item: item, compare: CompareMode(ref: ref) ?? .main, git: git).base
-            let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs)
+            let diff = try worktreeDiffBlocking(companyId: companyId, key: item.key, against: base, caller: reader)
             pinned.params["base"] = base
             // The gate (a stored value refuses), then only the redacted text is kept.
             let raw = Data(diff.patch.utf8)
@@ -284,7 +281,7 @@ extension Store {
             if try isPurgedPin(ref, companyId: companyId) {
                 details = Details(title: Self.safe(Self.unpinned(ref).canonical), subtitle: "purged by the owner", state: .purged, pinned: ref)
             } else {
-                details = try self.details(ref, found.subject, company: found.company, readerHandle: found.handle)
+                details = try self.details(ref, found.subject, company: found.company, reader: reader, readerHandle: found.handle)
             }
         } catch Outcome.refused {
             return blank(.refused)
@@ -308,13 +305,13 @@ extension Store {
                           readerHandle: found.handle)
     }
 
-    private func details(_ ref: WorkRef, _ subject: RefAccess.Subject, company: Company, readerHandle: String?) throws -> Details {
+    private func details(_ ref: WorkRef, _ subject: RefAccess.Subject, company: Company, reader: Reader, readerHandle: String?) throws -> Details {
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         switch subject.record {
         case .file(let place):
             return try fileDetails(ref, workspace: workspace, companyId: company.id, ownHandle: place ?? readerHandle)
         case .diff(let item):
-            return try diffDetails(ref, item: item, workspace: workspace)
+            return try diffDetails(ref, item: item, workspace: workspace, reader: reader)
         case .diffRange:
             // C5b: `diff:<sha>..<sha>`, each rev verified reachable from engine records.
             let git = try refGit(workspace)
@@ -490,7 +487,7 @@ extension Store {
         return Details(title: title, subtitle: subtitle, bytes: size, provenance: provenance, newer: newer, state: state, pinned: pinned)
     }
 
-    private func diffDetails(_ ref: WorkRef, item: WorkItem, workspace: URL) throws -> Details {
+    private func diffDetails(_ ref: WorkRef, item: WorkItem, workspace: URL, reader: Reader) throws -> Details {
         let file = ref.params["file"]
         let title = Self.safe("\(item.key) diff" + (file.map { " · \($0)" } ?? ""))
         let provenance = workspaceProvenance(itemKey: item.key, isWorktree: ref.isWorktree && ref.params["snapshot"] == nil, companyId: item.companyId)
@@ -511,11 +508,8 @@ extension Store {
             let compare = CompareMode(ref: ref) ?? .main
             let base: String
             do { base = try changesBases(companyId: item.companyId, item: item, compare: compare, git: git).base } catch is WorkError { throw Outcome.missing }
-            let fs = try SafeFS(workspace: workspace, ownHandle: nil)
-            let temp = try refTempDirectory()
-            defer { try? FileManager.default.removeItem(at: temp) }
-            let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
-            let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs)
+            // Plan S Task S10: the diff is the helper's.
+            let diff = try worktreeDiffBlocking(companyId: item.companyId, key: item.key, against: base, caller: reader)
             let files = diff.files.filter { file == nil || $0.path == file }
             let summary = Self.diffStat(files.map { (path: $0.path, added: $0.added, removed: $0.removed) })
             var pinned = ref

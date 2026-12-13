@@ -167,6 +167,8 @@ import Foundation
     /// descriptor); no `git add` ever reads the tree by path. Between the listing and the staging the agent swaps a listed
     /// file for a hard link to an outside secret and un-ignores another such link: the secret's bytes never reach the object
     /// database (every object is checked), the outside file is untouched, the rest of the work is committed and the owner is told.
+    /// S10b: item commits are the helper's now (`WorktreeCommitHelperTests` holds the same pins for them); this is the
+    /// engine's own walker, which repo import and quarantine still use (S10b-R5), run on the root checkout.
     @Test func engineStagingNeverCopiesAFileSwappedOrUnignoredAfterTheListing() throws {
         let fm = FileManager.default
         let f = try GitFixture(files: ["a.txt": "one"])
@@ -174,7 +176,7 @@ import Foundation
         let secret = try tempDir().appending(path: "secret")
         try "SECRET-BYTES\n".write(to: secret, atomically: true, encoding: .utf8)
         let secretBlob = try f.git(["hash-object", secret.path])
-        let wt = try ws.addWorktree(key: "ACME-1")
+        let wt = f.root
         try f.write("f.txt", "innocent", in: wt)
         try f.write("ok.txt", "fine", in: wt)
         try f.write(".gitignore", "leak.txt\n", in: wt)
@@ -187,8 +189,9 @@ import Foundation
             // The flip: `leak.txt` is no longer ignored.
             try? "".write(to: wt.appending(path: ".gitignore"), atomically: true, encoding: .utf8)
         }
-        let commit = try #require(try ws.commitAll(in: wt, message: "work"))
-        let names = try f.git(["ls-tree", "-r", "--name-only", commit]).split(separator: "\n").map(String.init)
+        try ws.stage(ws.main, in: wt, relative: "")
+        let tree = try f.git(["write-tree"])
+        let names = try f.git(["ls-tree", "-r", "--name-only", tree]).split(separator: "\n").map(String.init)
         #expect(names.contains("ok.txt") && names.contains("a.txt"), "\(names)")
         #expect(!names.contains("f.txt") && !names.contains("leak.txt"), "\(names)")
         // The whole object store: never the secret's id, never its bytes.
@@ -319,17 +322,19 @@ import Foundation
     /// NB1 (fix round 6): the staging holds one checked descriptor at a time (open, check, feed, close, inside the feeder),
     /// so an agent with ten thousand files cannot exhaust the engine's descriptors. Shown with the budget seam: a cap of one
     /// still commits hundreds of files; a cap of zero fails closed.
+    /// S10b: item commits are the helper's now (`WorktreeCommitHelperTests` holds the same pins for them); this is the
+    /// engine's own walker, which repo import and quarantine still use (S10b-R5), run on the root checkout.
     @Test func stagingHoldsOneDescriptorAtATime() throws {
         let f = try GitFixture(files: ["a.txt": "one"])
         var ws = f.ws
-        let wt = try ws.addWorktree(key: "K-1")
+        let wt = f.root
         for i in 0..<300 { try f.write("many/f\(i).txt", "x\(i)", in: wt) }
         ws.stagingDescriptorCap = 1
-        let commit = try #require(try ws.commitAll(in: wt, message: "many"))
-        #expect(try f.git(["ls-tree", "-r", "--name-only", commit]).split(separator: "\n").count == 301)
+        try ws.stage(ws.main, in: wt, relative: "")
+        #expect(try f.git(["ls-tree", "-r", "--name-only", try f.git(["write-tree"])]).split(separator: "\n").count == 301)
         try f.write("one-more.txt", "y", in: wt)
         ws.stagingDescriptorCap = 0
-        #expect(throws: GitError.self) { try ws.commitAll(in: wt, message: "no budget") }
+        #expect(throws: GitError.self) { try ws.stage(ws.main, in: wt, relative: "") }
     }
 
     /// NB4 (fix round 6): a tracked path whose way is now blocked (a file or a link where a directory was) is a deletion,
@@ -373,16 +378,18 @@ import Foundation
 
     /// Fix round 7 ordering: the refusal count runs before any blob is written, so a commit refused for too many refusals
     /// leaves none of the accepted files' blobs in the object database; the refusals collected are still reported.
+    /// S10b: item commits are the helper's now (`WorktreeCommitHelperTests` holds the same pins for them); this is the
+    /// engine's own walker, which repo import and quarantine still use (S10b-R5), run on the root checkout.
     @Test func tooManyRefusalsWriteNoBlobAndAreStillReported() throws {
         let fm = FileManager.default
         let f = try GitFixture(files: ["a.txt": "one"])
         var (ws, log) = fileWatched(f)
-        let wt = try ws.addWorktree(key: "K-1")
+        let wt = f.root
         let ok = try f.write("ok.txt", "ROUND7-ACCEPTED-BUT-NEVER-STORED", in: wt)
         try f.write("h1", "linked", in: wt)
         try fm.linkItem(at: wt.appending(path: "h1"), to: wt.appending(path: "h2"))
         ws.unsafeAddLimit = 1
-        #expect(throws: GitError.self) { try ws.commitAll(in: wt, message: "too many") }
+        #expect(throws: GitError.self) { try ws.stage(ws.main, in: wt, relative: "") }
         let id = try f.git(["hash-object", ok.path])
         #expect(try f.git(["cat-file", "-t", id], allowFailure: true) != "blob", "an accepted blob was written before the refusal")
         #expect(log.all.contains { $0.contains("/h1") } && log.all.contains { $0.contains("/h2") }, "\(log.all)")
@@ -464,7 +471,10 @@ import Foundation
     @Test func nameStatusAndDiffBounded() throws {
         let f = try GitFixture(files: ["a.txt": "one"])
         let wt = try f.ws.addWorktree(key: "K-1")
-        for i in 0..<2100 { try f.write("many/f\(i).txt", "x", in: wt) }
+        // The helper commits at most 2000 changed paths at once (S10b): the first 1100 are committed in the checkout itself.
+        for i in 0..<1100 { try f.write("many/f\(i).txt", "x", in: wt) }
+        _ = try GitFixture.plainGit(["add", "-A"], in: wt); _ = try GitFixture.plainGit(["commit", "-qm", "own"], in: wt)
+        for i in 1100..<2100 { try f.write("many/f\(i).txt", "x", in: wt) }
         let big = (0..<1000).map { "line \($0)" }.joined(separator: "\n")
         try f.write("big.txt", big, in: wt)
         try f.write("a.txt", "changed", in: wt)
@@ -516,16 +526,12 @@ import Foundation
         let sha = try ws.commitAll(in: f.root, message: "after the lock")
         #expect(sha != nil)
         #expect(retries.all == ["1"], "one retry, after the lock was cleared: \(retries.all)")
-        // A lock that never goes away fails with the git error after the retries.
+        // A lock that never goes away no longer stops the commit (S10b): the helper stages in a fresh index of its own and the
+        // engine moves the branch with `update-ref`; only the root checkout's own index is left behind (best effort).
         try f.write("c.txt", "three")
         try Data().write(to: lock)
-        do {
-            try f.ws.commitAll(in: f.root, message: "stuck")
-            Issue.record("expected a failure")
-        } catch GitError.failed(let command, _, let stderr) {
-            // The engine's staging writes the index with `update-index` (fix round 5); that is the command the lock stops.
-            #expect(command.contains("update-index")); #expect(stderr.contains("index.lock"))
-        }
+        let stuck = try #require(try f.ws.commitAll(in: f.root, message: "stuck"))
+        #expect(try f.ws.head(of: "main") == stuck)
         try? FileManager.default.removeItem(at: lock)
     }
 
@@ -936,6 +942,35 @@ import Foundation
         #expect(log.all.count == 3)
     }
 
+    /// Plan S S2 (spec §7.1): the worktree's `.git` pointer is read without following a link and bounded (4 KiB). A `.git`
+    /// swapped for a link to a valid-looking pointer, and one padded past the bound (whose trimmed text would still match),
+    /// both read as nil: reported as ".git was changed", refused and healed.
+    @Test func linkedDotGitIsReportedChanged() throws {
+        let f = try GitFixture(files: ["a.txt": "one"])
+        let (ws, log) = watched(f)
+        let wt = try ws.addWorktree(key: "K-1")
+        let admin = f.root.appending(path: ".git/worktrees/K-1")
+        let pointer = wt.appending(path: ".git")
+        let valid = try String(contentsOf: pointer, encoding: .utf8)
+        #expect(valid.hasPrefix("gitdir: "))
+        // A link to a regular file holding exactly the valid pointer text.
+        let elsewhere = try tempDir().appending(path: "pointer")
+        try valid.write(to: elsewhere, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: pointer)
+        try FileManager.default.createSymbolicLink(atPath: pointer.path, withDestinationPath: elsewhere.path)
+        #expect(throws: GitError.self) { try ws.isDirty(in: wt) }
+        #expect(log.all.count == 1 && log.all[0].contains(".git was changed"), "\(log.all)")
+        var st = stat()
+        #expect(lstat(pointer.path, &st) == 0 && st.st_mode & S_IFMT == S_IFREG, "healed back to a regular file")
+        #expect(try String(contentsOf: pointer, encoding: .utf8) == "gitdir: \(admin.path)\n")
+        #expect(try ws.isDirty(in: wt) == false)
+        // The valid text followed by 5000 newlines: trimmed it would match, but it is past the bound, so it is refused.
+        try (valid + String(repeating: "\n", count: 5000)).write(to: pointer, atomically: true, encoding: .utf8)
+        #expect(throws: GitError.self) { try ws.isDirty(in: wt) }
+        #expect(log.all.count == 2 && log.all[1].contains(".git was changed"), "\(log.all)")
+        #expect(try ws.isDirty(in: wt) == false)
+    }
+
     // MARK: Engine commits never go through HEAD
 
     @Test func commitLandsOnTheItemBranchEvenIfHeadIsFlippedMidOperation() throws {
@@ -1156,6 +1191,37 @@ import Foundation
         try f.git(["update-ref", "--no-deref", "refs/heads/item/K-1", first])
         #expect(try ws.commitAll(in: wt, message: "after") != nil)
         #expect(try ws.head(of: GitWorkspace.mainRef) == main)
+    }
+
+    /// S2 fix round 1 (I1): an item ref file `SafeRead` refuses (a second hard link, padded past the 4 KiB bound) is reported
+    /// and refused, never read as "a plain ref". A loose ref is at most 41 bytes with one link, so a genuine one never trips it.
+    @Test func refusedItemRefFileIsReportedNotPlain() throws {
+        for shape in ["hardlink", "padded"] {
+            let f = try GitFixture(files: ["a.txt": "one"])
+            let (ws, log) = watched(f)
+            let wt = try ws.addWorktree(key: "K-1")
+            let main = try #require(try ws.head(of: GitWorkspace.mainRef))
+            try f.write("b.txt", "two", in: wt)
+            let first = try #require(try ws.commitAll(in: wt, message: "first"))
+            let refFile = f.root.appending(path: ".git/refs/heads/item/K-1")
+            // The item branch is made a symref to main, in a shape the bounded no-follow reader refuses.
+            try f.git(["symbolic-ref", "refs/heads/item/K-1", GitWorkspace.mainRef])
+            switch shape {
+            case "hardlink":
+                #expect(link(refFile.path, f.root.appending(path: ".git/refs/heads/item/K-1.other").path) == 0)
+            default:
+                try ("ref: \(GitWorkspace.mainRef)\n" + String(repeating: "\n", count: 5000)).write(to: refFile, atomically: true, encoding: .utf8)
+            }
+            try f.write("c.txt", "three", in: wt)
+            #expect(throws: GitError.self) { try ws.commitAll(in: wt, message: "evil") }
+            #expect(try ws.head(of: GitWorkspace.mainRef) == main, "\(shape): the commit did not land on main")
+            #expect(log.all.count == 1 && log.all[0].contains("refs/heads/item/K-1 is not a plain ref file"), "\(shape): \(log.all)")
+            // Put back by the owner: work goes on, on the item branch.
+            if shape == "hardlink" { try FileManager.default.removeItem(at: f.root.appending(path: ".git/refs/heads/item/K-1.other")) }
+            try f.git(["update-ref", "--no-deref", "refs/heads/item/K-1", first])
+            #expect(try ws.commitAll(in: wt, message: "after") != nil, "\(shape)")
+            #expect(try ws.head(of: GitWorkspace.mainRef) == main)
+        }
     }
 
     @Test func itemBranchTurnedSymbolicMidOperationLeavesMainAlone() throws {
@@ -1476,13 +1542,15 @@ import Foundation
             "protocol.allow=never", "protocol.ext.allow=never", "core.alternateRefsCommand=", "uploadpack.packObjectsHook=",
             "core.editor=/usr/bin/false", "sequence.editor=/usr/bin/false",
             "core.quotepath=false", "gc.auto=0", "core.attributesFile=/dev/null", "advice.graftFileDeprecated=false",
+            "protocol.file.allow=never",
         ]
         #expect(GitCommand.configFlags == forced.flatMap { ["-c", $0] })
         // A linked worktree pins its own common dir the same way.
         let linked = GitCommand(gitDir: f.root.appending(path: ".git/worktrees/K"), workTree: f.root, commonDir: f.root.appending(path: ".git"))
         #expect(linked.environment()["GIT_COMMON_DIR"] == f.root.appending(path: ".git").path)
         let args = git.arguments(["status"], attrSource: GitCommand.emptyTreeSHA1)
-        #expect(Array(args.suffix(args.count - 4)) == forced.flatMap { ["-c", $0] } + ["status"])
+        // `-C <work tree>`, `--attr-source=…`, then the forced flags (argv[0] is the absolute `ToolPaths.git`, not in `arguments`).
+        #expect(Array(args.suffix(args.count - 3)) == forced.flatMap { ["-c", $0] } + ["status"])
         #expect(args.contains("--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904"))
         #expect(args.contains("core.attributesFile=/dev/null"))
         #expect(args.firstIndex(of: "--attr-source=\(GitCommand.emptyTreeSHA1)")! < args.firstIndex(of: "status")!)
@@ -1492,6 +1560,50 @@ import Foundation
         try f.write(".git/info/attributes", "* filter=evil\n")
         _ = try f.ws.isDirty(in: f.root)
         #expect(try String(contentsOf: f.root.appending(path: ".git/info/attributes"), encoding: .utf8) == GitCommand.attributesOverride)
+    }
+
+    /// Plan S Task S5 (spec §6.5): the engine's own git starts by its absolute `ToolPaths.git`, as argv[0], with its working
+    /// directory an engine-owned one (the repository's common dir), never an agent's worktree under `.brahma/wt/`, across a
+    /// worktree's life: add, commit, status, diff.
+    @Test func engineGitNeverUsesAgentCwd() throws {
+        let f = try GitFixture(files: ["a.txt": "one"])
+        final class Seen: @unchecked Sendable { let lock = NSLock(); var all: [Spawn.Spawned] = [] }
+        let seen = Seen()
+        let tools = try ToolPaths.engine().get()
+        try Spawn.$observer.withValue({ s in seen.lock.withLock { seen.all.append(s) } }) {
+            let wt = try f.ws.addWorktree(key: "ENG-1")
+            try f.write("b.txt", "two", in: wt)
+            #expect(try f.ws.isDirty(in: wt))
+            let commit = try #require(try f.ws.commitAll(in: wt, message: "add b"))
+            #expect(try f.ws.isDirty(in: wt) == false)
+            let base = try #require(try f.ws.head(of: "main"))
+            #expect(try f.ws.diff(base: base, head: commit).text.contains("b.txt"))
+        }
+        let started = seen.lock.withLock { seen.all }
+        #expect(started.count >= 8, "\(started.count) spawns")
+        let agentPlaces = SandboxPath.resolve(f.root.appending(path: ".brahma/wt").path)
+        for s in started {
+            #expect(s.executable == tools.git && s.arguments.first == tools.git, "\(s.executable) \(s.arguments.prefix(1))")
+            let cwd = try #require(s.cwd, "every engine git here starts in a named directory, not a descriptor")
+            #expect(!SandboxPath.isInside(SandboxPath.resolve(cwd), agentPlaces), "git ran in \(cwd)")
+            #expect(!cwd.contains("/.brahma/wt/"), "git ran in \(cwd)")
+        }
+        // A lab (`.brahma/labs/<handle>`, its own repository, agent-writable down to its `.git`): neither its creation nor
+        // the engine's provenance listing starts git inside it (M1).
+        let lab = f.root.appending(path: ".brahma/labs/eng", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: lab, withIntermediateDirectories: true)
+        let labSeen = Seen()
+        try Spawn.$observer.withValue({ s in labSeen.lock.withLock { labSeen.all.append(s) } }) {
+            try GitWorkspace.initStandaloneRepository(at: lab)
+            #expect(try GitWorkspace(root: lab).labCommits().isEmpty)
+        }
+        let labStarted = labSeen.lock.withLock { labSeen.all }
+        #expect(labStarted.count >= 2, "\(labStarted.count) spawns")
+        let labPlace = SandboxPath.resolve(lab.path)
+        for s in labStarted {
+            let cwd = try #require(s.cwd, "every engine git here starts in a named directory, not a descriptor")
+            #expect(!SandboxPath.isInside(SandboxPath.resolve(cwd), labPlace), "lab git ran in \(cwd)")
+        }
     }
 
     @Test func attrSourceNeedsGit243() throws {
@@ -1591,7 +1703,7 @@ import Foundation
         let input = Pipe(), out = Pipe()
         p.standardInput = input; p.standardOutput = out; p.standardError = FileHandle.nullDevice
         try p.run()
-        input.fileHandleForWriting.write(Data(stdin.utf8)); try input.fileHandleForWriting.close()
+        feedChildInput(input, Data(stdin.utf8))
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         return String(decoding: data, as: UTF8.self)
@@ -1786,11 +1898,12 @@ import Foundation
         let f = try GitFixture(files: ["a.txt": "one"])
         let (ws, log) = guarded(f)
         let wt = try ws.addWorktree(key: "K-1")
+        // S10: `isDirty` is the helper's (no worktree config is read there); a call in the checkout itself is checked.
         try f.write(".git/worktrees/K-1/config.worktree", "[filter \"evil\"]\n\tclean = touch /tmp/never\n")
-        #expect(throws: GitError.self) { try ws.isDirty(in: wt) }
+        #expect(throws: GitError.self) { try ws.headCommit(in: wt) }
         try FileManager.default.removeItem(at: f.root.appending(path: ".git/worktrees/K-1/config.worktree"))
         try f.write(".git/config.worktree", "[diff \"evil\"]\n\ttextconv = touch /tmp/never\n")
-        #expect(throws: GitError.self) { try ws.isDirty(in: f.root) }
+        #expect(throws: GitError.self) { try ws.headCommit(in: f.root) }
         try #require(log.all.count == 2)
         #expect(log.all[0].contains("config.worktree") && log.all[0].contains("filter.evil.clean"))
         #expect(log.all[1].contains("diff.evil.textconv"))

@@ -160,8 +160,11 @@ public struct ProbeScratch: Sendable {
     public mutating func request(gateway: GatewayLaunch, otherWorkspaces: [URL], backupTargets: [URL],
                                  wallClock: Duration = ModelProbe.thresholds.smokeTimeout) throws -> TurnRequest {
         let layout = SandboxLayout(paths: enginePaths, company: company, agentHandle: agent.name)
+        // The engine's git as every turn's server gets it (`--git`, Ruling S5-4); none resolved: no `--git`, and its git refuses.
+        var engineGit: String?
+        if case .success(let tools) = ToolPaths.engine() { engineGit = tools.git }
         let server = ShellPrefix.MCPServer(executable: hookExecutable, database: paths.database.path, companyId: company.id, agentId: agent.id,
-                                           ownerHome: environment.userHome.path)
+                                           ownerHome: environment.userHome.path, git: engineGit)
         let prefix = try ShellPrefix.write(layout: layout, paths: enginePaths, shell: environment.shell, keepNames: [], mcpServer: server)
         let scope = try SandboxScope.forTurn(layout: layout, paths: enginePaths, otherWorkspaces: otherWorkspaces, backupTargets: backupTargets,
                                              kind: .work, item: item, company: company, grants: GrantInputs(),

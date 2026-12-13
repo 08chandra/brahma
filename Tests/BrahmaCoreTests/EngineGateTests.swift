@@ -30,6 +30,14 @@ import GRDB
             return entries.filter { wanted($0.name) }.compactMap { e in members[e.name].map { (e.name, $0) } }
         }
 
+        /// Plan S Task S12: the engine's helper extracts Office text; here, the recorded members through the op's own text rules.
+        func officeText(ext: String, data: Data) throws -> String {
+            note()
+            guard let wanted = OfficeText.wanted(ext: ext) else { return "" }
+            let entries = try ZipInventory.entries(of: data)
+            return OfficeText.text(ext: ext, parts: entries.filter { wanted($0.name) }.compactMap { e in members[e.name].map { (e.name, $0) } })
+        }
+
         func pdfParts(of data: Data, maxBytes: Int, timeout: Duration) throws -> [PDFPart] {
             note()
             return try pdf.pdfParts(of: data, maxBytes: maxBytes, timeout: timeout)

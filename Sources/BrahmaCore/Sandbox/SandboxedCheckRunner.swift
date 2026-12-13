@@ -3,9 +3,10 @@ import GRDB
 
 /// How one engine-run check is run, decided from its working directory.
 public enum CheckRoute: Sendable {
-    case sandboxed(SandboxPolicy)
-    /// The company runs Full: the plain `ProcessCheckRunner`.
-    case unsandboxed
+    /// The `.check` purpose's policy (`SandboxPolicyFactory.decide`, Plan S Task S7).
+    case sandboxed(ValidatedPolicy)
+    /// The company runs Full (the factory's `FullOptOut`, never a `Bool`): the plain `ProcessCheckRunner`.
+    case unsandboxed(FullOptOut)
     /// Not a place the engine runs a check in (or its own places could not be prepared): nothing runs, with a precise
     /// reason for the log and the outcome tail (B-I2c).
     case refused(String)
@@ -68,8 +69,9 @@ extension Orchestrator {
     /// - the working directory must be exactly the place 3a's engine made for that run: `<home>/run/checkouts/<runId>` for
     ///   a submission's check, `<home>/run/exports/<runId>` for a merge check (`GitWorkspace.checkoutPath`/`exportPath`, by
     ///   the run's purpose), the run must be `running`, and its recorded directory must be that place; otherwise `.refused`;
-    /// - the run's company runs Full (its own profile, and its item holder's role profile too when there is a holder):
-    ///   `.unsandboxed`;
+    /// - the run's company runs Full, and so does the role of its confirmed holder (the lease's agent, else who requested the
+    ///   run; a known agent): `.unsandboxed`. An unconfirmed author (no holder, an unknown agent, a lookup that fails) runs
+    ///   sandboxed with an activity line (B1);
     /// - otherwise `.sandboxed`: writable = exactly that checkout (or export) and the company's shared check cache
     ///   (`SandboxLayout.sharedCache`, created without following a link); readable = the company workspace; network =
     ///   `.outbound(allow: CompanyNetwork.scope(...).allowedDomains)`; toolchain on. A merge check writes only its export
@@ -79,7 +81,13 @@ extension Orchestrator {
     ///
     /// `ceiling` is the engine's (`brahma run --profile`, final review I4): it narrows the company's and the role's profile
     /// exactly as it does for turns (`turnProfile`), so a check runs unsandboxed only when the narrowed profile is still Full.
-    public static func checkRoute(store: Store, ceiling: PermissionProfile? = nil) -> @Sendable (String) -> CheckRoute {
+    ///
+    /// Plan S Task S7: the route is `SandboxPolicyFactory.decide(.check(…))` over the checkout and the workspace as verified
+    /// `Place`s and the principals resolved above; the policy is validated against `baseline` (the check runner's, taken now;
+    /// the owner's when none is given), and a policy the factory refuses is `.refused` with the runner's own refusal text.
+    public static func checkRoute(store: Store, ceiling: PermissionProfile? = nil,
+                                  baseline: @escaping @Sendable () -> SandboxBaseline = { SandboxBaseline.owner() })
+        -> @Sendable (String) -> CheckRoute {
         { cwd in
             let dir = URL(fileURLWithPath: cwd, isDirectory: true)
             let runId = dir.lastPathComponent
@@ -87,15 +95,17 @@ extension Orchestrator {
             // (`MergeRun`, Plan 4a: recorded `running` before its check starts; its place is always an export).
             struct Record { var id: String; var companyId: String; var itemId: String?; var requestedBy: String?; var purpose: String
                             var recordedDirectory: String?
-                            /// A merge queue run: its principal is derived from the record (never from a lease alone) and an
-                            /// unknown one runs sandboxed.
-                            var mergeKind: MergeRun.Kind?; var batchId: String?; var candidate: String?; var isMergeRun = false }
+                            /// A merge queue run: its principals are resolved from the record (`.mergeRun`, never from a lease
+                            /// alone) and an unknown one runs sandboxed.
+                            var isMergeRun = false
+                            /// The record itself: the route is decided from it (S6-c1), never from a later re-read.
+                            var held: PrincipalResolver.HeldRecord }
             let record: Record
             let place: (GitWorkspace) -> URL
             if let run = try? store.writer.read({ try VerificationRun.fetchOne($0, key: runId) }) {
                 guard run.status == .running else { return .refused("the check run \(runId) is not running (\(run.status.rawValue))") }
                 record = Record(id: run.id, companyId: run.companyId, itemId: run.itemId, requestedBy: run.requestedBy,
-                                purpose: run.purpose.rawValue, recordedDirectory: run.workingDirectory)
+                                purpose: run.purpose.rawValue, recordedDirectory: run.workingDirectory, held: .verificationRun(run))
                 // The exact place 3a's engine made for this run, by the run's recorded purpose (exhaustive; a new purpose must
                 // choose a place here rather than fall through to a checkout policy — B-M4).
                 switch run.purpose {
@@ -105,7 +115,7 @@ extension Orchestrator {
             } else if let run = try? store.writer.read({ try MergeRun.fetchOne($0, key: runId) }) {
                 guard run.status == .running else { return .refused("the merge run \(runId) is not running (\(run.status?.rawValue ?? "unknown"))") }
                 record = Record(id: run.id, companyId: run.companyId, itemId: run.itemId, requestedBy: nil, purpose: "merge", recordedDirectory: nil,
-                                mergeKind: run.kind, batchId: run.batchId, candidate: run.candidateCommit, isMergeRun: true)
+                                isMergeRun: true, held: .mergeRun(run))
                 place = { $0.exportPath(runId: run.id) }
             } else {
                 return .refused("no engine record of a check running in \(runId)")
@@ -122,70 +132,70 @@ extension Orchestrator {
                 guard same(recorded, cwd) else { return .refused("run \(runId) did not record \(cwd) as its directory") }
             }
 
-            func narrowed(_ p: PermissionProfile) -> PermissionProfile { ceiling.map { PermissionProfile.narrower(p, $0) } ?? p }
-            if narrowed(company.permissionProfile) == .full {
-                if record.isMergeRun {
-                    // A merge check runs unsandboxed only if EVERY principal whose code it executes narrows to Full.
-                    // Every principal whose code the run executes: the setter (main and main-at-base), the candidate's own members
-                    // (the run's item and every item of its batch), and every item whose code reached `main` earlier, by the
-                    // queue or before it (`landedItemIds`: all of it is in the candidate or in `main` at the base). Any lookup
-                    // error, unknown author or missing principal: sandboxed.
-                    let usesItems = record.mergeKind == .main || record.mergeKind == .item
-                    var itemIds = Set(usesItems ? record.itemId.map { [$0] } ?? [] : [])
-                    var ids: [String] = []
-                    var missing = false
-                    if usesItems, let batchId = record.batchId {
-                        do { itemIds.formUnion(try store.writer.read { try MergeRequest.filter(Column("batchId") == batchId).fetchAll($0) }.map(\.itemId)) }
-                        catch { missing = true }
-                    }
-                    do { itemIds.formUnion(try store.landedItemIds(companyId: company.id)) } catch { missing = true }
-                    switch record.mergeKind {
-                    case .main: if let setter = company.mainCheckSetById { ids.append(setter) } else { missing = true }
-                    case .item: break
-                    case .mainAtBase:
-                        if let setter = company.mainCheckSetById { ids.append(setter) } else { missing = true }
-                        // A head the queue did not land has an author the engine does not know.
-                        do { if try !store.isQueueLandedHead(companyId: company.id, candidate: record.candidate) { missing = true } }
-                        catch { missing = true }
-                    default: missing = true
-                    }
-                    if record.mergeKind != .mainAtBase && !usesItems { missing = true }
-                    if usesItems && record.itemId == nil && record.batchId == nil { missing = true }
-                    for id in itemIds.sorted() {
-                        do {
-                            let holder = try store.lease(itemId: id)?.agentId, author = try store.workItem(id: id)?.ownerId
-                            if holder == nil && author == nil { missing = true }
-                            ids.append(contentsOf: [holder, author].compactMap { $0 })
-                        } catch { missing = true }
-                    }
-                    var allFull = !missing && !ids.isEmpty
-                    for id in ids where allFull {
-                        do {
-                            guard let role = try store.agent(id: id)?.role else { allFull = false; break }
-                            if narrowed(company.profile(forRole: role)) != .full { allFull = false }
-                        } catch { allFull = false }
-                    }
-                    if allFull { return .unsandboxed }
-                } else {
-                    let holder = record.itemId.flatMap { try? store.lease(itemId: $0) }?.agentId ?? record.requestedBy
-                    let role = holder.flatMap { try? store.agent(id: $0) }?.role
-                    if role.map({ narrowed(company.profile(forRole: $0)) == .full }) ?? true { return .unsandboxed }
-                }
+            // The run's subject principals, resolved once for this check (spec §6.2.3, S6): a merge run's by 4a's rule (the
+            // setter, the candidate's items and every landed item, each item's holder and author), a verification run's its
+            // holder (the lease's agent, else who requested it). The check runs unsandboxed only when every principal and the
+            // company itself narrow to Full under the ceiling (`runsUnsandboxed`). In a Full company, an unconfirmed author of a
+            // verification run (no holder, an unknown agent, a failed lookup) runs it sandboxed with the B1 activity line; a
+            // merge run's unknown principals ran sandboxed before S6 too, and still do without a line (4a).
+            // S6-c1: decided from the run record read above; a stored run that no longer matches it (another requester, item
+            // or command) is refused, so nothing runs on the stale record. S6-c2: the run supplies only the command and who
+            // asked for it; the profiles and the policy's domains come from the live company the resolver read (`live`), and
+            // a live company that cannot be read, or whose workspace is not the one checked above, is refused.
+            let principals: PrincipalSet
+            let live: Company
+            switch PrincipalResolver(store: store, ceiling: ceiling).resolve(holding: record.held) {
+            case .allow(let resolved, _): (principals, live) = (resolved.principals, resolved.company)
+            case .deny(let why): return .refused(why)
+            }
+            guard live.workspacePath == company.workspacePath else { return .refused("the company of run \(runId) changed while it was starting") }
+            if !principals.runsUnsandboxed, !record.isMergeRun, principals.unconfirmedInFullCompany != nil {
+                PrincipalResolver.noteSandboxed(principals, store: store, subject: itemSubject(store: store, companyId: record.companyId,
+                                                                                               itemId: record.itemId, runId: runId),
+                                                kind: .work, agentId: record.requestedBy)
             }
 
-            // The workspace may sit behind a link the owner chose; everything under it is built logically and must be real.
+            // The workspace may sit behind a link the owner chose; everything under it is built logically and must be real:
+            // a real directory, named by its resolved path (`Place.verify`).
             let wsReal = ws.resolvedForSandbox
-            guard SandboxPath.kind(wsReal.path) == .directory else { return .refused("the workspace of \(company.id) is not a directory") }
-            // The engine made the checkout/export; it must be a real directory, named by its resolved path.
+            let workspacePlace: Place
+            do { workspacePlace = try Place.verify(wsReal, kind: .directory, under: wsReal) } catch {
+                return .refused("the workspace of \(company.id) is not a directory")
+            }
+            // The engine made the checkout/export; it must be a real directory, named by its resolved path, reached from its
+            // parent without following a link.
             let checkout = URL(fileURLWithPath: SandboxPath.resolve(placeURL.path), isDirectory: false)
-            guard SandboxPath.kind(checkout.path) == .directory else { return .refused("the \(record.purpose) place of \(runId) is missing") }
+            let checkoutPlace: Place
+            do { checkoutPlace = try Place.verify(checkout, kind: .directory, under: checkout.deletingLastPathComponent()) } catch {
+                return .refused("the \(record.purpose) place of \(runId) is missing")
+            }
 
-            let network = CompanyNetwork.scope(company: company, grantDomains: [], grantWebDomains: []).allowedDomains
             // A check writes only its own checkout/export — no writable shared cache at all (A re-review ruling). Every
             // toolchain cache is per-run under TMPDIR (SeatbeltRunner), so nothing a check plants can run in a later check
-            // or a merge check, and there is no shared `npm` a check could break for its company's later runs.
-            return .sandboxed(SandboxPolicy(writable: [checkout], readable: [wsReal], network: .outbound(allow: network),
-                                            toolchain: true))
+            // or a merge check, and there is no shared `npm` a check could break for its company's later runs. The factory's
+            // `.check` rule: writable the checkout, readable the workspace, the live company's domains, the toolchain; Full
+            // only when every principal and the company narrow to Full (`runsUnsandboxed`).
+            let kind: CheckKind = record.isMergeRun ? .mergeQueue : (record.purpose == "merge" ? .merge : .submit)
+            switch SandboxPolicyFactory.decide(.check(kind), principals: principals,
+                                               places: .check(checkout: checkoutPlace, workspace: workspacePlace),
+                                               network: CompanyNetwork.scope(company: live, grantDomains: [], grantWebDomains: []),
+                                               baseline: baseline()) {
+            case .sandboxed(let policy): return .sandboxed(policy)
+            case .fullOptOut(let optOut): return .unsandboxed(optOut)
+            case .refused(let why): return .refused(PolicyRefusal.tail(why))
+            }
+        }
+    }
+
+    /// The subject of a check's B1 line: its item's key (company-scoped), else the run.
+    private static func itemSubject(store: Store, companyId: String, itemId: String?, runId: String) -> String {
+        guard let itemId else { return "run \(runId)" }
+        do {
+            return try store.writer.read { db in
+                try WorkItem.filter(Column("id") == itemId && Column("companyId") == companyId).fetchOne(db)
+            }?.key ?? "run \(runId)"
+        } catch {
+            return "run \(runId)"
         }
     }
 
@@ -198,7 +208,7 @@ extension Orchestrator {
         let onStraggler: @Sendable (StragglerReport) -> Void = { report in reportStragglers(report, store: store) }
         return SandboxedCheckRunner(sandbox: SandboxRunners.platformDefault(baseline: baseline, proxies: EgressProxyPool(),
                                                                             onStraggler: onStraggler),
-                                    route: checkRoute(store: store, ceiling: ceiling))
+                                    route: checkRoute(store: store, ceiling: ceiling, baseline: baseline))
     }
 
     /// What a sandboxed check left behind, as an owner-visible activity line on its item's company (and the engine log):
@@ -235,7 +245,11 @@ extension Orchestrator {
         var b = SandboxBaseline.current(paths: paths, otherWorkspaces: [], backupTargets: backups)
         if let home = store.dataHome?.resolvedForSandbox, !b.engineHomes.contains(home) { b.engineHomes.append(home) }
         do {
-            b.companyWorkspaces = try store.companies().map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false).resolvedForSandbox }
+            let companies = try store.companies()
+            b.companyWorkspaces = companies.map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false).resolvedForSandbox }
+            // Ruling S9-R3: each company's own workspace, for the helper's reach check.
+            b.companyWorkspaceById = Dictionary(companies.map { ($0.id, URL(fileURLWithPath: $0.workspacePath, isDirectory: false)) },
+                                                uniquingKeysWith: { first, _ in first })
         } catch {
             problems.append("could not list the company workspaces (\(error))")
         }

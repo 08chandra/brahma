@@ -33,7 +33,7 @@ import Glibc
 
 public enum GatewayShellPrefix {
     /// The engine's cache directory under the owner's home, a `ProtectedPaths` entry (denied to every turn).
-    public static let engineCacheRelative = "Library/Caches/dev.brahma.engine"
+    public static let engineCacheRelative = ProtectedPaths.engineCacheRelative
     /// The area's directory name under it; `ClaudeGatewayCompile.isGatewayShellPrefix` requires it.
     public static let areaName = "gateway-prefix"
     /// The reason keying the engine alert of a failed per-turn verification.

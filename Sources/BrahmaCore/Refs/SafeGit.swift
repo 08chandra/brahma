@@ -115,8 +115,6 @@ public struct SafeGit: Sendable {
     public static let maxDiffBytes = 200 << 20
     public static let timeout: Duration = .seconds(10)
     public static let outputCap = 8_388_608
-    /// A `.gitignore` larger than this is not handed to git (`worktreeDiff`): fewer rules, more listed.
-    static let maxIgnoreFileBytes = 1 << 20
     static let extraEnvironment = ["GIT_LITERAL_PATHSPECS": "1"]
     static let extraConfig = ["-c", "core.untrackedCache=false", "-c", "core.excludesFile=/dev/null", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "core.quotePath=false"]
     static let sharesPrefix = "refs/brahma/shares/"
@@ -145,15 +143,19 @@ public struct SafeGit: Sendable {
     }
 
     public struct WorktreeDiff: Sendable {
-        /// `status` is `A`, `M`, `D` or `T`; `added`/`removed` nil for a binary file; `bytes` the file's size now (0 when deleted).
-        public var files: [(path: String, status: String, added: Int?, removed: Int?, bytes: Int)]
+        /// `status` is `A`, `M`, `D` or `T`; `added`/`removed` nil for a binary file; `bytes` the file's size now (0 when
+        /// deleted); `mtime` its modification time now (nil when deleted), from `lstat` in the helper (C5b `lastEdit`).
+        /// Plan S Task S10 dropped `blobShas` (spec §6.4.4: no consumer).
+        public var files: [(path: String, status: String, added: Int?, removed: Int?, bytes: Int, mtime: Date?)]
         public var patch: String
-        /// Path → blob id of the bytes `SafeFS` read, for every file present. The blobs were written only to the call's private
-        /// object directory (final review I-1), gone when the call returns: never in the company's store.
-        public var blobShas: [String: String]
         public var truncated: Bool
         /// Plan C Task C5b: changed paths whose hunks were left out of `patch` for size (`patchSkipOver`), listed in `files`.
         public var skipped: [String] = []
+
+        public init(files: [(path: String, status: String, added: Int?, removed: Int?, bytes: Int, mtime: Date?)], patch: String,
+                    truncated: Bool, skipped: [String] = []) {
+            self.files = files; self.patch = patch; self.truncated = truncated; self.skipped = skipped
+        }
     }
 
     /// The most bytes of literal pathspecs one patch call is given (a restricted patch past it is made whole instead).
@@ -161,26 +163,13 @@ public struct SafeGit: Sendable {
 
     public let workspace: URL
     let runner: any GitProcessRunning
-    /// Per git process, and the whole budget of one `worktreeDiff` call.
+    /// Per git process.
     let callTimeout: Duration
-    let maxDiffFiles: Int
-    let maxDiffBytes: Int
-    /// `worktreeDiff`: the bytes of path text the walk may keep (and `check-ignore` be given or give back); past it the diff is
-    /// `.tooManyChanges`. `outputCap`; tests lower it.
-    var listingByteCap = SafeGit.outputCap
-    /// `worktreeDiff`: the bytes of `.gitignore` copies made for git, summed by each opened descriptor's size before any is
-    /// copied; past it the diff is `.tooManyChanges`. `outputCap`; tests lower it.
-    var ignoreCopyByteCap = SafeGit.outputCap
-    /// Tests only: handed the size of every chunk hashed for a same-size id comparison in `worktreeDiff`.
-    var hashChunkProbe: (@Sendable (Int) -> Void)?
 
-    public init(workspace: URL, runner: any GitProcessRunning = LiveGitRunner(), timeout: Duration = SafeGit.timeout,
-                maxDiffFiles: Int = SafeGit.maxDiffFiles, maxDiffBytes: Int = SafeGit.maxDiffBytes) {
+    public init(workspace: URL, runner: any GitProcessRunning = LiveGitRunner(), timeout: Duration = SafeGit.timeout) {
         self.workspace = workspace
         self.runner = runner
         self.callTimeout = timeout
-        self.maxDiffFiles = maxDiffFiles
-        self.maxDiffBytes = maxDiffBytes
     }
 
     // MARK: Revs and refs
@@ -199,11 +188,9 @@ public struct SafeGit: Sendable {
     }
 
     /// The commit at `branch` (`main`, `item/<KEY>`, or a fully qualified ref).
-    public func head(_ branch: String) throws -> String { try head(branch, budget: nil) }
-
-    private func head(_ branch: String, budget: Budget?) throws -> String {
+    public func head(_ branch: String) throws -> String {
         let ref = try Self.qualifiedRef(branch)
-        let r = try run(["rev-parse", "--verify", "--quiet", "--end-of-options", "\(ref)^{commit}"], allowFailure: true, budget: budget)
+        let r = try run(["rev-parse", "--verify", "--quiet", "--end-of-options", "\(ref)^{commit}"], allowFailure: true)
         guard r.status == 0, let sha = Self.fullSha(r.stdout) else { throw SafeGitError.git("\(ref) is not a branch of this repository") }
         return sha
     }
@@ -518,387 +505,24 @@ public struct SafeGit: Sendable {
 
     // MARK: Worktree diffs
 
-    /// The changes in the item worktree `<ws>/.brahma/wt/<KEY>` against `against` (an engine-verified tree-ish; nil: the tip
-    /// of `item/<KEY>`, so only uncommitted changes).
-    ///
-    /// What is guaranteed: NO git process of this call has the agent's worktree as its work tree, its directory, or any path
-    /// it opens. The worktree is the directory `SafeFS` opens for the key (`O_NOFOLLOW` at `wt` and at the key) and holds for
-    /// the whole call; right before and right after every git process the path 3a names for the key must still be that very
-    /// directory (`Anchor.check`: a real directory, same device and inode), else the whole diff is refused with a text naming
-    /// only the engine's key. Every git process runs with an engine-owned work tree (`<call dir>/shadow`) and a private index
-    /// in a fresh per-call directory under `tempDir` (`mkdtemp`, 0700, removed when the call ends; `tempDir` must be
-    /// engine-owned). Phases:
-    /// 1. The base, objects only: `read-tree` into the private index, `ls-tree -r -l` for the base's paths, modes, ids, sizes.
-    ///    The worktree, descriptors only: `WorktreeListing.walk` from the held directory. It omits nothing git would list:
-    ///    nothing is pruned (the engine has no gitignore parser of its own), every directory under which the base tracks a
-    ///    path is walked whole, and anything it cannot account for refuses the whole diff — a directory or entry it cannot
-    ///    list, open or read (`io`), a `.git` entry in a directory under which the base tracks paths (`io`), more than
-    ///    `WorktreeListing.maxEntries` entries, `listingByteCap` (`outputCap`) bytes of path text or `maxDepth` levels
-    ///    (`.tooManyChanges`). Not listed, as git lists none: `.git` entries, devices, pipes, sockets, a submodule's directory.
-    ///    An untracked directory holding a nested repository (by a check narrower than git's) is one entry `<dir>/`, status
-    ///    `A`, nothing in it read; any other `.git` there is skipped and the directory walked. For every walked path the base
-    ///    does not track, ONE `git check-ignore --stdin` (stdin and output bounded by `listingByteCap`, `.tooManyChanges`
-    ///    past it) decides ignores, reading engine-owned copies of the `.gitignore` files in the shadow work tree; each copy's
-    ///    bytes come through `SafeFS` (regular, one link, this user's, at most 1 MiB, judged on the opened descriptor's
-    ///    `fstat`, copied up to that size) and a `.gitignore` that fails that is not copied: git then sees fewer rules, so more
-    ///    paths are listed, never fewer. The copies' sizes are summed against `ignoreCopyByteCap` (`outputCap`) before each
-    ///    copy (`.tooManyChanges` past it, never a partial rule set), the budget checked per file and per chunk.
-    /// 2. Changes: a base path not present is deleted; a present path not in the base (and not ignored) is added; a path in
-    ///    both is modified when mode or size differ, else when its blob id — computed in the engine (`SHA1`/`SHA256`) from the
-    ///    bytes streamed through `SafeFS` in 64 KiB chunks, the time budget checked per chunk — differs, so an unchanged file
-    ///    never leaves the engine and never sits in memory whole. The file is opened for at most the size the walk recorded;
-    ///    one that changed size meanwhile counts as modified without being read here (phase 3 takes it under its caps).
-    /// 3. Each changed file's checked bytes (a link: its target) are copied to an engine-owned file under the call directory,
-    ///    one descriptor at a time, summed against `maxDiffBytes` before any hashing; ONE `hash-object -w --no-filters
-    ///    --stdin-paths` hashes the copies, one `update-index --index-info` (and one `--force-remove`) fills the index, and
-    ///    `diff --cached` against the base compares objects only. Every process of the call writes objects only to the call
-    ///    directory's own `objects` (`GIT_OBJECT_DIRECTORY`; the company's `.git/objects` is an alternate, read only), so the
-    ///    holder's uncommitted bytes never land in the store every turn reads (final review I-1, C1a M5).
-    /// Bounded: a constant number of git processes (at most 10); `WorktreeListing.maxEntries` entries walked, `maxDiffFiles`
-    /// changed paths, `maxDiffBytes` changed bytes, `maxBinaryBytes` per file, git output at its cap — each refuses the whole
-    /// diff with `.tooManyChanges`; one time budget (`timeout`) for the call. No agent-controlled or git-reported name reaches
-    /// an error's text. The agent's own index is never read or written.
-    public func worktreeDiff(key: String, worktree: URL, against: String? = nil, tempDir: URL, fs: SafeFS, patchSkipOver: Int? = nil,
-                             context: Int? = nil) throws -> WorktreeDiff {
-        guard (try? GitWorkspace.validKey(key)) != nil else { throw SafeGitError.badRef }
-        guard worktree.standardizedFileURL.path == GitWorkspace(root: workspace).worktreePath(key: key).standardizedFileURL.path else {
-            throw SafeGitError.io("the worktree given is not .brahma/wt/\(key)")
-        }
-        let budget = Budget(limit: callTimeout)
-        let base: String
-        if let against { try Self.checkRevShape(against); base = against } else { base = try head("item/\(key)", budget: budget) }
-        let tree: EngineFiles.OpenDirectory
-        do { tree = try fs.worktreeDirectory(key: key) } catch { throw SafeGitError.io("the worktree of \(key) is not in place (\(Self.brief(error)))") }
-        let anchor: Anchor
-        do { anchor = Anchor(directory: tree, path: worktree, key: key, id: try tree.identity()) } catch { throw SafeGitError.io("the worktree of \(key) cannot be inspected") }
-        try anchor.check()
-        // One directory for this call alone: the private index, the engine-owned work tree every process gets, the byte copies.
-        let callDir = try Self.makeCallDirectory(in: tempDir)
-        defer { try? FileManager.default.removeItem(at: callDir) }
-        let index = callDir.appending(path: "index")
-        let shadow = callDir.appending(path: "shadow", directoryHint: .isDirectory)
-        let blobDir = callDir.appending(path: "blobs", directoryHint: .isDirectory)
-        // Final review I-1 / C1a M5: the call's own object directory. `hash-object -w` writes the holder's uncommitted bytes
-        // here, never into `<ws>/.git/objects` (which every sandboxed turn reads to use git); the company's objects are read
-        // through it as an alternate. Removed with the call directory.
-        let objects = callDir.appending(path: "objects", directoryHint: .isDirectory)
-        guard mkdir(shadow.path, 0o700) == 0, mkdir(blobDir.path, 0o700) == 0, mkdir(objects.path, 0o700) == 0,
-              mkdir(objects.appending(path: "info").path, 0o700) == 0, mkdir(objects.appending(path: "pack").path, 0o700) == 0
-        else { throw SafeGitError.io("cannot create the diff's directories") }
-        let privateObjects = try privateObjectEnvironment(objects)
-        @discardableResult
-        func engineGit(_ args: [String], stdin: Data? = nil) throws -> Data {
-            try output(args, workTree: shadow, anchor: anchor, index: index, stdin: stdin, budget: budget, objects: privateObjects)
-        }
-        var changed: [(status: String, path: String, kind: WorktreeListing.Kind?)] = []
-        func listing(_ args: [String]) throws -> [Data] {
-            do { return try engineGit(args).split(separator: 0, omittingEmptySubsequences: true) }
-            catch SafeGitError.outputTooLarge { throw SafeGitError.tooManyChanges(files: changed.count, bytes: 0) }
-        }
-        func unreadable(_ error: any Error) -> SafeGitError { SafeGitError.io("a changed path cannot be read (\(Self.brief(error)))") }
-        // Phase 1: the base (objects only) and the worktree (descriptors only).
-        try engineGit(["read-tree", "--end-of-options", base])
-        var baseEntries: [String: (mode: String, sha: String, size: Int?)] = [:]
-        var sha256 = false
-        for record in try listing(["ls-tree", "-r", "-l", "-z", "--end-of-options", base]) {
-            guard let tab = record.firstIndex(of: 9) else { continue }
-            let meta = String(decoding: record[record.startIndex..<tab], as: UTF8.self).split(whereSeparator: { $0 == " " })
-            guard meta.count == 4 else { continue }
-            let sha = String(meta[2])
-            sha256 = sha256 || sha.utf8.count == 64
-            baseEntries[String(decoding: record[record.index(after: tab)...], as: UTF8.self)] = (String(meta[0]), sha, Int(meta[3]))
-        }
-        // Every directory under which the base tracks a path (the root included) is walked whole and never skipped: a `.git`
-        // entry in one refuses the diff. A submodule's directory (`160000`) is not walked (compared as a gitlink, i.e. skipped).
-        var trackedDirectories: Set<String> = [], gitlinks: Set<String> = []
-        for (path, entry) in baseEntries {
-            if entry.mode == "160000" { gitlinks.insert(path) }
-            var dir = Substring(path)
-            while let slash = dir.lastIndex(of: "/") {
-                dir = dir[..<slash]
-                if !trackedDirectories.insert(String(dir)).inserted { break }
-            }
-        }
-        let found: WorktreeListing
-        do {
-            found = try WorktreeListing.walk(tree, trackedDirectories: trackedDirectories, gitlinks: gitlinks, maxPathBytes: listingByteCap) { try budget.check() }
-        } catch let e as SafeGitError {
-            throw e
-        } catch WorktreeListing.Refusal.tooLarge(let entries, let bytes) {
-            throw SafeGitError.tooManyChanges(files: entries, bytes: bytes)
-        } catch WorktreeListing.Refusal.repositoryInTrackedDirectory {
-            throw SafeGitError.io("the worktree of \(key) holds a .git entry in a tracked directory")
-        } catch {
-            throw SafeGitError.io("the worktree of \(key) cannot be listed")
-        }
-        let present = Dictionary(found.entries.map { ($0.path, $0.kind) }, uniquingKeysWith: { a, _ in a })
-        // Ignore verdicts for every walked path the base does not track (nothing was pruned): git reads engine-owned copies of
-        // the `.gitignore` files. A nested repository's directory is made in the shadow too, so git judges it as a directory.
-        var ignored: Set<String> = []
-        // `check-ignore` refuses `GIT_LITERAL_PATHSPECS` and reads its paths as pathspecs: a name that could carry pathspec magic
-        // (a leading `:`) is never asked about and simply listed as a change.
-        let candidates = (found.entries.map(\.path) + found.repositories).filter { baseEntries[$0] == nil && !$0.hasPrefix(":") }
-        if !candidates.isEmpty {
-            try Self.copyIgnoreFiles(found.ignoreFiles, from: tree, key: key, fs: fs, to: shadow, cap: ignoreCopyByteCap, budget: budget)
-            for rel in found.repositories { try Self.makeShadowDirectory(shadow.appending(path: rel, directoryHint: .isDirectory)) }
-            var stdin = Data()
-            for path in candidates { stdin.append(contentsOf: path.utf8); stdin.append(0) }
-            guard stdin.count <= listingByteCap else { throw SafeGitError.tooManyChanges(files: candidates.count, bytes: stdin.count) }
-            let r: (status: Int32, stdout: Data, stderr: Data)
-            do {
-                r = try run(["check-ignore", "-z", "--stdin", "--no-index"], workTree: shadow, anchor: anchor, index: index, stdin: stdin, outputCap: listingByteCap,
-                            allowFailure: true, budget: budget, literalPathspecs: false, objects: privateObjects)
-            } catch SafeGitError.outputTooLarge {
-                throw SafeGitError.tooManyChanges(files: candidates.count, bytes: stdin.count)
-            }
-            guard r.status == 0 || r.status == 1 else { throw SafeGitError.git("git check-ignore failed (\(r.status))") }
-            for raw in r.stdout.split(separator: 0, omittingEmptySubsequences: true) { ignored.insert(String(decoding: raw, as: UTF8.self)) }
-        }
-        let repositories = found.repositories.filter { !ignored.contains($0) }
-        // Phase 2: what changed. Same mode and size: the blob id, computed here, decides.
-        for (path, entry) in baseEntries where present[path] == nil && entry.mode != "160000" { changed.append(("D", path, nil)) }
-        var compared = 0
-        for entry in found.entries {
-            guard let known = baseEntries[entry.path] else {
-                if !ignored.contains(entry.path) { changed.append(("A", entry.path, entry.kind)) }
-                continue
-            }
-            if known.mode == "160000" { continue }
-            switch entry.kind {
-            case .file(let size, let executable):
-                if known.mode != (executable ? "100755" : "100644") || known.size != size { changed.append(("M", entry.path, entry.kind)); continue }
-                compared += 1
-                if compared % 64 == 0 { try budget.check() }
-                // Opened for exactly the size the walk saw: a file that grew or shrank meanwhile is modified, unread here.
-                let file: SafeFile
-                do { file = try fs.open(entry.path, in: tree, key: key, maxBytes: size) } catch SafeFSError.tooLarge {
-                    changed.append(("M", entry.path, entry.kind)); continue
-                } catch { throw unreadable(error) }
-                guard file.size == size else { changed.append(("M", entry.path, entry.kind)); continue }
-                do { if try Self.blobId(of: file, sha256: sha256, budget: budget, probe: hashChunkProbe) != known.sha { changed.append(("M", entry.path, entry.kind)) } }
-                catch let e as SafeGitError { throw e } catch { throw unreadable(error) }
-            case .link(let target):
-                if known.mode != "120000" || Self.blobId(of: target, sha256: sha256) != known.sha { changed.append(("M", entry.path, entry.kind)) }
-            }
-        }
-        guard changed.count + repositories.count <= maxDiffFiles else { throw SafeGitError.tooManyChanges(files: changed.count + repositories.count, bytes: 0) }
-        changed.sort { $0.path < $1.path }
-        // Phase 3: each changed path's checked bytes copied to the call directory, one descriptor at a time, summed before hashing.
-        var copies: [(path: String, size: Int, mode: String)] = []
-        var removals = Data(), paths = Data()
-        var total = 0
-        for change in changed {
-            guard let kind = change.kind else { removals.append(contentsOf: change.path.utf8); removals.append(0); continue }
-            let copy = blobDir.appending(path: "\(copies.count)").path
-            switch kind {
-            case .file:
-                let file: SafeFile
-                do { file = try fs.open(change.path, in: tree, key: key, maxBytes: Self.maxBinaryBytes) } catch SafeFSError.tooLarge(let size) {
-                    throw SafeGitError.tooManyChanges(files: changed.count, bytes: total + size)
-                } catch { throw unreadable(error) }
-                total += file.size
-                guard total <= maxDiffBytes else { throw SafeGitError.tooManyChanges(files: changed.count, bytes: total) }
-                try Self.write(file: file, to: copy)
-                copies.append((change.path, file.size, file.executable ? "100755" : "100644"))
-            case .link(let target):
-                total += target.count
-                guard total <= maxDiffBytes else { throw SafeGitError.tooManyChanges(files: changed.count, bytes: total) }
-                try Self.write(bytes: target, to: copy)
-                copies.append((change.path, target.count, "120000"))
-            }
-            paths.append(contentsOf: copy.utf8); paths.append(UInt8(ascii: "\n"))
-        }
-        try budget.check()
-        var blobShas: [String: String] = [:]
-        var indexInfo = Data()
-        if !copies.isEmpty {
-            // `--stdin-paths` takes one path per line: these are the engine's own names under the call directory, never an agent's.
-            let shas = Self.lines(try engineGit(["hash-object", "-w", "--no-filters", "--stdin-paths"], stdin: paths))
-            guard shas.count == copies.count, shas.allSatisfy({ Self.fullSha(Data($0.utf8)) != nil }) else {
-                throw SafeGitError.git("hash-object gave \(shas.count) ids for \(copies.count) files")
-            }
-            for (entry, sha) in zip(copies, shas) {
-                blobShas[entry.path] = sha
-                indexInfo.append(contentsOf: "\(entry.mode) \(sha)\t\(entry.path)".utf8); indexInfo.append(0)
-            }
-        }
-        if !removals.isEmpty { try engineGit(["update-index", "-z", "--force-remove", "--stdin"], stdin: removals) }
-        if !indexInfo.isEmpty { try engineGit(["update-index", "-z", "--index-info"], stdin: indexInfo) }
-        // Now the index holds exactly the bytes checked: every comparison below is between objects.
-        let cached = ["diff", "--cached"] + Self.noDiffPrograms
-        let names = try listing(cached + ["--name-status", "-z", "--end-of-options", base, "--"])
-        var statuses: [(path: String, status: String)] = []
-        var i = 0
-        while i + 1 < names.count {
-            statuses.append((String(decoding: names[i + 1], as: UTF8.self), String(decoding: names[i], as: UTF8.self)))
-            i += 2
-        }
-        // C5b: files over `patchSkipOver` at either end keep their hunks out of the patch (sizes known from the walk and the base tree).
-        var skipping: Set<String> = []
-        if let cap = patchSkipOver {
-            for copy in copies where copy.size > cap { skipping.insert(copy.path) }
-            for change in changed { if let size = baseEntries[change.path]?.size, size > cap { skipping.insert(change.path) } }
-        }
-        let text: DiffText
-        do { text = try diffText(cached, ["--end-of-options", base, "--"], workTree: shadow, anchor: anchor, index: index, budget: budget, skipping: skipping,
-                                 context: context,
-                                 objects: privateObjects) }
-        catch SafeGitError.outputTooLarge { throw SafeGitError.tooManyChanges(files: changed.count, bytes: total) }
-        let counts = Dictionary(text.stat.map { ($0.path, ($0.added, $0.removed)) }, uniquingKeysWith: { a, _ in a })
-        let sizes = Dictionary(copies.map { ($0.path, $0.size) }, uniquingKeysWith: { a, _ in a })
-        var files = statuses.map { (path: $0.path, status: $0.status, added: counts[$0.path]?.0, removed: counts[$0.path]?.1, bytes: sizes[$0.path] ?? 0) }
-        // A nested repository: one untracked entry `<dir>/`, as git lists it; nothing in it is read or diffed.
-        files += repositories.map { (path: $0 + "/", status: "A", added: nil, removed: nil, bytes: 0) }
-        files.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
-        return WorktreeDiff(files: files, patch: text.patch, blobShas: blobShas, truncated: text.truncated, skipped: text.skipped)
-    }
+    // Plan S Task S10: the uncommitted diff of an item worktree is the helper's (`Store.worktreeDiff`, `WorktreeDiffOp`): git
+    // over the worktree with a fresh index, under Seatbelt with its holder's reach. The in-engine walker, its gitignore
+    // copies, anchor and budget are gone (spec §7.4); only committed objects are read here.
 
     /// Git's blob id of the file's bytes (`blob <size>\0` + bytes), computed in the engine from the held descriptor in 64 KiB
-    /// chunks (SHA-1, or SHA-256 for such a repository), the time budget checked per chunk; nothing but one chunk is in memory.
-    static func blobId(of file: SafeFile, sha256: Bool, budget: Budget? = nil, probe: (@Sendable (Int) -> Void)? = nil) throws -> String {
+    /// chunks (SHA-1, or SHA-256 for such a repository); nothing but one chunk is in memory.
+    static func blobId(of file: SafeFile, sha256: Bool) throws -> String {
         let header = Data("blob \(file.size)\u{0}".utf8)
         if sha256 {
             var hash = SHA256.Hasher()
             hash.update(header)
-            try file.forEachChunk { chunk in try budget?.check(); probe?(chunk.count); hash.update(chunk) }
+            try file.forEachChunk { chunk in hash.update(chunk) }
             return SHA256.hex(digest: hash.finalize())
         }
         var hash = SHA1()
         hash.update(header)
-        try file.forEachChunk { chunk in try budget?.check(); probe?(chunk.count); hash.update(chunk) }
+        try file.forEachChunk { chunk in hash.update(chunk) }
         return SHA1.hex(digest: hash.finalize())
-    }
-
-    /// Git's blob id of `bytes` (a link's target).
-    static func blobId(of bytes: Data, sha256: Bool) -> String {
-        var all = Data("blob \(bytes.count)\u{0}".utf8)
-        all.append(bytes)
-        if sha256 { return SHA256.hex(all) }
-        var hash = SHA1()
-        hash.update(all)
-        return SHA1.hex(digest: hash.finalize())
-    }
-
-    /// Copies the worktree's `.gitignore` files (`rels`, worktree-relative) to the same paths under `shadow` for git. Each is
-    /// opened through `SafeFS`, judged on the opened descriptor's `fstat` (regular, one link, this user's, at most 1 MiB) and
-    /// copied up to that size: one that fails is not copied, so git sees fewer rules and lists more, never less. The sizes are
-    /// summed against `cap` before each copy: past it the whole diff is `.tooManyChanges` (never a partial rule set). The
-    /// budget is checked per file and per copied chunk.
-    static func copyIgnoreFiles(_ rels: [String], from tree: EngineFiles.OpenDirectory, key: String, fs: SafeFS, to shadow: URL,
-                                cap: Int, budget: Budget) throws {
-        var total = 0
-        for rel in rels {
-            try budget.check()
-            guard let file = try? fs.open(rel, in: tree, key: key, maxBytes: maxIgnoreFileBytes) else { continue }
-            total += file.size
-            guard total <= cap else { throw SafeGitError.tooManyChanges(files: rels.count, bytes: total) }
-            let copy = shadow.appending(path: rel)
-            try makeShadowDirectory(copy.deletingLastPathComponent())
-            try write(file: file, to: copy.path, budget: budget)
-        }
-    }
-
-    /// A fresh engine-owned file at `path` (`O_EXCL | O_NOFOLLOW`, 0600) holding the `SafeFile`'s bytes; with a budget, it is
-    /// checked before each chunk.
-    static func write(file: SafeFile, to path: String, budget: Budget? = nil) throws {
-        let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw SafeGitError.io("cannot create a copy of a changed path") }
-        defer { close(fd) }
-        do {
-            try file.forEachChunk { raw in
-                try budget?.check()
-                var offset = 0
-                while offset < raw.count {
-                    let n = Foundation.write(fd, raw.baseAddress! + offset, raw.count - offset)
-                    if n < 0 { if errno == EINTR { continue }; throw SafeGitError.io("a changed path cannot be copied") }
-                    offset += n
-                }
-            }
-        } catch let e as SafeGitError { throw e } catch { throw SafeGitError.io("a changed path cannot be copied (\(brief(error)))") }
-    }
-
-    private static func write(bytes: Data, to path: String) throws {
-        let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw SafeGitError.io("cannot create a copy of a changed path") }
-        defer { close(fd) }
-        try bytes.withUnsafeBytes { raw in
-            var offset = 0
-            while offset < raw.count {
-                let n = Foundation.write(fd, raw.baseAddress! + offset, raw.count - offset)
-                if n < 0 { if errno == EINTR { continue }; throw SafeGitError.io("a changed path cannot be copied") }
-                offset += n
-            }
-        }
-    }
-
-    /// The held worktree directory and the check that the path 3a names for the key still is that very directory (`lstat`: a
-    /// real directory, same device and inode), made when the diff starts and right before and right after every git process of
-    /// the call. The directory is what the walk and every file read use; the check refuses the whole diff, with a text that
-    /// names nothing but the engine's key, the moment the path points elsewhere.
-    struct Anchor {
-        let directory: EngineFiles.OpenDirectory
-        let path: URL
-        let key: String
-        let id: (dev: dev_t, ino: ino_t)
-        func check() throws {
-            var st = stat()
-            guard lstat(path.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, st.st_dev == id.dev, st.st_ino == id.ino else {
-                throw SafeGitError.io("the worktree of \(key) is not in place")
-            }
-        }
-    }
-
-    /// `dir` (under the call's shadow work tree) and its missing parents, 0700.
-    /// The environment that gives one worktree diff its own object directory (final review I-1, C1a M5): `GIT_OBJECT_DIRECTORY`
-    /// = `objects` (the call's, under the engine's temp dir), `GIT_ALTERNATE_OBJECT_DIRECTORIES` = the workspace's own
-    /// `.git/objects`, read only. A path holding `:` or a leading `"` is given as a C-quoted entry (git's alternates syntax); a
-    /// control character in either path refuses the diff.
-    func privateObjectEnvironment(_ objects: URL) throws -> [String: String] {
-        let company = workspace.appending(path: ".git/objects", directoryHint: .isDirectory).path
-        for path in [objects.path, company] where path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
-            throw SafeGitError.io("the diff's object directory path holds a control character")
-        }
-        func entry(_ path: String) -> String {
-            guard path.contains(":") || path.hasPrefix("\"") else { return path }
-            return "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
-        }
-        return ["GIT_OBJECT_DIRECTORY": objects.path, "GIT_ALTERNATE_OBJECT_DIRECTORIES": entry(company)]
-    }
-
-    private static func makeShadowDirectory(_ dir: URL) throws {
-        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-        catch { throw SafeGitError.io("cannot create the diff's directories") }
-    }
-
-    /// A fresh 0700 directory `diff-XXXXXX` directly in `tempDir` (`mkdtemp`), this call's alone.
-    private static func makeCallDirectory(in tempDir: URL) throws -> URL {
-        do { try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-        catch { throw SafeGitError.io("cannot create the diff's temporary directory") }
-        // `hash-object --stdin-paths` takes one path per line: a newline anywhere in the call directory's path is refused.
-        guard !tempDir.path.contains("\n") else { throw SafeGitError.io("the diff's temporary directory path holds a newline") }
-        var template = Array((tempDir.path + "/diff-XXXXXX").utf8CString)
-        guard mkdtemp(&template) != nil else { throw SafeGitError.io("cannot create the diff's call directory (\(String(cString: strerror(errno))))") }
-        return URL(fileURLWithPath: String(decoding: template.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self), isDirectory: true)
-    }
-
-    /// An error's text with no agent-named path in it: `SafeFSError` cases carry none (or a sanitized name); anything else
-    /// is named by type only.
-    private static func brief(_ error: any Error) -> String {
-        if let e = error as? SafeFSError {
-            if case .io = e { return "cannot be read" }
-            return "\(e)"
-        }
-        return "\(type(of: error))"
-    }
-
-    /// One time budget shared by every git process of a call: what is left is each process's timeout; nothing left is
-    /// `.timedOut` before the next one starts. Awake time (`AwakeTime`): a system sleep never spends the budget.
-    final class Budget: @unchecked Sendable {
-        private let start = AwakeTime.now
-        let limit: Duration
-        init(limit: Duration) { self.limit = limit }
-        var remaining: Duration { limit - (AwakeTime.now - start) }
-        func check() throws { if remaining <= .zero { throw SafeGitError.timedOut } }
     }
 
     // MARK: Running
@@ -906,9 +530,8 @@ public struct SafeGit: Sendable {
     /// `skipping` (C5b): changed paths left out of the patch (not of the numstat) by naming every other changed path as a
     /// literal pathspec (`GIT_LITERAL_PATHSPECS=1`); only when `tail` ends at `--` (no path given), every kept path passes
     /// `checkPath`, and the pathspecs fit `maxPathspecBytes` — else the whole patch is taken as usual and nothing is skipped.
-    private func diffText(_ command: [String], _ tail: [String], workTree: URL? = nil, anchor: Anchor? = nil, index: URL? = nil, budget: Budget? = nil,
-                          skipping: Set<String> = [], context: Int? = nil, objects: [String: String] = [:]) throws -> DiffText {
-        let numstat = try output(command + ["--numstat", "-z"] + tail, workTree: workTree, anchor: anchor, index: index, budget: budget, objects: objects)
+    private func diffText(_ command: [String], _ tail: [String], skipping: Set<String> = [], context: Int? = nil) throws -> DiffText {
+        let numstat = try output(command + ["--numstat", "-z"] + tail)
         var stat: [(path: String, added: Int?, removed: Int?)] = []
         for record in numstat.split(separator: 0, omittingEmptySubsequences: true) {
             let fields = String(decoding: record, as: UTF8.self).split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
@@ -932,7 +555,7 @@ public struct SafeGit: Sendable {
         }
         // Final wave B6 (item 18): the context lines of the patch alone (numstat counts are the same at any context).
         let unified = context.map { ["-U\(min(max($0, Self.contextRange.lowerBound), Self.contextRange.upperBound))"] } ?? []
-        let patch = Self.text(try output(command + ["-p"] + unified + patchTail, workTree: workTree, anchor: anchor, index: index, budget: budget, objects: objects))
+        let patch = Self.text(try output(command + ["-p"] + unified + patchTail))
         let lines = patch.split(separator: "\n", omittingEmptySubsequences: false)
         if lines.count > Self.maxDiffLines {
             return DiffText(stat: stat, patch: lines.prefix(Self.maxDiffLines).joined(separator: "\n") + "\n", truncated: true, skipped: skipped)
@@ -942,45 +565,31 @@ public struct SafeGit: Sendable {
 
     /// Stdout of a successful call; a non-zero status is `.git`.
     @discardableResult
-    private func output(_ args: [String], workTree: URL? = nil, anchor: Anchor? = nil, index: URL? = nil, stdin: Data? = nil,
-                        outputCap: Int = SafeGit.outputCap, budget: Budget? = nil, objects: [String: String] = [:]) throws -> Data {
-        let r = try run(args, workTree: workTree, anchor: anchor, index: index, stdin: stdin, outputCap: outputCap, allowFailure: false, budget: budget,
-                        objects: objects)
+    private func output(_ args: [String], stdin: Data? = nil, outputCap: Int = SafeGit.outputCap) throws -> Data {
+        let r = try run(args, stdin: stdin, outputCap: outputCap, allowFailure: false)
         return r.stdout
     }
 
     /// One git call: the command line and environment come from `GitCommand` (the repository scanned, the forced `-c` flags,
     /// the pinned environment, plus `extraEnvironment`/`extraConfig`), then the runner runs it.
-    /// `workTree`: the engine-owned work tree the process gets (a worktree diff's shadow directory); nil: the workspace. Never
-    /// an agent's worktree. `anchor`: the held worktree whose path is checked right before and right after the process.
-    /// `objects`: a worktree diff's private object directory (`privateObjectEnvironment`), added to the environment.
-    private func run(_ args: [String], workTree: URL? = nil, anchor: Anchor? = nil, index: URL? = nil, stdin: Data? = nil, outputCap: Int = SafeGit.outputCap,
-                     allowFailure: Bool, budget: Budget? = nil, literalPathspecs: Bool = true,
-                     objects: [String: String] = [:]) throws -> (status: Int32, stdout: Data, stderr: Data) {
-        // Within a budgeted call, each process gets what is left of the budget (never more than one call's timeout).
-        var timeout = callTimeout
-        if let budget {
-            try budget.check()
-            timeout = min(timeout, budget.remaining)
-        }
-        var git = GitCommand(gitDir: workspace.appending(path: ".git", directoryHint: .isDirectory), workTree: workTree ?? workspace, commonDir: nil)
+    /// The work tree is the workspace; never an agent's worktree (Plan S Task S10: worktree diffs are the helper's).
+    private func run(_ args: [String], stdin: Data? = nil, outputCap: Int = SafeGit.outputCap,
+                     allowFailure: Bool) throws -> (status: Int32, stdout: Data, stderr: Data) {
+        let timeout = callTimeout
+        var git = GitCommand(gitDir: workspace.appending(path: ".git", directoryHint: .isDirectory), workTree: workspace, commonDir: nil)
         // C7b: the config allowlist admits the engine's own hooks directory of this workspace, exactly as `GitWorkspace` does
         // (the forced `core.hooksPath=/dev/null` still applies to every call, so no hook ever runs).
         git.engineHooksPath = GitWorkspace.engineHooksPath(root: workspace)
-        git.indexFile = index
-        git.extraEnvironment = (literalPathspecs ? Self.extraEnvironment : [:]).merging(objects) { _, new in new }
+        git.extraEnvironment = Self.extraEnvironment
         git.extraConfig = Self.extraConfig
         git.timeoutSeconds = Self.seconds(timeout)
         let line: (args: [String], environment: [String: String])
         do { line = try git.commandLine(args) } catch let e as GitError { throw SafeGitError.git(e.description) }
-        try anchor?.check()
         let out = try runner.run(args: line.args, env: line.environment, stdin: stdin, timeout: timeout, outputCap: outputCap, workTreeDescriptor: nil)
-        try anchor?.check()
         guard out.stdout.count <= outputCap else { throw SafeGitError.outputTooLarge }
         if out.status != 0, !allowFailure {
-            // An anchored (worktree) process's stderr may echo agent-named paths: dropped. Elsewhere it is ASCII-folded, capped
-            // and stripped of path-like tokens before it is shown.
-            let detail = anchor == nil ? Self.sanitizedStderr(out.stderr) : ""
+            // ASCII-folded, capped and stripped of path-like tokens before it is shown.
+            let detail = Self.sanitizedStderr(out.stderr)
             throw SafeGitError.git("git \(args.first ?? "") failed (\(out.status))" + (detail.isEmpty ? "" : ": \(detail)"))
         }
         return out

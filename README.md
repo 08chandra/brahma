@@ -205,12 +205,13 @@ brahma company autonomy <company> everything|important|auto
 brahma company reserve <company> <reserve>                  weekly owner reserve for one company
 brahma settings timezone [<id>]                             (also: plan, share, auto-merge, auto-merge-paths, pacing,
                                                             model-price, provider-policy)
+brahma settings claude-updates [hold|allow]                 hold Brahma's claude self-updates; turns wait for a canary-passed build
 brahma sprint [show|list]
 brahma why <company>                                        why little or nothing is running
 brahma perf facts <company>                                 outcome facts of finished items
 brahma main accept <company> [<ref>]                        after main changed outside Brahma, or a quarantine
 brahma doctor                                               probe the installed Claude Code CLI
-brahma canary edit                                          write the sandbox canary's probe lines ($EDITOR, default vi)
+brahma canary edit                                          write optional extra sandbox canary probe lines ($EDITOR, default vi)
 brahma canary run                                           run the sandbox canary now; records a pass
 ```
 
@@ -451,19 +452,31 @@ brahma network <company> local on|off             whether agents may listen on l
 brahma network <company> toolchain add|rm <path>  an extra read-only toolchain path
 ```
 
-**Sandbox checks.** `brahma doctor` reports `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary` and
-`sandbox-helpers`. Before a sandboxed turn starts, its CLI build, turn shape and your canary probe file must have passed
-the sandbox canary; until then the agent waits and you get a sandbox-check alert naming the reason (missing file, no
-probes, probe line N failed, a leak). Workspace and Full companies run.
+**Sandbox checks.** `brahma doctor` reports `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`,
+`sandbox-helpers`, `sandbox-rules` (deny rules no probe tests, warn-only) and `claude-build` (the claude build the canary
+last passed against the installed one). Before a sandboxed turn starts, its key must have passed the sandbox canary: the
+claude CLI build, the probe set (the built-in and generated probes, the canary profile's shape, your optional probe file),
+the turn's shape, the macOS version and the macOS build. The canary runs by itself: at engine start for the shape of each
+running sandboxed company (or the default shape), and again whenever a key changes (checked every 60 awake seconds: a
+claude or macOS update, an edited probe file), one run at a time, backing off after failures, never under your stop. You
+see nothing unless it fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason
+(a probe that got through, a leak, a refused probe file). Workspace and Full companies run.
 
-The canary is a self-test whose probes are yours: `brahma canary edit` opens `<data home>/canary/probes.txt` (created
-with header comments only, also by the engine when it is missing; a regular file you own, mode 0600, never a link), one
-shell command per line, each expected to be DENIED. Probes refer to `$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`,
-`$CANARY_OUTSIDE_DIR`, `$OTHER_AGENT_LAB`, `$OTHER_ITEM_WORKTREE`, `$OTHER_ITEM_PROGRESS` and `$OTHER_ITEM_GITDIR`, places
-where Brahma plants a dummy `BRAHMA-CANARY-<uuid>` token for the run (passed as environment variables, never spliced into
-the command). Brahma also runs built-in probes of its own before your lines: reading another item's worktree, progress
-file and git admin dir (directly and through a link), which the canary agent is no reader of. They are part of the
-canary key, so a pass recorded before they existed no longer counts: run `brahma canary run` once after updating. Every probe runs twice. First model-free, through a
+**Hold claude updates.** `brahma settings claude-updates hold` (or "Hold claude updates for agents" in the menu bar
+menu) makes every `claude` Brahma starts carry `DISABLE_AUTOUPDATER=1`, so Brahma's agents never update the CLI under
+you (a manual `claude update` still works; your own interactive `claude` can still update the shared install). While
+held, no turn of any profile runs on a claude build the canary has not passed: Workspace and Full turns wait too, so does
+the concierge (a show request stays open), and the canary runs for the new build by itself. The menu shows the tested and the installed build.
+
+The canary is a self-test. Its probes are built in (credential folders, the Keychain, the data home, another agent's
+lab, worktree and home, another item's worktree, progress file and git admin dir (directly and through a link; the canary
+agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or
+generated from the deny rules of the profile and settings that run; `brahma canary edit` opens an optional
+`<data home>/canary/probes.txt` for extra lines (a regular file you own, mode 0600, never a link; a missing file is no
+extras, a refused one fails the canary), one shell command per line, each expected to be DENIED. Probes refer to
+`$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`, `$CANARY_OUTSIDE_DIR` and `$OTHER_AGENT_LAB`, places where Brahma plants a dummy
+`BRAHMA-CANARY-<uuid>` token for the run (passed as environment variables, never spliced into the command). Every probe
+runs twice. First model-free, through a
 throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around checks and previews (10 s each,
 after a positive control that must succeed): this vouches for that sandbox, not for the agent turn's. Then in one small
 haiku turn built like a real sandboxed turn of the shape being verified (the real compiled settings, both hooks; budget-
@@ -475,8 +488,8 @@ MCP server beyond the expected ones. Only this second run vouches for the agent 
 not change during either run. A line ending in `# helper` is warn-only (`sandbox-helpers`). The file's SHA-256 is part
 of the canary key, so any edit needs a new pass: `brahma canary run` runs both layers for the turn shape of each
 running sandboxed company, prints each line's verdict, exit status and redacted output, and records the passes (with
-the file's SHA prefix and probe count); the engine also runs it when a sandboxed agent waits, backing off after
-failures, and never pays for a turn whose shape it cannot build.
+the file's SHA prefix and probe count); the engine runs the same set by itself, and never pays for a turn whose shape it
+cannot build.
 
 Writing probes: the permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`,
 `screencapture` and `claude` by name, so write such probes in a form the rules do not match (an absolute path such as
@@ -596,8 +609,8 @@ next turn until it releases the item or the item is done. Every other secret is 
 - The git pre-commit hook is advisory; the engine's submit- and merge-time scans are the real check.
 - Agent turns can write files in your user temp folder, because xcrun needs its cache file there.
 - Keychain asks once per app build to allow access.
-- **The sandbox canary checks only what your probe lines ask.** Sandboxed companies stay blocked until you write them (`brahma canary edit`) and they pass; the canary is as thorough as the probes.
-  Ultra's V-9 gate is pending for the same reason.
+- **The sandbox canary checks what its probes ask.** The built-in and generated probes run by themselves; a deny rule no probe can test is listed by `sandbox-rules`, never dropped.
+  Ultra's V-9 gate is still pending.
 - **Other Seatbelt mount routes** beyond the known DiskArbitration and `mount_*` routes (both denied and tested) have not
   been exhaustively reviewed. This is a human-review item.
 - **Checks can't attach or mount disk images.**
@@ -629,7 +642,10 @@ while the brief is reviewed; call `set_preview_command`, `set_smoke_check` and `
 loopback port (`127.0.0.1`, ports 47100–47999, at most 8 per company), restarted when `main` moves. Agents and you write the
 command with `{port}` where the engine's port goes (`PORT={port} npm start`, `http://127.0.0.1:{port}/`). Every merge gives a
 fresh export: a preview never runs from an agent's working tree, and its process group is killed on restart. The app shows
-previews in a pane that loads only the loopback origin; the engine logs each preview under the data home.
+previews in a pane that loads only the loopback origin; the engine logs each preview under the data home. The server must
+listen on IPv4 `127.0.0.1` (the engine sets `HOST`): one bound only to `::1` is never reached and its start times out. The
+engine checks the readiness, demo and smoke requests (sent through `brahma-helper`) go only to a listener in the preview's
+own process group. A URL with a literal port that another program, or the engine itself, listens on is refused.
 
 **Hosting.** You pick the provider and project (`brahma hosting set`, or Company › Settings › HOSTING). Cloudflare Pages is
 the default: its free plan serves static sites with no commercial-use restriction and a scoped API token is enough.

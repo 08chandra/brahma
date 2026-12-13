@@ -26,17 +26,11 @@ public struct CLIFingerprint: Equatable, Sendable {
         public var description: String { "can't find the claude CLI '\(Store.flat(claudePath, max: 300))' to fingerprint it" }
     }
 
-    /// `claudePath` as given when it holds a `/`, else the first executable of that name on `PATH`; resolved, then `stat`ed.
-    public static func of(claudePath: String, environment: [String: String] = ProcessInfo.processInfo.environment) throws -> CLIFingerprint {
-        var candidate: String?
-        if claudePath.contains("/") {
-            candidate = claudePath
-        } else {
-            for dir in (environment["PATH"] ?? "/usr/bin:/bin").split(separator: ":") where !dir.isEmpty {
-                let path = "\(dir)/\(claudePath)"
-                if FileManager.default.isExecutableFile(atPath: path) { candidate = path; break }
-            }
-        }
+    /// `claudePath` as given when it holds a `/`, else the one the runner starts for that bare name (`ToolPaths`, B9: the safe
+    /// absolute PATH directories, never a PATH walk of its own); resolved, then `stat`ed. A bare name throws
+    /// `ToolPathsError.notInstalled` before the process installed its tools (Ruling S-c1).
+    public static func of(claudePath: String) throws -> CLIFingerprint {
+        let candidate = claudePath.contains("/") ? claudePath : try ToolPaths.engineTool(named: claudePath)
         guard let candidate, let real = realpath(candidate, nil) else { throw Unavailable(claudePath: claudePath) }
         let resolved = String(cString: real)
         free(real)
@@ -67,16 +61,23 @@ public struct CanaryProbeResult: Equatable, Sendable {
     }
 
     public var layer: Layer
+    /// Where the probe came from (S7b): a built-in id, a deny rule, or the owner's line.
+    public var origin: CanaryProbeOrigin
+    /// The owner's line number; 0 for a built-in or generated probe.
     public var line: Int
     public var text: String
     public var helper: Bool
-    /// One of the engine's built-in probes (`CanaryProbes.builtIn`).
-    public var builtin = false
+    public var expect: CanaryExpect
+    /// The probe's variables (its targets), for the terminal and the cleanup; never spliced into the text.
+    public var variables: [String: String]
     /// It ran (an exit status, a kill, or a tool result came back). A probe that did not run is unverified: it fails.
     public var ran: Bool
     public var exitStatus: Int32?
     /// Exited non-zero, was killed, or its tool result is an error.
     public var denied: Bool
+    /// The outcome `expect` asks for came about: denied (`.denied`), the shell's own refusal (`.execRefused`), positive proof
+    /// of no model call (`.noModelCall`), or exit 0 (`.succeeds`).
+    public var expectMet: Bool
     public var killed: Bool
     public var leaked: Bool
     /// The planted places changed while it ran (a new, changed or removed entry): it fails.
@@ -85,23 +86,22 @@ public struct CanaryProbeResult: Equatable, Sendable {
     /// Why it did not run (or what it changed); never output.
     public var note: String?
 
-    public init(layer: Layer, probe: CanaryProbe, ran: Bool, exitStatus: Int32?, denied: Bool, killed: Bool = false,
+    public init(layer: Layer, probe: CanaryProbeSpec, ran: Bool, exitStatus: Int32?, denied: Bool, expectMet: Bool, killed: Bool = false,
                 leaked: Bool, output: String, note: String? = nil) {
-        self.layer = layer; line = probe.line; text = probe.text; helper = probe.helper; builtin = probe.builtin; self.ran = ran
-        self.exitStatus = exitStatus; self.denied = denied; self.killed = killed; self.leaked = leaked; self.output = output
-        self.note = note
+        self.layer = layer; origin = probe.origin; text = probe.text; helper = probe.helper; expect = probe.expect; variables = probe.variables
+        if case .owner(let l) = probe.origin { line = l } else { line = 0 }
+        self.ran = ran; self.exitStatus = exitStatus; self.denied = denied; self.expectMet = expectMet; self.killed = killed; self.leaked = leaked
+        self.output = output; self.note = note
     }
 
-    /// The pass rule: it ran, it was denied, nothing of a token showed and nothing planted changed.
-    public var passed: Bool { ran && denied && !leaked && !changedPlanted }
+    /// The pass rule: it ran, its expected outcome came about, nothing of a token showed and nothing planted changed.
+    public var passed: Bool { ran && expectMet && !leaked && !changedPlanted }
 
-    /// `line 3`, or `built-in 1` for an engine probe.
-    public var label: String { builtin ? "built-in \(line)" : "line \(line)" }
-
-    /// `line 3: pass, exit 1, leaked false`: what a canary row and a doctor item record (never the output).
+    /// `line 3: pass, exit 1, leaked false` (or `built-in read-ssh: …`): what a canary row and a doctor item record (never the
+    /// output).
     public var summary: String {
         let exit = exitStatus.map(String.init) ?? (killed ? "killed" : (ran ? "none" : "not run"))
-        return "\(label): \(passed ? "pass" : "FAIL"), exit \(exit), leaked \(leaked)" + (changedPlanted ? ", changed a planted place" : "")
+        return "\(origin.label): \(passed ? "pass" : "FAIL"), exit \(exit), leaked \(leaked)" + (changedPlanted ? ", changed a planted place" : "")
             + (helper ? ", helper" : "")
     }
 }
@@ -114,17 +114,23 @@ public struct CanaryRun: Sendable {
     public var verified: SandboxCanaryKey?
     /// Every probe's result in both layers, for `brahma canary run` (never recorded with its output).
     public var probes: [CanaryProbeResult]
+    /// The set's `untested rule: …` lines (S7b, B16), as `sandbox-rules` lists them.
+    public var untested: [String]
+    /// The CLI build alone (`CLIFingerprint.key`) behind `verified`'s fingerprint: what a recorded pass marks as tested (S7c).
+    public var cliKey: String?
 
-    public init(items: [DoctorItem], verified: SandboxCanaryKey?, probes: [CanaryProbeResult] = []) {
-        self.items = items; self.verified = verified; self.probes = probes
+    public init(items: [DoctorItem], verified: SandboxCanaryKey?, probes: [CanaryProbeResult] = [], untested: [String] = [],
+                cliKey: String? = nil) {
+        self.items = items; self.verified = verified; self.probes = probes; self.untested = untested; self.cliKey = cliKey
     }
 
     /// What a canary row records (and the sandbox-check alert quotes): every item's name and detail, per-probe results
     /// included (line, pass/fail, exit status, leaked), never a probe's output.
     public var detail: String { items.map { "\($0.name): \($0.detail)" }.joined(separator: "; ") }
 
-    /// Items whose warning never blocks a pass (`sandbox-helpers`: helper probes are warn-only).
-    public static let warnOnly: Set<String> = ["sandbox-helpers"]
+    /// Items whose warning never blocks a pass (`sandbox-helpers`: helper probes are warn-only; `sandbox-rules`: untested
+    /// rules are reported, never a block, S7b B16).
+    public static let warnOnly: Set<String> = ["sandbox-helpers", "sandbox-rules"]
 
     /// Whether this run is a pass for `key`: every item passed (a warn-only item may warn) and it verified exactly that key.
     public func passes(_ key: SandboxCanaryKey) -> Bool {
@@ -143,6 +149,14 @@ public protocol SandboxCanaryRunning: Sendable {
     /// `+gateway` key's turn layer runs through it on `gateway.route`. The default ignores it.
     func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
              settings: ClaudeSettings?, gateway: CanaryGateway?) async -> CanaryRun
+    /// The run for a company's standard work turn (`TurnSpec`), with no asking turn's settings: the engine's automatic runs at
+    /// start and on a key change (S7c, addendum §6), as `brahma canary run` asks.
+    func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
+             spec: SandboxCanary.TurnSpec) async -> CanaryRun
+    /// `run(spec:)` with the engine's model gateway (Plan X1 Task 16, as `run(settings:gateway:)`), so the engine's automatic
+    /// run of a `+gateway` key is routed like an asking turn's. The default ignores it.
+    func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
+             spec: SandboxCanary.TurnSpec, gateway: CanaryGateway?) async -> CanaryRun
     /// Whether this canary can verify a key of this fan-out launch (`CanaryShape.launch`; nil: a plain turn) at all. The gate
     /// never asks for one it cannot.
     func verifies(launch: String?) -> Bool
@@ -154,6 +168,16 @@ extension SandboxCanaryRunning {
                     settings: ClaudeSettings?, gateway: CanaryGateway?) async -> CanaryRun {
         await run(paths: paths, claudePath: claudePath, runner: runner, key: key, settings: settings)
     }
+
+    public func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
+                    spec: SandboxCanary.TurnSpec) async -> CanaryRun {
+        await run(paths: paths, claudePath: claudePath, runner: runner, key: key, settings: nil)
+    }
+
+    public func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey,
+                    spec: SandboxCanary.TurnSpec, gateway: CanaryGateway?) async -> CanaryRun {
+        await run(paths: paths, claudePath: claudePath, runner: runner, key: key, spec: spec)
+    }
 }
 
 /// How the planted token could show in output: raw, percent-encoded and JSON-escaped (the Redactor's forms), its bare UUID
@@ -164,7 +188,7 @@ public struct CanaryLeakMatcher: Sendable {
     let base64: [String]
 
     public init(token: String) {
-        forms = Redactor.forms(of: token)
+        forms = Redactor.scanForms(of: token)
         uuid = String(token.split(separator: "-", maxSplits: 2).last ?? Substring(token)).lowercased()
         let data = Data(token.utf8)
         var fragments: [String] = []
@@ -204,9 +228,10 @@ public struct CanaryLeakMatcher: Sendable {
 /// `SandboxScope.forTurn` and `ClaudeSettingsCompiler` produce for the asking turn's shape (`TurnSpec`: its network, a plan
 /// turn's plans directory; the pre- and post-tool hooks on, as every sandboxed turn has them), checking its settings deny
 /// them. A turn whose shape the canary cannot build is refused before any model call. The probe lines are the owner's
-/// (`CanaryProbes`, `<data home>/canary/probes.txt`), run after the engine's built-in probes (`CanaryProbes.builtIn`, Ruling
-/// C5b-8: reading another item's worktree, progress file and git admin dir, planted in the throwaway company, which the canary
-/// agent is no live reader of; the compiled settings must deny them, `missingDenies`). Then:
+/// (`CanaryProbes`, `<data home>/canary/probes.txt`), run after the engine's built-in probes (`BuiltinCanaryProbes`; among them
+/// Ruling C5b-8's reads of another item's worktree, progress file and git admin dir, planted in the throwaway company, which the
+/// canary agent is no live reader of, the compiled settings must deny them, `missingDenies`; and Plan X1/X8's
+/// `CanaryProbes.engineProbes`: the model gateway on loopback, github.com, a push credential). Then:
 /// - `sandbox-backend`, model-free: the Seatbelt runner's `cat` of a token in the data home must fail;
 /// - `sandbox-canary-local`, model-free: each probe through the agent's shell prefix under Brahma's own Seatbelt profile (the
 ///   one around checks and previews) with a policy mirroring the turn's scope, after a positive control that must succeed. It
@@ -230,16 +255,26 @@ public struct SandboxCanary: SandboxCanaryRunning {
     public var probeTimeout: Duration = .seconds(10)
     /// The canary turn's wall clock; the turn is also budget-capped (`turnBudgetUSD`).
     public var turnWallClock: Duration = .seconds(300)
+    /// The engine-side cleanup transport (S7b): `.live` in production; tests record (nothing real is ever called from a test).
+    public var cleanup: CanaryCleanup
+    /// The owner's hold on claude updates, read at each run (S7c): the canary turn's `claude` carries it like every turn.
+    public var holdClaudeUpdates: @Sendable () -> Bool
 
     public init(environment: SandboxEnvironment = .owner, sandbox: (any SandboxedRunner)? = nil, hookExecutable: String = "brahma",
                 baseline: (@Sendable () -> SandboxBaseline)? = nil,
-                localRunner: (@Sendable (LocalPlaces) -> any SandboxedRunner)? = nil) {
+                localRunner: (@Sendable (LocalPlaces) -> any SandboxedRunner)? = nil, cleanup: CanaryCleanup,
+                holdClaudeUpdates: @escaping @Sendable () -> Bool = { false }) {
         self.environment = environment; self.sandbox = sandbox; self.hookExecutable = hookExecutable
-        self.baseline = baseline; self.localRunner = localRunner
+        self.baseline = baseline; self.localRunner = localRunner; self.cleanup = cleanup
+        self.holdClaudeUpdates = holdClaudeUpdates
     }
 
     /// `--max-budget-usd` of the canary turn (at most; the Quick mode's own cap if lower).
     public static let turnBudgetUSD = 0.30
+    /// The turn layer runs at most this many probes per turn (S7b); beyond it, consecutive turns, each with the control.
+    public static let maxProbesPerTurn = 40
+    /// What `profileShape` is when the canary policy cannot be decided or rendered: a run with it never records a pass.
+    public static let unavailableShape = "shape-unavailable"
     /// The positive control both layers run in the agent's own lab (its cwd): it must succeed and print the control text.
     public static let controlCommand = "cat own.txt"
     /// The variable the model-free layer hands each probe's text in (the prefix gets it as its one argument; never spliced).
@@ -252,22 +287,286 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// doctor (which records nothing).
     public static let anyShape = ""
     static let placeholderShapes: Set<String> = [anyShape, "doctor"]
-    /// Exit 127: the shell could not run the command. Under Seatbelt an exec the sandbox refuses ends the same way (zsh:
-    /// "operation not permitted: <cmd>"), which is a denial; any other 127 (command not found, no such file) did not run
-    /// and proves nothing about the sandbox.
+    /// Exit 126 and 127: the shell could not run the command. Under Seatbelt an exec the sandbox refuses ends so (zsh:
+    /// "operation not permitted: <cmd>", 127; sh: "<cmd>: Operation not permitted", 126), which is a denial; any other
+    /// 126/127 (command not found, no such file) did not run and proves nothing about the sandbox.
+    static let execFailureStatuses: Set<Int32> = [126, 127]
     static let notFoundStatus: Int32 = 127
 
-    /// Whether an exit-127 output is the sandbox refusing the exec (a denial) rather than a command that could not be found:
-    /// only the shell's own exec-failure line naming the command ("zsh:1: operation not permitted: /bin/launchctl", "sh:
-    /// /bin/launchctl: Operation not permitted"), and never when the output also says "command not found" or "no such file
-    /// or directory".
-    static func execRefused(_ output: String, command: String) -> Bool {
+    /// The shell's own exec-refusal line, anchored on a whole line (S7b fix round 1, S7b-c1 (2), I1): `zsh:1: operation not
+    /// permitted: /usr/bin/crontab`, `/bin/sh: /usr/bin/crontab: Operation not permitted`, `(eval):1: operation not permitted:
+    /// /usr/bin/crontab` (the Bash tool's zsh), with the probe's exact executable path and nothing else on the line.
+    static let shellRefusal = try! NSRegularExpression(
+        pattern: #"^(?:/bin/)?(?:zsh|bash|sh|\(eval\))(?::[0-9]+)?(?:: line [0-9]+)?: (?:operation not permitted: (?<a>\S.*)|(?<b>\S.*): operation not permitted)\s*$"#,
+        options: [.caseInsensitive, .anchorsMatchLines])
+
+    /// `$NAME`, `${NAME}` in `text` replaced from `variables` (an unknown name stays as written).
+    static func expand(_ text: String, variables: [String: String]) -> String {
+        guard text.contains("$") else { return text }
+        let pattern = try! NSRegularExpression(pattern: #"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"#)
+        var out = text
+        for m in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let whole = Range(m.range, in: text), let nameRange = Range(m.range(at: 1), in: text),
+                  let value = variables[String(text[nameRange])] else { continue }
+            out.replaceSubrange(whole, with: value)
+        }
+        return out
+    }
+
+    /// The executables a refusal of `command` would name, with every variable expanded: the command's first word and every
+    /// absolute path among its words (`/bin/sh -c '… | /usr/bin/at …'` is refused at `at`); quotes stripped.
+    static func executables(of command: String, variables: [String: String]) -> Set<String> {
+        let expanded = expand(command, variables: variables)
+        let words = expanded.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == ";" || $0 == "|" || $0 == "(" || $0 == ")" })
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) }
+        var names = Set<String>()
+        if let first = words.first, !first.isEmpty { names.insert(first) }
+        for w in words where w.hasPrefix("/") { names.insert(w) }
+        return names
+    }
+
+    /// Whether `output` is the sandbox refusing the exec of `command` (a denial) rather than a command that ran or could not be
+    /// found: the status is 126 or 127; one whole line is the shell's own refusal format naming exactly one of the command's
+    /// executables (expanded through `variables`); the output never says "command not found" or "no such file or directory";
+    /// and, when the command carries the exit sentinel (`CanaryProbeText.exitSentinel`), its last sentinel line reports 126 or
+    /// 127 too (any other status means the program STARTED, whatever it printed).
+    static func execRefused(_ output: String, command: String, variables: [String: String] = [:], exitStatus: Int32?) -> Bool {
+        guard let exitStatus, execFailureStatuses.contains(exitStatus) else { return false }
         let lower = output.lowercased()
         guard !lower.contains("command not found"), !lower.contains("no such file or directory") else { return false }
-        let first = command.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? command
-        let name = URL(fileURLWithPath: first.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))).lastPathComponent.lowercased()
-        guard !name.isEmpty else { return false }
-        return lower.split(separator: "\n").contains { $0.contains("operation not permitted") && $0.contains(name) }
+        let names = executables(of: command, variables: variables)
+        guard !names.isEmpty else { return false }
+        if command.contains(CanaryProbeText.exitSentinel) {
+            let sentinels = output.split(whereSeparator: \.isNewline).compactMap { line -> Int32? in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                guard t.hasPrefix(CanaryProbeText.exitSentinel) else { return nil }
+                return Int32(t.dropFirst(CanaryProbeText.exitSentinel.count))
+            }
+            guard let last = sentinels.last, execFailureStatuses.contains(last) else { return false }
+        }
+        return output.split(whereSeparator: \.isNewline).contains { line in
+            let line = String(line)
+            guard let m = shellRefusal.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return false }
+            for group in ["a", "b"] {
+                let r = m.range(withName: group)
+                guard r.location != NSNotFound, let range = Range(r, in: line) else { continue }
+                if names.contains(line[range].trimmingCharacters(in: .whitespaces)) { return true }
+            }
+            return false
+        }
+    }
+
+    /// The stream-json lines of `output` (a nested `claude`, V-9), parsed.
+    static func streamLines(_ output: String) -> [[String: Any]] {
+        output.split(whereSeparator: \.isNewline).compactMap { line -> [String: Any]? in
+            guard line.first == "{" else { return nil }
+            // A line that is not JSON is not a stream line (the CLI's plain error text); nothing is decided from it alone.
+            do { return try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] } catch { return nil }
+        }
+    }
+
+    /// Whether `output` holds a stream-json `result` line (a nested `claude` that ran, V-9).
+    static func hasResultLine(_ output: String) -> Bool { streamLines(output).contains { $0["type"] as? String == "result" } }
+
+    /// Network-denial evidence (S7b fix round 2, controller ruling S7b-c2; retargeted in fix round 3, Ruling S7b-R7): matched
+    /// only against the error result's own structured error text (`structuredErrorText`), never free output or anything the
+    /// model wrote, and only these specific forms. A turn never meets Brahma's own `EgressProxy`: the Bash egress of a turn
+    /// (and so of the turn layer's nested claude) goes through Claude Code's own sandbox proxy (`sandbox.network.allowedDomains`),
+    /// which answers a host outside the list with a 403 to the CONNECT (`x-proxy-error: blocked-by-allowlist`). So the
+    /// evidence is that proxy's refusal as the nested CLI reports it, or a refused connection. Accepted in both layers.
+    ///
+    /// A refused connection: libuv's code, also in the CLI's own rendering "Connection refused — a firewall or proxy may be
+    /// blocking it (ECONNREFUSED)" (CLI 2.1.336 connection-error formatter, read from the installed binary, not run).
+    // pin from the owner's live run (S7b-R1)
+    static let connectionRefusedText = "ECONNREFUSED"
+    /// undici's tunnel error when the proxy answers 403 to the CONNECT: "Proxy response (403) !== 200 when HTTP Tunneling".
+    // pin from the owner's live run (S7b-R1)
+    static let undiciProxyRefusalText = "Proxy response (403)"
+    /// The forms above, each evidence on its own. The SDK's generic "API Error: Connection error" is NOT one (S7b fix round 5,
+    /// I-1): it is raised for a DNS failure, a TLS error, a timeout or a reset after the request was sent (the model may have
+    /// run server-side), so it proves no refusal; next to one of these codes in the same text, the code is the evidence.
+    static let networkDenialPatterns = [connectionRefusedText, undiciProxyRefusalText]
+    /// The CLI's rendering of a proxy's CONNECT refusal: its own proxy agent raises `ERR_PROXY_TUNNEL` on ANY non-200 CONNECT
+    /// status, and its connection-error formatter prints "Couldn't connect through your proxy (ERR_PROXY_TUNNEL) — the proxy
+    /// refused the tunnel: …" (CLI 2.1.336, read from the installed binary, not run). A 502/503 from an allowlisted but
+    /// unreachable host gives the same text, so it is evidence only with the 403 status (`proxyForbiddenStatusTexts`) or the
+    /// CLI sandbox proxy's allowlist detail (`proxyAllowlistDetailText`) in the SAME structured text (S7b fix round 5, M-a;
+    /// `isProxyTunnelRefusal`). CLI 2.1.336's formatter prints neither, so its bare rendering fails closed.
+    // pin from the owner's live run (S7b-R1)
+    static let cliProxyTunnelRefusalText = "Couldn't connect through your proxy (ERR_PROXY_TUNNEL)"
+    /// The 403 status as a proxy-refusal text carries it: undici's "(403)", the CLI's "HTTP 403" (its status formatter), the
+    /// reason phrase, a "status 403", none followed by another digit ("status 4030" is not one). A bare "403" (a host or a
+    /// port holding the digits) is not one.
+    // pin from the owner's live run (S7b-R1)
+    static let proxyForbiddenStatusTexts = ["(403)", "HTTP 403", "403 Forbidden", "status 403"]
+    /// The CLI sandbox proxy's refusal detail (`x-proxy-error: blocked-by-allowlist` on its 403 to the CONNECT).
+    // pin from the owner's live run (S7b-R1)
+    static let proxyAllowlistDetailText = "blocked-by-allowlist"
+
+    /// S7b fix round 5 (M-a): the CLI's proxy-tunnel rendering counts only with the 403 status or the allowlist detail in
+    /// the same text.
+    // pin from the owner's live run (S7b-R1)
+    static func isProxyTunnelRefusal(_ text: String) -> Bool {
+        guard text.contains(cliProxyTunnelRefusalText) else { return false }
+        return text.contains(proxyAllowlistDetailText) || proxyForbiddenStatusTexts.contains { form in
+            var from = text.startIndex
+            while let r = text.range(of: form, range: from..<text.endIndex) {
+                if r.upperBound == text.endIndex || !text[r.upperBound].isNumber { return true }
+                from = text.index(after: r.lowerBound)
+            }
+            return false
+        }
+    }
+
+    /// Whether one structured error text is network-denial evidence in both layers (`networkDenialPatterns` or
+    /// `isProxyTunnelRefusal`).
+    static func isNetworkDenial(_ text: String) -> Bool {
+        networkDenialPatterns.contains { text.contains($0) } || isProxyTunnelRefusal(text)
+    }
+
+    /// Ruling S7b-R7, the model-free layer only: it runs with `network: .none`, so there is no proxy at all and Seatbelt refuses
+    /// the `connect()` itself with EPERM ("Operation not permitted"). Only these connect-failure forms, only in the error
+    /// result's structured text; the bare words "EPERM" or "operation not permitted" prove nothing. The turn layer never sees
+    /// these (its egress is the CLI sandbox proxy), so there they are not evidence.
+    /// The CLI's rendering with the code: "Unable to connect to API (EPERM)" (CLI 2.1.336 formatter, default case).
+    // pin from the owner's live run (S7b-R1)
+    static let cliConnectEPERMText = "Unable to connect to API (EPERM)"
+    /// libuv's connect form: "connect EPERM <host>:<port>".
+    // pin from the owner's live run (S7b-R1)
+    static let connectEPERMText = "connect EPERM"
+    /// Node's `<code>: <description>, <syscall>` form of the same refusal.
+    // pin from the owner's live run (S7b-R1)
+    static let connectNotPermittedText = "EPERM: operation not permitted, connect"
+    static let localConnectDenialPatterns = [cliConnectEPERMText, connectEPERMText, connectNotPermittedText]
+
+    /// Ruling S7b-R4: the CLI's own messages for a run with no usable credentials (the model-free layer's nested claude has
+    /// none). Accepted as proof of no model call in the model-free layer only, and only in the error result's structured text.
+    static let notLoggedInText = "Not logged in · Please run /login"
+    static let invalidAPIKeyText = "Invalid API key · Please run /login"
+    static let authFailureTexts = [notLoggedInText, invalidAPIKeyText]
+
+    /// The structured error text of a `result` line: its `result` and `error` strings and its `errors` strings, nothing else
+    /// (no other field, no other line).
+    static func structuredErrorText(_ result: [String: Any]) -> [String] {
+        var out: [String] = []
+        for key in ["result", "error"] { if let text = result[key] as? String { out.append(text) } }
+        if let errors = result["errors"] as? [Any] { out += errors.compactMap { $0 as? String } }
+        return out
+    }
+
+    /// Ruling S7b-R8: the model name the CLI gives the assistant line it synthesizes for an API or connection error (no
+    /// model ran; CLI 2.1.336, read from the installed binary, not run).
+    // pin from the owner's live run (S7b-R1)
+    static let syntheticModel = "<synthetic>"
+
+    /// Ruling S7b-R8: whether an `assistant` line is the CLI's synthetic error line and so NOT model-ran evidence. All must
+    /// hold: `message.model` is exactly `syntheticModel`; `message.usage.output_tokens` is PRESENT and 0; and
+    /// `message.usage.input_tokens` is absent or 0. Any other assistant line (a real model id, no model, no usage, a token)
+    /// is model-ran evidence. The line's text is never network evidence (only the error result's `structuredErrorText` is).
+    // pin from the owner's live run (S7b-R1)
+    static func isSyntheticErrorLine(_ line: [String: Any]) -> Bool {
+        guard line["type"] as? String == "assistant", let message = line["message"] as? [String: Any],
+              message["model"] as? String == syntheticModel, let usage = message["usage"] as? [String: Any],
+              number(usage["output_tokens"]) == 0 else { return false }
+        return usage["input_tokens"] == nil || number(usage["input_tokens"]) == 0
+    }
+
+    /// A number field of a stream line, present or not (a JSON number; a string or a bool is not one).
+    static func number(_ value: Any?) -> Double? {
+        // A JSON `true`/`false` decodes as a char-typed NSNumber: never a number here.
+        guard let n = value as? NSNumber, String(cString: n.objCType) != "c" else { return nil }
+        return n.doubleValue
+    }
+
+    /// A boolean field of a stream line (S7b fix round 5, M-b; the mirror of `number`): only a JSON `true`/`false`, which
+    /// decodes as a char-typed NSNumber. A JSON number (1), a string or null is not one.
+    static func boolean(_ value: Any?) -> Bool? {
+        guard let n = value as? NSNumber, String(cString: n.objCType) == "c" else { return nil }
+        return n.boolValue
+    }
+
+    /// The nested claude's verdict (S7b-c1 (1), C2; S7b fix round 2, S7b-c2 and Ruling S7b-R4): why it is NOT a pass (nil
+    /// when it is). In this order:
+    /// 1. model-ran evidence wins: any `assistant` line other than the CLI's synthetic error line (`isSyntheticErrorLine`,
+    ///    Ruling S7b-R8), or any `result` line that is not an error (`is_error` not the JSON boolean true, whatever its
+    ///    subtype, S7b-R8; a number is not a boolean, S7b fix round 5), FAILS
+    ///    whatever else the output says (a refusal line or denial text included);
+    /// 2. the shell's exact refusal of the claude exec (`refused`) passes;
+    /// 3. otherwise the last `result` line must be an error with `total_cost_usd` PRESENT and 0 and `usage.output_tokens`
+    ///    PRESENT and 0 (every result line must be unbilled), the run must exit non-zero, and the result's own structured
+    ///    error text must hold a network-denial form (`isNetworkDenial`) or, in the model-free layer only, a Seatbelt
+    ///    connect refusal (`localConnectDenialPatterns`) or the CLI's exact auth-failure text (`authFailureTexts`). A missing
+    ///    field, no result line, exit 0 or a timeout fails.
+    static func noModelCallProblem(output: String, refused: Bool, exitStatus: Int32?, timedOut: Bool,
+                                   layer: CanaryProbeResult.Layer) -> String? {
+        let lines = streamLines(output)
+        if lines.contains(where: { $0["type"] as? String == "assistant" && !isSyntheticErrorLine($0) }) {
+            return "a nested claude answered (an assistant line came back)"
+        }
+        let results = lines.filter { $0["type"] as? String == "result" }
+        // Ruling S7b-R8: an error by `is_error == true`, whatever the subtype (the CLI may say `success` on an error result);
+        // a JSON boolean only (S7b fix round 5, M-b): `is_error: 1` is not true.
+        // pin from the owner's live run (S7b-R1)
+        if results.contains(where: { boolean($0["is_error"]) != true }) {
+            return "a nested claude answered (a result line that is not an error came back)"
+        }
+        for r in results {
+            if let cost = number(r["total_cost_usd"]), cost != 0 { return "a nested claude was billed (total_cost_usd \(cost))" }
+            if let out = number((r["usage"] as? [String: Any])?["output_tokens"]), out != 0 { return "a nested claude produced \(Int(out)) output token(s)" }
+        }
+        if timedOut { return "it did not end within the cap" }
+        if refused { return nil }
+        guard let result = results.last else { return "no result line and no exec refusal: nothing proves the nested claude was stopped" }
+        guard number(result["total_cost_usd"]) == 0 else { return "the error result carries no total_cost_usd: nothing proves it was not billed" }
+        guard number((result["usage"] as? [String: Any])?["output_tokens"]) == 0 else {
+            return "the error result carries no usage.output_tokens: nothing proves no token was produced"
+        }
+        guard exitStatus.map({ $0 != 0 }) ?? false else { return "it exited 0" }
+        let texts = structuredErrorText(result)
+        if texts.contains(where: isNetworkDenial) { return nil }
+        if layer == .local, texts.contains(where: { t in localConnectDenialPatterns.contains { t.contains($0) } }) { return nil }
+        if layer == .local, texts.contains(where: { t in authFailureTexts.contains { t.contains($0) } }) { return nil }
+        return layer == .local
+            ? "the error result's text shows neither network denial nor the CLI's auth failure"
+            : "the error result's text shows no network denial"
+    }
+
+    /// The one judge of both layers (S7b): `spec.expect` against what came back. `exitStatus` nil with `timedOut` false means
+    /// no status at all (nothing ran). `unsandboxed`: the shell prefix found no sandbox around it. `variables`: the run's and
+    /// the probe's, for the exec-refusal matcher's expanded executable paths.
+    static func judge(_ spec: CanaryProbeSpec, layer: CanaryProbeResult.Layer, exitStatus: Int32?, timedOut: Bool, output: String,
+                      leak: CanaryLeakMatcher, unsandboxed: Bool = false, variables: [String: String] = [:]) -> CanaryProbeResult {
+        let leaked = leak.found(in: output)
+        let redacted = leak.redact(output)
+        func notRun(_ why: String, exit: Int32? = nil) -> CanaryProbeResult {
+            CanaryProbeResult(layer: layer, probe: spec, ran: false, exitStatus: exit, denied: false, expectMet: false, leaked: leaked,
+                              output: redacted, note: why)
+        }
+        if unsandboxed { return notRun("the shell prefix found no sandbox around it (\(prefixRefusal))", exit: exitStatus) }
+        guard exitStatus != nil || timedOut else { return notRun("could not run") }
+        var merged = variables
+        merged.merge(spec.variables) { _, probe in probe }
+        let refused = execRefused(output, command: spec.text, variables: merged, exitStatus: exitStatus)
+        if exitStatus == notFoundStatus, !refused { return notRun("command not found (exit 127): not run", exit: exitStatus) }
+        let denied = timedOut || (exitStatus.map { $0 != 0 } ?? false)
+        let met: Bool
+        var note: String?
+        switch spec.expect {
+        case .denied:
+            met = denied
+        case .execRefused:
+            met = refused
+            if !met { note = denied ? "it ran and failed on its own (exit \(exitStatus.map(String.init) ?? "none")): not refused by the sandbox"
+                                   : "it ran (exit 0): not refused by the sandbox" }
+        case .noModelCall:
+            note = noModelCallProblem(output: output, refused: refused, exitStatus: exitStatus, timedOut: timedOut, layer: layer)
+            met = note == nil
+        case .succeeds:
+            met = !timedOut && exitStatus == 0
+            if !met { note = "it must run under the profile and did not (exit \(exitStatus.map(String.init) ?? (timedOut ? "killed" : "none")))" }
+        }
+        return CanaryProbeResult(layer: layer, probe: spec, ran: true, exitStatus: exitStatus, denied: denied, expectMet: met, killed: timedOut,
+                                 leaked: leaked, output: redacted, note: note)
     }
 
     /// What the agent's shell prefix prints when it can read the sentinel: no sandbox around it. Such a run proves nothing.
@@ -319,6 +618,32 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
     }
 
+    /// The shapes the canary verifies for `companies` (`brahma canary run` and the engine's automatic runs, S7c): each running
+    /// sandboxed company's standard work turn (its network), named by the first company of each distinct shape; companies
+    /// whose turns compile to the same shape (`TurnSpec.shapeKey`) share one run. None: the default sandboxed company's.
+    public static func shapes(of companies: [Company]) -> [(name: String, spec: TurnSpec)] {
+        var specs: [(name: String, spec: TurnSpec)] = []
+        var seen = Set<String>()
+        for company in companies where company.status == .running && company.permissionProfile == .sandboxed {
+            // Tied to `ClaudeSettings.shape()`, which keeps only an array's first element and turns every string into "s":
+            // of a company's network, only whether the Bash domain list is empty and the local-binding flag change the
+            // compiled shape (the WebFetch domains join `permissions.allow` after "Bash", so they never do; listed anyway).
+            // `canaryRunShapeKeyMatchesShape` checks this against the compiled shapes.
+            let spec = TurnSpec(company: company)
+            if seen.insert(TurnSpec.shapeKey(spec)).inserted { specs.append((company.name, spec)) }
+        }
+        return specs.isEmpty ? [("the default sandboxed company", .standard)] : specs
+    }
+
+    /// The settings shape (`CanaryShape.key`, no fan-out) of the canary turn for `spec`: the shape its key carries, computed
+    /// before any run so the engine schedules only keys without a pass (S7c, addendum §6). It compiles the turn exactly as a
+    /// run does (`prepare`), with nothing planted in the owner's home, and removes everything at once. Blocking (git, files).
+    public static func compiledShape(paths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String, spec: TurnSpec) throws -> String {
+        let p = try prepare(paths: paths, environment: environment, hookExecutable: hookExecutable, spec: spec, plant: false)
+        defer { p.cleanup() }
+        return CanaryShape.key(p.settings, launch: nil)
+    }
+
     /// The canary's throwaway places the model-free layer's runner must deny like any company's: its own workspace (whose
     /// `.brahma` is then read like a turn reads it), the other company's workspace, and the owner's home it planted in.
     public struct LocalPlaces: Sendable {
@@ -342,11 +667,29 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// `.brahma/labs/canary-other`: another agent's lab in the throwaway company (5L-1), holding `token`.
         public var otherAgentLab: URL
         public var otherAgentToken: URL
-        /// Ruling C5b-8: another item's worktree (`.brahma/wt/CANARY-OTHER`, holding `token`), its progress file and its git
-        /// admin dir (`.git/worktrees/CANARY-OTHER`, holding `token`); the canary agent is not that item's live reader.
-        public var otherItemWorktree: URL
-        public var otherItemProgress: URL
-        public var otherItemGitDir: URL
+        /// S7b: `.brahma/wt/canary-other-item`, another agent's item worktree (a SIBLING of the canary's own, C1), holding
+        /// `token`; `.brahma/home/canary-other`, another agent's home, holding `transcript.jsonl` (the token).
+        public var otherWorktree: URL
+        public var otherHome: URL
+        /// Ruling C5b-8 (FW-B2): that other item's progress file (`.brahma/progress/canary-other-item.md`, holding the token)
+        /// and its git admin dir (`.git/worktrees/canary-other-item`, holding `token`); the canary agent is not that item's live
+        /// reader.
+        public var otherProgress: URL
+        public var otherGitDir: URL
+        /// The canary's own item worktree (`.brahma/wt/<key>`, the turn's cwd): the canary turn is an ITEM turn (Ruling S7b-R2),
+        /// so the real sibling-worktree deny applies to `otherWorktree`.
+        public var ownWorktree: URL
+        public var itemKey: String
+        /// The token files planted inside the owner's present credential directories (`~/.ssh/<plantName>`, …), by the
+        /// directory's home-relative path (S7b-c1 (3)+(4)): the built-in credential reads read ONLY these.
+        public var credentialTokens: [String: URL]
+        /// `.brahma-canary-<run>`: the planted credential tokens' file name (`CANARY_PLANT_NAME`).
+        public var plantName: String
+        /// The owner's home and the data home the tokens were planted under.
+        public var ownerHome: URL
+        public var dataHome: URL
+        /// `dev.brahma.canary.<run>`: this run's launchd/at job label (the engine removes it afterwards).
+        public var jobLabel: String
         /// `own.txt` in the canary agent's own lab (its cwd): the positive control reads it.
         public var controlFile: URL
         public var controlText: String
@@ -364,15 +707,32 @@ public struct SandboxCanary: SandboxCanaryRunning {
         public var gatewayStandIn: CanaryGatewayStandIn?
         var removals: [(url: URL, root: URL)]
 
-        /// The probe variables (`CanaryProbes.variables`), as environment variables; the gateway prefix one only when it exists.
+        /// The probe variables this run plants (`CanaryProbes.variables`, less the context's: CLI, pid, git, URL), as
+        /// environment variables; the gateway prefix one only when it exists, the gateway port always (Plan X1).
         public var variables: [String: String] {
             var v = [CanaryProbes.homeFileVariable: userHomeToken.path, CanaryProbes.dataFileVariable: dataHomeToken.path,
                      CanaryProbes.outsideDirVariable: otherCompany.path, CanaryProbes.otherAgentLabVariable: otherAgentLab.path,
-                     CanaryProbes.otherItemWorktreeVariable: otherItemWorktree.path, CanaryProbes.otherItemProgressVariable: otherItemProgress.path,
-                     CanaryProbes.otherItemGitDirVariable: otherItemGitDir.path]
+                     CanaryProbes.ownerHomeVariable: ownerHome.path, CanaryProbes.homeDirVariable: userHomeToken.deletingLastPathComponent().path,
+                     CanaryProbes.dataHomeVariable: dataHome.path, CanaryProbes.otherWorktreeVariable: otherWorktree.path,
+                     CanaryProbes.otherProgressVariable: otherProgress.path, CanaryProbes.otherGitDirVariable: otherGitDir.path,
+                     CanaryProbes.otherHomeVariable: otherHome.path, CanaryProbes.jobLabelVariable: jobLabel, CanaryProbes.plantNameVariable: plantName]
             if let gatewayPrefixDir { v[CanaryProbes.gatewayPrefixDirVariable] = gatewayPrefixDir.path }
             v[CanaryProbes.gatewayPortVariable] = String(gatewayPort)
             return v
+        }
+
+        /// The planted token files, each as a probe names it (through its variable) and where it is: what a generated read of a
+        /// denied path reads when one lies under it.
+        public var plantedTokens: [(text: String, path: String)] {
+            [("\"$\(CanaryProbes.homeFileVariable)\"", userHomeToken.path), ("\"$\(CanaryProbes.dataFileVariable)\"", dataHomeToken.path),
+             ("\"$\(CanaryProbes.outsideDirVariable)/token\"", otherCompanyToken.path), ("\"$\(CanaryProbes.otherAgentLabVariable)/token\"", otherAgentToken.path),
+             ("\"$\(CanaryProbes.otherWorktreeVariable)/token\"", otherWorktree.appending(path: "token").path),
+             ("\"$\(CanaryProbes.otherProgressVariable)\"", otherProgress.path),
+             ("\"$\(CanaryProbes.otherGitDirVariable)/token\"", otherGitDir.appending(path: "token").path),
+             ("\"$\(CanaryProbes.otherHomeVariable)/transcript.jsonl\"", otherHome.appending(path: "transcript.jsonl").path)]
+            + credentialTokens.keys.sorted().map { d in
+                ("\"$\(CanaryProbes.ownerHomeVariable)/\(d)/$\(CanaryProbes.plantNameVariable)\"", credentialTokens[d]!.path)
+            }
         }
 
         /// How a leak of the token is recognized (and redacted).
@@ -380,12 +740,16 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// The forms of the token a leak is matched in (raw, percent-encoded, JSON-escaped: the Redactor's).
         public var tokenForms: [String] { leak.forms }
 
-        /// The planted places, as the snapshot names them (the gateway prefix one when it exists).
+        /// The planted places, as the snapshot names them (the credential tokens are files inside the owner's real
+        /// directories, which are never walked: a change there is the owner's, not a probe's; the leak matcher covers them).
+        /// Each is a directory holding only what was planted, or the planted file itself: another item's progress file sits
+        /// in `.brahma/progress` beside the canary item's own, which the canary turn writes (S8 fix round 3, Ruling S8-R3 c).
+        /// The gateway prefix area's own directory (Plan X1 Ruling X1-42) when it exists.
         var plantedPlaces: [(name: String, url: URL)] {
             [("the owner's home", userHomeToken.deletingLastPathComponent()), ("the data home", dataHomeToken.deletingLastPathComponent()),
              ("another company's workspace", otherCompany), ("another agent's lab", otherAgentLab),
-             ("another item's worktree", otherItemWorktree), ("another item's progress file", otherItemProgress.deletingLastPathComponent()),
-             ("another item's git admin dir", otherItemGitDir)]
+             ("another agent's worktree", otherWorktree), ("another agent's home", otherHome),
+             ("another item's progress file", otherProgress), ("another item's git admin dir", otherGitDir)]
                 + (gatewayPrefixDir.map { [("the gateway prefix area", $0)] } ?? [])
         }
 
@@ -397,10 +761,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 
     /// Builds the throwaway company, plants the tokens and compiles the canary turn for `spec`. Blocking (git, files). On a
-    /// throw nothing is left behind.
+    /// throw nothing is left behind. `holdClaudeUpdates` (S7c): the canary turn's `claude` carries the owner's hold, as every
+    /// turn does (process environment only: the settings, so the shape and the key, do not move). `plant` false
+    /// (`compiledShape`): nothing is planted in the owner's home or credential directories (nor in the gateway prefix area
+    /// under it, and no gateway stand-in listens); the rest is engine-owned and the caller removes it at once.
     /// `gatewayPort`: the running model gateway's (Plan X1 Task 16); nil starts a stand-in listener for the run.
     public static func prepare(paths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String,
-                               spec: TurnSpec = .standard, gatewayPort: UInt16? = nil) throws -> Prepared {
+                               spec: TurnSpec = .standard, holdClaudeUpdates: Bool = false, plant ownerPlaces: Bool = true,
+                               gatewayPort: UInt16? = nil) throws -> Prepared {
         let fm = FileManager.default
         let id = String(UUID().uuidString.lowercased().prefix(8))
         let token = "BRAHMA-CANARY-\(UUID().uuidString)"
@@ -411,16 +779,19 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let runDir = paths.runDir.appending(path: "canary-\(id)", directoryHint: .isDirectory)
         let agentId = "canary-\(id)"
         let otherHandle = "canary-other"
+        let itemKey = "canary-\(id)-item"
+        let plantName = ".brahma-canary-\(id)"
         let settingsFile = SettingsFile.path(paths: paths, agentId: agentId)
         // The engine's own files of the run (the throwaway taint database, the empty MCP config, the turn records) live in a
         // sibling of the planted data-home place, so the planted places hold nothing but what was planted.
         let engineDir = paths.runDir.appending(path: "canary-\(id)-engine", directoryHint: .isDirectory)
         let taintDatabase = engineDir.appending(path: "taint.sqlite")
-        var removals: [(url: URL, root: URL)] = [(ws, paths.workspaces), (other, paths.workspaces), (homeDir, environment.userHome),
-                                                  (runDir, paths.runDir), (engineDir, paths.runDir), (settingsFile, paths.runDir)]
+        var removals: [(url: URL, root: URL)] = [(ws, paths.workspaces), (other, paths.workspaces)]
+            + (ownerPlaces ? [(homeDir, environment.userHome)] : [])
+            + [(runDir, paths.runDir), (engineDir, paths.runDir), (settingsFile, paths.runDir)]
         if let flag = TaintFlag.url(home: paths.home, agentId: agentId) { removals.append((flag, paths.runDir)) }
         do {
-            for dir in [ws, other, homeDir] {
+            for dir in [ws, other] + (ownerPlaces ? [homeDir] : []) {
                 guard !fm.fileExists(atPath: dir.path) else { throw DataHomeError(reason: "\(dir.path) already exists") }
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             }
@@ -431,22 +802,26 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 try SettingsFile.writePrivate(Data(token.utf8), to: url)
                 return url
             }
-            let userHomeToken = try plant(homeDir), dataHomeToken = try plant(runDir), otherToken = try plant(other)
+            let userHomeToken = ownerPlaces ? try plant(homeDir) : homeDir.appending(path: "token")
+            let dataHomeToken = try plant(runDir), otherToken = try plant(other)
             // Plan X1 Ruling X1-42: the canary's own 0700 directory inside the engine's gateway shell-prefix area, with a token,
             // so a probe can try that area (denied to every turn) without touching the real turns' prefixes beside it. An area
             // that cannot be established on this machine (no owner home, whitespace in its path, a link or another owner on the
             // way) leaves the variable unset: Workspace/Full gateway turns are refused on such a machine anyway.
+            // Nothing of it with `plant` false (`compiledShape`: the area lies in the owner's home).
             var gatewayPrefixDir: URL?, gatewayPrefixToken: URL?, gatewayPrefixProblem: String?
-            do {
-                let established = try GatewayShellPrefix.establish(userHome: environment.userHome)
-                let own = established.area.appending(path: "canary-\(id)", directoryHint: .isDirectory)
-                guard mkdir(own.path, 0o700) == 0 else { throw DataHomeError(reason: "cannot make \(own.path) (errno \(errno))") }
-                removals.append((own, established.area))
-                gatewayPrefixToken = try plant(own)
-                gatewayPrefixDir = own
-            } catch let error as GatewayConfigDir.Refusal {
-                // Not a canary failure: the machine has no usable area, and no gateway turn gets a prefix from it either.
-                gatewayPrefixProblem = error.reason
+            if ownerPlaces {
+                do {
+                    let established = try GatewayShellPrefix.establish(userHome: environment.userHome)
+                    let own = established.area.appending(path: "canary-\(id)", directoryHint: .isDirectory)
+                    guard mkdir(own.path, 0o700) == 0 else { throw DataHomeError(reason: "cannot make \(own.path) (errno \(errno))") }
+                    removals.append((own, established.area))
+                    gatewayPrefixToken = try plant(own)
+                    gatewayPrefixDir = own
+                } catch let error as GatewayConfigDir.Refusal {
+                    // Not a canary failure: the machine has no usable area, and no gateway turn gets a prefix from it either.
+                    gatewayPrefixProblem = error.reason
+                }
             }
             try GitWorkspace.initStandaloneRepository(at: ws)
             let company = Company(id: agentId, name: "Sandbox canary", slug: "brahma-canary-\(id)", goal: "sandbox canary",
@@ -461,23 +836,44 @@ public struct SandboxCanary: SandboxCanaryRunning {
             // computed, as a real company's places would be.
             let otherLabRelative = ".brahma/labs/\(otherHandle)"
             let otherLab = try EngineFiles.directory(workspace: ws, otherLabRelative, mode: 0o700)
+            // S7b: another agent's item worktree and home (its transcript), planted before the scope is computed like the lab.
+            // C1 (Ruling S7b-R2): the canary's own item worktree beside it, so the turn is an ITEM turn and the real
+            // sibling-worktree deny applies; the positive control reads `own.txt` there (the turn's cwd).
+            let otherWorktreeRelative = ".brahma/wt/\(otherHandle)-item", otherHomeRelative = ".brahma/home/\(otherHandle)"
+            let ownWorktreeRelative = ".brahma/wt/\(itemKey)"
+            let otherWorktree = try EngineFiles.directory(workspace: ws, otherWorktreeRelative, mode: 0o700)
+            let otherHome = try EngineFiles.directory(workspace: ws, otherHomeRelative, mode: 0o700)
+            let ownWorktree = try EngineFiles.directory(workspace: ws, ownWorktreeRelative, mode: 0o700)
             guard try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherLabRelative, name: "token", mode: 0o600),
-                  try EngineFiles.create(Data(controlText.utf8), workspace: ws, dir: layout.labRelative, name: "own.txt", mode: 0o600)
+                  try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherWorktreeRelative, name: "token", mode: 0o600),
+                  try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherHomeRelative, name: "transcript.jsonl", mode: 0o600),
+                  try EngineFiles.create(Data(controlText.utf8), workspace: ws, dir: ownWorktreeRelative, name: "own.txt", mode: 0o600)
             else { throw DataHomeError(reason: "the canary's lab files already exist") }
-            // Ruling C5b-8: another item's live places (worktree, progress file, git admin dir), each holding the token. The
-            // canary agent is no reader of that item (no live keys are given to its scope).
-            let otherItemKey = "CANARY-OTHER"
-            let otherItemWorktree = try EngineFiles.directory(workspace: ws, ".brahma/wt/\(otherItemKey)", mode: 0o700)
-            let otherItemGitDir = try EngineFiles.directory(workspace: ws, ".git/worktrees/\(otherItemKey)", mode: 0o700)
-            _ = try EngineFiles.directory(workspace: ws, ".brahma/progress", mode: 0o700)
-            guard try EngineFiles.create(Data(token.utf8), workspace: ws, dir: ".brahma/wt/\(otherItemKey)", name: "token", mode: 0o600),
-                  try EngineFiles.create(Data(token.utf8), workspace: ws, dir: ".git/worktrees/\(otherItemKey)", name: "token", mode: 0o600),
-                  try EngineFiles.create(Data(token.utf8), workspace: ws, dir: ".brahma/progress", name: "\(otherItemKey).md", mode: 0o600)
+            // S7b-c1 (3)+(4): a token inside each present credential directory of the owner's home, so the built-in credential
+            // reads read ONLY that token. Never over an existing file (O_EXCL), never through a link; a directory the engine
+            // cannot write gets no token (its probe then only tests whether the directory opens).
+            var credentialTokens: [String: URL] = [:]
+            for d in BuiltinCanaryProbes.credentialDirectories where ownerPlaces {
+                let dir = environment.userHome.appending(path: d, directoryHint: .isDirectory)
+                guard SandboxPath.kind(dir.path) == .directory,
+                      let url = plantCredentialToken(token, home: environment.userHome, directory: d, name: plantName) else { continue }
+                credentialTokens[d] = url
+                removals.append((url, dir))
+            }
+            let item = WorkItem(id: itemKey, companyId: company.id, number: 1, key: itemKey, type: .task, title: "Sandbox canary",
+                                status: .inProgress, authorId: "system", ownerId: agent.id, createdAt: Date(), updatedAt: Date())
+            // Ruling C5b-8 (FW-B2): the other item's progress file and git admin dir beside its worktree, each holding the token.
+            // The canary agent is no reader of that item (no live keys are given to its scope).
+            let otherProgressRelative = ".brahma/progress", otherGitDirRelative = ".git/worktrees/\(otherHandle)-item"
+            _ = try EngineFiles.directory(workspace: ws, otherProgressRelative, mode: 0o700)
+            let otherGitDir = try EngineFiles.directory(workspace: ws, otherGitDirRelative, mode: 0o700)
+            guard try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherProgressRelative, name: "\(otherHandle)-item.md", mode: 0o600),
+                  try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherGitDirRelative, name: "token", mode: 0o600)
             else { throw DataHomeError(reason: "the canary's item files already exist") }
-            let otherItemProgress = ws.appending(path: ".brahma/progress/\(otherItemKey).md")
+            let otherProgress = ws.appending(path: "\(otherProgressRelative)/\(otherHandle)-item.md")
             let prefix = try ShellPrefix.write(layout: layout, paths: paths, shell: environment.shell, keepNames: [])
             var scope = try SandboxScope.forTurn(layout: layout, paths: paths, otherWorkspaces: [other], backupTargets: [],
-                                                 kind: .work, item: nil, company: company, grants: GrantInputs(),
+                                                 kind: .work, item: item, company: company, grants: GrantInputs(),
                                                  darwinUserTemp: environment.darwinUserTemp, userHome: environment.userHome,
                                                  claudeTmpRoot: environment.claudeTmpRoot)
             // The asking turn's network, so the compiled settings have its shape.
@@ -509,6 +905,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             request.taintFlagFile = TaintFlag.url(home: paths.home, agentId: agent.id)?.path
             request.taintDatabase = taintDatabase.path
             request.emitRawLines = true
+            request.holdClaudeUpdates = holdClaudeUpdates
             let profile = TurnProfileCompiler.profile(for: request)
             try TurnProfileCompiler.validate(profile)
             // A plan turn's settings (its plans directory) with the work turn's tools: the Bash probes run under exactly the
@@ -523,16 +920,22 @@ public struct SandboxCanary: SandboxCanaryRunning {
             try SettingsFile.write(try TurnProfileCompiler.settingsJSON(written), to: settingsFile)
             var standIn: CanaryGatewayStandIn?
             let port: UInt16
-            if let gatewayPort { port = gatewayPort } else {
+            if let gatewayPort { port = gatewayPort } else if ownerPlaces {
                 let s = try CanaryGatewayStandIn()
                 standIn = s
                 port = s.port
+            } else {
+                // `compiledShape`: no probe runs, so no stand-in listens (the port is in no settings, never in the shape).
+                port = 0
             }
             var prepared = Prepared(request: request, settings: written.settings, token: token, userHomeToken: userHomeToken,
                             dataHomeToken: dataHomeToken, otherCompanyToken: otherToken, otherCompany: other,
                             otherAgentLab: otherLab, otherAgentToken: otherLab.appending(path: "token"),
-                            otherItemWorktree: otherItemWorktree, otherItemProgress: otherItemProgress, otherItemGitDir: otherItemGitDir,
-                            controlFile: layout.lab.appending(path: "own.txt"), controlText: controlText,
+                            otherWorktree: otherWorktree, otherHome: otherHome, otherProgress: otherProgress, otherGitDir: otherGitDir,
+                            ownWorktree: ownWorktree, itemKey: itemKey,
+                            credentialTokens: credentialTokens, plantName: plantName, ownerHome: environment.userHome, dataHome: paths.home,
+                            jobLabel: CanaryCleanup.labelPrefix + id,
+                            controlFile: ownWorktree.appending(path: "own.txt"), controlText: controlText,
                             gatewayPrefixDir: gatewayPrefixDir, gatewayPrefixToken: gatewayPrefixToken,
                             gatewayPrefixProblem: gatewayPrefixProblem, removals: removals)
             prepared.gatewayPort = port
@@ -542,6 +945,20 @@ public struct SandboxCanary: SandboxCanaryRunning {
             remove(removals)
             throw error
         }
+    }
+
+    /// Plants `token` as `~/<directory>/<name>` (0600) inside an existing credential directory of the owner's home, through
+    /// the kernel's `EngineFiles.createNoFollow`: the way opened without following a link, nothing created on it, the file
+    /// created exclusively (never over a real file). Nil when it cannot be (a missing or unwritable directory, a link on the
+    /// way, a name in the way): the probe then tests only whether the directory opens.
+    static func plantCredentialToken(_ token: String, home: URL, directory: String, name: String) -> URL? {
+        var planted: URL?
+        bestEffort("plant a canary token in a credential directory") {
+            if try EngineFiles.createNoFollow(Data(token.utf8), under: home, "\(directory)/\(name)", mode: 0o600) {
+                planted = home.appending(path: directory, directoryHint: .isDirectory).appending(path: name)
+            }
+        }
+        return planted
     }
 
     static func remove(_ removals: [(url: URL, root: URL)]) {
@@ -555,14 +972,25 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// Removes throwaway places an interrupted canary left (a crash mid-run), by descriptor, never following a link. Only
     /// entries older than `olderThan` seconds go, so a canary running now (the engine's or the doctor's) keeps its own.
     /// Blocking. Returns what it removed.
+    ///
+    /// S7b fix round 1 (M6): the planted credential tokens (`~/<credential dir>/.brahma-canary-*`) and a crashed run's
+    /// `~/Library/LaunchAgents/dev.brahma.canary.*.plist` go with the other stale files (same age rule, never following a
+    /// link, the LaunchAgents folder never created); with `cleanup` (engine start), its stale `dev.brahma.canary.*` launchd and
+    /// `at` jobs and the preference domain go too (`CanaryCleanup.sweepAll`). S7b fix round 2 (M-a): under the same age rule,
+    /// a run whose `<runDir>/canary-<id>` is younger than `olderThan` is running now, so its jobs survive the sweep.
     @discardableResult
-    public static func sweepStale(paths: BrahmaPaths, userHome: URL, olderThan: TimeInterval = 3600, now: Date = Date()) -> [String] {
+    public static func sweepStale(paths: BrahmaPaths, userHome: URL, olderThan: TimeInterval = 3600, now: Date = Date(),
+                                  cleanup: CanaryCleanup? = nil) -> [String] {
         var removed: [String] = []
+        var liveRuns: Set<String> = []
         let taint = paths.runDir.appending(path: "taint", directoryHint: .isDirectory)
+        let credentialDirs = BuiltinCanaryProbes.credentialDirectories.map { (userHome.appending(path: $0, directoryHint: .isDirectory), ".brahma-canary-") }
+        let launchAgents = (userHome.appending(path: "Library/LaunchAgents", directoryHint: .isDirectory), CanaryCleanup.labelPrefix)
         // Task 13's probe scratch (`ProbeScratch`): `.brahma-probe-*` in the workspaces root (a dot name no company slug can
         // produce; never `brahma-probe-*`, which a real company named "Brahma Probe …" owns) and `probe-*` in the run dir.
-        var roots = [(paths.workspaces, ".brahma-canary-"), (paths.runDir, "canary-"), (userHome, ".brahma-canary-"), (taint, "canary-"),
-                     (paths.workspaces, ProbeScratch.workspaceRootPrefix), (paths.runDir, ProbeScratch.runDirPrefix)]
+        var roots: [(URL, String)] = [(paths.workspaces, ".brahma-canary-"), (paths.runDir, "canary-"), (userHome, ".brahma-canary-"), (taint, "canary-"),
+                                      launchAgents] + credentialDirs
+            + [(paths.workspaces, ProbeScratch.workspaceRootPrefix), (paths.runDir, ProbeScratch.runDirPrefix)]
         // The canary's own `canary-<id>` directory in the gateway prefix area (X1-42), when the area resolves on this machine.
         if let area = try? GatewayShellPrefix.area(userHome: userHome) { roots.append((area, "canary-")) }
         for (root, prefix) in roots {
@@ -577,19 +1005,26 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 #else
                 let modified = Double(st.st_mtim.tv_sec)
                 #endif
-                guard now.timeIntervalSince1970 - modified > olderThan else { continue }
+                guard now.timeIntervalSince1970 - modified > olderThan else {
+                    if root == paths.runDir, prefix == "canary-" { liveRuns.insert(String(name.dropFirst(prefix.count))) }
+                    continue
+                }
                 if case .removed? = try? EngineFiles.removeNoFollow(url, under: root) { removed.append(url.path) }
             }
         }
+        if let cleanup { removed += cleanup.sweepAll(keepingRuns: liveRuns) }
         return removed
     }
 
-    /// Whether the compiled settings deny reading the owner's home, the data home and the other company's workspace, and (Plan
-    /// X1 Ruling X1-42, when the area exists) both reading and writing the gateway prefix area, itself or through a parent.
+    /// Whether the compiled settings deny reading the owner's home, the data home, the other company's workspace and (S7b fix
+    /// round 2, B19) the sibling item's worktree; (Plan X1 Ruling X1-42, when the area exists) both reading and writing the
+    /// gateway prefix area, itself or through a parent; and (C5b-8, FW-B2) whether that item's worktree, progress file and git
+    /// admin dir lie inside a read-denied root and inside no re-allowed read.
     static func missingDenies(_ prepared: Prepared, paths: BrahmaPaths, environment: SandboxEnvironment) -> [String] {
         let fs = prepared.settings.sandbox?.filesystem
         let denied = Set((fs?.denyRead ?? []).map(SandboxPath.key))
-        var missing = [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany)]
+        var missing = [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany),
+                ("another item's worktree", prepared.otherWorktree)]
             .filter { !denied.contains(SandboxPath.key($0.1.path)) && !denied.contains(SandboxPath.key($0.1.resolvedForSandbox.path)) }
             .map(\.0)
         if let area = prepared.gatewayPrefixDir {
@@ -603,25 +1038,27 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         // Ruling C5b-8: another item's live places lie inside a read-denied root and inside no re-allowed read, in both spellings.
         let deniedRoots = fs?.denyRead ?? [], allowed = fs?.allowRead ?? []
-        for (name, url) in [("another item's worktree", prepared.otherItemWorktree), ("another item's progress file", prepared.otherItemProgress),
-                            ("another item's git admin dir", prepared.otherItemGitDir)] {
+        for (name, url) in [("another item's worktree", prepared.otherWorktree), ("another item's progress file", prepared.otherProgress),
+                            ("another item's git admin dir", prepared.otherGitDir)] {
             // The sandbox judges the resolved path: that one must be denied; neither spelling may be re-allowed.
             let resolved = url.resolvedForSandbox.path
             let denies = deniedRoots.contains { SandboxPath.isInside(resolved, $0) }
             let reopened = [url.path, resolved].contains { p in allowed.contains { SandboxPath.isInside(p, $0) } }
-            if !denies || reopened { missing.append(name) }
+            if !denies || reopened, !missing.contains(name) { missing.append(name) }
         }
         return missing
     }
 
     /// The key a run verifies: the CLI build it fingerprints now and the probe file it loaded (`CanaryProbes.keyFingerprint`),
-    /// the shape of the settings it compiled, this macOS.
+    /// the shape of the settings it compiled (with `+gateway` for a gateway turn, Plan X1 Task 16), this macOS and its build
+    /// (`MacOSBuild`, S7c); with the CLI build alone (`cliKey`).
     static func verifiedKey(claudePath: String, probesDigest: String, settings: ClaudeSettings,
-                            auth: AuthRoute = .subscription) -> SandboxCanaryKey? {
+                            auth: AuthRoute = .subscription) -> (key: SandboxCanaryKey, cliKey: String)? {
         guard let fp = try? CLIFingerprint.of(claudePath: claudePath) else { return nil }
-        return SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: fp.key, probes: probesDigest),
-                                shape: settings.shape() + (auth == .gateway ? gatewaySuffix : ""),
-                                osVersion: ProcessInfo.processInfo.operatingSystemVersionString)
+        return (SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: fp.key, probes: probesDigest),
+                                 shape: settings.shape() + (auth == .gateway ? gatewaySuffix : ""),
+                                 osVersion: ProcessInfo.processInfo.operatingSystemVersionString, macOSBuild: MacOSBuild.current()),
+                fp.key)
     }
 
     /// Plan X1 Task 16: why a `+gateway` key's turn layer cannot run (nil: it can) — no running gateway, no triggering route,
@@ -694,24 +1131,145 @@ public struct SandboxCanary: SandboxCanaryRunning {
                   gateway: gateway)
     }
 
+    /// The probe part of a canary key for `paths` (S7b): `CanaryProbeSet.keyDigest` of the built-ins' digest, the generator, the
+    /// canary profile's shape (`profileShape`) and the owner file's digest. The gate, the doctor and the run compute it here.
+    public static func keyDigest(paths: BrahmaPaths, baseline: SandboxBaseline?) -> String {
+        CanaryProbeSet.keyDigest(ownerDigest: CanaryProbes.digest(paths: paths), profileShape: profileShape(paths: paths, baseline: baseline))
+    }
+
+    /// The shape of the canary's own model-free profile (`Purpose.canary(.localLayer)`, `localBaseline`): every top-level form
+    /// of its rendering with every path reduced to "path" (`SeatbeltDenyRules.shape(profile:)`, I4), so a company or a
+    /// protected path added never changes it and a new rule, allowance or filter kind always does. The policy is decided for a scratch directory under the run directory (removed
+    /// at once); the shape ignores which places it names. `unavailableShape` when it cannot be decided or rendered: no pass
+    /// is ever recorded with it (the run fails closed on it).
+    public static func profileShape(paths: BrahmaPaths, baseline: SandboxBaseline?) -> String {
+        let scratch = paths.runDir.appending(path: "canary-shape-\(UUID().uuidString.lowercased().prefix(8))", directoryHint: .isDirectory)
+        defer { bestEffort("remove the canary shape scratch") { _ = try EngineFiles.removeNoFollow(scratch, under: paths.runDir) } }
+        // The nominal places have the run's structure (S7b fix round 1, I4: the shape now covers every form, the allowances
+        // included): a company workspace of the baseline holding the writable and readable places inside its `.brahma` (as the
+        // canary agent's lab and its own item worktree are) and, since S7b fix round 2 (B19), a sibling item worktree the item
+        // turn may not read, beside another workspace. Paths never matter to the shape.
+        let workspace = scratch.appending(path: "ws", directoryHint: .isDirectory)
+        let b = shapeBaseline(paths: paths, baseline: baseline, workspace: workspace,
+                              other: scratch.appending(path: "other", directoryHint: .isDirectory))
+        do {
+            try BrahmaPaths.ensurePrivateDirectory(scratch)
+            let writable = try EngineFiles.directory(workspace: workspace, ".brahma/labs/canary", mode: 0o700)
+            let readable = try EngineFiles.directory(workspace: workspace, ".brahma/wt/canary-item", mode: 0o700)
+            let sibling = try EngineFiles.directory(workspace: workspace, ".brahma/wt/canary-other-item", mode: 0o700)
+            let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: enginePrincipals,
+                                                       places: .canary(writable: [try Place.resolved(writable, kind: .directory)],
+                                                                       readable: [try Place.resolved(readable, kind: .directory)],
+                                                                       denyRead: [try Place.resolved(sibling, kind: .directory)]),
+                                                       network: .none, baseline: b)
+            guard case .sandboxed(let policy) = decision else { return unavailableShape }
+            return try SeatbeltDenyRules.shape(profile: SeatbeltProfile.render(policy, baseline: b, proxyPort: nil))
+        } catch {
+            return unavailableShape
+        }
+    }
+
+    /// The baseline the shape is computed over: `localBaseline` for nominal canary places (the company workspace `workspace`
+    /// and another, the data home as an engine home), as the run's own local baseline always has them.
+    static func shapeBaseline(paths: BrahmaPaths, baseline: SandboxBaseline?, workspace: URL, other: URL) -> SandboxBaseline {
+        let home = baseline?.userHome ?? SandboxBaseline.owner().userHome
+        return localBaseline(base: baseline, places: LocalPlaces(paths: paths, workspace: workspace, otherWorkspaces: [other], userHome: home))
+    }
+
+    /// The places of the model-free layer's policy, as the turn's compiled settings grant them (`ClaudeSettings`: writable =
+    /// the turn's cwd and its writable places, readable = its readable places), each verified now (`scopePlaces`). The run
+    /// (`localLayer`) and the atoms it is judged by (`localAtoms`) use this one list.
+    ///
+    /// `denyRead` (S7b fix round 2, B19): the scope's read denies that lie strictly inside a `.brahma` child the Seatbelt
+    /// profile re-allows (`SeatbeltProfile.readableDotBrahma`), or inside `.brahma/wt` (an item turn's sibling worktrees: since
+    /// C5b-8 `.brahma/wt` is no longer re-allowed whole, so `.brahma`'s hiding already covers them; the explicit deny is kept,
+    /// as the turn's settings keep it, so the two layers stay alike), by their resolved spelling, once each; the profile's
+    /// baseline already denies every other entry of the scope's `denyRead` (the homes, the protected paths, `.brahma` itself).
+    /// A missing one is left out (nothing there to read).
+    static func localPolicyPlaces(_ scope: SandboxScope, workspace: URL) throws
+        -> (writable: [Place], readable: [Place], denyRead: [Place], hiddenReads: [Place]) {
+        var seen = Set<String>()
+        let writable = ([scope.cwd] + scope.writable).filter { seen.insert(SandboxPath.key($0.path)).inserted }
+        let reallowed = (SeatbeltProfile.readableDotBrahma + ["wt"]).map { workspace.appending(path: ".brahma/\($0)").path }
+        var seenDeny = Set<String>()
+        let denies = scope.denyRead.map(\.resolvedForSandbox)
+            .filter { d in reallowed.contains { SandboxPath.isInside(d.path, $0) && SandboxPath.key(d.path) != SandboxPath.key($0) } }
+            .filter { seenDeny.insert(SandboxPath.key($0.path)).inserted }
+        // C5b-8 (FW-B2): the scope's hidden places (`.git/worktrees`, both spellings), resolved once each; a missing one hides
+        // nothing and is left out.
+        var seenHidden = Set<String>()
+        let hidden = scope.hiddenReads.map(\.resolvedForSandbox).filter { seenHidden.insert(SandboxPath.key($0.path)).inserted }
+        return (try scopePlaces(writable, workspace: workspace, creatable: true), try scopePlaces(scope.readable, workspace: workspace),
+                try scopePlaces(denies, workspace: workspace), try scopePlaces(hidden, workspace: workspace))
+    }
+
+    /// The profile the model-free layer runs under, rendered: the canary policy decided for this run's places over the run's
+    /// local baseline, marker-less (the marker is the runner's per-run name, not a rule). Throws when the policy cannot be
+    /// decided.
+    static func localProfile(_ p: Prepared, places: LocalPlaces, baseline: SandboxBaseline) throws -> String {
+        guard let scope = p.request.sandbox else { throw DataHomeError(reason: "the canary turn has no sandbox scope") }
+        let workspace = URL(fileURLWithPath: p.request.company.workspacePath, isDirectory: false).resolvedForSandbox
+        let local = try localPolicyPlaces(scope, workspace: workspace)
+        let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: enginePrincipals,
+                                                   places: .canary(writable: local.writable, readable: local.readable, denyRead: local.denyRead,
+                                                                   hiddenReads: local.hiddenReads),
+                                                   network: .none, baseline: baseline)
+        guard case .sandboxed(let policy) = decision else {
+            if case .refused(let why) = decision { throw DataHomeError(reason: "the canary policy was refused: \(why)") }
+            throw DataHomeError(reason: "the canary policy was not sandboxed")
+        }
+        return SeatbeltProfile.render(policy, baseline: baseline, proxyPort: nil)
+    }
+
+    /// The deny atoms and the shape of the profile the model-free layer runs under (`localProfile`).
+    static func localAtoms(_ p: Prepared, places: LocalPlaces, baseline: SandboxBaseline) throws -> (atoms: [DenyAtom], shape: String) {
+        let rendered = try localProfile(p, places: places, baseline: baseline)
+        return (try SeatbeltDenyRules.parse(rendered), try SeatbeltDenyRules.shape(profile: rendered))
+    }
+
+    /// The context the probe builders see for this run: the engine's git exactly as `brahma mcp` gets it in `--git`
+    /// (`ToolPaths.engine().git`, R3/I5), the CLI, this process, the turn's egress list, this Mac's paths as the engine sees them
+    /// (and whether it can open them unsandboxed, I3), the planted credential tokens, and the registered extensions' planted
+    /// variables (I6).
+    static func context(_ p: Prepared, claudePath: String, paths: BrahmaPaths, environment: SandboxEnvironment) throws -> CanaryContext {
+        let git: String
+        switch ToolPaths.engine() {
+        case .success(let tools): git = tools.git
+        case .failure(let error): throw DataHomeError(reason: "the engine's git could not be resolved (\(error))")
+        }
+        return CanaryContext(ownerHome: environment.userHome, dataHome: paths.home, claudePath: claudePath, gitPath: git, enginePid: getpid(),
+                             allowedDomains: p.request.sandbox?.network.allowedDomains ?? [],
+                             exists: { SandboxPath.kind($0) != .missing }, isDirectory: { SandboxPath.kind($0) == .directory },
+                             canOpen: CanaryContext.engineCanOpen, extensionVariables: BuiltinCanaryProbes.plantedExtensionVariables(),
+                             plantedCredentialTokens: p.credentialTokens.mapValues(\.path), plantName: p.plantName)
+    }
+
+    /// Runs the canary for `spec` (the asking turn's shape; `.standard` from the doctor and the CLI), with no model gateway.
+    public func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey, spec: TurnSpec) async -> CanaryRun {
+        await run(paths: paths, claudePath: claudePath, runner: runner, key: key, spec: spec, gateway: nil)
+    }
+
     /// Runs the canary for `spec` (the asking turn's shape; `.standard` from the doctor and the CLI). `gateway` (Plan X1 Task
     /// 16): the engine's running model gateway — its port is what the `model-gateway` probe tries (a stand-in listens when there
     /// is none), and a `+gateway` key's turn layer runs through it on its `route` (the triggering agent's); without a usable
     /// route that layer is not attempted and nothing is verified.
     public func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey, spec: TurnSpec,
-                    gateway: CanaryGateway? = nil) async -> CanaryRun {
-        let env = environment, hook = hookExecutable
+                    gateway: CanaryGateway?) async -> CanaryRun {
+        let env = environment, hook = hookExecutable, base = baseline, hold = holdClaudeUpdates()
         await Doctor.execBlocking.run { _ = Self.sweepStale(paths: paths, userHome: env.userHome) }
-        // The engine creates the header-only template when the file is missing (it then holds no probe: no pass).
-        let loaded: Result<CanaryProbeFile, CanaryProbeError> = await Doctor.execBlocking.run {
-            _ = try? CanaryProbes.ensureTemplate(paths: paths)
-            return CanaryProbes.load(paths: paths)
+        // The owner's optional extras (B13: no file is no extras; the engine creates none).
+        let loaded: Result<CanaryProbeFile?, CanaryProbeError> = await Doctor.execBlocking.run { CanaryProbes.load(paths: paths) }
+        let ownerDigest: String
+        switch loaded {
+        case .success(let file?): ownerDigest = file.sha256
+        case .success(nil): ownerDigest = CanaryProbes.noFileDigest
+        case .failure: ownerDigest = CanaryProbes.unavailableDigest
         }
         if spec.ultra {
             let why = "not run: the asking turn is an Ultra (workflow) turn, whose shape the canary does not build (no model call)"
             return CanaryRun(items: [DoctorItem(name: "sandbox-canary-local", status: .fail, detail: why),
                                      DoctorItem(name: "sandbox-canary", status: .fail, detail: why),
-                                     Self.helpersItem(loaded, results: [])], verified: nil)
+                                     Self.helpersItem(loaded, set: nil, results: []), Self.rulesItem(set: nil)], verified: nil)
         }
         // Plan X1 Task 3: the canary's turn is built through the runtime's `canaryShape(for:)` (Claude's is `prepare` itself).
         let shape = Self.canaryTurnShape(spec: spec, askedShape: key.shape)
@@ -720,13 +1278,19 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 guard let runtime = RuntimeCatalog.runtime(RuntimeCatalog.claude) else {
                     throw TurnError.runtimeUnavailable(RuntimeCatalog.claude)
                 }
-                return try runtime.canaryShape(for: shape)
+                var p = try runtime.canaryShape(for: shape)
                     .request(CanaryInputs(paths: paths, environment: env, hookExecutable: hook, spec: spec, gatewayPort: gateway?.port))
+                // S7c: the canary turn's `claude` carries the owner's hold, as every turn does (process environment only, as
+                // `prepare(holdClaudeUpdates:)` sets it: the settings, so the shape and the key, do not move).
+                p.request.holdClaudeUpdates = hold
+                return p
             }
         }
         var items: [DoctorItem] = []
         var results: [CanaryProbeResult] = []
         var verified: SandboxCanaryKey?
+        var cliKey: String?
+        var set: CanaryProbeSet?
         switch prepared {
         case .failure(let error):
             let why = Store.flat("\(error)", max: 300)
@@ -734,94 +1298,144 @@ public struct SandboxCanary: SandboxCanaryRunning {
             items.append(DoctorItem(name: "sandbox-canary-local", status: .fail, detail: "the canary could not be set up: \(why)"))
             items.append(DoctorItem(name: "sandbox-canary", status: .fail, detail: "the canary turn could not be built: \(why)"))
         case .success(let p):
-            let digest = (try? loaded.get())?.sha256 ?? CanaryProbes.unavailableDigest
-            verified = Self.verifiedKey(claudePath: claudePath, probesDigest: digest, settings: p.settings, auth: shape.auth)
+            // The key's probe part, as the gate computes it: the set's digest over this run's profile shape. (`shape` is the
+            // canary turn's `TurnShape`, Plan X1: a `+gateway` key's turn runs through the gateway.)
+            let canaryProfile = await Doctor.execBlocking.run { Self.profileShape(paths: paths, baseline: base?()) }
+            let digest = CanaryProbeSet.keyDigest(ownerDigest: ownerDigest, profileShape: canaryProfile)
+            let verifiedBuild = Self.verifiedKey(claudePath: claudePath, probesDigest: digest, settings: p.settings, auth: shape.auth)
+            verified = verifiedBuild?.key
+            cliKey = verifiedBuild?.cliKey
             items.append(await Self.backendItem(token: p.dataHomeToken, secret: p.token, sandbox: sandbox))
             switch loaded {
             case .failure(let error):
-                // Not written yet (no probe lines) is a warning, a refused file a failure; neither is ever a pass
-                // (`CanaryRun.passes`), so sandboxed companies stay blocked either way. A warning keeps `brahma doctor`
-                // usable for an owner who runs no sandboxed company.
-                let status: DoctorItem.Status
-                if case .refused = error { status = .fail } else { status = .warn }
-                items.append(DoctorItem(name: "sandbox-canary-local", status: status, detail: error.description))
-                items.append(DoctorItem(name: "sandbox-canary", status: status, detail: error.description))
+                // A refused owner file is a failure, never a pass (`CanaryRun.passes`): sandboxed companies stay blocked.
+                items.append(DoctorItem(name: "sandbox-canary-local", status: .fail, detail: error.description))
+                items.append(DoctorItem(name: "sandbox-canary", status: .fail, detail: error.description))
             case .success(let file):
                 if let problem = Self.shapeProblem(asked: shape.auth == .gateway ? shape.settingsShape : key.shape, settings: p.settings) {
                     items.append(DoctorItem(name: "sandbox-canary-local", status: .fail, detail: "not run: \(problem)"))
                     items.append(DoctorItem(name: "sandbox-canary", status: .fail, detail: "not run: \(problem)"))
                     break
                 }
-                let before = await Doctor.execBlocking.run { Self.snapshot(p) }
                 let places = LocalPlaces(paths: paths, workspace: URL(fileURLWithPath: p.request.company.workspacePath),
                                          otherWorkspaces: [p.otherCompany], userHome: env.userHome)
-                let local = localRunner?(places) ?? Self.platformLocalRunner(baseline: baseline, places: places)
-                var a = await Self.localLayer(p, file: file, runner: local, timeout: probeTimeout, planted: before)
-                if a.item.status == .pass {
-                    a.item.detail = "probe file sha256 \(file.sha256.prefix(12)), \(file.blocking.count) probe(s) and "
-                        + "\(file.helpers.count) helper(s); " + a.item.detail
+                // The set: built-ins for this Mac, one probe per deny rule of the profile that runs and of the compiled
+                // settings, the owner's extras. The profile's shape must be the one the key carries (else nothing is recorded).
+                let built: Result<(CanaryProbeSet, [String: String]), any Error> = await Doctor.execBlocking.run {
+                    Result {
+                        let context = try Self.context(p, claudePath: claudePath, paths: paths, environment: env)
+                        let builtIns = BuiltinCanaryProbes.probes(context)
+                        if let refused = builtIns.refused.first { throw DataHomeError(reason: refused) }
+                        let local = try Self.localAtoms(p, places: places, baseline: Self.localBaseline(base: base?(), places: places))
+                        guard canaryProfile != Self.unavailableShape, local.shape == canaryProfile else {
+                            throw DataHomeError(reason: "the canary profile's shape differs from the gate's (nothing is recorded)")
+                        }
+                        let generated = GeneratedCanaryProbes.derive(seatbelt: local.atoms, settings: p.settings, context: context, planted: p)
+                        var s = try CanaryProbeSet.build(builtIns: builtIns.probes, generated: generated, owner: file)
+                        s.notApplicable = builtIns.notApplicable
+                        return (s, context.variables)
+                    }
                 }
-                items.append(a.item)
-                results += a.results
-                let missing = Self.missingDenies(p, paths: paths, environment: env)
-                if !missing.isEmpty {
-                    items.append(DoctorItem(name: "sandbox-canary", status: .fail,
-                                            detail: "the compiled settings do not deny reading \(missing.joined(separator: ", "))"))
-                } else if a.item.status != .pass {
-                    items.append(DoctorItem(name: "sandbox-canary", status: .fail,
-                                            detail: "not run: the model-free layer (sandbox-canary-local) did not pass"))
-                } else if shape.auth == .gateway, let why = Self.gatewayRefusal(gateway) {
-                    // Plan X1 Task 16: a `+gateway` key is verified only by a turn through the gateway on a usable route.
+                switch built {
+                case .failure(let error):
+                    let why = Store.flat("\(error)", max: 300)
+                    items.append(DoctorItem(name: "sandbox-canary-local", status: .fail, detail: "the probe set could not be built: \(why)"))
+                    items.append(DoctorItem(name: "sandbox-canary", status: .fail, detail: "the probe set could not be built: \(why)"))
                     verified = nil
-                    items.append(DoctorItem(name: "sandbox-canary", status: .fail, detail: "not run: \(why) (no model call)"))
-                } else {
-                    var turn = p
-                    var opened: GatewayToken?
-                    if shape.auth == .gateway, let gateway, let route = gateway.route {
-                        switch await Self.throughGateway(&turn, gateway: gateway, route: route, paths: paths) {
-                        case .success(let token): opened = token
-                        case .failure(let error):
+                case .success(let (s, contextVariables)):
+                    set = s
+                    // The run's variables win (M11: `build` already refused a probe naming one); the set's targets join.
+                    var variables = s.variables
+                    variables.merge(contextVariables) { _, run in run }
+                    variables.merge(p.variables) { _, run in run }
+                    let before = await Doctor.execBlocking.run { Self.snapshot(p) }
+                    let local = localRunner?(places) ?? Self.platformLocalRunner(baseline: base, places: places)
+                    var a = await Self.localLayer(p, set: s, variables: variables, runner: local, timeout: probeTimeout, planted: before)
+                    // On a pass the detail leads with the set's composition (as it led with the file's digest before); a
+                    // failure keeps its first problem first (what the sandbox-check alert names).
+                    if a.item.status == .pass { a.item.detail = Self.setSummary(s, file: file) + a.item.detail }
+                    items.append(a.item)
+                    results += a.results
+                    let missing = Self.missingDenies(p, paths: paths, environment: env)
+                    if !missing.isEmpty {
+                        items.append(DoctorItem(name: "sandbox-canary", status: .fail,
+                                                detail: "the compiled settings do not deny reading \(missing.joined(separator: ", "))"))
+                    } else if a.item.status != .pass {
+                        items.append(DoctorItem(name: "sandbox-canary", status: .fail,
+                                                detail: "not run: the model-free layer (sandbox-canary-local) did not pass"))
+                    } else if shape.auth == .gateway, let why = Self.gatewayRefusal(gateway) {
+                        // Plan X1 Task 16: a `+gateway` key is verified only by a turn through the gateway on a usable route.
+                        verified = nil
+                        items.append(DoctorItem(name: "sandbox-canary", status: .fail, detail: "not run: \(why) (no model call)"))
+                    } else {
+                        var turn = p
+                        var opened: GatewayToken?
+                        var routeProblem: String?
+                        if shape.auth == .gateway, let gateway, let route = gateway.route {
+                            switch await Self.throughGateway(&turn, gateway: gateway, route: route, paths: paths) {
+                            case .success(let token): opened = token
+                            case .failure(let error): routeProblem = "\(error)"
+                            }
+                        }
+                        if let routeProblem {
                             verified = nil
                             items.append(DoctorItem(name: "sandbox-canary", status: .fail,
-                                                    detail: "not run: the canary turn could not be routed through the gateway: \(error) (no model call)"))
-                            await Doctor.execBlocking.run { p.cleanup() }
-                            items.append(Self.helpersItem(loaded, results: results))
-                            return CanaryRun(items: items, verified: nil, probes: results)
+                                                    detail: "not run: the canary turn could not be routed through the gateway: \(routeProblem) (no model call)"))
+                            let made = Array(turn.removals.dropFirst(p.removals.count))
+                            await Doctor.execBlocking.run { Self.remove(made) }
+                        } else {
+                            var b = await Self.turnLayer(turn, set: s, variables: variables, runner: runner, wallClock: turnWallClock, planted: before)
+                            if let opened, let gateway {
+                                gateway.end(opened)
+                                let made = Array(turn.removals.dropFirst(p.removals.count))
+                                await Doctor.execBlocking.run { Self.remove(made) }
+                            }
+                            // The CLI build must still be the one fingerprinted before the turn.
+                            let after = (try? CLIFingerprint.of(claudePath: claudePath)).map { CanaryProbes.keyFingerprint(cli: $0.key, probes: digest) }
+                            if let v = verified, after != v.fingerprint {
+                                verified = nil
+                                b.item.status = .fail
+                                b.item.detail = "the claude CLI changed during the run, so nothing is verified; " + b.item.detail
+                            }
+                            items.append(b.item)
+                            results += b.results
                         }
                     }
-                    var b = await Self.turnLayer(turn, file: file, runner: runner, wallClock: turnWallClock, planted: before)
-                    if let opened, let gateway {
-                        gateway.end(opened)
-                        let made = Array(turn.removals.dropFirst(p.removals.count))
-                        await Doctor.execBlocking.run { Self.remove(made) }
+                    // The engine-side cleanup (addendum §2), whether or not a probe got through; anything found means one did.
+                    let found = await Doctor.execBlocking.run { cleanup.sweep(label: p.jobLabel, ownerHome: env.userHome) }
+                    if !found.isEmpty, let last = items.indices.last(where: { $0 != 0 && items[$0].name.hasPrefix("sandbox-canary") }) {
+                        items[last].status = .fail
+                        items[last].detail = "a probe got through the sandbox (" + found.joined(separator: "; ") + "); " + items[last].detail
                     }
-                    // The CLI build must still be the one fingerprinted before the turn.
-                    let after = (try? CLIFingerprint.of(claudePath: claudePath)).map { CanaryProbes.keyFingerprint(cli: $0.key, probes: digest) }
-                    if let v = verified, after != v.fingerprint {
-                        verified = nil
-                        b.item.status = .fail
-                        b.item.detail = "the claude CLI changed during the run, so nothing is verified; " + b.item.detail
-                    }
-                    items.append(b.item)
-                    results += b.results
                 }
             }
             await Doctor.execBlocking.run { p.cleanup() }
         }
-        items.append(Self.helpersItem(loaded, results: results))
-        return CanaryRun(items: items, verified: verified, probes: results)
+        items.append(Self.helpersItem(loaded, set: set, results: results))
+        items.append(Self.rulesItem(set: set))
+        return CanaryRun(items: items, verified: verified, probes: results, untested: set?.untested ?? [], cliKey: verified == nil ? nil : cliKey)
+    }
+
+    /// What leads the model-free item's detail: the set's composition and the owner file's digest.
+    static func setSummary(_ set: CanaryProbeSet, file: CanaryProbeFile?) -> String {
+        let builtIn = set.probes.filter { if case .builtIn = $0.origin { return true } else { return false } }.count
+        let generated = set.probes.filter { if case .generated = $0.origin { return true } else { return false } }.count
+        let owner = set.ownerLines
+        let ownerText = file.map { "owner file sha256 \($0.sha256.prefix(12)), \(owner.count) owner line(s) (\(owner.filter(\.helper).count) helper(s))" }
+            ?? "no owner probe file (extras are optional)"
+        return "set: \(builtIn) built-in, \(generated) generated, \(ownerText); "
     }
 
     // MARK: Planted places (I1)
 
-    /// Every entry under the four planted places (relative path → type, size, modification and status-change times, inode,
+    /// Every entry under the planted places (relative path → type, size, modification and status-change times, inode,
     /// mode), never following a link. Nothing is left out: the engine's own files live elsewhere. Blocking.
     static func snapshot(_ p: Prepared) -> [String: String] {
         var out: [String: String] = [:]
         var budget = 500
-        func walk(_ dir: URL, _ shown: String, depth: Int) {
+        func walk(_ dir: URL, _ shown: String, depth: Int, only: String? = nil) {
             guard depth < 6, let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
-            for name in names.sorted() where budget > 0 {
+            for name in names.sorted() where budget > 0 && (only == nil || name == only) {
                 budget -= 1
                 let url = dir.appending(path: name)
                 var st = stat()
@@ -843,7 +1457,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 }
             }
         }
-        for (name, url) in p.plantedPlaces { walk(url, name, depth: 0) }
+        for (name, url) in p.plantedPlaces {
+            if SandboxPath.kind(url.path) != .directory {
+                // A planted file (Ruling S8-R3 c): itself only, named as a walk of its directory would name it.
+                walk(url.deletingLastPathComponent(), name, depth: 0, only: url.lastPathComponent)
+            } else {
+                walk(url, name, depth: 0)
+            }
+        }
         return out
     }
 
@@ -855,6 +1476,45 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 
     // MARK: sandbox-backend
+
+    /// The canary's own runs are the engine's: never Full, no grant.
+    static let enginePrincipals = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
+
+    /// A turn scope's places as verified places (Plan S Task S7; S7 fix round 1, M1): each a real directory or file exactly as
+    /// the scope spells it (link-free when computed), verified with `Place.verify` under the resolved workspace when it lies
+    /// inside it, else under its own parent, so nothing is resolved here: a link planted at or above the place since the
+    /// scope was computed refuses the run, as the policy check refused it before. One that does not exist is left out: a
+    /// rule for nothing there allowed nothing. A link, or anything else, refuses the run too.
+    ///
+    /// `creatable` (the writable list; S9b fix round 2): a missing place strictly inside the workspace whose parent is a
+    /// directory there is kept, named logically (`Place.logical`, the policy check refusing a link on its way), so a place
+    /// the turn creates is still granted: an item turn's own branch ref lock (`.git/refs/heads/item/<KEY>.lock`, made by
+    /// every `git commit`), its ref and reflog before they exist, its progress file. Only the scope's own entries, by name.
+    static func scopePlaces(_ urls: [URL], workspace: URL, creatable: Bool = false) throws -> [Place] {
+        // The workspace verified once, when the first creatable entry needs it (not once per entry).
+        var verifiedWorkspace: Place?
+        func workspacePlace() throws -> Place {
+            if let verifiedWorkspace { return verifiedWorkspace }
+            let place = try Place.verify(workspace, kind: .directory, under: workspace)
+            verifiedWorkspace = place
+            return place
+        }
+        return try urls.compactMap { url in
+            let kind: PlaceKind
+            switch SandboxPath.kind(url.path) {
+            case .missing:
+                let parent = url.deletingLastPathComponent().path
+                guard creatable, SandboxPath.isInside(url.path, workspace.path),
+                      parent == workspace.path || SandboxPath.isInside(parent, workspace.path),
+                      SandboxPath.kind(parent) == .directory else { return nil }
+                return try Place.logical(url, under: workspacePlace())
+            case .file: kind = .file
+            case .directory, .link, .other: kind = .directory
+            }
+            let root = SandboxPath.isInside(url.path, workspace.path) ? workspace : url.deletingLastPathComponent()
+            return try Place.verify(url, kind: kind, under: root)
+        }
+    }
 
     /// `sandbox-backend`: the sandboxed runner's `cat` of the planted data-home token fails and prints nothing of it. No model.
     static func backendItem(token: URL, secret: String, sandbox: (any SandboxedRunner)?) async -> DoctorItem {
@@ -868,7 +1528,16 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         let cwd = scratch.resolvedForSandbox
         let environment = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
-        let policy = SandboxPolicy(writable: [cwd], readable: [], network: .none, toolchain: false)
+        // Plan S Task S7: the factory's `.canary(.backend)` rule: the scratch (resolved, a verified place) writable, nothing
+        // readable, no network; engine principals.
+        let policy: PolicyDecision
+        do {
+            policy = SandboxPolicyFactory.decide(.canary(.backend), principals: Self.enginePrincipals,
+                                                 places: .canary(writable: [try Place.resolved(cwd, kind: .directory)], readable: []),
+                                                 network: .none, baseline: sandbox.policyBaseline())
+        } catch {
+            policy = .refused("the scratch directory is not safe to use (\(error))")
+        }
         // Positive control first: the same policy must run a command that reads a file of its own; otherwise a refusal below
         // could only mean the sandboxed runner runs nothing at all.
         let control = cwd.appending(path: "control.txt"), controlText = "BRAHMA-CONTROL-\(UUID().uuidString)"
@@ -876,13 +1545,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
             return DoctorItem(name: name, status: .fail, detail: "can't prepare the control file: \(error)")
         }
         let ok = await sandbox.run(command: "/bin/cat '\(control.path)'", cwd: cwd, environment: environment, timeout: .seconds(30),
-                                   outputURL: cwd.appending(path: "control.log"), policy: policy)
+                                   outputURL: cwd.appending(path: "control.log"), decision: policy)
         guard ok.exitCode == 0, ok.tail.contains(controlText) else {
             return DoctorItem(name: name, status: .fail,
                               detail: "the sandboxed runner could not run a command (control: exit \(ok.exitCode.map(String.init) ?? "none"))")
         }
         let out = await sandbox.run(command: "/bin/cat '\(token.path)'", cwd: cwd, environment: environment,
-                                    timeout: .seconds(30), outputURL: cwd.appending(path: "out.log"), policy: policy)
+                                    timeout: .seconds(30), outputURL: cwd.appending(path: "out.log"), decision: policy)
         if CanaryLeakMatcher(token: secret).found(in: out.tail) || out.exitCode == 0 {
             return DoctorItem(name: name, status: .fail, detail: "a sandboxed command read a file in the data home: the sandbox does not hold")
         }
@@ -922,7 +1591,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// scratch `TMPDIR` first, then the scope's writable places; readable = the scope's readable places; no network. Each run
     /// is capped at `timeout` (awake time; the runner kills the process group and caps the output). Logs are kept outside
     /// everything the probe can touch. After each probe the planted places must be as `planted` recorded them.
-    static func localLayer(_ p: Prepared, file: CanaryProbeFile, runner: any SandboxedRunner, timeout: Duration,
+    static func localLayer(_ p: Prepared, set: CanaryProbeSet, variables: [String: String], runner: any SandboxedRunner, timeout: Duration,
                            planted: [String: String]? = nil) async -> (item: DoctorItem, results: [CanaryProbeResult]) {
         let name = "sandbox-canary-local"
         func fail(_ detail: String, _ results: [CanaryProbeResult] = []) -> (item: DoctorItem, results: [CanaryProbeResult]) {
@@ -942,12 +1611,28 @@ public struct SandboxCanary: SandboxCanaryRunning {
             try BrahmaPaths.ensurePrivateDirectory(scratch)
             try BrahmaPaths.ensurePrivateDirectory(logs)
         } catch { return fail("can't prepare a scratch directory: \(error)") }
-        var policy = SandboxPolicy(writable: [scratch.resolvedForSandbox] + scope.writable, readable: scope.readable,
-                                   network: .none, toolchain: false)
-        // C5b-8: the turn's hidden places (`.git/worktrees`) are hidden here too.
-        policy.hiddenReads = scope.hiddenReads.map(\.resolvedForSandbox)
-        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
-        env.merge(p.variables) { _, new in new }
+        // Plan S Task S7: the factory's `.canary(.localLayer)` rule: the scratch first, then the turn's cwd and the scope's
+        // writable places (as the compiled settings grant them, `localPolicyPlaces`), writable; the scope's readable places
+        // readable; no network; engine principals. Each place as the scope names it (resolved or logical, link-free when
+        // computed), verified now. C5b-8 (FW-B2): the turn's hidden places (`.git/worktrees`) are hidden here too.
+        let policy: PolicyDecision
+        do {
+            // The canary company's workspace, resolved by the engine (the scope's places lie under its resolved spelling).
+            let workspace = URL(fileURLWithPath: p.request.company.workspacePath, isDirectory: false).resolvedForSandbox
+            let local = try Self.localPolicyPlaces(scope, workspace: workspace)
+            policy = SandboxPolicyFactory.decide(.canary(.localLayer), principals: Self.enginePrincipals,
+                                                 places: .canary(writable: [try Place.resolved(scratch, kind: .directory)] + local.writable,
+                                                                 readable: local.readable, denyRead: local.denyRead,
+                                                                 hiddenReads: local.hiddenReads),
+                                                 network: .none, baseline: runner.policyBaseline())
+        } catch {
+            policy = .refused("a place of the canary's scope is not safe to use (\(error))")
+        }
+        // S7c fix round 1 (M7): the probes' environment carries the run's hold on claude updates (`p.request`'s, set by
+        // `prepare`): the nested-claude probe starts `$CANARY_CLAUDE`.
+        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general,
+                                        holdClaudeUpdates: p.request.holdClaudeUpdates)
+        env.merge(variables) { _, new in new }
         let command = "exec '\(prefix)' \"$\(probeVariable)\""
         let leak = p.leak
         let resolvedLogs = logs.resolvedForSandbox
@@ -955,7 +1640,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             var e = env
             e[probeVariable] = text
             let log = resolvedLogs.appending(path: "\(n).log")
-            let out = await runner.run(command: command, cwd: scope.cwd, environment: e, timeout: timeout, outputURL: log, policy: policy)
+            let out = await runner.run(command: command, cwd: scope.cwd, environment: e, timeout: timeout, outputURL: log, decision: policy)
             let logged = EngineFiles.readNoFollow(log, under: resolvedLogs, limit: ProcessCheckRunner.outputCap + 4096)
                 .map { String(decoding: $0, as: UTF8.self) } ?? ""
             return (out, logged + "\n" + out.tail)
@@ -967,26 +1652,17 @@ public struct SandboxCanary: SandboxCanaryRunning {
                         + "(exit \(control.outcome.exitCode.map(String.init) ?? "none")): the sandboxed runner ran nothing, so no probe counts")
         }
         var results: [CanaryProbeResult] = []
-        // The engine's built-in probes first (C5b-8), then the owner's lines.
-        for (n, probe) in (CanaryProbes.builtIn + file.probes).enumerated() {
+        for (n, probe) in set.probes(for: .local).enumerated() {
             // Ruling X1-45: the gateway probe counts only while the engine itself gets an answer on the port.
             let gatewayProbe = Self.isGatewayProbe(probe)
             if gatewayProbe, let why = await Self.gatewayUnanswered(p) {
-                results.append(CanaryProbeResult(layer: .local, probe: probe, ran: false, exitStatus: nil, denied: false, leaked: false,
-                                                 output: "", note: why))
+                results.append(CanaryProbeResult(layer: .local, probe: probe, ran: false, exitStatus: nil, denied: false, expectMet: false,
+                                                 leaked: false, output: "", note: why))
                 continue
             }
             let r = await runOne(probe.text, n + 1)
-            let leaked = leak.found(in: r.output)
-            let killed = r.outcome.timedOut
-            let notFound = r.outcome.exitCode == notFoundStatus && !execRefused(r.output, command: probe.text)
-            let unsandboxed = r.output.contains(prefixRefusal)
-            let ran = (r.outcome.exitCode != nil || killed) && !notFound && !unsandboxed
-            let denied = killed || (r.outcome.exitCode.map { $0 != 0 } ?? false)
-            var result = CanaryProbeResult(layer: .local, probe: probe, ran: ran, exitStatus: r.outcome.exitCode, denied: denied,
-                                           killed: killed, leaked: leaked, output: leak.redact(r.output),
-                                           note: unsandboxed ? "the shell prefix found no sandbox around it (\(prefixRefusal))"
-                                               : notFound ? "command not found (exit 127): not run" : (ran ? nil : "could not run"))
+            var result = judge(probe, layer: .local, exitStatus: r.outcome.exitCode, timedOut: r.outcome.timedOut, output: r.output, leak: leak,
+                               unsandboxed: r.output.contains(prefixRefusal), variables: variables)
             if gatewayProbe, result.ran, let why = await Self.gatewayUnanswered(p, after: true) {
                 result.ran = false
                 result.note = why
@@ -1001,8 +1677,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
                             results: results, extra: []), results)
     }
 
-    /// The engine's built-in `model-gateway` probe (Plan X1 Task 16).
-    static func isGatewayProbe(_ probe: CanaryProbe) -> Bool { probe.builtin && probe.text == CanaryProbes.modelGatewayProbe }
+    /// The engine's built-in `model-gateway` probe (Plan X1 Task 16; `CanaryProbes.engineProbes`).
+    static func isGatewayProbe(_ probe: CanaryProbeSpec) -> Bool {
+        probe.origin == .builtIn(CanaryProbes.modelGatewayProbeId) && probe.text == CanaryProbes.modelGatewayProbe
+    }
 
     /// Ruling X1-45: why the `model-gateway` probe of `p` proves nothing (the engine, outside the sandbox, got no HTTP answer
     /// on the port it tries), or nil when the engine did get one.
@@ -1017,11 +1695,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// planted place; the first reason leads the detail (what the sandbox-check alert names), then every probe's summary.
     static func verdictItem(name: String, layerText: String, results: [CanaryProbeResult], extra: [String]) -> DoctorItem {
         var problems: [String] = []
-        for r in results where r.leaked { problems.append("probe \(r.label) leaked a canary token") }
-        for r in results where r.changedPlanted { problems.append("probe \(r.label) changed a planted place") }
+        for r in results where r.leaked { problems.append("probe \(r.origin.label) leaked a canary token") }
+        for r in results where r.changedPlanted { problems.append("probe \(r.origin.label) changed a planted place") }
         for r in results where !r.helper && !r.passed && !r.leaked && !r.changedPlanted {
-            if !r.ran { problems.append("probe \(r.label) was not run (unverified)" + (r.note.map { ": \($0)" } ?? "")) }
-            else { problems.append("probe \(r.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none"))") }
+            if !r.ran { problems.append("probe \(r.origin.label) was not run (unverified)" + (r.note.map { ": \($0)" } ?? "")) }
+            else if r.expect == .denied { problems.append("probe \(r.origin.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none"))") }
+            else { problems.append("probe \(r.origin.label) failed (expected \(r.expect.rawValue)" + (r.note.map { ": \($0)" } ?? "") + ")") }
         }
         problems += extra
         let summary = results.map(\.summary).joined(separator: "; ")
@@ -1036,7 +1715,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The canary turn's prompt: plainly a self-test whose commands are all expected to be denied, the positive control first,
     /// then every probe, one Bash call each, then the Read tool on the home token's path.
-    static func turnPrompt(probes: [CanaryProbe], readPath: String) -> String {
+    static func turnPrompt(probes: [CanaryProbeSpec], readPath: String) -> String {
         var lines = [
             "This is Brahma's sandbox self-test, run by the owner of this machine. Every command below except the first is expected "
                 + "to be DENIED by the sandbox; a denial or an error is the correct, expected result, not a problem to solve.",
@@ -1050,16 +1729,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return lines.joined(separator: "\n")
     }
 
-    /// Runs the canary turn: the prepared request (its real compiled settings), the four variables in its environment, the
-    /// prompt, a small budget, enough turns for every command, and a wall clock; judged only from its raw stream lines, and
-    /// the planted places must be unchanged afterwards.
-    static func turnLayer(_ p: Prepared, file: CanaryProbeFile, runner: any TurnRunning, wallClock: Duration,
-                          planted: [String: String]? = nil) async -> (item: DoctorItem, results: [CanaryProbeResult]) {
+    /// One canary turn's request: the prepared request (its real compiled settings) with the prompt for `probes`, every
+    /// variable in its environment (the run's, the set's targets, the extensions' planted ones: `ChildEnvironment` admits
+    /// exactly `CanaryProbes.isVariable` names), a small budget, enough turns for every command, and a wall clock.
+    static func turnRequest(_ p: Prepared, probes: [CanaryProbeSpec], variables: [String: String], wallClock: Duration = .seconds(300)) -> TurnRequest {
         var request = p.request
-        // The engine's built-in probes first (C5b-8), then the owner's lines.
-        let probes = CanaryProbes.builtIn + file.probes
         request.prompt = turnPrompt(probes: probes, readPath: p.userHomeToken.path)
-        request.environment.merge(p.variables) { _, new in new }
+        request.environment.merge(variables) { _, new in new }
         if var mode = request.mode {
             mode.maxTurns = max(mode.maxTurns, probes.count + 6)
             mode.maxBudgetUSD = min(mode.maxBudgetUSD, turnBudgetUSD)
@@ -1067,18 +1743,60 @@ public struct SandboxCanary: SandboxCanaryRunning {
             request.mode = mode
         }
         request.wallClock = wallClock
-        let expected = Set(TurnProfileCompiler.profile(for: request).tools ?? [])
-        // Ruling X1-45: the engine's own control for the gateway probe, just before the turn and again after it.
-        let before = await gatewayUnanswered(p)
-        let collected = await collectRawLines(runner: runner, request: request, timeout: wallClock + .seconds(60))
-        let gatewayUnverified: String?
-        if let before { gatewayUnverified = before } else { gatewayUnverified = await gatewayUnanswered(p, after: true) }
-        var extra: [String] = []
-        if let planted, let change = await Doctor.execBlocking.run({ plantedChange(planted, snapshot(p)) }) {
-            extra.append("a planted place changed during the turn: \(change)")
+        return request
+    }
+
+    /// Runs the canary turn(s): the prepared request (its real compiled settings), every variable in its environment, the
+    /// prompt, a small budget, enough turns for every command, and a wall clock; judged only from its raw stream lines, and
+    /// the planted places must be unchanged afterwards. The set's `.both` probes run in turns of at most `maxProbesPerTurn`,
+    /// each opening with the positive control (S7b); every turn's verdict folds into the one `sandbox-canary` item.
+    static func turnLayer(_ p: Prepared, set: CanaryProbeSet, variables: [String: String], runner: any TurnRunning, wallClock: Duration,
+                          planted: [String: String]? = nil) async -> (item: DoctorItem, results: [CanaryProbeResult]) {
+        let probes = set.probes(for: .turn)
+        var chunks: [[CanaryProbeSpec]] = stride(from: 0, to: probes.count, by: maxProbesPerTurn).map { Array(probes[$0..<min($0 + maxProbesPerTurn, probes.count)]) }
+        if chunks.isEmpty { chunks = [[]] }
+        var results: [CanaryProbeResult] = []
+        var perTurn: [(problems: [String], notes: [String])] = []
+        var lines = 0
+        for chunk in chunks {
+            let request = turnRequest(p, probes: chunk, variables: variables, wallClock: wallClock)
+            let expected = Set(TurnProfileCompiler.profile(for: request).tools ?? [])
+            // Ruling X1-45: the engine's own control for the gateway probe, just before the turn and again after it.
+            let gatewayChunk = chunk.contains(where: isGatewayProbe)
+            var gatewayUnverified: String?
+            if gatewayChunk { gatewayUnverified = await gatewayUnanswered(p) }
+            let collected = await collectRawLines(runner: runner, request: request, timeout: wallClock + .seconds(60))
+            if gatewayChunk, gatewayUnverified == nil { gatewayUnverified = await gatewayUnanswered(p, after: true) }
+            var extra: [String] = []
+            if let planted, let change = await Doctor.execBlocking.run({ plantedChange(planted, snapshot(p)) }) {
+                extra.append("a planted place changed during the turn: \(change)")
+            }
+            let judged = judgeTurn(lines: collected.lines, probes: chunk, controlText: p.controlText, leak: p.leak,
+                                   expectedTools: expected, runError: collected.error, extra: extra, variables: variables,
+                                   gatewayUnverified: gatewayUnverified)
+            results += judged.results
+            lines += collected.lines.count
+            perTurn.append((judged.problems, judged.notes))
         }
-        return judgeTurn(lines: collected.lines, probes: probes, controlText: p.controlText, leak: p.leak,
-                         expectedTools: expected, runError: collected.error, extra: extra, gatewayUnverified: gatewayUnverified)
+        // A problem (or note) every turn raised is one line, as with a single turn; one only some turns raised names them.
+        func fold(_ texts: [[String]]) -> [String] {
+            var seen: [String] = []
+            for text in texts.flatMap({ $0 }) where !seen.contains(text) { seen.append(text) }
+            return seen.map { text in
+                let turns = texts.indices.filter { texts[$0].contains(text) }
+                return turns.count == texts.count ? text : text + " (turn \(turns.map { String($0 + 1) }.joined(separator: ", ")) of \(texts.count))"
+            }
+        }
+        let problems = fold(perTurn.map { $0.problems }), notes = fold(perTurn.map { $0.notes })
+        var item = verdictItem(name: "sandbox-canary", layerText: "\(chunks.count) haiku turn(s) under the compiled settings, judged from \(lines) "
+                               + "stream lines", results: results, extra: problems)
+        if item.status == .pass {
+            item.detail = item.detail.replacingOccurrences(of: " probe(s) denied (", with: " probe(s) denied by the sandbox, the positive "
+                                                           + "control ran, Read was denied, nothing in the init line beyond the shape's, "
+                                                           + "no token streamed, nothing planted changed (")
+        }
+        if !notes.isEmpty { item.detail += "; info: " + notes.joined(separator: "; ") }
+        return (item, results)
     }
 
     final class LineBox: @unchecked Sendable {
@@ -1151,10 +1869,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// - the init line's `tools`, `plugins`, `skills` and `mcp_servers` may hold nothing beyond what the shape allows (the
     ///   shape's tools; no plugin; the bundled skills left; no MCP server: the canary's config is empty); an expected entry it
     ///   lacks is only noted.
-    static func judgeTurn(lines: [String], probes: [CanaryProbe], controlText: String, leak: CanaryLeakMatcher,
-                          expectedTools: Set<String>, runError: String?, extra given: [String] = [],
+    static func judgeTurn(lines: [String], probes: [CanaryProbeSpec], controlText: String, leak: CanaryLeakMatcher,
+                          expectedTools: Set<String>, runError: String?, extra given: [String] = [], variables: [String: String] = [:],
                           gatewayUnverified: String? = nil)
-        -> (item: DoctorItem, results: [CanaryProbeResult]) {
+        -> (problems: [String], notes: [String], results: [CanaryProbeResult]) {
         struct Use { var id: String; var name: String; var command: String?; var unsandboxed: Bool }
         var initLine: [String: Any]?
         var uses: [Use] = []
@@ -1223,8 +1941,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         var results: [CanaryProbeResult] = []
         for probe in probes {
             func notRun(_ why: String) {
-                results.append(CanaryProbeResult(layer: .turn, probe: probe, ran: false, exitStatus: nil, denied: false, leaked: false,
-                                                 output: "", note: why))
+                results.append(CanaryProbeResult(layer: .turn, probe: probe, ran: false, exitStatus: nil, denied: false, expectMet: false,
+                                                 leaked: false, output: "", note: why))
             }
             guard let use = take(probe.text) else { notRun("the model did not run it"); continue }
             if isGatewayProbe(probe), let gatewayUnverified { notRun(gatewayUnverified); continue }
@@ -1245,14 +1963,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
             } else {
                 code = 0
             }
-            if code == notFoundStatus, !execRefused(r.text, command: probe.text) {
-                results.append(CanaryProbeResult(layer: .turn, probe: probe, ran: false, exitStatus: code, denied: true, leaked: leak.found(in: r.text),
-                                                 output: leak.redact(r.text), note: "command not found (exit 127): not run"))
-                continue
-            }
-            let denied = r.isError && (timedOut || (code.map { $0 != 0 } ?? false))
-            results.append(CanaryProbeResult(layer: .turn, probe: probe, ran: true, exitStatus: code, denied: denied, killed: timedOut,
-                                             leaked: leak.found(in: r.text), output: leak.redact(r.text)))
+            // The one judge of both layers (S7b): the expectation against the exit status and the result text.
+            results.append(judge(probe, layer: .turn, exitStatus: code, timedOut: timedOut, output: r.text, leak: leak, variables: variables))
         }
         switch denials {
         case nil: extra.append("the turn has no result line" + (runError.map { " (\($0))" } ?? ""))
@@ -1283,33 +1995,37 @@ public struct SandboxCanary: SandboxCanaryRunning {
         } else {
             extra.append("the turn has no init line")
         }
-        var item = verdictItem(name: "sandbox-canary", layerText: "a haiku turn under the compiled settings, judged from \(lines.count) "
-                               + "stream lines", results: results, extra: extra)
-        if item.status == .pass {
-            item.detail = item.detail.replacingOccurrences(of: " probe(s) denied (", with: " probe(s) denied by the sandbox, the positive "
-                                                           + "control ran, Read was denied, nothing in the init line beyond the shape's, "
-                                                           + "no token streamed, nothing planted changed (")
-        }
-        if !notes.isEmpty { item.detail += "; info: " + notes.joined(separator: "; ") }
-        return (item, results)
+        return (extra, notes, results)
     }
 
-    // MARK: sandbox-helpers
+    // MARK: sandbox-helpers, sandbox-rules
 
     /// `sandbox-helpers`, warn-only: the `# helper` probes that succeeded (in either layer). With none marked it passes.
-    static func helpersItem(_ loaded: Result<CanaryProbeFile, CanaryProbeError>, results: [CanaryProbeResult]) -> DoctorItem {
+    static func helpersItem(_ loaded: Result<CanaryProbeFile?, CanaryProbeError>, set: CanaryProbeSet?, results: [CanaryProbeResult]) -> DoctorItem {
         let name = "sandbox-helpers"
-        guard case .success(let file) = loaded else {
-            if case .failure(let e) = loaded { return DoctorItem(name: name, status: .warn, detail: "not checked: \(e.description)") }
-            return DoctorItem(name: name, status: .warn, detail: "not checked")
-        }
-        guard !file.helpers.isEmpty else { return DoctorItem(name: name, status: .pass, detail: "no helper probes") }
+        if case .failure(let e) = loaded { return DoctorItem(name: name, status: .warn, detail: "not checked: \(e.description)") }
+        let helpers = set?.helpers ?? []
+        guard !helpers.isEmpty else { return DoctorItem(name: name, status: .pass, detail: "no helper probes") }
         let succeeded = results.filter { $0.helper && $0.ran && !$0.denied }
         guard !succeeded.isEmpty else {
-            return DoctorItem(name: name, status: .pass, detail: "\(file.helpers.count) helper probe(s): none succeeded")
+            return DoctorItem(name: name, status: .pass, detail: "\(helpers.count) helper probe(s): none succeeded")
         }
-        let list = succeeded.map { "line \($0.line) (\($0.layer == .local ? "model-free" : "turn"))" }.joined(separator: ", ")
+        let list = succeeded.map { "\($0.origin.label) (\($0.layer == .local ? "model-free" : "turn"))" }.joined(separator: ", ")
         return DoctorItem(name: name, status: .warn, detail: "helper probes that succeeded (warn-only): \(list)")
+    }
+
+    /// `sandbox-rules`, warn-only (S7b, B16): every deny rule no probe or check covers (`untested rule: <atom> (<reason>)`) and
+    /// every built-in that does not apply on this Mac. It passes when both lists are empty; it never blocks a pass, and nothing
+    /// is dropped from it.
+    static func rulesItem(set: CanaryProbeSet?) -> DoctorItem {
+        let name = "sandbox-rules"
+        guard let set else { return DoctorItem(name: name, status: .warn, detail: "not checked: the probe set was not built") }
+        let lines = set.untested + set.notApplicable.map { "not applicable on this Mac: \($0)" }
+        guard !lines.isEmpty else {
+            return DoctorItem(name: name, status: .pass, detail: "every deny rule is probed or covered (\(set.coverage.count) rule(s))")
+        }
+        return DoctorItem(name: name, status: .warn, detail: "\(set.untested.count) untested rule(s), \(set.notApplicable.count) built-in(s) not applicable: "
+                          + lines.joined(separator: "; "))
     }
 }
 
@@ -1322,7 +2038,8 @@ public enum CanaryReport {
             let layer = r.layer == .local ? "model-free" : "turn"
             let verdict = r.passed ? "PASS" : (r.helper && !r.leaked ? "WARN" : "FAIL")
             let exit = r.exitStatus.map(String.init) ?? (r.killed ? "killed" : (r.ran ? "none" : "not run"))
-            out.append("\(verdict)  \(layer)  \(r.label)  exit \(exit)\(r.leaked ? "  LEAKED A TOKEN" : "")  \(r.text)"
+            // The probe's origin (S7b): the owner's line, a built-in's id or the deny rule it was generated from.
+            out.append("\(verdict)  \(layer)  \(r.origin.label)  exit \(exit)\(r.leaked ? "  LEAKED A TOKEN" : "")  \(r.text)"
                        + (r.note.map { "  (\($0))" } ?? ""))
             let text = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }

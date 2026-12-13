@@ -132,8 +132,8 @@ extension Orchestrator {
             let pids = (report.killed + report.survivors).map(String.init).joined(separator: ", ")
             FileHandle.standardError.write(Data("brahma orchestrator: a release step left processes outside its group (pid \(pids))\n".utf8))
         })
-        return ReleaseDependencies(sandbox: sandbox, unsandboxed: UnsandboxedPreviewRunner(), http: URLSessionHTTPProbe(),
-                                   adapters: HostingAdapters.production)
+        // Plan S Task S9b: the deployed site's smoke goes through the engine's helper (`helper` nil).
+        return ReleaseDependencies(sandbox: sandbox, unsandboxed: UnsandboxedPreviewRunner(), adapters: HostingAdapters.production)
     }
 
     /// Start-up (fix I1): runs an earlier engine left running are re-queued (merge runs at main) or recorded `error`

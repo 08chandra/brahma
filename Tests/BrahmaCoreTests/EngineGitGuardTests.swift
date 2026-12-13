@@ -17,7 +17,8 @@ import Foundation
     ///   closure, or inside one of the blocking-only helpers below, which are themselves only called from such a closure.
     /// Plan X8 (Ruling 2): the engine-side push op builds its command line with `GitCommand.commandLine()` and its live runner
     /// resolves git as `GitCommand` does; neither builds its own argv for a bare `git`.
-    static let gitCommandFiles: Set<String> = ["Sources/BrahmaCore/Git/GitWorkspace.swift", "Sources/BrahmaCore/Refs/SafeGit.swift",
+    static let gitCommandFiles: Set<String> = ["Sources/BrahmaCore/Git/GitWorkspace.swift", "Sources/BrahmaCore/Git/GitWorkspace+HelperCommit.swift",
+                                               "Sources/BrahmaCore/Refs/SafeGit.swift",
                                                "Sources/BrahmaCore/PR/GitPush.swift", "Sources/BrahmaCore/PR/LivePushRunner.swift",
                                                "Sources/BrahmaCore/PR/GitCredentialCall.swift", "Sources/BrahmaCore/PR/GitFetch.swift",
                                                // Plan X6a fix round 1: `GitCommand.runBounded`, the revert scan's capped read.

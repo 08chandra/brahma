@@ -6,22 +6,25 @@ import Glibc
 #endif
 
 /// What the release executor runs through (`Orchestrator.init(releaseDeps:)`): the platform sandbox (every tools and deploy
-/// step, always: PR-5), the runner a Full company's build uses (as its checks run), the HTTP probe of the deployed site, the
-/// adapter lookup (PR-25), the wait between smoke rounds, and the environment every step's is built from.
+/// step, always: PR-5), the runner a Full company's build uses (as its checks run), the helper the deployed site's smoke goes
+/// through (Plan S Task S9b; nil: the engine's own), the adapter lookup (PR-25), the wait between smoke rounds, and the
+/// environment every step's is built from.
 public struct ReleaseDependencies: Sendable {
     public var sandbox: any SandboxedRunner
-    public var unsandboxed: any SandboxedRunner
-    public var http: any HTTPProbing
+    public var unsandboxed: any UnsandboxedRunning
+    public var helper: HelperClient?
     public var adapters: HostingAdapters.Lookup
     public var sleep: @Sendable (Duration) async -> Void
+    /// The deployed site's whole smoke, every round and wait (S9b fix round 2: `DeploySmoke.budget`).
+    public var smokeBudget: Duration = DeploySmoke.budget
     /// Nil: the engine's check environment (`Orchestrator.checkBaseEnvironment`).
     public var environment: [String: String]?
 
-    public init(sandbox: any SandboxedRunner, unsandboxed: any SandboxedRunner = UnsandboxedPreviewRunner(),
-                http: any HTTPProbing = URLSessionHTTPProbe(), adapters: @escaping HostingAdapters.Lookup = HostingAdapters.production,
+    public init(sandbox: any SandboxedRunner, unsandboxed: any UnsandboxedRunning = UnsandboxedPreviewRunner(),
+                helper: HelperClient? = nil, adapters: @escaping HostingAdapters.Lookup = HostingAdapters.production,
                 sleep: @escaping @Sendable (Duration) async -> Void = { try? await AwakeTime.sleep(for: $0) },
                 environment: [String: String]? = nil) {
-        self.sandbox = sandbox; self.unsandboxed = unsandboxed; self.http = http; self.adapters = adapters; self.sleep = sleep
+        self.sandbox = sandbox; self.unsandboxed = unsandboxed; self.helper = helper; self.adapters = adapters; self.sleep = sleep
         self.environment = environment
     }
 }
@@ -67,15 +70,21 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     let store: Store
     let paths: BrahmaPaths
     let sandbox: any SandboxedRunner
-    let unsandboxed: any SandboxedRunner
+    let unsandboxed: any UnsandboxedRunning
     let vault: any SecretVault
-    let http: any HTTPProbing
+    /// Plan S Task S9b: the deployed site's smoke rounds go through it (`DeploySmoke`, `httpsProbe` or `loopbackHTTP`).
+    let helper: HelperClient
     let smoke: Smoke
     let adapters: HostingAdapters.Lookup
     let sleep: @Sendable (Duration) async -> Void
+    /// The deployed site's whole smoke, every round and wait (S9b fix round 2).
+    let smokeBudget: Duration
     let clock: @Sendable () -> Date
     let blocking: Blocking
     let environment: [String: String]
+    /// The engine's ceiling on every profile (`brahma run --profile`, `Orchestrator.profileCeiling`): narrows the Full-mode
+    /// route of a release's build (B2); nil is no ceiling.
+    let ceiling: PermissionProfile?
     /// How often a running step's exit, timeout and stop are looked at.
     let stepPoll: Duration
     /// Every step process running now, by pid (the L process registry, PR-4).
@@ -94,27 +103,33 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     private var tails: [String: String] = [:]
     /// Release id → the process of its running step.
     private var running: [String: any SandboxedProcess] = [:]
+    /// Release id → the sandbox sweep its last step's run reported (Plan S Task S9b: the build's gates the stage).
+    private var sweeps: [String: StragglerReport?] = [:]
     /// Release id → how to cancel its smoke in flight (the smoke on main, the deployed site's `DeploySmoke`): what the
     /// owner's stop ends at once (Task 7 M5, L-5lite-A).
     private var smokes: [String: @Sendable () -> Void] = [:]
 
-    public init(store: Store, paths: BrahmaPaths, sandbox: any SandboxedRunner, unsandboxed: any SandboxedRunner = UnsandboxedPreviewRunner(),
-                vault: any SecretVault, http: any HTTPProbing, smoke: @escaping Smoke,
+    public init(store: Store, paths: BrahmaPaths, sandbox: any SandboxedRunner, unsandboxed: any UnsandboxedRunning = UnsandboxedPreviewRunner(),
+                vault: any SecretVault, helper: HelperClient, smoke: @escaping Smoke,
                 adapters: @escaping HostingAdapters.Lookup = HostingAdapters.adapter,
                 sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
                 clock: @escaping @Sendable () -> Date = Store.now,
-                environment: [String: String] = ProcessInfo.processInfo.environment) {
-        self.init(store: store, paths: paths, sandbox: sandbox, unsandboxed: unsandboxed, vault: vault, http: http, smoke: smoke,
-                  adapters: adapters, sleep: sleep, clock: clock, blocking: Blocking(), environment: environment)
+                environment: [String: String] = ProcessInfo.processInfo.environment, ceiling: PermissionProfile? = nil,
+                smokeBudget: Duration = DeploySmoke.budget) {
+        self.init(store: store, paths: paths, sandbox: sandbox, unsandboxed: unsandboxed, vault: vault, helper: helper, smoke: smoke,
+                  adapters: adapters, sleep: sleep, clock: clock, blocking: Blocking(), environment: environment, ceiling: ceiling,
+                  smokeBudget: smokeBudget)
     }
 
-    init(store: Store, paths: BrahmaPaths, sandbox: any SandboxedRunner, unsandboxed: any SandboxedRunner, vault: any SecretVault,
-         http: any HTTPProbing, smoke: @escaping Smoke, adapters: @escaping HostingAdapters.Lookup,
+    init(store: Store, paths: BrahmaPaths, sandbox: any SandboxedRunner, unsandboxed: any UnsandboxedRunning, vault: any SecretVault,
+         helper: HelperClient, smoke: @escaping Smoke, adapters: @escaping HostingAdapters.Lookup,
          sleep: @escaping @Sendable (Duration) async -> Void, clock: @escaping @Sendable () -> Date, blocking: Blocking,
-         environment: [String: String], stepPoll: Duration = .milliseconds(200)) {
+         environment: [String: String], ceiling: PermissionProfile?, stepPoll: Duration = .milliseconds(200),
+         smokeBudget: Duration = DeploySmoke.budget) {
+        self.smokeBudget = smokeBudget
         self.store = store; self.paths = paths; self.sandbox = sandbox; self.unsandboxed = unsandboxed
-        self.vault = vault.nonInteractive(); self.http = http; self.smoke = smoke; self.adapters = adapters; self.sleep = sleep
-        self.clock = clock; self.blocking = blocking; self.environment = environment; self.stepPoll = stepPoll
+        self.vault = vault.nonInteractive(); self.helper = helper; self.smoke = smoke; self.adapters = adapters; self.sleep = sleep
+        self.clock = clock; self.blocking = blocking; self.environment = environment; self.ceiling = ceiling; self.stepPoll = stepPoll
     }
 
     /// The export run id of a release's build: `rel-<release id>` (a valid 3a run id, unique across companies).
@@ -352,11 +367,25 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         }
         let toolEnvironment = ChildEnvironment.make(base: environment, extra: ["BRAHMA_AGENT_ID": "release"], purpose: .check)
         if let build = r.build {
-            let full = PreviewRunner.unsandboxed(store: store, company: company, setById: r.proposedById)
+            // The build's subject principals, resolved once for this build (S6), from the release record whose build this runs
+            // (S6-c1): its proposer, and only while the stored release still has that proposer and those commands (else the
+            // integrity refusal, nothing built). Unsandboxed only when the proposer and the company narrow to Full under the
+            // ceiling; in a Full company an unconfirmed proposer builds sandboxed with the B1 line. S6-c2: the release supplies
+            // only the build and its proposer; the profiles and the policy's domains are the live company's (`live`), read at
+            // the resolution, never the company read when the release started (minutes ago, before its smoke).
+            let principals: PrincipalSet
+            let live: Company
+            switch PrincipalResolver(store: store, ceiling: ceiling).resolve(holding: .release(r)) {
+            case .allow(let resolved, _): (principals, live) = (resolved.principals, resolved.company)
+            case .deny: throw Self.mismatch
+            }
+            PrincipalResolver.noteSandboxed(principals, store: store, subject: "\(r.ref) build", kind: .release, now: clock())
             let log = releaseDir.appending(path: "build.log", directoryHint: .notDirectory)
-            let outcome = await runStep(r, runner: full ? unsandboxed : sandbox, command: build, cwd: export, environment: toolEnvironment,
-                                        policy: Store.smokePolicy(company: company, export: export), timeout: ReleasePolicy.buildTimeout,
-                                        log: log)
+            // Plan S Task S7: the build's route is the factory's `.releaseSmoke` decision over the export (the smoke's shape),
+            // with the proposer's principals: the owner's Full opt-out, or the sandbox under the validated policy.
+            let decision = Store.smokeDecision(company: live, export: export, principals: principals, baseline: sandbox.policyBaseline())
+            let outcome = await runStep(r, decision: decision, command: build, cwd: export, environment: toolEnvironment,
+                                        timeout: ReleasePolicy.buildTimeout, log: log)
             let tail = await logs.publish(raw: [log], as: "build.log", header: nil).tail
             switch outcome {
             case .stopped(let cause): throw Stopped(cause: cause)
@@ -371,13 +400,15 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             }
         }
 
-        // 5. Stage the upload.
+        // 5. Stage the upload, only after the build's sweep was clean (Plan S Task S9b).
         at(r, "stage")
+        let buildSweep = r.build == nil ? nil : sweeps[r.id] ?? nil
+        sweeps[r.id] = nil
         do {
             let dirs = plan.stageFrom
             try await blocking.tryRun {
                 defer { EngineExport.remove(store: store, company: company, runId: runId) }
-                try UploadStager.stage(from: export, dirs: dirs, into: upload)
+                try UploadStager.stage(from: export, dirs: dirs, into: upload, buildSweep: buildSweep)
             }
         } catch let e as ReleaseError {
             throw Failure(stage: "stage", detail: e.message, reason: e.message, bug: true)
@@ -390,6 +421,12 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         at(r, "tools")
         let tools = try await ensureTools(r, adapter: adapter, layout: layout, home: home, logs: logs, environment: toolEnvironment)
         try checkStop(r)
+
+        // S9b fix round 1 (Ruling S9b-R1): the smoke's subjects are resolved, and its base routed when it is known without
+        // the deploy URL (the owner's production URL; a fixed server), before anything goes live: a refusal here leaves the
+        // site untouched.
+        let via = try smokeHelper(r, stage: "smoke")
+        if let known = adapter.smokeBase(settings, deployURL: nil) { _ = try smokeTransport(base: known, stage: "smoke") }
 
         // 7. Deploy. The token is read, and shown to be redactable, before `deploying` is committed (fix I1): nothing a
         // token step prints reaches a log or the database unless the redactor demonstrably replaces this exact value (no
@@ -453,15 +490,19 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             throw Failure(stage: "smoke", detail: "no deploy URL", reason: Self.noSmokeBase("deploy"))
         }
         try checkStop(r)
-        let (http, sleep, requests, expectText) = (self.http, self.sleep, r.siteSmoke, r.siteExpectText)
+        // Plan S Task S9b: through the helper, routed by the base (an https host through the egress proxy, or the dev host),
+        // as the release's subjects resolved once from the release record (B12), before the deploy.
+        let transport = try smokeTransport(base: base, stage: "smoke")
+        let (sleep, requests, expectText, budget) = (self.sleep, r.siteSmoke, r.siteExpectText, smokeBudget)
         let smoked = try await stoppable(r) {
-            await DeploySmoke.run(base: base, requests: requests, expectText: expectText, http: http, sleep: sleep)
+            await DeploySmoke.run(base: base, requests: requests, expectText: expectText, transport: transport, via: via, sleep: sleep,
+                                  budget: budget)
         }
         try checkStop(r)
         var results = smoked.results
         // The custom domain is recorded, never gating: DNS may still be on its way.
         if let domain = settings.customDomain, let custom = URL(string: "https://\(domain)") {
-            results.append(await DeploySmoke.probe(base: custom, request: SmokeRequest(method: "GET", path: "/"), expectText: nil, http: http))
+            results.append(await DeploySmoke.probe(base: custom, request: SmokeRequest(method: "GET", path: "/"), expectText: nil, via: via))
         }
         guard smoked.ok else {
             let first = smoked.results.first { !$0.ok }
@@ -471,6 +512,31 @@ public actor ReleaseExecutor: EmergencyStopObserver {
                           reason: "the deployed site failed its smoke check (\(Store.flat(detail, max: 120)))", results: results, bug: true)
         }
         return .deployed(productionURL: settings.productionURL ?? base.absoluteString, results: results)
+    }
+
+    /// Plan S Task S9b: a deployed-site smoke's route (`SmokeTransport.route`: any base but an https host or the engine's
+    /// dev host fails the stage before a helper starts).
+    private func smokeTransport(base: URL, stage: String) throws -> SmokeTransport {
+        switch SmokeTransport.route(base: base) {
+        case .allow(let routed, _): return routed
+        case .deny(let why): throw Failure(stage: stage, detail: "smoke base", reason: why)
+        }
+    }
+
+    /// Plan S Task S9b: a deployed-site smoke's helper subjects, resolved once from the release record
+    /// (`resolve(holding: .release(r))`: the proposer, while the stored release still matches; else the integrity refusal),
+    /// before the deploy or rollback steps run (S9b fix round 1).
+    private func smokeHelper(_ r: Release, stage: String) throws -> SmokeHelper {
+        let principals: PrincipalSet
+        switch PrincipalResolver(store: store, ceiling: ceiling).resolve(holding: .release(r)) {
+        case .allow(let resolved, _): principals = resolved.principals
+        case .deny: throw Self.mismatch
+        }
+        let subjects: HelperSubjects
+        do { subjects = try HelperSubjects.forPlacelessCall(principals, store: store) } catch {
+            throw Failure(stage: stage, detail: "helper subjects", reason: "the release's smoke subjects could not be resolved (\(Self.text(error)))")
+        }
+        return SmokeHelper(helper: helper, subjects: subjects)
     }
 
     private static let mismatch = Failure(stage: "integrity", detail: "the hosting settings or the stored plan changed since approval",
@@ -521,11 +587,11 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         var env = toolEnvironment
         env["HOME"] = home.path
         let log = layout.releaseDir(r.number).appending(path: "tools.log", directoryHint: .notDirectory)
-        let outcome = await runStep(r, runner: sandbox,
+        // Plan S Task S7: the factory's `.releaseTool` rule, engine principals (an engine-composed install: never Full).
+        let decision = Self.toolDecision(writable: [resolved], readable: [resolved], network: adapter.toolNetwork, baseline: sandbox.policyBaseline())
+        let outcome = await runStep(r, decision: decision,
                                     command: ShellQuote.joinArgv(["npm", "install", "--prefix", tools.path, "--no-audit", "--no-fund", cli], rawRefs: []),
                                     cwd: tools, environment: env,
-                                    policy: SandboxPolicy(writable: [resolved], readable: [resolved], network: .outbound(allow: adapter.toolNetwork),
-                                                          toolchain: true),
                                     timeout: ReleasePolicy.stepTimeout, log: log)
         await blocking.run { _ = try? EngineFiles.removeNoFollow(tools.appending(path: ".brahma-tmp"), under: layout.root) }
         _ = await logs.publish(raw: [log], as: "tools.log", header: nil)
@@ -668,6 +734,10 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         let toolEnvironment = ChildEnvironment.make(base: environment, extra: ["BRAHMA_AGENT_ID": "release"], purpose: .check)
         let tools = try await ensureTools(r, adapter: adapter, layout: layout, home: home, logs: logs, environment: toolEnvironment)
         try checkStop(r)
+        // S9b fix round 1 (Ruling S9b-R1): the smoke's subjects, and its base when known without a deploy URL, before any
+        // rollback step: a refusal here rolls nothing back.
+        let via = try smokeHelper(r, stage: "rollback")
+        if let known = adapter.smokeBase(settings, deployURL: nil) { _ = try smokeTransport(base: known, stage: "rollback") }
         let token = try await readToken(r, plan: plan, stage: "rollback", again: "request the rollback again")
 
         var tail = ""
@@ -712,8 +782,12 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             throw Failure(stage: "rollback", detail: "no URL", reason: Self.noSmokeBase("rollback"))
         }
         try checkStop(r)
-        let (http, sleep, requests) = (self.http, self.sleep, settings.smoke)
-        let smoked = try await stoppable(r) { await DeploySmoke.run(base: base, requests: requests, expectText: nil, http: http, sleep: sleep) }
+        let transport = try smokeTransport(base: base, stage: "rollback")
+        let (sleep, requests, budget) = (self.sleep, settings.smoke, smokeBudget)
+        let smoked = try await stoppable(r) {
+            await DeploySmoke.run(base: base, requests: requests, expectText: nil, transport: transport, via: via, sleep: sleep,
+                                  budget: budget)
+        }
         try checkStop(r)
         guard smoked.ok else {
             let first = smoked.results.first { !$0.ok }
@@ -798,11 +872,23 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     /// One killable step (chief review L5): spawned through `runner`, recorded (`processes`, and `ChildGroups` kind
     /// `release` so `brahma stop` reaches it without the engine), its exit polled every `stepPoll`, its whole group
     /// terminated on `timeout` (awake time) or the owner's stop, and waited for until it is reaped.
-    private func runStep(_ r: Release, runner: any SandboxedRunner, command: String, cwd: URL, environment: [String: String],
-                         policy: SandboxPolicy, timeout: Duration, log: URL) async -> StepOutcome {
+    /// Plan S Task S7: `decision` is the factory's for this step: the sandbox under its validated policy, a Full company's
+    /// unsandboxed runner with its opt-out (the build only), or a refusal, which is a step that could not start.
+    private func runStep(_ r: Release, decision: PolicyDecision, command: String, cwd: URL, environment: [String: String],
+                         timeout: Duration, log: URL) async -> StepOutcome {
         if let cause = stopCause(r.id) { return .stopped(cause) }
         let process: any SandboxedProcess
-        do { process = try runner.spawn(command: command, cwd: cwd, environment: environment, logURL: log, policy: policy) } catch {
+        do {
+            switch decision {
+            case .sandboxed(let policy):
+                process = try sandbox.spawn(command: command, cwd: cwd, environment: environment, logURL: log, policy: policy)
+            case .fullOptOut(let optOut):
+                process = try unsandboxed.spawn(command: command, cwd: cwd, environment: environment, logURL: log, optOut: optOut)
+            case .refused(let why):
+                // The text a policy the sandbox refused at its spawn gave (`Self.text(error)`).
+                return .couldNotStart(why)
+            }
+        } catch {
             if case SandboxError.unavailable = error { return .unavailable }
             return .couldNotStart(Self.text(error))
         }
@@ -819,6 +905,9 @@ public actor ReleaseExecutor: EmergencyStopObserver {
             try? await AwakeTime.sleep(for: stepPoll)
         }
         await process.terminate(grace: .seconds(EmergencyStop.grace))
+        // S9b fix round 1: a run whose runner sweeps (Seatbelt) and reported nothing after `terminate` fails closed (an
+        // inconclusive sweep); nil only for a runner that sweeps nothing (a Full build's plain group).
+        sweeps[r.id] = process.sweepsItsRun ? (process.stragglers ?? .unreported) : process.stragglers
         groups.forget(record, pid: process.pid)
         processes.remove(process.pid)
         running[r.id] = nil
@@ -861,9 +950,10 @@ public actor ReleaseExecutor: EmergencyStopObserver {
         env["HOME"] = home.path
         for (name, value) in plan.env where name != plan.tokenSecret { env[name] = value }
         let command = ShellQuote.joinArgv(argv, rawRefs: []) + " 2>>" + ShellQuote.quote(stderr.path)
-        let outcome = await runStep(r, runner: sandbox, command: command, cwd: cwd, environment: env,
-                                    policy: SandboxPolicy(writable: [real(home), real(cwd)], readable: [real(cwd), real(tools)],
-                                                          network: .outbound(allow: plan.network), toolchain: true),
+        // Plan S Task S7: the factory's `.releaseTool` rule (engine principals: never Full).
+        let decision = Self.toolDecision(writable: [real(home), real(cwd)], readable: [real(cwd), real(tools)], network: plan.network,
+                                         baseline: sandbox.policyBaseline())
+        let outcome = await runStep(r, decision: decision, command: command, cwd: cwd, environment: env,
                                     timeout: ReleasePolicy.stepTimeout, log: stdout)
         let header = "$ " + ShellQuote.joinArgv(argv, rawRefs: [plan.tokenSecret])
         let published = await logs.publish(raw: [stdout, stderr], as: log, header: header, pinned: [plan.tokenSecret: token])
@@ -871,6 +961,29 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     }
 
     // MARK: Helpers
+
+    /// The principals of an engine-composed step (the pinned CLI's install, a token step): the engine itself, so never Full,
+    /// never a grant (as before Plan S, when these steps always ran in the sandbox).
+    static let enginePrincipals = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
+
+    /// A provider-tool step's decision (`.releaseTool`): each directory a verified place (its resolved path, reached from its
+    /// parent without a link), the provider's pinned hosts, validated against `baseline`. Shared with `ProviderProbe` (its
+    /// `.providerProbe` steps are these steps, as the probe runs them).
+    static func toolDecision(_ purpose: Purpose = .releaseTool, writable: [URL], readable: [URL], network: [String],
+                             baseline: SandboxBaseline) -> PolicyDecision {
+        func place(_ url: URL) throws -> Place {
+            let resolved = URL(fileURLWithPath: SandboxPath.resolve(url.path), isDirectory: false)
+            return try Place.verify(resolved, kind: .directory, under: resolved.deletingLastPathComponent())
+        }
+        let places: PurposePlaces
+        do {
+            let (w, rd) = (try writable.map(place), try readable.map(place))
+            places = purpose == .providerProbe ? .providerProbe(writable: w, readable: rd) : .releaseTool(writable: w, readable: rd)
+        } catch {
+            return .refused("a release step's place is not safe to use (\(error))")
+        }
+        return SandboxPolicyFactory.decide(purpose, principals: enginePrincipals, places: places, network: .fixed(network), baseline: baseline)
+    }
 
     /// Whether every place a token step's output can land would have `token` replaced (fix I1): the redactor is loaded with
     /// no secret failed (`secretsHeld`), no reload is pending (it knows the stored secrets' current version; a read error

@@ -160,25 +160,13 @@ struct GitCommand: Sendable {
     static let lockRetryDelay: TimeInterval = 0.2
     static let maxCapture = 8 * 1024 * 1024
 
-    /// Applied to every call, before the subcommand: what git may run is switched off whatever any config says (command-line
-    /// config outranks every file, and reaches child git processes, such as one in a nested repository, too).
-    static let configFlags = [
-        "-c", "user.name=Brahma", "-c", "user.email=engine@brahma.local", "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false",
-        "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "diff.external=",
-        "-c", "core.sshCommand=/usr/bin/false", "-c", "core.gitProxy=", "-c", "core.askPass=/usr/bin/false",
-        "-c", "credential.helper=", "-c", "gpg.program=/usr/bin/false", "-c", "gpg.ssh.program=/usr/bin/false",
-        "-c", "gpg.x509.program=/usr/bin/false", "-c", "log.showSignature=false", "-c", "merge.verifySignatures=false",
-        "-c", "submodule.recurse=false", "-c", "diff.ignoreSubmodules=dirty", "-c", "protocol.allow=never",
-        "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=", "-c", "uploadpack.packObjectsHook=",
-        "-c", "core.editor=/usr/bin/false", "-c", "sequence.editor=/usr/bin/false",
-        "-c", "core.quotepath=false", "-c", "gc.auto=0",
-        "-c", "core.attributesFile=/dev/null", "-c", "advice.graftFileDeprecated=false",
-    ]
+    /// `GitHardening.flags`: what git may run is switched off whatever any config says (see there).
+    static let configFlags = GitHardening.flags
 
     /// The engine's `info/attributes` (it outranks every other attributes file): no filter, no diff driver (git decides text
     /// or binary as usual), the built-in text merge, and nothing left out of or substituted in what `git archive` writes.
     /// `-diff` would make every review diff "Binary files differ".
-    static let attributesOverride = "* -filter !diff merge=text -export-ignore -export-subst\n"
+    static let attributesOverride = SourceTree.engineAttributes
     static let refusalPrefix = "Brahma runs no git in this repository: "
     static let emptyTreeSHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
     static let emptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
@@ -192,46 +180,35 @@ struct GitCommand: Sendable {
         return numbers[0] > 2 || numbers[0] == 2 && numbers[1] >= 43
     }
 
-    /// A `git --version` process, not yet run: the executable resolved in the engine from the ABSOLUTE entries of the
-    /// child's PATH (`resolveGit`) and exec'd by absolute path, the child's PATH stripped of empty and relative entries, as
-    /// every other git the engine starts (never `/usr/bin/env git`). Nil when no git is found.
-    static func versionProbe(base: [String: String] = ProcessInfo.processInfo.environment) -> (Process, executable: String)? {
-        var environment = ChildEnvironment.make(base: base, purpose: .general)
-        environment["PATH"] = GitCommand.absoluteEntries(of: environment["PATH"])
-        guard let executable = GitCommand.resolveGit(path: environment["PATH"]) else { return nil }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["--version"]
-        process.environment = environment
-        return (process, executable)
+    /// The engine's git (`ToolPaths.git`, B9): resolved once per process from the safe absolute `PATH` directories, by
+    /// absolute path, at least 2.43, never `/usr/bin/env git` and never a lookup in the child's working directory. Before the
+    /// process installed its tools (with the real forbidden roots) every git refuses (`notInstalled`, Ruling S-c1).
+    static func tools() -> Result<ToolPaths, ToolPathsError> {
+        ToolPaths.engine()
     }
 
-    /// Asked once per process.
-    static let installedSupportsAttrSource: Bool = {
-        EngineGitGuard.willRunGit("git --version (attr-source probe)")
-        guard let (process, _) = versionProbe() else { return false }
-        let out = Pipe()
-        process.standardOutput = out; process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return false }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return process.terminationStatus == 0 && supportsAttrSource(versionLine: String(decoding: data, as: UTF8.self))
-    }()
+    /// The absolute git every engine call starts, or the reason there is none (as a `GitError` of `command`).
+    static func executable(command: String) throws -> String {
+        switch tools() {
+        case .success(let tools): return tools.git
+        case .failure(let problem): throw GitError.failed(command: command, status: -1, stderr: "\(problem)")
+        }
+    }
 
-    /// The installed git's version as `git --version` prints it (`2.52.0`), read once; nil when it cannot be read.
-    static let gitVersionText: String? = {
-        EngineGitGuard.willRunGit("git --version")
-        guard let (process, _) = versionProbe() else { return nil }
-        let pipe = Pipe()
-        process.standardOutput = pipe; process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self)
-        guard process.terminationStatus == 0, let match = text.range(of: "[0-9]+\\.[0-9]+(\\.[0-9]+)?", options: .regularExpression)
-        else { return nil }
-        return String(text[match])
-    }()
+    /// Whether the engine's git takes `--attr-source` (`ToolPaths` resolves only a git of at least 2.43).
+    static var installedSupportsAttrSource: Bool {
+        if case .success(let tools) = tools() { return supportsAttrSource(versionLine: "git version \(tools.gitVersion)") }
+        return false
+    }
+
+    /// The engine's git version as `git --version` prints it (`2.52.0`); nil when it cannot be read.
+    static var gitVersionText: String? {
+        switch tools() {
+        case .success(let tools): return tools.gitVersion
+        case .failure(.gitTooOld(let version)): return version == "unknown" ? nil : version
+        case .failure: return nil
+        }
+    }
 
     /// The engine's merge work materializes trees: it is refused, not run with the repository's attributes, on a git
     /// without `--attr-source` (`installedSupportsAttrSource`).
@@ -263,6 +240,8 @@ struct GitCommand: Sendable {
         var oversize = false
         /// `sizeWatch` killed git: its captured output outgrew `maxWatchedStderr`.
         var flooded = false
+        /// `sizeWatch` killed git: this directory of the watched tree could not be listed, so its size is unknown.
+        var unmeasurable: String? = nil
         var text: String { String(decoding: stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
@@ -277,28 +256,20 @@ struct GitCommand: Sendable {
         // a config, attributes and refs the engine never checked.
         env["GIT_COMMON_DIR"] = (commonDir ?? gitDir).path
         if let indexFile { env["GIT_INDEX_FILE"] = indexFile.path }
-        env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-        env["GIT_CONFIG_NOSYSTEM"] = "1"
-        env["GIT_ATTR_NOSYSTEM"] = "1"
-        env["GIT_NO_REPLACE_OBJECTS"] = "1"
-        env["GIT_GRAFT_FILE"] = "/dev/null"
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        env["GIT_ASKPASS"] = "/usr/bin/false"
-        env["SSH_ASKPASS"] = "/usr/bin/false"
-        env["GIT_OPTIONAL_LOCKS"] = "0"
+        for (name, value) in GitHardening.environment { env[name] = value }
         if let homeDirectory {
             env["HOME"] = homeDirectory.path
             env["XDG_CONFIG_HOME"] = homeDirectory.path
         }
         // Never inherited (the allowlist keeps them out already); named so that no later change lets one through.
-        for name in ["GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-                     "GIT_EXEC_PATH", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR"] { env[name] = nil }
+        for name in GitHardening.neverInherited { env[name] = nil }
         return env
     }
 
-    /// `attrSource`: the tree attributes are read from (the empty tree of the repository's hash), nil on an older git.
+    /// git's arguments after argv[0] (the absolute `ToolPaths.git`). `attrSource`: the tree attributes are read from (the
+    /// empty tree of the repository's hash), nil on an older git.
     func arguments(_ args: [String], attrSource: String?) -> [String] {
-        ["git", "-C", workTreeDescriptor == nil ? workTree.path : "."] + (attrSource.map { ["--attr-source=\($0)"] } ?? []) + extraConfig + Self.configFlags
+        ["-C", workTreeDescriptor == nil ? workTree.path : "."] + (attrSource.map { ["--attr-source=\($0)"] } ?? []) + extraConfig + Self.configFlags
             + (allowsLocalFetch ? ["-c", "protocol.file.allow=always"] : [])
             + (allowsHTTPSFetch ? ["-c", "protocol.https.allow=always"] : []) + args
     }
@@ -308,18 +279,22 @@ struct GitCommand: Sendable {
     /// records what git would have been given; `LiveGitRunner` hands it to `runPrepared`.
     func commandLine(_ args: [String]) throws -> (args: [String], environment: [String: String]) {
         let attrSource = try prepare(args)
-        return (Array(arguments(args, attrSource: attrSource).dropFirst()), environment())
+        return (arguments(args, attrSource: attrSource), environment())
     }
 
     /// Runs the command line `commandLine` built (one attempt, no `index.lock` retry; `SafeGit` never takes the index lock).
     func runPrepared(args: [String], environment: [String: String], maxOutput: Int, stdin: Stdin) throws -> Output {
-        try runOnce(["git"] + args, environment: environment, label: args.joined(separator: " "), maxOutput: maxOutput, stdin: stdin)
+        try runOnce(args, environment: environment, label: args.joined(separator: " "), maxOutput: maxOutput, stdin: stdin)
     }
 
     /// Before each attempt: an older git may only run tree-free plumbing; the repository's config must hold only allowed
     /// keys; the engine's attributes override is put back. Returns the attribute source for the call.
     private func prepare(_ args: [String]) throws -> String? {
         if !attrSourceSupported, !Self.isTreeFree(args) {
+            // No engine git at all (not installed yet, none found): that is the reason, not its version (S5 fix 3).
+            if case .failure(let problem) = Self.tools() {
+                throw GitError.failed(command: args.joined(separator: " "), status: -1, stderr: "\(problem)")
+            }
             throw GitError.failed(command: args.joined(separator: " "), status: -1,
                                   stderr: "this git is older than 2.43 and cannot be kept from repository attributes; install a newer git")
         }
@@ -364,7 +339,7 @@ struct GitCommand: Sendable {
         // the cache stopped serving another caller's verdict, `sizeWatchStopsGit` showed it).
         var scanner = self
         scanner.sizeWatch = nil
-        return try scanner.runOnce(["git", "-C", "/", "config", "--file", file.path, "--no-includes", "--null", "--list"],
+        return try scanner.runOnce(["-C", "/", "config", "--file", file.path, "--no-includes", "--null", "--list"],
                                    environment: env, label: "config --list", maxOutput: 1 << 20)
     }
 
@@ -378,25 +353,17 @@ struct GitCommand: Sendable {
     }
 
     /// The write end of git's stdin for `Stdin.stream`. `write` sends every byte or throws (git went away, the timeout killed
-    /// it); `SIGPIPE` is turned off on the descriptor so a broken pipe is an error here, never a signal to the engine.
+    /// it); a broken pipe is an error here, never a SIGPIPE to the engine (`Spawn.writeAll`, C1).
     final class StdinPipe: @unchecked Sendable {
         private let fd: Int32
-        fileprivate init(fd: Int32) {
-            self.fd = fd
-            _ = fcntl(fd, F_SETNOSIGPIPE, 1)
-        }
+        fileprivate init(fd: Int32) { self.fd = fd }
         func write(_ data: Data) throws {
             try data.withUnsafeBytes { try write($0) }
         }
         func write(_ bytes: UnsafeRawBufferPointer) throws {
-            var offset = 0
-            while offset < bytes.count {
-                let n = Foundation.write(fd, bytes.baseAddress! + offset, bytes.count - offset)
-                if n < 0 {
-                    if errno == EINTR || errno == EAGAIN { continue }
-                    throw GitError.failed(command: "stdin", status: -1, stderr: "git stopped reading its input (\(String(cString: strerror(errno))))")
-                }
-                offset += n
+            let failed = Spawn.writeAll(fd, bytes)
+            guard failed == 0 else {
+                throw GitError.failed(command: "stdin", status: -1, stderr: "git stopped reading its input (\(String(cString: strerror(failed))))")
             }
         }
         fileprivate func finish() { close(fd) }
@@ -439,37 +406,30 @@ struct GitCommand: Sendable {
         (path ?? "").split(separator: ":", omittingEmptySubsequences: true).filter { $0.hasPrefix("/") }.joined(separator: ":")
     }
 
-    /// `git` as an absolute path: the first `<dir>/git` that is a regular executable file in the ABSOLUTE entries of `path`.
-    /// Resolved in the engine, before the spawn, so the child never searches its working directory (an agent's worktree,
-    /// when anchored) for a planted `git`; nil when there is none.
-    static func resolveGit(path: String?) -> String? {
-        for dir in (path ?? "").split(separator: ":", omittingEmptySubsequences: true) where dir.hasPrefix("/") {
-            let candidate = String(dir) + "/git"
-            var st = stat()
-            if stat(candidate, &st) == 0, st.st_mode & S_IFMT == S_IFREG, access(candidate, X_OK) == 0 { return candidate }
-        }
-        return nil
+    /// The directory every engine git starts in (B9, spec §6.5): the repository's common dir when the command names one (an
+    /// agent worktree's), otherwise `/` — never an agent's worktree, nor a repository's own `.git` (a lab's is agent-writable,
+    /// M1); `/` too while the common dir does not exist. git still works on the repository and work tree it is told (`-C`,
+    /// `GIT_DIR`, `GIT_WORK_TREE`) and reads nothing from where it starts.
+    var engineDirectory: URL {
+        let root = URL(fileURLWithPath: "/", isDirectory: true)
+        guard let dir = commonDir else { return root }
+        var st = stat()
+        if stat(dir.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR { return dir }
+        return root
     }
 
-    private func runOnce(_ argv: [String], environment: [String: String], label: String, maxOutput: Int, stdin: Stdin = .none) throws -> Output {
+    /// `args` are git's arguments after argv[0].
+    private func runOnce(_ args: [String], environment: [String: String], label: String, maxOutput: Int, stdin: Stdin = .none) throws -> Output {
         EngineGitGuard.willRunGit("git \(label)")
-        // The executable is resolved here and exec'd directly: never `/usr/bin/env git` with the child's directory on PATH.
-        guard let executable = Self.resolveGit(path: environment["PATH"]) else {
-            throw GitError.failed(command: label, status: -1, stderr: "no git executable on an absolute PATH entry")
-        }
-        let argv = [executable] + argv.dropFirst()
+        // The executable is the engine's `ToolPaths.git`, exec'd directly as argv[0]: never `/usr/bin/env git`, never a
+        // lookup on the child's PATH or in its working directory.
+        let executable = try Self.executable(command: label)
+        let argv = [executable] + args
         spawnObserver?(executable, argv)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = Array(argv.dropFirst())
-        process.environment = environment
         var feed: (pipe: Pipe, result: FeedResult)?
         switch stdin {
-        case .none: process.standardInput = FileHandle.nullDevice
-        case .data, .stream:
-            let pipe = Pipe()
-            process.standardInput = pipe.fileHandleForReading
-            feed = (pipe, FeedResult())
+        case .none: break
+        case .data, .stream: feed = (Pipe(), FeedResult())
         }
         // Output goes to files, not pipes: concurrent children cannot hold each other's pipe ends open, and a grandchild
         // that outlives git cannot keep us waiting for end of file.
@@ -486,22 +446,15 @@ struct GitCommand: Sendable {
             try? outHandle.close(); try? errHandle.close()
             _ = try? EngineFiles.removeNoFollow(outURL, under: tempRoot); _ = try? EngineFiles.removeNoFollow(errURL, under: tempRoot)
         }
-        process.standardOutput = outHandle
-        process.standardError = errHandle
-        // A merge's git leads its own group, recorded for the owner's stop until it is reaped (`childGroups`); a git anchored
-        // to a work tree descriptor (`workTreeDescriptor`) is spawned the same way, `fchdir`ed into it before exec.
-        let grouped: ProcessGroupChild?
+        // Every git leads its own process group (as Foundation's `Process` made it too) and starts in `engineDirectory`
+        // (`Spawn`); a merge's git is also recorded for the owner's stop until it is reaped (`childGroups`); a git anchored to
+        // a work tree descriptor (`workTreeDescriptor`, `SafeGit`) is `fchdir`ed into it before exec.
+        let grouped: ProcessGroupChild
         do {
-            if childGroups != nil || workTreeDescriptor != nil {
-                let input = feed.map { $0.pipe.fileHandleForReading.fileDescriptor } ?? -1
-                grouped = try ProcessGroupChild.spawn(
-                    executable: executable, arguments: argv, environment: environment,
-                    workingDirectory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
-                    output: outHandle.fileDescriptor, stdin: input, stderr: errHandle.fileDescriptor, workingDirectoryFD: workTreeDescriptor)
-            } else {
-                try process.run()
-                grouped = nil
-            }
+            let input = feed.map { $0.pipe.fileHandleForReading.fileDescriptor } ?? -1
+            grouped = try ProcessGroupChild.spawn(
+                executable: executable, arguments: argv, environment: environment, workingDirectory: engineDirectory,
+                output: outHandle.fileDescriptor, stdin: input, stderr: errHandle.fileDescriptor, workingDirectoryFD: workTreeDescriptor)
         } catch {
             if let feed { try? feed.pipe.fileHandleForReading.close(); try? feed.pipe.fileHandleForWriting.close() }
             throw GitError.failed(command: label, status: -1, stderr: "\(error)")
@@ -523,14 +476,15 @@ struct GitCommand: Sendable {
                 } catch { result.error = error }
             }.start()
         }
-        let record = grouped.flatMap { childGroups?.record($0.pid) }
+        let record = childGroups?.record(grouped.pid)
         let timedOut = TimeoutFlag()
-        let timer = DispatchWorkItem { timedOut.mark(); if let grouped { grouped.signalGroup(SIGTERM) } else { process.terminate() } }
+        let timer = DispatchWorkItem { timedOut.mark(); grouped.signalGroup(SIGTERM) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: timer)
         // The size watch polls on a thread of its own: a busy shared dispatch pool must never let git outgrow the cap.
         let oversize = TimeoutFlag(), flooded = TimeoutFlag(), watchDone = TimeoutFlag()
+        let unmeasurable = PathFlag()
         if let sizeWatch {
-            let stop = GitStopper(process: process, grouped: grouped)
+            let stop = GitStopper(grouped: grouped)
             let outputCap = Int64(maxOutput) + Self.maxWatchedStderr
             @Sendable func bytes(_ url: URL) -> Int64 {
                 var st = stat()
@@ -538,12 +492,18 @@ struct GitCommand: Sendable {
             }
             Thread {
                 while !watchDone.cut {
-                    if EngineFiles.treeBytes(sizeWatch.directory, stopAbove: sizeWatch.limit) > sizeWatch.limit {
-                        oversize.mark()
-                    } else if bytes(errURL) > Self.maxWatchedStderr || bytes(outURL) > outputCap {
-                        flooded.mark()
+                    do {
+                        if try EngineFiles.treeBytes(sizeWatch.directory, stopAbove: sizeWatch.limit) > sizeWatch.limit {
+                            oversize.mark()
+                        } else if bytes(errURL) > Self.maxWatchedStderr || bytes(outURL) > outputCap {
+                            flooded.mark()
+                        }
+                    } catch let unmeasured as EngineFiles.Unmeasurable {
+                        unmeasurable.set(unmeasured.path)
+                    } catch {
+                        unmeasurable.set(sizeWatch.directory.path)
                     }
-                    if oversize.cut || flooded.cut {
+                    if oversize.cut || flooded.cut || unmeasurable.path != nil {
                         if !watchDone.cut { stop.stop() }
                         return
                     }
@@ -551,16 +511,11 @@ struct GitCommand: Sendable {
                 }
             }.start()
         }
-        var groupedStatus: Int32 = 0
-        if let grouped {
-            // Foundation's convention: the exit code, or the number of the signal that ended it.
-            let raw = grouped.finish()
-            groupedStatus = raw & 0x7f == 0 ? (raw >> 8) & 0xff : raw & 0x7f
-            if grouped.lostTrack { groupedStatus = -1 }
-            childGroups?.forget(record, pid: grouped.pid)
-        } else {
-            process.waitUntilExit()
-        }
+        // Foundation's convention: the exit code, or the number of the signal that ended it.
+        let raw = grouped.finish()
+        var groupedStatus: Int32 = raw & 0x7f == 0 ? (raw >> 8) & 0xff : raw & 0x7f
+        if grouped.lostTrack { groupedStatus = -1 }
+        childGroups?.forget(record, pid: grouped.pid)
         timer.cancel()
         watchDone.mark()
         // Git has exited, so the feeder's next write fails and it finishes; nothing waits on a live pipe.
@@ -577,15 +532,16 @@ struct GitCommand: Sendable {
         if timedOut.cut { stderr = "timed out after \(Int(timeoutSeconds)) s" + (stderr.isEmpty ? "" : ": \(stderr)") }
         if oversize.cut, let sizeWatch { stderr = "stopped: the repository grew past \(sizeWatch.limit) bytes" + (stderr.isEmpty ? "" : ": \(stderr)") }
         if flooded.cut { stderr = "stopped: git's output passed \(Self.maxWatchedStderr) bytes" + (stderr.isEmpty ? "" : ": \(stderr)") }
-        var status = grouped == nil ? process.terminationStatus : groupedStatus
+        if let dir = unmeasurable.path { stderr = "stopped: \(dir) could not be measured" + (stderr.isEmpty ? "" : ": \(stderr)") }
+        var status = groupedStatus
         if let error = feed?.result.error {
             // The input ended early: whatever git made of the part it got does not count as success.
             if status == 0 { status = -1 }
             stderr = "\(error)" + (stderr.isEmpty ? "" : ": \(stderr)")
         }
-        if oversize.cut || flooded.cut, status == 0 { status = -1 }
+        if oversize.cut || flooded.cut || unmeasurable.path != nil, status == 0 { status = -1 }
         return Output(status: status, stdout: stdout, stderr: stderr, cut: cut, timedOut: timedOut.cut, oversize: oversize.cut,
-                      flooded: flooded.cut)
+                      flooded: flooded.cut, unmeasurable: unmeasurable.path)
     }
 }
 
@@ -719,10 +675,9 @@ enum RepoConfigGuard {
 
 /// Stops one git run from the size watch's thread (the process objects are only signalled, never otherwise touched there).
 private final class GitStopper: @unchecked Sendable {
-    let process: Process
-    let grouped: ProcessGroupChild?
-    init(process: Process, grouped: ProcessGroupChild?) { self.process = process; self.grouped = grouped }
-    func stop() { if let grouped { grouped.signalGroup(SIGTERM) } else { process.terminate() } }
+    let grouped: ProcessGroupChild
+    init(grouped: ProcessGroupChild) { self.grouped = grouped }
+    func stop() { grouped.signalGroup(SIGTERM) }
 }
 
 /// A flag set from a timer thread.
@@ -731,6 +686,14 @@ private final class TimeoutFlag: @unchecked Sendable {
     private var over = false
     func mark() { lock.lock(); over = true; lock.unlock() }
     var cut: Bool { lock.lock(); defer { lock.unlock() }; return over }
+}
+
+/// The first path set, shared with the size-watch thread.
+private final class PathFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+    func set(_ path: String) { lock.lock(); if value == nil { value = path }; lock.unlock() }
+    var path: String? { lock.lock(); defer { lock.unlock() }; return value }
 }
 
 /// The git repository of one company workspace. The workspace itself is the repo (branch `main`); each leased item gets a
@@ -744,6 +707,9 @@ public struct GitWorkspace: Sendable {
     /// bundles and exports). Must not be a place agents can write (a leaseholder is given `<ws>/.brahma`); the store uses
     /// `<home>/run/merge/<companyId>`.
     public let mergeDirectory: URL
+    /// The engine's workspaces folder (`BRAHMA_WORKSPACES`), when the store knows it: a company root reset and cleaned must be
+    /// a folder of exactly it (`companyRootRefusal`). Nil for a store opened outside the engine's data home (tests, tools).
+    public var workspacesRoot: URL?
     /// The data home merge-check exports are unpacked under, at `<exportHome>/run/exports/<runId>` (`exportPath`). Must not
     /// be a place agents can write; the store uses its data home.
     public let exportHome: URL
@@ -756,6 +722,18 @@ public struct GitWorkspace: Sendable {
     /// branch the engine itself created (a lease, or a worktree it made); without this hook there is no lease record.
     public var hasLease: (@Sendable (_ key: String) throws -> Bool)?
     public var onWorktreeTamper: (@Sendable (_ key: String, _ detail: String) -> Void)?
+    /// Plan S Task S10: how `isDirty(in:)` asks the helper (`Store.worktreeIsDirtyBlocking`, set by `Store.gitWorkspace`):
+    /// whether the checkout (`subject`) differs from `head`. Nil: every `isDirty` throws (unavailable), never clean.
+    public var dirtyCheck: (@Sendable (_ subject: WorktreeStatusSubject, _ head: String) throws -> Bool)?
+    /// Plan S Task S10b: how `commitAll` stages a checkout (`Store.worktreeCommitBlocking`, the helper's `worktreeCommit`; set
+    /// by `Store.gitWorkspace`). Nil: every commit throws (unavailable), never "nothing to commit".
+    public var commitStager: CommitStager?
+    /// Tests only: the stager of a workspace that was given none (nil in production: such a commit throws).
+    nonisolated(unsafe) static var testDefaultCommitStager: (@Sendable (_ root: URL) -> CommitStager)?
+    /// The caps of a helper commit (the op's and the engine's verification). Test seam.
+    var commitCaps = EngineCommitCaps()
+    /// Tests only: the status check of a workspace that was given none (nil in production: such a check throws).
+    nonisolated(unsafe) static var testDefaultDirtyCheck: (@Sendable (_ root: URL) -> @Sendable (WorktreeStatusSubject, String) throws -> Bool)?
     /// Called each time a git call is refused because the repository's config names a program git would run (a filter,
     /// textconv, diff or merge driver, hooks path, ssh command, fsmonitor) or includes another file; `detail` says which
     /// file and keys. Nothing ran. The store files one owner alert while it stays that way.
@@ -929,7 +907,9 @@ public struct GitWorkspace: Sendable {
     }
 
     /// Why `refs/heads/item/<KEY>` is not a plain ref, or nil. A symbolic item ref (`git symbolic-ref refs/heads/item/K
-    /// refs/heads/main`) would make every update of the item branch move its target. Packed refs are never symbolic.
+    /// refs/heads/main`) would make every update of the item branch move its target. Packed refs are never symbolic. A ref
+    /// file the bounded no-follow reader refuses (another hard link, padded past the bound, unreadable) is reported too, never
+    /// taken for a plain ref (S2 fix round 1, I1): a genuine loose ref is at most 41 bytes with one link, this user's.
     private func symbolicItemRef(key: String) -> String? {
         let ref = branchRef(key: key)
         let url = gitDir.appending(path: ref)
@@ -938,7 +918,9 @@ public struct GitWorkspace: Sendable {
         switch st.st_mode & S_IFMT {
         case S_IFLNK: return "\(ref) is a symbolic ref (a link)"
         case S_IFREG:
-            guard let text = Self.regularText(url), text.hasPrefix("ref:") else { return nil }
+            let text: String
+            do { text = try SafeRead.smallText(ref, under: try Place.resolved(gitDir, kind: .directory)) } catch { return "\(ref) is not a plain ref file (\(error))" }
+            guard text.hasPrefix("ref:") else { return nil }
             let target = String(text.dropFirst(4).trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
             return "\(ref) is a symbolic ref to \(Self.shown(target))"
         default: return "\(ref) is not a ref file"
@@ -955,22 +937,23 @@ public struct GitWorkspace: Sendable {
         return out
     }
 
-    private static func regularText(_ url: URL) -> String? {
-        var st = stat()
-        guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return nil }
-        return try? String(contentsOf: url, encoding: .utf8)
+    /// The text of the pointer file `name` under `dir` (an admin directory, a worktree, the repository's `.git`), read without
+    /// following a link and bounded (`SafeRead.smallText` under `dir` as a verified `Place`, 4 KiB: S2, spec §7.1; S7). Nil when it is a link, not a plain regular
+    /// file of this user's, oversized or unreadable: every caller treats nil as "changed" (fail closed).
+    private static func regularText(_ name: String, under dir: URL) -> String? {
+        do { return try SafeRead.smallText(name, under: try Place.resolved(dir, kind: .directory)) } catch { return nil }
     }
 
     /// What differs from the engine's record of one item worktree; empty when it is as the engine created it.
     private func linkProblems(key: String) -> [String] {
         let admin = adminDir(key: key), tree = worktreePath(key: key)
         var problems: [String] = []
-        if Self.regularText(admin.appending(path: "HEAD")) != "ref: \(branchRef(key: key))\n" { problems.append("HEAD is not \(branchRef(key: key))") }
-        let commondir = Self.regularText(admin.appending(path: "commondir"))?.trimmingCharacters(in: .newlines)
+        if Self.regularText("HEAD", under: admin) != "ref: \(branchRef(key: key))\n" { problems.append("HEAD is not \(branchRef(key: key))") }
+        let commondir = Self.regularText("commondir", under: admin)?.trimmingCharacters(in: .newlines)
         if commondir != "../.." { problems.append("commondir was changed") }
-        let gitdir = Self.regularText(admin.appending(path: "gitdir"))?.trimmingCharacters(in: .newlines)
+        let gitdir = Self.regularText("gitdir", under: admin)?.trimmingCharacters(in: .newlines)
         if gitdir.map({ !Self.forms(tree).map { "\($0)/.git" }.contains($0) }) ?? true { problems.append("gitdir was changed") }
-        let link = Self.regularText(tree.appending(path: ".git"))?.trimmingCharacters(in: .newlines)
+        let link = Self.regularText(".git", under: tree)?.trimmingCharacters(in: .newlines)
         if link.map({ !Self.forms(admin).map { "gitdir: \($0)" }.contains($0) }) ?? true { problems.append(".git was changed") }
         if let symbolic = symbolicItemRef(key: key) { problems.append(symbolic) }
         return problems
@@ -981,16 +964,17 @@ public struct GitWorkspace: Sendable {
     /// a commit move a branch in another repository.
     private func heal(key: String) {
         let admin = adminDir(key: key)
-        func ensure(_ url: URL, _ text: String) {
-            guard Self.regularText(url) != text else { return }
+        func ensure(_ name: String, under dir: URL, _ text: String) {
+            guard Self.regularText(name, under: dir) != text else { return }
+            let url = dir.appending(path: name)
             var st = stat()
             if lstat(url.path, &st) == 0, st.st_mode & S_IFMT != S_IFREG { _ = try? EngineFiles.removeNoFollow(url, under: root) }
             try? text.write(to: url, atomically: true, encoding: .utf8)
         }
-        ensure(admin.appending(path: "HEAD"), "ref: \(branchRef(key: key))\n")
-        ensure(admin.appending(path: "commondir"), "../..\n")
-        ensure(admin.appending(path: "gitdir"), "\(worktreePath(key: key).path)/.git\n")
-        ensure(worktreePath(key: key).appending(path: ".git"), "gitdir: \(admin.path)\n")
+        ensure("HEAD", under: admin, "ref: \(branchRef(key: key))\n")
+        ensure("commondir", under: admin, "../..\n")
+        ensure("gitdir", under: admin, "\(worktreePath(key: key).path)/.git\n")
+        ensure(".git", under: worktreePath(key: key), "gitdir: \(admin.path)\n")
     }
 
     // MARK: Repository
@@ -1465,6 +1449,7 @@ public struct GitWorkspace: Sendable {
         }
         // The engine repository's config and attributes are written again before anything there touches a tree.
         try MergeInfrastructureError.wrapping { try assertEngineState() }
+        try MergeInfrastructureError.wrapping { try requireEngineMergeTree(command: "check out the merge tree") }
         try git.run(["checkout", "--quiet", "--force", "--no-recurse-submodules", "--detach", verified])
         try git.run(["clean", "-ffdx", "--quiet"])
         rebaseProbe?(.before)
@@ -1955,6 +1940,7 @@ public struct GitWorkspace: Sendable {
                 let stat = try main.run(["diff", "--stat", "--no-color", expectedMain, commit], maxOutput: 1 << 16).text
                 found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat)
             }
+            try requireCompanyRoot(command: "reset the root checkout")
             try main.run(["reset", "--hard", "--quiet", expectedMain])
             try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
             return found
@@ -2295,39 +2281,23 @@ public struct GitWorkspace: Sendable {
         return try? checkoutsDirectory(command: command)
     }
 
-    /// Unpacks a tar file made by `git archive` (read from `archive`, a descriptor) with `/usr/bin/tar` into `place`. tar is
-    /// spawned with its working directory set from `place`'s descriptor (`posix_spawn_file_actions_addfchdir_np`), so it
-    /// writes relative to that directory wherever its path now leads; `-k` never overwrites a file, and tar refuses
-    /// absolute paths, `..` and extraction through links. Every other descriptor is closed in the child.
+    /// Unpacks a tar file made by `git archive` (read from `archive`, a descriptor) with `ToolPaths.tar` (`/usr/bin/tar`) into
+    /// `place`. tar is spawned (`Spawn`, in the engine's process group as before, waited for without a timeout as before) with
+    /// its working directory set from `place`'s descriptor (`posix_spawn_file_actions_addfchdir_np`), so it writes relative
+    /// to that directory wherever its path now leads; `-k` never overwrites a file, and tar refuses absolute paths, `..` and
+    /// extraction through links. Every other descriptor is closed in the child.
     static func untar(_ archive: Int32, into place: EngineFiles.OpenDirectory) throws {
-        var actions: posix_spawn_file_actions_t? = nil
-        var attr: posix_spawnattr_t? = nil
-        posix_spawn_file_actions_init(&actions); posix_spawnattr_init(&attr)
-        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attr) }
-        posix_spawn_file_actions_adddup2(&actions, archive, 0)
-        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
-        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
-        posix_spawn_file_actions_addfchdir_np(&actions, place.fd)
-        var defaults = sigset_t(), mask = sigset_t()
-        sigfillset(&defaults); sigemptyset(&mask)
-        posix_spawnattr_setsigdefault(&attr, &defaults)
-        posix_spawnattr_setsigmask(&attr, &mask)
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
         let environment = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
-        let arguments: [String] = ["/usr/bin/tar", "-x", "-k", "-f", "-"]
-        var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
-        var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { for p in argv { free(p) }; for p in envp { free(p) } }
-        var pid: pid_t = 0
-        let spawned = posix_spawn(&pid, "/usr/bin/tar", &actions, &attr, &argv, &envp)
-        guard spawned == 0 else {
-            throw GitError.failed(command: "archive", status: -1, stderr: "could not unpack the export: \(String(cString: strerror(spawned)))")
+        let tar: Spawn.Child
+        do {
+            tar = try Spawn.start(ToolPaths.fixedTar, ["-x", "-k", "-f", "-"], cwd: URL(fileURLWithPath: "/", isDirectory: true),
+                                  cwdDescriptor: place.fd, env: environment, stdin: .descriptor(archive), group: false)
+        } catch {
+            throw GitError.failed(command: "archive", status: -1, stderr: "could not unpack the export: \(error)")
         }
-        var status: Int32 = 0
-        while waitpid(pid, &status, 0) < 0 {
-            guard errno == EINTR else {
-                throw GitError.failed(command: "archive", status: -1, stderr: "could not wait for tar: \(String(cString: strerror(errno)))")
-            }
+        let status = tar.waitStatus()
+        guard !tar.lostTrack else {
+            throw GitError.failed(command: "archive", status: -1, stderr: "could not wait for tar: its exit status was lost")
         }
         // tar ran and refused: what it was given is the commit's tree (a path it or the volume refuses, an over-long name).
         guard status == 0 else {
@@ -2387,39 +2357,47 @@ public struct GitWorkspace: Sendable {
         try commitAllWithParent(in: dir, message: message)?.commit
     }
 
+    /// Plan S Task S10a: item `key`'s worktree committed under the item's key lock, `recheck` (the engine's lease and status
+    /// checks) run again inside it first.
+    func commitItem(key: String, message: String, recheck: () throws -> Void) throws -> (parent: String?, commit: String)? {
+        try Self.validKey(key)
+        return try withKeyLock(key) {
+            try recheck()
+            return try commitAllWithParent(in: worktreePath(key: key), message: message)
+        }
+    }
+
     /// `commitAll`, also naming the branch tip the commit was stacked on (nil outside an item worktree).
+    ///
+    /// Plan S Task S10b: the staging is the helper's (`worktreeCommit`, `helperCommit`): it builds the commit on the tip in its
+    /// own object directory and hands back a pack, which the engine imports (`index-pack --strict`) and verifies before the
+    /// ref moves with 3a's compare-and-swap. The agent's index is never read; no engine process reads the checkout.
     func commitAllWithParent(in dir: URL, message: String) throws -> (parent: String?, commit: String)? {
         let (git, key) = try resolve(dir)
         guard let key else {
-            try stage(git, in: dir, relative: "")
-            let staged = try git.run(["diff", "--cached", "--quiet"], allowFailure: true)
-            if staged.status == 0 { return nil }
-            guard staged.status == 1 else {
-                throw GitError.failed(command: "diff --cached --quiet", status: staged.status, stderr: staged.stderr)
-            }
-            try git.run(["commit", "--quiet", "--no-verify", "-m", message])
-            return (nil, try git.run(["rev-parse", "HEAD"]).text)
+            let tip = try git.run(["rev-parse", "--verify", "HEAD^{commit}"]).text
+            try Self.validCommit(tip)
+            guard let made = try helperCommit(git, dir: dir, subject: .root, tip: tip, message: message) else { return nil }
+            // `HEAD`'s branch moves only from the tip the commit was built on.
+            try git.run(["update-ref", "-m", message, "HEAD", made.commit, tip])
+            bestEffort("the root checkout's index follows its new commit") { _ = try git.run(["read-tree", made.commit]) }
+            return (nil, made.commit)
         }
         let ref = branchRef(key: key)
         guard let tip = try ownTip(git, ref) else {
             throw GitError.failed(command: "commit \(key)", status: -1, stderr: "\(ref) does not exist")
         }
         testHook?("checked")
-        try? FileManager.default.createDirectory(at: gitTemp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let index = gitTemp.appending(path: "brahma-index-\(UUID().uuidString)")
-        defer { _ = try? EngineFiles.removeNoFollow(index, under: gitTemp) }
-        let private_ = git.withIndex(index)
-        try private_.run(["read-tree", tip])
-        try stage(private_, in: dir, relative: ".brahma/wt/" + key)
-        let tree = try private_.run(["write-tree"]).text
-        if tree == (try git.run(["rev-parse", "--verify", "\(tip)^{tree}"]).text) { try verifyAfter(key: key); return nil }
-        let commit = try git.run(["commit-tree", tree, "-p", tip, "-m", message]).text
+        guard let made = try helperCommit(git, dir: dir, subject: .item(key: key), tip: tip, message: message) else {
+            try verifyAfter(key: key)
+            return nil
+        }
         // `--no-deref`: should the item ref have become symbolic meanwhile, it is overwritten, never followed to its target.
-        try git.run(["update-ref", "--no-deref", "-m", message, ref, commit, tip])
+        try git.run(["update-ref", "--no-deref", "-m", message, ref, made.commit, tip])
         // The worktree's own index follows the branch, so the checkout is clean afterwards.
-        _ = try? git.run(["read-tree", commit])
+        _ = try? git.run(["read-tree", made.commit])
         try verifyAfter(key: key)
-        return (tip, commit)
+        return (tip, made.commit)
     }
 
     /// The most paths `stage` leaves out of one commit; more refuses the commit.
@@ -2780,6 +2758,7 @@ public struct GitWorkspace: Sendable {
     public func resetHard(in dir: URL, to commit: String) throws {
         try Self.validCommit(commit)
         let (git, key) = try resolve(dir)
+        try requireCompanyRoot(command: "reset a checkout")
         guard let key else {
             try git.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
             try git.run(["clean", "-fdq"])
@@ -3123,9 +3102,28 @@ public struct GitWorkspace: Sendable {
         path.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f || $0 == "\"" || $0 == "\\" } ? path.debugDescription : path
     }
 
+    /// Whether the checkout `dir` (the root or an item worktree) has uncommitted work against its head. Plan S Task S10: the
+    /// helper's `worktreeStatus` decides (`dirtyCheck`; a fresh index, under Seatbelt with the checkout's subjects' reach);
+    /// the engine resolves the checkout first (an item worktree's links checked and healed, as before) and its head from its
+    /// own refs (the item's branch, the root's `HEAD`). The engine's own directory is never "uncommitted work". Throws when
+    /// the helper cannot tell (callers treat that as dirty or refuse, as before).
     public func isDirty(in dir: URL) throws -> Bool {
-        // The engine's own directory is never "uncommitted work", whatever the agent-writable `info/exclude` says.
-        !(try context(for: dir).run(["status", "--porcelain", "--ignore-submodules=dirty", "--", ".", ":(exclude).brahma"]).text.isEmpty)
+        let key = try resolve(dir).key
+        guard let dirtyCheck = dirtyCheck ?? Self.testDefaultDirtyCheck?(root) else {
+            throw GitError.failed(command: "status", status: -1, stderr: "unavailable (helper: no helper checks this workspace's status)")
+        }
+        let head: String
+        if let key {
+            guard let found = try self.head(of: "refs/heads/item/\(key)") else {
+                throw GitError.failed(command: "status", status: -1, stderr: "\(key) has no branch")
+            }
+            head = found
+        } else {
+            let out = try main.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], allowFailure: true)
+            guard out.status == 0, !out.text.isEmpty else { throw GitError.failed(command: "status", status: -1, stderr: "the root checkout has no head commit") }
+            head = out.text
+        }
+        return try dirtyCheck(key.map { .item(key: $0) } ?? .root, head)
     }
 
     /// The commit `ref` points at, or nil when there is no such ref.
@@ -3699,10 +3697,12 @@ extension GitWorkspace {
             if let caFile { transportFlags += ["-c", "http.sslCAInfo=\(caFile.path)"] }
         }
 
-        /// A watched network step: past the size cap it is the size refusal; flooded output or any other failure is git's.
+        /// A watched network step: past the size cap it is the size refusal; a repository that could not be measured is its own
+        /// refusal (naming the directory); flooded output or any other failure is git's.
         func network(_ args: [String], maxOutput: Int = GitCommand.maxCapture) throws -> GitCommand.Output {
             let out = try remote.run(args, allowFailure: true, maxOutput: maxOutput)
             if out.oversize { throw RepoImportError(message: RepoImport.sizeMessage) }
+            if let dir = out.unmeasurable { throw RepoImportError(message: RepoImport.unmeasuredMessage(dir)) }
             guard out.status == 0, !out.flooded else {
                 throw GitError.failed(command: args.first(where: { !$0.hasPrefix("-") && !$0.contains("=") }) ?? "fetch",
                                       status: out.status, stderr: String(out.stderr.prefix(2000)))
@@ -3796,7 +3796,12 @@ extension GitWorkspace {
             if path == ".gitattributes" || path.hasSuffix("/.gitattributes") { attributes.append((String(fields[2]), size)) }
         }
         if files > caps.maxFiles { throw RepoImportError(message: RepoImport.filesMessage(caps.maxFiles)) }
-        let gitBytes = EngineFiles.treeBytes(dir.appending(path: ".git", directoryHint: .isDirectory), stopAbove: caps.maxBytes)
+        let gitBytes: Int64
+        do {
+            gitBytes = try EngineFiles.treeBytes(dir.appending(path: ".git", directoryHint: .isDirectory), stopAbove: caps.maxBytes)
+        } catch let unmeasured as EngineFiles.Unmeasurable {
+            throw RepoImportError(message: RepoImport.unmeasuredMessage(unmeasured.path))
+        }
         if bytes > caps.maxBytes || gitBytes > caps.maxBytes - bytes { throw RepoImportError(message: RepoImport.sizeMessage) }
         // Symbolic links (S3, S4): the rules for agents' commits, on the tree and with names folded as the volume folds them
         // (no absolute target, no `..`, no `.`, nothing through a link or under one, nothing into `.git` or the engine's

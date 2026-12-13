@@ -1,23 +1,5 @@
 import Foundation
 
-/// How much of the Mac an agent's turn may touch. `sandboxed` (5-lite, the default for new companies) confines every turn to
-/// the `SandboxScope` the engine computes for it; `workspace` is 3a's permission-prompt profile; `full` is the whole Mac.
-public enum PermissionProfile: String, Codable, Sendable, CaseIterable {
-    case workspace, full, sandboxed
-
-    /// How much of the Mac it opens: sandboxed < workspace (the agent's Bash is unconfined) < full.
-    var breadth: Int {
-        switch self {
-        case .sandboxed: 0
-        case .workspace: 1
-        case .full: 2
-        }
-    }
-
-    /// The narrower of two profiles (an engine ceiling narrows a company's profile, never widens it).
-    public static func narrower(_ a: PermissionProfile, _ b: PermissionProfile) -> PermissionProfile { a.breadth <= b.breadth ? a : b }
-}
-
 public struct TurnRequest: Sendable {
     public var agent: Agent
     public var company: Company
@@ -82,6 +64,9 @@ public struct TurnRequest: Sendable {
     /// Plan X1 Task 12: set, the turn runs through the model gateway (`ClaudeGatewayCompile`: base URL, turn token, aliases,
     /// deny-all proxy, the agent's isolated config dir); nil, a subscription turn compiled exactly as before.
     public var gateway: GatewayLaunch? = nil
+    /// Plan S Task S7c (B17): the owner's hold on claude updates, read when the turn was built: the compiled environment then
+    /// carries `DISABLE_AUTOUPDATER=1` (`ClaudeBuildHold`). Never part of the settings, the argv or the canary key.
+    public var holdClaudeUpdates = false
 
     public init(agent: Agent, company: Company, prompt: String, appendSystemPrompt: String?,
                 mcpConfigPath: String, workingDirectory: String, profile: PermissionProfile,
@@ -115,12 +100,15 @@ public enum MCPConfig {
     /// A review turn passes `reviewItem` (the item key): its server runs `--review-item <KEY>` and writes `<agentId>.review.mcp.json`.
     /// An audit turn passes `audit`: its server runs `--audit` and writes `<agentId>.audit.mcp.json`.
     /// The turn's mode quotas are not here: they ride on the credential row the token names.
-    public static func write(paths: BrahmaPaths, executable: String, agent: Agent, turnToken: String,
+    /// `git` is the engine's resolved git (Ruling S5-4), passed as `--git` (the server re-checks it and never looks one up); nil
+    /// passes none, and the server's git refuses.
+    public static func write(paths: BrahmaPaths, executable: String, agent: Agent, turnToken: String, git: String?,
                              reviewItem: String? = nil, audit: Bool = false,
                              environment: [String: String] = ProcessInfo.processInfo.environment) throws -> String {
         try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         var args = ["mcp", "--db", paths.database.path, "--company", agent.companyId, "--agent", agent.id]
+        if let git { args += ["--git", git] }
         if let reviewItem { args += ["--review-item", reviewItem] } else if audit { args.append("--audit") }
         var env = [tokenVariable: turnToken]
         // A sandboxed turn's shell prefix starts the server by a fixed argv with the database, company and agent baked in (1b

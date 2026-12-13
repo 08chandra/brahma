@@ -110,6 +110,7 @@ public enum TurnProfileCompiler {
             // The engine's `BRAHMA_*` variables join; the concierge's identity is its own.
             for (name, value) in r.environment where p.environment[name] == nil { p.environment[name] = value }
             p.expectations = r.expectations
+            holdUpdates(r, &p)
             return p
         }
         let session: TurnProfile.Session = r.agent.sessionStarted
@@ -157,7 +158,14 @@ public enum TurnProfileCompiler {
             postToolHook: r.postToolHook, preToolHook: p.preToolHook, kind: r.kind, plansDirectory: r.planDirectory,
             deniedPaths: r.profile == .workspace ? r.deniedPaths : [], workflow: r.profile == .sandboxed ? p.workflow : nil,
             machMarker: r.profile == .sandboxed ? r.containmentMarker : nil)
+        holdUpdates(r, &p)
         return p
+    }
+
+    /// Plan S Task S7c (B17): under the owner's hold every turn's `claude`, of every profile, carries `DISABLE_AUTOUPDATER=1` in
+    /// its process environment (`ChildEnvironment.engineClaudeVars` admits it from here), never in the settings.
+    static func holdUpdates(_ r: TurnRequest, _ p: inout TurnProfile) {
+        if r.holdClaudeUpdates { p.environment[ClaudeBuildHold.variable] = "1" }
     }
 
     /// Plan C Task C4c: the concierge's turn (design §2.3), like the doctor's probe: Haiku, no built-in tools (`--tools ""`),

@@ -290,12 +290,27 @@ public enum ProviderProbe {
             // 3. The smoke of the site at the probe's own deploy URL (it records no production URL), for the marker.
             if deployed {
                 if let base = adapter.smokeBase(settings, deployURL: deployURL) {
-                    let smoked = await DeploySmoke.run(base: base, requests: [], expectText: marker, http: http, sleep: sleep)
-                    if smoked.ok {
-                        pass("smoke", "GET \(base.absoluteString) answered \(smoked.results.first?.status ?? 0) with the marker")
-                    } else {
-                        let first = smoked.results.first { !$0.ok }
-                        fail("smoke", "GET \(base.absoluteString): \(first?.error ?? "no result") (status \(first?.status.map(String.init) ?? "none"))")
+                    // Plan S Task S9b: the owner's probe GETs its own deploy over its owner-configured probe (`http`), on
+                    // the release smoke's schedule; a release's smoke goes through the helper (`DeploySmoke`).
+                    var last: (status: Int?, error: String) = (nil, "no result")
+                    var found = false
+                    for attempt in 1...DeploySmoke.attempts where !Task.isCancelled {
+                        let answer = await http.send(method: "GET", url: base, body: nil, timeout: DeploySmoke.requestTimeout)
+                        let text = String(decoding: answer.body.prefix(DeploySmoke.textWindow), as: UTF8.self)
+                        if let status = answer.status, (200..<300).contains(status), text.contains(marker) {
+                            pass("smoke", "GET \(base.absoluteString) answered \(status) with the marker")
+                            found = true
+                            break
+                        }
+                        let why: String
+                        if let error = answer.error { why = error }
+                        else if let status = answer.status { why = (200..<300).contains(status) ? "the page does not contain the expected text" : "expected a 2xx status, got \(status)" }
+                        else { why = "no response" }
+                        last = (answer.status, why)
+                        if attempt < DeploySmoke.attempts { await sleep(DeploySmoke.interval) }
+                    }
+                    if !found {
+                        fail("smoke", "GET \(base.absoluteString): \(last.error) (status \(last.status.map(String.init) ?? "none"))")
                     }
                 } else {
                     fail("smoke", "no smoke base")
@@ -405,9 +420,11 @@ public enum ProviderProbe {
             env["HOME"] = home.path
             let out = home.appending(path: "install.out", directoryHint: .notDirectory)
             let command = ShellQuote.joinArgv(["npm", "install", "--prefix", tools.path, "--no-audit", "--no-fund", adapter.cli], rawRefs: [])
+            // Plan S Task S7: the factory's `.providerProbe` rule, the executor's install shape (engine principals: never Full).
+            let decision = ReleaseExecutor.toolDecision(.providerProbe, writable: [resolved], readable: [resolved], network: adapter.toolNetwork,
+                                                        baseline: sandbox.policyBaseline())
             let outcome = await sandbox.run(command: command, cwd: tools, environment: env, timeout: ReleasePolicy.stepTimeout, outputURL: out,
-                                            policy: SandboxPolicy(writable: [resolved], readable: [resolved],
-                                                                  network: .outbound(allow: adapter.toolNetwork), toolchain: true))
+                                            decision: decision)
             _ = try? EngineFiles.removeNoFollow(tools.appending(path: ".brahma-tmp"), under: layout.root)
             let text = store.redactor.apply(EngineFiles.readNoFollow(out, under: layout.root, limit: 1 << 20).map { String(decoding: $0, as: UTF8.self) } ?? outcome.tail)
             _ = try? EngineFiles.removeNoFollow(out, under: layout.root)
@@ -430,9 +447,11 @@ public enum ProviderProbe {
             env["HOME"] = home.path
             for (name, value) in plan.env where name != plan.tokenSecret { env[name] = value }
             let command = ShellQuote.joinArgv(argv, rawRefs: []) + " 2>>" + ShellQuote.quote(err.path)
+            // Plan S Task S7: the factory's `.providerProbe` rule, the executor's token-step shape.
+            let decision = ReleaseExecutor.toolDecision(.providerProbe, writable: [real(home), real(cwd)], readable: [real(cwd), real(tools)],
+                                                        network: plan.network, baseline: sandbox.policyBaseline())
             let outcome = await sandbox.run(command: command, cwd: cwd, environment: env, timeout: ReleasePolicy.stepTimeout, outputURL: out,
-                                            policy: SandboxPolicy(writable: [real(home), real(cwd)], readable: [real(cwd), real(tools)],
-                                                                  network: .outbound(allow: plan.network), toolchain: true))
+                                            decision: decision)
             let pin = Redactor()
             pin.update([(name: plan.tokenSecret, value: token)], version: "pinned")
             func text(_ url: URL) -> String {

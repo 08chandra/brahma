@@ -2052,6 +2052,48 @@ enum Migrations {
             // as an exact whole token on every gate path (`SecretMeta.protectShort`). Off for every existing secret.
             try db.alter(table: "secret") { t in t.add(column: "protectShort", .boolean).notNull().defaults(to: false) }
         }
+        m.registerMigration("vS-canary-auto") { db in
+            // Plan S Task S7c (addendum §5, B15): the canary key gains the macOS build, and each pass records the CLI build alone
+            // (`cliKey`, what "tested" means for the hold on claude updates). Every old pass is dropped: the probe part of every
+            // key changed (S7b), so none can ever match again, and the automatic run re-verifies. The owner's hold on claude
+            // updates starts off.
+            try db.drop(table: "sandboxCanary")
+            try db.create(table: "sandboxCanary") { t in
+                t.column("cliFingerprint", .text).notNull()
+                t.column("settingsShape", .text).notNull()
+                t.column("osVersion", .text).notNull()
+                t.column("macOSBuild", .text).notNull()
+                t.column("cliKey", .text).notNull()
+                t.column("cliVersion", .text)
+                t.column("passedAt", .datetime).notNull()
+                t.column("detail", .text)
+                t.primaryKey(["cliFingerprint", "settingsShape", "osVersion", "macOSBuild"])
+            }
+            try db.alter(table: "ownerPrefs") { t in t.add(column: "holdClaudeUpdates", .boolean).notNull().defaults(to: false) }
+        }
+        m.registerMigration("vS-engine-requests") { db in
+            // Plan S Task S10a: a turn's MCP server asks the engine for helper work (worktree diffs and status, commits,
+            // publishes, worktree removals): the op and its JSON arguments, their digest and the HMAC proof under the turn's
+            // token; the engine's answer sealed under the same token in `result`, status `answered`.
+            try db.execute(sql: """
+                CREATE TABLE "engineRequest" (
+                    "id" TEXT PRIMARY KEY NOT NULL,
+                    "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE,
+                    "agentId" TEXT NOT NULL,
+                    "turnId" TEXT NOT NULL,
+                    "op" TEXT NOT NULL,
+                    "args" TEXT NOT NULL,
+                    "argsDigest" TEXT NOT NULL,
+                    "proof" TEXT,
+                    "status" TEXT NOT NULL,
+                    "result" BLOB,
+                    "message" TEXT,
+                    "createdAt" DATETIME NOT NULL,
+                    "takenAt" DATETIME,
+                    "finishedAt" DATETIME)
+                """)
+            try db.execute(sql: "CREATE INDEX \"engineRequest_pending\" ON \"engineRequest\"(\"status\", \"createdAt\")")
+        }
     }
 
     /// Plan X1 migrations: registered after every Plan ML/C and DB-1 migration (`registerPlanDB1`, append-only per DB1-R16), never inside an earlier

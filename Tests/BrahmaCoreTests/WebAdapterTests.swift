@@ -10,7 +10,7 @@ import Glibc
 /// One start of a web preview (`WebAdapter.startServer`): build, spawn, readiness, the loopback check. FakeSandbox (real
 /// processes in their own group, unsandboxed) and fake probes; one test runs a real server under the real Seatbelt runner.
 @Suite(.scratch) struct WebAdapterTests {
-    static let policy = SandboxPolicy(writable: [URL(fileURLWithPath: "/nowhere")], readable: [], network: .none, toolchain: false)
+    static let policy = ValidatedPolicy.fixture(writable: [URL(fileURLWithPath: "/nowhere")])
 
     struct Setup {
         let dir: URL
@@ -33,9 +33,10 @@ import Glibc
                                      url: "http://127.0.0.1:{port}/", setById: "owner", createdAt: now, updatedAt: now)
         let company = Company(id: "c1", name: "Acme", slug: "acme", goal: "g", workspacePath: layout.workspace.path, status: .running,
                               usageMode: .low, priorityWeight: 1, createdAt: now)
-        let context = PreviewContext(surface: surface, company: company, layout: layout, run: runDir, commit: String(repeating: "a", count: 40),
-                                     port: port, policy: policy, environment: ["PATH": "/bin:/usr/bin"],
-                                     logURL: layout.previewLog(name: "web"), timeouts: timeouts)
+        let context = try PreviewContext(surface: surface, company: company, layout: layout, run: runDir, commit: String(repeating: "a", count: 40),
+                                         port: port, policy: policy, environment: ["PATH": "/bin:/usr/bin"],
+                                         logURL: layout.previewLog(name: "web"), timeouts: timeouts)
+            .withTestSubjects()
         let sandbox = FakeSandbox()
         let probe = FakeListenProbe(listen)
         return Setup(dir: dir, context: context, sandbox: sandbox, http: http, listen: probe,
@@ -146,7 +147,7 @@ import Glibc
         let runner = UnsandboxedPreviewRunner()
         let log = dir.appending(path: "logs/web.log")
         let process = try runner.spawn(command: "echo up; sleep 300 & sleep 300 & wait", cwd: dir, environment: ["PATH": "/bin:/usr/bin"],
-                                       logURL: log, policy: Self.policy)
+                                       logURL: log, optOut: .fixture)
         let pgid = process.pid
         #expect(getpgid(pgid) == pgid, "its own group")
         #expect(process.isAlive() && Self.groupAlive(pgid))
@@ -160,7 +161,7 @@ import Glibc
         #expect(!process.isAlive() && process.exitStatus() != nil)
         let out = dir.appending(path: "build.log")
         let outcome = await runner.run(command: "echo built; exit 4", cwd: dir, environment: ["PATH": "/bin:/usr/bin"], timeout: .seconds(60),
-                                       outputURL: out, policy: Self.policy)
+                                       outputURL: out, optOut: .fixture)
         #expect(outcome.exitCode == 4 && !outcome.timedOut)
         #expect(try String(contentsOf: out, encoding: .utf8) == "built\n")
     }
@@ -205,17 +206,19 @@ import Glibc
         let surface = PreviewSurface(id: "s1", companyId: "c1", name: "web", position: 0, build: nil,
                                      run: "python3 -m http.server {port} --bind 127.0.0.1", url: "http://127.0.0.1:{port}/",
                                      setById: "owner", createdAt: now, updatedAt: now)
-        let policy = PreviewPolicy.server(layout, run: run, company: company, port: port)
+        let policy = try #require(PreviewPolicy.server(layout, run: run, company: company, port: port))
         let realHome = FileManager.default.homeDirectoryForCurrentUser.resolvedForSandbox  // raw-temp-api: read-only, the home the policy denies
         let baseline = SandboxBaseline.current(paths: BrahmaPaths(home: realHome.appending(path: "Library/Application Support/Brahma"),
                                                                   workspaces: realHome.appending(path: "Brahma")),
                                                otherWorkspaces: [], backupTargets: [])
         let sandbox = SandboxRunners.platformDefault(baseline: { baseline }, proxies: EgressProxyPool())
-        let deps = PreviewDependencies.live(sandbox: sandbox)
+        // The readiness GET goes through the helper's op code in process, over a real socket (Plan S Task S9).
+        let deps = PreviewDependencies.live(sandbox: sandbox, helper: .fakePreviews(http: nil))
         let env = PreviewContext.environment(base: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"], port: port)
-        let context = PreviewContext(surface: surface, company: company, layout: layout, run: run, commit: String(repeating: "a", count: 40),
-                                     port: port, policy: policy, environment: env, logURL: layout.previewLog(name: "web"),
-                                     timeouts: PreviewTimeouts(ready: .seconds(600), poll: .milliseconds(250)))
+        let context = try PreviewContext(surface: surface, company: company, layout: layout, run: run, commit: String(repeating: "a", count: 40),
+                                         port: port, policy: policy, environment: env, logURL: layout.previewLog(name: "web"),
+                                         timeouts: PreviewTimeouts(ready: .seconds(600), poll: .milliseconds(250)))
+            .withTestSubjects()
         let update = await WebAdapter.startServer(context, deps: deps)
         #expect(update.status == .running, "\(update) log: \(PreviewLog.tail(layout, name: "web", lines: 20))")
         #expect(update.resolvedURL == "http://127.0.0.1:\(port)/")

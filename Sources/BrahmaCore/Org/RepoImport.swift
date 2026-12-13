@@ -95,6 +95,10 @@ public enum RepoImport {
     public static let sizeMessage = "this repo is larger than 2 GB; Brahma v1 imports smaller repos"
     public static let lfsMessage = "this repo uses Git LFS, which Brahma v1 does not support"
     public static func filesMessage(_ cap: Int) -> String { "this repo has more than \(cap) files; Brahma v1 imports smaller repos" }
+    /// A directory of the import's own fresh repository that could not be listed, so its size is unknown (S4 fix round 1, M2).
+    public static func unmeasuredMessage(_ dir: String) -> String {
+        "the import's repository could not be measured (\(Store.flat(dir, max: 400)))"
+    }
     /// A tracked path under one of the engine's own top-level names or a `.git` (fix round 1, C1/S3).
     public static func reservedMessage(_ name: String) -> String {
         "this repo tracks \(Store.flat(name, max: 120)), a name Brahma reserves for its own files; remove it from the repo first"
@@ -144,7 +148,12 @@ public enum RepoImport {
         public let commits: Int
 
         /// Removes the staging directory if it is still there (it was refused, or no company adopted it).
-        public func discard() { RepoImport.remove(directory) }
+        public func discard() {
+            // Only ever a folder strictly inside the staging area (Plan S step 0): anything else is left alone.
+            let area = directory.deletingLastPathComponent()
+            guard area.lastPathComponent == RepoImport.stagingDirName else { return }
+            RepoImport.remove(directory, under: area)
+        }
     }
 
     /// What `onboard` filed.
@@ -178,10 +187,10 @@ public enum RepoImport {
             return try GitWorkspace.importRepository(src.transport, shown: src.importedFrom, into: workspace, caps: caps,
                                                      tempRoot: gitTemp(paths), caFile: caFile, baseEnvironment: baseEnvironment)
         } catch let refusal as RepoImportError {
-            remove(workspace)
+            remove(workspace, under: workspace.deletingLastPathComponent())
             throw refusal
         } catch {
-            remove(workspace)
+            remove(workspace, under: workspace.deletingLastPathComponent())
             throw RepoImportError(message: "could not clone \(src.importedFrom): \(firstLine(error))")
         }
     }
@@ -203,6 +212,10 @@ public enum RepoImport {
     /// `caFile`: tests only (a loopback https server's certificate).
     static func stage(_ src: RepoSource, paths: BrahmaPaths, limits: Limits = .standard, caFile: URL?,
                       baseEnvironment: [String: String]? = nil) throws -> Staged {
+        // Plan S step 0: never staged into (or created inside) a source tree.
+        if let why = SourceTreeGuard.refusal(root: paths.workspaces, what: "the workspaces folder", variable: "BRAHMA_WORKSPACES") {
+            throw RepoImportError(message: why)
+        }
         let area = paths.workspaces.appending(path: stagingDirName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: area, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let dir = area.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -338,10 +351,12 @@ public enum RepoImport {
     /// The engine's captured git output for an import goes under the data home (A-I1b), never the shared temp dir.
     static func gitTemp(_ paths: BrahmaPaths) -> URL { paths.home.appending(path: "tmp", directoryHint: .isDirectory) }
 
-    static func remove(_ dir: URL) {
-        var st = stat()
-        guard lstat(dir.path, &st) == 0 else { return }
-        try? FileManager.default.removeItem(at: dir)
+    /// Removes `dir`, which must lie strictly below `root` (never `root` itself, never through `..` or a link on the way:
+    /// `EngineFiles.removeNoFollow`, by descriptor). Anything else is refused and left where it is (Plan S step 0).
+    static func remove(_ dir: URL, under root: URL) {
+        do { try BoundedRemoval.remove(dir, strictlyUnder: root) } catch {
+            FileHandle.standardError.write(Data("brahma: \(Store.flat("\(error)", max: 300))\n".utf8))
+        }
     }
 
     /// The first non-empty line of a failure, without git's `fatal:`/`error:` prefix, flattened and capped.

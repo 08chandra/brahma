@@ -7,7 +7,8 @@ extension Doctor {
     /// subcommand. None of the four may run (each would leave a marker file), and the item passes only when the CLI exited 0 AND
     /// reported the fixture loaded (its `@inline` source, the hook and the MCP server counted). A CLI that refuses the options or
     /// prints no inventory warns: it proved nothing.
-    public static func pluginDetailsItem(claudePath: String, sandbox: any SandboxedRunner) async -> DoctorItem {
+    /// `holdClaudeUpdates` (S7c, B17): the fixture's `claude` carries the owner's hold.
+    public static func pluginDetailsItem(claudePath: String, sandbox: any SandboxedRunner, holdClaudeUpdates: Bool = false) async -> DoctorItem {
         let name = "plugin-details-inert"
         let scratch = FileManager.default.temporaryDirectory.appending(path: "brahma-doctor-plugin-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -32,7 +33,7 @@ extension Doctor {
         } catch {
             return DoctorItem(name: name, status: .warn, detail: "can't prepare the fixture: \(error)")
         }
-        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
+        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general, holdClaudeUpdates: holdClaudeUpdates)
         env["HOME"] = scratch.appending(path: "home").path
         env["CLAUDE_CONFIG_DIR"] = scratch.appending(path: "cc").path
         env.removeValue(forKey: "TMPDIR")
@@ -40,9 +41,19 @@ extension Doctor {
             return DoctorItem(name: name, status: .warn, detail: "the claude binary at \(claudePath) sits in a directory the sandbox may not read whole")
         }
         let command = ExtensionValidator.claudeCommand(claudePath, ["--plugin-dir", plugin.path, "plugin", "details", "doctor-fixture"])
+        // Plan S Task S7: the factory's `.doctorExtensions` rule (the scratch writable, its parent resolved; the claude
+        // binary's resolved directory readable); the doctor's own fixture: engine bytes.
+        let decision: PolicyDecision
+        do {
+            decision = SandboxPolicyFactory.decide(.doctorExtensions, principals: PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed),
+                                                   places: .doctorExtensions(scratch: try Place.atResolvedParent(scratch, kind: .directory),
+                                                                             readable: try readable.map { try Place.resolved($0, kind: .directory) }),
+                                                   network: .none, baseline: sandbox.policyBaseline())
+        } catch {
+            decision = .refused("the doctor's places are not safe to use (\(error))")
+        }
         let out = await sandbox.run(command: command, cwd: scratch, environment: env, timeout: .seconds(120),
-                                    outputURL: scratch.appending(path: "details.log"),
-                                    policy: SandboxPolicy(writable: [scratch], readable: readable, network: .none, toolchain: false))
+                                    outputURL: scratch.appending(path: "details.log"), decision: decision)
         let ran = markers.filter { FileManager.default.fileExists(atPath: $0.value) }.keys.sorted()
         if !ran.isEmpty {
             return DoctorItem(name: name, status: .fail, detail: "claude plugin details ran the fixture's \(ran.joined(separator: ", ")); "

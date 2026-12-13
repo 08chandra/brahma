@@ -45,8 +45,8 @@ public struct SandboxEnvironment: Sendable {
                                   shell: ShellPrefix.shell(), claudeTmpRoot: defaultClaudeTmpRoot)
     }
 
-    /// `/private/tmp/b-<uid>`: the root of every sandboxed agent's private Claude temp directory, in every company.
-    public static var defaultClaudeTmpRoot: URL { URL(fileURLWithPath: "/private/tmp/b-\(getuid())", isDirectory: false) }
+    /// `/private/tmp/b-<uid>` (`SandboxBaseline.defaultClaudeTmpRoot`).
+    public static var defaultClaudeTmpRoot: URL { SandboxBaseline.defaultClaudeTmpRoot }
 }
 
 /// A sandboxed turn's prepared places.
@@ -100,7 +100,7 @@ extension Orchestrator {
         if own.isEmpty {
             extensionPlaces.append(reviewDir)
         } else {
-            for name in SandboxPath.entries(reviewDir.resolvedForSandbox.path) where !own.contains("\(ExtensionLibrary.reviewDir)/\(name)") {
+            for name in try SandboxScope.listedEntries(reviewDir.resolvedForSandbox.path) where !own.contains("\(ExtensionLibrary.reviewDir)/\(name)") {
                 extensionPlaces.append(reviewDir.appending(path: name))
             }
         }
@@ -162,7 +162,7 @@ extension Orchestrator {
                                           && Column("status") == AskStatus.pendingOwner.rawValue
                                           && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
                 if open == 0 {
-                    try EngineAlerts.raise(store: store, db: db, text: text, now: now, reason: reason, companyId: company.id)
+                    try EngineAlerts.raise(store: store, db: db, text: text, now: now, reason: reason, scope: .company(company.id))
                 } else {
                     try ActivityEvent(companyId: company.id, agentId: agent.id, turnId: nil, kind: .error, text: try store.redact(text),
                                       createdAt: now).insert(db)
@@ -190,7 +190,7 @@ extension Orchestrator {
             throw SandboxRefusal(reason: "cannot see sandboxed processes on this Mac (the containment self-test failed), so no "
                                  + "sandboxed turn starts")
         }
-        let store = self.store, paths = self.paths, mcp = mcpExecutable
+        let store = self.store, paths = self.paths, mcp = mcpExecutable, engineGit = self.engineGit
         let others = try store.companies().filter { $0.id != company.id }.map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false) }
         let layout = SandboxLayout(paths: paths, company: company, agentHandle: agent.name, trialRoot: trialRoot)
         let now = clock()
@@ -216,7 +216,7 @@ extension Orchestrator {
                 let prefix = try ShellPrefix.write(layout: layout, paths: paths, shell: env.shell, keepNames: keep,
                                                    mcpServer: ShellPrefix.MCPServer(executable: mcp, database: paths.database.path,
                                                                                     companyId: company.id, agentId: agent.id,
-                                                                                    ownerHome: env.userHome.path))
+                                                                                    ownerHome: env.userHome.path, git: engineGit))
                 // The owner's grants that apply to this turn (Task 9). A read path that no longer is what was approved (a link,
                 // an alias or a file is where the directory was) is revoked and the owner told; one that is missing for now or
                 // newly overlaps a protected place is only left out of this turn. The turn runs either way.

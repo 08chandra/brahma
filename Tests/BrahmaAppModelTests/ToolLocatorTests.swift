@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-import BrahmaCore
+@testable import BrahmaCore
 @testable import BrahmaAppModel
 
 @Suite(.scratch) struct ToolLocatorTests {
@@ -22,15 +22,77 @@ import BrahmaCore
 
     @Test func claudeOverrideWins() {
         let env = ["BRAHMA_CLAUDE": "/x/fake"]
-        #expect(ToolLocator.claude(environment: env, searchPath: "/usr/local/bin",
-                                   isExecutable: { $0 == "/x/fake" || $0 == "/usr/local/bin/claude" }) == "/x/fake")
-        #expect(ToolLocator.claude(environment: env, searchPath: "/usr/local/bin",
-                                   isExecutable: { $0 == "/usr/local/bin/claude" }) == nil)
+        #expect(ToolLocator.claude(environment: env, engineTool: { _ in "/usr/local/bin/claude" },
+                                   isExecutable: { $0 == "/x/fake" }) == .success("/x/fake"))
+        // A bad override never falls back to ToolPaths' claude.
+        #expect(ToolLocator.claude(environment: env, engineTool: { _ in "/usr/local/bin/claude" },
+                                   isExecutable: { _ in false }) == .failure(.claudeNotFound))
+        // B9: a relative override is refused with its own message, never looked up.
+        let relative = ToolLocator.claude(environment: ["BRAHMA_CLAUDE": "claude"], engineTool: { _ in "/usr/local/bin/claude" },
+                                          isExecutable: { _ in true })
+        #expect(relative == .failure(.claudeOverrideNotAbsolute("claude")))
+        #expect(EngineSetupError.claudeOverrideNotAbsolute("bin/claude").message.contains("BRAHMA_CLAUDE must be an absolute path"))
     }
 
-    @Test func claudeFoundOnSearchPath() {
-        #expect(ToolLocator.claude(environment: [:], searchPath: "/usr/bin:/opt/homebrew/bin",
-                                   isExecutable: { $0 == "/opt/homebrew/bin/claude" }) == "/opt/homebrew/bin/claude")
+    /// B9 (S5 fix I1): without an override the app hands the engine the bare name `claude`, which the runner resolves through
+    /// `ToolPaths`; a `claude` in a world-writable directory earlier on PATH is never the one started.
+    @Test func claudeComesFromToolPaths() throws {
+        let scratch = try tempDir()
+        func dir(_ name: String, mode: Int) throws -> URL {
+            let d = scratch.appending(path: name, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            let exe = d.appending(path: "claude")
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: exe)
+            try FakeTools.fixtureMode(0o755, at: exe)
+            chmod(d.path, mode_t(mode))  // exec-bit fixture: the directory mode is under test
+            return d
+        }
+        let open = try dir("open", mode: 0o777), safe = try dir("safe", mode: 0o755)
+        let path = "\(open.path):\(safe.path):/usr/bin:/bin"
+        let lookup: (String) -> String? = { ToolPaths.lookup($0, path: path, forbiddenRoots: []) }
+        let given = try ToolLocator.claude(environment: ["PATH": path], engineTool: lookup).get()
+        #expect(given == "claude", "the bare name, resolved at each start")
+        let started = try ClaudeProcessRunner.executable(given, engineTool: lookup)
+        #expect(started == safe.appending(path: "claude").path, "\(started)")
+        #expect(!started.hasPrefix(open.path))
+        // Only the world-writable one: no claude at all.
+        let none: (String) -> String? = { ToolPaths.lookup($0, path: open.path, forbiddenRoots: []) }
+        #expect(ToolLocator.claude(environment: ["PATH": open.path], engineTool: none) == .failure(.claudeNotFound))
+        #expect(throws: ToolPathsError.claudeMissing) { try ClaudeProcessRunner.executable("claude", engineTool: none) }
+    }
+
+    /// N1 (Ruling S-c1): the app installs the engine's tools at launch (Finder's PATH), again once the login shell's PATH is
+    /// set, and before an engine restart. A re-install replaces the first, so a claude only the login shell's PATH has is
+    /// found without a relaunch; before any install nothing is found and app-side git refuses (with `notInstalled`'s text,
+    /// not a crash). The engine forgets a remembered "claude not found" when it is started again with the tools.
+    @MainActor @Test func reinstallAfterTheLoginShellPathFindsClaude() async throws {
+        let (store, paths) = try makeHome()
+        let scratch = try tempDir()
+        let finder = scratch.appending(path: "finder", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: finder, withIntermediateDirectories: true)
+        let login = scratch.appending(path: "login", directoryHint: .isDirectory)
+        try FakeTools.install(at: login.appending(path: "claude"), "exit 0")
+        let (before, first, second, started) = try ToolPaths.withIsolatedSlot {
+            () throws -> (String, Result<String, EngineSetupError>, Result<String, EngineSetupError>, String) in
+            // App-side git before the first install (the merge panel's branch line): refused, never run.
+            var gitBefore = ""
+            do { _ = try BranchInspector.info(git: GitWorkspace(root: scratch), key: "ACME-1") } catch { gitBefore = "\(error)" }
+            #expect(ToolLocator.claude(environment: [:]) == .failure(.claudeNotFound), "nothing is looked up before the install")
+            ToolLocator.installEngineTools(paths: paths, store: store, path: finder.path)
+            let first = ToolLocator.claude(environment: [:])
+            ToolLocator.installEngineTools(paths: paths, store: store, path: "\(finder.path):\(login.path)")
+            return (gitBefore, first, ToolLocator.claude(environment: [:]), try ClaudeProcessRunner.executable("claude"))
+        }
+        #expect(before.contains("nothing is looked up on PATH"), "\(before)")
+        #expect(first == .failure(.claudeNotFound))
+        #expect(second == .success("claude"))
+        #expect(started == login.appending(path: "claude").path)
+        let failing = DoctorReport(cliVersion: nil, items: [DoctorItem(name: "version", status: .fail, detail: "stub")], checkedAt: .now)
+        let host = EngineHost(paths: paths, store: store, probe: { _ in failing }, ownerKeyStore: InMemoryOwnerKeyStore())
+        await host.start(tools: .failure(.claudeNotFound))
+        #expect(await host.recheck() == nil)
+        await host.start(tools: .success(EngineTools(claudePath: "claude", mcpExecutable: "/x/brahma")))
+        #expect(await host.recheck() != nil, "the remembered claudeNotFound was replaced")
     }
 
     @Test func loginPathParsedBetweenMarkers() {

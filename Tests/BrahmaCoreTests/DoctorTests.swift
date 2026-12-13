@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+import BrahmaSafety
 
 /// Scripted runner: one event list per call, in order.
 private final class ProbeRunner: TurnRunning, @unchecked Sendable {
@@ -46,6 +47,40 @@ private let t0 = Date(timeIntervalSince1970: 1_000_000)
 private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.first { $0.name == name } }
 
 @Suite(.scratch) struct DoctorTests {
+    /// Plan S Task S5 (B9): `brahma doctor`'s `tools` line names the engine's tools by absolute path; git missing or older
+    /// than 2.43 fails it, a missing `claude` warns.
+    @Test func toolsItemNamesTheEnginesTools() {
+        let tools = ToolPaths(git: "/opt/x/bin/git", claude: "/opt/x/bin/claude", gitVersion: "2.52.0")
+        let item = Doctor.toolPathsItem(.success(tools))
+        #expect(item.name == "tools" && item.status == .pass)
+        #expect(item.detail == "git /opt/x/bin/git 2.52.0 · claude /opt/x/bin/claude · unzip /usr/bin/unzip · tar /usr/bin/tar")
+        let noClaude = Doctor.toolPathsItem(.success(ToolPaths(git: "/opt/x/bin/git", claude: nil, gitVersion: "2.52.0")))
+        #expect(noClaude.status == .warn && noClaude.detail.contains("claude not found"))
+        #expect(Doctor.toolPathsItem(.failure(.gitMissing)).status == .fail)
+        let old = Doctor.toolPathsItem(.failure(.gitTooOld("2.39.5")))
+        #expect(old.status == .fail && old.detail.contains("2.39.5") && old.detail.contains("2.43"))
+        // The engine's own resolution on this machine: git found, by absolute path, at least 2.43. The test process's one
+        // install comes first (Ruling F2-7): this test asks for no temp dir, so run alone nothing else would have installed it.
+        _ = toolPathsInstalled
+        let live = Doctor.toolPathsItem()
+        #expect(live.status != .fail && live.detail.hasPrefix("git /"), "\(live.detail)")
+    }
+
+    /// S8 fix round 1, M3: `brahma doctor`'s outcome. A failed `helper` item is printed FAIL and fails the exit code, but it is
+    /// not an engine hold (S8-6): it never stops a passing doctor from clearing an account or CLI hold. A failed report or
+    /// tools item does both.
+    @Test func helperFailureFailsTheExitButNotTheHold() {
+        let pass = DoctorItem(name: "tools", status: .pass, detail: "")
+        let toolsFail = DoctorItem(name: "tools", status: .fail, detail: "")
+        let helperFail = Doctor.helperItem(.deny("not verified"))
+        let helperPass = DoctorItem(name: "helper", status: .pass, detail: "")
+        #expect(Doctor.outcome(reportOK: true, tools: pass, helper: helperPass) == Doctor.ExitOutcome(clearHold: true, exitFailure: false))
+        #expect(Doctor.outcome(reportOK: true, tools: pass, helper: helperFail) == Doctor.ExitOutcome(clearHold: true, exitFailure: true))
+        #expect(Doctor.outcome(reportOK: false, tools: pass, helper: helperPass) == Doctor.ExitOutcome(clearHold: false, exitFailure: true))
+        #expect(Doctor.outcome(reportOK: true, tools: toolsFail, helper: helperPass) == Doctor.ExitOutcome(clearHold: false, exitFailure: true))
+        #expect(Doctor.outcome(reportOK: false, tools: toolsFail, helper: helperFail) == Doctor.ExitOutcome(clearHold: false, exitFailure: true))
+    }
+
     @Test func allPass() async throws {
         let runner = ProbeRunner(good())
         let r = await Doctor.run(claudePath: "claude", runner: runner, exec: exec(), now: t0, environment: [:])
@@ -115,6 +150,31 @@ private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.fi
         #expect(item(r, "ambient-claude-auth")?.status == .warn)
         #expect(item(r, "ambient-claude-auth")?.detail.contains("CLAUDE_CODE_OAUTH_TOKEN is set") == true)
         #expect(r.ok, "\(r.items)")
+    }
+
+    /// Spec §8 B18 (S7 fix round 1, I3; Ruling S7-R1): the item's scratch sits in the per-user temp directory, which `$TMPDIR`
+    /// names through a link (`/var` for `/private/var`). Its place is named by its resolved parent, so the policy is decided
+    /// `.sandboxed` and the item runs (here: passes with the inert CLI) instead of warning that `claude plugin details` could
+    /// not run under the sandbox, as it did before Plan S whenever the scratch was under `/var`.
+    @Test func pluginDetailsRunsWithAScratchUnderALinkedTempParent() async throws {
+        let temp = FileManager.default.temporaryDirectory   // raw-temp-api: read-only, the parent the doctor names its scratch under
+        let resolvedTemp = SandboxPath.resolve(temp.path)
+        let inert = try FakeTools.script("claude", """
+        echo '  Source: doctor-fixture@inline'; echo '  Hooks (1)  SessionStart'; echo '  MCP servers (1)  fixture'; exit 0
+        """)
+        let runner = RecordingRunner()
+        let r = await Doctor.run(claudePath: inert.path, runner: ProbeRunner(good()), exec: exec(), now: t0, sandbox: runner)
+        let found = try #require(item(r, "plugin-details-inert"))
+        #expect(found.status == .pass, "\(found.detail)")
+        #expect(!found.detail.contains("could not run under the sandbox"), "\(found.detail)")
+        // The decision reached the runner (a refused one never does), naming the scratch by its resolved parent.
+        let call = try #require(runner.calls.first)
+        let scratch = try #require(call.policy.writable.first)
+        #expect(scratch.hasPrefix(resolvedTemp + "/"), "\(scratch) is not under \(resolvedTemp)")
+        #expect(SandboxPath.resolve(scratch) == scratch, "the scratch place is not resolved: \(scratch)")
+        if temp.path != resolvedTemp {
+            #expect(!scratch.hasPrefix(temp.path + "/"), "the scratch kept the linked spelling: \(scratch)")
+        }
     }
 
     @Test func sandboxFlagsAreRequired() async {

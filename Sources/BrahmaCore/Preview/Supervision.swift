@@ -4,9 +4,6 @@ import Darwin
 #else
 import Glibc
 #endif
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 // The helpers that supervise preview servers: their logs, their ports, the probes that tell whether one is up and where it
 // listens, and the table of processes the engine started.
@@ -118,7 +115,9 @@ public enum PortAllocator {
     ///   the surface itself (building, starting or running); otherwise one is allocated, excluding every company's recorded
     ///   `previewState.port`.
     /// - A literal port (in `url`) is returned as it is, unless another surface, of any company, holds it (building,
-    ///   starting or running): `"port <p> is used by preview <company>/<name>; use {port} in run and url"`.
+    ///   starting or running): `"port <p> is used by preview <company>/<name>; use {port} in run and url"`, or the engine
+    ///   listens on it (`EngineListeners`, Ruling S9-R1). Every request to it later proves the listener is the preview's own
+    ///   (`PortOwnership`).
     public static func port(for surface: PreviewSurface, store: Store) throws -> Int {
         guard let url = surface.url else { throw WorkError.invalid("a web preview needs run and url") }
         let holders = try store.previewPortHolders()
@@ -132,6 +131,8 @@ public enum PortAllocator {
             return try allocate(excluding: Set(holders.map(\.port)))
         }
         guard let literal = LoopbackURL.resolve(url, port: nil)?.port else { throw LoopbackURL.urlRefusal }
+        // Ruling S9-R1: never one of the engine's own listeners (egress proxies, the dev host).
+        if EngineListeners.holds(literal) { throw WorkError.conflict(PortOwnership.engines(literal)) }
         if let holder = others.first(where: { $0.port == literal && $0.holds }) {
             throw WorkError.conflict("port \(literal) is used by preview \(holder.companySlug)/\(holder.name); use {port} in run and url")
         }
@@ -186,64 +187,85 @@ public enum PortAllocator {
     }
 }
 
-/// One HTTP request to a preview (or, Task 7, a deployed site). Never throws: what went wrong is `error`.
-public protocol HTTPProbing: Sendable {
-    func send(method: String, url: URL, body: Data?, timeout: Duration) async -> (status: Int?, contentType: String?, body: Data, error: String?)
-}
-
-/// `HTTPProbing` over an ephemeral `URLSession` per request: no cookies, no cache, **no redirect followed** (a 3xx is the
-/// answer, so a probe never leaves the URL it was given), at most `maxBody` bytes of the body kept.
-public struct URLSessionHTTPProbe: HTTPProbing {
-    public static let maxBody = 65_536
-
-    public init() {}
-
-    final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
-    public func send(method: String, url: URL, body: Data?, timeout: Duration) async -> (status: Int?, contentType: String?, body: Data, error: String?) {
-        let seconds = max(0.1, Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18)
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = seconds
-        config.timeoutIntervalForResource = seconds
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: seconds)
-        request.httpMethod = method
-        request.httpBody = body
-        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        do {
-            #if canImport(Darwin)
-            let (bytes, response) = try await session.bytes(for: request)
-            var data = Data()
-            for try await byte in bytes {
-                if data.count >= Self.maxBody { break }
-                data.append(byte)
-            }
-            #else
-            let (whole, response) = try await session.data(for: request)
-            let data = whole.prefix(Self.maxBody)
-            #endif
-            let http = response as? HTTPURLResponse
-            return (http?.statusCode, http?.value(forHTTPHeaderField: "Content-Type"), Data(data), http == nil ? "not an HTTP response" : nil)
-        } catch {
-            return (nil, nil, Data(), (error as? URLError).map { "\($0.code.rawValue): \($0.localizedDescription)" } ?? "\(error)")
-        }
-    }
-}
-
 /// Where a process listens on a port.
 public protocol ListenProbing: Sendable {
     /// The addresses something listens on at `port` (`127.0.0.1`, `[::1]`, `*` …); empty when none, or when it cannot tell.
     func listenAddresses(port: Int) -> [String]
+    /// Whose listener `port` is, for a preview whose process group is `group` (Ruling S9-R1): asked before every preview
+    /// request through the helper. Blocking (`lsof`): call it off the cooperative pool.
+    func ownership(port: Int, group: Int32) -> PortOwnership
+    /// The same, telling a listener that left the preview's group (`sameRun`: the pid holds the run's sandbox, S9 fix round 2)
+    /// apart from another process's. The default ignores `sameRun`.
+    func ownership(port: Int, group: Int32, sameRun: @escaping @Sendable (Int32) -> Bool) -> PortOwnership
+}
+
+extension ListenProbing {
+    public func ownership(port: Int, group: Int32, sameRun: @escaping @Sendable (Int32) -> Bool) -> PortOwnership {
+        ownership(port: port, group: group)
+    }
+}
+
+/// Who listens on a preview's loopback port (Plan S Task S9 fix round 1, Ruling S9-R1). A literal port in a surface's URL is
+/// the agent's choice, so before any request goes there the engine proves the listener is the preview's own: every listener
+/// on the port belongs to the preview's process group, and one of them is on exactly `127.0.0.1`. Anything else is never
+/// `own`: no request is sent (fail closed). S9 fix round 2 (m-a): `*` is never taken as accepting `127.0.0.1` (lsof prints
+/// `*` for a v6-only wildcard too); an own-group `*` listener fails at once with the bind message.
+public enum PortOwnership: Equatable, Sendable {
+    /// Every listener on the port is in the preview's group, and one accepts `127.0.0.1`.
+    case own
+    /// No listener of the preview's accepts `127.0.0.1` yet, and none of anyone else's is seen; also when it cannot be told
+    /// (`lsof` missing or failing): a readiness poll asks again, any other request is refused.
+    case notListening
+    /// A listener outside the preview's group holds the port (another company's preview, the engine, an owner's service):
+    /// the engine-worded reason.
+    case foreign(String)
+
+    /// The refusal for a port held outside the preview (`foreign`).
+    static func heldElsewhere(_ port: Int) -> String { "port \(port) is held by a process outside the preview; use {port} in run and url" }
+    /// The refusal for one of the engine's own listener ports (`EngineListeners`).
+    static func engines(_ port: Int) -> String { "port \(port) is one of the engine's own; use {port} in run and url" }
+    /// The refusal for a preview's own listener on the wildcard (S9 fix round 2, m-a): the start's bind message.
+    static let wildcard = "listens on *; \(bindLoopback)"
+    /// What a preview server is asked to bind to (the tail of every bind refusal).
+    static let bindLoopback = "bind to 127.0.0.1 (the engine sets HOST and PORT)"
+    /// The refusal for a listener outside the group that the preview's own run started (S9 fix round 2): the server
+    /// daemonized, so "use {port}" would mislead.
+    static let leftGroup = "the server left the preview's process group; run it in the foreground"
+
+    /// The decision over `listeners` (pid and address, as `lsof` lists them; nil when it could not tell) for the group
+    /// `group`: a pid whose group cannot be read, the engine's own pid, or a pid of another group is `foreign`; a group that
+    /// is no real preview group (≤ 1, or the engine's own) owns nothing. A pid of another group that `leftGroup` says the
+    /// preview's own run started (it daemonized) is `foreign` with the "run it in the foreground" reason. Every listener in
+    /// the group: one on `*` is `foreign` with the bind message (m-a), one on exactly `127.0.0.1` is `own`.
+    static func decide(port: Int, listeners: [(pid: Int32, address: String)]?, group: Int32,
+                       groupOf: (Int32) -> Int32? = { let g = getpgid($0); return g < 0 ? nil : g },
+                       leftGroup: (Int32) -> Bool = { _ in false }) -> PortOwnership {
+        if EngineListeners.holds(port) { return .foreign(engines(port)) }
+        guard group > 1, group != getpgrp() else { return .foreign(heldElsewhere(port)) }
+        guard let listeners, !listeners.isEmpty else { return .notListening }
+        for listener in listeners {
+            guard listener.pid != getpid() else { return .foreign(heldElsewhere(port)) }
+            guard let g = groupOf(listener.pid), g == group else {
+                return .foreign(leftGroup(listener.pid) ? Self.leftGroup : heldElsewhere(port))
+            }
+        }
+        if listeners.contains(where: { $0.address == "*" }) { return .foreign(wildcard) }
+        return listeners.contains { $0.address == "127.0.0.1" } ? .own : .notListening
+    }
+
+    /// Whether `pid` descends from `leader` (its parent chain, at most 32 steps, reaches it): a server that left the
+    /// leader's group with a new session or group but was not reparented. Off Darwin: false.
+    static func descends(_ pid: Int32, from leader: Int32) -> Bool {
+        #if canImport(Darwin)
+        var current = pid
+        for _ in 0..<32 {
+            guard current > 1, let entry = ProcessTable.entry(current) else { return false }
+            if entry.ppid == leader { return true }
+            current = entry.ppid
+        }
+        #endif
+        return false
+    }
 }
 
 /// `ListenProbing` by `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fn` (a bounded engine tool run, `GroupExec`: its own process
@@ -261,6 +283,46 @@ public struct LsofListenProbe: ListenProbing {
                                    output: .capture(cap: 65_536, stderr: false), timeout: 5)
         guard result.launched, result.error == nil else { return [] }
         return Self.parse(String(decoding: result.output, as: UTF8.self))
+    }
+
+    /// `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpn`: every listener's pid and address, then `PortOwnership.decide`. lsof
+    /// missing, failing or timing out is "could not tell" (`notListening`): never `own` (fail closed). lsof run as the owner
+    /// does not list another user's sockets; such a listener cannot hold `127.0.0.1:<port>` while the preview's own does,
+    /// which `own` requires.
+    public func ownership(port: Int, group: Int32) -> PortOwnership {
+        ownership(port: port, group: group, sameRun: { _ in false })
+    }
+
+    /// S9 fix round 2: a listener of another group that descends from the leader, or that `sameRun` says holds the run's
+    /// sandbox (a double fork reparented away), left the preview's group: "run it in the foreground".
+    public func ownership(port: Int, group: Int32, sameRun: @escaping @Sendable (Int32) -> Bool) -> PortOwnership {
+        guard (1...65535).contains(port) else { return .foreign(PortOwnership.heldElsewhere(port)) }
+        if EngineListeners.holds(port) { return .foreign(PortOwnership.engines(port)) }
+        guard let lsof = Self.candidates.first(where: { access($0, X_OK) == 0 }) else { return .notListening }
+        let result = GroupExec.run(executable: lsof, arguments: ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpn"],
+                                   environment: ChildEnvironment.make(base: ProcessInfo.processInfo.environment),
+                                   output: .capture(cap: 65_536, stderr: false), timeout: 5)
+        guard result.launched, result.error == nil else { return PortOwnership.decide(port: port, listeners: nil, group: group) }
+        return PortOwnership.decide(port: port, listeners: Self.parseListeners(String(decoding: result.output, as: UTF8.self)), group: group,
+                                    leftGroup: { sameRun($0) || PortOwnership.descends($0, from: group) })
+    }
+
+    /// The `(pid, address)` of every `n<addr>:<port>` line of `-Fpn` output, under the `p<pid>` line before it. Nil when a
+    /// name line has no pid before it or a pid does not parse (the output is not what was asked for).
+    static func parseListeners(_ output: String) -> [(pid: Int32, address: String)]? {
+        var out: [(pid: Int32, address: String)] = []
+        var pid: Int32?
+        for line in output.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("p") {
+                guard let p = Int32(line.dropFirst()), p > 0 else { return nil }
+                pid = p
+            } else if line.hasPrefix("n") {
+                let name = line.dropFirst()
+                guard let pid, let colon = name.lastIndex(of: ":"), colon != name.startIndex else { return nil }
+                out.append((pid, String(name[..<colon])))
+            }
+        }
+        return out
     }
 
     /// The addresses of `n<addr>:<port>` lines (`-F` output), in order, deduplicated.

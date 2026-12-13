@@ -42,8 +42,15 @@ public enum UploadStager {
     /// The one dot entry that is staged (RFC 8615 metadata such as `security.txt`).
     static let keptDotEntry = ".well-known"
 
+    /// Plan S Task S9b: a build whose sandbox sweep left a process alive (or could not read the process table) may still be
+    /// writing its output: nothing is staged.
+    static let uncleanBuild = "the build left processes running; output not staged"
+
     /// Stages `dirs` (export-relative; `"."` is the whole export) of `export` into `upload`, which must not exist yet.
-    public static func stage(from export: URL, dirs: [String], into upload: URL) throws {
+    /// Plan S Task S9b: only after the build's run reported a clean sweep (`buildSweep`: none left, or every one killed; nil
+    /// when no sandboxed build ran, or its runner sweeps nothing); otherwise `ReleaseError.stage(uncleanBuild)`.
+    public static func stage(from export: URL, dirs: [String], into upload: URL, buildSweep: StragglerReport?) throws {
+        if let buildSweep, buildSweep.inconclusive { throw ReleaseError.stage(uncleanBuild) }
         try stage(from: export, dirs: dirs, into: upload, maxBytes: maxBytes, maxFiles: maxFiles)
     }
 

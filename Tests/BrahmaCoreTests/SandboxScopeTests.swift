@@ -115,6 +115,26 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         try s.validate()
     }
 
+    /// S4 fix round 1 (M1): a directory the scope must list but cannot (the workspace's top level, a sibling-deny directory)
+    /// refuses the turn as an `UnsafeEngineFile` naming it ("cannot be listed"), so `sandboxRefusal` alerts the owner once
+    /// with the path, never with a raw Cocoa error.
+    @Test func unlistableDirectoryRefusesTheTurnByName() throws {
+        let w = try SandboxWorld()
+        try FileManager.default.createDirectory(atPath: w.p(".brahma/progress"), withIntermediateDirectories: true)
+        for dir in [w.p(".brahma/progress"), w.ws.path] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: dir)   // exec-bit fixture: a directory mode
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir) }   // exec-bit fixture: a directory mode
+            do {
+                _ = try w.scope(.work)
+                Issue.record("an unlistable \(dir) must refuse the turn")
+            } catch let refused as UnsafeEngineFile {
+                #expect(refused == UnsafeEngineFile(path: dir, problem: "cannot be listed"))
+            } catch {
+                Issue.record("expected UnsafeEngineFile for \(dir), got \(error)")
+            }
+        }
+    }
+
     @Test func noticeTurnWithItemUsesItemScope() throws {
         let w = try SandboxWorld()
         #expect(try w.scope(.notice) == (try w.scope(.work)))
@@ -698,6 +718,9 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         }
         let s = try w.scope(.work)
         for child in children { #expect(s.readable.paths.contains(w.p(".brahma/\(child)")), "\(child)") }
+        // B19 (S7b fix round 2) and C5b-8 (FW-B2): no turn mounts `.brahma/wt` or `.brahma/progress` whole.
+        #expect(!s.readable.paths.contains(w.p(".brahma/wt")), "an item turn does not mount the worktree directory (B19)")
+        #expect(!(try w.scope(.work, item: .some(nil)).readable.paths.contains(w.p(".brahma/wt"))), "nor does an itemless turn (C5b-8)")
         for engineOnly in ["checks", "wt-check", "plans", "resources", "cache", "resources/secret", "cache/other", "ext-review", "ext-try",
                            "wt", "progress"] {
             #expect(!s.readable.paths.contains(w.p(".brahma/\(engineOnly)")), "\(engineOnly)")
@@ -945,5 +968,79 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         #expect(paths.extensionsDir.store.path == "/h/extensions/store")
         #expect(paths.extensionsDir.staging.path == "/h/extensions/staging")
         #expect(paths.extensionsDir.state.path == "/h/extensions/state")
+    }
+}
+
+// MARK: - B19 (Plan S Task S7b fix round 2, Ruling S7b-R3): an item turn reads only its own worktree
+
+extension SandboxScopeTests {
+    /// B19: an item turn's scope read-denies every sibling item's worktree (both spellings, like the write denies) and no longer
+    /// mounts `.brahma/wt` whole (so it cannot list it either); its own worktree, the cwd, stays readable, and the other
+    /// readable `.brahma` children are unaffected. The compiled settings say the same: the sibling in `denyRead`, the own
+    /// worktree in `allowRead`, `.brahma/wt` itself in neither.
+    @Test func itemTurnCannotReadSiblingWorktrees() throws {
+        let w = try SandboxWorld()
+        let other = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Other", status: .ready), now: Date())
+        for dir in [".brahma/wt/\(w.key)", ".brahma/wt/\(other.key)", ".brahma/progress", ".brahma/artifacts"] {
+            try FileManager.default.createDirectory(atPath: w.p(dir), withIntermediateDirectories: true)
+        }
+        let s = try w.scope(.work)
+        let sibling = w.p(".brahma/wt/\(other.key)"), own = w.p(".brahma/wt/\(w.key)"), wt = w.p(".brahma/wt")
+        #expect(s.denyRead.paths.contains(sibling), "\(s.denyRead.paths)")
+        #expect(s.denyRead.paths.contains(URL(fileURLWithPath: sibling).resolvedForSandbox.path))
+        #expect(!s.denyRead.paths.contains(own))
+        #expect(!s.readable.paths.contains(wt), "the worktree directory is not mounted whole (nor listable) on an item turn")
+        #expect(s.readable.paths.contains(own)); #expect(s.cwd.path == own)
+        #expect(s.denyWrite.paths.contains(sibling), "the write deny stays")
+        // `.brahma/artifacts` is unaffected; `.brahma/progress` is no longer mounted whole (C5b-8, merged from Plan C): only the
+        // turn's own and its reader-set items' progress files.
+        #expect(s.readable.paths.contains(w.p(".brahma/artifacts")), ".brahma/artifacts is unaffected")
+        #expect(!s.readable.paths.contains(w.p(".brahma/progress")), ".brahma/progress is not mounted whole (C5b-8)")
+        // The compiled settings.
+        let settings = ClaudeSettingsCompiler.compile(scope: s, profile: .sandboxed, mode: nil, mounts: [], postToolHook: nil, preToolHook: nil)
+        let fs = try #require(settings.sandbox?.filesystem)
+        #expect(fs.denyRead?.contains(sibling) == true)
+        #expect(fs.allowRead?.contains(own) == true)
+        #expect(fs.allowRead?.contains(wt) == false, "an allowRead of the directory would re-open the sibling")
+        #expect(fs.denyRead?.contains(own) == false)
+    }
+
+    /// B19's sibling read deny binds item turns only: itemless, review, audit and plan turns get none. Since C5b-8 (FW-B2,
+    /// merged from Plan C) no turn mounts `.brahma/wt` whole either: each reads only the worktrees of its reader set.
+    @Test func nonItemTurnsGetNoSiblingDenyNorTheWholeWorktreeDirectory() throws {
+        let w = try SandboxWorld()
+        let other = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Other", status: .ready), now: Date())
+        for key in [w.key, other.key] { try FileManager.default.createDirectory(atPath: w.p(".brahma/wt/\(key)"), withIntermediateDirectories: true) }
+        let wt = w.p(".brahma/wt")
+        let scopes = [try w.scope(.review), try w.scope(.audit), try w.scope(.plan), try w.scope(.work, item: .some(nil)), try w.scope(.show)]
+        for s in scopes {
+            #expect(!s.readable.paths.contains(wt), "\(s.cwd.path) mounts the worktree directory whole (C5b-8)")
+            #expect(!s.denyRead.paths.contains { $0.hasPrefix(wt + "/") }, "\(s.cwd.path) has no sibling read deny")
+        }
+    }
+
+    /// Controller confirmation of S7b-R3 (the C5b-8 reader set): the reviewer of item X and the agent working X read X's
+    /// worktree; the agent working a sibling item Y cannot read X's.
+    @Test func theReviewerAndHolderOfAnItemReadItsWorktreeWhileASiblingItemsAgentCannot() throws {
+        let w = try SandboxWorld()
+        let y = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Other", status: .ready), now: Date())
+        for key in [w.key, y.key] { try FileManager.default.createDirectory(atPath: w.p(".brahma/wt/\(key)"), withIntermediateDirectories: true) }
+        let eng2 = SandboxLayout(paths: w.paths, company: w.company, agentHandle: "eng-2")
+        try eng2.ensure()
+        let x = w.p(".brahma/wt/\(w.key)"), yWorktree = w.p(".brahma/wt/\(y.key)")
+        // The reviewer of X (a non-item turn with X's key): X's worktree read-only, no sibling deny.
+        let reviewer = try w.scope(.review)
+        #expect(reviewer.readOnlyDirs.paths.contains(x)); #expect(reviewer.readable.paths.contains(x))
+        #expect(!reviewer.denyRead.paths.contains(x))
+        // The holder of X: X is the cwd, Y is read-denied.
+        let holder = try w.scope(.work)
+        #expect(holder.cwd.path == x); #expect(holder.readable.paths.contains(x))
+        #expect(holder.denyRead.paths.contains(yWorktree)); #expect(!holder.denyRead.paths.contains(x))
+        // The agent working Y: X is read-denied, never readable, and `.brahma/wt` is not mounted.
+        let sibling = try w.scope(.work, item: .some(y), layout: eng2)
+        #expect(sibling.cwd.path == yWorktree)
+        #expect(sibling.denyRead.paths.contains(x), "\(sibling.denyRead.paths)")
+        #expect(!sibling.readable.paths.contains(x)); #expect(!sibling.readable.paths.contains(w.p(".brahma/wt")))
+        try sibling.validate()
     }
 }

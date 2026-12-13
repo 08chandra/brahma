@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaSafety
 import BrahmaKeychain
 
 /// Armed on first use (every temp dir touches it): any later Keychain call in this process crashes instead of
@@ -13,11 +14,45 @@ let keychainTrapArmed: Bool = {
     return true
 }()
 
+/// Ruling S-c1: the engine's tools refuse (`ToolPathsError.notInstalled`) until the process installed them with the real
+/// forbidden roots, as the orchestrator, the CLI's `openStore` and the app do (`installForEngine`). Tests that run engine git or
+/// ask for a tool outside an orchestrator get one install, from the process's PATH with no forbidden roots (the test seam: no
+/// test puts a tool of a test workspace on the process's own PATH). Armed by every temp dir, like the traps.
+let toolPathsInstalled: Bool = {
+    // S5 fix 3 (R2): the process slot, even when the first temp dir is asked for inside `ToolPaths.withIsolatedSlot`.
+    ToolPaths.installProcessWide(forbiddenRoots: [])
+    return true
+}()
+
 /// A directory for this test case under the process root (`TestScratch.swift`), removed when the case ends.
 func tempDir() throws -> URL {
+    _ = sigpipeTrapArmed
     _ = keychainTrapArmed
+    _ = toolPathsInstalled
+    _ = worktreeHelperInstalled
     return try Scratch.dir()
 }
+
+/// S5 fix C1: writes `data` to a child's standard input and closes it. A child that exited without reading it fails its own
+/// test (its status, its output), never the whole test process with SIGPIPE (`Spawn.writeAll`: EPIPE instead).
+func feedChildInput(_ pipe: Pipe, _ data: Data) {
+    _ = data.withUnsafeBytes { Spawn.writeAll(pipe.fileHandleForWriting.fileDescriptor, $0) }
+    try? pipe.fileHandleForWriting.close()
+}
+
+/// S5 fix C1 (diagnosis): a SIGPIPE that still reaches this test process prints the writing thread's stack to stderr before
+/// the process ends exactly as it would have (default action, signal 13), so a full run's log names the writer.
+let sigpipeTrapArmed: Bool = {
+    signal(SIGPIPE) { _ in
+        let banner = "\nbrahma tests: SIGPIPE; the writing thread's stack:\n"
+        _ = banner.withCString { write(2, $0, strlen($0)) }
+        var frames = [UnsafeMutableRawPointer?](repeating: nil, count: 64)
+        backtrace_symbols_fd(&frames, backtrace(&frames, 64), 2)
+        signal(SIGPIPE, SIG_DFL)
+        raise(SIGPIPE)   // blocked while this handler runs: delivered, with the default action, when it returns
+    }
+    return true
+}()
 
 // MARK: owner key helpers for CLI subprocess tests
 
@@ -28,14 +63,7 @@ func brahmaExecutableURL() -> URL { builtBrahmaBinary() }
 /// Where the build put `brahma`. Live tests (real Keychain, gated by `BRAHMA_LIVE`) call this directly so the
 /// file-store lint in `NoKeychainTests` keeps applying to every `brahmaExecutableURL()` launcher.
 func builtBrahmaBinary() -> URL {
-    let start = Bundle.module.bundleURL.deletingLastPathComponent()
-    var dir = start
-    for _ in 0..<5 {
-        let candidate = dir.appending(path: "brahma")
-        if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
-        dir = dir.deletingLastPathComponent()
-    }
-    return start.appending(path: "brahma")
+    builtProduct("brahma")
 }
 
 /// The data home the `brahma` test helpers use for a temp dir.

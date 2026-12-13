@@ -9,9 +9,13 @@ public struct LiveProbeGates: ProbeGateRunning {
     public var environment: SandboxEnvironment
     public var runner: any TurnRunning
     public var hookExecutable: String
+    /// The owner's hold on claude updates (Plan S Task S7c, B17): each probe turn's `claude` carries it.
+    public var holdClaudeUpdates: Bool
 
-    public init(paths: BrahmaPaths, environment: SandboxEnvironment, runner: any TurnRunning, hookExecutable: String) {
+    public init(paths: BrahmaPaths, environment: SandboxEnvironment, runner: any TurnRunning, hookExecutable: String,
+                holdClaudeUpdates: Bool = false) {
         self.paths = paths; self.environment = environment; self.runner = runner; self.hookExecutable = hookExecutable
+        self.holdClaudeUpdates = holdClaudeUpdates
     }
 
     /// What one probe turn showed.
@@ -69,6 +73,7 @@ public struct LiveProbeGates: ProbeGateRunning {
         request.mode = spec.decision
         request.hookExecutable = spec.hook ? hookExecutable : nil
         request.emitRawLines = true
+        request.holdClaudeUpdates = holdClaudeUpdates
         let profile = TurnProfileCompiler.profile(for: request)
         do {
             try TurnProfileCompiler.validate(profile)

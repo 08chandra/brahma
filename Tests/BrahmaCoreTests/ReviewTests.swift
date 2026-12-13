@@ -264,9 +264,9 @@ import GRDB
         #expect(!r.store.verifyTurnCredential(token: token, companyId: r.company.id, agentId: r.rev.id))
         #expect(!r.store.verifyTurnCredential(token: token, companyId: r.company.id, agentId: r.rev.id, kind: "review", itemId: other.id))
         let paths = r.world.paths
-        let path = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: r.rev, turnToken: token, reviewItem: i.key)
+        let path = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: r.rev, turnToken: token, git: nil, reviewItem: i.key)
         #expect(path == paths.runDir.appending(path: "\(r.rev.id).review.mcp.json").path)
-        let work = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: r.rev, turnToken: token)
+        let work = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: r.rev, turnToken: token, git: nil)
         #expect(work == paths.runDir.appending(path: "\(r.rev.id).mcp.json").path)
         #expect(!(try String(contentsOfFile: work, encoding: .utf8)).contains("--review-item"))
     }
@@ -1486,9 +1486,9 @@ import GRDB
     @Test func theGitVersionIsRecordedAtStartUp() async throws {
         let r = try R()
         try r.store.recoverMerges()
-        // "git version 2.52.0" (Apple's git appends a parenthesised build).
-        let words = try GitFixture.plainGit(["--version"], in: r.root).split(separator: " ").map(String.init)
-        let version = try #require(words.dropFirst(2).first)
+        // The engine's own git (Plan S S5, B9: `ToolPaths.git`, resolved from the safe PATH directories), which need not be the
+        // first `git` on the owner's PATH.
+        let version = try ToolPaths.engine().get().gitVersion
         let lines = try r.store.events(afterId: 0, companyId: r.company.id).map(\.text)
         #expect(lines.contains { $0.contains("git \(version)") && $0.contains("2.43") }, "\(lines)")
     }

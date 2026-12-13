@@ -111,6 +111,8 @@ extension GitWorkspace {
             guard try head(of: Self.mainRef) == foreignTip, try !mainIsSymbolic(), try recordStillStands() else { return nil }
             let rootRef = try checkedOutRef()
             let onMain = rootRef == Self.mainRef
+            // Re-review minor 3: the root is checked before any ref moves, so a refusal leaves `main` and the foreign refs alone.
+            if onMain { try requireCompanyRoot(command: "reset the root checkout") }
             var saved = foreignTip
             if onMain, try isDirty(in: root) {
                 ensureExclude()
@@ -158,6 +160,8 @@ extension GitWorkspace {
             throw GitError.failed(command: "cat-file -e", status: -1, stderr: "no such commit in the workspace")
         }
         let onMain = try checkedOutRef() == Self.mainRef
+        // Re-review minor 3: checked before `main` moves.
+        if onMain { try requireCompanyRoot(command: "reset the root checkout") }
         if onMain, try isDirty(in: root) {
             throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; commit or stash them first")
         }
@@ -247,6 +251,7 @@ extension GitWorkspace {
             if try !Self.isAncestor(git, base, of: verified) {
                 try MergeInfrastructureError.wrapping { try assertEngineState() }
                 // `checkoutDetached`: the engine repository's working tree is made to be the commit, nothing left over.
+                try MergeInfrastructureError.wrapping { try requireEngineMergeTree(command: "check out the merge tree") }
                 try git.run(["checkout", "--quiet", "--force", "--no-recurse-submodules", "--detach", verified])
                 try git.run(["clean", "-ffdx", "--quiet"])
                 rebaseProbe?(.before)

@@ -9,11 +9,12 @@ import Foundation
 
 /// The Claude Code CLI (`claude -p --output-format stream-json`) as an `AgentRuntime`.
 public struct ClaudeRuntime: AgentRuntime {
-    /// The CLI's command name, looked up through `/usr/bin/env` by the runner.
+    /// The CLI's command name, resolved by the runner to the engine's absolute `ToolPaths.claude` (B9), never `/usr/bin/env`.
     public static let defaultExecutable = "claude"
 
     public var id: RuntimeId { RuntimeCatalog.claude }
-    /// The CLI the launch starts: a command name (looked up through `/usr/bin/env` by the runner) or an absolute path.
+    /// The CLI the launch starts: a bare command name (the runner resolves it to its absolute path in the safe `PATH`
+    /// directories, `ToolPaths`, B9; never `/usr/bin/env`) or an absolute path.
     public var executable: String
     /// What `ChildEnvironment` filters into the launch's environment: the launcher's own environment (tests inject one).
     public var baseEnvironment: [String: String]
@@ -106,9 +107,7 @@ public struct ClaudeRuntime: AgentRuntime {
         } else {
             sandbox = .unsandboxed(profile.permission)
         }
-        let environment = ChildEnvironment.make(base: baseEnvironment, extra: profile.environment, engineClaudeVars: profile.environment,
-                                                purpose: .claude, secrets: r.secrets,
-                                                allowBuiltinAgentsSwitch: profile.builtinAgentsDisabled, gateway: gatewayEnvironment)
+        let environment = Self.childEnvironment(r, profile, base: baseEnvironment, secrets: r.secrets, gateway: gatewayEnvironment)
         var spec = LaunchSpec(executable: executable, arguments: TurnProfileCompiler.arguments(profile), environment: environment,
                               files: files, sandbox: sandbox, workingDirectory: profile.workingDirectory, stdin: r.prompt,
                               wallClock: profile.wallClock)
@@ -160,6 +159,17 @@ public struct ClaudeRuntime: AgentRuntime {
             places += [scope.claudeTmp, scope.toolchainTempWrite].compactMap { $0?.path }
         }
         return places
+    }
+
+    /// The environment of the launch's `claude`: `ChildEnvironment`'s allowlist, the compiled per-turn variables (the only
+    /// source of `CLAUDE_CODE_*` controls), the turn's test keys (`secrets`; none for a control session), a gateway turn's
+    /// admitted `gateway:` variables, and the owner's hold on claude updates (Plan S Task S7c, B17: `DISABLE_AUTOUPDATER=1`,
+    /// which the compiler also puts on the profile).
+    static func childEnvironment(_ r: TurnRequest, _ profile: TurnProfile, base: [String: String], secrets: [String: String],
+                                 gateway: [String: String] = [:]) -> [String: String] {
+        ChildEnvironment.make(base: base, extra: profile.environment, engineClaudeVars: profile.environment, purpose: .claude,
+                              secrets: secrets, allowBuiltinAgentsSwitch: profile.builtinAgentsDisabled,
+                              holdClaudeUpdates: r.holdClaudeUpdates, gateway: gateway)
     }
 
     /// The compiled profile of `r`, validated: the runner's check before it starts a process.
