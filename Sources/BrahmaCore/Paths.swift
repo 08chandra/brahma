@@ -77,10 +77,23 @@ public struct BrahmaPaths: Sendable, Equatable {
 
     /// Ruling S15-R6: the owner's config as the engine reads it at its start (the app's boot, the owner CLI's `openStore`):
     /// the workspaces root canonical (realpath) when it exists, so a root behind the owner's own link is the real place.
-    /// Never at turn time, never in an agent process, and never the leaf of a company's workspace.
+    /// Never at turn time, never in an agent process, and never the leaf of a company's workspace. A root missing at boot is
+    /// made first (as `Store.createCompany` makes it), so `workspaces` is the canonical root the stored rows were built from
+    /// rather than the configured spelling until the next start.
     public func ownerCanonical() -> BrahmaPaths {
+        var st = stat()
+        if lstat(workspaces.path, &st) != 0, errno == ENOENT {
+            bestEffort("make the workspaces folder at boot") { try FileManager.default.createDirectory(at: workspaces, withIntermediateDirectories: true) }
+        }
         guard let real = SandboxPath.canonical(workspaces.path) else { return self }
         return BrahmaPaths(home: home, workspaces: URL(fileURLWithPath: real, isDirectory: true))
+    }
+
+    /// The paths an owner command opens with (the CLI's `openStore`): `ownerCanonical()` unless `environment` carries any
+    /// variable of a turn (`OwnerShellGuard.isTurnEnvironment`), where they stay as configured and nothing is made.
+    public static func forOwnerCommand(environment: [String: String]) -> BrahmaPaths {
+        let configured = from(environment: environment)
+        return OwnerShellGuard.isTurnEnvironment(environment) ? configured : configured.ownerCanonical()
     }
 
     public static func fromEnvironment() -> BrahmaPaths {

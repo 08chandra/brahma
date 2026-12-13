@@ -106,8 +106,33 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let f = try Fixture()
         let paths = BrahmaPaths(home: f.base.appending(path: "home"), workspaces: f.linked).ownerCanonical()
         #expect(paths.workspaces.path == f.real.path)
-        let missing = BrahmaPaths(home: f.base, workspaces: f.base.appending(path: "nope"))
-        #expect(missing.ownerCanonical() == missing)
+        // A root missing at boot is made, then canonical: `paths.workspaces` matches the rows a company creation stores.
+        let missing = BrahmaPaths(home: f.base, workspaces: f.linked.appending(path: "nope"))
+        let made = missing.ownerCanonical()
+        #expect(made.workspaces.path == f.real.appending(path: "nope").path)
+        #expect(FileManager.default.fileExists(atPath: f.real.appending(path: "nope").path))
+        let s = try Store.inMemory()
+        let c = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: missing.workspaces)
+        #expect(c.workspacePath == made.workspaces.appending(path: "acme", directoryHint: .isDirectory).path)
+    }
+
+    /// The owner CLI canonicalises only outside a turn, judged by every variable a turn carries
+    /// (`OwnerShellGuard.turnVariables`), not `BRAHMA_AGENT_ID` alone.
+    @Test func theOwnerCommandsGateIsEveryTurnVariable() throws {
+        let f = try Fixture()
+        let owner = ["BRAHMA_HOME": f.base.appending(path: "home").path, "BRAHMA_WORKSPACES": f.linked.path]
+        #expect(BrahmaPaths.forOwnerCommand(environment: owner).workspaces.path == f.real.path)
+        #expect(!OwnerShellGuard.isTurnEnvironment(owner))
+        for name in OwnerShellGuard.turnVariables {
+            var turn = owner; turn[name] = "x"
+            #expect(OwnerShellGuard.isTurnEnvironment(turn), "\(name)")
+            #expect(BrahmaPaths.forOwnerCommand(environment: turn).workspaces.path == f.linked.path, "\(name)")
+        }
+        // In a turn a missing root is not made either.
+        var turn = ["BRAHMA_WORKSPACES": f.base.appending(path: "absent").path]
+        turn[TurnContainment.markerVariable] = "1"
+        _ = BrahmaPaths.forOwnerCommand(environment: turn)
+        #expect(!FileManager.default.fileExists(atPath: f.base.appending(path: "absent").path))
     }
 
     /// A workspace is now stored canonical (`/private/var/...` for a temp dir). Foundation's `standardizedFileURL` drops a
