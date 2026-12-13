@@ -158,7 +158,7 @@ final class DevHostServer: @unchecked Sendable {
 
     /// Serves `base/<folder>` at the root from now on (`R-<n>`: one path part, no `.` or `/`).
     func serve(folder: String) {
-        guard !folder.isEmpty, !folder.hasPrefix("."), !folder.contains("/") else { return }
+        guard PathBytes.isValidName(folder), !folder.hasPrefix(".") else { return }
         lock.withLock { self.folder = folder }
     }
 

@@ -213,7 +213,7 @@ public enum ExtensionImporter {
             let name = f.url.lastPathComponent
             let top = String(PathBytes.components(f.relative).first ?? "")
             if skipped.contains(top) { continue }
-            if let topLevelFilter, !f.relative.contains("/") {
+            if let topLevelFilter, !PathBytes.hasSlash(f.relative) {
                 if name == ".DS_Store" { continue }
                 let wanted = try topLevelFilter(name)
                 let isPart = wanted && !noticedTopLevel.contains(name)

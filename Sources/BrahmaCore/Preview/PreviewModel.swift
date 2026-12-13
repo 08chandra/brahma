@@ -287,7 +287,8 @@ public enum LoopbackURL {
         }
         let lowered = path.lowercased()
         guard !lowered.contains("%0d"), !lowered.contains("%0a") else { throw pathRefusal }
-        if let colon = path.firstIndex(of: ":"), let slash = path.firstIndex(of: "/"), colon < slash { throw pathRefusal }
+        let bytes = Array(path.utf8)
+        if let colon = bytes.firstIndex(of: UInt8(ascii: ":")), let slash = bytes.firstIndex(of: PathBytes.slash), colon < slash { throw pathRefusal }
         let (rawPath, rawQuery): (Substring, Substring?) = {
             guard let q = path.firstIndex(of: "?") else { return (path[...], nil) }
             return (path[..<q], path[path.index(after: q)...])

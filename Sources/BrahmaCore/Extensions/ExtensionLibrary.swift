@@ -352,7 +352,7 @@ public enum ExtensionLibrary {
         guard let payload = ExtensionAskPayload.read(ask) else { return }
         // Only `<…>/extensions/staging/<one component>` is ever removed (M8): the staging root is known exactly from the path's shape.
         if let path = payload.stagedPath, let staging = path.range(of: "/extensions/staging/"),
-           !path[staging.upperBound...].isEmpty, !path[staging.upperBound...].contains("/"),
+           !path[staging.upperBound...].isEmpty, !PathBytes.hasSlash(path[staging.upperBound...]),
            SandboxPath.kind(path) == .directory, SandboxPath.linkedComponent(path, under: String(path[..<staging.lowerBound]) + "/extensions") == nil {
             try? FileManager.default.removeItem(atPath: path)
         }
@@ -626,7 +626,7 @@ enum HostTools {
 
     static func isAvailable(_ spec: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
         let name = String(spec.prefix { $0 != ">" })
-        guard !name.isEmpty, !name.contains("/") else { return false }
+        guard !name.isEmpty, !PathBytes.hasSlash(name) else { return false }
         var dirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
         dirs += ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"]
         return dirs.contains { FileManager.default.isExecutableFile(atPath: "\($0)/\(name)") }

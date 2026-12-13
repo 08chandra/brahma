@@ -176,7 +176,7 @@ public struct ToolPaths: Sendable, Equatable {
 
     /// The first usable executable `name` in `dirs`; nil when none (or `name` is not a bare name).
     static func find(_ name: String, in dirs: [String], forbidden: [String], trustedGroup: gid_t?, trustedPrefixes: [String]) -> String? {
-        guard !name.isEmpty, !name.contains("/") else { return nil }
+        guard !name.isEmpty, !PathBytes.hasSlash(name) else { return nil }
         return dirs.lazy.map { $0 + "/" + name }.first {
             isUsableExecutable($0, forbidden: forbidden, trustedGroup: trustedGroup, trustedPrefixes: trustedPrefixes)
         }
@@ -226,8 +226,8 @@ public struct ToolPaths: Sendable, Equatable {
     }
 
     static func parent(of path: String) -> String {
-        guard let slash = path.lastIndex(of: "/"), slash != path.startIndex else { return "/" }
-        return String(path[..<slash])
+        guard let split = PathBytes.splitAtLastSlash(path), !split.head.isEmpty else { return "/" }
+        return split.head
     }
 
     /// `major.minor` at least 2.43.

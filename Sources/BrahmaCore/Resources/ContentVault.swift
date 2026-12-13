@@ -145,7 +145,7 @@ public struct ContentVault: Sendable {
     /// `<home>/vault/<companyId>`, created 0700 (and `<home>/vault`, and any missing parent, too); refused for a company id that is not one path part,
     /// or a vault that would sit inside the workspaces folder (agents can read that).
     func companyRoot(_ companyId: String) throws -> URL {
-        guard !companyId.isEmpty, companyId != ".", companyId != "..", !companyId.contains("/"), !companyId.contains("\0") else {
+        guard PathBytes.isValidName(companyId) else {
             throw ResourceError.invalid("not a company id")
         }
         let vault = paths.vaultDir.standardizedFileURL.resolvingSymlinksInPath().path

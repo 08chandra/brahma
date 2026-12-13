@@ -307,7 +307,7 @@ public struct ShowResolver: Sendable {
         var out: [(ref: WorkRef, whole: Bool)] = []
         func parse(_ s: String) -> WorkRef? {
             if let r = WorkRef.parse(s, context: context) { return r }
-            if s.contains("-"), !s.contains("/"), s != s.uppercased(), let r = WorkRef.parse(s.uppercased(), context: context),
+            if s.contains("-"), !PathBytes.hasSlash(s), s != s.uppercased(), let r = WorkRef.parse(s.uppercased(), context: context),
                r.kind == .item || r.kind == .ask || r.kind == .artifact || r.kind == .resource { return r }
             return nil
         }

@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// The text grammar of design §1.2, with the controller's rulings: `A-<n>` is an ask (`ask:<n>` an alias of it) and
 /// `AR-<n>` an artifact. Plain code, no regex engine over agent text:
@@ -163,9 +164,9 @@ enum RefGrammar {
     private static func preview(_ rest: String) -> WorkRef? {
         let (body, viewport) = splitSuffix(rest)
         let surface: String, path: String?
-        if let slash = body.firstIndex(of: "/") {
-            surface = String(body[..<slash])
-            path = String(body[slash...])
+        if let split = PathBytes.splitAtFirstSlash(body) {
+            surface = split.head
+            path = "/" + split.tail
         } else {
             surface = body
             path = nil
@@ -287,7 +288,7 @@ enum RefGrammar {
 
     /// A bare path (no item) must look like one: a `/` in it, or a last part with an extension holding a letter.
     static func looksLikePath(_ s: String) -> Bool {
-        if s.contains("/") { return true }
+        if PathBytes.hasSlash(s) { return true }
         guard let dot = s.lastIndex(of: "."), dot != s.startIndex else { return false }
         let ext = s[s.index(after: dot)...]
         return (1...10).contains(ext.count) && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } && ext.contains { $0.isLetter }

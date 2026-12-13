@@ -514,8 +514,8 @@ public struct GlobalSearch: Sendable {
             let key = r.hasPrefix("item:") ? String(r.dropFirst(5)) : r
             return (WorkRef(kind: .item, id: key), .item)
         case .handoff:
-            guard r.hasPrefix("handoff:"), let slash = r.firstIndex(of: "/") else { return nil }
-            return (WorkRef(kind: .item, id: String(r[r.index(r.startIndex, offsetBy: 8)..<slash])), .item)
+            guard r.hasPrefix("handoff:"), let split = PathBytes.splitAtFirstSlash(r.dropFirst(8)) else { return nil }
+            return (WorkRef(kind: .item, id: split.head), .item)
         case .ask:
             return number("A-").map { (WorkRef(kind: .ask, id: $0), .ask) }
         case .decision:

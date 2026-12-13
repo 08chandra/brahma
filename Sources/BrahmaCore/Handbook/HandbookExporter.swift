@@ -243,7 +243,7 @@ public enum HandbookExporter {
             // Writes. A link or odd file in the way is planted; the engine's own failure is not.
             for dir in content.dirs { try EngineFiles.directory(workspace: workspace, base(dir)) }
             for (relative, data) in content.files.sorted(by: { $0.key < $1.key }) {
-                let parent = relative.contains("/") ? String(relative[..<relative.lastIndex(of: "/")!]) : ""
+                let parent = PathBytes.splitAtLastSlash(relative)?.head ?? ""
                 let name = String(PathBytes.components(relative).last ?? "")
                 var current: Data?
                 switch try EngineFiles.entry(workspace: workspace, dir: base(parent), name: name) {

@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// The installed `claude` as the sandbox canary keys it: its real path, size, inode, modification and status-change times (a
@@ -30,7 +31,7 @@ public struct CLIFingerprint: Equatable, Sendable {
     /// absolute PATH directories, never a PATH walk of its own); resolved, then `stat`ed. A bare name throws
     /// `ToolPathsError.notInstalled` before the process installed its tools (Ruling S-c1).
     public static func of(claudePath: String) throws -> CLIFingerprint {
-        let candidate = claudePath.contains("/") ? claudePath : try ToolPaths.engineTool(named: claudePath)
+        let candidate = PathBytes.hasSlash(claudePath) ? claudePath : try ToolPaths.engineTool(named: claudePath)
         guard let candidate, let real = realpath(candidate, nil) else { throw Unavailable(claudePath: claudePath) }
         let resolved = String(cString: real)
         free(real)

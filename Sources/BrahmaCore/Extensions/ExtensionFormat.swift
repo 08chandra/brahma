@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 // The extension package format (Task 5a, skill-only): a valid Claude Code plugin folder whose `.claude-plugin/plugin.json`
 // holds exactly `name`, `version`, `description` and `author`, plus the optional `brahma.json` sidecar (5-lite subset) and
@@ -47,7 +48,7 @@ public enum ExtensionLimits {
 
     /// A path component a package may use: no control, hidden or bidi character, no separator, not `.` or `..`.
     public static func isSafeName(_ name: String) -> Bool {
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else { return false }
+        guard PathBytes.isValidName(name) else { return false }
         return !name.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F || isHiddenOrBidi($0) }
     }
 }
@@ -82,8 +83,8 @@ public struct ExtensionRef: Codable, Equatable, Hashable, Sendable {
 
     /// Parses `<publisher>/<id>` (the publisher may itself hold `/` and `:`; the id is the last component).
     public static func parse(_ text: String) -> ExtensionRef? {
-        guard let slash = text.lastIndex(of: "/") else { return nil }
-        let publisher = String(text[..<slash]), id = String(text[text.index(after: slash)...])
+        guard let split = PathBytes.splitAtLastSlash(text) else { return nil }
+        let publisher = split.head, id = split.tail
         guard !publisher.isEmpty, ExtensionId.isValid(id), ExtensionPublisher.isValid(publisher) else { return nil }
         return ExtensionRef(publisher: publisher, id: id)
     }

@@ -50,6 +50,30 @@ public enum PathBytes {
         byteComponents(path).contains { $0 == [0x2e] || $0 == [0x2e, 0x2e] }
     }
 
+    /// `text` holds the byte `/` (a Character `contains("/")`, `firstIndex(of: "/")` or `range(of: "/")` misses `/\u{301}`).
+    public static func hasSlash(_ text: some StringProtocol) -> Bool { text.utf8.contains(slash) }
+
+    /// `text` around its first byte `/` (neither side holds that slash); nil when there is none.
+    public static func splitAtFirstSlash(_ text: some StringProtocol) -> (head: String, tail: String)? {
+        let bytes = Array(text.utf8)
+        guard let at = bytes.firstIndex(of: slash) else { return nil }
+        return (String(decoding: bytes[..<at], as: UTF8.self), String(decoding: bytes[(at + 1)...], as: UTF8.self))
+    }
+
+    /// `text` around its last byte `/` (neither side holds that slash); nil when there is none.
+    public static func splitAtLastSlash(_ text: some StringProtocol) -> (head: String, tail: String)? {
+        let bytes = Array(text.utf8)
+        guard let at = bytes.lastIndex(of: slash) else { return nil }
+        return (String(decoding: bytes[..<at], as: UTF8.self), String(decoding: bytes[(at + 1)...], as: UTF8.self))
+    }
+
+    /// The name when `path` is `<dir>/<name>` with one non-empty name (no further `/`), by bytes; nil otherwise.
+    public static func directChild(_ path: some StringProtocol, of dir: String) -> String? {
+        let p = Array(path.utf8), base = Array(dir.utf8) + [slash]
+        guard p.count > base.count, p.starts(with: base), !p[base.count...].contains(slash) else { return nil }
+        return String(decoding: p[base.count...], as: UTF8.self)
+    }
+
     /// One directory entry name: not empty, not `.` or `..`, without a `/` or NUL byte.
     public static func isValidName(_ name: [UInt8]) -> Bool {
         !name.isEmpty && name != [0x2e] && name != [0x2e, 0x2e] && !name.contains(slash) && !name.contains(0)

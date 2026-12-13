@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 // Plan C Task C4a defines these value types exactly as Task C4b lists them, so `ShowResult` compiles before the facts
 // resolver exists. C4b answers them (`FactsResolver`); nothing in C4a builds one.
@@ -429,7 +430,7 @@ extension FactsResolver {
                 lines = try channelMembers(String(x.dropFirst()).lowercased())
             } else if oneToken, let key = ShowPhrases.itemKey(x) {
                 lines = try onItem(key)
-            } else if oneToken, x.contains("/") || x.contains("."), RefGrammar.isPath(x) {
+            } else if oneToken, PathBytes.hasSlash(x) || x.contains("."), RefGrammar.isPath(x) {
                 lines = try onPath(x)
             } else {
                 var team = x.lowercased()

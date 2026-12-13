@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 // Plan 4a Task 7: the iOS Simulator and macOS app previews. Both build through the sandbox (`PreviewPolicy.appleBuild`: the
@@ -49,7 +50,7 @@ public enum AppBundle {
               let dict = object as? [String: Any], let name = dict["CFBundleExecutable"] as? String else {
             throw WorkError.invalid(noExecutable)
         }
-        guard !name.isEmpty, name != ".", !name.contains("/"), !name.contains(".."), !name.contains("'"), !SandboxPath.isUnsafe(name) else {
+        guard !name.isEmpty, name != ".", !PathBytes.hasSlash(name), !name.contains(".."), !name.contains("'"), !SandboxPath.isUnsafe(name) else {
             throw WorkError.invalid(badExecutableName)
         }
         return name

@@ -426,7 +426,7 @@ extension Store {
             let path = base.isEmpty ? name : "\(base)/\(name)"
             if expected[path] == nil {
                 // A glTF sibling beside a file: it must be on main too, with clean history. A folder's copy holds nothing else.
-                guard isFile, !name.contains("/") else { return unverified }
+                guard isFile, !PathBytes.hasSlash(name) else { return unverified }
                 let one = try git.lsTree(rev: main, path: path, cap: 1)
                 guard !one.truncated, one.entries.count == 1, one.entries[0].path == path else { return unverified }
                 if let source = try history(path) { return (true, Self.sessionReason(source)) }
@@ -1176,7 +1176,7 @@ enum ArtifactCopyListing {
             throw VaultError.missing
         }
         for name in names {
-            guard !name.isEmpty, !name.contains("/") else { throw VaultError.missing }
+            guard !name.isEmpty, !PathBytes.hasSlash(name) else { throw VaultError.missing }
             var st = stat()
             guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { throw VaultError.missing }
             let path = prefix.isEmpty ? name : "\(prefix)/\(name)"

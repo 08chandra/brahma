@@ -340,9 +340,7 @@ public enum ExtensionValidator {
                 if parts.count == 2, f.kind == .directory {
                     skills.append(parts[1])
                     // S15-R2 round 4: the skill directory's names from the walk (the root descriptor), never a listing by path.
-                    let prefix = f.relative + "/"
-                    let names = files.filter { $0.relative.hasPrefix(prefix) && !$0.relative.dropFirst(prefix.count).contains("/") }
-                        .map { String($0.relative.dropFirst(prefix.count)) }
+                    let names = files.compactMap { PathBytes.directChild($0.relative, of: f.relative) }
                     if !names.contains("SKILL.md") { issue(.entryRefused, f.relative, "a skill directory needs a SKILL.md (named exactly so)") }
                     for n in names where n.lowercased() == "skill.md" && n != "SKILL.md" {
                         issue(.entryRefused, "\(f.relative)/\(n)", "the skill file is named exactly SKILL.md; '\(n)' is refused")

@@ -278,8 +278,7 @@ public enum RefAccess {
     /// The item of this company whose progress file `path` is (`.brahma/progress/<KEY>.md`, the key as `GitWorkspace` accepts
     /// it), or nil.
     static func progressItem(_ db: Database, _ companyId: String, path: String) throws -> WorkItem? {
-        let rest = path.dropFirst(".brahma/progress/".count)
-        guard rest.hasSuffix(".md"), !rest.contains("/") else { return nil }
+        guard let rest = PathBytes.directChild(path, of: ".brahma/progress"), rest.hasSuffix(".md") else { return nil }
         let key = String(rest.dropLast(3))
         guard (try? GitWorkspace.validKey(key)) != nil else { return nil }
         return try item(db, companyId, key)

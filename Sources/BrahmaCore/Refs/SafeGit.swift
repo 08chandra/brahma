@@ -614,10 +614,10 @@ public struct SafeGit: Sendable {
         var trackedDirectories: Set<String> = [], gitlinks: Set<String> = []
         for (path, entry) in baseEntries {
             if entry.mode == "160000" { gitlinks.insert(path) }
-            var dir = Substring(path)
-            while let slash = dir.lastIndex(of: "/") {
-                dir = dir[..<slash]
-                if !trackedDirectories.insert(String(dir)).inserted { break }
+            var dir = path
+            while let split = PathBytes.splitAtLastSlash(dir) {
+                dir = split.head
+                if !trackedDirectories.insert(dir).inserted { break }
             }
         }
         let found: WorktreeListing
@@ -1053,7 +1053,7 @@ public struct SafeGit: Sendable {
 
     /// Git's stderr fit for an error: printable ASCII only (anything else `?`), no token holding a `/` (a path), at most 300.
     static func sanitizedStderr(_ data: Data) -> String {
-        let words = text(data).split(whereSeparator: { $0.isWhitespace }).filter { !$0.contains("/") }
+        let words = text(data).split(whereSeparator: { $0.isWhitespace }).filter { !PathBytes.hasSlash($0) }
         let folded = words.joined(separator: " ").unicodeScalars.map { (0x20...0x7E).contains($0.value) ? Character($0) : "?" }
         return String(folded.prefix(300))
     }

@@ -115,7 +115,7 @@ public enum CheckScripts {
         guard !parts.contains(where: { $0 == ".." || $0 == "..." }) else { return nil }
         if parts.dropLast().contains(where: { $0.contains(".") }) { return nil }
         // A bare dotted operand (`pkg.mod`) is a module name unless it ends in a source file extension.
-        if operand, !word.contains("/"), let last = parts.last, let dot = last.lastIndex(of: "."),
+        if operand, !PathBytes.hasSlash(word), let last = parts.last, let dot = last.lastIndex(of: "."),
            !fileExtensions.contains(String(last[last.index(after: dot)...]).lowercased()) { return nil }
         return .some(parts.isEmpty ? nil : parts.joined(separator: "/"))
     }
@@ -169,7 +169,7 @@ public enum CheckScripts {
             for t in Array(tokens) where t != d { tokens.insert(d + "/" + t) }
             for f in Array(files) { files.insert(d + "/" + f) }
         }
-        let directories = Set(files.compactMap { f -> String? in f.lastIndex(of: "/").map { String(f[..<$0]) } })
+        let directories = Set(files.compactMap { f -> String? in PathBytes.splitAtLastSlash(f)?.head })
         return CheckReach(tokens: tokens, directories: directories, parseable: true)
     }
 
