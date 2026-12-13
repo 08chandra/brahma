@@ -22,11 +22,13 @@ import Testing
 
     /// The canary key's probe part changed with them (the pre-X8 four reader probes digest differently).
     @Test func prModeProbesAreInTheCanaryKey() {
-        // Plan X1's model-gateway probe sits before the PR-mode probes; the reader probes are the rest.
-        let readerOnly = CanaryProbes.builtIn.prefix(CanaryProbes.builtIn.count - CanaryProbes.prModeProbes.count).map(\.text)
-            .filter { $0 != CanaryProbes.modelGatewayProbe }
-        #expect(readerOnly.count == 4)
-        #expect(CanaryProbes.builtInDigest != StableHash.fnv1a64(readerOnly.joined(separator: "\n")))
+        // Plan S combine (S7b): the reader probes are `BuiltinCanaryProbes`' own templates; `builtIn` is Plan X1's
+        // model-gateway probe, then the PR-mode probes. Every one joins the templates, so the key's digest carries them.
+        #expect(CanaryProbes.builtIn.map(\.text) == [CanaryProbes.modelGatewayProbe] + CanaryProbes.prModeProbes)
+        for (id, text) in zip(CanaryProbes.prModeProbeIds, CanaryProbes.prModeProbes) {
+            #expect(BuiltinCanaryProbes.effectiveTemplates.contains { $0.id == id && $0.text == text }, "\(id)")
+        }
+        #expect(CanaryProbes.builtInDigest == BuiltinCanaryProbes.digest)
     }
 
     /// The probes deny-by-exit: each exits non-zero on a machine with no network and no credential. The `env` and

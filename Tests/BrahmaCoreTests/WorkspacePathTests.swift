@@ -85,7 +85,9 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let a = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: f.real)
         let into = f.base.appending(path: "into-acme")
         #expect(symlink(a.workspacePath, into.path) == 0)
-        #expect(throws: WorkError.self) { try s.createCompany(name: "Beta", goal: "g", workspacesRoot: into) }
+        // Plan S combine: the source-tree guard (the root resolves into Acme's git checkout) may refuse before the overlap check.
+        let error = #expect(throws: (any Error).self) { try s.createCompany(name: "Beta", goal: "g", workspacesRoot: into) }
+        #expect(error is WorkError || error.map { "\($0)".contains("must not be a source tree") } == true, "\(String(describing: error))")
         #expect(try s.companies().map(\.slug) == ["acme"])
     }
 
