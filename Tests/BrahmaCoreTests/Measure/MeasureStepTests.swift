@@ -96,4 +96,25 @@ import GRDB
         let rest = String(text[measure.upperBound...].prefix(400))
         #expect(!rest.contains("launch(") && !rest.contains("dispatchTick("))
     }
+
+    /// Controller ruling on T5 (1): each finished canary run adds 1 to the owner-wide `canaryPasses` or `canaryFailures`
+    /// counter (owner calendar day), recorded in both of `canaryFinished`'s branches; safety reads them.
+    @Test func canaryOutcomesCounted() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        let at = MeasureFixtures.at(daysAgo: 2)
+        try MeasureRecorder.recordCanary(store: f.store, passed: true, now: at)
+        try MeasureRecorder.recordCanary(store: f.store, passed: false, now: at)
+        try MeasureRecorder.recordCanary(store: f.store, passed: false, now: at)
+        #expect(try counter(f, "", MeasureRecorder.canaryPassCounter) == 1)
+        #expect(try counter(f, "", MeasureRecorder.canaryFailCounter) == 2)
+        let safety = try #require(try Measure.report(store: f.store, git: nil, companyId: c, window: MeasureFixtures.window, now: MeasureFixtures.now)
+            .metric(.safety))
+        let passes = try #require(safety.detail.first { $0.label == "canary passes" })
+        let failures = try #require(safety.detail.first { $0.label == "canary failures" })
+        #expect(passes.display == "1"); #expect(failures.display == "2")
+        #expect(failures.basis.contains("owner-wide"))
+        let text = try String(contentsOf: EngineGitGuardTests.packageRoot.appending(path: "Sources/BrahmaCore/Orchestrator+Canary.swift"), encoding: .utf8)
+        #expect(text.components(separatedBy: "MeasureRecorder.recordCanary(").count - 1 == 2, "both outcomes of canaryFinished record")
+    }
 }

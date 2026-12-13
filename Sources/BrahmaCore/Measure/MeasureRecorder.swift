@@ -11,6 +11,9 @@ struct MeasureRecorder {
     static let idleCounter = "idleActionableSeconds"
     static let activeSecondsCounter = "activeSeconds"
     static let breachCounter = "reserveBreaches"
+    /// Owner-wide counters of finished sandbox canary runs (controller ruling on T5): one per run, by outcome.
+    static let canaryPassCounter = "canaryPasses"
+    static let canaryFailCounter = "canaryFailures"
     /// The `measureMeta` key holding the last snapshot counted as a breach (its `observedAt`, unix seconds): one per snapshot,
     /// across restarts.
     static let breachSnapshotKey = "reserveBreachObservedAt"
@@ -74,5 +77,11 @@ struct MeasureRecorder {
                 """, arguments: [breachCounter, day])
             return true
         }
+    }
+
+    /// Counts one finished canary run, owner-wide, on the owner-calendar day of `now`.
+    static func recordCanary(store: Store, passed: Bool, now: Date) throws {
+        try store.addCounter(companyId: "", name: passed ? canaryPassCounter : canaryFailCounter, day: Store.day(now, store.ownerTimeZone()),
+                             delta: 1)
     }
 }

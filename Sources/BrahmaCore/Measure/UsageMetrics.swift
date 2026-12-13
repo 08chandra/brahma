@@ -123,8 +123,13 @@ enum UsageMetrics {
         let refusals = try Int.fetchOne(db, sql: """
             SELECT count(*) FROM accessRefusal WHERE companyId = ? AND createdAt >= ? AND createdAt <= ?
             """, arguments: [companyId, window.since, window.until]) ?? 0
-        let canaryPasses = try Int.fetchOne(db, sql: "SELECT count(*) FROM sandboxCanary WHERE passedAt >= ? AND passedAt <= ?",
-                                            arguments: [window.since, window.until]) ?? 0
+        func ownerWide(_ name: String) throws -> Int {
+            Int(try Double.fetchOne(db, sql: """
+                SELECT COALESCE(SUM(value), 0) FROM measureCounter WHERE companyId = '' AND name = ? AND day >= ? AND day <= ?
+                """, arguments: [name, Store.day(window.since, tz), Store.day(window.until, tz)]) ?? 0)
+        }
+        let canaryPasses = try ownerWide(MeasureRecorder.canaryPassCounter)
+        let canaryFailures = try ownerWide(MeasureRecorder.canaryFailCounter)
         let breaches = try Double.fetchOne(db, sql: """
             SELECT COALESCE(SUM(value), 0) FROM measureCounter WHERE companyId = '' AND name = ? AND day >= ? AND day <= ?
             """, arguments: [MeasureRecorder.breachCounter, Store.day(window.since, tz), Store.day(window.until, tz)]) ?? 0
@@ -134,8 +139,10 @@ enum UsageMetrics {
         let caps = try capPeriods(db, companyId: companyId, window: window, tz: tz)
         let detail: [MetricValue] = [
             .count(id, "taint refusals", refusals, basis: "accessRefusal rows in the window"),
-            .count(id, "canary passes", canaryPasses, basis: "sandboxCanary passes in the window, owner-wide (the canary is the Mac's, not a company's)"),
-            .notApplicable(id, "canary failures", "a failed canary leaves no record"),
+            .count(id, "canary passes", canaryPasses,
+                   basis: "finished canary runs that passed, owner-wide (the canary is the Mac's, not a company's), since the counter began"),
+            .count(id, "canary failures", canaryFailures,
+                   basis: "finished canary runs that did not pass, owner-wide, since the counter began"),
             .count(id, "reserve breaches", Int(breaches), target: 0,
                    basis: "usage snapshots at or past the owner's reserve, owner-wide (the usage snapshot is the owner's account)"),
             .count(id, "cap overruns", caps.overruns, target: 0,

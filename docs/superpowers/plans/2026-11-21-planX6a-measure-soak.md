@@ -310,3 +310,9 @@ Tests/BrahmaTestSupport/MeasureFixtures.swift         builders for landed items,
 - **X6a-R11 (frozen company tool list):** `Tests/BrahmaCoreTests/Fixtures/frozen/company-tools-list.txt` (Plan O's
   `OwnerToolsLintTests.CompanyToolsUnchanged`) may take additive optional fields. Here those are `create_work_item`'s
   `regression_of` and `revert_of`. Any other change to the list needs a ruling. Regenerate with `BRAHMA_UPDATE_FROZEN=1`.
+- **T5 rulings (2026-12-13):** canary failures. Each finished canary run now adds to the owner-wide `canaryPasses` or
+  `canaryFailures` counter (`MeasureRecorder.recordCanary`, in both outcomes of `Orchestrator.canaryFinished`), and safety
+  reads them. The `activeSeconds` counter is accepted.
+  **Follow-up:** review catch rate per (role, model) pair. `reviewAudit` rows carry the item and the auditor, not the
+  implementer's role or model, so the pair cannot be read from them. A later plan can compute catch per pair from
+  `workItemEvent` (`changesRequested` → `submitted`) over the items Task 5 attributes to each pair.

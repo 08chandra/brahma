@@ -257,6 +257,7 @@ extension Orchestrator {
             attempt {
                 try store.recordCanary(key, detail: run.detail, now: now, resolveAlert: resolve)
             }
+            attempt { try MeasureRecorder.recordCanary(store: store, passed: true, now: now) }   // Plan X6a: measure's counter
             log("sandbox canary passed (claude \(key.cliVersion ?? "?"))")
             return
         }
@@ -275,6 +276,7 @@ extension Orchestrator {
         if run.verified != key, !run.items.isEmpty { bad.append("canary shape differs from the turn's (nothing recorded)") }
         let detail = bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")
         log("sandbox canary did not pass: \(detail)")
+        attempt { try MeasureRecorder.recordCanary(store: store, passed: false, now: now) }
         attempt {
             try store.writer.write { db in
                 let open = try Ask.filter(Column("kind") == AskKind.engineAlert && Column("status") == AskStatus.pendingOwner.rawValue
