@@ -59,6 +59,42 @@ import BrahmaCore
         #expect(fm.fileExists(atPath: root.path))
     }
 
+    /// G re-review minor: the removal is a descriptor walk: the root opened `O_NOFOLLOW`, each directory below it opened
+    /// relative to its parent's descriptor, every entry unlinked against its directory's descriptor. A link anywhere in the
+    /// tree is removed as a link; what it points at stays.
+    @Test func removeTreeWalksByDescriptor() throws {
+        let (root, outside) = try layout()
+        let fm = FileManager.default
+        let tree = root.appending(path: "open-tab-1", directoryHint: .isDirectory)
+        var deep = tree
+        for i in 0..<12 { deep = deep.appending(path: "d\(i)", directoryHint: .isDirectory) }
+        try fm.createDirectory(at: deep, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: deep.appending(path: "f"))
+        try fm.createSymbolicLink(at: deep.appending(path: "out"), withDestinationURL: outside)
+        try fm.createSymbolicLink(at: tree.appending(path: "keep"), withDestinationURL: outside.appending(path: "keep.txt"))
+        #expect(ContainedRemoval.removeTree(tree, below: root))
+        #expect(!fm.fileExists(atPath: tree.path))
+        #expect(fm.fileExists(atPath: outside.appending(path: "keep.txt").path))
+        #expect(fm.fileExists(atPath: root.path))
+
+        // A root that is itself a link is never walked.
+        let linkedRoot = root.appending(path: "linked")
+        try fm.createSymbolicLink(at: linkedRoot, withDestinationURL: outside)
+        #expect(!ContainedRemoval.removeTree(linkedRoot.appending(path: "keep.txt"), below: linkedRoot))
+        #expect(fm.fileExists(atPath: outside.appending(path: "keep.txt").path))
+
+        // The descriptor-level removal: a name is one component (byte check), never `.`/`..`, never with a `/`.
+        let dir = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        #expect(dir >= 0)
+        defer { close(dir) }
+        for bad in ["", ".", "..", "a/b", "../outside"] { #expect(!ContainedRemoval.removeEntry(bad, in: dir), "\(bad)") }
+        try Data("y".utf8).write(to: root.appending(path: "plain"))
+        #expect(ContainedRemoval.removeEntry("plain", in: dir))
+        #expect(!fm.fileExists(atPath: root.appending(path: "plain").path))
+        #expect(ContainedRemoval.removeEntry("linked", in: dir), "the link goes")
+        #expect(fm.fileExists(atPath: outside.appending(path: "keep.txt").path), "not what it points at")
+    }
+
     /// The artifact tab's copy is removed only when it is under `renderScratch` (it was a bare `hasPrefix` on the path).
     @Test func renderCopyRemovalStaysInRenderScratch() async throws {
         let w = try await WorkWorld.make()

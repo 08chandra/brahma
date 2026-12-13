@@ -100,10 +100,13 @@ final class MotionParticle {
 
     /// G7b: a hand-off's key as the scene's gate passed it when the particle spawned (`VisualEvent.shownLabel`).
     private(set) var handoffLabel: Shown?
+    /// G re-review minor: the gate token `handoffLabel` was gated under; a new token re-gates it in flight (`regate`).
+    private(set) var labelGate = ""
 
-    func configure(event: VisualEvent, label: Shown?, from: String, to: String?, route: MotionRoute, version: Int) {
+    func configure(event: VisualEvent, label: Shown?, gate: String, from: String, to: String?, route: MotionRoute, version: Int) {
         self.event = event
         handoffLabel = label
+        labelGate = gate
         self.from = from
         self.to = to
         self.route = route
@@ -130,6 +133,14 @@ final class MotionParticle {
         sprite.alpha = 0
         sprite.position = route.start
         sprite.isHidden = false
+        refreshLabel()
+    }
+
+    /// G re-review minor: the scene's gate token changed while this particle was in flight: its hand-off key is gated again
+    /// under the new gate (withheld, or hidden when there is nothing to show), never kept from the old one.
+    func regate(_ label: Shown?, gate: String) {
+        handoffLabel = label
+        labelGate = gate
         refreshLabel()
     }
 
@@ -363,6 +374,8 @@ extension OrgScene {
         guard let label = motion.used[eventId]?.label, !label.isHidden else { return nil }
         return label
     }
+    /// The gated key a hand-off particle carries now (nil for other kinds).
+    func particleHandoffLabel(_ eventId: Int) -> Shown? { motion.used[eventId]?.handoffLabel }
     /// Where a particle is heading now: the last point of its route, in scene coordinates.
     func particleTarget(_ eventId: Int) -> CGPoint? { motion.used[eventId]?.route?.end }
     var leavingIds: Set<String> { Set(motion.leaving.keys) }
@@ -475,7 +488,7 @@ extension OrgScene {
         } else {
             return
         }
-        particle.configure(event: e, label: e.shownLabel(gate: frameGate), from: from, to: to, route: route, version: layoutVersion)
+        particle.configure(event: e, label: e.shownLabel(gate: frameGate), gate: frameGate.fingerprint, from: from, to: to, route: route, version: layoutVersion)
         m.used[e.id] = particle
     }
 
@@ -497,6 +510,11 @@ extension OrgScene {
                 p.event.count = e.count
                 p.refreshLabel()
             }
+        }
+        // G re-review minor: a hand-off labelled under an older gate token is re-gated now (a value stored mid-flight).
+        let token = frameGate.fingerprint
+        for p in m.used.values where p.kind == .square && p.labelGate != token {
+            p.regate(p.event.shownLabel(gate: frameGate), gate: token)
         }
         var expired: [MotionParticle] = []
         for p in m.used.values {

@@ -25,7 +25,8 @@ struct ArtifactPreviewView: View {
     @State private var revealRefusal: Shown?
     @State private var revealing = false
     /// G6–G9 fix round 1: the reveal check found a stored value; the owner is asked (Cancel discards the copy).
-    @State private var revealAsking: HandoffCheck?
+    /// G re-review minors: the reveal question, the view's presence and what was handed over (`HandoffQuestion`).
+    @State private var revealQuestion = HandoffQuestion()
     /// The model's render of `AR-<n>`, and the key it was made for.
     @State private var rendered: (key: ArtifactBodyKey, body: RefBody)?
 
@@ -55,22 +56,23 @@ struct ArtifactPreviewView: View {
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // G re-review minor: "Reveal anyway" carries the presented check (`presenting:`); see `FileCardView`.
         .confirmationDialog("Reveal a file that holds a stored secret?",
-                            isPresented: Binding(get: { revealAsking != nil }, set: { if !$0 { dismissRevealQuestion() } })) {
+                            isPresented: Binding(get: { revealQuestion.asking != nil }, set: { if !$0 { dismissRevealQuestion() } }),
+                            presenting: revealQuestion.asking) { pending in
             Button("Reveal anyway", role: .destructive) {
-                let copy = revealAsking?.copy
-                revealAsking = nil
-                if let copy { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
+                if let copy = revealQuestion.openAnyway(pending) { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
             }
             Button("Cancel", role: .cancel) {
-                dismissRevealQuestion()
+                if revealQuestion.cancel(pending) { model.discardHandoffCopy(pending) }
             }
                 .keyboardShortcut(.defaultAction)
-        } message: {
-            Text(shown: revealAsking?.verdict.holdsMessage ?? .empty)
+        } message: { pending in
+            Text(shown: pending.verdict.holdsMessage)
         }
+        .onAppear { revealQuestion.appeared() }
         // Re-review minor: the copy is discarded whenever the question goes away unanswered (Cancel, Escape, the view leaving).
-        .onDisappear { dismissRevealQuestion() }
+        .onDisappear { model.discardHandoffCopy(revealQuestion.disappeared()) }
         .task(id: key) {
             let key = self.key
             let body = await model.artifactBody(artifact)
@@ -180,19 +182,23 @@ struct ArtifactPreviewView: View {
         Task { @MainActor in
             let checked = await model.handoffCheck(url: url, canonical: artifact.ref, kinds: nil)
             revealing = false
-            switch checked.verdict {
-            case .clean: if let copy = checked.copy { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
-            case .holds: revealAsking = checked
+            // G re-review minor: a check completing after the view has gone discards its copy at once.
+            switch revealQuestion.completed(checked) {
+            case .open(let copy): NSWorkspace.shared.activateFileViewerSelecting([copy])
+            case .ask, .nothing: break
             case .refused(let why): revealRefusal = why
+            case .discard(let gone): model.discardHandoffCopy(gone)
             }
         }
     }
 
     /// Re-review minor: the question went away unanswered (Cancel, Escape, the view leaving): its copy is discarded.
+    /// G re-review minor: the discard waits a turn, so a "Reveal anyway" SwiftUI runs after this setter still hands it over.
     private func dismissRevealQuestion() {
-        guard let pending = revealAsking else { return }
-        revealAsking = nil
-        model.discardHandoffCopy(pending)
+        guard let pending = revealQuestion.dismissed() else { return }
+        Task { @MainActor in
+            if revealQuestion.shouldDiscard(pending) { model.discardHandoffCopy(pending) }
+        }
     }
 
     /// The artifact list, newest first: `AR-<n>` in mono, then the title. A pick goes through `AppModel.selectArtifact`.

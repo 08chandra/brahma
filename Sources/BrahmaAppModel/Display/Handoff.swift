@@ -137,3 +137,85 @@ extension AppModel {
         await linkHandoffRefusal(url, companyId: companyId) == nil
     }
 }
+
+/// G re-review minors: one view's hand-off question (the file card's "Open in…", the artifact header's "Reveal in Finder"),
+/// kept out of SwiftUI so it is tested here.
+/// - A check that completes after the view has gone hands nothing over: its copy is discarded at once (`completed`).
+/// - "Open anyway" carries the check the dialog presented (`openAnyway(_:)`), never read back from `asking`, and records
+///   its copy as handed over; a dismissal (the binding set false, in whatever order SwiftUI runs it against the button)
+///   only takes the question away (`dismissed`), and the view discards that copy a turn later unless it was handed over
+///   (`shouldDiscard`). So neither order of the button action and the binding setter loses the copy or opens a removed one.
+public struct HandoffQuestion: Sendable {
+    /// What the view does with a completed check.
+    public enum Step: Equatable, Sendable {
+        /// Hand this copy to the opener (clean).
+        case open(URL)
+        /// Ask the owner (`asking` is set).
+        case ask
+        /// Show why it was refused.
+        case refused(Shown)
+        /// The view has gone: discard this check's copy now.
+        case discard(HandoffCheck)
+        /// Nothing to do.
+        case nothing
+    }
+
+    /// The question on screen, or nil.
+    public private(set) var asking: HandoffCheck?
+    /// The view is on screen (`appeared`/`disappeared`).
+    public private(set) var present = false
+    private var handedOver: Set<URL> = []
+
+    public init() {}
+
+    public mutating func appeared() { present = true }
+
+    /// The view went away: the pending question's check, whose copy is to be discarded now.
+    public mutating func disappeared() -> HandoffCheck? {
+        present = false
+        defer { asking = nil }
+        return asking
+    }
+
+    /// A check came back. After the view has gone, its copy (if any) is discarded at once and nothing is shown or opened.
+    public mutating func completed(_ check: HandoffCheck) -> Step {
+        guard present else { return check.copy == nil ? .nothing : .discard(check) }
+        switch check.verdict {
+        case .clean:
+            guard let copy = check.copy else { return .nothing }
+            handedOver.insert(copy)
+            return .open(copy)
+        case .holds:
+            asking = check
+            return .ask
+        case .refused(let why):
+            return .refused(why)
+        }
+    }
+
+    /// "Open anyway" (or "Reveal anyway") on the check the dialog presented: its copy, recorded as handed over.
+    public mutating func openAnyway(_ check: HandoffCheck) -> URL? {
+        if asking == check { asking = nil }
+        guard let copy = check.copy else { return nil }
+        handedOver.insert(copy)
+        return copy
+    }
+
+    /// Cancel on the check the dialog presented: true when its copy is to be discarded now (it was not handed over).
+    public mutating func cancel(_ check: HandoffCheck) -> Bool {
+        if asking == check { asking = nil }
+        return !shouldKeep(check)
+    }
+
+    /// The question went away without an answer seen yet (the binding set false): the pending check, for the view to
+    /// discard a turn later if it was not handed over by then (`shouldDiscard`).
+    public mutating func dismissed() -> HandoffCheck? {
+        defer { asking = nil }
+        return asking
+    }
+
+    /// True when the dismissed check's copy is to be discarded (no "Open anyway" handed it over).
+    public func shouldDiscard(_ check: HandoffCheck) -> Bool { !shouldKeep(check) }
+
+    private func shouldKeep(_ check: HandoffCheck) -> Bool { check.copy.map(handedOver.contains) ?? false }
+}

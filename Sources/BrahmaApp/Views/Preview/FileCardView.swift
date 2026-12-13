@@ -23,7 +23,8 @@ struct FileCardView: View {
     /// Removes a check's copy that was not handed over (`AppModel.discardHandoffCopy`).
     var discardCopy: @MainActor (HandoffCheck?) -> Void = { _ in }
     /// The check said the file holds a stored value: the owner is asked (Cancel is the default, and discards the copy).
-    @State private var asking: HandoffCheck?
+    /// G re-review minors: the question, the view's presence and what was handed over (`HandoffQuestion`).
+    @State private var question = HandoffQuestion()
     /// Why the last "Open in…" was refused (engine-written), or nil.
     @State private var refusal: Shown?
     @State private var opening = false
@@ -60,22 +61,24 @@ struct FileCardView: View {
         .padding(BrahmaTheme.spaceL)
         .frame(maxWidth: 420, alignment: .topLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // G re-review minor: "Open anyway" carries the check the dialog presented (`presenting:`), so it never depends on
+        // SwiftUI running the button before the binding's setter; the setter's discard waits a turn and skips a handed-over copy.
         .confirmationDialog("Open a file that holds a stored secret?",
-                            isPresented: Binding(get: { asking != nil }, set: { if !$0 { dismissOpenQuestion() } })) {
+                            isPresented: Binding(get: { question.asking != nil }, set: { if !$0 { dismissOpenQuestion() } }),
+                            presenting: question.asking) { pending in
             Button("Open anyway", role: .destructive) {
-                let copy = asking?.copy
-                asking = nil
-                if let copy { open(copy) }
+                if let copy = question.openAnyway(pending) { open(copy) }
             }
             Button("Cancel", role: .cancel) {
-                dismissOpenQuestion()
+                if question.cancel(pending) { discardCopy(pending) }
             }
                 .keyboardShortcut(.defaultAction)
-        } message: {
-            Text(shown: asking?.verdict.holdsMessage ?? .empty)
+        } message: { pending in
+            Text(shown: pending.verdict.holdsMessage)
         }
+        .onAppear { question.appeared() }
         // Re-review minor: the copy is discarded whenever the question goes away unanswered (Cancel, Escape, the view leaving).
-        .onDisappear { dismissOpenQuestion() }
+        .onDisappear { discardCopy(question.disappeared()) }
     }
 
     /// The copy is made off the main actor; `NSWorkspace` is given the copy on it. The data home is the process's
@@ -87,19 +90,23 @@ struct FileCardView: View {
         Task { @MainActor in
             let checked = await handoffCheck(url)
             opening = false
-            switch checked.verdict {
-            case .clean: if let copy = checked.copy { open(copy) }
-            case .holds: asking = checked
+            // G re-review minor: a check completing after the card has gone discards its copy at once.
+            switch question.completed(checked) {
+            case .open(let copy): open(copy)
+            case .ask, .nothing: break
             case .refused(let why): refusal = why
+            case .discard(let gone): discardCopy(gone)
             }
         }
     }
 
     /// Re-review minor: the question went away unanswered (Cancel, Escape, the card leaving): its copy is discarded.
+    /// G re-review minor: the discard waits a turn, so an "Open anyway" SwiftUI runs after this setter still hands it over.
     private func dismissOpenQuestion() {
-        guard let pending = asking else { return }
-        asking = nil
-        discardCopy(pending)
+        guard let pending = question.dismissed() else { return }
+        Task { @MainActor in
+            if question.shouldDiscard(pending) { discardCopy(pending) }
+        }
     }
 
     /// The copy the check wrote (from the bytes it scanned) goes to the default app; the original never does.

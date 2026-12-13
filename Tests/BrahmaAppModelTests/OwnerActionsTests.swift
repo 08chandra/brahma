@@ -219,6 +219,20 @@ import GRDB
         if case .success(let read) = OpenInHandoff.readVetted(big, kinds: nil, cap: 4096) { #expect(read.data.count == 2048) } else {
             Issue.record("under the cap: read")
         }
+        // G re-review minor: `vet` (what disables Reveal up front) uses the check's limit, so a file the check would refuse
+        // is refused before the click, with the same reason.
+        #expect(OpenInHandoff.vet(big, kinds: nil, cap: 1024) == .tooLargeToCheck)
+        #expect(OpenInHandoff.vet(big, kinds: nil, cap: 4096) == nil)
+        let sparse = dir.appending(path: "sparse.png")
+        let fd = open(sparse.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        #expect(fd >= 0)
+        #expect(ftruncate(fd, off_t(OpenInHandoff.maxCheckedBytes) + 1) == 0)
+        close(fd)
+        #expect(OpenInHandoff.vet(sparse, kinds: nil) == .tooLargeToCheck, "disabled up front, not refused on click")
+        if case .failure(let why) = OpenInHandoff.readVetted(sparse, kinds: nil) { #expect(why == .tooLargeToCheck) } else {
+            Issue.record("the check refuses it too")
+        }
+        try FileManager.default.removeItem(at: sparse)
 
         let value = "abcdef" + "313131"
         let url = try #require(URL(string: "https://deploy.example.com/?t=\(value)"))

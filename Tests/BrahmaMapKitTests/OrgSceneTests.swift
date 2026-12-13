@@ -1109,6 +1109,29 @@ import AppKit
         #expect(scene.cardNode(victim.id) == nil, "gone at the token change, not after the 1.5 s fade")
         #expect(scene.builtGate.fingerprint == gate.fingerprint)
     }
+
+    /// G re-review minor: a hand-off particle in flight was labelled under the gate it spawned with; a new token re-gates its
+    /// label on the next frame (a value stored mid-flight withholds it; unread values hide it).
+    @Test func gateTokenChangeRegatesInFlightHandoffLabels() throws {
+        let c = OrgSceneTests.controller(40)
+        var gate = DisplayGate(knownValues: [])
+        c.gateLookup = { gate }
+        let scene = OrgScene(size: CGSize(width: 1600, height: 900))
+        scene.update(controller: c, events: [], now: 0)
+        let ids = c.model.tree.order.filter { $0 != "owner" && !$0.hasPrefix("vacancy:") }
+        let key = "BRH-Zq7Kp2Lm9Xw4"
+        scene.update(controller: c, events: [VisualEvent(id: 9, kind: .handoff, from: .agent(ids[1]), to: .agent(ids[5]),
+                                                         label: key, start: 0, duration: 1.4)], now: 0.1)
+        #expect(scene.particleHandoffLabel(9)?.text == key)
+        #expect(scene.particleLabel(9) != nil)
+        gate = DisplayGate(knownValues: [("K", "Zq7Kp2Lm9Xw4")])
+        scene.update(controller: c, events: [], now: 0.2)
+        #expect(scene.particleHandoffLabel(9)?.isWithheld == true, "re-gated mid-flight")
+        c.gateLookup = { DisplayGate.unread }
+        scene.update(controller: c, events: [], now: 0.3)
+        #expect(scene.particleHandoffLabel(9)?.text.contains("Zq7Kp2Lm9Xw4") != true)
+        #expect(scene.particleHandoffLabel(9)?.isWithheld != false, "unread values: withheld or hidden")
+    }
 }
 
 extension CGRect {
