@@ -1,10 +1,6 @@
 {
   "deprecatedOverload" : {
-    "Sources\/BrahmaApp\/Theme\/Components.swift" : 9,
-    "Sources\/BrahmaApp\/Theme\/Controls.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Handbook\/HandbookView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/FileBodyView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/WorkComponents.swift" : 1
+
   },
   "escape" : {
     "Sources\/BrahmaAppModel\/Preview\/AppModel+Artifacts.swift" : 2
@@ -108,12 +104,7 @@
     "Sources\/BrahmaApp\/Views\/Refs\/RefBodyView.swift" : 1
   },
   "themeString" : {
-    "Sources\/BrahmaApp\/Theme\/Components.swift" : 13,
-    "Sources\/BrahmaApp\/Theme\/Controls.swift" : 1,
-    "Sources\/BrahmaApp\/Theme\/Gated.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Handbook\/HandbookView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/FileBodyView.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/WorkComponents.swift" : 1
+
   },
   "titleInit" : {
     "Sources\/BrahmaApp\/Views\/BackupsView.swift" : 1,
@@ -141,10 +132,8 @@
     "Sources\/BrahmaApp\/Views\/Changes\/ChangesBoardView.swift" : 5,
     "Sources\/BrahmaApp\/Views\/Changes\/ChangesDiffView.swift" : 16,
     "Sources\/BrahmaApp\/Views\/Changes\/ComparePicker.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Changes\/ReviewPopover.swift" : 5,
     "Sources\/BrahmaApp\/Views\/CompanySettingsView.swift" : 12,
     "Sources\/BrahmaApp\/Views\/Composer.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/DeployCardView.swift" : 2,
     "Sources\/BrahmaApp\/Views\/DigestView.swift" : 2,
     "Sources\/BrahmaApp\/Views\/GrantsView.swift" : 1,
     "Sources\/BrahmaApp\/Views\/HumanTaskCardView.swift" : 4,
@@ -160,11 +149,10 @@
     "Sources\/BrahmaApp\/Views\/Preview\/ModelPreviewView.swift" : 1,
     "Sources\/BrahmaApp\/Views\/Preview\/PreviewPane.swift" : 1,
     "Sources\/BrahmaApp\/Views\/Preview\/TerminalPreviewView.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/Refs\/AttachmentCardView.swift" : 7,
     "Sources\/BrahmaApp\/Views\/Refs\/CodeView.swift" : 3,
     "Sources\/BrahmaApp\/Views\/Refs\/DiffView.swift" : 5,
     "Sources\/BrahmaApp\/Views\/Refs\/FileRequestCardView.swift" : 4,
-    "Sources\/BrahmaApp\/Views\/Refs\/RefBodyView.swift" : 4,
+    "Sources\/BrahmaApp\/Views\/Refs\/RefBodyView.swift" : 2,
     "Sources\/BrahmaApp\/Views\/Refs\/RefContextMenu.swift" : 2,
     "Sources\/BrahmaApp\/Views\/Refs\/RefStyle.swift" : 4,
     "Sources\/BrahmaApp\/Views\/Refs\/RequestFileSheet.swift" : 3,

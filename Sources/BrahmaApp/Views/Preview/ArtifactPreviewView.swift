@@ -125,8 +125,8 @@ struct ArtifactPreviewView: View {
     private func headerRow(compact: Bool) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             picker(compact: compact)
-            StatusChip(label: artifact.kind.rawValue, color: BrahmaTheme.text2)
-            StatusChip(label: provenanceChip, color: artifact.provenance == .owner ? BrahmaTheme.accent : BrahmaTheme.text1)
+            StatusChip(themeLabel: ThemeText(engine: "\(EngineToken.artifactKind(artifact.kind))"), color: BrahmaTheme.text2)
+            StatusChip(label: model.displayGate(for: artifact.companyId).line(provenanceChip), color: artifact.provenance == .owner ? BrahmaTheme.accent : BrahmaTheme.text1)
             if let notice = model.artifactNotice {
                 WarningChip(label: "ARTIFACT DELETED")
                 if !compact {
@@ -160,7 +160,7 @@ struct ArtifactPreviewView: View {
     @ViewBuilder private func scriptsToggle(compact: Bool) -> some View {
         let on = model.artifactScriptsEnabled(artifact)
         if !compact {
-            StatusChip(label: on ? ArtifactScripts.onChip : ArtifactScripts.offChip, color: on ? BrahmaTheme.warning : BrahmaTheme.text2)
+            StatusChip(label: on ? ArtifactScripts.shownOnChip : ArtifactScripts.shownOffChip, color: on ? BrahmaTheme.warning : BrahmaTheme.text2)
         }
         let title = on ? ArtifactScripts.shownDisableTitle : ArtifactScripts.shownEnableTitle
         Button { model.setArtifactScripts(!on, artifact: artifact) } label: {

@@ -29,7 +29,7 @@ struct DiffView: View {
             header
             Hairline()
             if diff.files.isEmpty {
-                MonoEmptyState("No changes", detail: diff.truncated ? "The diff was cut at \(DiffModel.defaultMaxLines) lines." : nil)
+                MonoEmptyState("No changes", detail: diff.truncated ? Shown.engine("The diff was cut at \(DiffModel.defaultMaxLines) lines.") : nil)
             } else {
                 HStack(spacing: 0) {
                     fileList.frame(width: 170)

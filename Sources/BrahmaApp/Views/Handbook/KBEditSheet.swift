@@ -12,8 +12,9 @@ struct KBEditSheet: View {
     let close: () -> Void
     @State private var text: String
     @State private var saving = false
-    /// Plan G10: the page opened redacted (it held a stored value): the notice line shows.
-    private let redacted: Bool
+    /// Plan G10: the page opened redacted (it held a stored value): the notice line shows. Fix round 1 (minor): by the gate
+    /// (`RedactedDraft.heldValue`), not by placeholders the engine wrote at write time.
+    @State private var redacted: Bool
 
     /// Plan G10 (D6): `initial` is `HandbookModel.editDraft`: the page, or the page with each stored value as
     /// `[redacted NAME]`. The stored value never enters this view's state.
@@ -22,7 +23,7 @@ struct KBEditSheet: View {
         self.path = path
         self.baseRevision = baseRevision
         self.close = close
-        self.redacted = !initial.placeholders.isEmpty
+        _redacted = State(initialValue: initial.heldValue)
         _text = State(initialValue: initial.text)
     }
 
@@ -96,5 +97,15 @@ struct KBEditSheet: View {
         .frame(width: 720, height: 520)
         .background(BrahmaTheme.bg1)
         .onAppear { handbook.dismissError() }
+        // Fix round 1 (MUST 2): a value stored while the editor is open: the text is redacted again through the new gate, or
+        // the editor closes when it can't be.
+        .onChange(of: handbook.gateToken) { _, _ in
+            if let draft = handbook.redraft(text) {
+                if draft.text != text { text = draft.text }
+                if draft.heldValue { redacted = true }
+            } else {
+                close()
+            }
+        }
     }
 }

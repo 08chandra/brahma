@@ -175,7 +175,7 @@ struct ShareRefSheet: View {
             if !isQuote {
                 HStack(spacing: BrahmaTheme.spaceXS) {
                     ForEach(Array(share.refs.enumerated()), id: \.offset) { _, ref in
-                        MonoChip(text: OpenedRef.kindChip(for: ref), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                        MonoChip(text: ref.kind.shownChip, color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
                     }
                 }
             }

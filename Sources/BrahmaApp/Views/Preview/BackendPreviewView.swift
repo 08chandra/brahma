@@ -40,10 +40,10 @@ struct BackendPreviewView: View {
 
     // MARK: Sections
 
-    private func sectionHeader<A: View>(_ title: String, count: Int?, @ViewBuilder accessory: () -> A) -> some View {
+    private func sectionHeader<A: View>(_ title: StaticString, count: Int?, @ViewBuilder accessory: () -> A) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             CapsLabel(title, color: BrahmaTheme.text1)
-            if let count { MonoChip(text: "\(count)", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4) }
+            if let count { MonoChip(text: Shown.engine("\(count)"), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4) }
             Spacer(minLength: 0)
             accessory()
         }

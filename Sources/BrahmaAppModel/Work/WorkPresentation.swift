@@ -198,6 +198,19 @@ public enum HoldText {
         }
     }
 
+    /// G10–G12a fix round 1 (MUST 1): the banner as drawn. The engine's sentences are `Shown.engine`; one with a detail is
+    /// gated through `gate` and, when the gate can't pass it (values unread, or it holds one), drawn without the detail.
+    public static func shownBanner(_ hold: EngineHold, gate: DisplayGate) -> Shown {
+        switch hold.reason {
+        case .network: .engine("Offline — Brahma paused all agents and will resume when the connection returns.")
+        case .account: .engine("Claude Code is logged out or the plan changed. Log in with claude in Terminal, then press Retry.")
+        case .cli, .disk:
+            gate.isRead && !gate.holds(banner(hold)) ? gate.show(banner(hold))
+                : hold.reason == .cli ? .engine("Claude Code changed. Brahma is checking it before scheduling again.")
+                : .engine("Disk space is low. Brahma resumes at 6 GB free.")
+        }
+    }
+
     /// Only an account or CLI hold has something to retry.
     public static func canRetry(_ hold: EngineHold) -> Bool { hold.reason == .account || hold.reason == .cli }
 }

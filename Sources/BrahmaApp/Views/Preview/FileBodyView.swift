@@ -106,6 +106,16 @@ struct FileBodyView: View {
 // MARK: - Loading
 
 /// What a file renderer has: nothing yet, its parsed content, or why not (`CAN'T SHOW THIS FILE` with the reason).
+/// Plan G12a: a `FileLoad.failed` as drawn: the engine's words (a detail can quote a path or a tool's message) through the
+/// company's gate (from the window's root).
+struct GatedFileLoadFailure: View {
+    let title: String
+    let detail: String?
+    @Environment(\.displayGate) private var gate
+
+    var body: some View { FileLoadFailure(title: gate.line(title), detail: detail.map { gate.line($0, max: 400) }) }
+}
+
 enum FileLoad<T> {
     case ready(T)
     case failed(title: String, detail: String?)
@@ -159,9 +169,6 @@ struct FileLoadFailure: View {
 
     init(title: Shown, detail: Shown?) { self.title = .shown(title); self.detail = detail.map { .shown($0) } }
 
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(title: String, detail: String?) { self.title = .raw(title); self.detail = detail.map { .raw($0) } }
-
     var body: some View { MonoEmptyState(themeTitle: title, detail: detail) }
 }
 
@@ -184,6 +191,8 @@ enum ByteCount {
 /// WebRTC is always off (`WebRTCGuard`); when it cannot be turned off an HTML page runs without scripts and the body says so
 /// (`ArtifactScripts.webRTCNotice`). A change of `javaScript` makes a new web view (WebKit reads it only when the view is made).
 private struct ArtifactWebView: View {
+    /// Plan G12a: the company's gate (from the window's root), for the engine's refusal.
+    @Environment(\.displayGate) private var gate
     let entry: URL
     let root: URL
     let kind: ArtifactKind
@@ -204,13 +213,13 @@ private struct ArtifactWebView: View {
             case nil:
                 Color.clear
             case .failed(let message)?:
-                MonoEmptyState("PREVIEW NOT SHOWN", detail: message)
+                MonoEmptyState("PREVIEW NOT SHOWN", detail: gate.line(message, max: 400))
             case .ready(let list)?:
                 ArtifactFileWebView(entry: entry, root: root, javaScript: javaScript, rules: list)
                     .id(javaScript)
                 if let webRTCSwitch, let notice = ArtifactScripts.webRTCNotice(kind: kind, webRTCOff: webRTCSwitch) {
                     VStack {
-                        StatusChip(label: notice, color: BrahmaTheme.warning)
+                        StatusChip(label: gate.line(notice.uppercased(), max: 400), color: BrahmaTheme.warning)
                             .padding(BrahmaTheme.spaceS)
                         Spacer(minLength: 0)
                     }
@@ -328,7 +337,7 @@ private struct MarkdownFileView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let document)?:
                 ScrollView {
                     Text(document)
@@ -380,7 +389,7 @@ private struct CSVFileView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let table)?:
                 grid(table)
             }
@@ -446,8 +455,8 @@ private struct CSVFileView: View {
             }
             Hairline()
             HStack(spacing: BrahmaTheme.spaceS) {
-                MonoChip(text: "\(table.rows.count) ROWS", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
-                MonoChip(text: "\(columns) COLS", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: Shown.engine("\(table.rows.count) ROWS"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: Shown.engine("\(columns) COLS"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                 if table.truncated { StatusChip(label: "Truncated", color: BrahmaTheme.warning) }
                 Spacer(minLength: 0)
             }
@@ -478,7 +487,7 @@ private struct TextFileView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let text)?:
                 VStack(spacing: 0) {
                     ScrollView {
@@ -498,7 +507,7 @@ private struct TextFileView: View {
                     if text.omitted > 0 {
                         Hairline()
                         HStack {
-                            MonoChip(text: "+\(text.omitted) MORE LINES", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                            MonoChip(text: Shown.engine("+\(text.omitted) MORE LINES"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, BrahmaTheme.spaceS)

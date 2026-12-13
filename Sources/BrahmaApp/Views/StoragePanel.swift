@@ -11,7 +11,7 @@ struct StoragePanel: View {
     let gate: DisplayGate
 
     var body: some View {
-        Panel(title: StorageModel.title, accessory: {
+        Panel(title: StorageModel.shownTitle, accessory: {
             HStack(spacing: BrahmaTheme.spaceS) {
                 if storage.isMeasuring {
                     CapsLabel("Measuring…")
@@ -34,7 +34,7 @@ struct StoragePanel: View {
                     Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BrahmaTheme.spaceL, verticalSpacing: 6) {
                         ForEach(storage.rows) { row in
                             GridRow {
-                                CapsLabel(row.label).gridColumnAlignment(.leading)
+                                CapsLabel(gate.line(row.label.uppercased())).gridColumnAlignment(.leading)
                                 Text(verbatim: row.value)
                                     .font(BrahmaTheme.mono)
                                     .foregroundStyle(row.warning ? BrahmaTheme.warning : (row.label == "TOTAL" ? BrahmaTheme.text0 : BrahmaTheme.text1))

@@ -49,7 +49,7 @@ struct AgentsView: View {
         .padding(BrahmaTheme.spaceS)
     }
 
-    private func header(_ title: String, _ key: SortKey) -> some View {
+    private func header(_ title: StaticString, _ key: SortKey) -> some View {
         ColumnHeader(title, sorted: sortKey == key ? ascending : nil) {
             if sortKey == key { ascending.toggle() } else { sortKey = key; ascending = true }
         }

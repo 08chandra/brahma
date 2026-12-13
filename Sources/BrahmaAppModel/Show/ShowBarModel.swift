@@ -4,7 +4,8 @@ import BrahmaCore
 
 /// One row of the Show dropdown: a group header, the fact answer, a hit, "See all <n> message results", or the ASK row (always last).
 public enum ShowRow: Equatable, Sendable {
-    case header(String)
+    /// Plan G12a: the group, drawn as its engine title (`ShowGroup.shownTitle`).
+    case header(ShowGroup)
     case answer(FactAnswer)
     case hit(ShowHit)
     case seeAll(Int)
@@ -342,12 +343,12 @@ public final class ShowBarModel {
         let top = Array(r.hits.filter { $0.group == .top }.prefix(ShowResolver.groupLimit))
         func addTop() {
             guard !top.isEmpty else { return }
-            rows.append(.header(groupTitle(.top)))
+            rows.append(.header(.top))
             rows += top.map(ShowRow.hit)
         }
         func addAnswer() {
             guard let a = r.answer else { return }
-            rows.append(.header(groupTitle(.answer)))
+            rows.append(.header(.answer))
             rows.append(.answer(a))
         }
         if r.intent == .fact { addAnswer(); addTop() } else { addTop(); addAnswer() }
@@ -356,7 +357,7 @@ public final class ShowBarModel {
             let hits = Array(r.hits.filter { $0.group == g }.prefix(ShowResolver.groupLimit))
             guard !hits.isEmpty else { continue }
             if g == .messages { shownMessages = hits.count }
-            rows.append(.header(groupTitle(g)))
+            rows.append(.header(g))
             rows += hits.map(ShowRow.hit)
         }
         if let total = r.groupTotals[.messages], total > shownMessages { rows.append(.seeAll(total)) }

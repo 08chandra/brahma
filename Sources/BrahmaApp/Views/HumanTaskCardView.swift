@@ -132,7 +132,7 @@ struct HumanTaskCardView: View {
             ForEach(Array(card.fields.enumerated()), id: \.offset) { _, field in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: BrahmaTheme.spaceXS) {
-                        CapsLabel(field.label + (field.required ? "" : " (optional)"))
+                        CapsLabel(gate.line((field.label + (field.required ? "" : " (optional)")).uppercased()))
                         if let prefix = field.prefix {
                             Text(verbatim: "· starts with " + prefix).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                         }
@@ -167,7 +167,7 @@ struct HumanTaskCardView: View {
 
     private var declinePopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel("Can't do \(card.ref)")
+            CapsLabel(gate.line("CAN'T DO " + card.ref))
             Text(verbatim: "The requester is told the task was declined, with your note.")
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).fixedSize(horizontal: false, vertical: true)
             TextField("Why", text: $declineNote, prompt: Text(verbatim: "Note (required)")).brahmaField()

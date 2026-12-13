@@ -36,8 +36,8 @@ struct AccessCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                CapsLabel("Access request · \(card.ref)", font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
-                StatusChip(label: card.riskLabel, color: riskColor)
+                CapsLabel(model.companyGate.line("ACCESS REQUEST · " + card.ref), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
+                StatusChip(label: model.companyGate.line(card.riskLabel.uppercased()), color: riskColor)
                 if card.isWildcard { WarningChip(label: "Wildcard: every subdomain") }
                 Spacer(minLength: 0)
             }
@@ -91,16 +91,17 @@ struct AccessCardView: View {
     }
 
     private var rows: [KeyValueRow] {
-        var rows = [KeyValueRow(label: "Kind", value: card.kind.rawValue, mono: true),
-                    KeyValueRow(label: "Value", value: card.value, mono: true),
-                    KeyValueRow(label: "Requested by", value: card.requester, mono: true)]
-        if let item = card.itemKey { rows.append(KeyValueRow(label: "Item", value: item, mono: true)) }
+        let gate = model.companyGate
+        var rows = [KeyValueRow(label: "Kind", value: gate.line(card.kind.rawValue), mono: true),
+                    KeyValueRow(label: "Value", value: gate.line(card.value), mono: true),
+                    KeyValueRow(label: "Requested by", value: gate.line(card.requester), mono: true)]
+        if let item = card.itemKey { rows.append(KeyValueRow(label: "Item", value: gate.line(item), mono: true)) }
         return rows
     }
 
     private var denyPopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel("Deny \(card.ref)")
+            CapsLabel(model.companyGate.line("DENY " + card.ref))
             Text(verbatim: "The agent reads your reason and keeps working without the access.")
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).fixedSize(horizontal: false, vertical: true)
             TextField("Why", text: $reason, prompt: Text(verbatim: "Reason (required)")).brahmaField()
@@ -141,8 +142,8 @@ struct SecretRequestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                CapsLabel("Secret request · \(row.ref)", font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
-                StatusChip(label: row.riskLabel, color: riskColor)
+                CapsLabel(model.companyGate.line("SECRET REQUEST · " + row.ref), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
+                StatusChip(label: model.companyGate.line(row.riskLabel.uppercased()), color: riskColor)
                 WarningChip(label: "reserved")
                 Spacer(minLength: 0)
             }
@@ -197,7 +198,7 @@ struct SecretRequestCard: View {
 
     private var denyPopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel("Deny \(row.ref)")
+            CapsLabel(model.companyGate.line("DENY " + row.ref))
             TextField("Why", text: $reason, prompt: Text(verbatim: "Reason (required)")).brahmaField()
             HStack {
                 Spacer()

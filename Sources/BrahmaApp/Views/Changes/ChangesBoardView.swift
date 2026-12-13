@@ -41,7 +41,7 @@ struct ChangesBoardView: View {
     var body: some View {
         Panel(title: "Changes", padded: false, accessory: {
             if !changes.rows.isEmpty {
-                MonoChip(text: "\(changes.rows.count) \(changes.rows.count == 1 ? "WORKTREE" : "WORKTREES")", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                MonoChip(text: changes.rows.count == 1 ? Shown.engine("1 WORKTREE") : Shown.engine("\(changes.rows.count) WORKTREES"), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
             }
         }, content: {
             if changes.rows.isEmpty {
@@ -141,7 +141,7 @@ struct ChangesBoardView: View {
                     .padding(.leading, 6)
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    StatusChip(label: Self.check(row.check), color: RefStyle.tone(row.checkTone), pulse: row.checkTone == .busy).fixedSize()
+                    StatusChip(label: gate.line(Self.check(row.check).uppercased()), color: RefStyle.tone(row.checkTone), pulse: row.checkTone == .busy).fixedSize()
                 }
                 .frame(width: Self.columns.check)
             }

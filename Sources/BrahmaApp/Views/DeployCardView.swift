@@ -13,30 +13,32 @@ struct DeployCardView: View {
     @State private var showReject = false
     @State private var busy = false
 
+    /// Plan G12a: the card's text through the company's observed gate.
+    private var gate: DisplayGate { model.companyGate }
     private var mainRed: Bool { card.mainHealth.tone == .bad }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: "DEPLOY · " + card.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: gate.line("DEPLOY · " + card.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 DangerChip(label: "High risk · reserved")
                 Spacer(minLength: 0)
             }
             GatedText(model.displayGate(for: model.selectedCompanyId).line(card.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             KeyValueGrid(rows: [
-                KeyValueRow(label: "Version", value: card.version, mono: true),
-                KeyValueRow(label: "Commit", value: card.commit, mono: true),
-                KeyValueRow(label: "Provider", value: card.provider),
-                KeyValueRow(label: "Proposed by", value: card.proposer, mono: true),
+                KeyValueRow(label: "Version", value: gate.line(card.version), mono: true),
+                KeyValueRow(label: "Commit", value: gate.line(card.commit), mono: true),
+                KeyValueRow(label: "Provider", value: gate.line(card.provider)),
+                KeyValueRow(label: "Proposed by", value: gate.line(card.proposer), mono: true),
             ])
             HStack(spacing: BrahmaTheme.spaceS) {
                 CapsLabel("Main")
-                StatusChip(label: card.mainHealth.title, color: PreviewPane<EmptyView>.toneColor(card.mainHealth.tone),
+                StatusChip(label: model.companyGate.line(card.mainHealth.title.uppercased()), color: PreviewPane<EmptyView>.toneColor(card.mainHealth.tone),
                            pulse: card.mainHealth.tone == .busy)
             }
             CapsLabel("Commands")
-            MonoBlock(text: card.commands, maxHeight: 180)
-            Text(verbatim: "Smoke: " + card.smokeLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+            MonoBlock(text: model.companyGate.show(card.commands), maxHeight: 180)
+            Text(shown: gate.line("Smoke: " + card.smokeLine)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             if readOnly {
                 HiddenDetailsNotice(model: model, askId: card.askId, ref: card.ref, kind: .deploy)
             } else {
@@ -64,7 +66,7 @@ struct DeployCardView: View {
 
     private var rejectPopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel("Reject \(card.ref)")
+            CapsLabel(model.companyGate.line("REJECT " + card.ref))
             TextField("Why", text: $note, prompt: Text(verbatim: "Note for DevOps (optional)"), axis: .vertical).lineLimit(1...4).brahmaField()
             HStack {
                 Spacer()

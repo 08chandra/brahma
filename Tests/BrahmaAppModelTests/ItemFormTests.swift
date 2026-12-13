@@ -24,7 +24,7 @@ import Foundation
         for field in [form.title, form.description, form.acceptanceCriteria, form.checkCommand, form.touchPaths] {
             #expect(!field.contains(value) && !field.contains(split))
         }
-        #expect(form.placeholdersLeft == ["[redacted stored secret STRIPE_TEST_KEY]"])
+        #expect(form.placeholdersLeft(opened: form) == ["[redacted stored secret STRIPE_TEST_KEY]"])
 
         // Saving with the placeholder left is refused with the exact text; nothing is written.
         await w.model.refreshDisplayGates(force: true)

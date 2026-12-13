@@ -21,7 +21,7 @@ struct TerminalPreviewView: View {
                     .foregroundStyle(BrahmaTheme.text2)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                MonoChip(text: "\(spans?.count ?? lines.count)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: Shown.engine("\(spans?.count ?? lines.count)"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                     .help("Lines of output kept")
             }
             .padding(.horizontal, BrahmaTheme.spaceS)
@@ -61,7 +61,7 @@ struct AnsiLinesView: View {
             case nil:
                 Color.clear
             case .timedOut?:
-                MonoEmptyState(PreviewBodies.cantShowTitle, detail: PreviewBodies.tookTooLong)
+                MonoEmptyState(PreviewBodies.shownCantShowTitle, detail: PreviewBodies.shownTookTooLong)
             case .lines(let rows)? where rows.isEmpty:
                 MonoEmptyState(themeTitle: ThemeText(emptyTitle))
             case .lines? where LineGate.isWithheldWhole(lines):

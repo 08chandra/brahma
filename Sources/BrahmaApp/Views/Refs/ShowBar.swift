@@ -49,7 +49,7 @@ struct ShowQueryField: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(BrahmaTheme.text2)
             if bar.isOpen, bar.presentation == presentation, bar.kind == .explain, let ref = bar.attachedRef {
-                MonoChip(text: "EXPLAIN · " + OpenedRef.kindChip(for: ref), color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15))
+                MonoChip(text: model.companyGate.line("EXPLAIN · " + OpenedRef.kindChip(for: ref)), color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15))
             }
             TextField(text: $text, prompt: Text(verbatim: Self.placeholder).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)) {
                 Text("Search or ask")
@@ -168,8 +168,8 @@ struct ShowResultsList: View {
     @ViewBuilder private func rowView(_ row: ShowRow, index i: Int) -> some View {
         let selected = i == bar.selection
         switch row {
-        case .header(let title):
-            CapsLabel(title)
+        case .header(let group):
+            CapsLabel(group.shownTitle)
                 .padding(.horizontal, BrahmaTheme.spaceS)
                 .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                 .background(BrahmaTheme.bg3)
@@ -272,7 +272,7 @@ struct OpenedStrip: View {
                     .frame(maxWidth: 260, alignment: .leading)
                     .help("Show the opened ref")
                     if model.autoOpenBadge > 0 {
-                        MonoChip(text: "\(model.autoOpenBadge) NEW", color: .white, fill: BrahmaTheme.accent)
+                        MonoChip(text: Shown.engine("\(model.autoOpenBadge) NEW"), color: .white, fill: BrahmaTheme.accent)
                             .help("Answers opened in the background")
                     }
                 }

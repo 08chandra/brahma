@@ -39,7 +39,7 @@ struct DetailView: View {
                 case .inboxGrants:
                     GrantsView(model: model)
                 case .inboxDigest:
-                    DigestView(model: model.digest)
+                    DigestView(model: model.digest, gate: model.companyGate)
                 case .settingsBackups:
                     BackupsView(model: model.backups, gate: model.appWideGate)
                 case .releases:

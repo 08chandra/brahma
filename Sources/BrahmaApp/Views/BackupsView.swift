@@ -35,7 +35,7 @@ struct BackupsView: View {
         }, content: {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                 KeyValueGrid(rows: model.statusLines.map {
-                    KeyValueRow(label: $0.label, value: $0.value, mono: true,
+                    KeyValueRow(label: gate.line($0.label.uppercased()), value: gate.line($0.value), mono: true,
                                 valueColor: $0.value == "never" ? BrahmaTheme.text2 : BrahmaTheme.text0)
                 })
                 if let message = model.shownMessage(gate: gate), model.shownError(gate: gate) == nil {
@@ -55,7 +55,7 @@ struct BackupsView: View {
 
     private var targetsPanel: some View {
         Panel(title: "Off-machine targets", padded: false, accessory: {
-            MonoChip(text: "\(model.targets.count)", color: BrahmaTheme.text1)
+            MonoChip(text: Shown.engine("\(model.targets.count)"), color: BrahmaTheme.text1)
         }, content: {
             VStack(alignment: .leading, spacing: 0) {
                 if model.targets.isEmpty {
@@ -121,7 +121,7 @@ struct BackupsView: View {
                     Text(verbatim: note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                 }
                 if model.walEnabled, let current = model.walReplica {
-                    KeyValueGrid(rows: [KeyValueRow(label: "Replica", value: current, mono: true)])
+                    KeyValueGrid(rows: [KeyValueRow(label: "Replica", value: gate.line(current), mono: true)])
                 } else {
                     TextField("Replica folder or URL (s3://bucket/path)", text: $replica).brahmaField()
                         .disabled(model.walToggleDisabled)

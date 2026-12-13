@@ -240,7 +240,7 @@ public enum ShownRows {
 
     /// A backend smoke request as the pane draws it (H2): method, path and error gated as lines.
     static func smoke(_ r: SmokeRow, gate: DisplayGate) -> ShownSmokeRow {
-        ShownSmokeRow(method: gate.line(r.method, max: 16), path: gate.line(r.path, max: 400), statusTitle: r.statusTitle,
+        ShownSmokeRow(method: gate.line(r.method, max: 16), path: gate.line(r.path, max: 400), statusTitle: gate.line(r.statusTitle, max: 8),
                       millis: r.millis, ok: r.ok, error: r.error.flatMap { $0.isEmpty ? nil : gate.line($0, max: 400) })
     }
 
@@ -469,8 +469,8 @@ public struct ShownGrantRow: Equatable, Identifiable, Sendable {
 public struct ShownSmokeRow: Equatable, Sendable {
     public var method: Shown
     public var path: Shown
-    /// The HTTP status, or "—" (engine-written).
-    public var statusTitle: String
+    /// The HTTP status, or "—" (engine-written), as drawn.
+    public var statusTitle: Shown
     public var millis: Int
     public var ok: Bool
     public var error: Shown?

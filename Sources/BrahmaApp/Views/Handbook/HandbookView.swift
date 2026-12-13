@@ -246,9 +246,6 @@ struct ErrorStrip: View {
 
     init(text: StaticString, dismiss: @escaping () -> Void) { self.text = ThemeText(text); self.dismiss = dismiss }
 
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(text: String, dismiss: @escaping () -> Void) { self.text = .raw(text); self.dismiss = dismiss }
-
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             Image(systemName: "exclamationmark.triangle").font(.system(size: 10)).foregroundStyle(BrahmaTheme.danger)

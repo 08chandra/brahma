@@ -11,6 +11,8 @@ import BrahmaAppModel
 /// CSP), and WebRTC is off (`WebRTCGuard`, final review I1: STUN/TURN never passes either); when any of those can't be
 /// prepared, no web view is made (fail closed).
 struct WebPreviewView: View {
+    /// Plan G12a: the company's gate (from the window's root), for the engine's refusals (they can quote a path).
+    @Environment(\.displayGate) private var gate
     let url: URL
     let origin: URL
     var path = "/"
@@ -43,12 +45,12 @@ struct WebPreviewView: View {
                 BrahmaTheme.bg0
                 switch target {
                 case .failure(let e):
-                    MonoEmptyState("INVALID PREVIEW PATH", detail: e.message)
+                    MonoEmptyState("INVALID PREVIEW PATH", detail: gate.line(e.message, max: 400))
                 case .success(let load):
                     guarded(load)
                 }
                 if let blockedHost {
-                    StatusChip(label: "BLOCKED NAVIGATION TO " + blockedHost, color: BrahmaTheme.warning)
+                    StatusChip(label: gate.line("BLOCKED NAVIGATION TO " + blockedHost.uppercased()), color: BrahmaTheme.warning)
                         .padding(BrahmaTheme.spaceS)
                         .transition(.opacity)
                         .task(id: blockedHost) {
@@ -71,7 +73,7 @@ struct WebPreviewView: View {
             case .ready(let rules, let csp)?:
                 if let loadOrigin { viewportBody(load, origin: loadOrigin, rules: rules, csp: csp).id(key) }
             case .failed(let message)?:
-                MonoEmptyState("PREVIEW NOT SHOWN", detail: message)
+                MonoEmptyState("PREVIEW NOT SHOWN", detail: gate.line(message, max: 400))
             case nil:
                 Color.clear
             }

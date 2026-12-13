@@ -19,7 +19,61 @@ public enum EngineLabels {
     public static let stopButton: Shown = .engine("STOP EVERYTHING")
     public static let fullWarning: Shown = .engine("Full lets agents do anything your account can, including installing software and reading your files.")
     public static let testKeyCaption: Shown = .engine("Test keys are given to agents as environment variables. Other keys stay with the engine.")
+    /// G10–G12a fix round 1 (MUST 1): the banners drawn while values can't be read.
+    public static let valuesUnreadBanner: Shown = .engine("Stored values can't be read — company text is hidden until they can.")
+    public static let noSecretStoreBanner: Shown = .engine("Brahma can't read its secrets: no secret store is available in this app.")
+    public static let secretsHeldBanner: Shown = .engine("Brahma can't read some of its secrets; agents are paused. Run `brahma secret load` or press Load secrets in the app.")
+    public static let sandboxBanner: Shown = .engine("Sandbox check failed or pending — see Inbox")
     public static let fullAccessLabel: Shown = .engine("Full access: Full lets agents do anything your account can, including installing software and reading your files.")
+}
+
+/// Plan G12a: a ref kind's chip (`OpenedRef.kindChip`: the kind, upper case), as drawn.
+extension WorkRefKind {
+    public var shownChip: Shown {
+        switch self {
+        case .file: .engine("FILE")
+        case .diff: .engine("DIFF")
+        case .commit: .engine("COMMIT")
+        case .item: .engine("ITEM")
+        case .ask: .engine("ASK")
+        case .kb: .engine("KB")
+        case .memory: .engine("MEMORY")
+        case .artifact: .engine("ARTIFACT")
+        case .resource: .engine("RESOURCE")
+        case .preview: .engine("PREVIEW")
+        case .run: .engine("RUN")
+        case .release: .engine("RELEASE")
+        case .message: .engine("MESSAGE")
+        case .thread: .engine("THREAD")
+        case .agent: .engine("AGENT")
+        case .channel: .engine("CHANNEL")
+        case .sprint: .engine("SPRINT")
+        case .fact: .engine("FACT")
+        }
+    }
+}
+
+/// Plan G12a: a Show group's header (`ShowBarModel.groupTitle`), as drawn.
+extension ShowGroup {
+    public var shownTitle: Shown {
+        switch self {
+        case .top: .engine("TOP HIT")
+        case .answer: .engine("ANSWER")
+        case .items: .engine("ITEMS")
+        case .asks: .engine("ASKS")
+        case .files: .engine("FILES")
+        case .commits: .engine("COMMITS")
+        case .artifactsResources: .engine("ARTIFACTS & RESOURCES")
+        case .handbook: .engine("HANDBOOK")
+        case .memory: .engine("MEMORY")
+        case .messages: .engine("MESSAGES")
+        case .people: .engine("PEOPLE")
+        case .releases: .engine("RELEASES")
+        case .sprints: .engine("SPRINTS")
+        case .activity: .engine("ACTIVITY")
+        case .previews: .engine("PREVIEWS")
+        }
+    }
 }
 
 extension AutonomyPreset {

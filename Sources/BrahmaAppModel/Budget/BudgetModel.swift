@@ -7,6 +7,8 @@ import BrahmaCore
 @MainActor
 public struct BudgetModel {
     public nonisolated static let panels = ["WEEKLY", "BY MODE", "STORAGE"]
+    /// Plan G12a: as drawn.
+    public nonisolated static let shownPanels: [Shown] = [.engine("WEEKLY"), .engine("BY MODE"), .engine("STORAGE")]
     public nonisolated static let noSpend = "No spend recorded this week."
     /// WEEKLY before the week has a pace (no calibration yet).
     public nonisolated static let noPace = "No weekly pace yet."

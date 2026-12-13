@@ -17,6 +17,8 @@ public struct StorageRow: Equatable, Sendable, Identifiable {
 @MainActor @Observable
 public final class StorageModel {
     public nonisolated static let title = "STORAGE"
+    /// Plan G12a: as drawn.
+    public nonisolated static let shownTitle: Shown = .engine("STORAGE")
     public nonisolated static let footer =
         "HOT TIER: everything. Brahma keeps all records; nothing is deleted automatically. A warm archive tier comes later."
     /// FREE DISK below this is shown in `warning`.

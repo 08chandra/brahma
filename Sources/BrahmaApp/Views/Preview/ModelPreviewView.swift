@@ -22,7 +22,7 @@ struct ModelPreviewView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(let mesh)?:
                 VStack(spacing: 0) {
                     ModelSceneView(mesh: mesh)
@@ -31,8 +31,8 @@ struct ModelPreviewView: View {
                         .accessibilityLabel("3D model preview")
                     Hairline()
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        MonoChip(text: "\(mesh.positions.count / 3) VERTICES", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
-                        MonoChip(text: "\(mesh.indices.count / 3) TRIANGLES", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                        MonoChip(text: Shown.engine("\(mesh.positions.count / 3) VERTICES"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                        MonoChip(text: Shown.engine("\(mesh.indices.count / 3) TRIANGLES"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                         Text(verbatim: FileBody.gltfNote)
                             .font(BrahmaTheme.monoTiny)
                             .foregroundStyle(BrahmaTheme.text2)

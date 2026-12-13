@@ -124,7 +124,7 @@ struct RefHeaderView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                if let opened { MonoChip(text: opened.kindChip, color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15)) }
+                if let opened { MonoChip(text: opened.ref.kind.shownChip, color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15)) }
                 Text(shown: model.companyGate.line(header.title, max: 4000))
                     .font(BrahmaTheme.bodyStrong)
                     .foregroundStyle(BrahmaTheme.text0)
@@ -380,16 +380,16 @@ private struct KBRefBody: View {
         VStack(spacing: 0) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 if revisions.isEmpty {
-                    MonoChip(text: "REV \(revision)", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                    MonoChip(text: model.companyGate.line("REV " + revision), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
                 } else {
                     Menu {
                         ForEach(revisions) { r in
                             Button { pick(r.number, current: current) } label: {
-                                Text(verbatim: r.label + (r.number == shownNumber ? "  \u{2713}" : ""))
+                                Text(shown: model.companyGate.line(r.label + (r.number == shownNumber ? "  \u{2713}" : "")))
                             }
                         }
                     } label: {
-                        Text(verbatim: "REV \(shownNumber.map(String.init) ?? revision) of \(revision)").font(BrahmaTheme.monoSmall)
+                        Text(shown: model.companyGate.line("REV \(shownNumber.map(String.init) ?? revision) of \(revision)")).font(BrahmaTheme.monoSmall)
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -397,7 +397,7 @@ private struct KBRefBody: View {
                     .accessibilityLabel("Revision")
                 }
                 if picked != nil {
-                    StatusChip(label: "Old revision · current \(revision)", color: BrahmaTheme.text1).fixedSize()
+                    StatusChip(label: model.companyGate.line("OLD REVISION · CURRENT " + revision), color: BrahmaTheme.text1).fixedSize()
                 }
                 if refused { WarningChip(label: "That revision can't be shown") }
                 Spacer()
@@ -446,7 +446,8 @@ private struct PreviewRefBody: View {
             WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: model.companyGate.line(builtBy, max: 200),
                            reloadKey: model.snapshot.preview.states[surfaceId]?.commit ?? "")
         case .status(let title, let detail, _):
-            MonoEmptyState(title, detail: detail)
+            // Upper-cased before the gate (the component upper-cases engine literals only).
+            MonoEmptyState(model.companyGate.line(title.uppercased()), detail: detail.map { model.companyGate.line($0, max: 400) })
         default:
             MonoEmptyState("PREVIEW NOT RUNNING", detail: "Start the preview to see this page.")
         }
@@ -563,12 +564,14 @@ struct RefFooterView: View {
 /// An item diff's MergeRow chips (its check, its merge request, where it stands), in the merge queue's tones.
 struct RefMergeChipsRow: View {
     let chips: [RefMergeChip]
+    /// Plan G12a: the company's gate (from the window's root).
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             CapsLabel("Merge")
             ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
-                StatusChip(label: chip.text, color: MergeQueueView.toneColor(chip.tone), pulse: chip.tone == .running)
+                StatusChip(label: gate.line(chip.text.uppercased()), color: MergeQueueView.toneColor(chip.tone), pulse: chip.tone == .running)
             }
             Spacer(minLength: 0)
         }

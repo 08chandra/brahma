@@ -40,7 +40,7 @@ struct WarningChip: View {
 
 /// An engine-hold style `danger` chip.
 struct DangerChip: View {
-    let label: String
+    let label: StaticString
 
     var body: some View {
         StatusChip(label: label, color: BrahmaTheme.danger)
@@ -55,9 +55,6 @@ struct MonoBlock: View {
     init(text: Shown, maxHeight: CGFloat = 120) { self.text = .shown(text); self.maxHeight = maxHeight }
 
     init(text: StaticString, maxHeight: CGFloat = 120) { self.text = ThemeText(text); self.maxHeight = maxHeight }
-
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(text: String, maxHeight: CGFloat = 120) { self.text = .raw(text); self.maxHeight = maxHeight }
 
     var body: some View {
         ScrollView {

@@ -18,6 +18,8 @@ import BrahmaAppModel
 /// this body is reached only once that lifts. The grant is tied to the app's code signature: an ad-hoc debug build gets a new
 /// identity on each rebuild, so it may have to be re-granted; verify by hand on a release build.
 struct WindowCaptureView: View {
+    /// Plan G12a: the company's gate (from the window's root), for the engine's refusals (they can quote a path).
+    @Environment(\.displayGate) private var gate
     let pid: Int32
     /// nil before the first appear read it.
     @State private var permission: Bool?
@@ -53,7 +55,7 @@ struct WindowCaptureView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case true?:
                 if let failure {
-                    MonoEmptyState("CAN'T SHOW THIS WINDOW", detail: failure)
+                    MonoEmptyState("CAN'T SHOW THIS WINDOW", detail: gate.line(failure, max: 400))
                 } else if let frame {
                     VStack(spacing: 0) {
                         Image(decorative: frame.image, scale: 1)
@@ -65,8 +67,8 @@ struct WindowCaptureView: View {
                             .accessibilityLabel("App window")
                         Hairline()
                         HStack(spacing: BrahmaTheme.spaceS) {
-                            MonoChip(text: "\(frame.image.width) × \(frame.image.height)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
-                            MonoChip(text: "PID \(pid)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                            MonoChip(text: Shown.engine("\(frame.image.width) × \(frame.image.height)"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                            MonoChip(text: Shown.engine("PID \(Int(pid))"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, BrahmaTheme.spaceS)

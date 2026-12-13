@@ -138,15 +138,21 @@ extension AppModel {
     public func updateItem(key: String, _ form: ItemForm) async -> WorkItem? {
         if let message = form.validate(knownHandles: Set(snapshot.agents.map(\.name))) { errorMessage = message; return nil }
         guard let companyId = selectedCompanyId else { errorMessage = "Select a company first"; return nil }
+        // G10–G12a fix round 1 (MUST 2): the gate as of this write, not as of when the form opened.
+        let gate = await freshDisplayGate(for: companyId)
         return await ownerWrite("save the item") { store in
             guard let current = try store.workItem(companyId: companyId, key: key) else { throw WorkError.notFound("no item \(key)") }
             // Plan G10 (spec §6.7): a locked field (it held a value the redactor couldn't take out) is never written back;
             // a field that would be written with a `[redacted …]` placeholder left in it is refused, here in the model.
+            // Fix round 1 (MUST 2): a changed field that holds a stored value now (or with the values unread) is refused.
             let stored = ItemForm(item: current, handles: [:])
             var form = form
             for field in form.lockedFields { form[field] = stored[field] }
-            let left = ItemForm.Field.allCases.filter { form[$0] != stored[$0] }.flatMap { RedactedDraft.remaining(in: form[$0]) }
+            let changed = ItemForm.Field.allCases.filter { form[$0] != stored[$0] }
+            let left = changed.flatMap { RedactedDraft.remaining(in: form[$0]) }
             if !left.isEmpty { throw WorkError.invalid(RedactedDraft.refusal(left)) }
+            let holding = changed.filter { gate.holds(form[$0]) }
+            if !holding.isEmpty { throw WorkError.invalid(ItemForm.holdsValueRefusal(holding)) }
             // Only what changed goes in, so an untouched check keeps its revision.
             var patch = WorkItemPatch()
             if form.type != current.type.rawValue { patch.type = WorkItemType(form.type) }

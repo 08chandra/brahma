@@ -47,7 +47,7 @@ struct SearchResultsView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if !hits.isEmpty || model.search.withheldMessages > 0 {
-                            groupHeader("Messages", count: hits.count)
+                            groupHeader(.engine("MESSAGES"), count: hits.count)
                             ForEach(Array(hits.enumerated()), id: \.element.id) { index, hit in
                                 Button { Task { await model.open(hit) } } label: { row(hit) }
                                     .buttonStyle(.plain)
@@ -63,7 +63,7 @@ struct SearchResultsView: View {
                             }
                         }
                         ForEach(groups) { group in
-                            groupHeader(group.title, count: group.hits.count)
+                            groupHeader(model.companyGate.line(group.title.uppercased()), count: group.hits.count)
                             ForEach(Array(group.hits.enumerated()), id: \.element.docId) { index, hit in
                                 Button { Task { await model.open(memoryHit: hit) } } label: { row(hit) }
                                     .buttonStyle(.plain)
@@ -86,10 +86,10 @@ struct SearchResultsView: View {
         .background(BrahmaTheme.bg0)
     }
 
-    private func groupHeader(_ title: String, count: Int) -> some View {
+    private func groupHeader(_ title: Shown, count: Int) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             CapsLabel(title)
-            MonoChip(text: "\(count)")
+            MonoChip(text: Shown.engine("\(count)"))
             Spacer()
         }
         .padding(.horizontal, BrahmaTheme.spaceS)

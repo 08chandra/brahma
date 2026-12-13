@@ -29,7 +29,7 @@ struct ImagePreviewView: View {
             case nil:
                 Color.clear
             case .failed(let title, let detail)?:
-                FileLoadFailure(title: title, detail: detail)
+                GatedFileLoadFailure(title: title, detail: detail)
             case .ready(.tooLarge(let w, let h))?:
                 VStack(spacing: BrahmaTheme.spaceS) {
                     card
@@ -48,7 +48,7 @@ struct ImagePreviewView: View {
                         .accessibilityLabel("Image preview")
                     Hairline()
                     HStack {
-                        MonoChip(text: "\(w) × \(h)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                        MonoChip(text: Shown.engine("\(w) × \(h)"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, BrahmaTheme.spaceS)

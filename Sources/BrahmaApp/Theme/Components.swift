@@ -28,11 +28,6 @@ struct CapsLabel: View {
         self.init(themeText: .shown(text), font: font, color: color)
     }
 
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(_ text: String, font: Font = BrahmaTheme.label, color: Color = BrahmaTheme.text2) {
-        self.init(themeText: .raw(text), font: font, color: color)
-    }
-
     var body: some View {
         text.text(uppercased: true)
             .font(font)
@@ -54,11 +49,6 @@ struct MonoChip: View {
 
     init(text: Shown, color: Color = BrahmaTheme.text0, fill: Color = BrahmaTheme.bg4) {
         self.text = .shown(text); self.color = color; self.fill = fill
-    }
-
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(text: String, color: Color = BrahmaTheme.text0, fill: Color = BrahmaTheme.bg4) {
-        self.text = .raw(text); self.color = color; self.fill = fill
     }
 
     var body: some View {
@@ -98,9 +88,6 @@ struct PanelHeader<Accessory: View>: View {
 
     init(title: Shown, @ViewBuilder accessory: () -> Accessory) { self.init(themeTitle: .shown(title), accessory: accessory) }
 
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(title: String, @ViewBuilder accessory: () -> Accessory) { self.init(themeTitle: .raw(title), accessory: accessory) }
-
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             CapsLabel(themeText: title, font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
@@ -118,8 +105,6 @@ struct PanelHeader<Accessory: View>: View {
 extension PanelHeader where Accessory == EmptyView {
     init(title: StaticString) { self.init(themeTitle: ThemeText(title)) { EmptyView() } }
     init(title: Shown) { self.init(themeTitle: .shown(title)) { EmptyView() } }
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(title: String) { self.init(themeTitle: .raw(title)) { EmptyView() } }
 }
 
 /// `bg2` panel with a 1 px `line` border, an optional `PanelHeader` and 8 pt inner padding.
@@ -150,11 +135,6 @@ struct Panel<Accessory: View, Content: View>: View {
         self.init(themeTitle: title.map { .shown($0) }, padded: padded, accessory: accessory, content: content)
     }
 
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(title: String?, padded: Bool = true, @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
-        self.init(themeTitle: title.map { .raw($0) }, padded: padded, accessory: accessory, content: content)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             if let title { PanelHeader(themeTitle: title) { accessory } }
@@ -178,10 +158,6 @@ extension Panel where Accessory == EmptyView {
     init(title: Shown?, padded: Bool = true, @ViewBuilder content: () -> Content) {
         self.init(themeTitle: title.map { .shown($0) }, padded: padded, accessory: { EmptyView() }, content: content)
     }
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(title: String?, padded: Bool = true, @ViewBuilder content: () -> Content) {
-        self.init(themeTitle: title.map { .raw($0) }, padded: padded, accessory: { EmptyView() }, content: content)
-    }
 }
 
 // MARK: - Status
@@ -203,11 +179,8 @@ struct StatusChip: View {
 
     init(label: Shown, color: Color, pulse: Bool = false) { self.init(themeLabel: .shown(label), color: color, pulse: pulse) }
 
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(label: String, color: Color, pulse: Bool = false) { self.init(themeLabel: .raw(label), color: color, pulse: pulse) }
-
     init(state: AgentState) {
-        self.init(themeLabel: .engine(state.rawValue), color: BrahmaTheme.statusColor(for: state), pulse: state == .running)
+        self.init(themeLabel: ThemeText(engine: "\(EngineToken.state(state))"), color: BrahmaTheme.statusColor(for: state), pulse: state == .running)
     }
 
     var body: some View {
@@ -260,7 +233,7 @@ struct CountChips: View {
         return HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(verbatim: "\(n)").font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(n > 0 ? color : BrahmaTheme.text2)
-            CapsLabel(themeText: .engine(state.rawValue), color: BrahmaTheme.text1)
+            CapsLabel(themeText: ThemeText(engine: "\(EngineToken.state(state))"), color: BrahmaTheme.text1)
         }
         .fixedSize()
     }
@@ -287,10 +260,6 @@ struct KeyValueRow: Identifiable {
         self.label = .shown(label); self.value = .shown(value); self.mono = mono; self.valueColor = valueColor
     }
 
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(label: String, value: String, mono: Bool = false, valueColor: Color = BrahmaTheme.text0) {
-        self.label = .raw(label); self.value = .raw(value); self.mono = mono; self.valueColor = valueColor
-    }
 }
 
 /// Inspector grid: labels `text2` uppercase 10 pt, values `text0` (mono for ids and numbers).
@@ -330,9 +299,6 @@ struct MonoEmptyState: View {
     init(_ title: StaticString, detail: StaticString) { self.init(themeTitle: ThemeText(title), detail: ThemeText(detail)) }
 
     init(_ title: Shown, detail: Shown? = nil) { self.init(themeTitle: .shown(title), detail: detail.map { .shown($0) }) }
-
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(_ title: String, detail: String? = nil) { self.init(themeTitle: .raw(title), detail: detail.map { .raw($0) }) }
 
     var body: some View {
         VStack(spacing: 6) {

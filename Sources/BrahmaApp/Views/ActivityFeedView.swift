@@ -21,7 +21,7 @@ struct ActivityFeedView: View {
                 if model.activityFilter == .sharing {
                     Segmented(options: [(false, "Shares" as StaticString), (true, "+ Reads")], selection: showReads, label: "Reads") { showReads = $0 }
                 }
-                MonoChip(text: "\(events.count)", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                MonoChip(text: Shown.engine("\(events.count)"), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
             }
         }, content: {
             if model.activityFilter == .sharing {
@@ -165,7 +165,7 @@ struct SharingTable: View {
     @State private var rows: [SharingRow] = []
     @State private var error: String?
 
-    private static let columns: [(String, CGFloat?)] = [("When", 110), ("From", 110), ("To", 110), ("Ref", nil), ("Result", 110), ("Session", 70)]
+    private static let columns: [(StaticString, CGFloat?)] = [("When", 110), ("From", 110), ("To", 110), ("Ref", nil), ("Result", 110), ("Session", 70)]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -179,7 +179,7 @@ struct SharingTable: View {
             .background(BrahmaTheme.bg3)
             Hairline()
             if let error {
-                MonoEmptyState("Refused", detail: error)
+                MonoEmptyState("Refused", detail: model.companyGate.line(error, max: 400))
             } else if rows.isEmpty {
                 MonoEmptyState("No sharing yet", detail: "Shares, access decisions, exports and show requests appear here.")
             } else {

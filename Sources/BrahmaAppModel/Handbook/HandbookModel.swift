@@ -209,6 +209,19 @@ public final class HandbookModel {
         guard let draft = gate.redacted(view.text), HandbookPresentation.editable(draft.text, gate: gate.textGate) else { return nil }
         return draft
     }
+    /// G10–G12a fix round 1 (MUST 2): the company gate's token. An open editor watches it: a value stored while it is open
+    /// changes it, and the editor's text is redacted again (`redraft`).
+    public var gateToken: GateToken { GateToken(raw: gateNow().fingerprint) }
+
+    /// The editor's current text through the gate now: redacted where it holds a value (stored since the editor opened, or
+    /// typed); nil when a value survives the redaction or the values can't be read (the editor closes).
+    public func redraft(_ text: String) -> RedactedDraft? {
+        let gate = gateNow()
+        guard gate.isRead, let draft = gate.redacted(text), HandbookPresentation.editable(draft.text, gate: gate.textGate) else {
+            return nil
+        }
+        return draft
+    }
     /// `Roll back to this revision`: an older revision of an owner page is shown.
     public var canRollback: Bool { view.map { $0.page.autoKind == nil } ?? false && revision != nil && !isWorking }
     /// `I vouch for this page`: the page is tainted now.

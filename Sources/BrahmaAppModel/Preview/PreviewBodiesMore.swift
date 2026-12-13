@@ -45,6 +45,9 @@ extension PreviewBodies {
     /// What a file renderer (Task 9b: CSV, glTF, images) shows when its parse goes past `RendererCaps.parseTimeout`: the body is
     /// the file itself there, so the status replaces it. The backend body never does (see `running`).
     public static let cantShowTitle = "CAN'T SHOW THIS FILE"
+    /// Plan G12a: as drawn.
+    public static let shownCantShowTitle: Shown = .engine("CAN'T SHOW THIS FILE")
+    public static let shownTookTooLong: Shown = .engine("it took too long to read")
     public static let tookTooLong = "it took too long to read"
     /// The operations section's engine-written reasons for being empty.
     public static let openAPIUnreadable = "the OpenAPI file couldn't be read"

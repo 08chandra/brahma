@@ -32,6 +32,11 @@ private struct Shell: View {
     @State private var dismissedPlanAlert: Shown?
 
     var body: some View {
+        // Plan G12a: leaf views without the model read the selected company's gate from here (`\.displayGate`).
+        shell.environment(\.displayGate, model.companyGate)
+    }
+
+    private var shell: some View {
         VStack(spacing: 0) {
             TopBar(model: model)
             HStack(spacing: 0) {

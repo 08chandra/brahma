@@ -19,7 +19,10 @@ extension DisplayGate {
 extension AppModel {
     /// Plan G11: the gate app-wide text is drawn through: every company's values at once (`DisplayGate.union`), rebuilt only
     /// when a company's gate token changes.
+    /// G10–G12a fix round 1 (minor): before the first snapshot no company is known, so the union of no gates would be a gate
+    /// over no values: it is `.unread` until then (company text withheld; engine text draws as `Shown.engine`).
     public var appWideGate: DisplayGate {
+        guard loaded else { return .unread }
         let gates = displayGateCompanyIds.map { displayGate(for: $0) }
         let key = gates.map(\.fingerprint).joined(separator: ",")
         if let cache = appWideGateCache, cache.key == key { return cache.gate }
@@ -39,7 +42,17 @@ extension AppModel {
 
     /// Plan G11: the startup notice, the secrets banner and the plan-mismatch alert as drawn (app-wide gate).
     public var shownStartupNotice: Shown? { startupNotice.map { appWideGate.show($0) } }
-    public var shownSecretsBanner: Shown? { secretsBanner.map { appWideGate.show($0) } }
+    /// G10–G12a fix round 1 (MUST 1): the banner is drawn when it is needed most, while some company's values can't be read
+    /// (the app-wide gate is then `.unread`): the engine's own sentences are `Shown.engine`; a banner naming secrets is gated,
+    /// and when the gate can't pass it the engine's sentence without the names is drawn instead.
+    public var shownSecretsBanner: Shown? {
+        guard let raw = secretsBanner else { return nil }
+        if raw == Self.displayGateUnreadBanner { return EngineLabels.valuesUnreadBanner }
+        if raw == Self.noSecretStoreBanner { return EngineLabels.noSecretStoreBanner }
+        let gate = appWideGate
+        guard gate.isRead, !gate.holds(raw) else { return EngineLabels.secretsHeldBanner }
+        return gate.show(raw)
+    }
 }
 
 /// Plan G11: the startup error screen's text. It is drawn before any store opens, so no stored value can be read (the vault

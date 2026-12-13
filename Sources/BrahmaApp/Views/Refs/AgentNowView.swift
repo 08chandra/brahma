@@ -119,7 +119,7 @@ struct AgentNowView: View {
         return BrahmaTheme.sleeping
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+    private func section<Content: View>(_ title: StaticString, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             CapsLabel(title, font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
             content()

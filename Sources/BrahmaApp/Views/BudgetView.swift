@@ -13,14 +13,14 @@ struct BudgetView: View {
                 let gate = model.displayGate(for: model.selectedCompanyId)
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                     HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
-                        Panel(title: BudgetModel.panels[0]) {
+                        Panel(title: BudgetModel.shownPanels[0]) {
                             GatedText(gate.line(budget.paceLine.uppercased(), max: 400))
                                 .font(BrahmaTheme.mono)
                                 .foregroundStyle(paceColor(budget))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
                         }
-                        Panel(title: BudgetModel.panels[1]) {
+                        Panel(title: BudgetModel.shownPanels[1]) {
                             GatedText(gate.show(budget.byModeText))
                                 .font(BrahmaTheme.monoSmall)
                                 .foregroundStyle(budget.modeBreakdownLine == nil ? BrahmaTheme.text2 : BrahmaTheme.text1)

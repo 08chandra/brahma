@@ -84,19 +84,22 @@ extension UNMutableNotificationContent {
     }
 }
 
-/// What a theme component draws: an engine literal, a gated `Shown`, or (deprecated, until G11) a raw `String`.
+/// What a theme component draws: engine words or a gated `Shown`. G10–G12a fix round 1 (MUST 3): there is no `String`
+/// case; engine words are made only from a literal or an `EngineText` (`EngineWords`), so no raw `String` satisfies a
+/// component's `shown:`.
 enum ThemeText: Hashable {
-    case engine(String)
+    case engine(EngineWords)
     case shown(Shown)
-    case raw(String)
 
-    init(_ s: StaticString) { self = .engine(s.description) }
+    init(_ s: StaticString) { self = .engine(EngineWords(s)) }
+    /// Engine wording with numbers and engine tokens (`EngineText`).
+    init(engine e: EngineText) { self = .engine(EngineWords(e)) }
 
-    /// The text drawn. `uppercased` applies to engine literals and raw strings (as before); a `Shown` is drawn exactly as
-    /// gated, never re-cased (a case change after the gate is a change the gate did not see).
+    /// The text drawn. `uppercased` applies to engine words (as before); a `Shown` is drawn exactly as gated, never re-cased
+    /// (a case change after the gate is a change the gate did not see).
     func string(uppercased: Bool = false) -> String {
         switch self {
-        case .engine(let s), .raw(let s): uppercased ? s.uppercased() : s
+        case .engine(let w): uppercased ? w.text.uppercased() : w.text
         case .shown(let s): s.text
         }
     }
@@ -106,6 +109,25 @@ enum ThemeText: Hashable {
     /// As a `Text` (`text2` italic when withheld is left to the caller's style; this marks it italic).
     func text(uppercased: Bool = false) -> Text {
         isWithheld ? Text(verbatim: string(uppercased: uppercased)).italic() : Text(verbatim: string(uppercased: uppercased))
+    }
+}
+
+/// Engine words a theme component may draw (and upper-case): made only from a literal or an `EngineText`.
+struct EngineWords: Hashable {
+    let text: String
+    init(_ s: StaticString) { text = s.description }
+    init(_ e: EngineText) { text = e.string }
+}
+
+/// Plan G12a: the selected company's observed gate, for a leaf view that draws company text without the app model (a chip, a
+/// row). Set at the window's root from `AppModel.companyGate` (observed there, so a value stored later redraws every
+/// reader); `.unread` (every company text withheld) where no root set it.
+private struct DisplayGateKey: EnvironmentKey { static let defaultValue: DisplayGate = .unread }
+
+extension EnvironmentValues {
+    var displayGate: DisplayGate {
+        get { self[DisplayGateKey.self] }
+        set { self[DisplayGateKey.self] = newValue }
     }
 }
 

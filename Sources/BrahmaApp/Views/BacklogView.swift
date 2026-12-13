@@ -173,7 +173,9 @@ private struct ItemInspector: View {
                 detailScroll(card)
             }
         }
-        .task(id: item.updatedAt) {
+        // Fix round 1 (MUST 2): a value stored while the inspector is open changes the gate's token: the form opens again,
+        // redacted through the new gate.
+        .task(id: FormKey(updatedAt: item.updatedAt, gate: model.displayGate(for: item.companyId).fingerprint)) {
             form = fresh
             detail = await model.itemDetail(key: item.key)
             merge = await model.itemMergeDetail(itemKey: item.key)
@@ -197,7 +199,7 @@ private struct ItemInspector: View {
                 if let current = form {
                     ItemFormFields(form: Binding(get: { form ?? current }, set: { form = $0 }), handles: model.handleChoices,
                                    unconfirmedNote: card.row.unconfirmedNote)
-                    let refusal = current.saveRefusal(gate: model.displayGate(for: item.companyId))
+                    let refusal = current.saveRefusal(opened: fresh, gate: model.displayGate(for: item.companyId))
                     HStack {
                         if let refusal {
                             GatedText(refusal)
@@ -223,6 +225,8 @@ private struct ItemInspector: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+
+    private struct FormKey: Hashable { let updatedAt: Date; let gate: String }
 
     /// The form as the stored item would fill it in, through the company's gate (Plan G10: redacted, or locked per field).
     private var fresh: ItemForm? {

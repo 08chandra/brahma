@@ -13,7 +13,7 @@ struct InboxView: View {
     var body: some View {
         let rows = model.inboxRows
         Panel(title: "Inbox", padded: false, accessory: {
-            MonoChip(text: "\(model.inboxCount)", color: .white, fill: model.inboxCount > 0 ? BrahmaTheme.accent : BrahmaTheme.bg4)
+            MonoChip(text: Shown.engine("\(model.inboxCount)"), color: .white, fill: model.inboxCount > 0 ? BrahmaTheme.accent : BrahmaTheme.bg4)
         }, content: {
             if rows.isEmpty {
                 MonoEmptyState("Inbox is empty", detail: "Decisions and questions from your agents show up here.")
@@ -35,12 +35,12 @@ struct InboxView: View {
         }
     }
 
-    @ViewBuilder private func section(_ title: String, _ section: InboxSection, _ rows: [InboxRow]) -> some View {
+    @ViewBuilder private func section(_ title: StaticString, _ section: InboxSection, _ rows: [InboxRow]) -> some View {
         let mine = rows.filter { $0.section == section }
         if !mine.isEmpty {
             HStack(spacing: BrahmaTheme.spaceS) {
                 CapsLabel(title, font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
-                MonoChip(text: "\(mine.count)", color: BrahmaTheme.text1)
+                MonoChip(text: Shown.engine("\(mine.count)"), color: BrahmaTheme.text1)
             }
             .padding(.top, BrahmaTheme.spaceXS)
             ForEach(mine) { row in card(row) }
@@ -188,6 +188,8 @@ private struct InboxCard: View {
     @State private var documentWithheld = false
     /// A pending question from an agent takes dropped files as (part of) the answer.
     @State private var drops: ResourceDropModel?
+    /// Plan G12a: the company's observed gate, for the row's text.
+    private var gate: DisplayGate { model.companyGate }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
@@ -270,14 +272,14 @@ private struct InboxCard: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 Text(verbatim: row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
-                StatusChip(label: row.kindTitle, color: BrahmaTheme.ready)
+                StatusChip(label: gate.line(row.kindTitle.uppercased()), color: BrahmaTheme.ready)
                 if !row.categoryLabel.isEmpty {
-                    if row.isReserved { StatusChip(label: row.categoryLabel + " · reserved", color: BrahmaTheme.warning) }
-                    else { StatusChip(label: row.categoryLabel, color: BrahmaTheme.text2) }
+                    if row.isReserved { StatusChip(label: gate.line((row.categoryLabel + " · reserved").uppercased()), color: BrahmaTheme.warning) }
+                    else { StatusChip(label: gate.line(row.categoryLabel.uppercased()), color: BrahmaTheme.text2) }
                 } else if row.isReserved {
                     WarningChip(label: "reserved")
                 }
-                StatusChip(label: row.riskLabel, color: row.riskLabel.hasPrefix("High") ? BrahmaTheme.danger : BrahmaTheme.text2)
+                StatusChip(label: gate.line(row.riskLabel.uppercased()), color: row.riskLabel.hasPrefix("High") ? BrahmaTheme.danger : BrahmaTheme.text2)
                 if row.documentChanged { WarningChip(label: "Changed since proposed") }
                 Spacer(minLength: 0)
             }
@@ -302,7 +304,7 @@ private struct InboxCard: View {
 
     @ViewBuilder private var brief: some View {
         if let details = row.details, !details.isEmpty {
-            if row.kind == .engineAlert { MonoBlock(text: details, maxHeight: 140) } else { verbatim(details, color: BrahmaTheme.text1) }
+            if row.kind == .engineAlert { MonoBlock(text: gate.show(details), maxHeight: 140) } else { verbatim(details, color: BrahmaTheme.text1) }
         }
         if !row.options.isEmpty {
             label("Options")
@@ -433,7 +435,7 @@ private struct InboxCard: View {
 
     private var rescindPopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel("Rescind \(row.ref)")
+            CapsLabel(gate.line("RESCIND " + row.ref))
             Text(verbatim: "Rescinding reverses what this ask started (for a sprint plan: cancels the sprint). Continue?")
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).fixedSize(horizontal: false, vertical: true)
             TextField("Why", text: $rescindNote, prompt: Text(verbatim: "Note (required)")).brahmaField()
@@ -475,7 +477,7 @@ private struct InboxCard: View {
 
     // MARK: Text helpers (agent text is never interpreted)
 
-    private func label(_ s: String) -> some View { CapsLabel(s).padding(.top, 2) }
+    private func label(_ s: StaticString) -> some View { CapsLabel(s).padding(.top, 2) }
 
     /// Re-review 2, I-D: agent text verbatim with every hidden or bidi character a visible marker (`RefStyle.marked`).
     private func verbatim(_ s: String, color: Color) -> some View {

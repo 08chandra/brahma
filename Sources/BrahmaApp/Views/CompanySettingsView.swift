@@ -78,7 +78,7 @@ private struct PermissionsPanel: View {
                 ForEach(settings.roleProfiles.sorted(by: { $0.key < $1.key }), id: \.key) { role, profile in
                     HStack(spacing: BrahmaTheme.spaceS) {
                         Text(verbatim: role).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 140, alignment: .leading)
-                        StatusChip(label: SettingsModel.profileTitle(profile), color: profile == .full ? BrahmaTheme.danger : BrahmaTheme.ready)
+                        StatusChip(label: profile.segmentTitle, color: profile == .full ? BrahmaTheme.danger : BrahmaTheme.ready)
                         Spacer()
                         Button("Remove") { Task { await settings.clearRoleProfile(role) } }.buttonStyle(.brahma)
                     }
@@ -403,10 +403,10 @@ private struct NotificationsPanel: View {
         }
     }
 
-    private func timeField(_ label: String, _ text: Binding<String>) -> some View {
+    private func timeField(_ label: StaticString, _ text: Binding<String>) -> some View {
         HStack(spacing: BrahmaTheme.spaceXS) {
             CapsLabel(label)
-            TextField(label, text: text, prompt: Text(verbatim: "HH:MM")).brahmaField().font(BrahmaTheme.mono).frame(width: 64)
+            TextField(label.description, text: text, prompt: Text(verbatim: "HH:MM")).brahmaField().font(BrahmaTheme.mono).frame(width: 64)
         }
     }
 }

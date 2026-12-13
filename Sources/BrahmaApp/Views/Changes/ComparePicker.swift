@@ -7,6 +7,8 @@ import BrahmaAppModel
 /// `worktree`). The choice is handed to the caller (`ChangesTabModel.setCompare`, or in the OPENED tab a new ref); the engine
 /// checks access and the labels on every subscription.
 struct ComparePicker: View {
+    /// Plan G12a: the company's gate (from the window's root), for the revision labels.
+    @Environment(\.displayGate) private var gate
     let compare: CompareMode
     let revisions: [ItemRevision]
     let choose: (CompareMode) -> Void
@@ -81,7 +83,7 @@ struct ComparePicker: View {
                 Button { if label != value { pick(label) } } label: { Text(verbatim: title(label)) }
             }
         } label: {
-            MonoChip(text: "\(caption) \(value)", color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
+            MonoChip(text: gate.line("\(caption) \(value)"), color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

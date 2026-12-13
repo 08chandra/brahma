@@ -48,7 +48,7 @@ struct ReleasesView: View {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     CapsLabel("Main")
-                    StatusChip(label: health.title, color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
+                    StatusChip(label: model.companyGate.line(health.title.uppercased()), color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
                     Button("Run Smoke") { Task { await model.runMainSmoke() } }
                         .buttonStyle(.brahma)
                         .disabled(model.snapshot.releases.smokeCheck == nil || health.tone == .busy)

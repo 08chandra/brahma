@@ -20,7 +20,7 @@ struct PreviewPane<Accessory: View>: View {
         let selected = PreviewTabs.resolve(model.selectedPreviewTab, tabs)
         Panel(title: "Preview", padded: false, accessory: {
             if let tab = tabs.first(where: { $0.id == selected }) {
-                MonoChip(text: tab.statusTitle, color: Self.toneColor(tab.tone), fill: BrahmaTheme.bg4)
+                MonoChip(text: model.companyGate.line(tab.statusTitle), color: Self.toneColor(tab.tone), fill: BrahmaTheme.bg4)
             }
         }, content: {
             VStack(spacing: 0) {
@@ -199,7 +199,7 @@ private struct PreviewBodyView: View {
             Divider()
             Button("Custom…") { customShown = true }
         } label: {
-            MonoChip(text: (compact ? "" : "VIEWPORT · ") + viewport.title, color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
+            MonoChip(text: model.companyGate.line((compact ? "" : "VIEWPORT · ") + viewport.title), color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -252,10 +252,11 @@ private struct PreviewBodyView: View {
     @ViewBuilder private var content: some View {
         switch body_ {
         case .empty(let text):
-            MonoEmptyState("NO PREVIEW", detail: text)
+            MonoEmptyState("NO PREVIEW", detail: model.companyGate.line(text, max: 400))
         case .status(let title, let detail, let logTail):
             VStack(spacing: 0) {
-                MonoEmptyState(title, detail: detail)
+                // Upper-cased before the gate (the component upper-cases engine literals only).
+                MonoEmptyState(model.companyGate.line(title.uppercased()), detail: detail.map { model.companyGate.line($0, max: 400) })
                 if LineGate.isWithheldWhole(logTail) {
                     // Plan G3 (H1, D4): a tail whose kept lines still hold a value is withheld whole.
                     Hairline()

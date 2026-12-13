@@ -13,9 +13,16 @@ extension AppModel {
     /// The WHY popover's reasons, each gated.
     public var shownStallReasons: [Shown] { work.stall.reasons.map { selectedGate.line($0, max: 400) } }
 
-    public var shownHoldBanner: Shown? { holdBanner.map { appWideGate.show($0) } }
-    public var shownStopBanner: Shown? { stopBanner.map { appWideGate.show($0) } }
-    public var shownSandboxBanner: Shown? { sandboxBanner.map { appWideGate.show($0) } }
+    /// G10–G12a fix round 1 (MUST 1): the engine's banners draw while the values can't be read (the app-wide gate `.unread`):
+    /// engine sentences are `Shown.engine`; a banner with a detail is gated, and falls back to its sentence without the detail.
+    public var shownHoldBanner: Shown? { work.hold.map { HoldText.shownBanner($0, gate: appWideGate) } }
+    public var shownStopBanner: Shown? { stopBanner == nil ? nil : EngineLabels.stopBanner }
+    public var shownSandboxBanner: Shown? {
+        sandboxBanner.map { raw in
+            let gate = appWideGate
+            return gate.isRead && !gate.holds(raw) ? gate.show(raw) : EngineLabels.sandboxBanner
+        }
+    }
     public var shownPlanMismatchAlert: Shown? { planMismatchAlert.map { appWideGate.show($0) } }
     public var shownSprintLine: Shown? { sprintLine.map { selectedGate.line($0, max: 400) } }
     public var shownSprintLines: [Shown] { sprintLines.map { selectedGate.line($0, max: 400) } }
@@ -37,4 +44,10 @@ extension AppModel {
         guard case .failed(let message)? = engine?.status else { return nil }
         return appWideGate.show(message)
     }
+}
+
+/// G10–G12a fix round 1: a display gate's generation token, for a view to watch (`onChange`) without holding the gate or a
+/// `String` it could draw (Ruling G-R11: an identifier is typed).
+public struct GateToken: Hashable, Sendable {
+    let raw: String
 }

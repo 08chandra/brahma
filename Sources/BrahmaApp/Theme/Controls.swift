@@ -60,11 +60,6 @@ struct ColumnHeader: View {
         self.init(themeTitle: .shown(title), sorted: sorted, action: action)
     }
 
-    @_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")
-    init(_ title: String, sorted: Bool? = nil, action: (() -> Void)? = nil) {
-        self.init(themeTitle: .raw(title), sorted: sorted, action: action)
-    }
-
     var body: some View {
         if let action {
             Button(action: action) { label }

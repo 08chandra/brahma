@@ -13,6 +13,8 @@ import BrahmaAppModel
 /// phone clip sits in the theme's `PhoneFrame`, others play plain. The "PHONE FRAME" chip toggles that; the host keeps the
 /// owner's choice (`AppModel.phoneFrameOverride`, through `onPhoneFrame`), or this view does when no host does.
 struct VideoPreviewView: View {
+    /// Plan G12a: the company's gate (from the window's root), for the engine's refusals (they can quote a path).
+    @Environment(\.displayGate) private var gate
     let url: URL
     let root: URL
     /// The host's kept choice (nil follows `VideoLayout`); read only when `onPhoneFrame` is set.
@@ -61,9 +63,9 @@ struct VideoPreviewView: View {
     var body: some View {
         Group {
             if !allowed {
-                FileLoadFailure(title: PreviewBodies.cantShowTitle, detail: "the video isn't inside the artifact")
+                FileLoadFailure(title: PreviewBodies.shownCantShowTitle, detail: .engine("the video isn't inside the artifact"))
             } else if let refused {
-                FileLoadFailure(title: PreviewBodies.cantShowTitle, detail: refused)
+                FileLoadFailure(title: PreviewBodies.shownCantShowTitle, detail: gate.line(refused, max: 400))
             } else {
                 VStack(spacing: 0) {
                     stage.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -96,8 +98,8 @@ struct VideoPreviewView: View {
     private var footer: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             if let clip {
-                MonoChip(text: clip.sizeTitle, color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
-                MonoChip(text: clip.durationTitle, color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: gate.line(clip.sizeTitle), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+                MonoChip(text: gate.line(clip.durationTitle), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
             }
             Spacer(minLength: 0)
             Button { setFrame(!framed) } label: {

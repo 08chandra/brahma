@@ -30,7 +30,7 @@ struct GrantsView: View {
         }
     }
 
-    private static let columns: [(String, CGFloat?)] = [
+    private static let columns: [(StaticString, CGFloat?)] = [
         ("Ref", 48), ("Kind", 110), ("Value", nil), ("Scope", 150), ("Expires", 130), ("Approved by", 150), ("Uses", 44), ("Last used", 120),
     ]
 
@@ -38,7 +38,7 @@ struct GrantsView: View {
         Panel(title: "Grants", padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceM) {
                 if access.cards.count > 0 {
-                    Button { model.select(.inbox) } label: { MonoChip(text: "\(access.cards.count) waiting", color: .white, fill: BrahmaTheme.accent) }
+                    Button { model.select(.inbox) } label: { MonoChip(text: Shown.engine("\(access.cards.count) waiting"), color: .white, fill: BrahmaTheme.accent) }
                         .buttonStyle(.plain)
                         .help("Access requests waiting in the Inbox")
                 }

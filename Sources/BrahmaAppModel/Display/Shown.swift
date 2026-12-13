@@ -218,9 +218,10 @@ public struct DisplayGate: Sendable, Equatable {
     public func redacted(_ raw: String) -> RedactedDraft? {
         guard let gate else { return nil }
         guard holds(raw) else { return RedactedDraft(text: raw, placeholders: RedactedDraft.remaining(in: raw)) }
+        // Fix round 1 (minor): redacted by this gate (it held a value now), not merely holding the engine's placeholders.
         let text = gate.redacted(raw)
         guard !holds(text) else { return nil }
-        return RedactedDraft(text: text, placeholders: RedactedDraft.remaining(in: text))
+        return RedactedDraft(text: text, placeholders: RedactedDraft.remaining(in: text), heldValue: true)
     }
 
     // MARK: Tokens
@@ -332,6 +333,9 @@ public struct RedactedDraft: Sendable, Equatable {
     public let text: String
     /// The `[redacted NAME]` spans, in order.
     public let placeholders: [String]
+    /// G10–G12a fix round 1 (minor): the text held a stored value now and the gate redacted it. False for clean text, even
+    /// with placeholders the engine wrote at write time in it (those are not a value now).
+    public var heldValue = false
 
     /// The `[redacted …]` placeholders still in `edited` (`\[redacted [^\]]+\]`, `ContentScan.swift:137`).
     public static func remaining(in edited: String) -> [String] {

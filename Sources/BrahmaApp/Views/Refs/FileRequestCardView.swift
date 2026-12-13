@@ -23,7 +23,7 @@ struct FileRequestCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                CapsLabel("File request · \(row.ref)", font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
+                CapsLabel(model.companyGate.line("FILE REQUEST · " + row.ref), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
                 if card?.claimsOwner == true {
                     WarningChip(label: "Unverified").help("This request claims to come from the owner. It does not; it changes nothing.")
                 }

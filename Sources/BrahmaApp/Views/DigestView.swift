@@ -4,6 +4,8 @@ import BrahmaAppModel
 /// Inbox › DIGEST: the latest daily digest (rendered through `SafeMarkdown`) and `Build now`.
 struct DigestView: View {
     let model: DigestModel
+    /// Plan G12a: the selected company's gate (`AppModel.companyGate`), for the model's refusal.
+    let gate: DisplayGate
 
     var body: some View {
         Panel(title: "Digest", padded: false, accessory: {
@@ -34,8 +36,8 @@ struct DigestView: View {
                         .padding(BrahmaTheme.spaceM)
                     }
                 } else {
-                    MonoEmptyState("No digest yet", detail: model.error
-                                   ?? "Brahma writes one each morning at the digest time (Company › Settings). Build now makes one for the last day.")
+                    MonoEmptyState("No digest yet", detail: model.error.map { gate.line($0, max: 400) }
+                                   ?? .engine("Brahma writes one each morning at the digest time (Company › Settings). Build now makes one for the last day."))
                 }
             }
         })

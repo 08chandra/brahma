@@ -81,7 +81,9 @@ enum DisplayLint {
         case .gateInit:
             return #"(?<![\w.])DisplayGate\s*(?:\.\s*init\s*)?\("#
         case .themeString:
-            return #"(?:(?<![\w.])|(?<=ThemeText))\.\s*(?:raw|engine)\s*\(\s*+(?!let\b|var\b)(?!"# + literalArg + ")"
+            // G10–G12a fix round 1 (MUST 3): `ThemeText` has no `String` case; a `.raw(` of anything (a literal too) is a hit.
+            // `.engine(EngineWords(…))` is typed: `EngineWords` is made only from a literal or an `EngineText`.
+            return #"(?:(?<![\w.])|(?<=ThemeText))\.\s*(?:raw\s*\(\s*+(?!let\b|var\b)|engine\s*\(\s*+(?!let\b|var\b)(?!EngineWords\s*\()(?!"# + literalArg + "))"
         case .spriteText:
             // Re-review minor: no exemption by variable name; the few sites that draw a `Shown`'s text are listed one by one
             // (`spriteTextSites`).
@@ -372,6 +374,8 @@ enum DisplayLint {
         #expect(!hit(.themeString, "case .engine(let s), .raw(let s): s"))
         #expect(!hit(.themeString, #"MonoEmptyState(themeTitle: .engine("NO OUTPUT"))"#))
         #expect(!hit(.themeString, #"Shown.engine("LABEL")"#))
+        #expect(hit(.themeString, #"ThemeText.raw("literal")"#), "fix round 1: no `.raw(` at all")
+        #expect(hit(.themeString, "self.text = .raw(text)"))
         #expect(hit(.deprecatedOverload, #"@_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")"#))
     }
 
@@ -397,8 +401,9 @@ enum DisplayLint {
         #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Owner/DigestModel.swift"] == nil)
         #expect(DisplayLint.escapeCap == 25)
         // G fix round 1: the theme's `String` cases and the deprecated overloads are counted; no app file makes a gate.
-        #expect(counts[.themeString]?["Sources/BrahmaApp/Theme/Components.swift"] ?? 0 > 0)
-        #expect(counts[.deprecatedOverload]?["Sources/BrahmaApp/Theme/Components.swift"] ?? 0 > 0)
+        // Fix round 1 (MUST 3): no theme `String` form is left, and no deprecated `String` overload.
+        #expect(counts[.themeString]?.isEmpty ?? true, "\(counts[.themeString] ?? [:])")
+        #expect(counts[.deprecatedOverload]?.isEmpty ?? true, "\(counts[.deprecatedOverload] ?? [:])")
         #expect(counts[.gateInit]?.isEmpty ?? true)
     }
 

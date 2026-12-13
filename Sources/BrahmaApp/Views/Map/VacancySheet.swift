@@ -119,7 +119,7 @@ struct VacancySheet: View {
         .onChange(of: form) { submitError = nil }
     }
 
-    private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+    private func field<Content: View>(_ label: StaticString, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             CapsLabel(label)
             content()

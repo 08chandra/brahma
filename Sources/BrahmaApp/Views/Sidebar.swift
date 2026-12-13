@@ -78,10 +78,10 @@ struct Sidebar: View {
 }
 
 private struct SectionHeader<Accessory: View>: View {
-    let title: String
+    let title: StaticString
     @ViewBuilder var accessory: Accessory
 
-    init(title: String, @ViewBuilder accessory: () -> Accessory) {
+    init(title: StaticString, @ViewBuilder accessory: () -> Accessory) {
         self.title = title
         self.accessory = accessory()
     }
@@ -101,7 +101,7 @@ private struct SectionHeader<Accessory: View>: View {
 }
 
 extension SectionHeader where Accessory == EmptyView {
-    init(title: String) { self.init(title: title) { EmptyView() } }
+    init(title: StaticString) { self.init(title: title) { EmptyView() } }
 }
 
 /// Selectable 24 pt sidebar row shell.
@@ -152,7 +152,7 @@ private struct NavRow: View {
                 .font(BrahmaTheme.body)
                 .foregroundStyle(selected ? BrahmaTheme.text0 : BrahmaTheme.text1)
             Spacer(minLength: 4)
-            if count > 0 { MonoChip(text: count > 99 ? "99+" : "\(count)", color: .white, fill: BrahmaTheme.accent) }
+            if count > 0 { MonoChip(text: count > 99 ? Shown.engine("99+") : Shown.engine("\(count)"), color: .white, fill: BrahmaTheme.accent) }
         }
         .accessibilityLabel(Text(shown: Shown.engine(title)) + Text(shown: count > 0 ? Shown.engine(", \(count) waiting") : .empty))
     }
@@ -183,7 +183,7 @@ private struct SidebarRowView: View {
                 .lineLimit(1)
             Spacer(minLength: 4)
             if showCount && unread {
-                MonoChip(text: row.unread > 99 ? "99+" : "\(row.unread)", color: .white, fill: BrahmaTheme.accent)
+                MonoChip(text: row.unread > 99 ? Shown.engine("99+") : Shown.engine("\(row.unread)"), color: .white, fill: BrahmaTheme.accent)
             }
         }
         .accessibilityLabel(shown: row.label)

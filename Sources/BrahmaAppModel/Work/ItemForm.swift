@@ -36,6 +36,9 @@ public struct ItemForm: Equatable, Sendable {
     /// Plan G10: fields that held a stored value the redactor couldn't take out: shown withheld, read-only, and never written
     /// back (`AppModel.updateItem` leaves them as stored).
     public internal(set) var lockedFields: Set<Field> = []
+    /// Fix round 1 (minor): fields that opened redacted (they held a stored value): always written as changed, so a
+    /// placeholder left in one blocks the save even untouched.
+    public internal(set) var redactedFields: Set<Field> = []
 
     public init() {}
 
@@ -50,6 +53,7 @@ public struct ItemForm: Equatable, Sendable {
             guard gate.holds(raw) else { continue }
             if let draft = gate.redacted(raw) {
                 self[field] = draft.text
+                redactedFields.insert(field)
             } else {
                 self[field] = RefBodies.withheldText
                 lockedFields.insert(field)
@@ -79,15 +83,24 @@ public struct ItemForm: Equatable, Sendable {
         }
     }
 
-    /// Plan G10: the `[redacted …]` placeholders left in the editable fields, in field order.
-    var placeholdersLeft: [String] {
-        Field.allCases.filter { !lockedFields.contains($0) }.flatMap { RedactedDraft.remaining(in: self[$0]) }
+    /// Plan G10: the `[redacted …]` placeholders left in the fields a save would write, in field order. Fix round 1 (minor):
+    /// as `AppModel.updateItem` checks: a field that opened redacted, or one changed from `opened` (the form as the editor
+    /// opened it); an untouched clean field (an engine-written placeholder in it) is left as stored.
+    func placeholdersLeft(opened: ItemForm?) -> [String] {
+        Field.allCases.filter { !lockedFields.contains($0) && (redactedFields.contains($0) || self[$0] != opened?[$0]) }
+            .flatMap { RedactedDraft.remaining(in: self[$0]) }
     }
 
-    /// Plan G10: why Save is disabled (a placeholder is left in an editable field), gated; nil when none is left.
-    public func saveRefusal(gate: DisplayGate) -> Shown? {
-        let left = placeholdersLeft
+    /// Plan G10: why Save is disabled (a placeholder is left in a changed field), gated; nil when none is left.
+    public func saveRefusal(opened: ItemForm?, gate: DisplayGate) -> Shown? {
+        let left = placeholdersLeft(opened: opened)
         return left.isEmpty ? nil : gate.line(RedactedDraft.refusal(left), max: 400)
+    }
+
+    /// Fix round 1 (MUST 2): the refusal for changed fields that hold a stored value at save time (names the fields only).
+    static func holdsValueRefusal(_ fields: [Field]) -> String {
+        "Not saved: " + fields.map(\.rawValue).joined(separator: ", ")
+            + " holds one of your stored values (or they can't be read). Remove it and save again."
     }
 
     /// The raw form (internal: the app opens the gated one; tests and the new-item path use this).
