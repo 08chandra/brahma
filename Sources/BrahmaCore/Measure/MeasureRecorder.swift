@@ -53,17 +53,19 @@ struct MeasureRecorder {
         // changes); read as 0, it would make the next tick's delta the company's lifetime active time.
         let actives = try store.writer.read { db in try ticks.map { try Store.activeNow(db: db, companyId: $0.company.id) } }
         var deltas: [(companyId: String, name: String, delta: Double)] = []
+        // X6a final review minor: the memory moves only after the write succeeded, so a failed write loses no active time.
+        var next = lastActive
         for (tick, active) in zip(ticks, actives) {
             let id = tick.company.id
             let last = lastActive[id]
-            lastActive[id] = active
+            next[id] = active
             guard tick.company.status == .running, let last else { continue }
             let delta = active - last
             guard delta > 0 else { continue }
             deltas.append((id, Self.activeSecondsCounter, delta))
             if tick.runningTurns == 0, tick.actionable { deltas.append((id, Self.idleCounter, delta)) }
         }
-        guard !deltas.isEmpty else { return }
+        guard !deltas.isEmpty else { lastActive = next; return }
         let day = Store.day(now, store.ownerTimeZone())
         try store.writer.write { db in
             for d in deltas {
@@ -73,6 +75,7 @@ struct MeasureRecorder {
                     """, arguments: [d.companyId, d.name, day, d.delta])
             }
         }
+        lastActive = next
         writes += 1
     }
 
@@ -89,7 +92,6 @@ struct MeasureRecorder {
             }
         }
         guard now != breached else { return false }
-        breached = now
         let day = Store.day(info.observedAt, store.ownerTimeZone())
         try store.writer.write { db in
             try db.execute(sql: "INSERT OR REPLACE INTO measureMeta (key, value) VALUES (?, ?)", arguments: [Self.breachStateKey, now ? "1" : "0"])
@@ -99,6 +101,8 @@ struct MeasureRecorder {
                 ON CONFLICT (companyId, name, day) DO UPDATE SET value = value + 1
                 """, arguments: [Self.breachCounter, day])
         }
+        // Only after the write: a failed one counts the breach at the next snapshot (X6a final review minor).
+        breached = now
         writes += 1
         return now
     }

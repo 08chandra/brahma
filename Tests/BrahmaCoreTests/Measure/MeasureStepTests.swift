@@ -135,6 +135,32 @@ import GRDB
         #expect(try counter(f, c, MeasureRecorder.idleCounter) == 10)
     }
 
+    /// X6a final review minor: the recorder's memory moves only once its write succeeded. A failed counter write loses no
+    /// active time, and a failed breach write counts the breach at the next snapshot.
+    @Test func stateAdvancesOnlyAfterTheWrite() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.agent(c, "dev")
+        try f.exec("INSERT INTO companyActivity (companyId, activeSeconds) VALUES (?, 100)", [c])
+        var recorder = MeasureRecorder()
+        let tick = try snapshot(f, c, decisionClosed: true)
+        try recorder.record(store: f.store, ticks: [tick], now: MeasureFixtures.now)
+        try f.exec("UPDATE companyActivity SET activeSeconds = 130 WHERE companyId = ?", [c])
+        try f.exec("ALTER TABLE measureCounter RENAME TO measureCounterAway")
+        #expect(throws: (any Error).self) { try recorder.record(store: f.store, ticks: [tick], now: MeasureFixtures.now) }
+        let info = { (util: Double) in
+            RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false, fiveHourUtilization: 0.1,
+                          sevenDayUtilization: util, observedAt: MeasureFixtures.at(daysAgo: 1))
+        }
+        #expect(try !recorder.recordBreach(store: f.store, info: info(0.5), reserve: 0.2))
+        #expect(throws: (any Error).self) { try recorder.recordBreach(store: f.store, info: info(0.9), reserve: 0.2) }
+        try f.exec("ALTER TABLE measureCounterAway RENAME TO measureCounter")
+        try recorder.record(store: f.store, ticks: [tick], now: MeasureFixtures.now)
+        #expect(try counter(f, c, MeasureRecorder.activeSecondsCounter) == 30)
+        #expect(try recorder.recordBreach(store: f.store, info: info(0.9), reserve: 0.2))
+        #expect(try counter(f, "", MeasureRecorder.breachCounter) == 1)
+    }
+
     @Test func measureTickIsLast() throws {
         let text = try String(contentsOf: EngineGitGuardTests.packageRoot.appending(path: "Sources/BrahmaCore/Orchestrator.swift"), encoding: .utf8)
         let dispatch = try #require(text.range(of: "dispatchTick(now: now, companies: companies"))
