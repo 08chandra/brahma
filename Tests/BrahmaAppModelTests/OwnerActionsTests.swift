@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import GRDB
-import BrahmaCore
+@testable import BrahmaCore
 @testable import BrahmaAppModel
 
 /// Task 16a: what the owner can do from the backlog, the board and the inspector.
