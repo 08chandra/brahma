@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 public enum StoreError: Error, Equatable {
     case duplicateName
@@ -234,6 +235,10 @@ public final class Store: Sendable {
                 n += 1
             }
             let dir = root.appending(path: slug, directoryHint: .isDirectory)
+            // Safety audit: a workspace is exactly one part below the canonical root, never the root itself.
+            guard EngineFiles.isStrictlyBelow(dir, root, depth: 1) else {
+                throw WorkError.invalid("the workspace \(dir.path) is not a folder of \(root.path)")
+            }
             try Store.checkWorkspacePlacement(dir.path, others: try String.fetchAll(db, sql: "SELECT workspacePath FROM company"),
                                               dataHome: dataHome)
             var company = Company(
@@ -268,7 +273,7 @@ public final class Store: Sendable {
                     company.mainCommit = head
                 }
             } catch {
-                if !existed { RepoImport.remove(dir) }
+                if !existed { RepoImport.remove(dir, under: root) }
                 let detail: String
                 if case GitError.failed(_, _, let stderr) = error { detail = stderr } else { detail = "\(error)" }
                 throw StoreError.gitRequired(detail)
@@ -283,7 +288,7 @@ public final class Store: Sendable {
                 try ensureHandbookSkeleton(db: db, companyId: company.id, now: createdAt)
             } catch {
                 // The insert rolls back; an adopted import does not stay behind as a workspace no company owns.
-                if staged != nil { RepoImport.remove(dir) }
+                if staged != nil { RepoImport.remove(dir, under: root) }
                 throw error
             }
             return company

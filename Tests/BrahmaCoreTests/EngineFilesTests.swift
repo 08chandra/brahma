@@ -177,6 +177,44 @@ import Foundation
         #expect(!fm.fileExists(atPath: top.appending(path: "\u{301}x").path))
     }
 
+    /// Safety audit (S15-R6 final): a removal or move reaches only what lies strictly below its root, compared by text before
+    /// anything is opened: never the root itself (however spelled), never its parent, a sibling sharing its prefix, or
+    /// anything when the root is `/`.
+    @Test func removalsReachOnlyStrictlyBelowTheirRoot() throws {
+        let fm = FileManager.default
+        let top = try tempDir()
+        let ws = top.appending(path: "ws"), sibling = top.appending(path: "ws2")
+        for dir in [ws.appending(path: "x"), sibling] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        try Data("keep".utf8).write(to: sibling.appending(path: "f"))
+        let refused = [ws.path, ws.path + "/", ws.path + "/.", ws.path + "/x/..", ws.path + "/x/../..", top.path,
+                       sibling.path + "/f", ws.path + "2/f", ws.path + "/../ws2/f", "/"]
+        for spelling in refused {
+            let url = URL(fileURLWithPath: spelling)
+            #expect(throws: UnsafeEngineFile.self, "\(spelling)") { try EngineFiles.removeNoFollow(url, under: ws) }
+            #expect(throws: UnsafeEngineFile.self, "\(spelling)") { try EngineFiles.moveNoFollow(url, under: ws, toDirectory: ".trash", name: "n") }
+            #expect(EngineFiles.readNoFollow(url, under: ws) == nil)
+        }
+        // A root of `/` has nothing under it.
+        #expect(throws: UnsafeEngineFile.self) { try EngineFiles.removeNoFollow(sibling.appending(path: "f"), under: URL(fileURLWithPath: "/")) }
+        // The relative form refuses an empty path, `.` and `..`.
+        for relative in ["", "/", ".", "..", "x/..", "x/../.."] {
+            #expect(throws: UnsafeEngineFile.self, "\(relative)") { try EngineFiles.removeNoFollow(relative: Array(relative.utf8), under: ws) }
+        }
+        #expect(fm.fileExists(atPath: ws.appending(path: "x").path) && fm.fileExists(atPath: sibling.appending(path: "f").path))
+        #expect(try EngineFiles.removeNoFollow(ws.appending(path: "x"), under: ws) == .removed)
+        #expect(fm.fileExists(atPath: ws.path) && fm.fileExists(atPath: sibling.appending(path: "f").path))
+        // An import's cleanup (`RepoImport.remove`) goes through the same check: never its root, never beside it.
+        try fm.createDirectory(at: ws.appending(path: "acme/.git"), withIntermediateDirectories: true)
+        for spelling in [ws.path, ws.path + "/acme/..", top.path, sibling.path, "/"] {
+            RepoImport.remove(URL(fileURLWithPath: spelling), under: ws)
+        }
+        #expect(fm.fileExists(atPath: ws.appending(path: "acme/.git").path) && fm.fileExists(atPath: sibling.appending(path: "f").path))
+        RepoImport.remove(ws.appending(path: "acme"), under: ws)
+        #expect(!fm.fileExists(atPath: ws.appending(path: "acme").path) && fm.fileExists(atPath: ws.path))
+        #expect(EngineFiles.isStrictlyBelow(ws.appending(path: "acme"), ws, depth: 1))
+        #expect(!EngineFiles.isStrictlyBelow(ws.appending(path: "a/b"), ws, depth: 1) && !EngineFiles.isStrictlyBelow(ws, ws))
+    }
+
     /// `readNoFollow` opens the same base as remove and move (`root.path` resolved), not the root's text with `..` folded:
     /// for a root spelled `<b>/link/..` with the link to `<a>/inner`, all three act in `<a>`.
     @Test func readNoFollowResolvesTheSameBaseAsRemoval() throws {

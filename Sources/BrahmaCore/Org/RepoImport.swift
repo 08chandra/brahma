@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Why an import was refused or failed; `message` is what the owner reads (CLI and app).
 public struct RepoImportError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
@@ -143,7 +144,12 @@ public enum RepoImport {
         public let commits: Int
 
         /// Removes the staging directory if it is still there (it was refused, or no company adopted it).
-        public func discard() { RepoImport.remove(directory) }
+        public func discard() {
+            // Only a staging directory: `<workspaces>/.brahma-import/<one name>`.
+            let area = directory.deletingLastPathComponent()
+            guard area.lastPathComponent == RepoImport.stagingDirName else { return }
+            RepoImport.remove(directory, under: area)
+        }
     }
 
     /// What `onboard` filed.
@@ -177,10 +183,10 @@ public enum RepoImport {
             return try GitWorkspace.importRepository(src.transport, shown: src.importedFrom, into: workspace, caps: caps,
                                                      tempRoot: gitTemp(paths), caFile: caFile, baseEnvironment: baseEnvironment)
         } catch let refusal as RepoImportError {
-            remove(workspace)
+            remove(workspace, under: workspace.deletingLastPathComponent())
             throw refusal
         } catch {
-            remove(workspace)
+            remove(workspace, under: workspace.deletingLastPathComponent())
             throw RepoImportError(message: "could not clone \(src.importedFrom): \(firstLine(error))")
         }
     }
@@ -322,10 +328,12 @@ public enum RepoImport {
     /// The engine's captured git output for an import goes under the data home (A-I1b), never the shared temp dir.
     static func gitTemp(_ paths: BrahmaPaths) -> URL { paths.home.appending(path: "tmp", directoryHint: .isDirectory) }
 
-    static func remove(_ dir: URL) {
-        var st = stat()
-        guard lstat(dir.path, &st) == 0 else { return }
-        try? FileManager.default.removeItem(at: dir)
+    /// Removes `dir` (an import's own directory) through descriptors from `root` (`EngineFiles.removeNoFollow`: never
+    /// following a link). Safety audit: nothing unless `dir` lies strictly below `root` by text, so never `root` itself,
+    /// `/`, or a path that climbs out with `..`.
+    static func remove(_ dir: URL, under root: URL) {
+        guard EngineFiles.isStrictlyBelow(dir, root) else { return }
+        bestEffort("remove an import's directory") { _ = try EngineFiles.removeNoFollow(dir, under: root) }
     }
 
     /// The first non-empty line of a failure, without git's `fatal:`/`error:` prefix, flattened and capped.

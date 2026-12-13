@@ -289,6 +289,7 @@ public enum EngineFiles {
         case .open(let fd): dfd = fd
         }
         defer { close(dfd) }
+        try checkInside(dfd, root: root, shown: url.path)
         let tfd = try openDirectory(workspace: root, trash)
         defer { close(tfd) }
         _ = fchmod(tfd, 0o700)
@@ -318,6 +319,7 @@ public enum EngineFiles {
         }
         defer { close(dfd) }
         guard isValidName(name) else { throw UnsafeEngineFile(path: shown, problem: "is not a valid file name") }
+        try checkInside(dfd, root: root, shown: shown)
         var st = stat()
         let present = withCName(name) { fstatat(dfd, $0, &st, AT_SYMLINK_NOFOLLOW) } == 0
         guard present else {
@@ -365,6 +367,15 @@ public enum EngineFiles {
             fd = next
         }
         return .open(fd)
+    }
+
+    /// Safety audit: the directory a removal or move acts in (`dfd`, reached by `openWay`) is, by the kernel's path, the
+    /// resolved `root` or below it, so the entry it names is strictly below `root`.
+    private static func checkInside(_ dfd: Int32, root: URL, shown: String) throws {
+        guard let real = resolved(root.path), let opened = path(of: dfd),
+              opened.lowercased() == real.lowercased() || opened.lowercased().hasPrefix(real.lowercased() == "/" ? "/" : real.lowercased() + "/") else {
+            throw UnsafeEngineFile(path: shown, problem: "is not inside \(root.path) by the kernel's path")
+        }
     }
 
     private static func isValidName(_ name: [UInt8]) -> Bool {
@@ -1030,6 +1041,13 @@ public enum EngineFiles {
     /// combining mark (`/\u{301}`) is one Character, so such a split would keep `../\u{301}y` as a single name.
     static func byteParts(_ text: String) -> [[UInt8]] {
         Array(text.utf8).split(separator: 0x2f, omittingEmptySubsequences: true).map(Array.init)
+    }
+
+    /// Whether `url` lies strictly below `root`, by text (`partsUnder`), and `depth` parts below it when given: the check
+    /// every recursive removal makes before it starts.
+    public static func isStrictlyBelow(_ url: URL, _ root: URL, depth: Int? = nil) -> Bool {
+        guard let parts = partsUnder(root, url), parts.allSatisfy(isValidName) else { return false }
+        return depth.map { parts.count == $0 } ?? true
     }
 
     /// The parts of `url` under `root` (both by text, `lexicalPath`, compared as bytes), or nil unless `url` lies strictly
