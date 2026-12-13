@@ -195,7 +195,7 @@ extension AppModel {
         changes?.stop()
         let store = self.store, vault = self.secretVault
         changes = ChangesTabModel(store: store, live: liveChanges, companyId: companyId, owner: owner,
-                                  knownValues: { try store.knownSecretValues(companyId: companyId, vault: vault) }, defaults: navDefaults, clock: clock)
+                                  knownValues: StoredValues.reader(store, companyId: companyId, vault: vault), defaults: navDefaults, clock: clock)
         updateChangesVisibility()
     }
 
@@ -354,7 +354,7 @@ extension AppModel {
     func wireShowBar(companyId: String) {
         let store = self.store, vault = self.secretVault
         showBar.backend = .live(store: store, companyId: companyId, files: showFiles, commits: showCommits,
-                                knownValues: { try store.knownSecretValues(companyId: companyId, vault: vault) })
+                                knownValues: StoredValues.reader(store, companyId: companyId, vault: vault))
         showBar.close()
         Task { await showBar.update(query: "") }
     }
@@ -399,8 +399,8 @@ extension AppModel {
         case .agent(let id): reader = .agent(id)
         }
         let created: ShowRequest? = await ownerAct("ask") { store, owner in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
-            let gate = GlobalSearch.TextGate(knownValues: known)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
+            let gate = StoredValues.textGate(known)
             let candidates = try result.map { try ShowCandidates.lines(result: $0, for: reader, store: store, companyId: companyId, gate: gate).lines } ?? []
             return try store.createShowRequest(companyId: companyId, kind: draft.kind, query: draft.query,
                                                attachedRef: draft.attachedRef?.canonical, routed: draft.target, candidates: candidates, now: now,
@@ -558,7 +558,7 @@ extension AppModel {
         guard let companyId = selectedCompanyId, let owner = ownerOrRefuse() else { return false }
         let paths = self.paths, vault = self.secretVault, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, now = clock()
         return await ownerWrite("share") { store in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
             _ = try store.ownerShare(companyId: companyId, refs: refs.map(\.canonical), to: to, note: note, replyTo: replyTo, knownValues: known,
                                      paths: paths, now: now, archives: archives(store, paths, companyId), owner: owner)
             return true
@@ -651,7 +651,7 @@ extension AppModel {
         guard let owner = ownerOrRefuse() else { return nil }
         let paths = self.paths, vault = self.secretVault, now = clock()
         let report: RefPurgeReport? = await ownerWrite("purge \(ref.canonical.prefix(60))") { store in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
             return try store.purge(companyId: companyId, ref: ref, contentVault: ContentVault(paths: paths), paths: paths, knownValues: known, now: now,
                                    owner: owner)
         }
@@ -665,7 +665,7 @@ extension AppModel {
         guard let companyId = selectedCompanyId else { return nil }
         let paths = self.paths, vault = self.secretVault, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, now = clock()
         return await ownerAct("save \(ref.canonical.prefix(60))") { store, owner in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
             return try store.exportRef(companyId: companyId, ref: ref, to: url, knownValues: known, paths: paths,
                                        archives: archives(store, paths, companyId), now: now, owner: owner)
         }
@@ -676,7 +676,7 @@ extension AppModel {
         guard let companyId = selectedCompanyId, let owner = ownerOrRefuse() else { return nil }
         let paths = self.paths, vault = self.secretVault, archives: @Sendable (Store, BrahmaPaths, String) -> any ArchiveReader = refArchives, now = clock()
         return await ownerWrite("view the original of \(ref.canonical.prefix(60))") { store in
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+            let known = try StoredValues.read(store, companyId: companyId, vault: vault)
             return try store.viewOriginal(companyId: companyId, ref: ref, knownValues: known, paths: paths, now: now,
                                           archives: archives(store, paths, companyId), owner: owner)
         }

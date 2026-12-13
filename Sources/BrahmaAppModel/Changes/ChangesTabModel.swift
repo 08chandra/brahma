@@ -363,7 +363,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
                 if Task.isCancelled { break }
                 // R2-3: decoded paths are gated as their final display strings with the same known values.
                 let parsed = await Task.detached(priority: .userInitiated) {
-                    DiffModel.parse(patch: snapshot.patch, gate: GlobalSearch.TextGate(knownValues: known))
+                    DiffModel.parse(patch: snapshot.patch, gate: StoredValues.textGate(known))
                 }.value
                 guard let self, !Task.isCancelled else { break }
                 self.apply(snapshot, parsed, gen: gen)
@@ -476,7 +476,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
     private func rebuildChips() {
         guard let snapshot else { chips = []; return }
         // Final wave B4 (B3 re-review I-1): a refusal is never LIVE, whatever raised it.
-        chips = Self.chips(for: snapshot, diff: diff, live: isLive && error == nil, gate: GlobalSearch.TextGate(knownValues: known))
+        chips = Self.chips(for: snapshot, diff: diff, live: isLive && error == nil, gate: StoredValues.textGate(known))
     }
 
     /// Final wave B4 (B3 re-review I-1, C7a m-2): a refusal raised by a board or item reload is the refusal state — what is

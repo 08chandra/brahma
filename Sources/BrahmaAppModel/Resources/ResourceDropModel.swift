@@ -252,7 +252,7 @@ public final class ResourceDropModel {
         let inspected: Result<DropPlan, any Error> = await Task.detached {
             Result {
                 // Fail closed: a vault that can't be read means the scan can't be trusted, so nothing is added.
-                let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+                let known = try StoredValues.read(store, companyId: companyId, vault: vault)
                 let areas = engineWritten ? AgentAreas.none : try store.agentAreas(paths: paths)
                 return try ResourceIntake.inspect(urls: urls, knownValues: known, agentAreas: areas)
             }
@@ -364,7 +364,7 @@ public final class ResourceDropModel {
             isCommitting = true
             let stored: Result<Void, any Error> = await Task.detached {
                 Result {
-                    let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+                    let known = try StoredValues.read(store, companyId: companyId, vault: vault)
                     try store.addResources(companyId: companyId, plan: plan,
                                            drop: ResourceDrop(context: context, secretChoice: .storeAsSecret(name: name)),
                                            contentVault: ContentVault(paths: paths), secretVault: vault, knownValues: known, paths: paths,
@@ -512,7 +512,7 @@ public final class ResourceDropModel {
             }
             // Exactly one call, so exactly one message (`commit` lets a link through only on its own).
             if let files {
-                let known = try store.knownSecretValues(companyId: companyId, vault: vault)
+                let known = try StoredValues.read(store, companyId: companyId, vault: vault)
                 // Plan C Task C6: through C5's `ownerDrop` (the same `addResources`, with the file-request rules).
                 try store.ownerDrop(companyId: companyId, context: context, plan: files.plan, drop: drop(trust: files.trust, secret: files.secret),
                                     contentVault: content, secretVault: vault, knownValues: known, paths: paths,
