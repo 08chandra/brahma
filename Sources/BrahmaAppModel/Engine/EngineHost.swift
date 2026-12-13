@@ -6,7 +6,7 @@ public enum EngineStatus: Equatable, Sendable {
     case starting, embedded, external, stopping, stopped
     case failed(String)
 
-    public var label: String {
+    var label: String {
         switch self {
         case .starting: "starting"
         case .embedded: "embedded"

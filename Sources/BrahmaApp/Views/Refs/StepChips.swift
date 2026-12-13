@@ -10,8 +10,8 @@ struct StepChips: View {
     let current: Int?
     let select: (Int) -> Void
     /// The answer's note (gated by the model) and who wrote it, when the steps came from a show answer.
-    var note: String?
-    var from: String?
+    var note: CompanyText?
+    var from: CompanyText?
     /// Plan G12a: the company's gate (from the window's root).
     @Environment(\.displayGate) private var gate
 
@@ -40,7 +40,7 @@ struct StepChips: View {
             }
             if let note, !note.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                    Text(shown: gate.line("from " + (from ?? "agent"))).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                    Text(shown: from.map { gate.line("from " + $0) } ?? gate.line("from agent")).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                     RefStyle.marked(gate.show(note), color: BrahmaTheme.text1).font(BrahmaTheme.body).lineLimit(2)
                 }
             }

@@ -221,14 +221,16 @@ extension View {
 
 /// 20 pt monogram square, colored by role family.
 struct MonogramAvatar: View {
-    let monogram: String
+    var monogram: String = ""
+    /// Plan G12b: a monogram the model holds (a chat sender's handle), drawn through the gate in place of `monogram`.
+    var gatedMonogram: CompanyText? = nil
     let color: Color
     var size: CGFloat = BrahmaTheme.avatar
     /// Plan G12a: the company's gate (from the window's root); a monogram comes from a handle.
     @Environment(\.displayGate) private var gate
 
     var body: some View {
-        Text(shown: gate.line(monogram))
+        Text(shown: gatedMonogram.map { gate.line($0) } ?? gate.line(monogram))
             .font(.system(size: size * 0.45, weight: .bold, design: .monospaced))
             .foregroundStyle(color)
             .frame(width: size, height: size)

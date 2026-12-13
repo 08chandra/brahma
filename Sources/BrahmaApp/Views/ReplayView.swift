@@ -87,7 +87,7 @@ struct ReplayView: View {
                 .padding(BrahmaTheme.spaceS)
             Spacer(minLength: 0)
         } else if entries.isEmpty {
-            MonoEmptyState(replay.loaded ? (replay.day == nil ? "No history yet" : "Nothing on this day") : "Loading")
+            MonoEmptyState(replay.loaded ? (!replay.hasDay ? "No history yet" : "Nothing on this day") : "Loading")
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -97,7 +97,7 @@ struct ReplayView: View {
                         }
                         ForEach(entries) { entry in
                             ReplayRow(entry: entry,
-                                      open: entry.transcriptTurnId.map { turnId in { Task { await replay.openTranscript(turnId: turnId) } } })
+                                      open: entry.opensTranscript ? { Task { await replay.openTranscript(entry) } } : nil)
                                 .id(entry.index)
                         }
                     }

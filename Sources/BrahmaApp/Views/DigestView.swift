@@ -14,7 +14,7 @@ struct DigestView: View {
                     Text(shown: period).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                 }
                 Button { Task { await model.buildNow() } } label: {
-                    Label(model.isBuilding ? "Building" : "Build now", systemImage: "arrow.clockwise")
+                    Label(shown: model.isBuilding ? .engine("Building") : .engine("Build now"), systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.brahma)
                 .disabled(model.isBuilding)

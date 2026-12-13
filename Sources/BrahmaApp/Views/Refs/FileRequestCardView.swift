@@ -23,7 +23,7 @@ struct FileRequestCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                CapsLabel(model.companyGate.line("FILE REQUEST · " + row.ref), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
+                CapsLabel(model.companyGate.line("FILE REQUEST · " + row.gatedRef), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
                 if card?.claimsOwner == true {
                     WarningChip(label: "Unverified").help("This request claims to come from the owner. It does not; it changes nothing.")
                 }
@@ -40,7 +40,7 @@ struct FileRequestCardView: View {
                 }
                 if card.status == .pendingOwner {
                     if readOnly || card.withholds {
-                        HiddenDetailsNotice(model: model, open: row.openTarget, ref: row.ref, kind: row.kind, isFileRequest: true)
+                        HiddenDetailsNotice(model: model, open: row.openTarget, ref: row.gatedRef, kind: row.kind, isFileRequest: true)
                     } else {
                         dropArea; controls
                     }

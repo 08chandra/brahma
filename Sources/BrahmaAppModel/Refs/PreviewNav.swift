@@ -11,7 +11,7 @@ public enum OpenOrigin: Equatable, Sendable, Codable {
 
     /// Who answered, as the steps' strip and chips show it: "Concierge" only for the engine's concierge flag, else `by` as the
     /// engine wrote it (`@handle`); nil when no show answer opened it.
-    public var answeredBy: String? {
+    var answeredBy: String? {
         guard case .showAnswer(_, let by, let concierge) = self else { return nil }
         return RefBodies.authorLabel(by: by, concierge: concierge)
     }

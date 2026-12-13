@@ -107,7 +107,7 @@ enum ReleaseRows {
 public struct MainHealth: Equatable, Sendable {
     /// "SMOKE PASSED @abc1234" | "MAIN RED @abc1234 · BUG ACME-9" | "SMOKE NOT RUN @abc1234" | "NO SMOKE CHECK"
     /// (and "SMOKE RUNNING @abc1234" while a run at the head is queued or running).
-    public var title: String
+    var title: String
     public var tone: PreviewTone
 
     public init(title: String, tone: PreviewTone) { self.title = title; self.tone = tone }

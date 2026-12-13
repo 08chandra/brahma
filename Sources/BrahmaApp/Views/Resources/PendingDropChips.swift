@@ -79,7 +79,7 @@ struct TrustChipView: View {
                     .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let action { Button(chip.shownAction, action: action).buttonStyle(.brahma) }
+            if let action { Button(shown: chip.shownAction, action: action).buttonStyle(.brahma) }
         }
         .accessibilityElement(children: .combine)
     }
@@ -90,15 +90,15 @@ private struct ScopeMenu: View {
     let model: ResourceDropModel
 
     var body: some View {
-        let teams = model.teamChoices, itemKeys = model.itemChoices
+        let teams = model.teamScopes, itemKeys = model.itemScopes
         Menu {
             Button("This conversation's default") { set(.contextDefault, future: false) }
             Button("Company") { set(.company, future: false) }
             if !teams.isEmpty {
-                Section("Team") { ForEach(teams, id: \.self) { t in Button { set(.team(t), future: false) } label: { Text(shown: model.shownChoice(t)) } } }
+                Section("Team") { ForEach(teams, id: \.self) { t in Button { set(t, future: false) } label: { Text(shown: model.shownChoice(t)) } } }
             }
             if !itemKeys.isEmpty {
-                Section("Item") { ForEach(itemKeys, id: \.self) { k in Button { set(.item(k), future: false) } label: { Text(shown: model.shownChoice(k)) } } }
+                Section("Item") { ForEach(itemKeys, id: \.self) { k in Button { set(k, future: false) } label: { Text(shown: model.shownChoice(k)) } } }
             }
             if isItemScope {
                 Toggle("And future holders", isOn: Binding(get: { model.futureHolders },

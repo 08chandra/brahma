@@ -16,7 +16,7 @@ public final class SettingsModel {
 
     public private(set) var company: Company?
     /// The role ids of this company (its agents' roles and the pack's), for the role overrides.
-    public private(set) var roles: [String] = []
+    private(set) var roles: [String] = []
     public private(set) var prefs = OwnerPrefs.defaults
     public private(set) var secrets: [SecretMeta] = []
     /// The owner's time zone (every calendar-facing string here).
@@ -59,15 +59,15 @@ public final class SettingsModel {
     public var profile: PermissionProfile { company?.permissionProfile ?? .sandboxed }
     public var roleProfiles: [String: PermissionProfile] { company?.roleProfiles ?? [:] }
     /// Owner-added Bash egress domains.
-    public var domains: [String] { company?.allowedDomains ?? [] }
+    var domains: [String] { company?.allowedDomains ?? [] }
     /// Owner-added WebFetch domains.
-    public var webDomains: [String] { company?.webDomains ?? [] }
+    var webDomains: [String] { company?.webDomains ?? [] }
     public var localBinding: Bool { company?.allowLocalBinding ?? true }
-    public var toolchainPaths: [String] { company?.toolchainReadPaths ?? [] }
+    var toolchainPaths: [String] { company?.toolchainReadPaths ?? [] }
     /// The built-in Bash egress domains (registries), which cannot be removed.
-    public var defaultDomains: [String] { CompanyNetwork.defaultRegistries.sorted() }
+    var defaultDomains: [String] { CompanyNetwork.defaultRegistries.sorted() }
     /// The built-in WebFetch domains (registries and docs).
-    public var defaultWebDomains: [String] { (CompanyNetwork.defaultRegistries + CompanyNetwork.defaultDocs).sorted() }
+    var defaultWebDomains: [String] { (CompanyNetwork.defaultRegistries + CompanyNetwork.defaultDocs).sorted() }
 
     /// The privacy caveat the Workspace and Full options carry; nil for Sandboxed.
     public static func caveat(for profile: PermissionProfile) -> Shown? { profile == .sandboxed ? nil : workspaceCaveat }

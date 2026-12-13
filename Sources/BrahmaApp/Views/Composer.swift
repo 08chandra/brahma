@@ -46,15 +46,15 @@ struct Composer: View {
                     .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
                 }
                 if let drops = chat.drops, !drops.pending.isEmpty { PendingDropChips(model: drops) }
-                if let replyTo = chat.replyTo {
+                if chat.isReplying {
                     // Plan C C7a: the next send replies in this thread.
                     HStack(spacing: BrahmaTheme.spaceS) {
                         Text(verbatim: "REPLYING IN THREAD").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.accent)
                         if let model {
-                            Button("Open thread") { RefActions.replyInThread(model: model, messageId: replyTo) }.buttonStyle(.plain)
+                            Button("Open thread") { Task { await model.openReplyThread(chat) } }.buttonStyle(.plain)
                                 .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1)
                         }
-                        Button { chat.replyTo = nil } label: {
+                        Button { chat.cancelReply() } label: {
                             Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
                         }
                         .buttonStyle(.plain)
@@ -76,9 +76,7 @@ struct Composer: View {
                         return .handled
                     }
                     .onKeyPress(.tab) {
-                        guard let first = chat.mentionSuggestions.first else { return .ignored }
-                        chat.acceptMention(first)
-                        return .handled
+                        chat.acceptFirstMention() ? .handled : .ignored
                     }
                 }
                 Text(shown: chat.drops == nil ? .engine("↩ SEND · ⇧↩ NEWLINE · @ MENTION · ⇥ COMPLETE")
@@ -123,7 +121,7 @@ struct Composer: View {
                     }
                 }
                 if model != nil, let dmHandle {
-                    Button("Request a file from @\(dmHandle)…") { requestingFile = true }
+                    Button(shown: gate.line("Request a file from @\(dmHandle)…")) { requestingFile = true }
                 }
             } label: {
                 Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(BrahmaTheme.text1)

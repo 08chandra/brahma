@@ -7,7 +7,7 @@ struct ChatView: View {
     /// Plan C C7a: the app (cards open in the inspector split; Reply in thread, Quote and the ref actions go through it).
     let model: AppModel
     /// The message a search hit opened: scrolled to, tinted for 2 s, then cleared.
-    @Binding var highlightedId: String?
+    @Binding var highlightedId: EntityID?
     var timeZone: TimeZone = .current
     @Environment(\.controlActiveState) private var controlActiveState
 
@@ -48,10 +48,10 @@ struct ChatView: View {
                             .frame(maxWidth: .infinity)
                         }
                         ForEach(chat.messages) { item in
-                            MessageRow(item: item, shown: chat.shown(item, timeZone: timeZone), role: chat.role(of: item.senderHandle),
-                                       highlighted: item.message.id == highlightedId, model: model,
+                            MessageRow(item: item, shown: chat.shown(item, timeZone: timeZone), role: chat.role(of: item),
+                                       highlighted: item.id == highlightedId, model: model,
                                        cards: chat.cards(for: item.message.id), replies: replies[item.message.id] ?? 0)
-                                .id(item.message.id)
+                                .id(item.id)
                         }
                     }
                     .padding(.horizontal, BrahmaTheme.spaceL)
@@ -143,7 +143,7 @@ private struct MessageRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
-            MonogramAvatar(monogram: String(item.senderHandle.prefix(2)).uppercased(),
+            MonogramAvatar(gatedMonogram: item.gatedMonogram,
                            color: item.isOwner ? BrahmaTheme.accent : BrahmaTheme.roleColor(role))
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {

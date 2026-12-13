@@ -236,7 +236,7 @@ public struct ShownHandbookTreeRow: Equatable, Identifiable, Sendable {
     var idText: String
     public var id: EntityID { EntityID(idText) }
     /// The page's path (an action value: select it), never drawn.
-    public var path: String
+    var path: String
     public var title: Shown
     public var chips: [Shown]
     public var isPage: Bool
@@ -249,7 +249,7 @@ public struct ShownHandbookHitRow: Equatable, Identifiable, Sendable {
     public var id: Int64
     public var ref: Shown
     /// The hit's own ref (an action value: select it), never drawn.
-    public var target: String
+    var target: String
     public var text: Shown
     public var tainted: Bool
 }

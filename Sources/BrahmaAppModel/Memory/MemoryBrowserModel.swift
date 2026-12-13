@@ -5,7 +5,7 @@ import BrahmaCore
 /// What the MEMORY tab lists.
 public struct MemoryBrowserFilter: Equatable, Sendable {
     /// Entries written by, or private to, this agent.
-    public var agentId: String?
+    var agentId: String?
     public var kind: MemoryEntryKind?
     /// A case-insensitive substring of the fact.
     public var query = ""

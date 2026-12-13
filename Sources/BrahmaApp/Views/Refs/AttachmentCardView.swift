@@ -16,7 +16,7 @@ struct AttachmentCardView: View {
 
     var body: some View {
         if card.locked {
-            Text(shown: gate.line(card.meta == "purged" ? "[PURGED \(card.kindChip)]" : "[LOCKED \(card.kindChip) · ASK THE OWNER]"))
+            Text(shown: gate.line(card.gatedLockedChip))
                 .font(BrahmaTheme.monoTiny)
                 .tracking(BrahmaTheme.labelTracking)
                 .foregroundStyle(BrahmaTheme.text2)
@@ -27,7 +27,7 @@ struct AttachmentCardView: View {
         } else {
             Button(action: open) { content }
                 .buttonStyle(.plain)
-                .refContextMenu(model: model, ref: card.ref, title: card.title, messageId: messageId)
+                .refContextMenu(model: model, ref: card.ref, title: card.gatedTitle, messageId: messageId)
                 .help("Open beside the conversation")
         }
     }
@@ -40,16 +40,16 @@ struct AttachmentCardView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                MonoChip(text: gate.line(card.kindChip), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
-                Text(shown: gate.line(card.title))
+                MonoChip(text: gate.line(card.gatedKindChip), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+                Text(shown: gate.line(card.gatedTitle))
                     .font(BrahmaTheme.bodyStrong)
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
             }
-            if !card.meta.isEmpty {
-                Text(shown: gate.line(card.meta)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+            if !card.gatedMeta.isEmpty {
+                Text(shown: gate.line(card.gatedMeta)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
             }
             if !card.chips.isEmpty { RefChipRow(chips: card.chips) }
             preview

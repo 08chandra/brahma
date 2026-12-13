@@ -32,7 +32,7 @@ struct BudgetView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     // Plan C C7a: what the owner's show requests cost (design §2.4), one line.
                     Panel(title: "Owner requests") {
-                        GatedText(gate.line(model.ownerRequestsBudgetLine, max: 400))
+                        GatedText(gate.line(model.gatedOwnerRequestsBudgetLine, max: 400))
                             .font(BrahmaTheme.mono)
                             .foregroundStyle(BrahmaTheme.text0)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -47,7 +47,7 @@ struct BudgetView: View {
             }
         }
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) { model.ensureStorage() }
+        .task(id: model.selectedCompany?.id) { model.ensureStorage() }
     }
 
     private func paceColor(_ budget: BudgetModel) -> Color {

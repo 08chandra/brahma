@@ -28,7 +28,7 @@ struct BackupsView: View {
     private var statusPanel: some View {
         Panel(title: "Backups", accessory: {
             Button { Task { await model.backUpNow() } } label: {
-                Label(model.isBackingUp ? "Backing up" : "Back up now", systemImage: "arrow.down.circle")
+                Label(shown: model.isBackingUp ? .engine("Backing up") : .engine("Back up now"), systemImage: "arrow.down.circle")
             }
             .buttonStyle(.brahmaPrimary)
             .disabled(model.isBackingUp)

@@ -3,7 +3,7 @@ import BrahmaCore
 
 /// The owner's new-item and edit-item form. Nothing here can set `inReview`, `done` or a check result.
 public struct ItemForm: Equatable, Sendable {
-    public var type: String = WorkItemType.task.rawValue
+    var type: String = WorkItemType.task.rawValue
     public var title = ""
     public var description = ""
     public var acceptanceCriteria = ""

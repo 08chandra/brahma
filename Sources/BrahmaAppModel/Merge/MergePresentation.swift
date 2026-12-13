@@ -253,10 +253,10 @@ extension ItemMergeDetail {
 /// The owner's merge settings sheet. Text fields hold what was typed; `validate` names the first rule broken and `settings` is
 /// what `Store.setMergeSettings` is given (a blank command clears the main check).
 public struct MergeSettingsForm: Equatable, Sendable {
-    public var batchSize: String
+    var batchSize: String
     public var strategy: MergeStrategy
-    public var mainCheckCommand: String
-    public var timeoutSeconds: String
+    var mainCheckCommand: String
+    var timeoutSeconds: String
 
     public static let batchSizeMessage = "Batch size must be 1–8"
     public static let timeoutMessage = "Timeout must be 1–3600 seconds"

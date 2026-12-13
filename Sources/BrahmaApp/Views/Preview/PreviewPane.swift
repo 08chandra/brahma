@@ -17,10 +17,10 @@ struct PreviewPane<Accessory: View>: View {
 
     var body: some View {
         let tabs = model.previewTabs
-        let selected = PreviewTabs.resolve(model.selectedPreviewTab, tabs)
+        let selected = model.resolvedPreviewTab(tabs)
         Panel(title: "Preview", padded: false, accessory: {
             if let tab = tabs.first(where: { $0.isSelected(selected) }) {
-                MonoChip(text: model.companyGate.line(tab.statusTitle), color: Self.toneColor(tab.tone), fill: BrahmaTheme.bg4)
+                MonoChip(text: tab.shownStatus(model.companyGate), color: Self.toneColor(tab.tone), fill: BrahmaTheme.bg4)
             }
         }, content: {
             VStack(spacing: 0) {
@@ -37,7 +37,7 @@ struct PreviewPane<Accessory: View>: View {
 
     /// One body with its header buttons and no tab strip. The pane's own body uses the same function.
     static func inspector(body: PreviewBody, model: AppModel, tabId: String? = nil) -> some View {
-        PreviewBodyView(body: body, model: model, tabId: tabId ?? PreviewTabs.resolve(model.selectedPreviewTab, model.previewTabs))
+        PreviewBodyView(body: body, model: model, tabId: tabId ?? model.resolvedPreviewTab(model.previewTabs))
     }
 
     private func tabStrip(_ tabs: [PreviewTab], selected: String?) -> some View {
@@ -48,7 +48,7 @@ struct PreviewPane<Accessory: View>: View {
                     Button { model.selectPreviewTab(tab.id) } label: {
                         HStack(spacing: 5) {
                             Circle().fill(Self.toneColor(tab.tone)).frame(width: 6, height: 6)
-                            Text(shown: model.companyGate.line(tab.title, max: 400)).font(BrahmaTheme.monoTiny)
+                            Text(shown: tab.shownTitle(model.companyGate)).font(BrahmaTheme.monoTiny)
                         }
                         .foregroundStyle(isSelected ? BrahmaTheme.text0 : BrahmaTheme.text1)
                         .padding(.horizontal, 6)
@@ -60,8 +60,8 @@ struct PreviewPane<Accessory: View>: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(shown: model.companyGate.line("\(tab.title) · \(tab.statusTitle)", max: 400))
-                    .accessibilityLabel(shown: model.companyGate.line("\(tab.title), \(tab.statusTitle)", max: 400))
+                    .help(shown: tab.shownHelp(model.companyGate))
+                    .accessibilityLabel(shown: tab.shownAccessibilityLabel(model.companyGate))
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     // Plan C C7a: only the OPENED tab closes (history keeps it for Back).
                     if tab.closable {
@@ -199,7 +199,7 @@ private struct PreviewBodyView: View {
             Divider()
             Button("Custom…") { customShown = true }
         } label: {
-            MonoChip(text: model.companyGate.line((compact ? "" : "VIEWPORT · ") + viewport.title), color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
+            MonoChip(text: model.companyGate.line(compact ? viewport.gatedTitle : "VIEWPORT · " + viewport.gatedTitle), color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -318,7 +318,7 @@ private struct PreviewBodyView: View {
     /// The surface's commit, or the live release's ref: a change reloads the page.
     private var reloadKey: String {
         if let surfaceId { return model.snapshot.preview.states[surfaceId]?.commit ?? "" }
-        return isLive ? (model.snapshot.preview.liveRef ?? "") : ""
+        return isLive ? (model.snapshot.preview.liveNumber.map { "R-\($0)" } ?? "") : ""
     }
 }
 
@@ -347,6 +347,10 @@ struct AnyLabelStyle: LabelStyle {
     static let titleAndIcon = AnyLabelStyle(iconOnlyStyle: false)
 
     func makeBody(configuration: Configuration) -> some View {
-        if iconOnlyStyle { Label(configuration).labelStyle(IconOnlyLabelStyle()) } else { Label(configuration).labelStyle(TitleAndIconLabelStyle()) }
+        if iconOnlyStyle {
+            Label { configuration.title } icon: { configuration.icon }.labelStyle(IconOnlyLabelStyle())
+        } else {
+            Label { configuration.title } icon: { configuration.icon }.labelStyle(TitleAndIconLabelStyle())
+        }
     }
 }

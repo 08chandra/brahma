@@ -201,7 +201,7 @@ struct SharingTable: View {
                 }
             }
         }
-        .task(id: "\(reads)|\(model.activity.last?.id ?? 0)|\(model.selectedCompanyId ?? "")") {
+        .task(id: SharingReload(reads: reads, lastActivity: model.activity.last?.id ?? 0, company: model.selectedCompany?.id)) {
             do {
                 let loaded = try await model.sharingRows(reads: reads)
                 guard !Task.isCancelled else { return }
@@ -224,4 +224,11 @@ struct SharingTable: View {
             .frame(width: width, alignment: .leading)
             .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
     }
+}
+
+/// What the sharing table reloads on: the reads toggle, the newest activity and the selected company.
+private struct SharingReload: Equatable {
+    let reads: Bool
+    let lastActivity: Int64
+    let company: EntityID?
 }

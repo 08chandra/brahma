@@ -77,7 +77,7 @@ public enum PreviewGuards {
     /// `loadFileURL(_:allowingReadAccessTo:)`, so nothing it names may leave the disk: no http(s), no websockets, no `data:`
     /// (its images sit beside it). Top-level navigation is held to the copy's folder by
     /// `PreviewNavigationPolicy.allowsArtifact` as well.
-    public static let artifactRuleList: String = {
+    static let artifactRuleList: String = {
         let rules: [[String: Any]] = [
             ["trigger": ["url-filter": ".*"], "action": ["type": "block"]],
             ["trigger": ["url-filter": "^file:"], "action": ["type": "ignore-previous-rules"]],

@@ -29,7 +29,7 @@ struct AgentsView: View {
 
     /// While the inspector shows REPLAY, the roster keeps only its Agent, Role and State columns and the inspector takes
     /// the rest of the width.
-    private var compact: Bool { model.selectedAgentId.map { model.isReplaying(agentId: $0) } ?? false }
+    private var compact: Bool { model.selectedAgent.map { model.isReplaying(agent: $0) } ?? false }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -38,7 +38,7 @@ struct AgentsView: View {
                     .buttonStyle(.brahma)
             }, content: { roster })
             .frame(width: compact ? 340 : nil)
-            if let id = model.selectedAgentId, let detail = model.detail(agentId: id) {
+            if let id = model.selectedAgent, let detail = model.detail(agent: id) {
                 Hairline(axis: .vertical)
                 AgentInspector(model: model, detail: detail)
                     .frame(minWidth: compact ? 420 : 300, maxWidth: compact ? .infinity : 300)
@@ -78,8 +78,8 @@ struct AgentsView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(agents.enumerated()), id: \.element.id) { index, agent in
                             row(agent)
-                                .tableRow(index: index, selected: agent.id == model.selectedAgentId)
-                                .onTapGesture { model.selectedAgentId = agent.id }
+                                .tableRow(index: index, selected: agent.entityID == model.selectedAgent)
+                                .onTapGesture { model.selectedAgent = agent.entityID }
                         }
                     }
                 }

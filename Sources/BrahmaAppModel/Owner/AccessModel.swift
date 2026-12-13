@@ -9,18 +9,18 @@ public struct AccessCard: Equatable, Identifiable, Sendable {
     var idText: String
     public var id: EntityID { EntityID(idText) }
     /// "A-12".
-    public var ref: String
+    var ref: String
     public var kind: GrantKind
     /// The normalized domain pattern or the resolved path (monospace).
-    public var value: String
+    var value: String
     /// "@eng-1".
-    public var requester: String
+    var requester: String
     /// The item's key (or its id when the key is not in the snapshot); nil when the ask names no item.
-    public var itemKey: String?
-    public var reason: String
+    var itemKey: String?
+    var reason: String
     public var risk: AskRisk
     /// "Low risk", "Medium risk", "High risk".
-    public var riskLabel: String
+    var riskLabel: String
     /// The agent's proposed scope (the segmented control's default).
     public var scope: GrantScope
     /// The agent's requested duration (the segmented control's default).

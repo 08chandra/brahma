@@ -22,7 +22,7 @@ public final class HandbookModel {
     public var tab: HandbookTab = .pages
     public private(set) var snapshot: HandbookSnapshot = .empty
     /// The selected page's path (as stored).
-    public private(set) var selection: String?
+    private(set) var selection: String?
     /// The revision shown; nil is the current one.
     public private(set) var revision: Int?
     /// The selected page as the owner reads it, at `revision`.

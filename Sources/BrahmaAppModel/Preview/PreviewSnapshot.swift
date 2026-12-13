@@ -9,7 +9,9 @@ public struct PreviewSnapshot: Equatable, Sendable {
     /// `productionURL` of the latest deployed release.
     public var live: URL?
     /// That release's ref (`R-<n>`): what the LIVE tab says built it.
-    public var liveRef: String?
+    var liveRef: String?
+    /// The live release's number (what reloads the live page when it changes).
+    public var liveNumber: Int?
     /// Surface id → the handle of whoever set it ("owner" for the owner).
     public var setBy: [String: String] = [:]
     /// A state's `logPath` → the last `PreviewBodies.logLines` lines of that surface's log (agent-controlled text). 4a adds a
@@ -26,7 +28,7 @@ public struct PreviewSnapshot: Equatable, Sendable {
     /// Surface id → that copy parsed (laid over by `AppModel.previewForBodies`; empty straight from `load`).
     var openAPI: [String: PreviewOpenAPI] = [:]
     /// Plan C C6b: the keys of the active leases whose worktree is in place (`Store.worktreeKeys`): the CHANGES tab shows when any.
-    public var worktreeKeys: [String] = []
+    var worktreeKeys: [String] = []
 
     public static let empty = PreviewSnapshot(surfaces: [], states: [:], live: nil, liveRef: nil)
 
@@ -41,6 +43,7 @@ public struct PreviewSnapshot: Equatable, Sendable {
            let url = latest.productionURL.flatMap(URL.init(string:)) {
             p.live = url
             p.liveRef = latest.ref
+            p.liveNumber = latest.number
         }
         // Read through the core's hardened reader (`PreviewLog.tail`: EngineFiles, no links, no hard links), by surface name.
         let layout = EngineLayout(workspace: URL(fileURLWithPath: company.workspacePath, isDirectory: true))

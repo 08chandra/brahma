@@ -37,7 +37,7 @@ public struct RefItemCard: Sendable {
     let detail: ItemDetail?
     let merge: ItemMergeDetail?
     /// The item's key (an action value: Open in backlog), never drawn.
-    public var actionKey: String { item.key }
+    var actionKey: String { item.key }
 
     /// The card as drawn through `gate`.
     public func shown(gate: DisplayGate, timeZone: TimeZone) -> ShownItemCard {

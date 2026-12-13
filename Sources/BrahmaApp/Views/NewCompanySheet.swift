@@ -71,10 +71,10 @@ struct NewCompanySheet: View {
                         .fixedSize()
                     }
                 }
-                if let warning = form.warning {
+                if let warning = form.shownWarning {
                     HStack(spacing: 5) {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
-                        GatedText(model.appWideGate.line(warning, max: 400)).font(BrahmaTheme.monoSmall)
+                        GatedText(warning).font(BrahmaTheme.monoSmall)
                     }
                     .foregroundStyle(BrahmaTheme.warning)
                 }

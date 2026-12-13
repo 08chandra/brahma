@@ -22,10 +22,10 @@ struct HumanTaskCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             header
-            if !card.reason.isEmpty { verbatim(card.reason, color: BrahmaTheme.text1) }
-            if !card.steps.isEmpty { steps }
+            if !card.gatedReason.isEmpty { verbatim(card.gatedReason, color: BrahmaTheme.text1) }
+            if !card.gatedSteps.isEmpty { steps }
             if !card.links.isEmpty { links }
-            if let postText = card.postText {
+            if let postText = card.gatedPostText {
                 if readOnly {
                     CapsLabel("Post text")
                     verbatim(postText, color: BrahmaTheme.text0)
@@ -34,18 +34,18 @@ struct HumanTaskCardView: View {
                 }
             }
             if !card.fields.isEmpty, !readOnly { fields }
-            if let caption = card.caption {
+            if let caption = card.gatedCaption {
                 GatedText(gate.line(caption, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if readOnly { HiddenDetailsNotice(model: model, open: .ask(id: card.askId), ref: card.ref, kind: .humanTask) } else { controls }
+            if readOnly { HiddenDetailsNotice(model: model, open: card.openTarget, ref: card.gatedRef, kind: .humanTask) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BrahmaTheme.bg2)
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
         .overlay(alignment: .leading) { Rectangle().fill(BrahmaTheme.warning).frame(width: 2) }
-        .onAppear { if editedPost.isEmpty { editedPost = card.postText ?? "" } }
+        .onAppear { if editedPost.isEmpty { editedPost = card.postDraft(gate)?.text ?? "" } }
     }
 
     /// G6–G9 fix round 1: the card's header and links draw through the company's observed gate.
@@ -54,14 +54,14 @@ struct HumanTaskCardView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(shown: gate.line("HUMAN TASK · " + card.ref, max: 400)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: gate.line("HUMAN TASK · " + card.gatedRef, max: 400)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 WarningChip(label: "Needs you")
                 Spacer(minLength: 0)
             }
-            Text(shown: gate.line(card.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+            Text(shown: gate.line(card.gatedTitle, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(shown: gate.line("from " + card.requester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-                if let key = card.itemKey {
+                Text(shown: gate.line("from " + card.gatedRequester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                if let key = card.gatedItemKey {
                     Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2)
                     Text(shown: gate.line(key, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 }
@@ -72,7 +72,7 @@ struct HumanTaskCardView: View {
     private var steps: some View {
         VStack(alignment: .leading, spacing: 3) {
             CapsLabel("Steps")
-            ForEach(Array(card.steps.enumerated()), id: \.offset) { index, step in
+            ForEach(Array(card.gatedSteps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
                     Text(shown: Shown.engine("\(index + 1).")).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text2).frame(width: 22, alignment: .trailing)
                     verbatim(step, color: BrahmaTheme.text0)
@@ -109,7 +109,7 @@ struct HumanTaskCardView: View {
         VStack(alignment: .leading, spacing: 3) {
             CapsLabel("Post text")
             // Re-review 2, I-D: an editor can't show markers, so a post holding hidden or bidi characters is also shown marked.
-            if let postText = card.postText, postText.split(separator: "\n").contains(where: { InvisibleMarkers.mark(String($0)).hasHidden }) {
+            if card.postHasHidden, let postText = card.gatedPostText {
                 Text(verbatim: "This post holds hidden characters, shown here as markers:").font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.warning)
                 verbatim(postText, color: BrahmaTheme.text1)
@@ -167,7 +167,7 @@ struct HumanTaskCardView: View {
 
     private var declinePopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel(gate.line("CAN'T DO " + card.ref))
+            CapsLabel(gate.line("CAN'T DO " + card.gatedRef))
             Text(verbatim: "The requester is told the task was declined, with your note.")
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).fixedSize(horizontal: false, vertical: true)
             TextField("Why", text: $declineNote, prompt: Text(verbatim: "Note (required)")).brahmaField()
@@ -176,7 +176,7 @@ struct HumanTaskCardView: View {
                 Button("Cancel") { showDecline = false }.buttonStyle(.brahma)
                 Button("Decline") {
                     showDecline = false
-                    run { await model.declineHumanTask(askId: card.askId, note: declineNote) }
+                    run { await model.declineHumanTask(askId: card.askID, note: declineNote) }
                 }
                 .buttonStyle(.brahmaPrimary)
                 .disabled(declineNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -195,7 +195,7 @@ struct HumanTaskCardView: View {
             return
         }
         validation = nil
-        run { await model.completeHumanTask(askId: card.askId, form: form) }
+        run { await model.completeHumanTask(askId: card.askID, form: form) }
     }
 
     private func binding(_ name: String) -> Binding<String> {
@@ -208,7 +208,7 @@ struct HumanTaskCardView: View {
     }
 
     /// Re-review 2, I-D: agent text verbatim with every hidden or bidi character a visible marker (`RefStyle.marked`).
-    private func verbatim(_ s: String, color: Color) -> some View {
+    private func verbatim(_ s: CompanyText, color: Color) -> some View {
         RefStyle.marked(gate.show(s), color: color).font(BrahmaTheme.body).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

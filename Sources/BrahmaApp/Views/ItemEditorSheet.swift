@@ -15,7 +15,7 @@ struct ItemFormFields: View {
     /// Plan G12a: the company's gate (from the window's root), for the pickers' titles.
     @Environment(\.displayGate) private var gate
 
-    private static let types = [WorkItemType.epic, .story, .task, .bug, .spike].map(\.rawValue)
+    private static let types = [WorkItemType.epic, .story, .task, .bug, .spike]
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
@@ -26,7 +26,7 @@ struct ItemFormFields: View {
                 }
             }
             HStack(alignment: .top, spacing: BrahmaTheme.spaceM) {
-                labeled("Type") { picker($form.type, options: Self.types) { gate.line($0) } }
+                labeled("Type") { picker($form.itemType, options: Self.types) { gate.line($0.rawValue) } }
                 labeled("Priority") {
                     picker($form.priority, options: ItemForm.priorities) { Shown.engine("P\($0)") }
                 }

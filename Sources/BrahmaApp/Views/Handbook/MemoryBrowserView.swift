@@ -64,7 +64,7 @@ struct MemoryBrowserView: View {
                     Button { setAgent(a.id) } label: { Text(shown: model.shownHandle(a, killedMark: true)) }
                 }
             } label: {
-                Text(shown: model.shownPick(id: model.filter.agentId, in: model.agents, prefix: "AGENT: ", none: .engine("AGENT: ALL")))
+                Text(shown: model.shownAgentPick(prefix: "AGENT: ", none: .engine("AGENT: ALL")))
                     .font(BrahmaTheme.monoSmall)
             }
             .menuStyle(.borderlessButton)
@@ -88,7 +88,7 @@ struct MemoryBrowserView: View {
     }
 
     private func setAgent(_ id: String?) {
-        model.filter.agentId = id
+        model.filterAgent(id)
         Task { await model.reload() }
     }
 

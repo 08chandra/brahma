@@ -10,7 +10,7 @@ struct StartupErrorView: View {
 
     private enum Phase: Equatable {
         case idle, working
-        case restored(String)
+        case restored(CompanyText)
         case failed(String)
     }
 
@@ -36,7 +36,7 @@ struct StartupErrorView: View {
                 case .idle, .working: EmptyView()
                 case .restored(let name):
                     StatusChip(label: "restored", color: BrahmaTheme.success)
-                    Text(shown: BootText.line("Restored from \(name). Your previous database was kept next to it as brahma.sqlite.pre-restore-…"))
+                    Text(shown: BootText.line("Restored from " + name + ". Your previous database was kept next to it as brahma.sqlite.pre-restore-…"))
                         .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                 case .failed(let message):
                     StatusChip(label: "restore failed", color: BrahmaTheme.danger)
@@ -84,7 +84,7 @@ struct StartupErrorView: View {
                 let vault = (try? PlatformSecretVault.resolve(paths: paths))?.vault
                 do {
                     let outcome = try StartupRestore.restoreLatest(paths: paths, vault: vault)
-                    return .restored(outcome.snapshotName)
+                    return .restored(outcome.gatedSnapshotName)
                 } catch { return .failed("\(error)") }
             }.value
             phase = result

@@ -12,20 +12,6 @@
 
   },
   "modelStrings" : {
-    "Sources\/BrahmaAppModel\/AppModel.swift" : 9,
-    "Sources\/BrahmaAppModel\/Changes\/ChangesTabModel.swift" : 5,
-    "Sources\/BrahmaAppModel\/Changes\/DiffPresentation.swift" : 10,
-    "Sources\/BrahmaAppModel\/Changes\/ReviewDraft.swift" : 1,
-    "Sources\/BrahmaAppModel\/Chat\/AttachmentModel.swift" : 3,
-    "Sources\/BrahmaAppModel\/Chat\/ChatModel.swift" : 3,
-    "Sources\/BrahmaAppModel\/Engine\/EngineHost.swift" : 1,
-    "Sources\/BrahmaAppModel\/Forms\/CompanyForm.swift" : 1,
-    "Sources\/BrahmaAppModel\/Handbook\/HandbookModel.swift" : 1,
-    "Sources\/BrahmaAppModel\/Handbook\/HandbookPresentation.swift" : 2,
-    "Sources\/BrahmaAppModel\/Inbox\/InboxPresentation.swift" : 20,
-    "Sources\/BrahmaAppModel\/Inbox\/LiveCards.swift" : 18,
-    "Sources\/BrahmaAppModel\/Inbox\/SafeMarkdown.swift" : 1,
-    "Sources\/BrahmaAppModel\/Live\/Snapshot.swift" : 1,
     "Sources\/BrahmaAppModel\/Map\/MapController+Vacancies.swift" : 6,
     "Sources\/BrahmaAppModel\/Map\/MapController.swift" : 6,
     "Sources\/BrahmaAppModel\/Map\/MapGrouping.swift" : 2,
@@ -35,27 +21,7 @@
     "Sources\/BrahmaAppModel\/Map\/MapTypes.swift" : 12,
     "Sources\/BrahmaAppModel\/Map\/OrgLayout.swift" : 2,
     "Sources\/BrahmaAppModel\/Map\/OrgTree.swift" : 4,
-    "Sources\/BrahmaAppModel\/Map\/VacancyForm.swift" : 1,
-    "Sources\/BrahmaAppModel\/Memory\/MemoryBrowserModel.swift" : 1,
-    "Sources\/BrahmaAppModel\/Merge\/MergePresentation.swift" : 3,
-    "Sources\/BrahmaAppModel\/Owner\/AccessModel.swift" : 6,
-    "Sources\/BrahmaAppModel\/Owner\/SettingsModel.swift" : 6,
-    "Sources\/BrahmaAppModel\/Owner\/StartupRestore.swift" : 1,
-    "Sources\/BrahmaAppModel\/Preview\/PreviewGuards.swift" : 1,
-    "Sources\/BrahmaAppModel\/Preview\/PreviewPresentation.swift" : 2,
-    "Sources\/BrahmaAppModel\/Preview\/PreviewSnapshot.swift" : 2,
-    "Sources\/BrahmaAppModel\/Preview\/WebPreviewInput.swift" : 1,
-    "Sources\/BrahmaAppModel\/Refs\/AgentNowModel.swift" : 2,
-    "Sources\/BrahmaAppModel\/Refs\/AppModel+RefCards.swift" : 1,
-    "Sources\/BrahmaAppModel\/Refs\/AppModel+Refs.swift" : 1,
-    "Sources\/BrahmaAppModel\/Refs\/DiffModel.swift" : 5,
-    "Sources\/BrahmaAppModel\/Refs\/PreviewNav.swift" : 1,
-    "Sources\/BrahmaAppModel\/Refs\/RefBodies.swift" : 3,
-    "Sources\/BrahmaAppModel\/Refs\/RefExtras.swift" : 4,
-    "Sources\/BrahmaAppModel\/Release\/ReleasesPresentation.swift" : 1,
-    "Sources\/BrahmaAppModel\/Replay\/ReplayModel.swift" : 2,
-    "Sources\/BrahmaAppModel\/Resources\/ResourceDropModel.swift" : 2,
-    "Sources\/BrahmaAppModel\/Work\/ItemForm.swift" : 1
+    "Sources\/BrahmaAppModel\/Map\/VacancyForm.swift" : 1
   },
   "modifier" : {
 
@@ -82,21 +48,7 @@
 
   },
   "titleInit" : {
-    "Sources\/BrahmaApp\/Views\/BackupsView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Changes\/ChangesDiffView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/CompanyRail.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Composer.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/DigestView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Handbook\/KBEditSheet.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/InboxView.swift" : 3,
-    "Sources\/BrahmaApp\/Views\/LiveCardFallbackView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/MenuBarContent.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/ArtifactPreviewView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/PreviewPane.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/Refs\/RefContextMenu.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Resources\/PendingDropChips.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Resources\/ResourcesView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/TopBar.swift" : 1
+
   },
   "verbatim" : {
 

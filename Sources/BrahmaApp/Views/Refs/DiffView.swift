@@ -45,7 +45,7 @@ struct DiffView: View {
 
     private var header: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(shown: gate.line(diff.statLine)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+            Text(shown: gate.line(diff.gatedStatLine)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
             ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in RefChipView(chip: chip) }
             if diff.truncated {
                 Text(shown: Shown.engine("cut at \(DiffModel.defaultMaxLines) lines")).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
@@ -73,7 +73,7 @@ struct DiffView: View {
                 ForEach(Array(diff.files.enumerated()), id: \.offset) { i, file in
                     Button { jump = "file-\(i)" } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(shown: gate.line(file.displayPath, max: 400))
+                            Text(shown: gate.line(file.gatedDisplayPath, max: 400))
                                 .font(BrahmaTheme.monoSmall)
                                 .foregroundStyle(BrahmaTheme.text0)
                                 .lineLimit(1)
@@ -88,7 +88,7 @@ struct DiffView: View {
                     .buttonStyle(.plain)
                     .tableRow(index: i, height: 38)
                     // Fix round 1 (M-2): one gated string as the model made it, never two joined after the gate.
-                    .help(shown: gate.line(file.displayPath, max: 4000))
+                    .help(shown: gate.line(file.gatedDisplayPath, max: 4000))
                 }
             }
         }

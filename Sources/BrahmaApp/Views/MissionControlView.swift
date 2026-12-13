@@ -55,7 +55,7 @@ struct AgentMapPlaceholder: View {
                                 AgentNode(agent: agent, shown: ShownAgentRow.make(agent, turn: nil, handles: model.handles,
                                                                   gate: model.companyGate, timeZone: model.ownerTimeZone)) {
                                     model.select(.agents)
-                                    model.selectedAgentId = agent.id
+                                    model.selectedAgent = agent.entityID
                                 }
                             }
                         }

@@ -12,7 +12,7 @@ import BrahmaAppModel
 struct ReviewPopover: View {
     let session: ChangesTabModel.ReviewSession
     /// `@eng-1`.
-    let holder: String?
+    let holder: CompanyText?
     /// `ChangesTabModel.canPostReview`.
     let canPost: Bool
     @Binding var text: String
@@ -41,7 +41,7 @@ struct ReviewPopover: View {
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(text.count > ReviewDraft.maxText ? BrahmaTheme.danger : BrahmaTheme.text2)
             }
-            if let error = session.error {
+            if let error = session.gatedError {
                 Text(shown: gate.line(error, max: 400))
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.danger)
@@ -66,7 +66,8 @@ struct ReviewPopover: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!canPost)
             }
-            Text(shown: gate.line("Sent to \(holder ?? "the holder") as an item comment. Brahma never edits their files.", max: 400))
+            Text(shown: holder.map { gate.line("Sent to " + $0 + " as an item comment. Brahma never edits their files.", max: 400) }
+                 ?? .engine("Sent to the holder as an item comment. Brahma never edits their files."))
                 .font(BrahmaTheme.monoTiny)
                 .foregroundStyle(BrahmaTheme.text2)
                 .fixedSize(horizontal: false, vertical: true)

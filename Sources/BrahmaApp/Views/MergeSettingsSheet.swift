@@ -19,8 +19,7 @@ struct MergeSettingsSheet: View {
     }
 
     private var batchSize: Binding<Int> {
-        Binding(get: { Int(form.batchSize.trimmingCharacters(in: .whitespaces)) ?? MergeSettings.defaultBatchSize },
-                set: { form.batchSize = String($0) })
+        Binding(get: { form.batchSizeValue }, set: { form.batchSizeValue = $0 })
     }
 
     var body: some View {
@@ -32,7 +31,7 @@ struct MergeSettingsSheet: View {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                         CapsLabel("Batch size")
                         Stepper(value: batchSize, in: MergeSettings.batchRange) {
-                            Text(shown: model.companyGate.line(form.batchSize)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 20)
+                            Text(shown: model.companyGate.line(form.gatedBatchSize)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 20)
                         }
                         .accessibilityLabel("Batch size")
                     }
@@ -48,7 +47,7 @@ struct MergeSettingsSheet: View {
                 }
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                     CapsLabel("Main check")
-                    TextField("Main check", text: $form.mainCheckCommand, prompt: Text(verbatim: "swift test  (blank: none)"))
+                    TextField("Main check", text: $form[.mainCheckCommand], prompt: Text(verbatim: "swift test  (blank: none)"))
                         .font(BrahmaTheme.mono)
                         .focused($focus, equals: .command)
                         .brahmaField(focused: focus == .command)
@@ -57,12 +56,12 @@ struct MergeSettingsSheet: View {
                 }
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                     CapsLabel("Timeout (seconds)")
-                    TextField("Timeout", text: $form.timeoutSeconds, prompt: Text(verbatim: "600"))
+                    TextField("Timeout", text: $form[.timeoutSeconds], prompt: Text(verbatim: "600"))
                         .font(BrahmaTheme.mono)
                         .focused($focus, equals: .timeout)
                         .brahmaField(focused: focus == .timeout)
                         .frame(width: 120)
-                        .disabled(form.mainCheckCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(form[.mainCheckCommand].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if let validation {
                     Text(shown: model.companyGate.line(validation, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)

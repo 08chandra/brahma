@@ -524,7 +524,7 @@ extension AppModel {
     }
 
     /// `"OWNER REQUESTS · 2.1% 5H · 0.4% 7D"` (Budget, one line; design §2.4).
-    public var ownerRequestsBudgetLine: String {
+    var ownerRequestsBudgetLine: String {
         let (five, week) = ownerRequestUsage.map { ($0.share5h, $0.share7d) } ?? (0, 0)
         return "OWNER REQUESTS · \(String(format: "%.1f", five))% 5H · \(String(format: "%.1f", week))% 7D"
     }

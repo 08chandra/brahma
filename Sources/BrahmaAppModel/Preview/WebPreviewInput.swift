@@ -40,7 +40,7 @@ public enum PreviewViewport: Equatable, Sendable, Codable {
     }
 
     /// "DESKTOP", "IPAD 820×1180", "IPHONE 390×844", "CUSTOM 1280×800".
-    public var title: String {
+    var title: String {
         switch self {
         case .desktop: "DESKTOP"
         case .ipad: "IPAD 820×1180"

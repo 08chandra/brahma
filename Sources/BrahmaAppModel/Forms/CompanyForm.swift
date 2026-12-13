@@ -79,7 +79,7 @@ public struct CompanyForm: Equatable, Sendable {
         self.packId = packId
     }
 
-    public var warning: String? { agentCount > Self.experimentalThreshold ? Self.experimentalWarning : nil }
+    var warning: String? { agentCount > Self.experimentalThreshold ? Self.experimentalWarning : nil }
 
     public func validate() -> String? {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Name is required" }

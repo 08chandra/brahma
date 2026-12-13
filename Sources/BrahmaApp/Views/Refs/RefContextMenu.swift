@@ -48,8 +48,8 @@ enum RefActions {
     /// The file name Save As… suggests (fix round 1, M-3): the model's gated display title, sanitized by the model
     /// (`RefBodies.saveName`: last component, no separators, control, bidi or format characters), never the agent's raw path;
     /// the ref's kind when no title is known.
-    static func suggestedName(_ ref: WorkRef, title: String?) -> String {
-        RefBodies.saveName(title: title ?? "", kind: ref.kind)
+    static func suggestedName(_ ref: WorkRef, title: CompanyText?) -> String {
+        RefBodies.saveName(title: title, kind: ref.kind)
     }
 }
 
@@ -70,7 +70,7 @@ final class RefSheets {
         let id = UUID()
         var ref: WorkRef
         /// The model's gated title.
-        var title: String
+        var title: CompanyText
     }
 
     var share: Share?
@@ -105,7 +105,7 @@ struct RefActionHost: ViewModifier {
                     guard let p = sheets.purge else { return }
                     sheets.purge = nil
                     // The model's purge runs only with this explicit confirmation (`confirmPurge`, M6).
-                    model.confirmPurge = p.ref.kind == .resource ? "F-\(p.ref.id)" : p.ref.canonical
+                    model.confirmPurge(p.ref)
                     Task {
                         if let report = await model.purge(p.ref) { sheets.purgeReport = report }
                     }
@@ -136,7 +136,7 @@ extension View {
     /// The ref context menu (collab design §3.6): Ask to explain, Copy ref, Share to…, Quote and Reply in thread (for a
     /// message: `messageId` is quoted, `threadRoot` — the message itself unless it is a reply — is the thread replied in),
     /// Save As…, Open in preview. Nothing for a nil ref (a locked card opens nothing).
-    func refContextMenu(model: AppModel, ref: WorkRef?, title: String? = nil, messageId: String? = nil, threadRoot: String? = nil) -> some View {
+    func refContextMenu(model: AppModel, ref: WorkRef?, title: CompanyText? = nil, messageId: String? = nil, threadRoot: String? = nil) -> some View {
         let root = threadRoot ?? messageId
         return contextMenu {
             if let ref {
@@ -192,7 +192,7 @@ struct ShareRefSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.brahma)
-                Button(isQuote ? "Quote" : "Share") { submit() }
+                Button(shown: isQuote ? .engine("Quote") : .engine("Share")) { submit() }
                     .buttonStyle(.brahmaPrimary)
                     .disabled(busy || to.trimmingCharacters(in: .whitespaces).isEmpty)
             }

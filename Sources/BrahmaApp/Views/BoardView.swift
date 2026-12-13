@@ -32,10 +32,10 @@ struct BoardView: View {
     }
 
     private var sprintPicker: some View {
-        Picker("Sprint", selection: $model.boardSprintId) {
-            Text(verbatim: "All items").tag(String?.none)
-            ForEach(model.sprintChoices, id: \.id) { sprint in
-                GatedText(sprint.name).tag(String?.some(sprint.id))
+        Picker("Sprint", selection: $model.boardSprint) {
+            Text(verbatim: "All items").tag(EntityID?.none)
+            ForEach(model.sprintPicks) { sprint in
+                GatedText(sprint.shown).tag(EntityID?.some(sprint.id))
             }
         }
         .labelsHidden()

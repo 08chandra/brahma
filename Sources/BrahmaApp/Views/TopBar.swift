@@ -42,7 +42,7 @@ struct TopBar: View {
     /// STOP EVERYTHING (Task 7c), confirmed first; hidden while the stop holds (the banner offers Resume).
     @ViewBuilder private var stopButton: some View {
         if !model.isStopped {
-            Button { confirmStop = true } label: { Label(EngineLabels.stopButton, systemImage: "stop.fill") }
+            Button { confirmStop = true } label: { Label(shown: EngineLabels.stopButton, systemImage: "stop.fill") }
                 .buttonStyle(.brahmaDanger)
                 .fixedSize()
                 .help(shown: EngineLabels.stopConfirm)

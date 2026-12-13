@@ -8,49 +8,50 @@ public struct InboxRow: Equatable, Identifiable, Sendable {
     var idText: String
     public var id: EntityID { EntityID(idText) }
     /// "A-12".
-    public var ref: String
+    var ref: String
     public var kind: AskKind
     public var section: InboxSection
     /// "Idea / PRD", "Brief & architecture", "Mode boost", ...
-    public var kindTitle: String
-    public var categoryLabel: String
+    var kindTitle: String
+    var categoryLabel: String
     /// A reserved category or kind: no autonomy setting ever approves it.
     public var isReserved: Bool
     /// "Low risk", "Medium risk", "High risk".
-    public var riskLabel: String
-    public var title: String
-    public var summary: String
+    var riskLabel: String
+    var title: String
+    var summary: String
     /// "@eng-1", or "Brahma" for an engine-filed ask.
-    public var requester: String
+    var requester: String
     /// What the internal approver said ("@cto approved: looks fine"), or empty.
-    public var internalLine: String
-    public var question: String?
-    public var documentPath: String?
+    var internalLine: String
+    var question: String?
+    var documentPath: String?
     /// The document differs from the bytes proposed: approving needs an explicit acknowledgement.
     public var documentChanged: Bool
-    public var details: String?
+    var details: String?
     public var options: [AskOption]
-    public var recommendation: String?
-    public var stakes: String?
+    var recommendation: String?
+    var stakes: String?
     /// "Can be undone", "One way: can't be undone" or nil when the proposer did not say.
-    public var reversibleLabel: String?
-    public var proposal: String?
+    var reversibleLabel: String?
+    var proposal: String?
     public var isFYI: Bool
     public var canRescind: Bool
     public var canDecide: Bool
     public var canAnswer: Bool
     public var canAcknowledge: Bool
     /// "Approved by owner", "Approved by policy: Auto", ... for FYIs and recent decisions.
-    public var decidedLine: String
+    var decidedLine: String
     /// The approve button's title: "Merge into main" on Brahma's quarantine ask, whose approval is the owner's accept of
     /// exactly the recorded commit (`Store.ownerDecide`, A2).
-    public var approveLabel: String = "Approve"
+    var mergesIntoMain: Bool = false
+    var approveLabel: String { mergesIntoMain ? "Merge into main" : "Approve" }
     /// The restore alert of a company with a restore epoch the owner has not cleared (Plan C P2, Ruling 26): the owner can
     /// vouch for the commits the restore could not place (`AppModel.vouchRestoredCommits`).
     public var canVouchRestore: Bool = false
     /// Final wave B1, Ruling 28: the restore epochs this row shows (engine ids), the only ones its vouch clears
     /// (`AppModel.vouchRestoredCommits(askId:epochIds:)`); an epoch opened after the row was read stays open.
-    public var restoreEpochIds: [String] = []
+    var restoreEpochIds: [String] = []
     /// The alert about a file the secret gate refused for its structure (C2b fix round 5, Ruling 38): the owner can vouch
     /// for exactly those bytes (`AppModel.vouchFile`).
     public var canVouchFile: Bool = false
@@ -65,11 +66,11 @@ public struct InboxRow: Equatable, Identifiable, Sendable {
 /// One of the refused files a colliding file vouch could be taken for, as the Inbox shows it (every field engine text:
 /// the name as shown, already redacted, shown verbatim).
 public struct FileVouchSide: Equatable, Sendable {
-    public var shown: String
+    var shown: String
     /// The file's id (its canonical name's hash).
     var idText: String
     public var id: EntityID { EntityID(idText) }
-    public var sha256: String
+    var sha256: String
     public var refusedAt: Date
     public var vouched: Bool
     /// The file this alert is about.
@@ -122,7 +123,7 @@ public enum InboxRows {
                 canAnswer: pending && a.kind == .info,
                 canAcknowledge: (pending && a.kind == .engineAlert) || section == .fyi,
                 decidedLine: decided,
-                approveLabel: quarantine ? "Merge into main" : "Approve",
+                mergesIntoMain: quarantine,
                 canVouchRestore: pending && a.kind == .engineAlert && a.subjectId == Store.restoreAlertSubject && work.restoreVouchOpen,
                 restoreEpochIds: pending && a.kind == .engineAlert && a.subjectId == Store.restoreAlertSubject ? work.restoreEpochIds : [],
                 canVouchFile: pending && Store.isFileVouchAlert(a),

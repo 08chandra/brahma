@@ -15,7 +15,7 @@ struct MenuBarContent: View {
                 Text(shown: line)
                 Button("Resume") { Task { await model.resumeAfterStop() } }
             } else {
-                Button(EngineLabels.stopButton) {
+                Button(shown: EngineLabels.stopButton) {
                     if delegate.confirmEmergencyStop() { Task { await model.stopEverything() } }
                 }
                 .keyboardShortcut(".", modifiers: [.control, .option, .command])

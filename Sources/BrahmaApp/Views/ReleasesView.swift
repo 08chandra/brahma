@@ -12,7 +12,7 @@ struct ReleasesView: View {
 
     var body: some View {
         let rows = model.releaseRows
-        let selectedId = self.selectedId ?? rows.first { $0.releaseRef == model.selectedReleaseRef }?.id
+        let selectedId = self.selectedId ?? rows.first { model.isLaunchSelected($0) }?.id
         VStack(spacing: BrahmaTheme.spaceS) {
             pathToLive
             HostingSummaryPanel(model: model)
@@ -48,7 +48,7 @@ struct ReleasesView: View {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     CapsLabel("Main")
-                    StatusChip(label: model.companyGate.line(health.title.uppercased()), color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
+                    StatusChip(label: model.companyGate.line(health.gatedTitle.uppercased()), color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
                     Button("Run Smoke") { Task { await model.runMainSmoke() } }
                         .buttonStyle(.brahma)
                         .disabled(model.snapshot.releases.smokeCheck == nil || health.tone == .busy)
@@ -205,7 +205,7 @@ struct ReleaseInspector: View {
                             Button("Open") {
                                 Task { @MainActor in
                                     // Re-review minor: a refusal tells the owner why.
-                                    if let why = await model.linkHandoffRefusal(url, companyId: model.selectedCompanyId) {
+                                    if let why = await model.linkHandoffRefusal(url) {
                                         openRefusal = why
                                     } else {
                                         NSWorkspace.shared.open(url)

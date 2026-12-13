@@ -34,7 +34,7 @@ struct BacklogView: View {
                 }
             }, content: { table(rows) })
             .frame(width: compact ? 360 : nil)
-            if let key = model.selectedItemKey, let item = model.item(key: key) {
+            if let item = model.selectedItem {
                 Hairline(axis: .vertical)
                 ItemInspector(model: model, item: item)
                     .id(item.key)
@@ -72,8 +72,8 @@ struct BacklogView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(visible.enumerated()), id: \.element.id) { index, row in
                             rowView(row)
-                                .tableRow(index: index, selected: row.actionKey == model.selectedItemKey)
-                                .onTapGesture { model.selectedItemKey = row.actionKey }
+                                .tableRow(index: index, selected: row.itemID == model.selectedItemID)
+                                .onTapGesture { model.selectedItemID = row.itemID }
                         }
                     }
                 }
@@ -160,7 +160,7 @@ private struct ItemInspector: View {
                           label: "Inspector view") { on in
                     if on { model.openReplay(itemKey: item.key) } else { model.closeReplay() }
                 }
-                Button { model.selectedItemKey = nil } label: {
+                Button { model.selectedItemID = nil } label: {
                     Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(BrahmaTheme.text1)
                         .frame(width: 18, height: 18).contentShape(Rectangle())
                 }

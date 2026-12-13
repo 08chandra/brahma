@@ -127,10 +127,10 @@ struct ArtifactPreviewView: View {
             picker(compact: compact)
             StatusChip(themeLabel: ThemeText(engine: "\(EngineToken.artifactKind(artifact.kind))"), color: BrahmaTheme.text2)
             StatusChip(label: model.displayGate(for: artifact).line(provenanceChip), color: artifact.provenance == .owner ? BrahmaTheme.accent : BrahmaTheme.text1)
-            if let notice = model.artifactNotice {
+            if let notice = model.shownArtifactNotice(model.displayGate(for: artifact)) {
                 WarningChip(label: "ARTIFACT DELETED")
                 if !compact {
-                    Text(shown: model.displayGate(for: artifact).line(notice, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                    Text(shown: notice).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
@@ -164,7 +164,7 @@ struct ArtifactPreviewView: View {
         }
         let title = on ? ArtifactScripts.shownDisableTitle : ArtifactScripts.shownEnableTitle
         Button { model.setArtifactScripts(!on, artifact: artifact) } label: {
-            Label(title, systemImage: on ? "curlybraces.square.fill" : "curlybraces.square")
+            Label(shown: title, systemImage: on ? "curlybraces.square.fill" : "curlybraces.square")
                 .labelStyle(compact ? AnyLabelStyle.iconOnly : .titleAndIcon)
         }
         .buttonStyle(.brahma)

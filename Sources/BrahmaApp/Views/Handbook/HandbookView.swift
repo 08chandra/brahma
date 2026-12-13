@@ -18,7 +18,7 @@ struct HandbookView: View {
         }
         .padding(BrahmaTheme.spaceS)
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) {
+        .task(id: model.selectedCompany?.id) {
             guard let handbook = model.ensureHandbook() else { return }
             await handbook.reload()
             if handbook.tab == .memory { await handbook.memory.reload() }
@@ -115,7 +115,7 @@ private struct HandbookContent: View {
     }
 
     private func treeRow(_ row: ShownHandbookTreeRow, index: Int) -> some View {
-        let selected = handbook.selection?.lowercased() == row.path.lowercased()
+        let selected = handbook.isSelected(row)
         return HStack(spacing: 6) {
             Image(systemName: row.isPage ? (row.hasChildren ? "book.closed" : "doc.text") : "folder")
                 .font(.system(size: 9))
@@ -130,7 +130,7 @@ private struct HandbookContent: View {
         }
         .padding(.leading, CGFloat(row.depth) * BrahmaTheme.spaceM)
         .tableRow(index: index, selected: selected, height: BrahmaTheme.denseRowHeight)
-        .onTapGesture { if row.isPage { Task { await handbook.select(row.path) } } }
+        .onTapGesture { if row.isPage { Task { await handbook.select(row) } } }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
@@ -143,7 +143,7 @@ private struct HandbookContent: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(handbook.shownHitRows.enumerated()), id: \.element.id) { index, row in
-                            Button { Task { await handbook.select(row.target) } } label: {
+                            Button { Task { await handbook.select(row) } } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 4) {
                                         GatedText(row.ref).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
@@ -204,7 +204,7 @@ private struct HandbookContent: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
-                        .tableRow(index: index, selected: handbook.selection?.lowercased() == summary.path.lowercased(), height: 36)
+                        .tableRow(index: index, selected: handbook.isSelected(path: summary.path), height: 36)
                     }
                 }
             }

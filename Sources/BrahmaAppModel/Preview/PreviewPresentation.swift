@@ -43,8 +43,8 @@ public struct PreviewTab: Equatable, Identifiable, Sendable {
     var idText: String
     public var id: EntityID { EntityID(idText) }
     /// The surface name uppercased, or "LIVE".
-    public var title: String
-    public var statusTitle: String
+    var title: String
+    var statusTitle: String
     public var tone: PreviewTone
     var surfaceId: String?
 

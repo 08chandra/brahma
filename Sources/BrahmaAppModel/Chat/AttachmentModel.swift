@@ -18,9 +18,9 @@ public enum CardPreview: Equatable, Sendable {
 /// alone (`title` empty, `meta` "locked · ask the owner"; design §4.2: locked chips carry no title). Owner chips show engine
 /// titles; ids appear only in Copy ref and the tooltip.
 public struct AttachmentCard: Equatable, Sendable {
-    public var kindChip: String
-    public var title: String
-    public var meta: String
+    var kindChip: String
+    var title: String
+    var meta: String
     public var preview: CardPreview
     public var chips: [RefChip]
     public var locked: Bool

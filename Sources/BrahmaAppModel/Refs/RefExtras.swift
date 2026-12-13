@@ -7,8 +7,8 @@ import BrahmaCore
 
 /// One line of the footer: the gated text, and the message it opens in chat (an engine id, never a link), when there is one.
 public struct RefFooterLine: Equatable, Sendable {
-    public var text: String
-    public var messageId: String?
+    var text: String
+    var messageId: String?
     public init(text: String, messageId: String? = nil) { self.text = text; self.messageId = messageId }
 }
 
@@ -27,7 +27,7 @@ public struct RefFooter: Equatable, Sendable {
 /// One entry of a Handbook page's revision picker: its number and gated label (`REV 3 · +2 −1 · @eng-1 · 2026-12-04 10:12`).
 public struct RefRevisionChoice: Equatable, Sendable, Identifiable {
     public var number: Int
-    public var label: String
+    var label: String
     public var id: Int { number }
     public init(number: Int, label: String) { self.number = number; self.label = label }
 }
@@ -44,7 +44,7 @@ public struct RefMergeChip: Equatable, Sendable {
 
 /// What the Handbook revision picker shows for one revision of a page (the markdown gated as the current one is).
 public struct RefKBRevision: Equatable, Sendable {
-    public var markdown: String
+    var markdown: String
     public var revision: Int
     public var hasHidden: Bool
 }

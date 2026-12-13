@@ -80,7 +80,7 @@ struct KBEditSheet: View {
                 }
                 .buttonStyle(.brahma)
                 .keyboardShortcut(.cancelAction)
-                Button(handbook.shownSaveTitle) {
+                Button(shown: handbook.shownSaveTitle) {
                     saving = true
                     Task {
                         let ok = await handbook.save(edit: text, baseRevision: baseRevision)

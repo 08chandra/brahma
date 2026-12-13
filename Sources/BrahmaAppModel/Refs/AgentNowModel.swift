@@ -29,9 +29,9 @@ public struct AgentNowModel: Equatable, Sendable {
     var liveRefusal: String?
 
     /// The agent's handle without `@` (an action value: DM it, ask it for a file), never drawn.
-    public var actionHandle: String { String(handle.drop { $0 == "@" }) }
+    var actionHandle: String { String(handle.drop { $0 == "@" }) }
     /// The key of the item it holds (an action value), never drawn.
-    public var actionItem: String? { item }
+    var actionItem: String? { item }
 
     /// Plan G7: the body as drawn through `gate` (the view's observed gate: a value stored after the body was loaded is
     /// withheld at the next render, not at the next load).

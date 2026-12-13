@@ -241,7 +241,7 @@ private struct ArtifactWebView: View {
     @MainActor private static func compile() async throws -> WKContentRuleList {
         guard let store = WKContentRuleListStore.default() else { throw WorkError.invalid("no content rule list store") }
         guard let list = try await store.compileContentRuleList(forIdentifier: PreviewGuards.artifactRuleListIdentifier,
-                                                                 encodedContentRuleList: PreviewGuards.artifactRuleList) else {
+                                                                 encodedContentRuleList: PreviewGuards.artifactContentRules()) else {
             throw WorkError.invalid("no content rule list")
         }
         return list

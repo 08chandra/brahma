@@ -11,11 +11,11 @@ public final class AppModel {
     public private(set) var snapshot: Snapshot = .empty
     public private(set) var loaded = false
     public private(set) var activity: [ActivityEvent] = []
-    public private(set) var selectedCompanyId: String?
+    private(set) var selectedCompanyId: String?
     public private(set) var sidebarSelection: SidebarItem = .missionControl
     /// The open channel or DM, nil for every other sidebar selection.
     public private(set) var chat: ChatModel?
-    public var selectedAgentId: String?
+    var selectedAgentId: String?
     public var presentedSheet: AppSheet?
     /// The last error, raw (Plan G11: drawn only as `shownError`, gated against every company's values).
     var errorMessage: String?
@@ -54,11 +54,11 @@ public final class AppModel {
     public internal(set) var preventSleep = OwnerPrefs.defaults.preventSleep
     public var activityFilter: ActivityFilter = .all
     /// The item open in the backlog's detail pane (`item:<KEY>`).
-    public var selectedItemKey: String?
+    var selectedItemKey: String?
     /// Backlog: also list Done items.
     public var showDoneItems = false
     /// Board: only this sprint's items; nil shows them all.
-    public var boardSprintId: String?
+    var boardSprintId: String?
     public private(set) var search: SearchModel
     /// Settings › Backups.
     public private(set) var backups: BackupsModel
@@ -69,9 +69,9 @@ public final class AppModel {
     /// Inbox › Digest.
     public private(set) var digest: DigestModel
     /// The message to scroll to and tint after opening a search hit; the chat view clears it after 2 s.
-    public var highlightedMessageId: String?
+    var highlightedMessageId: String?
     /// The preview pane's tab (a `PreviewTabID`); nil or an unknown id shows the default tab.
-    public var selectedPreviewTab: String?
+    var selectedPreviewTab: String?
     /// The artifact the ARTIFACTS tab shows (`selectArtifact`); nil or a deleted one shows the newest.
     var selectedArtifactId: String?
     /// Artifact id → the owner's "PHONE FRAME" choice for a video (Plan 4a); unset keeps `VideoLayout`'s detection. Per company.
@@ -87,7 +87,7 @@ public final class AppModel {
     @ObservationIgnored var artifactBodyGeneration = 0
     /// Shown in the ARTIFACTS tab beside the list (never in its place): the pinned artifact was deleted outside the app
     /// (`checkPinnedArtifact`). Cleared by the next artifact pick, tab pick or a refresh that has something selected.
-    public internal(set) var artifactNotice: String?
+    var artifactNotice: String?
     /// Bumped by every artifact selection, so a lookup result that lands after the owner picked something else is dropped.
     @ObservationIgnored var artifactSelectionGeneration = 0
     /// Surface id → the parsed OpenAPI copy of a running backend (`refreshOpenAPI`, through `RendererCaps.parse`).
@@ -101,14 +101,14 @@ public final class AppModel {
     /// The ask a notification banner pointed at (set by `ask:<id>`); the Inbox calls it out.
     var highlightedAskId: String?
     /// The release a launch target selected (`release:<ref>`); Work › Releases opens its inspector until the owner picks a row.
-    public var selectedReleaseRef: String?
+    var selectedReleaseRef: String?
     /// The secret store this app was booted with (`Booted.secretVault`; a `MemoryVault` in tests): resource drops scan against
     /// its values (`Store.knownSecretValues`) and store a dropped file as a secret through it.
     public let secretVault: any SecretVault
     /// Where the resource drops keep the owner's advisory acknowledgments (`advisoryAck.<companyId>`): `.standard` in the app.
     @ObservationIgnored public var dropDefaults: UserDefaults = .standard
     /// The resource the owner confirmed purging in the library's dialog (`purge(resource:)` refuses any other).
-    public var confirmPurge: String?
+    var confirmPurge: String?
     /// Work › Handbook of the selected company (`ensureHandbook()` makes it; dropped when the company or store changes).
     public internal(set) var handbook: HandbookModel?
     /// Work › Budget › STORAGE (`ensureStorage()` makes it; it follows the selected company and keeps its per-company cache).

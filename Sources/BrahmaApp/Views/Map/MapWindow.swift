@@ -42,7 +42,7 @@ private struct MapWindowContent: View {
 
     var body: some View {
         AgentMapPanel(model: model, isWindow: true, onFullScreen: { NSApp.keyWindow?.toggleFullScreen(nil) })
-            .onChange(of: model.selectedAgentId) { _, id in
+            .onChange(of: model.selectedAgent) { _, id in
                 if id != nil { delegate.openMainWindowFromMenu() }
             }
             .onChange(of: model.presentedSheet) { _, sheet in

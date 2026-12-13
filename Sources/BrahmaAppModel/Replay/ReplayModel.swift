@@ -82,7 +82,7 @@ public final class ReplayModel {
     }
 
     /// The agent's day (`yyyy-MM-dd` in the owner's time zone); nil for an item's history.
-    public var day: String? {
+    var day: String? {
         if case .agentDay(_, let day) = subject { return day }
         return nil
     }
@@ -256,7 +256,7 @@ public struct ShownReplayEntry: Equatable, Identifiable, Sendable {
     public var actor: Shown
     public var text: Shown
     /// The turn a transcript line opens (an action value), nil for other kinds.
-    public var transcriptTurnId: String?
+    var transcriptTurnId: String?
     public var id: Int { index }
 }
 

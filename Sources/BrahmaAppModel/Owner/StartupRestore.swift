@@ -13,7 +13,7 @@ public enum StartupRestoreError: Error, Equatable, CustomStringConvertible {
 /// resolved) the restore runs all the same and its note says the redacted spelling was not scrubbed.
 public enum StartupRestore {
     public struct Outcome: Equatable, Sendable {
-        public var snapshotName: String
+        var snapshotName: String
         var warnings: [String]
         /// Whether a redactor was built (false: the note names the residual).
         public var redactorBuilt: Bool

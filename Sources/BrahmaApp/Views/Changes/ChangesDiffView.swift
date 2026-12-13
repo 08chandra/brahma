@@ -58,7 +58,7 @@ struct ChangesDiffView: View {
         Binding(get: { model.review != nil && !draftHidden }, set: { shown in
             guard !shown else { return }
             // Closed with nothing typed: the review ends; with text: kept for the DRAFT chip.
-            if model.review?.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+            if model.reviewIsBlank {
                 model.cancelReview()
             } else {
                 draftHidden = true
@@ -68,16 +68,16 @@ struct ChangesDiffView: View {
 
     @ViewBuilder private var reviewPopover: some View {
         if let session = model.review {
-            ReviewPopover(session: session, holder: row?.agent, canPost: model.canPostReview,
-                          text: Binding(get: { model.review?.draft.text ?? "" }, set: { model.setReviewText($0) }),
+            ReviewPopover(session: session, holder: row?.gatedAgent, canPost: model.canPostReview,
+                          text: Binding(get: { model.editedReviewText() }, set: { model.setReviewText($0) }),
                           post: { revert in Task { await app.postReview(isRevert: revert) } },
                           cancel: { model.cancelReview() })
         }
     }
 
-    private var row: BoardRowView? { model.rows.first { $0.key == model.selectedKey } }
+    private var row: BoardRowView? { model.selectedRow }
     /// The diff was verified against the engine's sections and nothing was refused.
-    private var verified: Bool { model.error == nil && model.diff != nil }
+    private var verified: Bool { !model.hasError && model.diff != nil }
     private var showsLive: Bool { verified && model.isLive && model.snapshot?.target == "worktree" }
 
     /// The model's chips as drawn: never LIVE over a refused or unverified diff (the model shows UNVERIFIED itself since R2-4; this is depth);
@@ -104,9 +104,9 @@ struct ChangesDiffView: View {
                             .fixedSize()
                             .help("Back to the changes board")
                     }
-                    if let key = model.selectedKey {
+                    if let key = model.gatedSelectedKey {
                         Text(shown: app.companyGate.line(key)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).fixedSize()
-                        if let title = row?.title {
+                        if let title = row?.gatedTitle {
                             Text(shown: app.companyGate.line("· " + title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
                         }
                     }
@@ -137,7 +137,7 @@ struct ChangesDiffView: View {
                     ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in RefChipView(chip: chip) }
                     if let session = model.review, draftHidden {
                         Button { draftHidden = false } label: {
-                            Label("Draft on \(session.draft.anchor.path):\(session.draft.anchor.line)", systemImage: "square.and.pencil")
+                            Label(shown: app.companyGate.line("Draft on \(session.draft.anchor.path):\(session.draft.anchor.line)"), systemImage: "square.and.pencil")
                                 .lineLimit(1)
                         }
                         .buttonStyle(.brahma)
@@ -180,8 +180,8 @@ struct ChangesDiffView: View {
     }
 
     private func choose(_ mode: CompareMode) {
-        if embedded, let key = model.selectedKey {
-            Task { await app.openRef(mode.ref(key: key), origin: .owner) }
+        if embedded, let ref = model.selectedRef(mode) {
+            Task { await app.openRef(ref, origin: .owner) }
         } else {
             model.setCompare(mode)
         }
@@ -190,7 +190,7 @@ struct ChangesDiffView: View {
     // MARK: Body
 
     @ViewBuilder private var content: some View {
-        if let error = model.error {
+        if let error = model.gatedError {
             // A refusal first: a refused or unverified generation never draws the previous diff, and is never LIVE.
             RefUnavailableView(caption: .engine("NOT SHOWN"), text: app.companyGate.line(error, max: 400))
         } else if let diff = model.diff, let snapshot = model.snapshot {
@@ -205,7 +205,7 @@ struct ChangesDiffView: View {
                              review: reviewContext, onOwnerScroll: { model.ownerScrolled() }, jump: $jump)
                 }
             }
-        } else if model.selectedKey == nil {
+        } else if !model.hasSelection {
             MonoEmptyState("NO CHANGE SELECTED")
         } else {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -217,7 +217,7 @@ struct ChangesDiffView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(model.files.enumerated()), id: \.offset) { i, file in
                     let numbers = snapshot.files.indices.contains(i) ? snapshot.files[i] : nil
-                    let outdated = model.outdated[file.path] ?? 0
+                    let outdated = model.outdatedCount(file)
                     Button {
                         guard let f = file.fileIndex else { return }
                         // A jump to a file is the owner moving off the current stop: yields leave it there.
@@ -226,11 +226,11 @@ struct ChangesDiffView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(shown: app.companyGate.line(file.status))
+                                Text(shown: app.companyGate.line(file.gatedStatus))
                                     .font(BrahmaTheme.monoTiny.weight(.bold))
-                                    .foregroundStyle(Self.statusColor(file.status))
+                                    .foregroundStyle(Self.statusColor(file))
                                     .frame(width: 10)
-                                Text(shown: app.companyGate.line(file.path, max: 400))
+                                Text(shown: app.companyGate.line(file.gatedPath, max: 400))
                                     .font(BrahmaTheme.monoSmall)
                                     .foregroundStyle(BrahmaTheme.text0)
                                     .lineLimit(1)
@@ -247,7 +247,7 @@ struct ChangesDiffView: View {
                                 }
                             }
                             .padding(.leading, 16)
-                            if let summary = file.summary {
+                            if let summary = file.gatedSummary {
                                 Text(shown: app.companyGate.line(summary, max: 400))
                                     .font(BrahmaTheme.monoTiny)
                                     .foregroundStyle(BrahmaTheme.text2)
@@ -260,8 +260,8 @@ struct ChangesDiffView: View {
                     }
                     .buttonStyle(.plain)
                     .tableRow(index: i, selected: file.fileIndex != nil && model.currentStop?.file == file.fileIndex,
-                              height: file.summary == nil ? 40 : 54)
-                    .help(shown: app.companyGate.line(file.path, max: 4000))
+                              height: file.gatedSummary == nil ? 40 : 54)
+                    .help(shown: app.companyGate.line(file.gatedPath, max: 4000))
                 }
             }
         }
@@ -269,13 +269,11 @@ struct ChangesDiffView: View {
     }
 
     /// A added `success`, D deleted `danger`, R renamed `accent`, M modified `text1`.
-    static func statusColor(_ status: String) -> Color {
-        switch status {
-        case "A": BrahmaTheme.success
-        case "D": BrahmaTheme.danger
-        case "R": BrahmaTheme.accent
-        default: BrahmaTheme.text1
-        }
+    static func statusColor(_ file: ChangedFileRow) -> Color {
+        if file.isAdded { return BrahmaTheme.success }
+        if file.isDeleted { return BrahmaTheme.danger }
+        if file.isRenamed { return BrahmaTheme.accent }
+        return BrahmaTheme.text1
     }
 
     // MARK: Review
@@ -285,7 +283,7 @@ struct ChangesDiffView: View {
     private var markerIndex: DiffMarkerIndex {
         var out: DiffMarkerIndex = [:]
         for (key, comments) in model.markers {
-            out[key.section, default: [:]][key.side, default: [:]][key.line, default: []] += comments
+            out[key.section, default: [:]][key.isOld ? "old" : "new", default: [:]][key.line, default: []] += comments
         }
         return out
     }
@@ -293,9 +291,9 @@ struct ChangesDiffView: View {
     /// The gutter's anchor builder (`ChangesTabModel.anchor`) and the start of a review (`ChangesTabModel.beginReview`); posting is
     /// `AppModel.postReview` from the popover (the owner principal's path).
     private var reviewContext: DiffReviewContext? {
-        guard verified, model.selectedKey != nil else { return nil }
+        guard verified, model.hasSelection else { return nil }
         let model = self.model
-        return DiffReviewContext(holder: row?.agent, anchor: { f, h, i, side in model.anchor(fileIndex: f, hunk: h, index: i, side: side) },
+        return DiffReviewContext(holder: row?.gatedAgent, anchor: { f, h, i, side in model.anchor(fileIndex: f, hunk: h, index: i, side: side) },
                                  begin: { anchor in
                                      // A draft with text in it is never replaced by another line's "+": it is reopened instead.
                                      model.beginReview(anchor)
@@ -307,11 +305,8 @@ struct ChangesDiffView: View {
 
     /// The selected item's worktree while a live compare of it streams, for a key the engine lists as a leased worktree in place.
     private var nudgeTarget: NudgeTarget? {
-        guard model.isRunning, model.compare.isLive, let key = model.selectedKey, app.selectedCompanyId == model.companyId,
-              app.snapshot.preview.worktreeKeys.contains(key),
-              let workspace = app.selectedCompany?.company.workspacePath, !workspace.isEmpty else { return nil }
-        let path = GitWorkspace(root: URL(fileURLWithPath: workspace, isDirectory: true)).worktreePath(key: key).path
-        return NudgeTarget(companyId: model.companyId, key: key, path: path)
+        guard let target = app.changesNudgeTarget(model) else { return nil }
+        return NudgeTarget(companyId: target.companyId, key: target.key, path: target.path)
     }
 }
 
@@ -526,11 +521,11 @@ struct DiffPane: View {
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(BrahmaTheme.text2)
                     .frame(width: 10)
-                if let old = file.displayOldPath {
+                if let old = file.gatedDisplayOldPath {
                     Text(shown: gate.line(old, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                     Text(verbatim: "→").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                 }
-                Text(shown: gate.line(file.displayPath, max: 400)).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                Text(shown: gate.line(file.gatedDisplayPath, max: 400)).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                 DiffCounts(added: file.added, removed: file.removed)
                 StatBar(added: file.added, removed: file.removed)
                 Spacer(minLength: BrahmaTheme.spaceL)
@@ -542,7 +537,7 @@ struct DiffPane: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(shown: gate.line((isClosed ? "Expand " : "Collapse ") + file.displayPath, max: 4000))
+        .accessibilityLabel(shown: gate.line((isClosed ? "Expand " : "Collapse ") + file.gatedDisplayPath, max: 4000))
     }
 
     private func hunkHeader(_ f: Int, _ h: Int) -> some View {
@@ -551,7 +546,7 @@ struct DiffPane: View {
         let first = hunk.lines.firstIndex { $0.kind != .ctx } ?? 0
         let target = hunk.lines.indices.contains(first)
             ? review.map { ReviewTarget(context: $0, file: f, hunk: h, index: first, side: hunk.lines[first].kind == .del ? "old" : "new") } : nil
-        return HunkHeaderRow(text: DiffAnchoring.headerRange(hunk.header).map { gate.line($0) } ?? Shown.engine("@@ -\(hunk.oldStart) +\(hunk.newStart) @@"), review: target)
+        return HunkHeaderRow(text: hunk.shownHeaderRange(gate) ?? Shown.engine("@@ -\(hunk.oldStart) +\(hunk.newStart) @@"), review: target)
     }
 
     private func foldRow(_ item: DiffRowItem) -> some View {
@@ -643,7 +638,7 @@ struct DiffPane: View {
 
     static func lineSpans(_ spans: [[[[CodeSpan]]]]?, _ f: Int, _ h: Int, _ i: Int, _ line: DiffLine) -> [CodeSpan] {
         if let spans, spans.indices.contains(f), spans[f].indices.contains(h), spans[f][h].indices.contains(i) { return spans[f][h][i] }
-        return InvisibleMarkers.mark(line.text).spans
+        return line.markedSpans
     }
 
     /// Every file's lines through the model's highlighter (`DiffModel.highlighted`, markers included), split back per hunk; a
@@ -655,7 +650,7 @@ struct DiffPane: View {
             return diff.files[f].hunks.map { hunk in
                 hunk.lines.map { line -> [CodeSpan] in
                     defer { next += 1 }
-                    return next < rows.count ? rows[next] : InvisibleMarkers.mark(line.text).spans
+                    return next < rows.count ? rows[next] : line.markedSpans
                 }
             }
         }
@@ -692,7 +687,7 @@ enum PaneRow: Identifiable {
 /// What the gutter "+" needs: the model's anchor builder and post action, and the line it is on.
 struct DiffReviewContext {
     /// `@eng-1`, the lease holder the comment goes to (nil when the board has no row for the item).
-    let holder: String?
+    let holder: CompanyText?
     /// `ChangesTabModel.anchor(fileIndex:hunk:index:side:)`: the engine's display path, the header as numbers, the shown text.
     let anchor: @MainActor (_ file: Int, _ hunk: Int, _ index: Int, _ side: String) -> DiffAnchor?
     /// Starts the review on the clicked line (`ChangesTabModel.beginReview`); the popover is the CHANGES view's.

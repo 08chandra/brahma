@@ -348,6 +348,12 @@ enum DisplayLint {
         #expect(hit(.titleInit, "Label(\n name, systemImage: \"x\")"))
         #expect(!hit(.titleInit, #"Button("Save") { }"#))
         #expect(!hit(.titleInit, "Button(action: go) { }"))
+        // Plan G12b: a `shown:` title (the gated overloads in `Gated.swift`) is gated; an unlabelled one is not, whatever it holds.
+        #expect(!hit(.titleInit, "Button(shown: row.shownApproveLabel) { }"))
+        #expect(!hit(.titleInit, #"Label(shown: EngineLabels.stopButton, systemImage: "stop.fill")"#))
+        #expect(hit(.titleInit, "Button(row.shownApproveLabel) { }"))
+        #expect(hit(.titleInit, #"Button(busy ? "A" : "B") { }"#))
+        #expect(hit(.titleInit, #"Button("Request a file from @\(handle)") { }"#))
         #expect(hit(.rawSearch, "MemoryIndex(store: s)\n .search(companyId: c, scope: .owner, query: q, now: n)"))
         #expect(hit(.rawSearch, "MemoryIndex(store: s) . search (companyId: c)"))
         #expect(!hit(.rawSearch, "MemoryIndex(store: s).search(companyId: c, query: q, now: n, text: .visible(gate))"))
@@ -406,6 +412,36 @@ enum DisplayLint {
         #expect(counts[.themeString]?.isEmpty ?? true, "\(counts[.themeString] ?? [:])")
         #expect(counts[.deprecatedOverload]?.isEmpty ?? true, "\(counts[.deprecatedOverload] ?? [:])")
         #expect(counts[.gateInit]?.isEmpty ?? true)
+    }
+
+    /// Plan G12b: every `shown:` parameter the app declares (the gated `Button`, `Label`, modifier and theme overloads) takes a
+    /// `Shown`, a `ShownMarkdown`, a `Shown…` projection or a `ThemeText`, none of which a raw `String` converts to: the titleInit and modifier rules
+    /// skip a `shown:` argument only because no `String` can be one.
+    @Test func shownParametersTakeOnlyGatedTypes() throws {
+        let decl = try NSRegularExpression(pattern: #"(?:init|func\s+\w+)\s*\([^)]*?\bshown(?:\s+\w+)?\s*:\s*([A-Za-z_][\w.]*)"#)
+        var seen = 0
+        for (path, text) in try DisplayLint.sources(under: "Sources/BrahmaApp", root: DisplayLint.packageRoot) {
+            let code = DisplayLint.code(text)
+            for m in decl.matches(in: code, range: NSRange(code.startIndex..., in: code)) {
+                let type = (code as NSString).substring(with: m.range(at: 1))
+                seen += 1
+                // A gated value (`Shown`, `ShownMarkdown`, a `Shown…` projection) or a theme text: never a `String`.
+                #expect(type.hasPrefix("Shown") || type == "ThemeText", "\(path): shown: \(type)")
+            }
+        }
+        #expect(seen >= 8, "the scan found the gated overloads")
+        let gated = try String(contentsOf: DisplayLint.packageRoot.appending(path: DisplayLint.gatedFile), encoding: .utf8)
+        #expect(gated.contains("init(shown: Shown, action: @escaping () -> Void)"))
+        #expect(gated.contains("init(shown: Shown, systemImage: String)"))
+    }
+
+    /// Plan G12b: the model's stored-value reads that must stay raw (writes, sub-models' own gates) come through `StoredValues`.
+    @Test func storedValueReadsGoThroughTheHelper() throws {
+        let counts = try DisplayLint.scan()
+        for file in ["Sources/BrahmaAppModel/Refs/AppModel+Refs.swift", "Sources/BrahmaAppModel/Resources/ResourceDropModel.swift",
+                     "Sources/BrahmaAppModel/Changes/ChangesTabModel.swift"] {
+            #expect(counts[.privateGate]?[file] == nil, Comment(rawValue: file))
+        }
     }
 
     /// Owner decision 8, G fix round 1: every escape (`// engine-text:` and `// not drawn`) counts toward the cap of 25, now.

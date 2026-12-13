@@ -70,4 +70,6 @@ extension AppModel {
 /// lists names from the database that failed to open): the text is marked and line-capped, with no values to withhold.
 public enum BootText {
     public static func line(_ s: String, max: Int = 600) -> Shown { DisplayGate.noStoredValues().line(s, max: max) }
+    /// Plan G12b: `line(_:max:)` of a held text (a snapshot's name).
+    public static func line(_ s: CompanyText, max: Int = 600) -> Shown { line(s.raw, max: max) }
 }

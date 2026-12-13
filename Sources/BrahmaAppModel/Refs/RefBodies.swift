@@ -20,8 +20,8 @@ public enum RefAction: Equatable, Sendable, CaseIterable {
 }
 
 public struct RefHeader: Equatable, Sendable {
-    public var title: String
-    public var subtitle: String
+    var title: String
+    var subtitle: String
     public var chips: [RefChip]
     public var actions: [RefAction]
     public init(title: String, subtitle: String, chips: [RefChip], actions: [RefAction]) {
@@ -66,7 +66,7 @@ public struct RefBody: Equatable, Sendable {
     /// Item 18: the MergeRow chips of an item's diff (its check, its merge request and where it stands).
     public var mergeChips: [RefMergeChip] = []
     /// Item 18: the note strip of the step shown, when a show answer opened it (gated; nil otherwise).
-    public var stepNote: String?
+    var stepNote: String?
     public init(header: RefHeader, content: RefContent, footer: RefFooter? = nil) { self.header = header; self.content = content; self.footer = footer }
 }
 

@@ -22,6 +22,12 @@ extension AppModel {
     public func selectPreviewTab(_ id: EntityID) { selectPreviewTab(id.raw) }
     /// Vouches for the restored commits a row's ask lists (the epoch ids stay in the model).
     public func vouchRestoredCommits(_ row: InboxRow) async { await vouchRestoredCommits(askId: row.idText, epochIds: row.restoreEpochIds) }
+    public func approveDeploy(askId: EntityID) async { await approveDeploy(askId: askId.raw) }
+    public func completeHumanTask(askId: EntityID, form: HumanTaskForm) async { await completeHumanTask(askId: askId.raw, form: form) }
+    /// The notice a read-only card shows in place of its actions, with the ask's ref (gated whole when drawn).
+    public func hiddenDetailsNotice(ref: CompanyText, kind: AskKind, isFileRequest: Bool = false) -> CompanyText {
+        CompanyText(hiddenDetailsNotice(ref: ref.raw, kind: kind, isFileRequest: isFileRequest))
+    }
     public func acknowledge(askId: EntityID) async -> Ask? { await acknowledge(askId: askId.raw) }
     public func declineHumanTask(askId: EntityID, note: String) async { await declineHumanTask(askId: askId.raw, note: note) }
 }

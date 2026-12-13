@@ -195,13 +195,13 @@ public final class ResourceDropModel {
     }
 
     /// The scope chooser's teams: those of the company's live agents.
-    public var teamChoices: [String] {
+    var teamChoices: [String] {
         guard let app else { return [] }
         return Array(Set(app.snapshot.agents.filter { $0.state != .killed }.compactMap(\.team).filter { !$0.isEmpty })).sorted()
     }
 
     /// The scope chooser's items: open ones, newest first, at most 30.
-    public var itemChoices: [String] {
+    var itemChoices: [String] {
         guard let app else { return [] }
         return Array(app.snapshot.work.items.filter { $0.status != .done }.sorted { $0.createdAt > $1.createdAt }.prefix(30).map(\.key))
     }

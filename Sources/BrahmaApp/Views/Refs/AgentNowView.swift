@@ -10,7 +10,7 @@ struct AgentNowView: View {
     let now: AgentNowModel
     @State private var requestingFile = false
 
-    private var handle: String { now.actionHandle }
+    private var handle: String { now.requestFileDefaults.handle }
 
     var body: some View {
         // Plan G7: drawn through the observed gate at every render.
@@ -78,7 +78,7 @@ struct AgentNowView: View {
         }
         .background(BrahmaTheme.bg0)
         .sheet(isPresented: $requestingFile) {
-            RequestFileSheet(model: model, handle: handle, item: now.actionItem)
+            RequestFileSheet(model: model, handle: handle, item: now.requestFileDefaults.item)
                 .background(BrahmaTheme.bg1)
                 .preferredColorScheme(.dark)
         }

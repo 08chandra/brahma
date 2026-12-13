@@ -10,7 +10,7 @@ public enum ChatTarget: Hashable, Sendable {
 public struct ChatMessage: Equatable, Identifiable, Sendable {
     public var message: Message
     /// "owner" or the agent's handle.
-    public var senderHandle: String
+    var senderHandle: String
     public var isOwner: Bool
     var idText: String
     public var id: EntityID { EntityID(idText) }
@@ -54,7 +54,7 @@ public final class ChatModel {
     /// drop). While any is pending, Send commits them with the typed text as one message (`ResourceDropModel.commit`).
     public var drops: ResourceDropModel?
     /// Plan C: the message the next send replies to (`msg:<id>` or the bare id), set by "Reply in thread".
-    public var replyTo: String?
+    var replyTo: String?
     /// Plan C: the cards of each message's attached refs (shares, quotes, inline chips), by message id, from `cardMaker`.
     /// Plan G7: built through the gate whose token is `attachmentsGateToken`; `cards(for:)` draws none of them once the gate
     /// changed, and the next load rebuilds every one (re-review minor 4: a card never keeps an older, weaker gate).
@@ -159,7 +159,7 @@ public final class ChatModel {
         agents.first { $0.name == handle }?.role
     }
 
-    public var mentionSuggestions: [String] { MentionCompleter.suggestions(for: draft, handles: handles) }
+    var mentionSuggestions: [String] { MentionCompleter.suggestions(for: draft, handles: handles) }
 
     public func acceptMention(_ handle: String) { draft = MentionCompleter.complete(draft, with: handle) }
 

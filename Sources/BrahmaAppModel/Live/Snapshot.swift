@@ -15,7 +15,7 @@ public struct CompanySummary: Equatable, Sendable, Identifiable {
 
     public var id: EntityID { EntityID(company.id) }
     public var badge: Int { unread + waitingOnOwner + inboxCount }
-    public var initials: String { CompanyInitials.of(company.name) }
+    var initials: String { CompanyInitials.of(company.name) }
 }
 
 public struct Snapshot: Equatable, Sendable {

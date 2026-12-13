@@ -44,7 +44,7 @@ struct ResourcesView: View {
         .resourceDrops(drops) { Task { await drops?.commit(message: "") } }
         .padding(BrahmaTheme.spaceS)
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) {
+        .task(id: model.selectedCompany?.id) {
             let library = ResourceDropModel(app: model, context: .library, defaults: model.dropDefaults)
             drops = library
             await library.refreshScope()
@@ -52,7 +52,7 @@ struct ResourcesView: View {
         .alert(Text(shown: purging?.purgeConfirm ?? .empty),
                isPresented: Binding(get: { purging != nil }, set: { if !$0 { purgeTarget = nil } }), presenting: purging) { row in
             Button("Purge", role: .destructive) {
-                model.confirmPurge = row.actionRef
+                model.confirmPurge(resource: row.actionRef)
                 Task { await model.purge(resource: row.actionRef) }
             }
             Button("Cancel", role: .cancel) { purgeTarget = nil }
@@ -189,7 +189,7 @@ struct ResourcesView: View {
         if row.canVouch || row.canChangeScope || row.canPurge {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                 if row.canVouch {
-                    Button(row.trustAction) { Task { await model.vouch(resource: row.actionRef) } }.buttonStyle(.brahma)
+                    Button(shown: row.trustAction) { Task { await model.vouch(resource: row.actionRef) } }.buttonStyle(.brahma)
                 }
                 if row.canChangeScope {
                     Menu("Change scope…") {
@@ -197,14 +197,14 @@ struct ResourcesView: View {
                         if !teams.isEmpty {
                             Section("Team") {
                                 ForEach(teams, id: \.self) { t in
-                                    Button { Task { await model.setScope(resource: row.actionRef, .team(t)) } } label: { Text(shown: choice(t)) }
+                                    Button { Task { await model.setScope(resource: row.actionRef, t) } } label: { Text(shown: choice(t)) }
                                 }
                             }
                         }
                         if !itemKeys.isEmpty {
                             Section("Item") {
                                 ForEach(itemKeys, id: \.self) { k in
-                                    Button { Task { await model.setScope(resource: row.actionRef, .item(k)) } } label: { Text(shown: choice(k)) }
+                                    Button { Task { await model.setScope(resource: row.actionRef, k) } } label: { Text(shown: choice(k)) }
                                 }
                             }
                         }
@@ -221,7 +221,7 @@ struct ResourcesView: View {
 
     // MARK: Choices
 
-    private func choice(_ s: String) -> Shown { model.companyGate.line(s) }
-    private var teams: [String] { drops?.teamChoices ?? [] }
-    private var itemKeys: [String] { drops?.itemChoices ?? [] }
+    private func choice(_ c: ScopeChoice) -> Shown { drops?.shownChoice(c) ?? .withheldLine }
+    private var teams: [ScopeChoice] { drops?.teamScopes ?? [] }
+    private var itemKeys: [ScopeChoice] { drops?.itemScopes ?? [] }
 }

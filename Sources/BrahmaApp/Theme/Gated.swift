@@ -53,18 +53,21 @@ extension View {
     }
 }
 
+/// Plan G12b: the `Shown` titles take a `shown:` label too, so the display lint tells a gated title from a raw one
+/// (`Button(shown: row.shownApproveLabel)` against `Button(row.title)`); the unlabelled forms take only a literal (SwiftUI's
+/// own). Each takes a `Shown` and nothing else: no `String`, `StringProtocol` or `LocalizedStringKey` overload has this label.
 extension Button where Label == Text {
-    init(_ shown: Shown, action: @escaping () -> Void) {
+    init(shown: Shown, action: @escaping () -> Void) {
         self.init(action: action) { Text(shown: shown) }
     }
 
-    init(_ shown: Shown, role: ButtonRole?, action: @escaping () -> Void) {
+    init(shown: Shown, role: ButtonRole?, action: @escaping () -> Void) {
         self.init(role: role, action: action) { Text(shown: shown) }
     }
 }
 
 extension Label where Title == Text, Icon == Image {
-    init(_ shown: Shown, systemImage: String) {
+    init(shown: Shown, systemImage: String) {
         self.init { Text(shown: shown) } icon: { Image(systemName: systemImage) }
     }
 }

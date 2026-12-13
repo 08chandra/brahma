@@ -18,13 +18,13 @@ struct CompanySettingsView: View {
                 PermissionsPanel(settings: settings, gate: gate)
                 NetworkPanel(settings: settings, gate: gate)
                 SecretsPanel(settings: settings, gate: gate)
-                HostingPanel(model: model).id(model.selectedCompanyId)
+                HostingPanel(model: model).id(model.selectedCompany?.id)
                 NotificationsPanel(settings: settings, gate: gate)
             }
             .padding(BrahmaTheme.spaceS)
         }
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) { await settings.reload() }
+        .task(id: model.selectedCompany?.id) { await settings.reload() }
         // The pending value is handed to the actions: the binding's reset on dismissal never changes what is confirmed.
         .alert("Switch to Full?", isPresented: Binding(get: { settings.pendingFull != nil }, set: { if !$0 { settings.pendingFull = nil } }),
                presenting: settings.pendingFull) { pending in
@@ -54,7 +54,7 @@ private struct PermissionsPanel: View {
     let settings: SettingsModel
     /// Plan G11: the company's gate, for the model's refusals.
     let gate: DisplayGate
-    @State private var overrideRole = ""
+    @State private var overrideRole: EntityID?
     @State private var overrideProfile: PermissionProfile = .sandboxed
 
     var body: some View {
@@ -85,17 +85,18 @@ private struct PermissionsPanel: View {
                 }
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Picker("Role", selection: $overrideRole) {
-                        Text(verbatim: "Role…").tag("")
-                        ForEach(settings.roles, id: \.self) { Text(shown: gate.line($0)).tag($0) }
+                        Text(verbatim: "Role…").tag(EntityID?.none)
+                        ForEach(settings.roleChoices(gate)) { Text(shown: $0.shown).tag(EntityID?.some($0.id)) }
                     }
                     .labelsHidden().frame(width: 160)
                     Segmented(options: SettingsModel.profileOrder.map { ($0, $0.segmentTitle) },
                               selection: overrideProfile, label: "Override profile") { overrideProfile = $0 }
                     Button("Set for role") {
-                        let (role, profile) = (overrideRole, overrideProfile)
-                        Task { if await settings.setProfile(profile, role: role) { overrideRole = "" } }
+                        guard let role = overrideRole else { return }
+                        let profile = overrideProfile
+                        Task { if await settings.setProfile(profile, role: role) { overrideRole = nil } }
                     }
-                    .buttonStyle(.brahma).disabled(overrideRole.isEmpty)
+                    .buttonStyle(.brahma).disabled(overrideRole == nil)
                 }
                 ErrorLine(error: settings.shownError(gate: gate))
             }
@@ -154,9 +155,9 @@ private struct NetworkPanel: View {
     var body: some View {
         Panel(title: "Network") {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                list(title: "Bash egress domains", owner: settings.domains, defaults: settings.defaultDomains, web: false, text: $domain)
+                list(title: "Bash egress domains", owner: settings.gatedDomains(web: false), defaults: settings.gatedDefaultDomains(web: false), web: false, text: $domain)
                 Hairline()
-                list(title: "WebFetch domains", owner: settings.webDomains, defaults: settings.defaultWebDomains, web: true, text: $webDomain)
+                list(title: "WebFetch domains", owner: settings.gatedDomains(web: true), defaults: settings.gatedDefaultDomains(web: true), web: true, text: $webDomain)
                 Hairline()
                 Toggle(isOn: Binding(get: { settings.localBinding }, set: { on in Task { await settings.setLocalBinding(on) } })) {
                     Text(verbatim: "Agents may listen on loopback (dev servers, test fixtures)").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
@@ -164,10 +165,10 @@ private struct NetworkPanel: View {
                 .toggleStyle(.switch).tint(BrahmaTheme.accent).controlSize(.small)
                 Hairline()
                 CapsLabel("Toolchain read paths")
-                if settings.toolchainPaths.isEmpty {
+                if settings.gatedToolchainPaths.isEmpty {
                     Text(verbatim: "NONE").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                 }
-                ForEach(settings.toolchainPaths, id: \.self) { path in
+                ForEach(settings.gatedToolchainPaths, id: \.self) { path in
                     HStack(spacing: BrahmaTheme.spaceS) {
                         Text(shown: gate.line(path, max: 400)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1).truncationMode(.middle)
                         Spacer()
@@ -189,7 +190,7 @@ private struct NetworkPanel: View {
         }
     }
 
-    private func list(title: StaticString, owner: [String], defaults: [String], web: Bool, text: Binding<String>) -> some View {
+    private func list(title: StaticString, owner: [CompanyText], defaults: [CompanyText], web: Bool, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             CapsLabel(title)
             FlowChips(items: defaults.map { ($0, false) } + owner.map { ($0, true) }, gate: gate) { domain in
@@ -209,10 +210,10 @@ private struct NetworkPanel: View {
 
 /// Domain chips: defaults in `text2`, owner-added ones removable.
 private struct FlowChips: View {
-    let items: [(String, Bool)]
+    let items: [(CompanyText, Bool)]
     /// Plan G12a: the company's gate (a domain is owner- or agent-written).
     let gate: DisplayGate
-    let remove: (String) -> Void
+    let remove: (CompanyText) -> Void
 
     var body: some View {
         let columns = [GridItem(.adaptive(minimum: 240), spacing: BrahmaTheme.spaceXS, alignment: .leading)]

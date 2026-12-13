@@ -76,7 +76,7 @@ enum Harness {
                 try? await AwakeTime.sleep(for: .seconds(options.smokeHold))
             }
             let agents = model.snapshot.companies.reduce(0) { $0 + $1.counts.running + $1.counts.ready + $1.counts.blocked + $1.counts.sleeping + $1.counts.killed }
-            var line = "SMOKE OK companies=\(model.snapshot.companies.count) agents=\(agents) engine=\(model.engine?.status.label ?? "none") windows=\(mainWindows().count)"
+            var line = "SMOKE OK companies=\(model.snapshot.companies.count) agents=\(agents) engine=\(model.engine?.status.engineLabel.description ?? "none") windows=\(mainWindows().count)"
             if let released { line += " released=\(released ? "yes" : "no")" }
             if options.smokeCloseWindow {
                 if let failure = await lifecycleCheck(model: model) { finishFail("lifecycle \(failure)") }
@@ -95,7 +95,7 @@ enum Harness {
         try? await Task.sleep(for: .seconds(1))
         guard mainWindows().isEmpty else { return "window still visible after close (\(mainWindows().count))" }
         guard NSApp.activationPolicy() == .accessory else { return "policy \(NSApp.activationPolicy().rawValue) after close, expected accessory" }
-        guard model.engine?.status == .embedded else { return "engine \(model.engine?.status.label ?? "none") after close, expected embedded" }
+        guard model.engine?.status == .embedded else { return "engine \(model.engine?.status.engineLabel.description ?? "none") after close, expected embedded" }
         delegate.openMainWindowFromMenu()
         try? await Task.sleep(for: .seconds(1))
         guard mainWindows().count == 1 else { return "\(mainWindows().count) windows after reopen, expected 1" }

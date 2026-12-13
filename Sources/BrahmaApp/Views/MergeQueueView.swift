@@ -49,7 +49,7 @@ struct MergeQueueView: View {
                     .truncationMode(.middle)
                     .frame(maxWidth: 520, alignment: .leading)
                     .help(shown: header.mainCheck)
-                StatusChip(label: model.companyGate.line(health.title.uppercased()), color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
+                StatusChip(label: model.companyGate.line(health.gatedTitle.uppercased()), color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
                 Spacer(minLength: 0)
             }
             if header.held != nil || header.unfinishedBatch != nil {

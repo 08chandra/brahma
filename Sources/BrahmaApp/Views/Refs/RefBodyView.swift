@@ -25,8 +25,8 @@ struct RefBodyView: View {
             RefHeaderView(model: model, header: refBody.header, opened: opened, inspector: inspector)
             Hairline()
             if !inspector, let opened, let chips = opened.stepChips {
-                StepChips(chips: chips, current: opened.stepIndex, select: { i in Task { await model.step(to: i) } }, note: refBody.stepNote,
-                          from: opened.origin.answeredBy)
+                StepChips(chips: chips, current: opened.stepIndex, select: { i in Task { await model.step(to: i) } }, note: refBody.gatedStepNote,
+                          from: opened.origin.gatedAnsweredBy)
                 Hairline()
             }
             if !refBody.mergeChips.isEmpty {
@@ -37,7 +37,7 @@ struct RefBodyView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if let footer = refBody.footer, !footer.isEmpty {
                 Hairline()
-                RefFooterView(footer: footer, gate: model.companyGate) { id in Task { await model.openInChat(messageId: id) } }
+                RefFooterView(footer: footer, gate: model.companyGate) { line in Task { await model.openInChat(line) } }
             }
         }
         .background(BrahmaTheme.bg0)
@@ -47,7 +47,7 @@ struct RefBodyView: View {
         switch refBody.content {
         case .code(let lines, let firstLine, let highlight, let hasHidden):
             CodeView(lines: lines, firstLine: firstLine, highlight: highlight, hasHidden: hasHidden)
-                .refContextMenu(model: model, ref: opened?.ref, title: refBody.header.title)
+                .refContextMenu(model: model, ref: opened?.ref, title: refBody.header.gatedTitle)
         case .diff(let diff, let live, let updated):
             // The header carries the model's chips (UNCOMMITTED, LIVE, TAINTED…); the diff draws none of its own.
             DiffView(diff: diff, gate: model.companyGate, updatedText: live ? updated : nil)
@@ -125,17 +125,17 @@ struct RefHeaderView: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
                 if let opened { MonoChip(text: opened.ref.kind.shownChip, color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15)) }
-                Text(shown: model.companyGate.line(header.title, max: 4000))
+                Text(shown: model.companyGate.line(header.gatedTitle, max: 4000))
                     .font(BrahmaTheme.bodyStrong)
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(shown: model.companyGate.line(header.title, max: 4000))
+                    .help(shown: model.companyGate.line(header.gatedTitle, max: 4000))
                 Spacer(minLength: BrahmaTheme.spaceS)
                 actions
             }
-            if !header.subtitle.isEmpty {
-                Text(shown: model.companyGate.line(header.subtitle, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1).truncationMode(.middle)
+            if !header.gatedSubtitle.isEmpty {
+                Text(shown: model.companyGate.line(header.gatedSubtitle, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1).truncationMode(.middle)
             }
             if !header.chips.isEmpty { RefChipRow(chips: header.chips) }
         }
@@ -143,7 +143,7 @@ struct RefHeaderView: View {
         .padding(.vertical, BrahmaTheme.spaceXS + 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BrahmaTheme.bg2)
-        .refContextMenu(model: model, ref: opened?.ref, title: header.title, messageId: Self.messageId(opened))
+        .refContextMenu(model: model, ref: opened?.ref, title: header.gatedTitle, messageId: Self.messageId(opened))
         .sheet(item: $original) { o in OriginalSheet(original: o) }
     }
 
@@ -176,7 +176,7 @@ struct RefHeaderView: View {
             iconButton("questionmark.bubble", "Ask to explain") { RefActions.askToExplain(model: model, ref: ref) }
         case .saveAs:
             iconButton("arrow.down.doc", "Save As…") {
-                RefActions.saveAs(model: model, ref: ref, suggested: RefActions.suggestedName(ref, title: header.title))
+                RefActions.saveAs(model: model, ref: ref, suggested: RefActions.suggestedName(ref, title: header.gatedTitle))
             }
         case .openInChat:
             iconButton("bubble.left.and.bubble.right", "Open in chat") { Task { await model.openInChat(messageId: ref.id) } }
@@ -190,7 +190,7 @@ struct RefHeaderView: View {
         case .vouch:
             iconButton("checkmark.shield", "Vouch") { Task { await model.vouch(ref) } }
         case .purge:
-            iconButton("trash", "Purge…", tint: BrahmaTheme.danger) { RefSheets.shared.purge = RefSheets.Purge(ref: ref, title: header.title) }
+            iconButton("trash", "Purge…", tint: BrahmaTheme.danger) { RefSheets.shared.purge = RefSheets.Purge(ref: ref, title: header.gatedTitle) }
         }
     }
 
@@ -266,13 +266,13 @@ private struct LiveDiffBody: View {
     let shownAt: String?
 
     var body: some View {
-        if let changes = model.changes, changes.selectedKey == key, changes.compare == compare {
+        if let changes = model.changes, changes.isShowing(key: key, compare: compare) {
             ChangesDiffView(model: changes, app: model, embedded: true)
         } else {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 // C7c: the CHANGES tab may have moved the shared model to another item or compare meanwhile: show this one again.
                 .task(id: "\(key)|\(compare)") {
-                    guard let changes = model.changes, changes.selectedKey != key || changes.compare != compare else { return }
+                    guard let changes = model.changes, !changes.isShowing(key: key, compare: compare) else { return }
                     changes.show(key: key, compare: compare, shownAt: shownAt)
                 }
         }
@@ -301,7 +301,7 @@ private struct ItemRefBody: View {
                         }
                         HStack {
                             Spacer()
-                            Button("Open in backlog") { model.apply(.item(key: raw.actionKey)) }.buttonStyle(.brahma)
+                            Button("Open in backlog") { model.apply(raw.openTarget) }.buttonStyle(.brahma)
                         }
                     }
                     .padding(BrahmaTheme.spaceM)
@@ -387,7 +387,7 @@ private struct KBRefBody: View {
                     Menu {
                         ForEach(revisions) { r in
                             Button { pick(r.number, current: current) } label: {
-                                Text(shown: model.companyGate.line(r.label + (r.number == shownNumber ? "  \u{2713}" : "")))
+                                Text(shown: model.companyGate.line(r.number == shownNumber ? r.gatedLabel + "  \u{2713}" : r.gatedLabel))
                             }
                         }
                     } label: {
@@ -410,7 +410,7 @@ private struct KBRefBody: View {
             .background(BrahmaTheme.bg2)
             Hairline()
             ScrollView {
-                Text(shown: model.companyGate.markdown(SafeMarkdown.renderPrechecked(picked?.markdown ?? markdown)))
+                Text(shown: model.companyGate.markdown(picked.map { SafeMarkdown.renderPrechecked($0.gatedMarkdown) } ?? SafeMarkdown.renderPrechecked(markdown)))
                     .font(BrahmaTheme.bodyLarge)
                     .foregroundStyle(BrahmaTheme.text0)
                     .textSelection(.enabled)
@@ -502,7 +502,7 @@ struct RefFooterView: View {
     let footer: RefFooter
     /// Plan G12a: the company's gate (the footer's lines are gated final strings, drawn as `Shown`).
     let gate: DisplayGate
-    let open: (String) -> Void
+    let open: (RefFooterLine) -> Void
     @State private var expanded = false
 
     var body: some View {
@@ -553,10 +553,10 @@ struct RefFooterView: View {
             CapsLabel(title).padding(.top, 2)
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(spacing: BrahmaTheme.spaceXS) {
-                    Text(shown: gate.line(line.text, max: 1000)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.middle)
-                        .help(shown: gate.line(line.text, max: 1000))
+                    Text(shown: gate.line(line.gatedText, max: 1000)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.middle)
+                        .help(shown: gate.line(line.gatedText, max: 1000))
                     Spacer(minLength: BrahmaTheme.spaceXS)
-                    if let id = line.messageId { RefLinkChip(label: .engine("MESSAGE")) { open(id) } }
+                    if line.messageID != nil { RefLinkChip(label: .engine("MESSAGE")) { open(line) } }
                 }
             }
         }

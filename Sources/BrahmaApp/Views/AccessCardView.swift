@@ -36,8 +36,8 @@ struct AccessCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                CapsLabel(model.companyGate.line("ACCESS REQUEST · " + card.ref), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
-                StatusChip(label: model.companyGate.line(card.riskLabel.uppercased()), color: riskColor)
+                CapsLabel(model.companyGate.line("ACCESS REQUEST · " + card.gatedRef), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
+                StatusChip(label: model.companyGate.line(card.gatedRiskLabel.uppercased()), color: riskColor)
                 if card.isWildcard { WarningChip(label: "Wildcard: every subdomain") }
                 Spacer(minLength: 0)
             }
@@ -45,10 +45,10 @@ struct AccessCardView: View {
             // Re-review 2, I-D: the agent's reason as a block, hidden and bidi characters as markers.
             HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
                 CapsLabel("Reason")
-                if card.reason.isEmpty {
+                if card.gatedReason.isEmpty {
                     Text(verbatim: "—").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
                 } else {
-                    RefStyle.marked(model.companyGate.show(card.reason)).font(BrahmaTheme.body).textSelection(.enabled)
+                    RefStyle.marked(model.companyGate.show(card.gatedReason)).font(BrahmaTheme.body).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -71,7 +71,7 @@ struct AccessCardView: View {
                 GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).textSelection(.enabled)
             }
             if readOnly {
-                HiddenDetailsNotice(model: model, open: card.openTarget, ref: card.ref, kind: .grant)
+                HiddenDetailsNotice(model: model, open: card.openTarget, ref: card.gatedRef, kind: .grant)
             } else {
                 TextField("Note", text: $note, prompt: Text(verbatim: "Add a note (optional)")).brahmaField()
                 HStack(spacing: BrahmaTheme.spaceS) {
@@ -93,15 +93,15 @@ struct AccessCardView: View {
     private var rows: [KeyValueRow] {
         let gate = model.companyGate
         var rows = [KeyValueRow(label: "Kind", value: gate.line(card.kind.rawValue), mono: true),
-                    KeyValueRow(label: "Value", value: gate.line(card.value), mono: true),
-                    KeyValueRow(label: "Requested by", value: gate.line(card.requester), mono: true)]
-        if let item = card.itemKey { rows.append(KeyValueRow(label: "Item", value: gate.line(item), mono: true)) }
+                    KeyValueRow(label: "Value", value: gate.line(card.gatedValue), mono: true),
+                    KeyValueRow(label: "Requested by", value: gate.line(card.gatedRequester), mono: true)]
+        if let item = card.gatedItemKey { rows.append(KeyValueRow(label: "Item", value: gate.line(item), mono: true)) }
         return rows
     }
 
     private var denyPopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel(model.companyGate.line("DENY " + card.ref))
+            CapsLabel(model.companyGate.line("DENY " + card.gatedRef))
             Text(verbatim: "The agent reads your reason and keeps working without the access.")
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).fixedSize(horizontal: false, vertical: true)
             TextField("Why", text: $reason, prompt: Text(verbatim: "Reason (required)")).brahmaField()
@@ -142,24 +142,24 @@ struct SecretRequestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                CapsLabel(model.companyGate.line("SECRET REQUEST · " + row.ref), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
-                StatusChip(label: model.companyGate.line(row.riskLabel.uppercased()), color: riskColor)
+                CapsLabel(model.companyGate.line("SECRET REQUEST · " + row.gatedRef), font: BrahmaTheme.panelTitle, color: BrahmaTheme.text1)
+                StatusChip(label: model.companyGate.line(row.gatedRiskLabel.uppercased()), color: riskColor)
                 WarningChip(label: "reserved")
                 Spacer(minLength: 0)
             }
-            GatedText(model.companyGate.line(row.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
-            GatedText(model.companyGate.line("from " + row.requester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-            if !row.summary.isEmpty {
-                RefStyle.marked(model.companyGate.show(row.summary)).font(BrahmaTheme.body).textSelection(.enabled)
+            GatedText(model.companyGate.line(row.gatedTitle, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+            GatedText(model.companyGate.line("from " + row.gatedRequester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+            if !row.gatedSummary.isEmpty {
+                RefStyle.marked(model.companyGate.show(row.gatedSummary)).font(BrahmaTheme.body).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let details = row.details, !details.isEmpty {
+            if let details = row.gatedDetails, !details.isEmpty {
                 RefStyle.marked(model.companyGate.show(details), color: BrahmaTheme.text1).font(BrahmaTheme.body).textSelection(.enabled)
             }
             Text(verbatim: "The value goes to Brahma's vault, never to the agent's chat. Test keys reach the agent's environment on its next turn; other keys stay with the engine.")
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
             if readOnly {
-                HiddenDetailsNotice(model: model, open: row.openTarget, ref: row.ref, kind: row.kind)
+                HiddenDetailsNotice(model: model, open: row.openTarget, ref: row.gatedRef, kind: row.kind)
             } else {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Button("Provide…") { showSheet = true }.buttonStyle(.brahmaPrimary).disabled(busy)
@@ -175,8 +175,8 @@ struct SecretRequestCard: View {
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
         .overlay(alignment: .leading) { Rectangle().fill(BrahmaTheme.warning).frame(width: 2) }
         .sheet(isPresented: $showSheet) {
-            SecretSheet(title: model.companyGate.line("Provide the secret for \(row.ref)"),
-                        initialName: Self.secretName(in: row.title), gate: model.companyGate) { form in
+            SecretSheet(title: model.companyGate.line("Provide the secret for " + row.gatedRef),
+                        initialName: row.secretNameHint(model.companyGate), gate: model.companyGate) { form in
                 await model.provideSecret(askId: row.id, form: form).map { model.companyGate.show($0) }
             }
             .background(BrahmaTheme.bg1)
@@ -186,19 +186,14 @@ struct SecretRequestCard: View {
 
     /// `success` low, `warning` medium, `danger` high, from the ask's risk.
     private var riskColor: Color {
-        if row.riskLabel.hasPrefix("High") { return BrahmaTheme.danger }
-        if row.riskLabel.hasPrefix("Medium") { return BrahmaTheme.warning }
+        if row.isHighRisk { return BrahmaTheme.danger }
+        if row.isMediumRisk { return BrahmaTheme.warning }
         return BrahmaTheme.success
-    }
-
-    /// The first token of the title that is a valid secret name ("secret STRIPE_KEY for INITE-2" → STRIPE_KEY).
-    static func secretName(in title: String) -> String {
-        title.split(whereSeparator: \.isWhitespace).map(String.init).first { SecretName.isValid($0) } ?? ""
     }
 
     private var denyPopover: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            CapsLabel(model.companyGate.line("DENY " + row.ref))
+            CapsLabel(model.companyGate.line("DENY " + row.gatedRef))
             TextField("Why", text: $reason, prompt: Text(verbatim: "Reason (required)")).brahmaField()
             HStack {
                 Spacer()

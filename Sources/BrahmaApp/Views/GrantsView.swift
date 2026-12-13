@@ -19,7 +19,7 @@ struct GrantsView: View {
             .padding(BrahmaTheme.spaceS)
         }
         .background(BrahmaTheme.bg0)
-        .task(id: model.selectedCompanyId) { await access.reload() }
+        .task(id: model.selectedCompany?.id) { await access.reload() }
         // The presented row is handed to the action: the binding's reset on dismissal never changes what is revoked.
         .alert("Revoke this grant?", isPresented: Binding(get: { confirmRevoke != nil }, set: { if !$0 { confirmRevoke = nil } }),
                presenting: confirmRevoke) { row in
