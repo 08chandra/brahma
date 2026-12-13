@@ -15,7 +15,7 @@ import GRDB
 struct LiveSandboxProbeTests {
     @Test(.timeLimit(.minutes(4)))
     func sandboxedTurnProbes() async throws {
-        let brahma = Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma").path
+        let brahma = builtProduct("brahma").path
         try #require(FileManager.default.isExecutableFile(atPath: brahma), "build the brahma product first")
         // Outside the owner's home and the Darwin temp dir (the turn's toolchain write), like a real data home and workspaces.
         let root = URL(fileURLWithPath: SandboxPath.resolve("/tmp"), isDirectory: false).appending(path: "brahma-probe-\(UUID().uuidString)")

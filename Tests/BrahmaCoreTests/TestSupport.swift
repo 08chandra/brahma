@@ -56,7 +56,7 @@ let sigpipeTrapArmed: Bool = {
 
 // MARK: owner key helpers for CLI subprocess tests
 
-func brahmaExecutableURL() -> URL { Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma") }
+func brahmaExecutableURL() -> URL { builtProduct("brahma") }
 
 /// The data home the `brahma` test helpers use for a temp dir.
 func ownerPaths(_ home: URL) -> BrahmaPaths {
