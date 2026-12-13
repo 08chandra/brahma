@@ -49,8 +49,11 @@ public enum Measure {
     /// directory (in tests, a worktree of the Brahma repository itself), and a `.git` file would send git to another repository's
     /// admin directory.
     static func repositoryRoot(_ workspacePath: String) -> URL? {
-        guard PathBytes.isAbsolute(workspacePath) else { return nil }
-        let root = URL(fileURLWithPath: workspacePath, isDirectory: true).standardizedFileURL
+        // Plan S combine: taken as stored, never standardized (that swaps `/private/var` for the link `/var`, so the
+        // `core.hooksPath` the workspace names, `<root>/.brahma/hooks`, no longer matched and git refused the repository);
+        // a `.` or `..` part is refused instead.
+        guard PathBytes.isAbsolute(workspacePath), !PathBytes.hasDotPart(workspacePath) else { return nil }
+        let root = URL(fileURLWithPath: workspacePath, isDirectory: true)
         guard !PathBytes.equal(root.path, "/") else { return nil }
         var st = stat()
         guard lstat(root.appending(path: ".git").path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return nil }

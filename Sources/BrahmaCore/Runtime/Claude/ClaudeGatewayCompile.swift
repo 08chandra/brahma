@@ -78,7 +78,8 @@ public enum ClaudeGatewayCompile {
     /// gets the owner's value back (or none, when the owner set none).
     public static func extra(_ g: GatewayLaunch, base: [String: String] = [:]) -> [String: String] {
         var extra = [claudeProxyMarker: g.claudeProxy]
-        let passed = ChildEnvironment.make(base: base, purpose: .claude)
+        // Not a spawn: only the proxy names are read from it, so the hold (`ClaudeBuildHold.variable`) changes nothing here.
+        let passed = ChildEnvironment.make(base: base, purpose: .claude, holdClaudeUpdates: false)
         for name in proxyNames + noProxyNames { if let value = passed[name] { extra[baseProxyPrefix + name] = value } }
         return extra
     }

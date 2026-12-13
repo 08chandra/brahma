@@ -272,14 +272,16 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let home = owner.url
         let d = try brahma(["doctor"], home: home)
         #expect(d.status == 1)
-        #expect(d.stdout.contains("FAIL  version  claude was not found: no claude found in a safe PATH directory"), "\(d.stdout)")
+        // The frozen version line stays as main shipped it; why claude was not found is the additive `claude-path` line.
+        #expect(d.stdout.contains("FAIL  version  can't run 'claude --version'; is Claude Code installed?"), "\(d.stdout)")
+        #expect(d.stdout.contains("FAIL  claude-path  claude was not found: no claude found in a safe PATH directory"), "\(d.stdout)")
         #expect(!d.stdout.contains("plugin-details-inert"), "\(d.stdout)")
         let marker = try tempDir().appending(path: "path-claude-ran")
         let safe = try tempDir().appending(path: "safe", directoryHint: .isDirectory)
         try FakeTools.install(at: safe.appending(path: "claude"), "touch '\(marker.path)'; echo 2.1.999")
         let o = try brahma(["doctor"], home: home, env: ["BRAHMA_CLAUDE": "/nonexistent/claude", "PATH": "\(safe.path):/usr/bin:/bin"])
         #expect(o.status == 1)
-        #expect(o.stdout.contains("FAIL  version  claude was not found: BRAHMA_CLAUDE (/nonexistent/claude) is not an executable file"), "\(o.stdout)")
+        #expect(o.stdout.contains("FAIL  claude-path  claude was not found: BRAHMA_CLAUDE (/nonexistent/claude) is not an executable file"), "\(o.stdout)")
         #expect(!o.stdout.contains("plugin-details-inert"), "\(o.stdout)")
         #expect(!FileManager.default.fileExists(atPath: marker.path), "the PATH claude never ran")
     }

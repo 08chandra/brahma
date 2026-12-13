@@ -112,7 +112,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         }
         // The scan found the claude spawns: every turn and control session (`ClaudeProcessRunner.childEnvironment`), the
         // doctor's exec, the extension checks and the plugin-details fixture.
-        #expect(files.isSuperset(of: Set(["Sources/BrahmaCore/Turns/TurnRunner.swift", "Sources/BrahmaCore/Engine/Doctor.swift"]).union(claudeGeneral)),
+        #expect(files.isSuperset(of: Set(["Sources/BrahmaCore/Runtime/Claude/ClaudeRuntime.swift", "Sources/BrahmaCore/Engine/Doctor.swift"]).union(claudeGeneral)),
                 "\(files.sorted())")
         #expect(canaryClaude == ["Sources/BrahmaCore/Safety/SandboxCanary.swift"], "the model-free layer: \(canaryClaude.sorted())")
         #expect(missing.isEmpty, "\(missing)")
