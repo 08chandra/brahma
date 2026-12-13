@@ -10,6 +10,8 @@ import GRDB
 ///   recorded it, with a 7-hex short id: such a row (owner-written: no agent, no turn, the adopt/accept kind and text, from
 ///   before `linksSince`) counts as **owner-accepted (short id)** only when exactly one commit in the whole repository has that
 ///   prefix; a prefix that names two (it can be ground to collide) or none explains nothing;
+///   an acceptance explains only the commit it names. `brahma merge adopt-main` names the tip it adopted, so the commits
+///   below that tip which no batch landed stay unverified unless each was verified or accepted itself (X6a final review);
 /// - **imported**: `company.importedCommit`, or the root commit of a company Brahma created;
 /// - **unverified**: everything else (a commit made on `main` outside Brahma).
 /// Restores that moved `main` back (`restoreEpoch`, `restoreMain`) are reported as history changes. Read-only.

@@ -56,7 +56,9 @@ dates are whatever the committer wrote, so `--since` is refused here. Each commi
   batch at a landed step with a `passed` `mergeRun`;
 - **owner-accepted**: a `mainAcceptance` row with `actor = 'owner'` whose full commit id equals the commit. `brahma merge
   adopt-main` and `brahma main accept` write it in the same transaction as the record. The engine's re-affirmation of a
-  recorded head (`actor = 'engine'`) is not an acceptance;
+  recorded head (`actor = 'engine'`) is not an acceptance. An acceptance explains only the commit it names: `adopt-main`
+  names the tip it adopted, so the commits below that tip that no batch landed stay unverified unless each was verified or
+  accepted itself;
 - **owner-accepted (short id)**: acceptances from before `mainAcceptance` existed, recorded only in activity text with a
   7-hex short id. Such a row counts only when it was written by the owner path: no `agentId`, no `turnId`, kind `merge`
   (`main adopted at <sha7> by the owner`) or `work` (`the owner accepted … into main at <sha7>`), and dated before
