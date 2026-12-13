@@ -96,6 +96,8 @@ public final class AppModel {
     public internal(set) var handbook: HandbookModel?
     /// Work › Budget › STORAGE (`ensureStorage()` makes it; it follows the selected company and keeps its per-company cache).
     public internal(set) var storage: StorageModel?
+    /// Plan X6a Task 8: Budget › MEASURE, made when Budget is first opened.
+    public internal(set) var measure: MeasureModel?
     /// How the storage meter sizes the disk (`LiveFileSizing` in the app; tests inject one that touches nothing).
     @ObservationIgnored public var storageSizing: any FileSizing = LiveFileSizing()
     /// The open replay: an agent's day (People › agent inspector › REPLAY) or an item's history (Work › item inspector ›
@@ -168,6 +170,9 @@ public final class AppModel {
     @ObservationIgnored private var ticksSinceBilling = 0
     /// Billing was just reread (by a write, or a settings change): the next tick does not reread it again.
     @ObservationIgnored private var billingJustReloaded = false
+    /// Plan X6a: the MEASURE panel's tick cadence and whether new activity made it stale.
+    @ObservationIgnored private var ticksSinceMeasure = 0
+    @ObservationIgnored private var measureStale = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     /// The DB-read error of the current failure streak; an identical one is not re-raised every tick.
     @ObservationIgnored private var lastDBError: String?
@@ -300,6 +305,7 @@ public final class AppModel {
             digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
+            measure = nil
             replay = nil
             wireSubmodels()
             snapshot = .empty
@@ -411,6 +417,17 @@ public final class AppModel {
             } else if billing.isShown, forceSnapshot || ticksSinceBilling >= 4 {
                 ticksSinceBilling = 0
                 await billing.reload()
+            }
+            // Plan X6a Task 8 (fix round 1, MUST 2): MEASURE while shown, when the selected company's work or usage moved, at
+            // Billing's cadence; the reload runs detached and coalesced, never awaited here.
+            if let measure, measure.isShown {
+                if MeasureModel.refreshes(on: events, companyId: selectedCompanyId) { measureStale = true }
+                ticksSinceMeasure += 1
+                if measureStale, ticksSinceMeasure >= 4 {
+                    ticksSinceMeasure = 0
+                    measureStale = false
+                    measure.requestReload()
+                }
             }
             if turnStreamAgentId != nil { await refreshTurnStream() }
             await refreshCollab()

@@ -858,6 +858,45 @@ images (decoded in process only up to 64 Mpx), tables (CSV, 2000 × 100), spread
 clip plays inside a **phone frame**), text and code. Content is sniffed, not trusted by extension; playlists, FIFOs and
 symlinks that leave the run are refused; a company holds 2 GB of artifacts and an agent publishes 20 an hour.
 
+## Measuring a company
+
+`brahma measure <company>` prints the company's metrics from engine records only. It reports green-main, first-pass,
+review catch, escape and revert rates, queue health, usage per landed item, owner touches, safety (cap overruns, reserve
+breaches, wasted rate-limit turns, canary runs), non-code work, model ranking per role and idle-while-actionable.
+
+Every value shows its denominator. A rate over fewer than 20 events prints `insufficient data (n=…)`, and a metric whose
+source does not exist yet prints `not applicable: <reason>`. The exact definitions are in
+[docs/measure/metrics.md](docs/measure/metrics.md). The command is read-only and refused inside an agent turn.
+
+    brahma measure acme                        # the last 28 days, Markdown
+    brahma measure acme --since all --format json
+    brahma measure acme --verify-landings      # every commit on main: verified, accepted by you, or imported (exit 1 if not)
+    brahma measure acme --mission              # items landed, owner touches, usage, green-main, rate-limit waste, breaches, idle
+
+Link items so the escape and revert rates can count them: `brahma items link <co> <KEY> regression-of <TARGET>` or
+`revert-of <TARGET>`. Agents can do the same with `create_work_item`'s `regression_of` and `revert_of`.
+
+The app shows the same report on Work › Budget › MEASURE, with a 7-day, 28-day or all-time window.
+
+### The 72-hour soak
+
+`scripts/soak/run-72h.sh <company> [--hours 72] [--kill-at 24] [--reboot-at 48] [--state <dir>]` is run by you, never by
+the tests. It starts `brahma run` if no engine is running and keeps the Mac awake. Every hour it writes a checkpoint
+(`brahma measure <co> --soak-checkpoint <file>`).
+
+At `--kill-at` it sends SIGKILL to the engine, and only to the engine: the pid in `orchestrator.lock`, checked to be a
+`brahma run` process. It then starts a new engine and, once that has run 5 minutes, checks the last checkpoint
+(`--soak-verify <file>`). The check covers:
+- no lost commits;
+- leases recovered;
+- no stuck merges;
+- no release deployed twice;
+- interrupted turns recorded;
+- the company running again.
+
+At `--reboot-at` it asks you to reboot; log in and run it again with `--resume`. At the end it prints the mission report
+and every verdict. It writes only under `--state` (default `~/brahma-soak/<company>`).
+
 ## PR mode and issue import
 
 Plan X8 (dormant until the Approved-channels core connects GitHub; the commands refuse with the reason until then). A company

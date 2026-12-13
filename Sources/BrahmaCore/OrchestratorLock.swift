@@ -53,7 +53,15 @@ public final class OrchestratorLock: @unchecked Sendable {
 
     /// The engine that holds the lock now: the pid its file names, only while the lock is held and that pid's start time is
     /// exactly the one recorded (a recycled pid, a non-engine holder, or no holder at all is nil). Read-only.
-    public static func holder(paths: BrahmaPaths) -> Int32? {
+    public static func holder(paths: BrahmaPaths) -> Int32? { holderEntry(paths: paths)?.pid }
+
+    /// When the engine that holds the lock now started (its process start time), nil as for `holder`. Plan X6a: the soak's
+    /// settle clock on this tree, which has no engine service to ask.
+    public static func holderStart(paths: BrahmaPaths) -> Date? {
+        holderEntry(paths: paths).map { Date(timeIntervalSince1970: $0.start) }
+    }
+
+    private static func holderEntry(paths: BrahmaPaths) -> (pid: Int32, start: Double)? {
         let fd = open(path(paths), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -65,7 +73,7 @@ public final class OrchestratorLock: @unchecked Sendable {
         let parts = String(decoding: buf[0..<n], as: UTF8.self).split(whereSeparator: \.isWhitespace)
         guard parts.count == 2, let pid = Int32(parts[0]), pid > 0, let start = Double(parts[1]),
               let entry = ProcessTable.entry(pid), entry.start == start else { return nil }
-        return pid
+        return (pid, start)
     }
 
     /// Unlocked before it is closed. `close` alone frees the lock only once every copy of the descriptor is gone, and a

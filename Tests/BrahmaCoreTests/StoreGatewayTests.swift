@@ -34,7 +34,8 @@ import GRDB
     @Test func migrationSeedsBuiltins() throws {
         let (store, _, _) = try store()
         let names = Migrations.migrator().migrations
-        // Plan O's `vO-outcomes` is appended after X1 (DB1-R16): the doctor's readings are the last X1 migration.
+        // Plan O's `vO-outcomes` is appended after X1 (DB1-R16), then the gate proof and Plan X6a's `vX6a-measure`: the doctor's
+        // readings are the last X1 migration.
         #expect(names.last(where: { $0.hasPrefix("vX1-") }) == "vX1-doctor", "Task 17 appends the doctor's readings last")
         #expect(names.firstIndex(of: "vX1-doctor") == names.firstIndex(of: "vX1-probe-block").map { $0 + 1 })
         #expect(names.firstIndex(of: "vX1-probe-block") == names.firstIndex(of: "vX1-presence").map { $0 + 1 })

@@ -146,6 +146,8 @@ public actor Orchestrator {
     var infraCooldown: [String: Date] = [:]
     /// Companies whose weekly-pace closure has been logged (cleared when it reopens).
     var loggedPaceClosed = Set<String>()
+    /// Plan X6a Task 5: `measure`'s recorders (idle-while-actionable seconds, reserve breaches), run last in the tick.
+    var measureRecorder = MeasureRecorder()
     /// Timer jobs in flight, by timer id (a job never overlaps itself).
     var timerTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
     /// Plan C Task C4c: the owner lane's concierge runs in flight (by request id), and the lane that admits them.
@@ -932,6 +934,10 @@ public actor Orchestrator {
             }
             dispatchTick(now: now, companies: companies, skipping: Set(reaped.map(\.itemId)), freeSlots: free, companyFree: companyFree)
         }
+        // 7. Plan X6a Task 5: measure's recorders, last: they read what this tick decided and change none of it. Under a stop
+        //    too (a stopped company accrues nothing).
+        measureTick(now: now, companies: companies, decisions: decisions, paceClosed: paceClosed, info: info,
+                    reserve: preset.reserve(today: cfg.ownerReserve))
         // DB-1: planner statistics, at the engine's first tick and then every 6 hours of wall time.
         attempt { try store.optimizeIfDue(now: now) }
     }

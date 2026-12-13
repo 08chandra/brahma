@@ -41,6 +41,9 @@ extension CompanyTools {
         ]
         var create = fields
         create["status"] = s.prop("string", "backlog (default) or ready")
+        // Plan X6a Task 2: how the new item relates to a landed one (for measurement); a refused link creates nothing.
+        create["regression_of"] = s.prop("string", "Key of the landed item whose defect this item fixes, e.g. ACME-7")
+        create["revert_of"] = s.prop("string", "Key of the landed item this item reverts")
         var update = fields
         update["key"] = key
         update["status"] = s.prop("string", "backlog, ready or blocked (the engine sets inReview and done)")
@@ -364,8 +367,16 @@ extension CompanyTools {
             guard let st = WorkItemStatus(rawValue: s) else { throw ToolError(message: "unknown status '\(String(s.prefix(40)))'") }
             draft.status = st
         }
-        let created = try store.createWorkItem(companyId: companyId, by: .agent(agentId), draft: draft)
-        return "Created \(created.key): \(created.title) (\(created.status.rawValue))."
+        var links: [(kind: ItemLinkKind, targetKey: String)] = []
+        if let target = try optString(args, "regression_of"), !isNone(target) { links.append((.regressionOf, target)) }
+        if let target = try optString(args, "revert_of"), !isNone(target) { links.append((.revertOf, target)) }
+        guard !links.isEmpty else {
+            let created = try store.createWorkItem(companyId: companyId, by: .agent(agentId), draft: draft)
+            return "Created \(created.key): \(created.title) (\(created.status.rawValue))."
+        }
+        let (created, _) = try store.createWorkItem(companyId: companyId, by: .agent(agentId), draft: draft, links: links)
+        let linked = try links.map { "\(created.key) \($0.kind.rawValue) \(try item(key: $0.targetKey).key)" }
+        return "Created \(created.key): \(created.title) (\(created.status.rawValue)).\nLinked: \(linked.joined(separator: "; "))."
     }
 
     private func updateWorkItem(_ args: [String: JSONValue]) throws -> String {

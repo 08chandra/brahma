@@ -302,3 +302,36 @@ Tests/BrahmaTestSupport/MeasureFixtures.swift         builders for landed items,
 - **Spec coverage:** §8.6.1 metrics: green-main T3; revert, review catch, escape T4; usage, owner touches, safety, non-code, model ranking T5; first-pass, queue health T3. §8.6.2 command, denominators, insufficient data: T1. `--verify-landings` (row 2 (3)): T6. Minimal 72-hour soak harness (§13.1 X6a): T7. Insights › MEASURE: T8 (on Budget, controller's call). Bench, adaptive batch, backlog mirror, comparison probes: X6b.
 - **Type consistency:** `MetricValue`/`MeasureWindow`/`MeasureReport` (T1) are used by T3–T8; `ItemLinkKind` and `measureCounter` (T2) are read by T4 and T5; `LandedRange` (T4) comes from T3's landing query; `SoakCheckpoint`/`SoakVerdict` (T7) are what the CLI flags read and write.
 - **Effort:** 9 tasks (T0–T8). M: T4, T5, T7. S: T0, T1, T2, T3, T6, T8. About 5–6 implementer-days subagent-driven; one calendar week. Larger than the spec's "~6" because the links, the recorders and the app panel are separate gates.
+
+## Rulings recorded during implementation
+
+- **X6a-R5 (targets):** a row carries a target only where the plan sets one. Today that is the PR first-push CI pass rate
+  (0.9, X8). The other rates report their value and basis with no target, and that is accepted (re-review, 2026-12-13).
+- **X6a-R11 (frozen company tool list):** `Tests/BrahmaCoreTests/Fixtures/frozen/company-tools-list.txt` (Plan O's
+  `OwnerToolsLintTests.CompanyToolsUnchanged`) may take additive optional fields. Here those are `create_work_item`'s
+  `regression_of` and `revert_of`. Any other change to the list needs a ruling. Regenerate with `BRAHMA_UPDATE_FROZEN=1`.
+- **T5 rulings (2026-12-13):** canary failures. Each finished canary run now adds to the owner-wide `canaryPasses` or
+  `canaryFailures` counter (`MeasureRecorder.recordCanary`, in both outcomes of `Orchestrator.canaryFinished`), and safety
+  reads them. The `activeSeconds` counter is accepted.
+  **Follow-up:** review catch rate per (role, model) pair. `reviewAudit` rows carry the item and the auditor, not the
+  implementer's role or model, so the pair cannot be read from them. A later plan can compute catch per pair from
+  `workItemEvent` (`changesRequested` → `submitted`) over the items Task 5 attributes to each pair.
+- **T6–T8 adaptations (2026-12-13), each flagged for the final review:**
+  - T6: a PR merged on GitHub (a merge commit GitHub made) is not matched yet and shows as unverified (metrics.md says so).
+  - T7: the engine is `brahma run` (no R service). The settle clock is the lock holder's process start
+    (`OrchestratorLock.holderStart`); the script starts and restarts `brahma run` itself. The release row keeps one
+    `deployStartedAt`, so "executed twice" is a deploy start that changed, not an execution count.
+  - T8: there are no P change topics; while MEASURE is shown, the tick reloads it on the selected company's work, merge,
+    approval, release, usage or turn-finished activity. There is no `ui-inventory.sh` on this tree. The panel lives on
+    Budget (spec §5's Insights screen does not exist): **controller's call, flagged for a ruling**.
+- **T5–T8 fix round 1 (2026-12-13):** owner acceptances are matched by full commit id (`mainAcceptance`, added to
+  `vX6a-measure`, which has not shipped). Pre-table short ids count only from owner-path rows, and only when the prefix names
+  exactly one commit. The MEASURE reload follows Billing's cadence, runs detached and coalesces. `--verify-landings` refuses
+  `--since` and exits 3 when the walk stopped at its bound. The modes are used one at a time. A reserve breach counts per
+  crossing, and a quiet tick writes nothing. The checkpoint goes through a temporary file and `link`.
+  `SoakHarnessProcessTests.killNineThenRecover` stays ungated: it takes about 2 s and uses a company with no agents. A live
+  fake-claude turn at the kill was not feasible in the test, because a turn needs the doctor and a passed sandbox canary,
+  which `brahma run --skip-doctor` in a test home does not have. The owner's 72-hour script covers a live turn.
+- **X6a-R12 (MEASURE on Budget, accepted):** the MEASURE panel lives on Work › Budget. Spec §5's Insights screen does not
+  exist on this tree; Budget is the nearest read-only numbers screen. Accepted at review; it moves when an Insights screen is
+  approved. This closes T8's "flagged for a ruling".
