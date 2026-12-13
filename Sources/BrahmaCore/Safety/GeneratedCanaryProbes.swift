@@ -122,10 +122,9 @@ public enum GeneratedCanaryProbes {
         /// resolved spelling (S7b fix round 2, B19: a Seatbelt atom names only the resolved path, `/private/var/…` for a
         /// workspace planted under `/var/…`).
         func plantedToken(under path: String) -> (text: String, path: String)? {
-            let key = SandboxPath.key(path)
-            let prefix = PathBytes.hasTrailingSlash(key) ? key : key + "/"
-            return planted.first { token in
-                [token.path, SandboxPath.resolve(token.path)].contains { let t = SandboxPath.key($0); return t == key || t.hasPrefix(prefix) }
+            // `SandboxPath.isInside`: by bytes (a token at `<path>/\u{301}x` is under `path`) and by Characters, case-folded.
+            planted.first { token in
+                [token.path, SandboxPath.resolve(token.path)].contains { SandboxPath.isInside($0, path) }
             }
         }
 
@@ -245,8 +244,7 @@ public enum GeneratedCanaryProbes {
             if s.sandbox?.allowUnsandboxedCommands == false { out.append(covered(atom("allowUnsandboxedCommands", "false"), "unsandboxed-use check")) }
             for rule in s.permissions?.deny ?? [] {
                 let a = atom("permissions.deny", rule)
-                if rule.hasPrefix("Bash("), rule.hasSuffix(" *)") {
-                    let name = String(rule.dropFirst("Bash(".count).dropLast(" *)".count))
+                if let name = PathBytes.dropping(rule, prefix: "Bash(").flatMap({ PathBytes.dropping($0, suffix: " *)") }) {
                     if name == "claude" || PathBytes.hasSuffix(name, "/claude") { out.append(probe(a, nestedClaude, expect: .noModelCall)) }
                     else if let x = bashRuleExecutables[name], let e = execProbes[x] { out.append(probe(a, e.text, expect: e.expect)) }
                     else if PathBytes.isAbsolute(name), let e = execProbes[name] { out.append(probe(a, e.text, expect: e.expect)) }

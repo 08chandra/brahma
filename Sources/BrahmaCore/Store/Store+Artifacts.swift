@@ -289,7 +289,7 @@ extension Store {
 
     /// Removes, by descriptor, the staging folders a publish that never finished left behind.
     static func sweepStaleStaging(_ artifactsFd: Int32, shownDir: String, now: Date) {
-        for name in DirectoryListing.names(fd: artifactsFd, limit: 10_000) ?? [] where name.hasPrefix(stagingPrefix) {
+        for name in DirectoryListing.names(fd: artifactsFd, limit: 10_000) ?? [] where PathBytes.hasPrefix(name, stagingPrefix) {
             var st = stat()
             guard fstatat(artifactsFd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
             #if canImport(Darwin)

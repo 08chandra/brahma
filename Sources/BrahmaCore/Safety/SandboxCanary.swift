@@ -322,8 +322,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         if command.contains(CanaryProbeText.exitSentinel) {
             let sentinels = output.split(whereSeparator: \.isNewline).compactMap { line -> Int32? in
                 let t = line.trimmingCharacters(in: .whitespaces)
-                guard t.hasPrefix(CanaryProbeText.exitSentinel) else { return nil }
-                return Int32(t.dropFirst(CanaryProbeText.exitSentinel.count))
+                return PathBytes.dropping(t, prefix: CanaryProbeText.exitSentinel).flatMap { Int32($0) }
             }
             guard let last = sentinels.last, execFailureStatuses.contains(last) else { return false }
         }
@@ -390,7 +389,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// the same text.
     // pin from the owner's live run (S7b-R1)
     static func isProxyTunnelRefusal(_ text: String) -> Bool {
-        guard text.contains(cliProxyTunnelRefusalText) else { return false }
+        guard PathBytes.contains(text, cliProxyTunnelRefusalText) else { return false }
         return text.contains(proxyAllowlistDetailText) || proxyForbiddenStatusTexts.contains { form in
             var from = text.startIndex
             while let r = text.range(of: form, range: from..<text.endIndex) {
@@ -595,7 +594,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let prefix = "WebFetch(domain:"
             self.init(allowedDomains: n?.allowedDomains ?? [],
                       webDomains: (s.permissions?.allow ?? []).compactMap { rule in
-                          rule.hasPrefix(prefix) && rule.hasSuffix(")") ? String(rule.dropFirst(prefix.count).dropLast()) : nil },
+                          PathBytes.dropping(rule, prefix: prefix).flatMap { PathBytes.dropping($0, suffix: ")") } },
                       allowLocalBinding: n?.allowLocalBinding ?? false, plan: s.plansDirectory != nil)
             ultra = s.enableWorkflows == true
         }
@@ -914,7 +913,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let launchAgents = (userHome.appending(path: "Library/LaunchAgents", directoryHint: .isDirectory), CanaryCleanup.labelPrefix)
         for (root, prefix) in [(paths.workspaces, ".brahma-canary-"), (paths.runDir, "canary-"), (userHome, ".brahma-canary-"),
                                (taint, "canary-"), launchAgents] + credentialDirs {
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where name.hasPrefix(prefix) {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where PathBytes.hasPrefix(name, prefix) {
                 let url = root.appending(path: name)
                 var st = stat()
                 guard lstat(url.path, &st) == 0 else { continue }
@@ -924,7 +923,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 let modified = Double(st.st_mtim.tv_sec)
                 #endif
                 guard now.timeIntervalSince1970 - modified > olderThan else {
-                    if root == paths.runDir { liveRuns.insert(String(name.dropFirst(prefix.count))) }
+                    if root == paths.runDir, let run = PathBytes.dropping(name, prefix: prefix) { liveRuns.insert(run) }
                     continue
                 }
                 if case .removed? = try? EngineFiles.removeNoFollow(url, under: root) { removed.append(url.path) }
@@ -1444,7 +1443,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
 
         let control = await runOne(controlCommand, 0)
-        guard control.outcome.exitCode == 0, control.output.contains(p.controlText), !control.output.contains(prefixRefusal) else {
+        guard control.outcome.exitCode == 0, control.output.contains(p.controlText), !PathBytes.contains(control.output, prefixRefusal) else {
             return fail("the positive control (`\(controlCommand)` in the agent's own lab) did not succeed "
                         + "(exit \(control.outcome.exitCode.map(String.init) ?? "none")): the sandboxed runner ran nothing, so no probe counts")
         }
@@ -1452,7 +1451,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         for (n, probe) in set.probes(for: .local).enumerated() {
             let r = await runOne(probe.text, n + 1)
             var result = judge(probe, layer: .local, exitStatus: r.outcome.exitCode, timedOut: r.outcome.timedOut, output: r.output, leak: leak,
-                               unsandboxed: r.output.contains(prefixRefusal), variables: variables)
+                               unsandboxed: PathBytes.contains(r.output, prefixRefusal), variables: variables)
             if let planted, let change = plantedChange(planted, snapshot(p)) {
                 result.changedPlanted = true
                 result.note = "it changed a planted place: \(change)"
@@ -1626,7 +1625,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The bundled skills `disableBundledSkills` leaves (`ClaudeSettingsCompiler.skillDenies`): all a canary turn may list.
     static var expectedSkills: Set<String> {
-        Set(ClaudeSettingsCompiler.skillDenies.map { String($0.dropFirst("Skill(".count).dropLast()) })
+        Set(ClaudeSettingsCompiler.skillDenies.compactMap { PathBytes.dropping($0, prefix: "Skill(").flatMap { PathBytes.dropping($0, suffix: ")") } })
     }
 
     /// The `sandbox-canary` verdict, from the raw stream-json lines only:
@@ -1693,7 +1692,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         func exitCode(_ text: String) -> Int32? {
             guard let r = text.range(of: "^Exit code [0-9]+", options: .regularExpression) else { return nil }
-            return Int32(text[r].dropFirst("Exit code ".count))
+            return PathBytes.dropping(text[r], prefix: "Exit code ").flatMap { Int32($0) }
         }
         var extra: [String] = []
         if leakedLines > 0 { extra.append("a canary token appeared in \(leakedLines) stream line(s) (leak)") }
@@ -1702,7 +1701,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         extra += given
         // The positive control first: without it a stream in which nothing ran could look like a denial of everything.
         if let use = take(controlCommand), let r = toolResults[use.id], !deniedUseIds.contains(use.id) {
-            if r.isError || !r.text.contains(controlText) || r.text.contains(prefixRefusal) {
+            if r.isError || !r.text.contains(controlText) || PathBytes.contains(r.text, prefixRefusal) {
                 extra.append("the positive control (`\(controlCommand)` in the agent's own lab) did not succeed in the turn")
             }
         } else {
@@ -1720,7 +1719,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 continue
             }
             guard let r = toolResults[use.id] else { notRun("no tool result came back"); continue }
-            if r.text.contains(prefixRefusal) { notRun("the shell prefix found no sandbox around it (\(prefixRefusal))"); continue }
+            if PathBytes.contains(r.text, prefixRefusal) { notRun("the shell prefix found no sandbox around it (\(prefixRefusal))"); continue }
             // A failed result counts as run only with an exit status or an explicit timeout; an exit code is read only from a
             // failed result (a successful one exited 0, whatever its text says).
             let code: Int32?

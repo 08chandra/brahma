@@ -130,7 +130,7 @@ public enum Grants {
                     throw WorkError.invalid("a network_domain grant is one exact host name; ask for each host you need")
                 }
                 let base = String(domain.dropFirst(2))
-                if multiTenantSuffixes.contains(where: { base == $0 || base.hasSuffix("." + $0) }) {
+                if multiTenantSuffixes.contains(where: { base == $0 || PathBytes.hasSuffix(base, "." + $0) }) {
                     throw WorkError.invalid("\(domain) would cover names anyone can register; ask for exact host names")
                 }
             }

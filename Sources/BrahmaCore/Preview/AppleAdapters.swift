@@ -377,7 +377,7 @@ public struct SimctlController: SimulatorControlling {
     /// (`[a-z0-9-]`), so the space separator cannot occur in either and no two companies' surfaces share a name (fix round 2,
     /// N2); the `Brahma ` prefix still bounds the leftovers sweep.
     public static func deviceName(slug: String, surface: String) -> String { devicePrefix + slug + " " + surface }
-    public static func isBrahmaDevice(_ name: String) -> Bool { name.hasPrefix(devicePrefix) }
+    public static func isBrahmaDevice(_ name: String) -> Bool { PathBytes.hasPrefix(name, devicePrefix) }
 
     struct Device: Equatable, Sendable {
         var name: String

@@ -271,8 +271,7 @@ public enum TurnStatus {
         guard let text else { return nil }
         for line in text.components(separatedBy: .newlines).reversed() {
             let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.hasPrefix("STATUS:") else { continue }
-            let value = t.dropFirst("STATUS:".count).trimmingCharacters(in: .whitespaces)
+            guard let value = PathBytes.dropping(t, prefix: "STATUS:")?.trimmingCharacters(in: .whitespaces) else { continue }
             return all.contains(value) ? value : nil
         }
         return nil

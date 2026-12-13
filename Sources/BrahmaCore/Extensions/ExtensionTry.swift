@@ -39,7 +39,7 @@ public enum ExtensionTry {
     public static let handlePrefix = "try-"
 
     public static func isReservedHandle(_ handle: String) -> Bool {
-        handle.precomposedStringWithCanonicalMapping.lowercased().hasPrefix(handlePrefix)
+        PathBytes.hasPrefix(handle.precomposedStringWithCanonicalMapping.lowercased(), handlePrefix)
     }
 
     /// What a trial that was killed left (M2, S29): its own root `.brahma/ext-try/<id>` (its plugin copy, home, lab, notes and

@@ -84,9 +84,9 @@ enum RefGrammar {
             switch suffix {
             case nil: break
             case "worktree"?: ref.branch = "worktree:\(key)"
-            case let s? where s.hasPrefix("worktree?vs="):
+            case let s? where PathBytes.hasPrefix(s, "worktree?vs="):
                 // C5b: `@worktree?vs=head` (vs the branch's last commit) or `?vs=check` (vs the last check run's commit).
-                let vs = String(s.dropFirst("worktree?vs=".count))
+                let vs = PathBytes.dropping(s, prefix: "worktree?vs=") ?? s
                 guard vs == "head" || vs == "check" else { return nil }
                 ref.branch = "worktree:\(key)"
                 ref.params["vs"] = vs

@@ -81,8 +81,7 @@ public enum NotesFile {
         var lines = text.components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }
         var trimmed = 0
-        if let first = lines.first, first.hasPrefix(trimmedPrefix) {
-            let rest = first.dropFirst(trimmedPrefix.count)
+        if let first = lines.first, let rest = PathBytes.dropping(first, prefix: trimmedPrefix) {
             trimmed = Int(rest.prefix { $0.isNumber }) ?? 0
             lines.removeFirst()
         }

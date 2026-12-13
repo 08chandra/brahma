@@ -190,8 +190,7 @@ extension Store {
 
     /// `"team-core"` → `"core"`; anything else → nil.
     private static func team(ofChannelNamed name: String) -> String? {
-        guard name.hasPrefix("team-") else { return nil }
-        let team = String(name.dropFirst("team-".count))
+        guard let team = PathBytes.dropping(name, prefix: "team-") else { return nil }
         return team.isEmpty ? nil : team
     }
 }

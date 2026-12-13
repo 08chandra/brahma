@@ -227,7 +227,7 @@ public final class HelperClient: Sendable {
         var problems: [String] = []
         let resolvedHome = URL(fileURLWithPath: SandboxPath.resolve(home.path), isDirectory: false)
         for name in names where !name.hasPrefix(".") {
-            let quarantined = name.hasPrefix(quarantinePrefix)
+            let quarantined = PathBytes.hasPrefix(name, quarantinePrefix)
             if !quarantined {
                 var st = stat()
                 guard lstat(rootPath + "/" + name, &st) == 0 else { continue }

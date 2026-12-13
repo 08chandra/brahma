@@ -1350,6 +1350,21 @@ import GRDB
         }
     }
 
+    /// Slash sweep fix round 1: `<root>/\u{301}page.html` is judged as that path, not as `page.html` (a Character
+    /// `dropFirst(root.count + 1)` after a byte prefix check dropped the fused mark too, and main's committed `page.html` then
+    /// made it clean).
+    @Test func fusedSlashSourceIsJudgedAsItsOwnPath() throws {
+        let cf = try CollabFixture()
+        let cId = cf.c.id
+        let a = try cf.publishCommitted("page.html", "<p>x</p>\n")
+        try Self.expectArtifact(cf, a, tainted: false)
+        try cf.store.writer.write { db in
+            try db.execute(sql: "UPDATE artifact SET sourcePath = ? WHERE companyId = ? AND id = ?",
+                           arguments: [cf.workspaceRealPath + "/\u{301}page.html", cId, a.id])
+        }
+        #expect(try cf.store.refTaint(try cf.fx.ref(a.ref), companyId: cId) == (true, Store.artifactSourceReason))
+    }
+
     /// Ruling 16: `itemId` is the publisher's word: a tainted item adds taint; a clean one never clears any.
     @Test func publisherNamedItemOnlyAddsTaint() throws {
         let cf = try CollabFixture()

@@ -114,8 +114,7 @@ public struct BackupService: Sendable {
     }
 
     static func parse(name: String) -> (date: Date, reason: BackupReason)? {
-        guard name.hasPrefix("brahma-"), name.hasSuffix(".sqlite") else { return nil }
-        let core = name.dropFirst("brahma-".count).dropLast(".sqlite".count)
+        guard let core = PathBytes.dropping(name, prefix: "brahma-").flatMap({ PathBytes.dropping($0, suffix: ".sqlite") }) else { return nil }
         // <stamp>-<reason>: the stamp has no dash.
         guard let dash = core.firstIndex(of: "-") else { return nil }
         let stamp = String(core[core.startIndex..<dash]), reasonText = String(core[core.index(after: dash)...])

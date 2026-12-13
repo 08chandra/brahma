@@ -108,11 +108,11 @@ public enum KeychainTrust {
     public static func trustedApplicationPaths(executable: String,
                                                isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
                                                resolve: (String) -> String = { realPath($0) ?? $0 }) -> [String] {
-        guard executable.hasPrefix("/"), !neverTrusted.contains(executable) else { return [] }
+        guard PathBytes.isAbsolute(executable), !neverTrusted.contains(executable) else { return [] }
         var out: [String] = []
         func add(_ path: String) {
             let real = resolve(path)
-            guard real.hasPrefix("/"), !neverTrusted.contains(real), !neverTrusted.contains(path), !out.contains(real) else { return }
+            guard PathBytes.isAbsolute(real), !neverTrusted.contains(real), !neverTrusted.contains(path), !out.contains(real) else { return }
             out.append(real)
         }
         add(executable)

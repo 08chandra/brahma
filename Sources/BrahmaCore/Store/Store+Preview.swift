@@ -273,7 +273,7 @@ extension Store {
     /// iOS surface of the same company as that surface's ask. An agent's look-alike ask is never one.
     static func simulatorSurface(_ db: Database, ask: Ask) throws -> PreviewSurface? {
         guard ask.kind == .other, ask.requesterId == "system", ask.category == SimulatorApproval.category,
-              ask.subjectId?.hasPrefix(SimulatorApproval.subjectPrefix) == true,
+              ask.subjectId.map({ PathBytes.hasPrefix($0, SimulatorApproval.subjectPrefix) }) == true,
               let surface = try PreviewSurface.filter(Column("companyId") == ask.companyId && Column("outsideSandboxAskId") == ask.id).fetchOne(db),
               surface.previewKind == .ios else { return nil }
         return surface

@@ -12,7 +12,7 @@ public enum SandboxDomains {
         let p = normalize(pattern)
         let base = p.hasPrefix("*.") ? String(p.dropFirst(2)) : p
         if base == "*" || base.isEmpty { return true }
-        return forbiddenRoots.contains { root in base == root || base.hasSuffix("." + root) || root.hasSuffix("." + base) }
+        return forbiddenRoots.contains { root in base == root || PathBytes.hasSuffix(base, "." + root) || PathBytes.hasSuffix(root, "." + base) }
     }
 
     /// Refuses a forbidden domain first (so any Anthropic name reports as such), then an invalid one.

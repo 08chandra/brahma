@@ -42,7 +42,7 @@ public enum HandbookTree {
         for page in pages {
             let key = page.path.lowercased()
             nodes[key] = HandbookNode(path: page.path, title: page.title, chips: chips(page))
-            let parts = page.path.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(page.path)
             for depth in 0..<parts.count {
                 let path = parts[0...depth].joined(separator: "/")
                 let k = path.lowercased()

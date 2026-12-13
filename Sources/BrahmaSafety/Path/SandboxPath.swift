@@ -100,11 +100,13 @@ public enum SandboxPath {
         #endif
     }
 
-    /// `a` is `b` or lies inside it.
+    /// `a` is `b` or lies inside it (trailing slashes ignored). A union of two comparisons, so either one finds the overlap:
+    /// by UTF-8 bytes, which see a part under `b` that starts with a combining mark (`b/\u{301}x`: a Character `hasPrefix`
+    /// misses the fused `/`), and by Characters, which see an NFC and an NFD spelling of one name as equal (`caf\u{E9}` and
+    /// `cafe\u{301}` are one APFS path; their bytes differ).
     public static func isInside(_ a: String, _ b: String) -> Bool {
-        let a = key(a), b = key(b)
-        // By UTF-8 bytes: a Character `hasPrefix` misses a part under `b` that starts with a combining mark (`/\u{301}`).
-        return PathBytes.isInside(a, b)
+        let a = PathBytes.trimmingTrailingSlashes(key(a)), b = PathBytes.trimmingTrailingSlashes(key(b))
+        return PathBytes.isInside(a, b) || a == b || a.hasPrefix(b + "/")
     }
 
     public static func overlaps(_ a: String, _ b: String) -> Bool { isInside(a, b) || isInside(b, a) }

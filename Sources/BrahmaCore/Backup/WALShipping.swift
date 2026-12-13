@@ -41,7 +41,7 @@ public enum WALShipping {
     @discardableResult
     public static func config(paths: BrahmaPaths, replica: String) throws -> URL {
         try BrahmaPaths.ensurePrivateDirectory(paths.runDir)
-        let key = replica.contains("://") ? "url" : "path"
+        let key = PathBytes.splitScheme(replica) != nil ? "url" : "path"
         let text = """
             dbs:
               - path: \(quoted(paths.database.path))
@@ -85,10 +85,11 @@ public enum WALShipping {
             throw WALShippingError.failed("the WAL replica holds a control character")
         }
         var folder = replica
-        if let range = replica.range(of: "://") {
-            let scheme = replica[..<range.lowerBound].lowercased()
+        // Split at `://` by bytes: a Character `range(of: "://")` misses `s3://\u{301}host` and took it for a folder.
+        if let url = PathBytes.splitScheme(replica) {
+            let scheme = url.scheme.lowercased()
             if scheme == "file" {
-                folder = String(replica[range.upperBound...])
+                folder = url.rest
             } else {
                 guard let parts = URLComponents(string: replica), let host = parts.host, !host.isEmpty,
                       scheme.allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) }) else {
@@ -197,7 +198,7 @@ public enum WALShipping {
 
     /// Seconds since the newest file in a folder replica was written (nil: not a folder replica, or empty).
     static func replicaAge(replica: String, now: Date) -> TimeInterval? {
-        guard !replica.contains("://") else { return nil }
+        guard PathBytes.splitScheme(replica) == nil else { return nil }
         let root = URL(fileURLWithPath: replica, isDirectory: true)
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey]) else {
             return nil
@@ -224,9 +225,10 @@ public enum WALShipping {
         }
         let name = version.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let age = replicaAge(replica: replica, now: now) else {
-            let detail = replica.contains("://") ? "litestream \(name); the replica is remote, so its age is not checked"
+            let remote = PathBytes.splitScheme(replica) != nil
+            let detail = remote ? "litestream \(name); the replica is remote, so its age is not checked"
                 : "litestream \(name); the replica \(replica) has nothing in it yet"
-            return DoctorItem(name: "wal-shipping", status: replica.contains("://") ? .pass : .warn, detail: detail)
+            return DoctorItem(name: "wal-shipping", status: remote ? .pass : .warn, detail: detail)
         }
         if age > freshness {
             return DoctorItem(name: "wal-shipping", status: .warn,

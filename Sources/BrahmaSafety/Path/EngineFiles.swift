@@ -953,8 +953,8 @@ public enum EngineFiles {
     /// containment check is consulted, so none can be missing or wrong.
     public static func openRealPath(_ url: URL) throws -> OpenDirectory {
         var path = url.standardizedFileURL.path
-        for (link, target) in systemLinks where path == link || PathBytes.hasPrefix(path, dir: link) {
-            path = target + path.dropFirst(link.count)
+        for (link, target) in systemLinks {
+            if PathBytes.equal(path, link) { path = target } else if let rest = PathBytes.dropping(path, dir: link) { path = target + "/" + rest }
         }
         let parts = PathBytes.byteComponents(path)
         guard parts.allSatisfy(isValidName) else { throw UnsafeEngineFile(path: url.path, problem: "is not a valid path") }
@@ -1189,7 +1189,7 @@ public enum EngineFiles {
         }
         var targets: [String] = []
         if let name, exists(dfd, name) { targets.append(name) }
-        targets += try entryNames(fd: dfd, shown: base.path).filter { $0.hasPrefix(removingPrefix) }.sorted()
+        targets += try entryNames(fd: dfd, shown: base.path).filter { PathBytes.hasPrefix($0, removingPrefix) }.sorted()
         var worst = Clearance.removed
         for target in targets {
             let shown = base.appending(path: target).path

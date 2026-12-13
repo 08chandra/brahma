@@ -319,7 +319,7 @@ extension Store {
             var n = 2
             while taken.contains(key), let last = parts.last {
                 let ext = ArtifactKind.ext(of: last)
-                let stem = ext.isEmpty ? last : String(last.dropLast(ext.count + 1))
+                let stem = ext.isEmpty ? last : PathBytes.around(last, ".", last: true)?.before ?? last
                 parts[parts.count - 1] = "\(stem)-\(n)" + (ext.isEmpty ? "" : ".\(ext)")
                 key = parts.joined(separator: "/").lowercased()
                 n += 1

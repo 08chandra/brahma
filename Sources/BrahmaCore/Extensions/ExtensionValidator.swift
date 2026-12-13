@@ -1217,7 +1217,7 @@ struct Frontmatter {
     static func blockScalar(header: String, lines raw: [String]) throws -> String {
         let h = header.split(separator: " ", maxSplits: 1).first.map(String.init) ?? header
         guard ["|", "|-", ">", ">-"].contains(h) else { throw Refusal("block scalar header '\(Store.flat(h, max: 8))' is not supported (|, |-, > or >-)") }
-        if header.count > h.count, !header.dropFirst(h.count).trimmingCharacters(in: .whitespaces).bytePrefix("#") { throw Refusal("text after a block scalar header") }
+        if let after = PathBytes.dropping(header, prefix: h), !after.isEmpty, !after.trimmingCharacters(in: .whitespaces).bytePrefix("#") { throw Refusal("text after a block scalar header") }
         var lines = raw
         while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
         guard let firstText = lines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return "" }

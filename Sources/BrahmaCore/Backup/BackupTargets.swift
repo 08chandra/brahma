@@ -198,9 +198,10 @@ public enum BackupTargets {
     /// Symlinks resolved and the path standardized, as the sandbox compares paths.
     static func resolve(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
 
+    /// `child` is `parent` or lies inside it (`SandboxPath.isInside`: by bytes, so `<home>/\u{301}x` is inside `<home>`, and
+    /// by Characters, so an NFC and an NFD spelling overlap; case-folded on Darwin).
     static func contains(_ parent: URL, _ child: URL) -> Bool {
-        let p = PathBytes.hasTrailingSlash(parent.path) ? parent.path : parent.path + "/"
-        return child.path == parent.path || child.path.hasPrefix(p)
+        SandboxPath.isInside(child.path, parent.path)
     }
 
     // MARK: Protection
@@ -228,8 +229,8 @@ public enum BackupTargets {
         }
         if let walReplica {
             var path: String?
-            if walReplica.lowercased().hasPrefix("file://") { path = String(walReplica.dropFirst("file://".count)) }
-            else if !walReplica.contains("://") { path = walReplica }
+            if let url = PathBytes.splitScheme(walReplica) { path = url.scheme.lowercased() == "file" ? url.rest : nil }
+            else { path = walReplica }
             if let path, PathBytes.isAbsolute(path) {
                 let url = resolve(URL(fileURLWithPath: path, isDirectory: true))
                 if !folders.contains(url) { folders.append(url) }

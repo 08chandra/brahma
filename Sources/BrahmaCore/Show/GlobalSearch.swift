@@ -503,8 +503,7 @@ public struct GlobalSearch: Sendable {
     private func memoryRef(_ hit: MemoryHit, companyId: String) throws -> (WorkRef, SearchKind)? {
         let r = hit.ref
         func number(_ prefix: String) -> String? {
-            guard r.hasPrefix(prefix) else { return nil }
-            return RefGrammar.number(String(r.dropFirst(prefix.count)))
+            PathBytes.dropping(r, prefix: prefix).flatMap(RefGrammar.number)
         }
         switch hit.source {
         case .message:
@@ -520,7 +519,7 @@ public struct GlobalSearch: Sendable {
             return number("A-").map { (WorkRef(kind: .ask, id: $0), .ask) }
         case .decision:
             // The decision's activity line names its ask, if any.
-            guard let id = Int64(r.dropFirst("decision:".count)) else { return nil }
+            guard let id = PathBytes.dropping(r, prefix: "decision:").flatMap({ Int64($0) }) else { return nil }
             let line = try store.writer.read { db in
                 try String.fetchOne(db, sql: "SELECT text FROM activityEvent WHERE companyId = ? AND id = ?", arguments: [companyId, id])
             }
@@ -607,7 +606,8 @@ public struct GlobalSearch: Sendable {
         var heads: [String: String] = ["main": main]
         if !leased.isEmpty, let items = try? git.branchHeads(prefix: "item/") {
             let set = Set(leased)
-            for (branch, head) in items where set.contains(String(branch.dropFirst(5))) { heads[branch] = head }
+            // By bytes: `item/\u{301}K` is not item K's branch (a Character `dropFirst(5)` gave `K`).
+            for (branch, head) in items where PathBytes.dropping(branch, prefix: "item/").map(set.contains) == true { heads[branch] = head }
         }
         files.heads.put(cacheKey, FileIndexCache.TimedHeads(at: Date(), heads: heads))
         return GitState(git: git, heads: heads, authorsVersion: version)
@@ -631,7 +631,7 @@ public struct GlobalSearch: Sendable {
         var heads: [String: String] = ["main": main]
         for (branch, head) in state.heads where branch != "main" {
             let readable = try store.writer.read { db in
-                try RefAccess.canRead(reader, WorkRef(kind: .item, id: String(branch.dropFirst(5))), companyId: company.id, db: db,
+                try RefAccess.canRead(reader, WorkRef(kind: .item, id: PathBytes.dropping(branch, prefix: "item/") ?? branch), companyId: company.id, db: db,
                                       catalog: store.catalog)
             }
             if case .allowed = readable { heads[branch] = head }
@@ -696,7 +696,7 @@ public struct GlobalSearch: Sendable {
     }
 
     private func fileCandidate(path: String, branch: String?, score: Double, time: Int, filters: SearchFilters) -> Candidate {
-        let key = branch.map { String($0.dropFirst(5)) }
+        let key = branch.map { PathBytes.dropping($0, prefix: "item/") ?? $0 }
         var c = Candidate(ref: WorkRef(kind: .file, id: path, branch: branch), kind: .file, score: score)
         c.title = path
         c.subtitle = key.map { "\($0) · item/\($0)" } ?? "main"

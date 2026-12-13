@@ -88,9 +88,8 @@ extension Store {
     /// The message id an agent names: `msg:<id>`, `thread:<id>` or the bare id; nil when it is not a record id at all.
     static func threadMessageId(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespaces)
-        for prefix in ["msg:", "thread:"] where s.hasPrefix(prefix) {
-            s = String(s.dropFirst(prefix.count))
-            break
+        for prefix in ["msg:", "thread:"] {
+            if let rest = PathBytes.dropping(s, prefix: prefix) { s = rest; break }
         }
         return RefGrammar.isRecordId(s) ? s : nil
     }

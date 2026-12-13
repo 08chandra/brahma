@@ -89,7 +89,7 @@ public enum HomeSnapshot {
         let parts = PathBytes.components(relative).map { fold(String($0)) }
         guard let first = parts.first else { return true }
         if excludedDirectories.contains(first) { return true }
-        if first.hasPrefix(preRestorePrefix) { return true }
+        if PathBytes.hasPrefix(first, preRestorePrefix) { return true }
         // The live database and its byte copies (`brahma.sqlite.pre-restore-*`, `.restoring`): the database has its own snapshots.
         if parts.count == 1, first.hasPrefix("brahma.sqlite") { return true }
         // The owner-key file store (`owner.key`, and its `.owner.key.<uuid>` temporaries while it is written).
@@ -103,8 +103,8 @@ public enum HomeSnapshot {
     static func stamp(_ date: Date) -> String { "home-" + BackupService.stamp(date) }
 
     static func parse(name: String) -> Date? {
-        guard name.hasPrefix("home-") else { return nil }
-        return BackupService.parse(name: "brahma-" + name.dropFirst("home-".count) + "-manual.sqlite")?.date
+        guard let stamp = PathBytes.dropping(name, prefix: "home-") else { return nil }
+        return BackupService.parse(name: "brahma-" + stamp + "-manual.sqlite")?.date
     }
 
     /// Every snapshot with a manifest, newest first.

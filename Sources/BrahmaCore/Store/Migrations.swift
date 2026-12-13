@@ -2124,7 +2124,7 @@ extension Migrations {
                     "SELECT companyId, canonical AS c FROM purgeLog", "SELECT companyId, ref AS c FROM memoryDoc WHERE ref IS NOT NULL"] {
             for row in try Row.fetchAll(db, sql: sql) {
                 guard let text: String = row["c"], let match = prefixes.first(where: { text.hasPrefix($0.0) }) else { continue }
-                note(row["companyId"], match.1, Int(String(text.dropFirst(match.0.count).prefix { $0.isASCII && $0.isNumber })))
+                note(row["companyId"], match.1, Int(String((PathBytes.dropping(text, prefix: match.0) ?? "").prefix { $0.isASCII && $0.isNumber })))
             }
         }
         // 3. Raised, never lowered (`vC-ref-numbers` may already have handed numbers out); only for companies that exist.

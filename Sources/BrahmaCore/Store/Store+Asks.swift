@@ -319,7 +319,7 @@ extension Store {
     static func deciderText(_ ask: Ask) -> String {
         guard let by = ask.decidedBy else { return "the owner" }
         if by == "owner" { return "the owner" }
-        if by.hasPrefix("policy:") { return "policy (\(by.dropFirst("policy:".count)))" }
+        if let policy = PathBytes.dropping(by, prefix: "policy:") { return "policy (\(policy))" }
         return by
     }
 

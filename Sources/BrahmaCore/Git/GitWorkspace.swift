@@ -15,12 +15,12 @@ public enum GitError: Error, Equatable, CustomStringConvertible, LocalizedError 
 
     /// The engine refused to run git because the repository's config names a program (`GitCommand`); nothing ran.
     var isRepositoryRefusal: Bool {
-        if case .failed(_, -1, let stderr) = self { return stderr.hasPrefix(GitCommand.refusalPrefix) }
+        if case .failed(_, -1, let stderr) = self { return PathBytes.hasPrefix(stderr, GitCommand.refusalPrefix) }
         return false
     }
 
     /// Whether an error's text (one already turned into a string, as `WorktreeUnavailable.reason`) is such a refusal.
-    static func isRepositoryRefusal(text: String) -> Bool { text.contains(GitCommand.refusalPrefix) }
+    static func isRepositoryRefusal(text: String) -> Bool { PathBytes.contains(text, GitCommand.refusalPrefix) }
 }
 
 /// A failure of a company's merge machinery (main's lock, moving `main`, the engine's merge checkout, a quarantine of the
@@ -175,8 +175,8 @@ struct GitCommand: Sendable {
     /// `--attr-source` arrived in git 2.42; from 2.43 it also reaches the child git processes a command spawns (a
     /// checkout's) as `GIT_ATTR_SOURCE`, so 2.43 is the floor.
     static func supportsAttrSource(versionLine: String) -> Bool {
-        guard versionLine.hasPrefix("git version ") else { return false }
-        let numbers = versionLine.dropFirst("git version ".count).split(whereSeparator: { !$0.isNumber }).prefix(2).compactMap { Int($0) }
+        guard let version = PathBytes.dropping(versionLine, prefix: "git version ") else { return false }
+        let numbers = version.split(whereSeparator: { !$0.isNumber }).prefix(2).compactMap { Int($0) }
         guard numbers.count == 2 else { return false }
         return numbers[0] > 2 || numbers[0] == 2 && numbers[1] >= 43
     }
@@ -1292,8 +1292,8 @@ public struct GitWorkspace: Sendable {
         var path: String?
         let lines: [String] = listing.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) + [""]
         for line in lines {
-            if line.hasPrefix("worktree ") {
-                path = String(line.dropFirst("worktree ".count))
+            if let worktree = PathBytes.dropping(line, prefix: "worktree ") {
+                path = worktree
             } else if line.hasPrefix("branch "), let p = path {
                 let url = URL(fileURLWithPath: p)
                 let key = url.lastPathComponent
@@ -2689,8 +2689,7 @@ public struct GitWorkspace: Sendable {
         }
         let head = try read(["HEAD"], "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = commit(head) { return id }
-        guard head.hasPrefix("ref: ") else { throw UnsafeEngineFile(path: shown, problem: "HEAD is neither a commit nor a ref") }
-        let ref = String(head.dropFirst("ref: ".count))
+        guard let ref = PathBytes.dropping(head, prefix: "ref: ") else { throw UnsafeEngineFile(path: shown, problem: "HEAD is neither a commit nor a ref") }
         let refParts = PathBytes.components(ref)
         guard !refParts.isEmpty, refParts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               ref.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "/_.-".unicodeScalars.contains($0) }) else {
@@ -2698,8 +2697,8 @@ public struct GitWorkspace: Sendable {
         }
         if let loose = try? read(refParts, ref), let id = commit(loose) { return id }
         if let packed = try? read(["packed-refs"], "packed-refs") {
-            for line in packed.split(separator: "\n") where line.hasSuffix(" " + ref) {
-                if let id = commit(String(line.dropLast(ref.count + 1))) { return id }
+            for line in packed.split(separator: "\n") {
+                if let sha = PathBytes.dropping(line, suffix: " " + ref), let id = commit(sha) { return id }
             }
         }
         throw UnsafeEngineFile(path: shown, problem: "\(ref) cannot be resolved")
@@ -2906,7 +2905,7 @@ public struct GitWorkspace: Sendable {
             // Unless the engine made it: a claim during the turn creates `item/<K>` with a lease and a worktree. That is checked
             // again under the key's lock, which a claim in progress holds.
             for ref in nowBranches.subtracting(before.itemBranches).sorted() {
-                let itemKey = String(ref.dropFirst("refs/heads/item/".count))
+                let itemKey = PathBytes.dropping(ref, prefix: "refs/heads/item/") ?? ref
                 let planted: Bool
                 if (try? Self.validKey(itemKey)) == nil { planted = true }
                 else { planted = try withKeyLock(itemKey) { try !engineRecords(key: itemKey) } }
@@ -3785,7 +3784,7 @@ extension GitWorkspace {
         let grep = try git.run(["grep", "-l", "-F", "--no-color", "-e", lfsPointerPrefix, Self.mainRef, "--"], allowFailure: true, maxOutput: 1 << 20)
         if grep.status == 0 {
             for line in grep.text.split(separator: "\n").prefix(100) {
-                let path = String(line.dropFirst("\(Self.mainRef):".count))
+                guard let path = PathBytes.dropping(line, prefix: "\(Self.mainRef):") else { continue }
                 guard let size = sizes[path], size <= 1024 else { continue }
                 let blob = try git.run(["cat-file", "blob", "\(Self.mainRef):\(path)"], maxOutput: 4096)
                 if blob.stdout.starts(with: Data(lfsPointerPrefix.utf8)) { throw RepoImportError(message: RepoImport.lfsMessage) }

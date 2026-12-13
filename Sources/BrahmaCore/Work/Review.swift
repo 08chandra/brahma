@@ -297,7 +297,7 @@ public enum ReviewPolicy {
             while let rest = PathBytes.dropping(dir, prefix: "./") { dir = rest }
             guard !dir.isEmpty else { return false }
             if !PathBytes.hasTrailingSlash(dir) { dir += "/" }
-            return lower.hasPrefix(dir) && lower.count > dir.count
+            return PathBytes.hasPrefix(lower, dir) && lower.utf8.count > dir.utf8.count
         }
     }
 

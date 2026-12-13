@@ -112,6 +112,19 @@ public enum PathBytes {
         return String(decoding: Array(text.utf8).dropFirst(prefix.utf8.count), as: UTF8.self)
     }
 
+    /// `text` after `dir` and the byte `/` that follows it (the dir's own trailing `/` is not doubled), by UTF-8 bytes; nil
+    /// unless `hasPrefix(text, dir:)`. The byte-safe `String(text.dropFirst(root.count + 1))` after a prefix check: a
+    /// Character count is one short when the `/` after the root is fused with a combining mark (`<root>/\u{301}x`).
+    public static func dropping(_ text: some StringProtocol, dir: String) -> String? {
+        dropping(text, prefix: hasTrailingSlash(dir) ? dir : dir + "/")
+    }
+
+    /// `text` around its first `://`, by UTF-8 bytes: the scheme before it and the rest after it; nil when it has none (a
+    /// Character `range(of: "://")` or `contains("://")` misses `s3://\u{301}host`, whose last `/` is fused with the mark).
+    public static func splitScheme(_ text: some StringProtocol) -> (scheme: String, rest: String)? {
+        around(text, "://").map { (scheme: $0.before, rest: $0.after) }
+    }
+
     /// `text` before `suffix`, by UTF-8 bytes; nil unless it ends with it.
     public static func dropping(_ text: some StringProtocol, suffix: String) -> String? {
         guard hasSuffix(text, suffix) else { return nil }

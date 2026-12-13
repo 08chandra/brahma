@@ -942,7 +942,7 @@ public actor MergeQueue: EmergencyStopObserver {
             }
             let keys = keysOf(b.landedIds)
             enum Resume: Sendable { case abandon, done(complete: Bool) }
-            let told = b.error?.hasPrefix(Store.heldJournalPrefix) == true
+            let told = b.error.map { PathBytes.hasPrefix($0, Store.heldJournalPrefix) } == true
             do {
                 store.mergeRefProbe.call("recover")
                 if store.mergeRefProbe.fails("recover") { throw GitError.failed(command: "recover", status: -1, stderr: "injected recovery fault") }
@@ -979,11 +979,11 @@ public actor MergeQueue: EmergencyStopObserver {
                                                             rootBehind: rootBehind, label: keys, company: company, alreadyTold: told)
                         guard record.recorded, !record.holdFailed else { return .done(complete: false) }
                         // A hold the engine could not write earlier is written now; one set because the record had failed is lifted.
-                        if let text = b.error?.dropFirst(Store.heldJournalPrefix.count).description, b.error?.hasPrefix(Store.heldJournalPrefix) == true {
-                            if text.hasPrefix(Store.rootBehindHoldPrefix) {
+                        if let text = b.error.flatMap({ PathBytes.dropping($0, prefix: Store.heldJournalPrefix) }) {
+                            if PathBytes.hasPrefix(text, Store.rootBehindHoldPrefix) {
                                 try store.setMergeHold(companyId: company.id, reason: text, now: clock())
                             } else if let hold = try store.company(id: company.id)?.mergeHold, hold.contains(Store.unrecordedLandingMarker),
-                                      !hold.hasPrefix(Store.rootBehindHoldPrefix) {
+                                      !PathBytes.hasPrefix(hold, Store.rootBehindHoldPrefix) {
                                 try store.setMergeHold(companyId: company.id, reason: nil, now: clock())
                             }
                         }

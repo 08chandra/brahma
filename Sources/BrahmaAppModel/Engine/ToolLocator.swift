@@ -21,7 +21,7 @@ public enum ToolLocator {
                               isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) })
         -> Result<String, EngineSetupError> {
         if let override = environment["BRAHMA_CLAUDE"], !override.isEmpty {
-            guard override.hasPrefix("/") else { return .failure(.claudeOverrideNotAbsolute(override)) }
+            guard PathBytes.isAbsolute(override) else { return .failure(.claudeOverrideNotAbsolute(override)) }
             return isExecutable(override) ? .success(override) : .failure(.claudeNotFound)
         }
         let found: String?

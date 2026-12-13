@@ -715,7 +715,7 @@ extension BackupService {
         let prefix = database.lastPathComponent + ".pre-restore-"
         let dir = database.deletingLastPathComponent()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        let copies = names.filter { $0.hasPrefix(prefix) && !$0.hasSuffix("-wal") && !$0.hasSuffix("-shm") }.sorted()
+        let copies = names.filter { PathBytes.hasPrefix($0, prefix) && !$0.hasSuffix("-wal") && !$0.hasSuffix("-shm") }.sorted()
         for old in copies.dropLast(Self.keep[.preRestore] ?? 5) {
             for name in [old, old + "-wal", old + "-shm"] { try? FileManager.default.removeItem(at: dir.appending(path: name)) }
         }

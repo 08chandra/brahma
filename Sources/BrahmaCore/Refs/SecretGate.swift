@@ -427,8 +427,8 @@ public enum SecretGate {
             return WorkError.invalid(reason + vouchHint(store: store, companyId: companyId, canonical: canonical, shown: name, sha256: sha))
         }
         if let version, let refused = ScanCache.shared.refusal(sha256: sha, version: version) {
-            if refused.hasPrefix(structureMark) {
-                throw structural(String(refused.dropFirst(structureMark.count)).replacingOccurrences(of: refToken, with: name))
+            if let detail = PathBytes.dropping(refused, prefix: structureMark) {
+                throw structural(detail.replacingOccurrences(of: refToken, with: name))
             }
             throw WorkError.invalid(refused.replacingOccurrences(of: refToken, with: name))
         }
@@ -716,7 +716,7 @@ extension Store {
     /// Tells the owner (once while the alert is open) that `canonical` holds the value of a stored secret: its ref and the
     /// secret's name, never the value. Best effort: the refusal stands whether or not the alert could be written.
     func alertStoredSecret(companyId: String, canonical: String, shown: String, label: String, now: Date) {
-        let name = label.hasPrefix("stored secret ") ? String(label.dropFirst("stored secret ".count)) : label
+        let name = PathBytes.dropping(label, prefix: "stored secret ") ?? label
         let reason = Self.storedSecretAlertReason(canonical)
         let text = "\(shown) holds the value of stored secret \(name); it was refused and not shown. "
             + "Remove the value from it, and rotate the secret if it was shared."

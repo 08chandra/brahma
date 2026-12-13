@@ -339,7 +339,7 @@ public enum TurnProfileCompiler {
         }
         // The turn's processes must be recognizable by their sandbox (Task 2's marker, adopted for turns).
         guard let markers = sandbox.network?.allowMachLookup, markers.count == 1,
-              markers[0].hasPrefix(containmentMarkerPrefix), markers[0].count > containmentMarkerPrefix.count + 8 else {
+              PathBytes.hasPrefix(markers[0], containmentMarkerPrefix), markers[0].utf8.count > containmentMarkerPrefix.utf8.count + 8 else {
             throw TurnProfileError.sandboxIncomplete("no containment marker")
         }
         // Every hook is exec form (C1; the type always encodes `args`) with an absolute executable (fix round 2, A-N2): a

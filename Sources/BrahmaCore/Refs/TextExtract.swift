@@ -248,10 +248,11 @@ public enum TextExtract {
             guard c == "<" else { text.append(c); i = xml.index(after: i); continue }
             guard let close = xml[i...].firstIndex(of: ">") else { break }
             flush()
-            var tag = xml[xml.index(after: i)..<close]
+            // The `/` of `</p>` and `<br/>` dropped by bytes (a Character `dropFirst` would drop a mark fused with it too).
+            var tag = String(xml[xml.index(after: i)..<close])
             let closing = PathBytes.isAbsolute(tag), empty = PathBytes.hasTrailingSlash(tag)
-            if closing { tag = tag.dropFirst() }
-            if empty { tag = tag.dropLast() }
+            if closing, let rest = PathBytes.dropping(tag, prefix: "/") { tag = rest }
+            if empty, let rest = PathBytes.dropping(tag, suffix: "/") { tag = rest }
             let name = String(tag.prefix { !$0.isWhitespace })
             if closing || empty {
                 if lineBreaks.contains(name) { out += "\n" } else if tabs.contains(name) { out += "\t" }
@@ -284,8 +285,7 @@ public enum TextExtract {
 
     /// `<prefix><n>.xml` → n.
     static func number(_ name: String, _ prefix: String) -> Int? {
-        guard name.hasPrefix(prefix), name.hasSuffix(".xml") else { return nil }
-        let digits = name.dropFirst(prefix.count).dropLast(4)
+        guard let digits = PathBytes.dropping(name, prefix: prefix).flatMap({ PathBytes.dropping($0, suffix: ".xml") }) else { return nil }
         guard !digits.isEmpty, digits.count <= 6, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else { return nil }
         return Int(digits)
     }

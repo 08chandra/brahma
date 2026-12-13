@@ -381,7 +381,8 @@ public struct SafeGit: Sendable {
     }
 
     /// Branch name (`item/<KEY>`) → its commit, for every branch under `refs/heads/<prefix>` (`prefix` a ref-name prefix
-    /// ending in `/`).
+    /// ending in `/`), compared by bytes: `item/\u{301}K` is listed. A caller cuts the prefix off by bytes too
+    /// (`PathBytes.dropping`): a Character `dropFirst(5)` turns that name into `K`, another item's key.
     public func branchHeads(prefix: String) throws -> [String: String] {
         guard PathBytes.hasTrailingSlash(prefix) else { throw SafeGitError.badRef }
         let qualified = try Self.qualifiedRef(String(prefix.dropLast()))
@@ -393,7 +394,8 @@ public struct SafeGit: Sendable {
             guard parts.count == 2, let sha = Self.fullSha(Data(parts[0].utf8)), let name = PathBytes.dropping(parts[1], prefix: "refs/heads/") else {
                 throw SafeGitError.git("git for-each-ref gave an unexpected line")
             }
-            if name.hasPrefix(prefix) { heads[name] = sha }
+            // By bytes: a Character `hasPrefix("item/")` left out `item/\u{301}K`, a branch git lists under the prefix.
+            if PathBytes.hasPrefix(name, prefix) { heads[name] = sha }
         }
         return heads
     }
@@ -476,8 +478,7 @@ public struct SafeGit: Sendable {
     /// The ids of every `refs/brahma/shares/<id>` of this repository (engine-shaped names only; anything else is skipped).
     public func shareRefIds() throws -> [String] {
         Self.lines(try output(["for-each-ref", "--format=%(refname)", Self.sharesPrefix]))
-            .filter { $0.hasPrefix(Self.sharesPrefix) }
-            .map { String($0.dropFirst(Self.sharesPrefix.count)) }
+            .compactMap { PathBytes.dropping($0, prefix: Self.sharesPrefix) }
             .filter { (try? Self.shareRef($0)) != nil }
     }
 
@@ -498,10 +499,10 @@ public struct SafeGit: Sendable {
     public func expireAndPrune(purged: [String]) throws {
         for oid in purged { try Self.checkRevShape(oid); guard oid.utf8.count == 40 || oid.utf8.count == 64 else { throw SafeGitError.badRev } }
         let shares = Self.lines(try output(["for-each-ref", "--format=%(refname)", Self.sharesPrefix]))
-            .filter { $0.hasPrefix(Self.sharesPrefix) }
+            .filter { PathBytes.hasPrefix($0, Self.sharesPrefix) }
         var logged: [String] = []
         for ref in shares {
-            _ = try Self.shareRef(String(ref.dropFirst(Self.sharesPrefix.count)))   // engine-shaped names only
+            _ = try Self.shareRef(PathBytes.dropping(ref, prefix: Self.sharesPrefix) ?? ref)   // engine-shaped names only
             // Only a share ref that has a reflog (`core.logAllRefUpdates=always`) can be expired.
             if try run(["reflog", "exists", ref], allowFailure: true).status == 0 { logged.append(ref) }
         }

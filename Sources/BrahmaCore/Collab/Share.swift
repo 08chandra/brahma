@@ -798,7 +798,7 @@ extension Store {
             guard taint.tainted else { return nil }
             let reason = taint.reason ?? "outside content"
             let prefix = Self.sessionReason("")
-            return reason.hasPrefix(prefix) ? String(reason.dropFirst(prefix.count)) : reason
+            return PathBytes.dropping(reason, prefix: prefix) ?? reason
         } catch {
             return "unknown: its history couldn't be read"
         }

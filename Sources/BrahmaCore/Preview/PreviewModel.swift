@@ -73,7 +73,7 @@ public struct SmokeRequest: Codable, Equatable, Sendable {
         if let last = rest.split(separator: " ").last, last.allSatisfy(\.isASCII), last.allSatisfy(\.isNumber), last.count <= 3 {
             guard let code = Int(last), (100...599).contains(code) else { throw parseError }
             status = code
-            rest = String(rest.dropLast(last.count)).trimmingCharacters(in: .whitespaces)
+            rest = (PathBytes.dropping(rest, suffix: String(last)) ?? rest).trimmingCharacters(in: .whitespaces)
         }
         let request = SmokeRequest(method: words[0].uppercased(), path: path, body: rest.isEmpty ? nil : rest, expectStatus: status)
         guard request.isValid else { throw parseError }

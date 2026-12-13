@@ -341,7 +341,7 @@ extension Orchestrator {
     /// waiting agents stay waiting and their canary runs after the resume.
     func scheduleCanary(_ key: SandboxCanaryKey) {
         guard let gate = sandboxCanary, !engineStoppedNow else { return }
-        guard !healthTasks.keys.contains(where: { $0.hasPrefix(Self.canaryTaskPrefix) }) else { return }
+        guard !healthTasks.keys.contains(where: { PathBytes.hasPrefix($0, Self.canaryTaskPrefix) }) else { return }
         if let failed = canaryFailedAt[key.text],
            AwakeTime.uptime() - failed < Self.canaryRetryDelay(retryAfter: gate.retryAfter, failures: canaryFailures[key.text] ?? 1) { return }
         let paths = self.paths, settings = canarySettings[key.text], spec = canarySpecs[key.text]
@@ -365,7 +365,7 @@ extension Orchestrator {
 
     /// The owner's stop (final review M1): every running canary is cancelled.
     func cancelCanaries() {
-        for (name, task) in healthTasks where name.hasPrefix(Self.canaryTaskPrefix) { task.cancel() }
+        for (name, task) in healthTasks where PathBytes.hasPrefix(name, Self.canaryTaskPrefix) { task.cancel() }
     }
 
     static let canaryTaskPrefix = "sandbox-canary:"

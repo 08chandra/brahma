@@ -306,9 +306,10 @@ extension Store {
             }), let source = try itemTaintSource(item) {
                 return (true, Self.sessionReason(source))
             }
+            // The part after `<root>/` by bytes: a Character `dropFirst(root.count + 1)` drops a combining mark fused with that
+            // `/` too, and `<root>/\u{301}page.html` would be judged as `page.html`.
             guard let company = try company(id: a.companyId), let root = Self.realPath(company.workspacePath),
-                  PathBytes.hasPrefix(a.sourcePath, dir: root) else { return unverified }
-            let rel = String(a.sourcePath.dropFirst(root.count + 1))
+                  let rel = PathBytes.dropping(a.sourcePath, dir: root) else { return unverified }
             let parts = PathBytes.components(rel, omittingEmpty: false)
             guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else { return unverified }
             if parts[0].lowercased() == ".brahma" {
@@ -662,7 +663,7 @@ extension Store {
                     // No branch (gone): nothing of it is on one, so it is orphaned; its recorded commits stand in for its
                     // branch. A git failure throws instead (fail closed).
                     let recorded = try recordedItemShas(companyId: companyId, itemId: itemId)
-                        .union(itemRows.map(\.sha).filter { !$0.hasPrefix(TaintedCommit.unrecordedPrefix) })
+                        .union(itemRows.map(\.sha).filter { !PathBytes.hasPrefix($0, TaintedCommit.unrecordedPrefix) })
                     readable.append(item)
                     out[itemId] = OrphanedItem(source: newest.source, commits: recorded, gone: true)
                     continue

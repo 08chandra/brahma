@@ -77,7 +77,7 @@ public enum DigestRefs {
         case .ask:
             if !r.tainted {
                 let prefix = bare + " "
-                name += titled(r.title.hasPrefix(prefix) ? String(r.title.dropFirst(prefix.count)) : r.title)
+                name += titled(PathBytes.dropping(r.title, prefix: prefix) ?? r.title)
             }
             if !r.subtitle.isEmpty { parts.append(r.subtitle) }
         case .run:

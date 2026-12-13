@@ -2,6 +2,7 @@ import Testing
 import Foundation
 @testable import BrahmaCore
 @testable import BrahmaSafety
+@testable import BrahmaKeychain
 
 /// A Character look for `/` (`contains("/")`, `firstIndex(of: "/")`, `lastIndex(of: "/")`) misses `/\u{301}`, a slash that
 /// a combining mark follows: a name check passed `a/\u{301}b` as one name and an index split kept it whole. Every such look
@@ -118,5 +119,49 @@ import Foundation
         #expect(PathBytes.around("a/.brahma/checks/b/.brahma/checks/c", "/.brahma/checks/", last: true)! == ("a/.brahma/checks/b", "c"))
         #expect(PathBytes.replacing("a/b/c", "/", with: "_") == "a_b_c" && PathBytes.dropping("item/\u{301}K", prefix: "item/") == "\u{301}K")
         #expect(!PathBytes.equal("\u{212A}", "K") && "\u{212A}" == "K")
+    }
+
+    // MARK: Slash sweep fix round 1 (each at its call site)
+
+    /// `SandboxPath.isInside` is a union: by bytes (a part under the root that starts with a combining mark is inside) and by
+    /// Characters (an NFC and an NFD spelling of one APFS name overlap; the byte check alone dropped that).
+    @Test func sandboxOverlapIsBytesOrCharacters() {
+        #expect(SandboxPath.isInside("/x/caf\u{E9}/y", "/x/cafe\u{301}") && SandboxPath.isInside("/x/cafe\u{301}/y", "/x/caf\u{E9}"))
+        #expect(SandboxPath.isInside("/x/caf\u{E9}", "/x/cafe\u{301}"), "the same name, NFC and NFD")
+        #expect(SandboxPath.overlaps("/x/caf\u{E9}", "/x/cafe\u{301}/y"))
+        #expect(SandboxPath.isInside("/x/r/\u{301}y", "/x/r"), "a fused slash is still a slash")
+        #expect(SandboxPath.isInside("/x/r/y", "/x/r/") && SandboxPath.isInside("/x/r/", "/x/r") && SandboxPath.isInside("/a", "/"))
+        #expect(!SandboxPath.isInside("/x/ry", "/x/r") && !SandboxPath.isInside("/x/r\u{301}/y", "/x/r") && !SandboxPath.isInside("/x", "/x/r"))
+    }
+
+    /// `branchHeads(prefix:)` lists `item/\u{301}K` (a Character `hasPrefix("item/")` left it out), and its key is `\u{301}K`.
+    @Test func branchUnderTheItemPrefixIsListed() throws {
+        let cf = try CollabFixture()
+        try cf.fx.git.git(["branch", "item/\u{301}K", "main"])
+        let heads = try SafeGit(workspace: cf.workspace).branchHeads(prefix: "item/")
+        #expect(heads.keys.contains { PathBytes.equal($0, "item/\u{301}K") }, "\(heads.keys.sorted())")
+        #expect(heads.keys.allSatisfy { PathBytes.hasPrefix($0, "item/") })
+        #expect(heads.keys.compactMap { PathBytes.dropping($0, prefix: "item/") }.contains { PathBytes.equal($0, "\u{301}K") })
+    }
+
+    /// A git name `b/\u{301}x` is the file `\u{301}x` (a Character `hasPrefix("b/")` refused it and the name was lost).
+    @Test func gitPrefixedNameIsCutByBytes() {
+        #expect(ChangesPatch.prefixedPath("b/\u{301}x", "b/").map { PathBytes.equal($0, "\u{301}x") } == true)
+        #expect(ChangesPatch.prefixedPath("b/x", "b/") == "x" && ChangesPatch.prefixedPath("c/x", "b/") == nil)
+    }
+
+    /// A Keychain trusted path starting with the byte `/` is absolute (a Character `hasPrefix("/")` refused `/\u{301}opt/…`).
+    @Test func keychainTrustSeesTheLeadingByte() {
+        let exe = "/\u{301}opt/brahma"
+        #expect(KeychainTrust.trustedApplicationPaths(executable: exe, isExecutable: { _ in false }, resolve: { $0 }).map { Array($0.utf8) } == [Array(exe.utf8)])
+        #expect(KeychainTrust.trustedApplicationPaths(executable: "opt/brahma", isExecutable: { _ in false }, resolve: { $0 }).isEmpty)
+    }
+
+    /// A URL scheme is split at the bytes `://` (a Character `range(of: "://")` misses `s3://\u{301}host`).
+    @Test func schemeIsSplitByBytes() {
+        #expect(PathBytes.splitScheme("s3://\u{301}host/p").map { $0.scheme == "s3" && PathBytes.equal($0.rest, "\u{301}host/p") } == true)
+        #expect(PathBytes.splitScheme("/a/b") == nil && PathBytes.splitScheme("file:///x")?.rest == "/x")
+        #expect(PathBytes.dropping("/r/\u{301}x", dir: "/r").map { PathBytes.equal($0, "\u{301}x") } == true)
+        #expect(PathBytes.dropping("/r/x", dir: "/r/") == "x" && PathBytes.dropping("/rx", dir: "/r") == nil)
     }
 }

@@ -220,7 +220,7 @@ extension Store {
             item.verifiedCommit = nil
             for f in Self.sanitizedFlags(flags) where !item.reviewFlags.contains(f) { item.reviewFlags.append(f) }
             if let mainConflicts {
-                item.reviewFlags.removeAll { $0.hasPrefix(MergeSafety.conflictFlagPrefix) }
+                item.reviewFlags.removeAll { PathBytes.hasPrefix($0, MergeSafety.conflictFlagPrefix) }
                 if let flag = MergeSafety.flag(files: mainConflicts) { item.reviewFlags.append(flag) }
             }
             // Older queued runs of this item are for work that has been replaced.

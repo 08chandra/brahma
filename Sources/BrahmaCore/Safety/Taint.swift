@@ -300,7 +300,7 @@ public enum GitClassifier {
                     // env -S: its text is the command (with the rest as its arguments).
                     let value: String?
                     if w.text == "-S" || w.text == "--split-string" { value = i + 1 < words.count && !words[i + 1].dynamic ? words[i + 1].text : nil; i += 2 }
-                    else if w.text.hasPrefix("--split-string=") { value = String(w.text.dropFirst("--split-string=".count)); i += 1 }
+                    else if let v = PathBytes.dropping(w.text, prefix: "--split-string=") { value = v; i += 1 }
                     else { value = String(w.text.dropFirst(2)); i += 1 }
                     guard let value else { return true }
                     let rest = i < words.count ? words[i...].map(\.text).joined(separator: " ") : ""

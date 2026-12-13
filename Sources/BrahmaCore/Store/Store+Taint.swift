@@ -759,10 +759,10 @@ public enum LabProvenance {
             n += 1
             if n > limit { return "too many entries" }
             let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey])
-            if values?.isSymbolicLink != false { return String(url.path.dropFirst(dir.path.count)) }
+            if values?.isSymbolicLink != false { return PathBytes.dropping(url.path, prefix: dir.path) ?? url.path }
             if failed.path != nil { break }
         }
-        if let path = failed.path { return "unreadable: " + String(path.dropFirst(dir.path.count)) }
+        if let path = failed.path { return "unreadable: " + (PathBytes.dropping(path, prefix: dir.path) ?? path) }
         return nil
     }
 
