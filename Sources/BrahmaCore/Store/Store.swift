@@ -268,7 +268,7 @@ public final class Store: Sendable {
                     company.mainCommit = head
                 }
             } catch {
-                if !existed { RepoImport.remove(dir) }
+                if !existed { RepoImport.remove(dir, under: workspacesRoot) }
                 let detail: String
                 if case GitError.failed(_, _, let stderr) = error { detail = stderr } else { detail = "\(error)" }
                 throw StoreError.gitRequired(detail)
@@ -283,7 +283,7 @@ public final class Store: Sendable {
                 try ensureHandbookSkeleton(db: db, companyId: company.id, now: createdAt)
             } catch {
                 // The insert rolls back; an adopted import does not stay behind as a workspace no company owns.
-                if staged != nil { RepoImport.remove(dir) }
+                if staged != nil { RepoImport.remove(dir, under: workspacesRoot) }
                 throw error
             }
             return company

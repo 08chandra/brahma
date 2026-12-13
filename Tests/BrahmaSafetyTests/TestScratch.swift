@@ -15,6 +15,15 @@ import CryptoKit
 /// one of its directories survives removal (after retries) or holds an executable the test made outside the shared tool
 /// dir; `tempDir()` outside a scope records an issue against the running test. `ScratchHygieneTests` re-checks the
 /// process-level lists, and the exit hook prints them.
+/// `realpath` only (this file is shared by modules that do not all import BrahmaSafety).
+enum SandboxPathLite {
+    static func resolve(_ path: String) -> String {
+        guard let r = realpath(path, nil) else { return path }
+        defer { free(r) }
+        return String(cString: r)
+    }
+}
+
 enum Scratch {
     static let pid = getpid()
     static let rootName = "brahma-test-\(pid)"
@@ -29,6 +38,12 @@ enum Scratch {
     /// `~/.brahma-test-<pid>/<TestTarget>/`, for the Seatbelt tests (a home denial has to be the real one); same sweep and
     /// exit removal. Reached only through `homeDir()`, so every directory under it is scoped.
     fileprivate static let homeRoot: URL = makeRoot(in: homeBase, prefix: ".brahma-test-")
+
+    /// Plan S step 0: `GIT_CEILING_DIRECTORIES` for a test's own git: the parents of this process's scratch roots, so git run
+    /// in a scratch directory whose `.git` is missing never discovers a repository above it.
+    static var gitCeilings: String {
+        [temporaryBase, homeBase].map { URL(fileURLWithPath: SandboxPathLite.resolve($0.path)).path + ":" + $0.path }.joined(separator: ":")
+    }
 
     /// A fresh directory for the current test case under the owner's real home (Seatbelt tests), removed when the case ends.
     static func homeDir() throws -> URL { try dir(under: homeRoot) }

@@ -197,9 +197,12 @@ public enum BackupTargets {
     /// Symlinks resolved and the path standardized, as the sandbox compares paths.
     static func resolve(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
 
+    /// Compared case-insensitively (Plan S step 0): on the default case-insensitive volume `~/Brahma` and `~/brahma` are one
+    /// folder, so a target spelled with other case must still be found inside (or holding) Brahma's own data.
     static func contains(_ parent: URL, _ child: URL) -> Bool {
-        let p = parent.path.hasSuffix("/") ? parent.path : parent.path + "/"
-        return child.path == parent.path || child.path.hasPrefix(p)
+        let parentPath = parent.path.lowercased(), childPath = child.path.lowercased()
+        let p = parentPath.hasSuffix("/") ? parentPath : parentPath + "/"
+        return childPath == parentPath || childPath.hasPrefix(p)
     }
 
     // MARK: Protection

@@ -130,6 +130,10 @@ struct RefWorld {
         p.arguments = ["git", "-C", dir.path, "-c", "user.name=Test", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + args
         var e = ProcessInfo.processInfo.environment
         e["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        // Plan S step 0: a test's git never reaches a repository outside the test's own scratch (a scratch build is a
+        // worktree of the source checkout): no inherited repository variables, and discovery stops at the scratch roots.
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] { e[name] = nil }
+        e["GIT_CEILING_DIRECTORIES"] = Scratch.gitCeilings
         p.environment = e
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
