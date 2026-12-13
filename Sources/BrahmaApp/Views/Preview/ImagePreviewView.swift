@@ -33,7 +33,7 @@ struct ImagePreviewView: View {
             case .ready(.tooLarge(let w, let h))?:
                 VStack(spacing: BrahmaTheme.spaceS) {
                     card
-                    Text(verbatim: "\(w) × \(h) px is more than this preview decodes")
+                    Text(shown: Shown.engine("\(w) × \(h) px is more than this preview decodes"))
                         .font(BrahmaTheme.monoSmall)
                         .foregroundStyle(BrahmaTheme.text2)
                 }

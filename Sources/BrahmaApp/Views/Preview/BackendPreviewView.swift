@@ -10,7 +10,7 @@ struct BackendPreviewView: View {
     let smoke: [ShownSmokeRow]
     let logTail: [Shown]
     let operations: [ShownOpenAPIOperation]
-    let operationsNote: String?
+    let operationsNote: Shown?
     @State private var showsAPI = false
 
     var body: some View {
@@ -80,7 +80,7 @@ struct BackendPreviewView: View {
                 GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: BrahmaTheme.spaceS)
-            Text(verbatim: "\(row.millis) ms").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+            Text(shown: Shown.engine("\(row.millis) ms")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                 .frame(width: 64, alignment: .trailing)
             MonoChip(text: row.statusTitle, color: row.ok ? BrahmaTheme.success : BrahmaTheme.danger, fill: BrahmaTheme.bg4)
                 .frame(width: 36)
@@ -93,7 +93,7 @@ struct BackendPreviewView: View {
             // The engine-written reason the section is empty; it stays here, never over the smoke table or the log.
             HStack(spacing: BrahmaTheme.spaceS) {
                 StatusChip(label: "No operations", color: BrahmaTheme.warning)
-                Text(verbatim: operationsNote).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(2)
+                Text(shown: operationsNote).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(2)
                 Spacer(minLength: 0)
             }
             .padding(BrahmaTheme.spaceS)

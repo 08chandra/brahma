@@ -37,6 +37,11 @@ import Foundation
         #expect(changed == gate.markdown(clean), "a transform that changes the characters is dropped")
     }
 
+    @Test func engineTitlesMatchTheCoreTitles() {
+        for s in MergeStrategy.allCases { #expect(s.shownTitle.text == s.title) }
+        #expect(PreviewBodies.openAPIUnreadable.text == "the OpenAPI file couldn't be read")
+    }
+
     @Test func runsAreGatedAsOneLine() throws {
         // A value split across highlighter tokens is still caught: the line is gated whole.
         #expect(gate.runs(["let k = \"", "QzK7p2", "Lm9Xw4Rt8B", "\""]) == nil)

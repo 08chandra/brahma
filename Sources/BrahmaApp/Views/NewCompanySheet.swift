@@ -64,7 +64,7 @@ struct NewCompanySheet: View {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                         CapsLabel("Industry pack")
                         Picker("Industry pack", selection: $form.packId) {
-                            ForEach(model.store.catalog.packs, id: \.id) { Text(verbatim: $0.title).tag($0.id) }
+                            ForEach(model.store.catalog.packs, id: \.id) { Text(shown: model.appWideGate.line($0.title)).tag($0.id) }
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)

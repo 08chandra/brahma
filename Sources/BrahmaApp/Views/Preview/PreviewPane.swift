@@ -216,7 +216,7 @@ private struct PreviewBodyView: View {
                 .brahmaField()
                 .onSubmit(applyCustom)
             if let customError {
-                Text(verbatim: customError).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                Text(shown: model.companyGate.line(customError, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {

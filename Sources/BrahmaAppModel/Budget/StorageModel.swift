@@ -19,8 +19,8 @@ public final class StorageModel {
     public nonisolated static let title = "STORAGE"
     /// Plan G12a: as drawn.
     public nonisolated static let shownTitle: Shown = .engine("STORAGE")
-    public nonisolated static let footer =
-        "HOT TIER: everything. Brahma keeps all records; nothing is deleted automatically. A warm archive tier comes later."
+    public nonisolated static let footer: Shown = .engine(
+        "HOT TIER: everything. Brahma keeps all records; nothing is deleted automatically. A warm archive tier comes later.")
     /// FREE DISK below this is shown in `warning`.
     public nonisolated static let lowDiskBytes: Int64 = 10 * 1_073_741_824
 

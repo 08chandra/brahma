@@ -1,4 +1,5 @@
 import SwiftUI
+import BrahmaAppModel
 
 @main
 struct BrahmaApp: App {
@@ -39,7 +40,7 @@ struct BrahmaApp: App {
             HStack(spacing: BrahmaTheme.spaceXS) {
                 Image(systemName: delegate.menuBarSummary?.anyRunningAgents == true ? "circle.hexagongrid.fill" : "circle.hexagongrid")
                 if let badge = delegate.menuBarSummary?.badge, badge > 0 {
-                    Text(verbatim: "\(badge)").font(BrahmaTheme.mono)
+                    Text(shown: Shown.engine("\(badge)")).font(BrahmaTheme.mono)
                 }
             }
         }

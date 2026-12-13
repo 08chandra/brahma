@@ -224,9 +224,11 @@ struct MonogramAvatar: View {
     let monogram: String
     let color: Color
     var size: CGFloat = BrahmaTheme.avatar
+    /// Plan G12a: the company's gate (from the window's root); a monogram comes from a handle.
+    @Environment(\.displayGate) private var gate
 
     var body: some View {
-        Text(verbatim: monogram)
+        Text(shown: gate.line(monogram))
             .font(.system(size: size * 0.45, weight: .bold, design: .monospaced))
             .foregroundStyle(color)
             .frame(width: size, height: size)

@@ -232,7 +232,7 @@ struct CountChips: View {
         let color = BrahmaTheme.statusColor(for: state)
         return HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(verbatim: "\(n)").font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(n > 0 ? color : BrahmaTheme.text2)
+            Text(shown: Shown.engine("\(n)")).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(n > 0 ? color : BrahmaTheme.text2)
             CapsLabel(themeText: ThemeText(engine: "\(EngineToken.state(state))"), color: BrahmaTheme.text1)
         }
         .fixedSize()

@@ -119,10 +119,10 @@ import BrahmaCore
         #expect(body(api, runningAPI) == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: []))
         // A parse past its timeout (an agent's pathological spec) hides nothing either: the failing smoke row stays in view.
         #expect(body(api, runningAPI, openAPI: ["b1": .timedOut])
-                == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: [], operationsNote: "the OpenAPI summary timed out"))
+                == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: [], operationsNote: PreviewBodies.openAPITimedOut))
         // Not readable as OpenAPI: the live smoke rows and log stay; only the operations section carries the reason.
         #expect(body(api, runningAPI, openAPI: ["b1": .unreadable])
-                == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: [], operationsNote: "the OpenAPI file couldn't be read"))
+                == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: [], operationsNote: PreviewBodies.openAPIUnreadable))
         #expect(body(api, runningAPI, openAPI: ["b1": .loading]) == .backend(smoke: Clean.smoke(PreviewBodies.smokeRows(smoke)), logTail: Clean.ansi(log), operations: []))
         #expect(body(api, Self.state("b1", .unavailable, message: "no sandbox"))
                 == .status(title: "API UNAVAILABLE", detail: "no sandbox", logTail: []))

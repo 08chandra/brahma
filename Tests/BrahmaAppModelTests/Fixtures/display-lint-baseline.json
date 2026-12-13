@@ -119,22 +119,6 @@
     "Sources\/BrahmaApp\/Views\/TopBar.swift" : 1
   },
   "verbatim" : {
-    "Sources\/BrahmaApp\/BrahmaApp.swift" : 1,
-    "Sources\/BrahmaApp\/Theme\/Components.swift" : 1,
-    "Sources\/BrahmaApp\/Theme\/Controls.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/ActivityFeedView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/BackupsView.swift" : 3,
-    "Sources\/BrahmaApp\/Views\/GrantsView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/ItemEditorSheet.swift" : 3,
-    "Sources\/BrahmaApp\/Views\/Map\/MapScrubber.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/MergeSettingsSheet.swift" : 3,
-    "Sources\/BrahmaApp\/Views\/NewCompanySheet.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/BackendPreviewView.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/Preview\/ImagePreviewView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/ModelPreviewView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/PreviewPane.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/Preview\/TerminalPreviewView.swift" : 2,
-    "Sources\/BrahmaApp\/Views\/StartupErrorView.swift" : 1,
-    "Sources\/BrahmaApp\/Views\/StoragePanel.swift" : 3
+
   }
 }

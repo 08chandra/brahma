@@ -12,6 +12,8 @@ struct ItemFormFields: View {
     var isNew = false
     /// Non-nil while the spec has not been confirmed by a trusted role: shown beside the intensity picker.
     var unconfirmedNote: Shown?
+    /// Plan G12a: the company's gate (from the window's root), for the pickers' titles.
+    @Environment(\.displayGate) private var gate
 
     private static let types = [WorkItemType.epic, .story, .task, .bug, .spike].map(\.rawValue)
 
@@ -24,15 +26,15 @@ struct ItemFormFields: View {
                 }
             }
             HStack(alignment: .top, spacing: BrahmaTheme.spaceM) {
-                labeled("Type") { picker($form.type, options: Self.types) { $0 } }
+                labeled("Type") { picker($form.type, options: Self.types) { gate.line($0) } }
                 labeled("Priority") {
-                    picker($form.priority, options: ItemForm.priorities) { "P\($0)" }
+                    picker($form.priority, options: ItemForm.priorities) { Shown.engine("P\($0)") }
                 }
-                labeled("Tier") { picker($form.tier, options: EffortTier.allCases) { $0.label } }
+                labeled("Tier") { picker($form.tier, options: EffortTier.allCases) { gate.line($0.label) } }
             }
             labeled("Intensity") {
                 HStack(spacing: BrahmaTheme.spaceS) {
-                    picker($form.intensity, options: WorkIntensity.allCases) { IntensityText.title($0) }
+                    picker($form.intensity, options: WorkIntensity.allCases) { gate.line(IntensityText.title($0)) }
                     if unconfirmedNote != nil { WarningChip(label: "unconfirmed") }
                 }
                 if let unconfirmedNote {
@@ -53,7 +55,7 @@ struct ItemFormFields: View {
             if !form.checkCommand.trimmingCharacters(in: .whitespaces).isEmpty {
                 labeled("Check timeout (seconds)") {
                     Stepper(value: $form.checkTimeoutSeconds, in: 1...3600, step: 60) {
-                        Text(verbatim: "\(form.checkTimeoutSeconds)").font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                        Text(shown: Shown.engine("\(form.checkTimeoutSeconds)")).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                     }
                     .controlSize(.small)
                 }
@@ -93,9 +95,9 @@ struct ItemFormFields: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func picker<T: Hashable>(_ selection: Binding<T>, options: [T], title: @escaping (T) -> String) -> some View {
+    private func picker<T: Hashable>(_ selection: Binding<T>, options: [T], title: @escaping (T) -> Shown) -> some View {
         Picker("", selection: selection) {
-            ForEach(options, id: \.self) { Text(verbatim: title($0)).tag($0) }
+            ForEach(options, id: \.self) { Text(shown: title($0)).tag($0) }
         }
         .labelsHidden()
         .pickerStyle(.menu)
@@ -141,7 +143,7 @@ struct ItemEditorSheet: View {
                     .padding(BrahmaTheme.spaceL)
             }
             if let message = form.validate(knownHandles: Set(model.snapshot.agents.map(\.name))), !form.title.isEmpty {
-                Text(verbatim: message).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+                Text(shown: model.companyGate.line(message, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
                     .padding(.horizontal, BrahmaTheme.spaceL)
             }
             Hairline()

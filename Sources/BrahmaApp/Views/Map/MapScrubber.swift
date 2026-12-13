@@ -30,7 +30,7 @@ struct MapScrubber: View {
                 Segmented(options: MapTimeline.speeds.map { ($0, Shown.engine("\(Int($0))×")) }, selection: replay.speed,
                           label: "Replay speed") { controller.setSpeed($0) }
 
-                Text(verbatim: Self.clock(replay.time, in: timeZone))
+                Text(shown: Shown.engine("\(replay.time, pattern: "HH:mm:ss", timeZone: timeZone)"))
                     .font(BrahmaTheme.mono)
                     .foregroundStyle(BrahmaTheme.text0)
                     .monospacedDigit()
@@ -53,17 +53,4 @@ struct MapScrubber: View {
     }
 
     static func speedLabel(_ speed: Double) -> String { "\(Int(speed))×" }
-
-    private static let formatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
-
-    /// `HH:mm:ss` in `zone`.
-    static func clock(_ date: Date, in zone: TimeZone) -> String {
-        formatter.timeZone = zone
-        return formatter.string(from: date)
-    }
 }

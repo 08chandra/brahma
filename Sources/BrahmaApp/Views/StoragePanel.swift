@@ -16,7 +16,7 @@ struct StoragePanel: View {
                 if storage.isMeasuring {
                     CapsLabel("Measuring…")
                 } else if let measured = storage.measuredLine(timeZone: timeZone) {
-                    Text(verbatim: measured).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                    Text(shown: gate.line(measured)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 }
                 Button { Task { await storage.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .buttonStyle(.brahma)
@@ -35,7 +35,7 @@ struct StoragePanel: View {
                         ForEach(storage.rows) { row in
                             GridRow {
                                 CapsLabel(gate.line(row.label.uppercased())).gridColumnAlignment(.leading)
-                                Text(verbatim: row.value)
+                                Text(shown: gate.line(row.value))
                                     .font(BrahmaTheme.mono)
                                     .foregroundStyle(row.warning ? BrahmaTheme.warning : (row.label == "TOTAL" ? BrahmaTheme.text0 : BrahmaTheme.text1))
                                     .fontWeight(row.label == "TOTAL" ? .semibold : .regular)
@@ -50,7 +50,7 @@ struct StoragePanel: View {
                     .frame(maxWidth: 420, alignment: .leading)
                 }
                 Hairline()
-                Text(verbatim: StorageModel.footer)
+                Text(shown: StorageModel.footer)
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text2)
                     .fixedSize(horizontal: false, vertical: true)

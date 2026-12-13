@@ -135,7 +135,7 @@ struct GrantsView: View {
                     }
                 }
                 Hairline()
-                Text(verbatim: AccessModel.presetsCaption)
+                Text(shown: AccessModel.presetsCaption)
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
             }
         }

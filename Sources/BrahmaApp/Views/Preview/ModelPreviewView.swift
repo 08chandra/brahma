@@ -33,7 +33,7 @@ struct ModelPreviewView: View {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         MonoChip(text: Shown.engine("\(mesh.positions.count / 3) VERTICES"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
                         MonoChip(text: Shown.engine("\(mesh.indices.count / 3) TRIANGLES"), color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)
-                        Text(verbatim: FileBody.gltfNote)
+                        Text(shown: FileBody.gltfNote)
                             .font(BrahmaTheme.monoTiny)
                             .foregroundStyle(BrahmaTheme.text2)
                             .lineLimit(1)

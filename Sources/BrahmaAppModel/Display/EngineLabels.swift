@@ -142,3 +142,13 @@ extension MapMode {
         }
     }
 }
+
+extension MergeStrategy {
+    /// Plan G12a: the strategy's name as drawn (engine words).
+    public var shownTitle: Shown {
+        switch self {
+        case .ff: .engine("Rebase + fast-forward")
+        case .merge: .engine("Rebase + merge commit")
+        }
+    }
+}

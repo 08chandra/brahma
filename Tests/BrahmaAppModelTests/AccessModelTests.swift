@@ -185,7 +185,7 @@ import GRDB
         let a = try await AccessWorld.make()
         await a.access.reload()
         #expect(a.access.presets.isEmpty)
-        #expect(AccessModel.presetsCaption == "Money, outbound messages, secrets and terminations always ask you.")
+        #expect(AccessModel.presetsCaption.text == "Money, outbound messages, secrets and terminations always ask you.")
         await a.access.setPreset(.readOnlyWebForEngineers, enabled: true)
         #expect(a.access.presets == [.readOnlyWebForEngineers])
         #expect(try a.store.enabledPresets(companyId: a.w.company.id) == [.readOnlyWebForEngineers])

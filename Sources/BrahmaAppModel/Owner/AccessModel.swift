@@ -159,7 +159,7 @@ public struct PresetRow: Equatable, Identifiable, Sendable {
 /// store call runs off the main actor; a refused one puts its reason in `error`.
 @MainActor @Observable
 public final class AccessModel {
-    public static let presetsCaption = "Money, outbound messages, secrets and terminations always ask you."
+    public static let presetsCaption: Shown = .engine("Money, outbound messages, secrets and terminations always ask you.")
     public static let presetRows = [
         PresetRow(preset: .readOnlyWebForEngineers, title: "Read-only web for engineers",
                   detail: "Engineers, QA, devops, security and architects may read well-known documentation sites (exact hosts, for the role, always)."),

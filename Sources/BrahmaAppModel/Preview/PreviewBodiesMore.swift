@@ -50,8 +50,9 @@ extension PreviewBodies {
     public static let shownTookTooLong: Shown = .engine("it took too long to read")
     public static let tookTooLong = "it took too long to read"
     /// The operations section's engine-written reasons for being empty.
-    public static let openAPIUnreadable = "the OpenAPI file couldn't be read"
-    public static let openAPITimedOut = "the OpenAPI summary timed out"
+    /// Plan G12a: engine words, drawn as `Shown`.
+    public static let openAPIUnreadable: Shown = .engine("the OpenAPI file couldn't be read")
+    public static let openAPITimedOut: Shown = .engine("the OpenAPI summary timed out")
 
     static func smokeRows(_ results: [SmokeResult]) -> [SmokeRow] {
         results.map { r in
@@ -81,7 +82,7 @@ extension PreviewBodies {
             // (agent-authored) only ever empties the operations section, with the engine-written reason beside it. A copy that
             // is not readable as OpenAPI (YAML, no `paths`, oversized, a link), or a pathological one that times the parser out,
             // hides nothing.
-            var operations: [OpenAPIOperation] = [], note: String?
+            var operations: [OpenAPIOperation] = [], note: Shown?
             switch p.openAPI[sid] {
             case .timedOut?: note = openAPITimedOut
             case .unreadable?: note = openAPIUnreadable

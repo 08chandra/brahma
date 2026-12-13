@@ -215,7 +215,7 @@ struct SharingTable: View {
     }
 
     private func cell(_ text: String, _ width: CGFloat?, color: Color = BrahmaTheme.text0) -> some View {
-        Text(verbatim: text)
+        Text(shown: model.companyGate.line(text, max: 400))
             .font(BrahmaTheme.monoSmall)
             .foregroundStyle(color)
             .lineLimit(1)

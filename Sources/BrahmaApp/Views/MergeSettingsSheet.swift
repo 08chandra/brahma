@@ -32,14 +32,14 @@ struct MergeSettingsSheet: View {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                         CapsLabel("Batch size")
                         Stepper(value: batchSize, in: MergeSettings.batchRange) {
-                            Text(verbatim: form.batchSize).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 20)
+                            Text(shown: model.companyGate.line(form.batchSize)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 20)
                         }
                         .accessibilityLabel("Batch size")
                     }
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                         CapsLabel("Strategy")
                         Picker("Strategy", selection: $form.strategy) {
-                            ForEach(MergeStrategy.allCases, id: \.self) { s in Text(verbatim: s.title).tag(s) }
+                            ForEach(MergeStrategy.allCases, id: \.self) { s in Text(shown: s.shownTitle).tag(s) }
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
@@ -65,7 +65,7 @@ struct MergeSettingsSheet: View {
                         .disabled(form.mainCheckCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if let validation {
-                    Text(verbatim: validation).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+                    Text(shown: model.companyGate.line(validation, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
                 }
             }
             .padding(BrahmaTheme.spaceL)

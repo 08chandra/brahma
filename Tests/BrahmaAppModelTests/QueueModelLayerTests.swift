@@ -257,7 +257,7 @@ import GRDB
 
         // A copy that is not OpenAPI (a new start re-reads it): the live smoke rows and log stay, and only the operations
         // section says why it is empty. An agent's bad `openapi_path` hides nothing.
-        let unreadable = PreviewBody.backend(smoke: [], logTail: Clean.ansi(["listening"]), operations: [], operationsNote: "the OpenAPI file couldn't be read")
+        let unreadable = PreviewBody.backend(smoke: [], logTail: Clean.ansi(["listening"]), operations: [], operationsNote: PreviewBodies.openAPIUnreadable)
         try Data("not json".utf8).write(to: layout.previewOpenAPI(name: "api"))
         try running(commit: "2222222bbbbbbb")
         await w.refresh()
@@ -298,7 +298,7 @@ import GRDB
         #expect(w.model.previewBody(forTab: apiTab) == .backend(smoke: Clean.smoke(failingRows), logTail: Clean.ansi(["listening"]), operations: []), "loading shows the live state")
         try await eventually { clock.sleepers == 1 }
         clock.advance(by: RendererCaps.parseTimeout)
-        await settle(apiTab, .backend(smoke: Clean.smoke(failingRows), logTail: Clean.ansi(["listening"]), operations: [], operationsNote: "the OpenAPI summary timed out"))
+        await settle(apiTab, .backend(smoke: Clean.smoke(failingRows), logTail: Clean.ansi(["listening"]), operations: [], operationsNote: PreviewBodies.openAPITimedOut))
         #expect(failingRows == [SmokeRow(method: "GET", path: "/health", statusTitle: "500", millis: 7, ok: false, error: "expected 200, got 500")])
     }
 

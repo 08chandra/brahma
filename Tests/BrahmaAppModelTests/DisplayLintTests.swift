@@ -382,9 +382,9 @@ enum DisplayLint {
     /// The live scan still sees the sites the spec names (spec §7).
     @Test func scanFindsKnownSites() throws {
         let counts = try DisplayLint.scan()
-        #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/Preview/PreviewPane.swift"] ?? 0 > 0)
-        // Plan G6/G12a: BacklogView's and InboxView's verbatim sites and every rendered-Markdown `Text(_:)` are gone.
-        #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/InboxView.swift"] == nil)
+        // Plan G12a: no company text is drawn with `Text(verbatim:)` (a literal is engine text) or a rendered-Markdown
+        // `Text(_:)` anywhere.
+        #expect(counts[.verbatim] == nil || counts[.verbatim]?.isEmpty == true)
         #expect(counts[.textInit] == nil || counts[.textInit]?.isEmpty == true)
         // G12a: the modifier rule sees `shown:` arguments and is zero everywhere.
         #expect(counts[.modifier] == nil || counts[.modifier]?.isEmpty == true)

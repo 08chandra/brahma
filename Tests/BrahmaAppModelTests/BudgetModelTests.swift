@@ -32,7 +32,7 @@ import BrahmaCore
                                                      "BACKUPS (ALL COMPANIES)", "FREE DISK"])
         #expect(budget.storage.rows.first { $0.label == "WORKSPACE" }?.value == "1000 B")
         #expect(StorageModel.title == "STORAGE")
-        #expect(StorageModel.footer
+        #expect(StorageModel.footer.text
                 == "HOT TIER: everything. Brahma keeps all records; nothing is deleted automatically. A warm archive tier comes later.")
         // The sidebar row.
         app.select(.missionControl)

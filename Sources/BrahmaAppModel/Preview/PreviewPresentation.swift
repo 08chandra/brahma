@@ -115,7 +115,7 @@ public enum PreviewBody: Equatable, Sendable {
     /// A running backend (4a): its smoke rows, log tail (agent-controlled) and the operations of the engine's OpenAPI copy.
     /// `operationsNote` is the engine-written reason the operations section is empty (the copy could not be read as OpenAPI, or
     /// its parse timed out); the engine-produced smoke rows and log stay whatever the agent-authored copy holds.
-    case backend(smoke: [ShownSmokeRow], logTail: [Shown], operations: [ShownOpenAPIOperation], operationsNote: String? = nil)
+    case backend(smoke: [ShownSmokeRow], logTail: [Shown], operations: [ShownOpenAPIOperation], operationsNote: Shown? = nil)
     /// A running iOS app (4a): the Simulator's frames (`SimulatorScreenshotSource`).
     case simulator(udid: String)
     /// A running macOS app (4a): its window, captured by pid.

@@ -92,7 +92,7 @@ final class ActiveBox: @unchecked Sendable {
         await model.refresh()
         #expect(model.rows.last?.warning == false)
         #expect(model.rows.last?.value == "11.0 GB")
-        #expect(StorageModel.footer
+        #expect(StorageModel.footer.text
                 == "HOT TIER: everything. Brahma keeps all records; nothing is deleted automatically. A warm archive tier comes later.")
     }
 }

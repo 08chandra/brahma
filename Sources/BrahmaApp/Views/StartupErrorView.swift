@@ -20,9 +20,9 @@ struct StartupErrorView: View {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(error.integrityProblem == nil ? BrahmaTheme.warning : BrahmaTheme.danger)
-                    Text(verbatim: error.integrityProblem == nil
-                         ? "Brahma couldn't open its database."
-                         : "Brahma's database failed its integrity check and was not opened.")
+                    Text(shown: error.integrityProblem == nil
+                         ? .engine("Brahma couldn't open its database.")
+                         : .engine("Brahma's database failed its integrity check and was not opened."))
                         .font(BrahmaTheme.bodyLarge.weight(.semibold))
                         .foregroundStyle(BrahmaTheme.text0)
                 }

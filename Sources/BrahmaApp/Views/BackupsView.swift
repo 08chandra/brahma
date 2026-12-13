@@ -65,9 +65,9 @@ struct BackupsView: View {
                 }
                 ForEach(Array(model.targets.enumerated()), id: \.offset) { index, target in
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: "\(index + 1)").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                        Text(shown: Shown.engine("\(index + 1)")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                             .frame(width: 18, alignment: .trailing)
-                        Text(verbatim: target.summary).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+                        Text(shown: gate.line(target.summary, max: 400)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                             .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         Spacer(minLength: BrahmaTheme.spaceS)
                         Button("Remove") { Task { await model.remove(number: index + 1) } }
@@ -118,7 +118,7 @@ struct BackupsView: View {
                 .tint(BrahmaTheme.accent)
                 .disabled(model.walToggleDisabled)
                 if let note = model.walNote {
-                    Text(verbatim: note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                    Text(shown: gate.line(note, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                 }
                 if model.walEnabled, let current = model.walReplica {
                     KeyValueGrid(rows: [KeyValueRow(label: "Replica", value: gate.line(current), mono: true)])
