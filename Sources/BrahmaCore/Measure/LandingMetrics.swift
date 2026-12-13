@@ -90,6 +90,7 @@ enum LandingMetrics {
         if unmeasured > 0 { basis += "; \(unmeasured) landing\(unmeasured == 1 ? "" : "s") without a main check run excluded" }
         if hasSmoke { basis += "; a merge smoke that failed, errored, did not finish or never ran is not green" }
         if !hasSmoke { basis += "; no smoke check configured (main run only)" }
+        basis += try prModeNote(db, companyId: companyId)
         return .rate(.greenMain, label, numerator: Double(green), denominator: Double(measured), basis: basis, detail: detail)
     }
 
@@ -107,6 +108,15 @@ enum LandingMetrics {
         return "merge smoke not finished"
     }
 
+    /// Fix round 2: in PR mode the batch is done, and dated, when the engine hands the pull request off; GitHub merges it later.
+    /// The landing-based rows say so whenever the company lands through pull requests or has done so.
+    static func prModeNote(_ db: Database, companyId: String) throws -> String {
+        let pr = try Bool.fetchOne(db, sql: """
+            SELECT landing = ? OR EXISTS (SELECT 1 FROM prLanding WHERE companyId = ?) FROM company WHERE id = ?
+            """, arguments: [LandingMode.pr.rawValue, companyId, companyId])
+        return pr == true ? "; PR-mode landings are dated at hand-off" : ""
+    }
+
     // MARK: first-pass
 
     static func firstPass(_ db: Database, companyId: String, window: MeasureWindow) throws -> MetricValue {
@@ -121,6 +131,7 @@ enum LandingMetrics {
         let missing = Set(items).count - counted
         var basis = "landed items in the window: no check failure and no review rejection (itemFact.firstPass)"
         if missing > 0 { basis += "; \(missing) landed item\(missing == 1 ? "" : "s") without outcome facts excluded" }
+        basis += try prModeNote(db, companyId: companyId)
         return .rate(.firstPass, Measure.label(.firstPass), numerator: Double(passed), denominator: Double(counted), basis: basis)
     }
 
@@ -134,6 +145,7 @@ enum LandingMetrics {
         let n = durations.count
         let (median, p95) = (Self.median(durations), Self.percentile(durations, 0.95))
         let basis = "approval (enqueuedAt) to land, wall seconds: companyActivity keeps no per-time history"
+            + (try prModeNote(db, companyId: companyId))
         let isolations = try Int.fetchOne(db, sql: """
             SELECT count(*) FROM mergeBatch b, json_each(b.requestIds) r
             WHERE b.companyId = ? AND json_array_length(b.requestIds) >= 2

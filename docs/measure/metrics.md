@@ -20,7 +20,9 @@ Marked **controller's call** below: a definition this plan chose where the spec 
 
 - **Landing** (controller's call): one move of `main` by the merge queue: a `mergeBatch` row with `landCommit` set, `step` in
   `landed`, `recorded`, `cleaned`, `done`, and at least one request of its `landedIds` with `mergeRequest.status = 'merged'`.
-  Its time is `mergeBatch.finishedAt` (else `updatedAt`). PR-mode landings (Plan X8) count once their requests are `merged`.
+  Its time is `mergeBatch.finishedAt` (else `updatedAt`). PR-mode landings (Plan X8) count once their requests are `merged`;
+  their time is still the batch's, which is when the engine handed the pull request off, not when GitHub merged it. The
+  green-main, first-pass and queue-health rows say so (`PR-mode landings are dated at hand-off`).
 - **Landed item**: the item of a `merged` request in a landing's `landedIds` (`landedIds` holds request ids). The queue is the
   only thing that lands an item; an item completed because nothing of it was ahead of `main` is not a landing.
 
