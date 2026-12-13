@@ -105,7 +105,7 @@ public final class HandbookModel {
     /// Ruling FW-B6-10 (M3): an error message as drawn: `path` (agent-written) shown through the gate, and the whole
     /// message withheld if it still holds a value. Ruling FW-B6-11 (3): gated against the values read now, with the
     /// error (not the last gate drawn); unreadable: `errorNeedsValues`, nothing of the message.
-    private func failure(_ message: String, path: String? = nil) async -> String {
+    func failure(_ message: String, path: String? = nil) async -> String {
         // Plan G2: the gate is checked for freshness first (`refreshGate`), so it holds the values current with the error.
         await refreshGate()
         guard let gate = gateNow().textGate else { return Self.errorNeedsValues }
@@ -193,8 +193,21 @@ public final class HandbookModel {
 
     /// Edit: an owner page (never an engine-generated one), at its current revision, whose text the editor may show raw
     /// (Ruling FW-B6-9 (1): `HandbookPresentation.editable`).
+    /// Plan G10 (D6): true too when the page holds a stored value the redactor can take out (`editDraft`): it opens redacted.
     public var canEdit: Bool {
-        view.map { $0.page.autoKind == nil && HandbookPresentation.editable($0.text, gate: gate) } ?? false && revision == nil && !isWorking
+        view.map { $0.page.autoKind == nil } ?? false && editDraft != nil && revision == nil && !isWorking
+    }
+
+    /// Plan G10 (spec §6.7): the text the editor opens on. A clean page: its own text. A page holding a stored value: the
+    /// text with each value as `[redacted NAME]` (the value never enters the editor), or nil when a value survives the
+    /// redaction. Nil when the values can't be read (no editor opens).
+    public var editDraft: RedactedDraft? {
+        guard let view else { return nil }
+        let gate = gateNow()
+        guard gate.isRead else { return nil }
+        // The draft (the page itself when clean) must pass both checks: the gate's, and the editor's raw-or-rendered one.
+        guard let draft = gate.redacted(view.text), HandbookPresentation.editable(draft.text, gate: gate.textGate) else { return nil }
+        return draft
     }
     /// `Roll back to this revision`: an older revision of an owner page is shown.
     public var canRollback: Bool { view.map { $0.page.autoKind == nil } ?? false && revision != nil && !isWorking }

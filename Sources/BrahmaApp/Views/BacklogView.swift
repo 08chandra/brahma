@@ -144,7 +144,9 @@ struct BacklogView: View {
 private struct ItemInspector: View {
     let model: AppModel
     let item: WorkItem
-    @State private var form = ItemForm()
+    /// Plan G10 (D6): the form as `fresh` opened it (redacted where the item holds a stored value); nil when the values
+    /// can't be read (no editor shows).
+    @State private var form: ItemForm?
     @State private var detail: ItemDetail?
     @State private var merge: ItemMergeDetail?
     @State private var saving = false
@@ -192,16 +194,25 @@ private struct ItemInspector: View {
                 ItemReadView(card: card)
                 Hairline()
                 moves
-                ItemFormFields(form: $form, handles: model.handleChoices,
-                               unconfirmedNote: card.row.unconfirmedNote)
-                HStack {
-                    Spacer()
-                    Button("Save") {
-                        saving = true
-                        Task { _ = await model.updateItem(key: item.key, form); saving = false }
+                if let current = form {
+                    ItemFormFields(form: Binding(get: { form ?? current }, set: { form = $0 }), handles: model.handleChoices,
+                                   unconfirmedNote: card.row.unconfirmedNote)
+                    let refusal = current.saveRefusal(gate: model.displayGate(for: item.companyId))
+                    HStack {
+                        if let refusal {
+                            GatedText(refusal)
+                                .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Save") {
+                            saving = true
+                            Task { _ = await model.updateItem(key: item.key, current); saving = false }
+                        }
+                        .buttonStyle(.brahmaPrimary)
+                        .disabled(saving || current == fresh || refusal != nil
+                                  || current.validate(knownHandles: Set(model.snapshot.agents.map(\.name))) != nil)
                     }
-                    .buttonStyle(.brahmaPrimary)
-                    .disabled(saving || form == fresh || form.validate(knownHandles: Set(model.snapshot.agents.map(\.name))) != nil)
                 }
                 if let events = card.detail?.events, !events.isEmpty {
                     Hairline()
@@ -213,9 +224,9 @@ private struct ItemInspector: View {
         }
     }
 
-    /// The form as the stored item would fill it in.
-    private var fresh: ItemForm {
-        ItemForm(item: item, handles: model.handles)
+    /// The form as the stored item would fill it in, through the company's gate (Plan G10: redacted, or locked per field).
+    private var fresh: ItemForm? {
+        ItemForm(item: item, handles: model.handles, gate: model.displayGate(for: item.companyId))
     }
 
     @ViewBuilder private var moves: some View {

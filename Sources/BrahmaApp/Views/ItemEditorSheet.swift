@@ -18,8 +18,10 @@ struct ItemFormFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
             labeled("Title") {
-                TextField("Title", text: $form.title, prompt: Text(verbatim: "What needs doing"))
-                    .brahmaField()
+                if form.lockedFields.contains(.title) { locked } else {
+                    TextField("Title", text: $form.title, prompt: Text(verbatim: "What needs doing"))
+                        .brahmaField()
+                }
             }
             HStack(alignment: .top, spacing: BrahmaTheme.spaceM) {
                 labeled("Type") { picker($form.type, options: Self.types) { $0 } }
@@ -37,12 +39,16 @@ struct ItemFormFields: View {
                     GatedText(unconfirmedNote).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                 }
             }
-            labeled("Description") { editor($form.description, height: 70) }
-            labeled("Acceptance criteria") { editor($form.acceptanceCriteria, height: 54) }
+            labeled("Description") { if form.lockedFields.contains(.description) { locked } else { editor($form.description, height: 70) } }
+            labeled("Acceptance criteria") {
+                if form.lockedFields.contains(.acceptanceCriteria) { locked } else { editor($form.acceptanceCriteria, height: 54) }
+            }
             labeled("Check command (run by the engine)") {
-                TextField("Check", text: $form.checkCommand, prompt: Text(verbatim: "e.g. swift test"))
-                    .font(BrahmaTheme.mono)
-                    .brahmaField()
+                if form.lockedFields.contains(.checkCommand) { locked } else {
+                    TextField("Check", text: $form.checkCommand, prompt: Text(verbatim: "e.g. swift test"))
+                        .font(BrahmaTheme.mono)
+                        .brahmaField()
+                }
             }
             if !form.checkCommand.trimmingCharacters(in: .whitespaces).isEmpty {
                 labeled("Check timeout (seconds)") {
@@ -52,7 +58,9 @@ struct ItemFormFields: View {
                     .controlSize(.small)
                 }
             }
-            labeled("Paths it changes (one glob per line)") { editor($form.touchPaths, height: 40, mono: true) }
+            labeled("Paths it changes (one glob per line)") {
+                if form.lockedFields.contains(.touchPaths) { locked } else { editor($form.touchPaths, height: 40, mono: true) }
+            }
             HStack(alignment: .top, spacing: BrahmaTheme.spaceM) {
                 labeled("Assignee") { handlePicker($form.assignee) }
                 labeled("Reviewer") { handlePicker($form.reviewer) }
@@ -71,7 +79,13 @@ struct ItemFormFields: View {
         }
     }
 
-    private func labeled<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+    /// Plan G10 (D6): a field that held a stored value the redactor couldn't take out: withheld and read-only (it is kept as
+    /// stored when the item is saved).
+    private var locked: some View {
+        GatedText(.withheld).font(BrahmaTheme.body)
+    }
+
+    private func labeled<Content: View>(_ title: StaticString, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             CapsLabel(title)
             content()

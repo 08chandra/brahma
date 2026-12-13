@@ -762,7 +762,9 @@ import Observation
         #expect(hb.recent.contains { $0.title.contains(Self.slugValue) } && !hb.recent.contains { hb.shown($0.title).contains(Self.slugValue) })
         await hb.select("ops/keys")
         #expect(hb.view != nil && hb.pageTitle != RefBodies.withheldText)
-        #expect(!hb.canEdit, "the editor would show the page's raw text")
+        // Plan G10 (D6): the page opens redacted, never raw; the draft holds no value and names the placeholder.
+        let draft = try #require(hb.editDraft)
+        #expect(hb.canEdit && !draft.text.contains(Self.slugValue) && !draft.placeholders.isEmpty)
         await hb.select("ops/\(Self.slugValue)")
         #expect(hb.view != nil && hb.pageTitle == RefBodies.withheldText && hb.headerLine == RefBodies.withheldText)
         #expect(hb.canEdit, "its text holds no value")

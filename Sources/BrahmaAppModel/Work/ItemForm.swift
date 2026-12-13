@@ -28,9 +28,70 @@ public struct ItemForm: Equatable, Sendable {
     static let maxDescription = 20_000
     static let maxCriteria = 10_000
 
+    /// Plan G10 (spec §6.7): the free-text fields the editor opens redacted.
+    public enum Field: String, CaseIterable, Hashable, Sendable {
+        case title, description, acceptanceCriteria, checkCommand, touchPaths
+    }
+
+    /// Plan G10: fields that held a stored value the redactor couldn't take out: shown withheld, read-only, and never written
+    /// back (`AppModel.updateItem` leaves them as stored).
+    public internal(set) var lockedFields: Set<Field> = []
+
     public init() {}
 
-    public init(item: WorkItem, handles: [String: String], parentKey: String = "") {
+    /// Plan G10 (D6): the edit form through the company's gate. A clean field opens as stored; a field holding a stored value
+    /// opens redacted (`[redacted NAME]`); a field the redactor can't clean is withheld (`RefBodies.withheldText`) and locked.
+    /// Nil when the values can't be read: no editor opens.
+    public init?(item: WorkItem, handles: [String: String], parentKey: String = "", gate: DisplayGate) {
+        guard gate.isRead else { return nil }
+        self.init(item: item, handles: handles, parentKey: parentKey)
+        for field in Field.allCases {
+            let raw = self[field]
+            guard gate.holds(raw) else { continue }
+            if let draft = gate.redacted(raw) {
+                self[field] = draft.text
+            } else {
+                self[field] = RefBodies.withheldText
+                lockedFields.insert(field)
+            }
+        }
+    }
+
+    /// One free-text field, by name.
+    subscript(field: Field) -> String {
+        get {
+            switch field {
+            case .title: title
+            case .description: description
+            case .acceptanceCriteria: acceptanceCriteria
+            case .checkCommand: checkCommand
+            case .touchPaths: touchPaths
+            }
+        }
+        set {
+            switch field {
+            case .title: title = newValue
+            case .description: description = newValue
+            case .acceptanceCriteria: acceptanceCriteria = newValue
+            case .checkCommand: checkCommand = newValue
+            case .touchPaths: touchPaths = newValue
+            }
+        }
+    }
+
+    /// Plan G10: the `[redacted …]` placeholders left in the editable fields, in field order.
+    var placeholdersLeft: [String] {
+        Field.allCases.filter { !lockedFields.contains($0) }.flatMap { RedactedDraft.remaining(in: self[$0]) }
+    }
+
+    /// Plan G10: why Save is disabled (a placeholder is left in an editable field), gated; nil when none is left.
+    public func saveRefusal(gate: DisplayGate) -> Shown? {
+        let left = placeholdersLeft
+        return left.isEmpty ? nil : gate.line(RedactedDraft.refusal(left), max: 400)
+    }
+
+    /// The raw form (internal: the app opens the gated one; tests and the new-item path use this).
+    init(item: WorkItem, handles: [String: String], parentKey: String = "") {
         type = item.type.rawValue; title = item.title; description = item.description
         acceptanceCriteria = item.acceptanceCriteria
         checkCommand = item.checkSpec?.command ?? ""; checkTimeoutSeconds = item.checkSpec?.timeoutSeconds ?? 600

@@ -18,7 +18,8 @@ struct KBPageView: View {
         var id: String { "\(path)#\(baseRevision)" }
         let path: String
         let baseRevision: Int
-        let text: String
+        /// Plan G10: the editor's text (`HandbookModel.editDraft`: the page, or the page redacted); never the stored value.
+        let draft: RedactedDraft
     }
 
     var body: some View {
@@ -55,7 +56,7 @@ struct KBPageView: View {
             }
         }
         .sheet(item: $editing) { draft in
-            KBEditSheet(handbook: handbook, path: draft.path, baseRevision: draft.baseRevision, initial: draft.text) { editing = nil }
+            KBEditSheet(handbook: handbook, path: draft.path, baseRevision: draft.baseRevision, initial: draft.draft) { editing = nil }
         }
     }
 
@@ -102,7 +103,9 @@ struct KBPageView: View {
         HStack(spacing: BrahmaTheme.spaceS) {
             revisionMenu(view)
             if handbook.canEdit {
-                Button { editing = EditDraft(path: view.page.path, baseRevision: view.page.revision, text: view.text) } label: {
+                Button {
+                    if let draft = handbook.editDraft { editing = EditDraft(path: view.page.path, baseRevision: view.page.revision, draft: draft) }
+                } label: {
                     Label("Edit", systemImage: "pencil")
                 }
                 .buttonStyle(.brahma)

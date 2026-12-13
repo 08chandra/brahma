@@ -9,6 +9,13 @@ extension HandbookModel {
     /// exactly, and returns false. The text is checked against the company's stored secret values (`app.secretVault`).
     public func save(edit: String, baseRevision: Int) async -> Bool {
         guard let path = selection else { return false }
+        // Plan G10 (spec §6.7): a `[redacted …]` placeholder left in the edit (the redacted editor's, or one the owner typed)
+        // is refused here, in the model: the stored value is never put back.
+        let left = RedactedDraft.remaining(in: edit)
+        if !left.isEmpty {
+            error = await failure(RedactedDraft.refusal(left))
+            return false
+        }
         let (store, companyId, paths, vault) = (self.store, self.companyId, self.paths, self.secretVault)
         return await decide("save kb:\(path)") {
             let known: [(name: String, value: String)]

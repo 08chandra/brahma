@@ -211,8 +211,17 @@ public struct DisplayGate: Sendable, Equatable {
         return gate.holdsSecret(raw) || holdsValuePart(raw)
     }
 
-    /// The text for the redacted editor (spec §6.7). G10 implements it; until then it is nil (fail closed: no editor opens).
-    public func redacted(_ raw: String) -> RedactedDraft? { nil }
+    /// Plan G10 (spec §6.7): the text for the redacted editor. Clean text is itself (placeholders: none). Text holding a value
+    /// is `TextGate.redacted` (every pattern and every form of every value as `[redacted NAME]`), then checked: when the result
+    /// still holds a value (split by characters the redactor can't see through), nil, and the editor stays locked. Nil too
+    /// when the values are not read.
+    public func redacted(_ raw: String) -> RedactedDraft? {
+        guard let gate else { return nil }
+        guard holds(raw) else { return RedactedDraft(text: raw, placeholders: RedactedDraft.remaining(in: raw)) }
+        let text = gate.redacted(raw)
+        guard !holds(text) else { return nil }
+        return RedactedDraft(text: text, placeholders: RedactedDraft.remaining(in: text))
+    }
 
     // MARK: Tokens
 
@@ -316,7 +325,8 @@ struct ValuePieces: Sendable {
     }
 }
 
-/// Plan G (spec §6.7): a text opened in a redacted editor. G10 fills this in.
+/// Plan G10 (spec §6.7): a text opened in a redacted editor. The stored value is never in it, and never put back: a save
+/// is refused while any placeholder remains (`remaining(in:)`, `refusal`), including one the owner typed.
 public struct RedactedDraft: Sendable, Equatable {
     /// `gate.redacted(raw)`, checked to hold no value.
     public let text: String
@@ -328,5 +338,10 @@ public struct RedactedDraft: Sendable, Equatable {
         guard let regex = try? NSRegularExpression(pattern: #"\[redacted [^\]]+\]"#) else { return [] }
         let ns = edited as NSString
         return regex.matches(in: edited, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+    }
+
+    /// The refusal while `placeholders` remain (engine words and the placeholders, which carry names, never values).
+    public static func refusal(_ placeholders: [String]) -> String {
+        "Remove or replace \(placeholders.joined(separator: ", ")) before saving: the stored value is never put back."
     }
 }

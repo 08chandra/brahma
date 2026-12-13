@@ -140,6 +140,13 @@ extension AppModel {
         guard let companyId = selectedCompanyId else { errorMessage = "Select a company first"; return nil }
         return await ownerWrite("save the item") { store in
             guard let current = try store.workItem(companyId: companyId, key: key) else { throw WorkError.notFound("no item \(key)") }
+            // Plan G10 (spec §6.7): a locked field (it held a value the redactor couldn't take out) is never written back;
+            // a field that would be written with a `[redacted …]` placeholder left in it is refused, here in the model.
+            let stored = ItemForm(item: current, handles: [:])
+            var form = form
+            for field in form.lockedFields { form[field] = stored[field] }
+            let left = ItemForm.Field.allCases.filter { form[$0] != stored[$0] }.flatMap { RedactedDraft.remaining(in: form[$0]) }
+            if !left.isEmpty { throw WorkError.invalid(RedactedDraft.refusal(left)) }
             // Only what changed goes in, so an untouched check keeps its revision.
             var patch = WorkItemPatch()
             if form.type != current.type.rawValue { patch.type = WorkItemType(form.type) }
