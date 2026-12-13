@@ -80,7 +80,7 @@ struct ComparePicker: View {
     private func menu(_ caption: String, value: String, labels: [String], pick: @escaping (String) -> Void) -> some View {
         Menu {
             ForEach(labels, id: \.self) { label in
-                Button { if label != value { pick(label) } } label: { Text(verbatim: title(label)) }
+                Button { if label != value { pick(label) } } label: { Text(shown: gate.line(title(label))) }
             }
         } label: {
             MonoChip(text: gate.line("\(caption) \(value)"), color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)

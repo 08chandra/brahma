@@ -105,9 +105,9 @@ struct ChangesDiffView: View {
                             .help("Back to the changes board")
                     }
                     if let key = model.selectedKey {
-                        Text(verbatim: key).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).fixedSize()
+                        Text(shown: app.companyGate.line(key)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).fixedSize()
                         if let title = row?.title {
-                            Text(verbatim: "· " + title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
+                            Text(shown: app.companyGate.line("· " + title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
                         }
                     }
                     if showsLive {
@@ -125,7 +125,7 @@ struct ChangesDiffView: View {
                     }
                     stepper
                     if let snapshot = model.snapshot {
-                        Text(verbatim: BoardRows.stats(added: snapshot.added, removed: snapshot.removed, files: snapshot.files.count))
+                        Text(shown: app.companyGate.line(BoardRows.stats(added: snapshot.added, removed: snapshot.removed, files: snapshot.files.count)))
                             .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).fixedSize()
                     }
                     if embedded { updated }
@@ -155,7 +155,7 @@ struct ChangesDiffView: View {
     @ViewBuilder private var updated: some View {
         if let computed = model.snapshot?.computedAt {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Text(verbatim: "updated \(max(0, Int(ctx.date.timeIntervalSince(computed)))) s ago")
+                Text(shown: Shown.engine("updated \(max(0, Int(ctx.date.timeIntervalSince(computed)))) s ago"))
                     .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).fixedSize()
             }
         }
@@ -172,7 +172,7 @@ struct ChangesDiffView: View {
                 .buttonStyle(.brahma)
                 .help("Next change (⌘↓)")
                 .accessibilityLabel("Next change")
-            Text(verbatim: model.stopIndex.map { "\($0 + 1)/\(count)" } ?? "\(count) \(count == 1 ? "CHANGE" : "CHANGES")")
+            Text(shown: model.stopIndex.map { Shown.engine("\($0 + 1)/\(count)") } ?? (count == 1 ? Shown.engine("1 CHANGE") : Shown.engine("\(count) CHANGES")))
                 .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).padding(.leading, 2)
         }
         .disabled(count == 0)
@@ -226,11 +226,11 @@ struct ChangesDiffView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(verbatim: file.status)
+                                Text(shown: app.companyGate.line(file.status))
                                     .font(BrahmaTheme.monoTiny.weight(.bold))
                                     .foregroundStyle(Self.statusColor(file.status))
                                     .frame(width: 10)
-                                Text(verbatim: file.path)
+                                Text(shown: app.companyGate.line(file.path, max: 400))
                                     .font(BrahmaTheme.monoSmall)
                                     .foregroundStyle(BrahmaTheme.text0)
                                     .lineLimit(1)
@@ -240,7 +240,7 @@ struct ChangesDiffView: View {
                                 DiffCounts(added: numbers?.added ?? 0, removed: numbers?.removed ?? 0)
                                 StatBar(added: numbers?.added ?? 0, removed: numbers?.removed ?? 0)
                                 if outdated > 0 {
-                                    Text(verbatim: "\(outdated) OUTDATED")
+                                    Text(shown: Shown.engine("\(outdated) OUTDATED"))
                                         .font(BrahmaTheme.monoTiny)
                                         .foregroundStyle(BrahmaTheme.text2)
                                         .help(shown: outdated == 1 ? .engine("1 comment no longer matches a line") : Shown.engine("\(outdated) comments no longer match a line"))
@@ -248,7 +248,7 @@ struct ChangesDiffView: View {
                             }
                             .padding(.leading, 16)
                             if let summary = file.summary {
-                                Text(verbatim: summary)
+                                Text(shown: app.companyGate.line(summary, max: 400))
                                     .font(BrahmaTheme.monoTiny)
                                     .foregroundStyle(BrahmaTheme.text2)
                                     .lineLimit(1)
@@ -527,10 +527,10 @@ struct DiffPane: View {
                     .foregroundStyle(BrahmaTheme.text2)
                     .frame(width: 10)
                 if let old = file.displayOldPath {
-                    Text(verbatim: old).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                    Text(shown: gate.line(old, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                     Text(verbatim: "→").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                 }
-                Text(verbatim: file.displayPath).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                Text(shown: gate.line(file.displayPath, max: 400)).font(BrahmaTheme.monoSmall.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                 DiffCounts(added: file.added, removed: file.removed)
                 StatBar(added: file.added, removed: file.removed)
                 Spacer(minLength: BrahmaTheme.spaceL)
@@ -551,7 +551,7 @@ struct DiffPane: View {
         let first = hunk.lines.firstIndex { $0.kind != .ctx } ?? 0
         let target = hunk.lines.indices.contains(first)
             ? review.map { ReviewTarget(context: $0, file: f, hunk: h, index: first, side: hunk.lines[first].kind == .del ? "old" : "new") } : nil
-        return HunkHeaderRow(text: DiffAnchoring.headerRange(hunk.header) ?? "@@ -\(hunk.oldStart) +\(hunk.newStart) @@", review: target)
+        return HunkHeaderRow(text: DiffAnchoring.headerRange(hunk.header).map { gate.line($0) } ?? Shown.engine("@@ -\(hunk.oldStart) +\(hunk.newStart) @@"), review: target)
     }
 
     private func foldRow(_ item: DiffRowItem) -> some View {
@@ -716,8 +716,8 @@ struct DiffCounts: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(verbatim: "+\(added)").foregroundStyle(BrahmaTheme.success)
-            Text(verbatim: "\u{2212}\(removed)").foregroundStyle(BrahmaTheme.danger)
+            Text(shown: Shown.engine("+\(added)")).foregroundStyle(BrahmaTheme.success)
+            Text(shown: Shown.engine("\u{2212}\(removed)")).foregroundStyle(BrahmaTheme.danger)
         }
         .font(BrahmaTheme.monoTiny)
     }
@@ -725,14 +725,15 @@ struct DiffCounts: View {
 
 /// A hunk header (numbers only, `accent`), with the gutter "+" on hover when review is on.
 private struct HunkHeaderRow: View {
-    let text: String
+    /// Plan G12a: the hunk's range as its gate drew it.
+    let text: Shown
     let review: ReviewTarget?
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 0) {
             ReviewGutter(review: review, hovered: hovered, comments: [])
-            Text(verbatim: text)
+            Text(shown: text)
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(BrahmaTheme.accent)
                 .padding(.horizontal, BrahmaTheme.spaceS)
@@ -766,7 +767,7 @@ struct DiffLineView: View {
             ReviewGutter(review: review, hovered: hovered, comments: comments)
             if numbers != .new { number(line.oldNo) }
             if numbers != .old { number(line.newNo) }
-            Text(verbatim: sign)
+            Text(shown: sign)
                 .font(BrahmaTheme.mono)
                 .foregroundStyle(signColor)
                 .frame(width: 16)
@@ -799,18 +800,18 @@ struct DiffLineView: View {
     }
 
     private func number(_ n: Int?) -> some View {
-        Text(verbatim: n.map(String.init) ?? "")
+        Text(shown: n.map { Shown.engine("\($0)") } ?? .empty)
             .font(BrahmaTheme.monoSmall)
             .foregroundStyle(BrahmaTheme.text2)
             .frame(width: 40, alignment: .trailing)
             .padding(.trailing, 4)
     }
 
-    private var sign: String {
+    private var sign: Shown {
         switch line.kind {
-        case .add: "+"
-        case .del: "\u{2212}"
-        case .ctx: " "
+        case .add: .engine("+")
+        case .del: .engine("\u{2212}")
+        case .ctx: .engine(" ")
         }
     }
 

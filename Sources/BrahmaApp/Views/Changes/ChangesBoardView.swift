@@ -102,13 +102,13 @@ struct ChangesBoardView: View {
         let numbers = changes.board.first { $0.key == row.key }
         return Button { open(row.key) } label: {
             HStack(spacing: 0) {
-                Text(verbatim: row.key)
+                Text(shown: gate.line(row.key))
                     .font(BrahmaTheme.mono.weight(.medium))
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineLimit(1)
                     .frame(width: Self.columns.key, alignment: .leading)
                 HStack(spacing: BrahmaTheme.spaceXS) {
-                    Text(verbatim: row.title)
+                    Text(shown: gate.line(row.title, max: 400))
                         .font(BrahmaTheme.body)
                         .foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(1)
@@ -120,10 +120,10 @@ struct ChangesBoardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 5) {
                     Circle().fill(RefStyle.tone(row.agentTone)).frame(width: 6, height: 6)
-                    Text(verbatim: row.agent).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
+                    Text(shown: gate.line(row.agent)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.tail)
                 }
                 .frame(width: Self.columns.agent, alignment: .leading)
-                Text(verbatim: numbers.map { "\($0.files)" } ?? "—")
+                Text(shown: numbers.map { Shown.engine("\($0.files)") } ?? .engine("—"))
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text1)
                     .frame(width: Self.columns.files, alignment: .trailing)
@@ -132,7 +132,7 @@ struct ChangesBoardView: View {
                 }
                 .frame(width: Self.columns.counts, alignment: .trailing)
                 // Ticks between board reloads, from the engine's newest edit time.
-                Text(verbatim: Self.edited(numbers?.lastEdit, now: now))
+                Text(shown: gate.line(Self.edited(numbers?.lastEdit, now: now)))
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text2)
                     .lineLimit(1)

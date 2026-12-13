@@ -77,7 +77,7 @@ private struct PermissionsPanel: View {
                 }
                 ForEach(settings.roleProfiles.sorted(by: { $0.key < $1.key }), id: \.key) { role, profile in
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: role).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 140, alignment: .leading)
+                        Text(shown: gate.line(role)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 140, alignment: .leading)
                         StatusChip(label: profile.segmentTitle, color: profile == .full ? BrahmaTheme.danger : BrahmaTheme.ready)
                         Spacer()
                         Button("Remove") { Task { await settings.clearRoleProfile(role) } }.buttonStyle(.brahma)
@@ -86,7 +86,7 @@ private struct PermissionsPanel: View {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Picker("Role", selection: $overrideRole) {
                         Text(verbatim: "Role…").tag("")
-                        ForEach(settings.roles, id: \.self) { Text(verbatim: $0).tag($0) }
+                        ForEach(settings.roles, id: \.self) { Text(shown: gate.line($0)).tag($0) }
                     }
                     .labelsHidden().frame(width: 160)
                     Segmented(options: SettingsModel.profileOrder.map { ($0, $0.segmentTitle) },
@@ -118,14 +118,14 @@ private struct ProfileOption: View {
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: SettingsModel.profileTitle(profile)).font(BrahmaTheme.bodyStrong)
+                        Text(shown: SettingsModel.profileTitle(profile)).font(BrahmaTheme.bodyStrong)
                             .foregroundStyle(profile == .full ? BrahmaTheme.danger : BrahmaTheme.text0)
                         if profile == .sandboxed { StatusChip(label: "Default", color: BrahmaTheme.text2) }
                     }
-                    Text(verbatim: SettingsModel.profileDetail(profile)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
+                    Text(shown: SettingsModel.profileDetail(profile)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                         .fixedSize(horizontal: false, vertical: true)
                     if let caveat = SettingsModel.caveat(for: profile) {
-                        Text(verbatim: caveat).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                        Text(shown: caveat).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -169,7 +169,7 @@ private struct NetworkPanel: View {
                 }
                 ForEach(settings.toolchainPaths, id: \.self) { path in
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: path).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1).truncationMode(.middle)
+                        Text(shown: gate.line(path, max: 400)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button("Remove") { Task { await settings.removeToolchainPath(path) } }.buttonStyle(.brahma)
                     }
@@ -196,7 +196,7 @@ private struct NetworkPanel: View {
                 Task { await settings.removeDomain(domain, web: web) }
             }
             HStack(spacing: BrahmaTheme.spaceS) {
-                TextField("Domain", text: text, prompt: Text(verbatim: web ? "docs.stripe.com or *.example.com" : "api.stripe.com")).brahmaField()
+                TextField("Domain", text: text, prompt: Text(shown: web ? .engine("docs.stripe.com or *.example.com") : .engine("api.stripe.com"))).brahmaField()
                 Button("Add") {
                     let d = text.wrappedValue
                     Task { if await settings.addDomain(d, web: web) { text.wrappedValue = "" } }
@@ -271,11 +271,11 @@ private struct SecretsPanel: View {
                 }
                 ForEach(Array(settings.secrets.enumerated()), id: \.element.id) { index, secret in
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: secret.name).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 220, alignment: .leading)
+                        Text(shown: gate.line(secret.name)).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 220, alignment: .leading)
                         StatusChip(label: secret.isTest ? "Test key" : "Engine-held", color: secret.isTest ? BrahmaTheme.warning : BrahmaTheme.text2)
                             .frame(width: 110, alignment: .leading)
-                        Text(verbatim: stamp(secret.updatedAt)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).frame(width: 130, alignment: .leading)
-                        Text(verbatim: secret.lastUsedAt.map(stamp) ?? "never").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                        Text(shown: stamp(secret.updatedAt)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).frame(width: 130, alignment: .leading)
+                        Text(shown: secret.lastUsedAt.map(stamp) ?? .engine("never")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button("Remove") { confirmRemove = secret.name }.buttonStyle(.brahma).frame(width: 64, alignment: .trailing)
                     }
@@ -300,16 +300,12 @@ private struct SecretsPanel: View {
             Button("Remove", role: .destructive) { Task { await settings.removeSecret(name: name) } }
             Button("Cancel", role: .cancel) {}
         } message: { name in
-            Text(verbatim: "Remove \(name)? The value leaves the vault. Agents that were given it as a test key lose it from their next turn.")
+            Text(shown: gate.line("Remove \(name)? The value leaves the vault. Agents that were given it as a test key lose it from their next turn.", max: 400))
         }
     }
 
-    private func stamp(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = settings.timeZone
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        return f.string(from: date)
+    private func stamp(_ date: Date) -> Shown {
+        Shown.engine("\(date, pattern: "yyyy-MM-dd HH:mm", timeZone: settings.timeZone)")
     }
 }
 
@@ -370,7 +366,7 @@ private struct NotificationsPanel: View {
                 case .ntfy:
                     HStack(spacing: BrahmaTheme.spaceS) {
                         TextField("Topic", text: $topic, prompt: Text(verbatim: "topic")).brahmaField().frame(width: 180)
-                        TextField("Server", text: $server, prompt: Text(verbatim: OwnerPrefs.defaultPushServer)).brahmaField()
+                        TextField("Server", text: $server, prompt: Text(shown: gate.line(OwnerPrefs.defaultPushServer))).brahmaField()
                         SecureField("Token", text: $token, prompt: Text(verbatim: "token (optional)")).brahmaField().frame(width: 160)
                         Button("Save") { let (t, s, k) = (topic, server, token); Task { if await settings.setPushNtfy(topic: t, server: s, token: k) { token = "" } } }
                             .buttonStyle(.brahmaPrimary).disabled(topic.trimmingCharacters(in: .whitespaces).isEmpty)

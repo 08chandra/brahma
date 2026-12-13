@@ -60,7 +60,7 @@ extension ShownRowsTests {
         #expect(EngineLabels.fullAccessLabel.text == "Full access: " + SettingsModel.fullWarning)
         for p in AutonomyPreset.allCases { #expect(p.shownTitle.text == p.title) }
         for p in HostingProviderID.allCases { #expect(p.shownTitle.text == p.title) }
-        for p in PermissionProfile.allCases { #expect("\(p.segmentTitle)" == SettingsModel.profileTitle(p)) }
+        for p in PermissionProfile.allCases { #expect("\(p.segmentTitle)" == SettingsModel.profileTitle(p).text) }
         for d in PushDetail.allCases { #expect("\(d.segmentTitle)" == d.rawValue) }
         for g in GrantScope.allCases { #expect("\(g.segmentTitle)" == g.rawValue) }
         for d in GrantDuration.allCases { #expect("\(d.segmentTitle)" == d.rawValue) }

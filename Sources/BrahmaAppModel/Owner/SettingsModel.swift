@@ -9,7 +9,8 @@ import BrahmaCore
 @MainActor @Observable
 public final class SettingsModel {
     /// Under the Workspace and Full options of the profile chooser (5L-3).
-    public static let workspaceCaveat = "Resource scopes and lab privacy are enforced only by Brahma's tools; an agent's shell can read them."
+    /// Plan G12a: engine text, drawn as `Shown`.
+    public static let workspaceCaveat: Shown = .engine("Resource scopes and lab privacy are enforced only by Brahma's tools; an agent's shell can read them.")
     /// The confirmation shown before Full is applied.
     public static let fullWarning = "Full lets agents do anything your account can, including installing software and reading your files."
 
@@ -69,25 +70,25 @@ public final class SettingsModel {
     public var defaultWebDomains: [String] { (CompanyNetwork.defaultRegistries + CompanyNetwork.defaultDocs).sorted() }
 
     /// The privacy caveat the Workspace and Full options carry; nil for Sandboxed.
-    public static func caveat(for profile: PermissionProfile) -> String? { profile == .sandboxed ? nil : workspaceCaveat }
+    public static func caveat(for profile: PermissionProfile) -> Shown? { profile == .sandboxed ? nil : workspaceCaveat }
     public static func needsConfirmation(_ profile: PermissionProfile) -> Bool { profile == .full }
 
     /// The chooser's order: the default first, the widest last.
     public static let profileOrder: [PermissionProfile] = [.sandboxed, .workspace, .full]
 
-    public static func profileTitle(_ profile: PermissionProfile) -> String {
+    public static func profileTitle(_ profile: PermissionProfile) -> Shown {
         switch profile {
-        case .sandboxed: "Sandboxed"
-        case .workspace: "Workspace"
-        case .full: "Full"
+        case .sandboxed: .engine("Sandboxed")
+        case .workspace: .engine("Workspace")
+        case .full: .engine("Full")
         }
     }
 
-    public static func profileDetail(_ profile: PermissionProfile) -> String {
+    public static func profileDetail(_ profile: PermissionProfile) -> Shown {
         switch profile {
-        case .sandboxed: "Each turn is confined to its own places in the workspace; the network is the allow-list below. The default."
-        case .workspace: "The agent's shell runs anywhere you can; Brahma's tools keep to the workspace."
-        case .full: "WARNING: the whole Mac."
+        case .sandboxed: .engine("Each turn is confined to its own places in the workspace; the network is the allow-list below. The default.")
+        case .workspace: .engine("The agent's shell runs anywhere you can; Brahma's tools keep to the workspace.")
+        case .full: .engine("WARNING: the whole Mac.")
         }
     }
 

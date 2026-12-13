@@ -130,7 +130,7 @@ struct ArtifactPreviewView: View {
             if let notice = model.artifactNotice {
                 WarningChip(label: "ARTIFACT DELETED")
                 if !compact {
-                    Text(verbatim: notice).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                    Text(shown: model.displayGate(for: artifact.companyId).line(notice, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
@@ -208,15 +208,15 @@ struct ArtifactPreviewView: View {
                 Button { model.selectArtifact(a) } label: {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         if a.id == artifact.id { Image(systemName: "checkmark") }
-                        Text(verbatim: a.ref).font(BrahmaTheme.mono) + Text(verbatim: "  " + a.title)
+                        Text(shown: model.displayGate(for: a.companyId).line(a.ref)).font(BrahmaTheme.mono) + Text(shown: model.displayGate(for: a.companyId).line("  " + a.title, max: 400))
                     }
                 }
             }
         } label: {
             HStack(spacing: 6) {
-                Text(verbatim: artifact.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: model.displayGate(for: artifact.companyId).line(artifact.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 if !compact {
-                    Text(verbatim: artifact.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
+                    Text(shown: model.displayGate(for: artifact.companyId).line(artifact.title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(1).truncationMode(.tail).frame(maxWidth: 260, alignment: .leading)
                 }
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(BrahmaTheme.text2)

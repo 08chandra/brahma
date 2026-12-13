@@ -26,8 +26,8 @@ import GRDB
 
     @Test func workspaceProfileShowsPrivacyCaveat() async throws {
         let caveat = "Resource scopes and lab privacy are enforced only by Brahma's tools; an agent's shell can read them."
-        #expect(SettingsModel.caveat(for: .workspace) == caveat)
-        #expect(SettingsModel.caveat(for: .full) == caveat)
+        #expect(SettingsModel.caveat(for: .workspace)?.text == caveat)
+        #expect(SettingsModel.caveat(for: .full)?.text == caveat)
         #expect(SettingsModel.caveat(for: .sandboxed) == nil)
         #expect(SettingsModel.fullWarning == "Full lets agents do anything your account can, including installing software and reading your files.")
         let s = try await World.make()
