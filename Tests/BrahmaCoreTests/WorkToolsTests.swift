@@ -285,9 +285,7 @@ import GRDB
 
     private func landed(_ t: T, _ title: String) throws -> WorkItem {
         let i = try t.store.createWorkItem(companyId: t.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: title))
-        try t.store.writer.write { db in
-            try db.execute(sql: "UPDATE workItem SET status = 'done', mergedCommit = ? WHERE id = ?", arguments: [String(repeating: "b", count: 40), i.id])
-        }
+        try MeasureFixtures.queueLand(t.store, companyId: t.company.id, itemId: i.id)
         return i
     }
 
@@ -320,9 +318,7 @@ import GRDB
                 == "no such work item ACME-99")
         let zeta = try t.store.createCompany(name: "Zeta", goal: "g", workspacesRoot: try tempDir())
         let foreign = try t.store.createWorkItem(companyId: zeta.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Theirs"))
-        try t.store.writer.write { db in
-            try db.execute(sql: "UPDATE workItem SET status = 'done', mergedCommit = ? WHERE id = ?", arguments: [String(repeating: "c", count: 40), foreign.id])
-        }
+        try MeasureFixtures.queueLand(t.store, companyId: zeta.id, itemId: foreign.id)
         #expect(try t.error(t.mgr, "create_work_item", ["type": .string("bug"), "title": .string("x"), "revert_of": .string(foreign.key)])
                 == "no such work item \(foreign.key)")
         #expect(try t.store.workItems(companyId: t.company.id).count == before)

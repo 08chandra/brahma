@@ -43,10 +43,12 @@ enum ReviewMetrics {
         var targetKey: String
         var createdBy: String
         var createdAt: Date
-        /// When the linking item landed (its first landed merge request), nil when it has not landed through the queue.
+        /// When the linking item landed through the merge queue (its first landed merge request), nil when it has not. X6a
+        /// final review MUST 1: `mergedCommit` is not enough, since an approved item with nothing ahead of `main` gets it too.
         var itemLandedAt: Date?
-        /// Whether the linking item has landed (`mergedCommit` set).
-        var itemLanded: Bool
+
+        /// Whether the linking item has landed through the merge queue.
+        var itemLanded: Bool { itemLandedAt != nil }
 
         /// `owner`, `engine` or `agent`.
         var who: String { Self.who(createdBy) }
@@ -60,32 +62,31 @@ enum ReviewMetrics {
             }
         }
 
-        /// When the link counts: an agent's once its item has landed (nil until then), the owner's and the engine's when made.
+        /// When the link counts: an agent's once its item has landed through the queue (nil until then), the owner's and the
+        /// engine's when made.
         var countsAt: Date? {
             guard byAgent else { return createdAt }
-            guard itemLanded else { return nil }
-            return max(createdAt, itemLandedAt ?? createdAt)
+            guard let itemLandedAt else { return nil }
+            return max(createdAt, itemLandedAt)
         }
 
         /// When the revert took effect: the linking item's landing, else the link.
         var revertAt: Date { itemLandedAt ?? createdAt }
     }
 
-    /// The company's links of `kind`, oldest first, the linking item's landing time beside each.
+    /// The company's links of `kind` whose target landed through the merge queue (X6a final review MUST 1), oldest first, the
+    /// linking item's landing time beside each.
     static func links(_ db: Database, companyId: String, kind: ItemLinkKind) throws -> [CountedLink] {
         try Row.fetchAll(db, sql: """
             SELECT l.itemId, i.key AS itemKey, l.targetId, t.key AS targetKey, l.createdBy, l.createdAt,
-                   i.mergedCommit IS NOT NULL AS itemLanded,
-                   (SELECT MIN(COALESCE(b.finishedAt, b.updatedAt)) FROM mergeRequest r JOIN mergeBatch b ON b.id = r.batchId
-                    WHERE r.companyId = l.companyId AND r.itemId = l.itemId AND r.status = 'merged' AND b.companyId = r.companyId
-                      AND b.landCommit IS NOT NULL AND b.step IN ('landed', 'recorded', 'cleaned', 'done')) AS itemLandedAt
+                   \(Store.queueLandedAtSQL(itemId: "l.itemId", companyId: "l.companyId")) AS itemLandedAt
             FROM workItemLink l JOIN workItem i ON i.id = l.itemId JOIN workItem t ON t.id = l.targetId
             WHERE l.companyId = ? AND l.kind = ? AND t.companyId = l.companyId AND i.companyId = l.companyId
+              AND \(Store.queueLandedAtSQL(itemId: "l.targetId", companyId: "l.companyId")) IS NOT NULL
             ORDER BY l.createdAt, l.rowid
             """, arguments: [companyId, kind]).map { row in
             CountedLink(itemId: row["itemId"], itemKey: row["itemKey"], targetId: row["targetId"], targetKey: row["targetKey"],
-                        createdBy: row["createdBy"], createdAt: row["createdAt"], itemLandedAt: row["itemLandedAt"],
-                        itemLanded: row["itemLanded"])
+                        createdBy: row["createdBy"], createdAt: row["createdAt"], itemLandedAt: row["itemLandedAt"])
         }
     }
 

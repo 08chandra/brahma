@@ -168,6 +168,33 @@ final class MeasureFixtures: @unchecked Sendable {
     }
 
     /// A link as `create_work_item`, the owner or the engine made it (`by`: `owner`, `system` or an agent id).
+    /// What `finishMerge(.merged)` writes when nothing of an approved item was ahead of `main` (an empty submit): done, with
+    /// `mergedCommit` set, but no merge request and no batch. Not a landing (X6a final review MUST 1).
+    func completedWithNothingAhead(_ item: Item, at: Date) throws {
+        try exec("UPDATE workItem SET status = 'done', mergedCommit = ?, doneAt = ? WHERE id = ?", [sha(), at, item.id])
+    }
+
+    /// Lands an existing item through the merge queue (a merged request in a done batch) in any store: for tests that make
+    /// items through the store's API and need a landed link target. Ids are random; numbers follow the company's highest.
+    static func queueLand(_ store: Store, companyId: String, itemId: String, at: Date = Date()) throws {
+        try store.writer.write { db in
+            let commit = String(repeating: "e", count: 40), base = String(repeating: "f", count: 40)
+            let requestId = "req-\(UUID().uuidString)", batchId = "batch-\(UUID().uuidString)"
+            let r = (try Int.fetchOne(db, sql: "SELECT MAX(number) FROM mergeRequest WHERE companyId = ?", arguments: [companyId]) ?? 0) + 1
+            let b = (try Int.fetchOne(db, sql: "SELECT MAX(number) FROM mergeBatch WHERE companyId = ?", arguments: [companyId]) ?? 0) + 1
+            try db.execute(sql: """
+                INSERT INTO mergeRequest (id, companyId, itemId, number, status, headCommit, baseCommit, candidateCommit, mergedCommit,
+                batchId, enqueuedAt, startedAt, finishedAt) VALUES (?, ?, ?, ?, 'merged', ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [requestId, companyId, itemId, r, commit, base, commit, commit, batchId, at, at, at])
+            try db.execute(sql: """
+                INSERT INTO mergeBatch (id, companyId, number, base, step, requestIds, candidates, landCommit, landedIds, startedAt, updatedAt, finishedAt)
+                VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [batchId, companyId, b, base, "[\"\(requestId)\"]", "{\"\(requestId)\":\"\(commit)\"}", commit,
+                                 "[\"\(requestId)\"]", at, at, at])
+            try db.execute(sql: "UPDATE workItem SET status = 'done', mergedCommit = ? WHERE id = ?", arguments: [commit, itemId])
+        }
+    }
+
     func link(_ companyId: String, _ item: Item, _ kind: ItemLinkKind, _ target: Item, by: String = "owner", at: Date) throws {
         try exec("INSERT INTO workItemLink (companyId, itemId, kind, targetId, createdBy, createdAt) VALUES (?, ?, ?, ?, ?, ?)",
                  [companyId, item.id, kind.rawValue, target.id, by, at])

@@ -119,7 +119,9 @@ turns, reserve breaches and idle-while-actionable.
   target, and no link may close a cycle of links (of either kind). Links count from the day `vX6a-measure` was applied; a window that starts earlier says `links since <date>`.
   The escape and revert rates divide by items landed in the window **after links began** (earlier ones leave the
   denominator, and the basis says how many) and count only escapes and reverts of those items, so neither passes 100%.
-  An agent's link counts once its own item has landed; a linked revert counts within 14 days of the target's landing, like
+  "Landed" here means landed through the merge queue (a merged request in a batch at a landed step). An item completed
+  with nothing ahead of `main` (an empty submit, approved) gets `mergedCommit` but landed no change: it is no link target,
+  and an agent's link from it never counts. An agent's link counts once its own item has landed; a linked revert counts within 14 days of the target's landing, like
   a detected one. Each counted link names its maker (owner, agent, engine); the owner removes one with `brahma items unlink`.
   Each link and unlink leaves a `linked` / `unlinked` event on the linking item. A linked revert counts only when the
   reverting item landed at or after its target.

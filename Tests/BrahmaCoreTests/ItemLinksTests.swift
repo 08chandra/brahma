@@ -16,12 +16,7 @@ import GRDB
         @discardableResult
         func item(_ c: Company? = nil, _ title: String = "Work", landed: Bool = false) throws -> WorkItem {
             let i = try store.createWorkItem(companyId: (c ?? company).id, by: .owner, draft: WorkItemDraft(type: .task, title: title))
-            if landed {
-                try store.writer.write { db in
-                    try db.execute(sql: "UPDATE workItem SET status = 'done', mergedCommit = ? WHERE id = ?",
-                                   arguments: [String(repeating: "a", count: 40), i.id])
-                }
-            }
+            if landed { try MeasureFixtures.queueLand(store, companyId: (c ?? company).id, itemId: i.id) }
             return try #require(try store.workItem(id: i.id))
         }
         var window: MeasureWindow { MeasureWindow(since: Date(timeIntervalSince1970: 0), until: Date().addingTimeInterval(3600)) }
@@ -158,6 +153,19 @@ import GRDB
         let open = try t.item(), bug = try t.item()
         #expect(throws: WorkError.invalid("\(open.key) has not landed; only landed items can regress or be reverted")) {
             try t.store.linkItem(companyId: t.company.id, itemKey: bug.key, kind: .revertOf, targetKey: open.key, owner: try OwnerPrincipal.mint())
+        }
+    }
+
+    /// X6a final review MUST 1: an item completed with nothing ahead of `main` (`mergedCommit` set, no queue landing) changed
+    /// nothing; it is not a link target.
+    @Test func completedWithNothingAheadIsNotATarget() throws {
+        let t = try T()
+        let empty = try t.item(), bug = try t.item()
+        try t.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET status = 'done', mergedCommit = ? WHERE id = ?", arguments: [String(repeating: "a", count: 40), empty.id])
+        }
+        #expect(throws: WorkError.invalid("\(empty.key) has not landed; only landed items can regress or be reverted")) {
+            try t.store.linkItem(companyId: t.company.id, itemKey: bug.key, kind: .revertOf, targetKey: empty.key, owner: try OwnerPrincipal.mint())
         }
     }
 

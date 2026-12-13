@@ -82,4 +82,39 @@ import GRDB
         let v = try revertRate(f, c)
         #expect(v.numerator == 0, "\(v.detail.map(\.display))")
     }
+
+    /// X6a final review MUST 1: an agent's empty submit, approved, is completed with nothing ahead of `main` (`mergedCommit`
+    /// set, no merge request). That is not a landing: its `revertOf` link waits and never counts, and its `regressionOf` link
+    /// counts no escape.
+    @Test func emptySubmitApprovedWithRevertOfDoesNotCount() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.linksSince(MeasureFixtures.at(daysAgo: 365))
+        let target = try f.item(c)
+        try f.land(c, [target], at: MeasureFixtures.at(daysAgo: 10))
+        let empty = try f.item(c)
+        try f.link(c, empty, .revertOf, target, by: "agent-1", at: MeasureFixtures.at(daysAgo: 9))
+        try f.link(c, empty, .regressionOf, target, by: "agent-1", at: MeasureFixtures.at(daysAgo: 9))
+        try f.completedWithNothingAhead(empty, at: MeasureFixtures.at(daysAgo: 8))
+        let revert = try revertRate(f, c)
+        #expect(revert.numerator == 0, "\(revert.detail.map(\.display))")
+        #expect(revert.basis.contains("agent links count once their item lands (1 waiting)"), "\(revert.basis)")
+        let escape = try escapeRate(f, c)
+        #expect(escape.numerator == 0, "\(escape.detail.map(\.display))")
+        #expect(escape.basis.contains("(1 waiting)"), "\(escape.basis)")
+    }
+
+    /// X6a final review MUST 1: a target completed with nothing ahead of `main` never landed a change, so a link to it (made
+    /// before link targets required a queue landing) counts nothing, even the owner's.
+    @Test func linkToATargetThatNeverLandedThroughTheQueueDoesNotCount() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.linksSince(MeasureFixtures.at(daysAgo: 365))
+        let target = try f.item(c)
+        try f.completedWithNothingAhead(target, at: MeasureFixtures.at(daysAgo: 10))
+        let fix = try f.item(c)
+        try f.link(c, fix, .regressionOf, target, by: "owner", at: MeasureFixtures.at(daysAgo: 9))
+        let catchRate = try f.store.writer.read { db in try ReviewMetrics.reviewCatch(db, companyId: c, window: MeasureFixtures.window) }
+        #expect(catchRate.denominator == 0, "\(catchRate.detail.map(\.display))")
+    }
 }

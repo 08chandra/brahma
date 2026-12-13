@@ -33,10 +33,9 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         }
         do {
             let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
-            try store.writer.write { db in
-                try db.execute(sql: "UPDATE workItem SET status = 'done', mergedCommit = ? WHERE key = 'ACME-1'",
-                               arguments: [String(repeating: "d", count: 40)])
-            }
+            let target = try #require(try store.writer.read { db in try String.fetchOne(db, sql: "SELECT id FROM workItem WHERE key = 'ACME-1'") })
+            let company = try #require(try store.writer.read { db in try String.fetchOne(db, sql: "SELECT companyId FROM workItem WHERE key = 'ACME-1'") })
+            try MeasureFixtures.queueLand(store, companyId: company, itemId: target)
         }
         let ok = try brahma(["items", "link", "Acme", "ACME-2", "regression-of", "acme-1"], home: home)
         #expect(ok.status == 0, "\(ok.stderr)")

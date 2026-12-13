@@ -187,10 +187,28 @@ extension Store {
         return item
     }
 
-    /// A link target: in the company (else not found) and landed (`mergedCommit` set by the merge that landed it).
+    /// SQL for when the item `itemId` (an SQL expression) of company `companyId` (another) first landed through the merge
+    /// queue: its earliest merged request in a batch at a landed step with a land commit; NULL when it never did. X6a final
+    /// review MUST 1: `mergedCommit` alone is not a landing. `finishMerge(.merged)` also sets it when nothing of an approved
+    /// item was ahead of `main` (`completeIfAlreadyInMain`), so an empty submit, approved, would otherwise count as landed.
+    static func queueLandedAtSQL(itemId: String, companyId: String) -> String {
+        """
+        (SELECT MIN(COALESCE(b.finishedAt, b.updatedAt)) FROM mergeRequest r JOIN mergeBatch b ON b.id = r.batchId
+         WHERE r.companyId = \(companyId) AND r.itemId = \(itemId) AND r.status = 'merged' AND b.companyId = r.companyId
+           AND b.landCommit IS NOT NULL AND b.step IN ('landed', 'recorded', 'cleaned', 'done'))
+        """
+    }
+
+    /// When the item first landed through the merge queue, nil when it never did (`queueLandedAtSQL`).
+    static func queueLandedAt(_ db: Database, companyId: String, itemId: String) throws -> Date? {
+        try Date.fetchOne(db, sql: "SELECT \(queueLandedAtSQL(itemId: "?", companyId: "?"))", arguments: [companyId, itemId])
+    }
+
+    /// A link target: in the company (else not found) and landed through the merge queue (`queueLandedAt`; X6a final review
+    /// MUST 1: an item completed with nothing ahead of `main` changed nothing, so nothing of it can regress or be reverted).
     static func linkTarget(_ db: Database, companyId: String, key: String) throws -> WorkItem {
         let target = try linkEnd(db, companyId: companyId, key: key)
-        guard target.mergedCommit != nil else {
+        guard target.mergedCommit != nil, try queueLandedAt(db, companyId: companyId, itemId: target.id) != nil else {
             throw WorkError.invalid("\(target.key) has not landed; only landed items can regress or be reverted")
         }
         return target
