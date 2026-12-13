@@ -87,8 +87,8 @@ struct Composer: View {
                     .foregroundStyle(BrahmaTheme.text2)
                     .accessibilityHidden(true)
             }
-            if let error = chat.sendError {
-                Text(shown: gate.line(error, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+            if let error = chat.shownSendError(gate) {
+                Text(shown: error).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
             }
         }
         .padding(.horizontal, BrahmaTheme.spaceL)

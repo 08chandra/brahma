@@ -12,3 +12,9 @@ extension EntityID: CustomStringConvertible {
     /// Never the raw text.
     public var description: String { "EntityID" }
 }
+
+/// Plan G12b: a choice a view draws and acts on: its id (identity, the action's value) and its text as drawn.
+public struct ShownChoice: Hashable, Sendable, Identifiable {
+    public let id: EntityID
+    public let shown: Shown
+}

@@ -21,8 +21,11 @@ public enum OpenOrigin: Equatable, Sendable, Codable {
 /// multi-ref show answer, the steps it is one of.
 public struct OpenedRef: Equatable, Sendable, Codable {
     public var ref: WorkRef
-    public var title: String
-    public var kindChip: String
+    var title: String
+    var kindChip: String
+    /// Plan G12b: the OPENED chip's label and title as drawn.
+    public func shownChip(_ gate: DisplayGate) -> Shown { gate.line("OPENED · " + kindChip) }
+    public func shownTitle(_ gate: DisplayGate) -> Shown { gate.line(title, max: 400) }
     public var origin: OpenOrigin
     public var steps: [WorkRef]?
     public var stepIndex: Int?

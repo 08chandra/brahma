@@ -25,7 +25,9 @@ public struct SecretsForm: Equatable, Sendable {
     public var isShort: Bool { !value.isEmpty && value.count < Redactor.minLength }
 
     /// The warning for a common short value the owner wants protected, or nil.
-    public var shortWarning: String? { protectShort && isShort ? ShortSecretAdvice.warning(for: value).map { "Careful: \($0), so ordinary text with that word is withheld too." } : nil }
+    /// Plan G12b: the warning as drawn (the advice can quote the value's shape, so it is gated).
+    public func shownShortWarning(_ gate: DisplayGate) -> Shown? { shortWarning.map { gate.line($0, max: 400) } }
+    var shortWarning: String? { protectShort && isShort ? ShortSecretAdvice.warning(for: value).map { "Careful: \($0), so ordinary text with that word is withheld too." } : nil }
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
 

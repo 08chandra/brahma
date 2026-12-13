@@ -39,7 +39,9 @@ public final class ChatModel {
     public private(set) var channel: Channel?
     public private(set) var messages: [ChatMessage] = []
     public private(set) var hasEarlier = false
-    public private(set) var sendError: String?
+    private(set) var sendError: String?
+    /// Plan G12b: the send refusal as drawn.
+    public func shownSendError(_ gate: DisplayGate) -> Shown? { sendError.map { gate.line($0, max: 400) } }
     public var draft = ""
     /// True while a send is in flight; a second Return in that window is ignored instead of posting twice.
     public private(set) var isSending = false

@@ -18,7 +18,7 @@ struct ShowBar: View {
             ShowQueryField(model: model, presentation: .bar)
                 .padding(.horizontal, BrahmaTheme.spaceS)
                 .padding(.vertical, BrahmaTheme.spaceXS)
-            if bar.presentation == .bar, !bar.filterChips.isEmpty {
+            if bar.presentation == .bar, bar.hasFilterChips {
                 ShowFilterChips(model: model).padding(.horizontal, BrahmaTheme.spaceS).padding(.bottom, BrahmaTheme.spaceXS)
             }
             if bar.isOpen, bar.presentation == .bar, ShowResultsList.hasResults(bar) {
@@ -115,14 +115,14 @@ struct ShowFilterChips: View {
 
     var body: some View {
         FlowLayout(spacing: BrahmaTheme.spaceXS) {
-            ForEach(model.showBar.filterChips, id: \.self) { chip in
+            ForEach(model.showBar.shownFilterChips(model.companyGate)) { chip in
                 HStack(spacing: 4) {
-                    Text(shown: model.companyGate.line(chip, max: 400)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text0)
-                    Button { Task { await model.showBar.removeFilterChip(chip) } } label: {
+                    Text(shown: chip.shown).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text0)
+                    Button { Task { await model.showBar.removeFilterChip(chip.id) } } label: {
                         Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Remove ", shown: model.companyGate.line(chip, max: 400))
+                    .accessibilityLabel("Remove ", shown: chip.shown)
                 }
                 .padding(.horizontal, 6)
                 .frame(minHeight: 18)
@@ -141,15 +141,15 @@ struct ShowResultsList: View {
     private var bar: ShowBarModel { model.showBar }
 
     static func hasResults(_ bar: ShowBarModel) -> Bool {
-        !bar.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bar.error != nil
+        !bar.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bar.hasError
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if let error = bar.error {
-                        Text(shown: model.companyGate.line(error, max: 400))
+                    if let error = bar.shownError(model.companyGate) {
+                        Text(shown: error)
                             .font(BrahmaTheme.monoSmall)
                             .foregroundStyle(BrahmaTheme.danger)
                             .padding(BrahmaTheme.spaceS)
@@ -258,8 +258,8 @@ struct OpenedStrip: View {
                         model.sawOpened()
                     } label: {
                         HStack(spacing: 5) {
-                            Text(shown: model.companyGate.line("OPENED · " + opened.kindChip)).font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking)
-                            Text(shown: model.companyGate.line(opened.title, max: 400)).font(BrahmaTheme.monoTiny).lineLimit(1).truncationMode(.middle)
+                            Text(shown: opened.shownChip(model.companyGate)).font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking)
+                            Text(shown: opened.shownTitle(model.companyGate)).font(BrahmaTheme.monoTiny).lineLimit(1).truncationMode(.middle)
                         }
                         .foregroundStyle(BrahmaTheme.accent)
                         .padding(.horizontal, 6)
@@ -277,7 +277,7 @@ struct OpenedStrip: View {
                     }
                 }
                 ForEach(model.waitingChips) { chip in
-                    WaitingChipView(chip: chip) { Task { await model.cancelShowRequest(chip.requestId) } }
+                    WaitingChipView(chip: chip) { Task { await model.cancelShowRequest(chip.id) } }
                 }
                 Spacer(minLength: 0)
             }

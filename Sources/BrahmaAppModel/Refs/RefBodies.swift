@@ -5,7 +5,11 @@ import BrahmaCore
 /// LATEST`, `HIDDEN CHARACTERS`, `UNVERIFIED`. Tones follow the Global Constraints' color tokens (warning `.warn`, LIVE `.busy`,
 /// locked and purged `.idle`).
 public struct RefChip: Equatable, Sendable {
-    public var text: String
+    var text: String
+    /// Plan G12b: the chip as drawn; `isLive` and `isUncommitted` for the Changes header's filtering.
+    public func shownText(_ gate: DisplayGate) -> Shown { gate.line(text) }
+    public var isLive: Bool { text == "LIVE" }
+    public var isUncommitted: Bool { text == "UNCOMMITTED" }
     public var tone: PreviewTone
     public init(text: String, tone: PreviewTone) { self.text = text; self.tone = tone }
 }

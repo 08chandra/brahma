@@ -126,10 +126,16 @@ public final class ShowBarModel {
     public private(set) var askTarget: RoutedTarget = ShowBarBackend.concierge
     /// The Tab cycle: Brahma, then the agents the routing rules name.
     public private(set) var targets: [RoutedTarget] = [ShowBarBackend.concierge]
-    public private(set) var filterChips: [String] = []
+    private(set) var filterChips: [String] = []
+    /// Plan G12b: the filter chips as drawn, each with its id for removal (`removeFilterChip(_:)`).
+    public func shownFilterChips(_ gate: DisplayGate) -> [ShownChoice] { filterChips.map { ShownChoice(id: EntityID($0), shown: gate.line($0, max: 400)) } }
+    public var hasFilterChips: Bool { !filterChips.isEmpty }
     public private(set) var result: ShowResult?
     /// The refusal shown instead of results (the stored values couldn't be read, the engine failed).
-    public private(set) var error: String?
+    private(set) var error: String?
+    /// Plan G12b: the search's refusal as drawn.
+    public func shownError(_ gate: DisplayGate) -> Shown? { error.map { gate.line($0, max: 400) } }
+    public var hasError: Bool { error != nil }
     public private(set) var isOpen = false
     /// `.explain` when opened from "Ask to explain" on a ref (`attachedRef`).
     public var kind: ShowKind = .show
@@ -208,7 +214,10 @@ public final class ShowBarModel {
     }
 
     /// Removes the filter `chip` (`"BY @ENG-3"`, `"THIS WEEK"`, `"BLOCKED"`, `"KIND:COMMIT"`, `"IN #ENG"`) from the query and resolves again.
-    public func removeFilterChip(_ chip: String) async {
+    /// Plan G12b: by the chip's id.
+    public func removeFilterChip(_ id: EntityID) async { await removeFilterChip(id.raw) }
+
+    func removeFilterChip(_ chip: String) async {
         let lower = chip.lowercased()
         var candidates: [String] = []
         if lower.hasPrefix("by @") {

@@ -128,11 +128,11 @@ public struct LaunchOptions: Equatable, Sendable {
     public var smokeCloseWindow = false
     /// `--smoke-release=<path>`: the smoke hold ends as soon as this file exists (the script creates it once it has seen
     /// what it waits for); `smokeHold` is then only the upper bound.
-    public var smokeRelease: String?
-    public var snapshotPath: String?
+    public var smokeRelease: String? // not drawn: a launch flag (a file path the smoke script watches)
+    public var snapshotPath: String? // not drawn: a launch flag (where a snapshot is written)
     public var select: SelectTarget?
     /// Company name to select first (snapshots of the work screens use the seeded Initech).
-    public var company: String?
+    public var company: String? // not drawn: a launch flag (the company to select)
     /// `--map-demo`: install the synthetic map company.
     public var mapDemo = false
     /// `--map-demo-agents=<n>`, clamped to `OrgGenerator.range`.

@@ -285,6 +285,11 @@ public struct DisplayGate: Sendable, Equatable {
         return texts.map { Shown(text: InvisibleMarkers.marked($0), isWithheld: false) }
     }
 
+    /// Plan G12b: a highlighted line's spans (`runs` of their texts).
+    public func runs(_ spans: [CodeSpan]) -> [Shown]? { runs(spans.map(\.text)) }
+    /// Plan G12b: a parsed terminal line's spans.
+    public func runs(_ spans: [AnsiSpan]) -> [Shown]? { runs(spans.map(\.text)) }
+
     // MARK: Tokens
 
     private static let tokenLock = NSLock()

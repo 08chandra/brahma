@@ -35,7 +35,9 @@ public struct RefRevisionChoice: Equatable, Sendable, Identifiable {
 /// A MergeRow chip on an item's diff: the item's check (`CHECK PASSED`), its merge request's status (`M-3 · QUEUED`) and where it
 /// stands (`2nd in queue`, `conflicts in a.swift`), in the merge queue's tones.
 public struct RefMergeChip: Equatable, Sendable {
-    public var text: String
+    var text: String
+    /// Plan G12b: the chip as drawn (upper case, cased before the gate).
+    public func shownText(_ gate: DisplayGate) -> Shown { gate.line(text.uppercased()) }
     public var tone: MergeTone
     public init(text: String, tone: MergeTone) { self.text = text; self.tone = tone }
 }

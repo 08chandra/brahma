@@ -121,7 +121,7 @@ struct AnsiLinesView: View {
     /// Plan G12a: the line's text gated whole (`DisplayGate.runs`); a line holding a value is drawn withheld.
     static func line(_ spans: [AnsiSpan], gate: DisplayGate) -> Text {
         guard !spans.isEmpty else { return Text(shown: .engine(" ")) }
-        guard let runs = gate.runs(spans.map(\.text)) else { return Text(shown: .withheldLine).foregroundColor(BrahmaTheme.text2) }
+        guard let runs = gate.runs(spans) else { return Text(shown: .withheldLine).foregroundColor(BrahmaTheme.text2) }
         return zip(spans, runs).reduce(Text(shown: .empty)) { acc, pair in
             var t = Text(shown: pair.1).foregroundColor(color(pair.0.color))
             if pair.0.bold { t = t.bold() }

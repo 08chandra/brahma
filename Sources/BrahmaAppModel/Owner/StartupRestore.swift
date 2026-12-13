@@ -4,7 +4,7 @@ import BrahmaCore
 public enum StartupRestoreError: Error, Equatable, CustomStringConvertible {
     /// No snapshot passes its integrity check.
     case noSnapshot
-    public var description: String { "No snapshot passes its integrity check." }
+    public var description: String { "No snapshot passes its integrity check." } // not drawn: CustomStringConvertible for logs
 }
 
 /// Fix round 1 (I-3; Ruling FW-29b follow-up (b)): the app's start-up error restore — the newest snapshot that passes its

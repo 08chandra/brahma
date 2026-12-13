@@ -573,7 +573,7 @@ struct RefMergeChipsRow: View {
         HStack(spacing: BrahmaTheme.spaceS) {
             CapsLabel("Merge")
             ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
-                StatusChip(label: gate.line(chip.text.uppercased()), color: MergeQueueView.toneColor(chip.tone), pulse: chip.tone == .running)
+                StatusChip(label: chip.shownText(gate), color: MergeQueueView.toneColor(chip.tone), pulse: chip.tone == .running)
             }
             Spacer(minLength: 0)
         }

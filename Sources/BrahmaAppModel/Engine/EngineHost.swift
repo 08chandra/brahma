@@ -19,8 +19,8 @@ public enum EngineStatus: Equatable, Sendable {
 }
 
 public struct EngineTools: Equatable, Sendable {
-    public var claudePath: String
-    public var mcpExecutable: String
+    public var claudePath: String // not drawn: the engine tool the host launches
+    public var mcpExecutable: String // not drawn: the engine tool the host launches
 
     public init(claudePath: String, mcpExecutable: String) {
         self.claudePath = claudePath

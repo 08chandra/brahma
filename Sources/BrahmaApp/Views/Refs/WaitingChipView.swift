@@ -12,7 +12,7 @@ struct WaitingChipView: View {
     var body: some View {
         HStack(spacing: 5) {
             ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
-            Text(shown: gate.line(chip.text, max: 400))
+            Text(shown: chip.shownText(gate))
                 .font(BrahmaTheme.monoTiny)
                 .foregroundStyle(BrahmaTheme.text1)
                 .lineLimit(1)

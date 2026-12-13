@@ -413,7 +413,8 @@ private struct CSVFileView: View {
     }
 
     private func grid(_ table: CSVTable) -> some View {
-        let columns = max(table.header.count, table.rows.map(\.count).max() ?? 0)
+        let columns = max(table.headerCount, table.rows.map(\.count).max() ?? 0)
+        let header = table.shownHeader(gate)
         return VStack(spacing: 0) {
             if columns == 0 {
                 MonoEmptyState("EMPTY TABLE")
@@ -439,7 +440,7 @@ private struct CSVFileView: View {
                         } header: {
                             HStack(spacing: 0) {
                                 ForEach(0..<columns, id: \.self) { c in
-                                    ColumnHeader(c < table.header.count ? gate.show(table.header[c], multiline: false) : .empty)
+                                    ColumnHeader(c < header.count ? header[c] : .empty)
                                         .frame(width: Self.cellWidth, alignment: .leading)
                                         .padding(.trailing, BrahmaTheme.spaceS)
                                 }

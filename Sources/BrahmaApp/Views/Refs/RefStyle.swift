@@ -36,7 +36,7 @@ enum RefStyle {
     /// empty line keeps its height.
     static func text(_ spans: [CodeSpan], gate: DisplayGate, plain: Color? = nil) -> Text {
         guard !spans.isEmpty else { return Text(shown: .engine(" ")) }
-        guard let runs = gate.runs(spans.map(\.text)) else { return Text(shown: .withheldLine).foregroundStyle(BrahmaTheme.text2) }
+        guard let runs = gate.runs(spans) else { return Text(shown: .withheldLine).foregroundStyle(BrahmaTheme.text2) }
         return zip(spans, runs).reduce(Text(shown: .empty)) { acc, pair in
             acc + Text(shown: pair.1).foregroundStyle(pair.0.hidden ? BrahmaTheme.warning : (plain ?? token(pair.0.kind)))
         }
@@ -70,7 +70,7 @@ struct RefChipView: View {
         let color = RefStyle.tone(chip.tone)
         HStack(spacing: 5) {
             dot(color)
-            Text(shown: gate.line(chip.text))
+            Text(shown: chip.shownText(gate))
                 .font(BrahmaTheme.label)
                 .tracking(BrahmaTheme.labelTracking)
                 .foregroundStyle(color)

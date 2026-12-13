@@ -48,8 +48,8 @@ struct SecretSheet: View {
                 .toggleStyle(.switch)
                 .tint(BrahmaTheme.accent)
                 .controlSize(.small)
-                GatedText(form.shortWarning.map { gate.line($0, max: 400) } ?? gate.line(SecretsForm.shortValueCaption, max: 400))
-                    .font(BrahmaTheme.monoSmall).foregroundStyle(form.shortWarning == nil ? BrahmaTheme.text2 : BrahmaTheme.danger)
+                GatedText(form.shownShortWarning(gate) ?? gate.line(SecretsForm.shortValueCaption, max: 400))
+                    .font(BrahmaTheme.monoSmall).foregroundStyle(form.shownShortWarning(gate) == nil ? BrahmaTheme.text2 : BrahmaTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let problem {

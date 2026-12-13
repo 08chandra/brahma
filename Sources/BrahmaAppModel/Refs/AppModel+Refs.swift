@@ -412,7 +412,10 @@ extension AppModel {
     }
 
     /// The owner cancels an open request from its waiting chip.
-    public func cancelShowRequest(_ id: String) async {
+    /// Plan G12b: by the waiting chip's id.
+    public func cancelShowRequest(_ id: EntityID) async { await cancelShowRequest(id.raw) }
+
+    func cancelShowRequest(_ id: String) async {
         guard let companyId = selectedCompanyId else { return }
         let now = clock()
         _ = await ownerAct("cancel the request") { store, owner in try store.cancelShowRequest(companyId: companyId, id: id, now: now, owner: owner) }

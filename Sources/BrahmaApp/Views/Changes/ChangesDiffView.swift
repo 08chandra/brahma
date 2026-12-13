@@ -84,8 +84,8 @@ struct ChangesDiffView: View {
     /// LIVE and UNCOMMITTED become the one pulsing `LIVE · UNCOMMITTED` chip; CHANGED SINCE SHOWN when set.
     private var chips: [RefChip] {
         var out = embedded ? [] : model.chips
-        if !verified { out.removeAll { $0.text == "LIVE" } }
-        if showsLive { out.removeAll { $0.text == "LIVE" || $0.text == "UNCOMMITTED" } }
+        if !verified { out.removeAll { $0.isLive } }
+        if showsLive { out.removeAll { $0.isLive || $0.isUncommitted } }
         if model.changedSinceShown { out.append(RefChip(text: "CHANGED SINCE SHOWN", tone: .warn)) }
         return out
     }

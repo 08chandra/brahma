@@ -15,9 +15,11 @@ public enum AutoOpenDecision: Equatable, Sendable {
 
 /// The owner's waiting chip for an open request (`AppModel.waitingChips`).
 public struct WaitingChip: Equatable, Sendable, Identifiable {
-    public var text: String
-    public var requestId: String
-    public var id: String { requestId }
+    var text: String
+    var requestId: String
+    public var id: EntityID { EntityID(requestId) }
+    /// Plan G12b: the chip as drawn.
+    public func shownText(_ gate: DisplayGate) -> Shown { gate.line(text, max: 400) }
 
     public init(text: String, requestId: String) { self.text = text; self.requestId = requestId }
 }

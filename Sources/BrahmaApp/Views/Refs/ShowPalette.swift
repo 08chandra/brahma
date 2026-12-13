@@ -20,7 +20,7 @@ struct ShowPalette: View {
             VStack(spacing: 0) {
                 ShowQueryField(model: model, presentation: .overlay, takesFocus: true)
                     .padding(BrahmaTheme.spaceS)
-                if !bar.filterChips.isEmpty {
+                if bar.hasFilterChips {
                     ShowFilterChips(model: model)
                         .padding(.horizontal, BrahmaTheme.spaceS)
                         .padding(.bottom, BrahmaTheme.spaceS)

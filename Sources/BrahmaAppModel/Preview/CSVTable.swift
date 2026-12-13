@@ -7,7 +7,10 @@ import Foundation
 /// long quoted cell still closes and the records after it still parse); only the appending of text stops. `truncated`
 /// says something was left out (rows, columns, the tail of a cell or of a line).
 public struct CSVTable: Equatable, Sendable {
-    public var header: [String]
+    var header: [String]
+    /// Plan G12b: the header's width, and its cells as drawn.
+    public var headerCount: Int { header.count }
+    public func shownHeader(_ gate: DisplayGate) -> [Shown] { header.map { gate.show($0, multiline: false) } }
     public var rows: [[String]]
     public var truncated: Bool
 
