@@ -645,7 +645,11 @@ snapshot; `AppDelegate.swift:133` and `StopCommand.swift:19` already handle `.ne
 `StoreError.newerSchema(unknown:)` (and `.migrationPending(count:)`) to `failed("database is newer than this engine
 (build X)")`. `ServiceUpgradeTests.olderEngineRefusesNewerSchema` asserts that mapping only.
 
-### Step 2 — `claude -p` under launchd: **OWNER SPIKE: pending**
+### Step 2 — `claude -p` under launchd: **DONE 2026-12-13 (controller, owner-delegated)**
+
+Result: with bare `claude`, exit 127 `command not found` (login zsh under launchd lacks `~/.local/bin`). With the absolute path `/Users/chandra/.local/bin/claude`: exit 0, `"result":"ok"`, `is_error:false`, no login prompt or dialog. Auth works under launchd. **Consequence:** Tasks 15/17 resolve `claude` to an absolute path (ToolPaths) at install time and never rely on PATH in the LaunchAgent; doctor reports a missing path.
+
+(Original procedure kept below.)
 
 Not run: it spends the owner's Claude account, registers a launchd job in the owner's GUI session and must be watched.
 The owner runs, in Terminal (not inside an agent turn):
