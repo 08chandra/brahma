@@ -11,8 +11,21 @@ public final class HelperPool: @unchecked Sendable {
     let maxWait: Duration
     private let lock = NSLock()
     private var running = 0
-    private var waiters: [(id: UInt64, resume: CheckedContinuation<Granted, Never>)] = []
+    private var waiters: [(id: UInt64, resume: @Sendable (Granted) -> Void)] = []
     private var nextId: UInt64 = 0
+    /// Tests only: runs on the waiting thread right after `acquireBlocking`'s look at the pool, before it waits (S10 fix
+    /// round 1, MUST 2: a slot released there must reach this waiter).
+    var afterFirstLook: (@Sendable () -> Void)? {
+        get { lock.withLock { hook } }
+        set { lock.withLock { hook = newValue } }
+    }
+    private var hook: (@Sendable () -> Void)?
+    /// Tests only: runs in `release` after it took a waiter off the line, before it hands it the slot.
+    var afterDequeue: (@Sendable () -> Void)? {
+        get { lock.withLock { dequeueHook } }
+        set { lock.withLock { dequeueHook = newValue } }
+    }
+    private var dequeueHook: (@Sendable () -> Void)?
 
     enum Granted: Sendable { case slot, timedOut, cancelled }
 
@@ -39,7 +52,7 @@ public final class HelperPool: @unchecked Sendable {
                 let now: Granted? = lock.withLock {
                     if Task.isCancelled { return .cancelled }
                     if running < capacity, waiters.isEmpty { running += 1; return .slot }
-                    waiters.append((id, continuation))
+                    waiters.append((id, { continuation.resume(returning: $0) }))
                     return nil
                 }
                 if let now { continuation.resume(returning: now); return }
@@ -59,22 +72,69 @@ public final class HelperPool: @unchecked Sendable {
         }
     }
 
+    /// `acquire` for a synchronous caller (Plan S Task S10, `HelperClient.runBlocking`): this thread waits in the same line,
+    /// at most `maxWait` (then `.busy`). It never needs the cooperative pool.
+    public func acquireBlocking() throws(HelperError) {
+        // One look, under one lock (S10 fix round 1, MUST 2): a free slot is taken now, otherwise this waiter joins the line
+        // in the same critical section, so a `release` from here on hands it the slot (never one released into an empty line
+        // while this thread was between two looks).
+        let box = PoolGrant()
+        let id: UInt64? = lock.withLock {
+            if running < capacity, waiters.isEmpty { running += 1; return nil }
+            nextId += 1
+            let id = nextId
+            waiters.append((id, { box.set($0) }))
+            return id
+        }
+        guard let id else { return }
+        afterFirstLook?()
+        if !box.wait(timeout: maxWait), !leave(id, as: .timedOut) {
+            // S10 fix round 2: `release` took this waiter off the line just as its time ran out, and is handing it the slot:
+            // it takes that slot (never one granted to nobody, which would leak).
+            box.waitForGrant()
+        }
+        switch box.value {
+        case .slot: return
+        case .timedOut, .none: throw .busy
+        case .cancelled: throw .unavailable("the call was cancelled while it waited for a helper slot")
+        }
+    }
+
     /// Gives a slot back: to the first waiter in line, if any.
     public func release() {
-        let next: CheckedContinuation<Granted, Never>? = lock.withLock {
+        let next: (@Sendable (Granted) -> Void)? = lock.withLock {
             if !waiters.isEmpty { return waiters.removeFirst().resume }
             running = max(0, running - 1)
             return nil
         }
-        next?.resume(returning: .slot)
+        if next != nil { afterDequeue?() }
+        next?(.slot)
     }
 
-    /// A waiter leaves the line (timed out or cancelled), unless it was served already.
-    private func leave(_ id: UInt64, as outcome: Granted) {
-        let waiter: CheckedContinuation<Granted, Never>? = lock.withLock {
+    /// A waiter leaves the line (timed out or cancelled), unless it was served already; false when it was (its grant, a
+    /// slot, is on its way).
+    @discardableResult
+    private func leave(_ id: UInt64, as outcome: Granted) -> Bool {
+        let waiter: (@Sendable (Granted) -> Void)? = lock.withLock {
             guard let i = waiters.firstIndex(where: { $0.id == id }) else { return nil }
             return waiters.remove(at: i).resume
         }
-        waiter?.resume(returning: outcome)
+        waiter?(outcome)
+        return waiter != nil
     }
+}
+
+/// `acquireBlocking`'s grant: set once, by `release` or `leave`.
+final class PoolGrant: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
+    private var granted: HelperPool.Granted?
+    func set(_ g: HelperPool.Granted) {
+        let first: Bool = lock.withLock { if granted == nil { granted = g; return true }; return false }
+        if first { done.signal() }
+    }
+    func wait(timeout: Duration) -> Bool { done.wait(timeout: .now() + Spawn.seconds(timeout)) == .success }
+    /// Waits for a grant that is on its way (`release` took the waiter off the line).
+    func waitForGrant() { done.wait() }
+    var value: HelperPool.Granted? { lock.withLock { granted } }
 }

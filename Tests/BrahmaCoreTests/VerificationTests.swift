@@ -674,7 +674,10 @@ import GRDB
         let v = try V()
         let i = try v.item()
         let wt = try v.claim(i, v.eng)
-        for n in 0..<2001 { try v.write("gen/f\(n).txt", "\(n)", in: wt) }
+        // The helper commits at most 2000 changed paths at once (S10b, spec §6.4.4); the agent's own commit carries the rest.
+        for n in 0..<1500 { try v.write("gen/f\(n).txt", "\(n)", in: wt) }
+        _ = try GitFixture.plainGit(["add", "-A"], in: wt); _ = try GitFixture.plainGit(["commit", "-qm", "agent's own"], in: wt)
+        for n in 1500..<2001 { try v.write("gen/f\(n).txt", "\(n)", in: wt) }
         try v.submit(i, v.eng)
         #expect(try v.fresh(i).reviewFlags == ["change list too long to inspect (more than 2000 files)"])
     }

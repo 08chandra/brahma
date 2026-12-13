@@ -98,7 +98,14 @@ enum SafetyLint {
                                         "Sources/BrahmaCore/Release/DevReleaseScenario.swift"]
             // S9 fix round 1 (Ruling S9-R4): every scanned source, the app and helper modules included.
             case .companyWorkspace: return SafetyLint.scanned.map { $0 + "/" } + Self.appAndHelpers.map { $0 + "/" }
-            case .descriptor, .fileAPI, .dirWalk, .turnScope:
+            // S10: live worktree reads are the helper's; `Changes/` holds no descriptor, file API or walk, and the walker
+            // (`Refs/WorktreeListing.swift`) is gone. `Refs/` keeps its committed-object and `SafeFS` reads until S11/S12
+            // (`dirWalk` there: only `Purge`'s), so its counts are baseline-bounded (lowered here).
+            case .descriptor, .fileAPI: return ["Sources/BrahmaCore/Changes/", "Sources/BrahmaCore/Refs/WorktreeDiffs.swift"]
+            case .dirWalk: return ["Sources/BrahmaCore/Changes/", "Sources/BrahmaCore/Refs/WorktreeDiffs.swift",
+                                   "Sources/BrahmaCore/Refs/SafeGit.swift", "Sources/BrahmaCore/Refs/RefResolver.swift",
+                                   "Sources/BrahmaCore/Refs/OpenRef.swift"]
+            case .turnScope:
                 return []
             }
         }

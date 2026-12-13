@@ -198,18 +198,8 @@ enum EmbeddedContent {
         return max(0, min(budget.bytes, max(minOutput, overflow ? Int.max : ratio)))
     }
 
-    static let crcTable: [UInt32] = (0..<256).map { n in
-        var c = UInt32(n)
-        for _ in 0..<8 { c = c & 1 != 0 ? 0xEDB8_8320 ^ (c >> 1) : c >> 1 }
-        return c
-    }
-
     /// CRC-32 (ISO 3309, as PNG and zip use it).
-    static func crc32(_ bytes: ArraySlice<UInt8>) -> UInt32 {
-        var c: UInt32 = 0xFFFF_FFFF
-        for byte in bytes { c = crcTable[Int((c ^ UInt32(byte)) & 0xFF)] ^ (c >> 8) }
-        return c ^ 0xFFFF_FFFF
-    }
+    static func crc32(_ bytes: ArraySlice<UInt8>) -> UInt32 { ZipCRC.of(bytes) }
 
     // MARK: Inflate
 

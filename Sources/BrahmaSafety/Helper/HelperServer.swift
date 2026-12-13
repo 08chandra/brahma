@@ -88,7 +88,41 @@ public enum HelperServer {
             }
             let (result, files) = HTTPSProbeOp.run(request.args, callDir: request.callDir, runner: curl)
             return respond(result, files: files)
-        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .stageCopy, .extractText:
+        case .worktreeDiff:
+            let request: HelperRequest<WorktreeDiffArgs>
+            do { request = try JSONDecoder().decode(HelperRequest<WorktreeDiffArgs>.self, from: input) } catch {
+                return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
+            }
+            guard let named = request.git else { return refusal(HelperRefusal.badGit, "a worktreeDiff request names no git") }
+            guard case .allow(let git, _) = acceptGit(named) else { return refusal(HelperRefusal.badGit, "the request's git is not the engine's") }
+            let (result, files) = WorktreeDiffOp.run(request.args, git: git, callDir: request.callDir)
+            return respond(result, files: files)
+        case .worktreeStatus:
+            let request: HelperRequest<WorktreeStatusArgs>
+            do { request = try JSONDecoder().decode(HelperRequest<WorktreeStatusArgs>.self, from: input) } catch {
+                return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
+            }
+            guard let named = request.git else { return refusal(HelperRefusal.badGit, "a worktreeStatus request names no git") }
+            guard case .allow(let git, _) = acceptGit(named) else { return refusal(HelperRefusal.badGit, "the request's git is not the engine's") }
+            let (result, files) = WorktreeStatusOp.run(request.args, git: git, callDir: request.callDir)
+            return respond(result, files: files)
+        case .extractText:
+            let request: HelperRequest<ExtractTextArgs>
+            do { request = try JSONDecoder().decode(HelperRequest<ExtractTextArgs>.self, from: input) } catch {
+                return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
+            }
+            let (result, files) = ExtractTextOp.run(request.args, callDir: request.callDir)
+            return respond(result, files: files)
+        case .worktreeCommit:
+            let request: HelperRequest<WorktreeCommitArgs>
+            do { request = try JSONDecoder().decode(HelperRequest<WorktreeCommitArgs>.self, from: input) } catch {
+                return refusal(HelperRefusal.badRequest, HelperStrict.oneLine("\(error)"))
+            }
+            guard let named = request.git else { return refusal(HelperRefusal.badGit, "a worktreeCommit request names no git") }
+            guard case .allow(let git, _) = acceptGit(named) else { return refusal(HelperRefusal.badGit, "the request's git is not the engine's") }
+            let (result, files) = WorktreeCommitOp.run(request.args, git: git, callDir: request.callDir)
+            return respond(result, files: files)
+        case .stageCopy:
             return refusal(HelperRefusal.notImplemented, "\(op.rawValue) is not implemented by this helper yet")
         }
     }
@@ -121,10 +155,11 @@ public enum HelperServer {
         candidates.contains(git) ? .allow(git, because: "the engine's git") : .deny("\(HelperStrict.oneLine(git, max: 120)) is not the engine's git")
     }
 
-    /// Inside the helper (S10, S10b): `git` re-validated by `ToolPaths.installFromEngine` (absolute, owner and mode, a safe
-    /// directory, not the shim, 2.43 or newer), then accepted only as the one candidate that leaves.
+    /// Inside the helper (S10, S10b): `git` re-validated by `ToolPaths.validateEngineGit` (absolute, owner and mode, a safe
+    /// directory, not the shim, 2.43 or newer), then accepted only as the one candidate that leaves. S10: validated, not
+    /// installed, so an in-process call (tests) never changes the caller's own tools.
     public static func acceptGit(_ git: String) -> Decision<String> {
-        acceptGit(git, candidates: ToolPaths.gitCandidates(of: ToolPaths.installFromEngine(git: git, forbiddenRoots: [])))
+        acceptGit(git, candidates: ToolPaths.gitCandidates(of: ToolPaths.validateEngineGit(git, forbiddenRoots: [])))
     }
 
     // MARK: Responses

@@ -56,6 +56,36 @@ public enum HelperLimits {
         public static let headerValueBytes = 1024
     }
 
+    /// `worktreeDiff` (Plan S Task S10, spec §6.4.4): at most 2000 changed paths (C1a's `maxDiffFiles`), 100 000 untracked
+    /// entries considered, a patch of 5000 lines, 8 MiB of any git output, an index of 64 MiB, 200 MiB of changed files'
+    /// bytes (C1a's `maxDiffBytes`); FSIZE 64 MiB (`forOp`). A changed path is at most 4096 bytes; the literal pathspecs of a
+    /// patch that leaves files out (C5b) at most 200 000 bytes (else the whole patch is taken).
+    public enum WorktreeDiff {
+        public static let maxFiles = 2000
+        public static let maxUntracked = 100_000
+        public static let maxPatchLines = 5000
+        public static let maxOutputBytes = 8 << 20
+        public static let maxIndexBytes = 64 << 20
+        public static let maxChangedBytes = 200 << 20
+        public static let pathBytes = 4096
+        public static let maxPathspecBytes = 200_000
+    }
+
+    /// `worktreeStatus` (Plan S Task S10, spec §6.4.4): each git output at most 1 MiB (past it: dirty).
+    public enum WorktreeStatus {
+        public static let maxOutputBytes = 1 << 20
+    }
+
+    /// `worktreeCommit` (Plan S Task S10b, spec §6.4.4): ≤ 2000 changed paths, ≤ 200 MiB of changed bytes, 3a's 1000 paths
+    /// left out (`maxUnsafeAdds`), a pack ≤ 256 MiB, 8 MiB of any listing.
+    public enum WorktreeCommit {
+        public static let maxPaths = 2000
+        public static let maxChangedBytes = 200 << 20
+        public static let maxRefusals = 1000
+        public static let maxPackBytes = 256 << 20
+        public static let maxListingBytes = 8 << 20
+    }
+
     /// The limits of `op` (spec §6.4.4's time column). S8 owns `selftest`'s; the rest are the spec's values, which the task
     /// implementing each op (S9–S12, S9b, S10b) re-pins with its caps.
     public static func forOp(_ op: HelperOp) -> Op {
@@ -82,4 +112,11 @@ public enum HelperBudgets {
     public static let selftestPeakRSS = 64 << 20
     /// `loopbackHTTP`'s overhead beyond the server's own time, per call, p95 (Plan S Task S9; spec §9.2: ≤ 60 ms).
     public static let loopbackHTTPOverhead: Duration = .milliseconds(60)
+    /// `worktreeDiff` of a 10 000-file worktree with a few changes, and of a 1 000-file one; `worktreeStatus` of 10 000 files
+    /// (Plan S Task S10; spec §9.2: ≤ 400 ms, ≤ 120 ms, ≤ 150 ms p95).
+    public static let worktreeDiff10k: Duration = .milliseconds(400)
+    public static let worktreeDiff1k: Duration = .milliseconds(120)
+    public static let worktreeStatus10k: Duration = .milliseconds(150)
+    /// `worktreeCommit` of a 10 000-file worktree with a few changes, p95 (Plan S Task S10b; spec §9.2: ≤ 600 ms).
+    public static let worktreeCommit10k: Duration = .milliseconds(600)
 }

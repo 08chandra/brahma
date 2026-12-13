@@ -25,7 +25,8 @@ import Glibc
     }
 
     /// The git an in-process transport says the engine resolved, and the only candidate the clients below accept (M5).
-    static let engineGit = "/opt/brahma-test/bin/git"
+    /// S10: a real git (the client resolves it as the one program a worktree op may start).
+    static var engineGit: String { WorktreeTestHelper.engineGit }
 
     /// A client over `transport` that accepts exactly `engineGit` as the engine's git.
     static func client(_ transport: any HelperTransport, home: URL, pool: HelperPool = HelperPool(),
@@ -429,6 +430,44 @@ import Glibc
         #expect(pool.inUse == 0, "the refused call kept its slot")
     }
 
+    /// S10 fix round 1 (MUST 2): a slot released while a blocking waiter joins the line reaches that waiter; it never waits
+    /// out `maxWait` (and is refused `.busy`) for a slot that is already free.
+    @Test func blockingWaiterGetsASlotReleasedAsItJoins() throws {
+        let pool = HelperPool(capacity: 1, maxWait: .seconds(3))
+        try pool.acquireBlocking()
+        pool.afterFirstLook = { [unowned pool] in pool.release() }
+        defer { pool.afterFirstLook = nil }
+        let start = AwakeTime.uptime()
+        try pool.acquireBlocking()
+        #expect(AwakeTime.uptime() - start < 2, "the waiter waited out its time for a free slot")
+        #expect(pool.inUse == 1)
+        pool.release()
+        #expect(pool.inUse == 0)
+    }
+
+    /// S10 fix round 2 (minor): a blocking waiter whose time runs out just as `release` has taken it off the line (but not yet
+    /// handed it the slot) takes the slot it was given: the slot never leaks (`inUse` back to 0 once it is released).
+    @Test func blockingWaiterTimedOutAsItIsServedLeaksNoSlot() throws {
+        let pool = HelperPool(capacity: 1, maxWait: .milliseconds(100))
+        try pool.acquireBlocking()
+        let joined = DispatchSemaphore(value: 0)
+        pool.afterFirstLook = { joined.signal() }
+        // `release` takes the waiter off the line, then is slow to hand it the slot: the waiter's time runs out meanwhile.
+        pool.afterDequeue = { usleep(400_000) }
+        defer { pool.afterFirstLook = nil; pool.afterDequeue = nil }
+        let outcome = Flag()
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {   // scope-escape: waits on the pool, no scratch dirs
+            do { try pool.acquireBlocking(); outcome.set(true) } catch { outcome.set(false) }
+            done.signal()
+        }
+        joined.wait()
+        pool.release()
+        done.wait()
+        if outcome.value { pool.release() }
+        #expect(pool.inUse == 0, "a slot was granted to a waiter that had given up")
+    }
+
     final class Flag: @unchecked Sendable {
         private let lock = NSLock()
         private var on = false
@@ -478,6 +517,14 @@ import Glibc
         #expect(try Self.callDirs(home).isEmpty)
         // A relative executable has no sibling to verify.
         guard case .deny = HelperBinary.verifySibling(of: "brahma", forbiddenRoots: []) else { Issue.record("a relative sibling verified"); return }
+        // S10 fix round 1: a helper inside a protected path is refused up front, by name (before any call is tried).
+        let sibling = try FakeTools.script("brahma-helper", Self.protocolAnswer + "\nexit 9")
+        let engine = sibling.deletingLastPathComponent().appending(path: "brahma").path
+        guard case .allow = HelperBinary.verifySibling(of: engine, forbiddenRoots: []) else { Issue.record("the sibling did not verify"); return }
+        guard case .deny(let why) = HelperBinary.verifySibling(of: engine, forbiddenRoots: [], protected: [sibling.deletingLastPathComponent()]) else {
+            Issue.record("a helper in a protected path verified"); return
+        }
+        #expect(why.contains("overlaps the protected path"), "\(why)")
     }
 
     /// Ruling S5-3 (S8's remainder), S8 fix round 1 M5: the git a worktree op runs is the engine's, put into the request by
@@ -501,8 +548,9 @@ import Glibc
                     #expect(accepted, "\(op) ran with \(String(describing: engineGit))")
                 } catch {
                     if accepted {
-                        // The in-process helper does not implement the op until S10, but it was reached with the git.
-                        guard case .refused(let r) = error, r.code == HelperRefusal.notImplemented else { Issue.record("\(op): \(error)"); continue }
+                        // Reached with the git: S10/S10b ops refuse these empty args, the rest are not implemented yet.
+                        let expected = [HelperOp.worktreeDiff, .worktreeStatus, .worktreeCommit].contains(op) ? HelperRefusal.badRequest : HelperRefusal.notImplemented
+                        guard case .refused(let r) = error, r.code == expected else { Issue.record("\(op): \(error)"); continue }
                     } else {
                         guard case .refused(let r) = error else { Issue.record("\(op): expected refused, got \(error)"); continue }
                         #expect(r.code == HelperRefusal.badGit)

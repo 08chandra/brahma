@@ -156,7 +156,9 @@ public enum PurposePlaces: Hashable, Sendable {
     /// `helperDir` and every `engine` place must be directories, and only a worktree op (`HelperOp.worktreeOps`) may name an
     /// `engine` place; `HelperClient` builds `call` and `helperDir` itself (M10), and `engine` comes only from the repository
     /// record (`GitWorkspace.helperCommonDir`).
-    case helper(op: HelperOp, targets: [Place], call: Place, helperDir: Place, engine: [Place] = [])
+    /// `tools` (Plan S Task S10): the program a worktree op's helper starts, the engine's git (`ToolPaths.git`, the request
+    /// envelope's, resolved by `HelperClient`); at most one, a file, and only for a worktree op.
+    case helper(op: HelperOp, targets: [Place], call: Place, helperDir: Place, engine: [Place] = [], tools: [Place] = [])
     case pdfReader(helper: Place, held: Place, out: Place)
 
     var name: String {

@@ -376,7 +376,7 @@ public struct ShowResolver: Sendable {
             var dirty = false
             if try store.lease(companyId: companyId, key: key) != nil {
                 let git = store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: companyId)
-                dirty = (try? git.isDirty(in: git.worktreePath(key: key))) == true
+                dirty = (try? git.isDirty(in: git.worktreePath(key: key))) != false   // S10: a failed check is dirty (the worktree view then says why)
             }
             refs = [dirty ? WorkRef(kind: .diff, id: key, branch: "worktree:\(key)") : WorkRef(kind: .diff, id: key)]
         case .run(let key, let failing):

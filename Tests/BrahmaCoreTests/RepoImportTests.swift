@@ -425,12 +425,14 @@ private final class HTTPSFixture {
     @Test func httpsAllowanceIsScopedToTheImportFetch() throws {
         let plain = GitCommand(gitDir: URL(fileURLWithPath: "/x/.git"), workTree: URL(fileURLWithPath: "/x"), commonDir: nil)
         let argv = plain.arguments(["fetch"], attrSource: nil)
-        #expect(argv.contains("protocol.allow=never") && !argv.contains { $0.contains("https.allow") } && !argv.contains { $0.contains("file.allow") })
+        // S10 fix round 2: the file transport is pinned off too (`protocol.file.allow=never`), never allowed.
+        #expect(argv.contains("protocol.allow=never") && !argv.contains { $0.contains("https.allow") } && argv.contains("protocol.file.allow=never")
+                && !argv.contains("protocol.file.allow=always"))
         var https = plain
         https.allowsHTTPSFetch = true
         let fetch = https.arguments(["fetch"], attrSource: nil)
         let never = try #require(fetch.firstIndex(of: "protocol.allow=never")), allow = try #require(fetch.firstIndex(of: "protocol.https.allow=always"))
-        #expect(never < allow && !fetch.contains { $0.contains("file.allow") } && !fetch.contains { $0.contains("http.allow") })
+        #expect(never < allow && !fetch.contains("protocol.file.allow=always") && !fetch.contains { $0.contains("http.allow") })
     }
 
     /// The fetch-time cap: `sizeWatch` kills git once the watched directory outgrows its limit, and says so.

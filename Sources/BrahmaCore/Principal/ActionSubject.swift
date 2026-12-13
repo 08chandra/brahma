@@ -17,6 +17,9 @@ public enum ActionSubject: Sendable {
     case extensionBundle(source: String)
     /// canary, doctor
     case engine
+    /// Plan S Task S10 (spec §7.4): `isDirty` on the company's root checkout, the owner's (the merge queue, the root-behind
+    /// hold, the main checkout's accept)
+    case companyRoot(companyId: String)
 }
 
 /// The id-based rows of the held-record actions (S6 fix round 3, M-2): resolved by id, not from the record whose command

@@ -54,7 +54,7 @@ public struct SmokeHelper: Sendable {
 /// Plan S Task S9b: each round is ONE helper call (`httpsProbe` through the egress proxy, or `loopbackHTTP` to the dev host,
 /// per `SmokeTransport`); a helper error fails every request of the round ("unavailable (helper: …)"), never an ok.
 /// The results are the last round's. Response bodies and errors are agent-controlled text (`SmokeResult`).
-/// S9b fix round 2: the whole smoke, every round and wait, runs within `budget` of wall time: a wait is cut to what is
+/// S9b fix round 2: the whole smoke, every round and wait, runs within `budget` (awake time, `AwakeTime`): a wait is cut to what is
 /// left, no round starts past it, and a round still running when it is spent is cancelled (the helper is stopped) and
 /// fails every request with `overBudget`, so a blackholed site fails the release (the owner's notice, its rollback hint).
 public enum DeploySmoke {
@@ -82,8 +82,9 @@ public enum DeploySmoke {
             list.insert(SmokeRequest(method: "GET", path: "/"), at: 0)
         }
         var results: [SmokeResult] = []
-        let clock = ContinuousClock()
-        let deadline = clock.now + budget
+        // Awake time (`AwakeTime`), as every deadline: a Mac asleep mid-smoke does not spend the budget.
+        let clock = AwakeTime.clock
+        let deadline = AwakeTime.deadline(after: budget)
         for attempt in 1...attempts {
             // Cancelled (the owner's stop, the engine's shutdown: `ReleaseExecutor.stoppable`): no further request or wait.
             if Task.isCancelled { break }
@@ -122,7 +123,7 @@ public enum DeploySmoke {
                 Task { once.resume(await task.value) }
                 once.timer = Task {
                     // A timer cancelled (the work came first) resumes nothing.
-                    do { try await Task.sleep(for: limit) } catch { return }
+                    do { try await AwakeTime.sleep(for: limit) } catch { return }
                     once.resume(nil)
                 }
             }
@@ -136,7 +137,6 @@ public enum DeploySmoke {
     private final class Once<T: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<T, Never>?
-        private var early: T??
         private var _timer: Task<Void, Never>?
         var timer: Task<Void, Never>? {
             get { lock.withLock { _timer } }

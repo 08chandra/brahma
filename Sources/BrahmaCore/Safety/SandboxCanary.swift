@@ -1296,7 +1296,15 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// the turn creates is still granted: an item turn's own branch ref lock (`.git/refs/heads/item/<KEY>.lock`, made by
     /// every `git commit`), its ref and reflog before they exist, its progress file. Only the scope's own entries, by name.
     static func scopePlaces(_ urls: [URL], workspace: URL, creatable: Bool = false) throws -> [Place] {
-        try urls.compactMap { url in
+        // The workspace verified once, when the first creatable entry needs it (not once per entry).
+        var verifiedWorkspace: Place?
+        func workspacePlace() throws -> Place {
+            if let verifiedWorkspace { return verifiedWorkspace }
+            let place = try Place.verify(workspace, kind: .directory, under: workspace)
+            verifiedWorkspace = place
+            return place
+        }
+        return try urls.compactMap { url in
             let kind: PlaceKind
             switch SandboxPath.kind(url.path) {
             case .missing:
@@ -1304,7 +1312,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 guard creatable, SandboxPath.isInside(url.path, workspace.path),
                       parent == workspace.path || SandboxPath.isInside(parent, workspace.path),
                       SandboxPath.kind(parent) == .directory else { return nil }
-                return try Place.logical(url, under: Place.verify(workspace, kind: .directory, under: workspace))
+                return try Place.logical(url, under: workspacePlace())
             case .file: kind = .file
             case .directory, .link, .other: kind = .directory
             }

@@ -25,6 +25,7 @@ let toolPathsInstalled: Bool = {
 func tempDir() throws -> URL {
     _ = keychainTrapArmed
     _ = toolPathsInstalled
+    _ = worktreeHelperInstalled
     return try Scratch.dir()
 }
 

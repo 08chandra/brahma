@@ -891,7 +891,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         var edited = original
         edited[29] = "    line 30 changed"
         _ = try RefWorld.write("src/fn.ts", edited.joined(separator: "\n") + "\n", in: cw.wt)
-        let snapshot = Store.finishChanges(try cw.w.store.changesRaw(companyId: cw.w.company.id, key: cw.key, compare: .head), knownValues: [], now: cw.w.now)
+        let snapshot = Store.finishChanges(try cw.w.store.changesRaw(companyId: cw.w.company.id, key: cw.key, compare: .head, caller: .owner), knownValues: [], now: cw.w.now)
         let index = try #require(snapshot.sectionPaths.firstIndex(of: "src/fn.ts"))
         let engineHunks = DiffAnchoring.hunks(in: snapshot.patch, sectionIndex: index)
         try #require(engineHunks.count == 1)

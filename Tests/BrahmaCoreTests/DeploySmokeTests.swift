@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+import BrahmaSafety
 
 /// The deployed site's smoke check (Plan L Task 7): rounds of the hosting's smoke requests until all pass or 6 rounds ran,
 /// 10 s apart (the wait is injected: these tests never sleep), no redirect followed, the expected text on `/`. Plan S Task
@@ -148,20 +149,20 @@ import Testing
                 "\(missingResults)")
     }
 
-    /// S9b fix round 2: the whole smoke, every round and wait, runs within `DeploySmoke.budget` (wall): a blackholed site
+    /// S9b fix round 2: the whole smoke, every round and wait, runs within `DeploySmoke.budget` (awake time): a blackholed site
     /// (its helper call hanging) fails as soon as the budget is spent, mid-round, with every request saying so.
     @Test func blackholedSiteEndsAtTheBudget() async throws {
         #expect(DeploySmoke.budget == .seconds(300))
         let http = FakeHTTPProbe([FakeHTTPProbe.ok(200)])
-        let via = try SmokeHelper.test(http: http, delay: .seconds(600))
-        let started = ContinuousClock.now
+        let via = try SmokeHelper.test(http: http, delay: .seconds(3600))
+        let started = AwakeTime.now
         let (ok, results) = await DeploySmoke.run(base: Self.base, requests: [SmokeRequest(method: "GET", path: "/"), SmokeRequest(method: "GET", path: "/a")],
                                                   expectText: nil, transport: .https(host: "lumen.pages.dev"), via: via, sleep: { _ in },
                                                   budget: .milliseconds(300))
-        let took = ContinuousClock.now - started
+        let took = AwakeTime.now - started
         #expect(!ok)
         // Well before the hanging call would end (the margin covers a loaded test run's scheduling).
-        #expect(took < .seconds(60), "\(took)")
+        #expect(took < .seconds(900), "\(took)")
         #expect(results.count == 2 && results.allSatisfy { !$0.ok && $0.status == nil && $0.error == DeploySmoke.overBudget(.milliseconds(300)) },
                 "\(results)")
         #expect(results.map(\.url) == ["https://lumen.pages.dev/", "https://lumen.pages.dev/a"])

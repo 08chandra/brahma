@@ -407,8 +407,32 @@ extension CompanyTools {
 
     /// Removes the item's worktree unless a lease exists again by the time the item's lock is taken (a new claim won the
     /// race), or the lease cannot be read.
+    /// Ruling S10a-R5: inside a turn (an engine route set) the engine removes it (`EngineOp.removeWorktree`, fire and forget).
     private func removeWorktreeUnlessLeased(key: String) throws {
+        if let route = store.engineRoute {
+            do throws(EngineRouteError) { try route.post(.removeWorktree, EngineRemoveArgs(key: key)) } catch { throw ToolError(message: "\(error)") }
+            return
+        }
         try store.removeItemWorktree(git: gitWorkspace(try workspace()), companyId: companyId, key: key)
+    }
+
+    /// Commits the item's worktree for a submit or a release; the new commit, or nil when there was nothing to commit.
+    /// Plan S Task S10b (Ruling S10b-R4): inside a turn (an engine route set) the engine commits (`EngineOp.commitWorktree`:
+    /// it checks the lease and status, builds the message and identity, and stages through its helper); otherwise this
+    /// process's workspace does (`commitAll`, the helper's staging).
+    private func commitWorktree(_ git: GitWorkspace, _ target: WorkItem, purpose: EngineCommitArgs.Purpose) throws -> String? {
+        if let route = store.engineRoute {
+            do throws(EngineRouteError) {
+                return try route.call(.commitWorktree, EngineCommitArgs(key: target.key, purpose: purpose), as: EngineCommitResult.self).commit
+            } catch {
+                switch error {
+                case .refused(_, let message): throw ToolError(message: "\(target.key) could not be committed: \(message)")
+                case .unavailable: throw ToolError(message: "\(target.key) could not be committed: \(error)")
+                }
+            }
+        }
+        let message = purpose == .submit ? "\(target.key): submit round \(target.reviewRound + 1)" : "\(target.key): auto-commit before release"
+        return try git.commitAll(in: git.worktreePath(key: target.key), message: message)
     }
 
     private func releaseLease(_ target: WorkItem, note: String?) throws -> String {
@@ -418,7 +442,7 @@ extension CompanyTools {
         let git = gitWorkspace(try workspace())
         if try store.lease(itemId: target.id)?.agentId == agentId, let me = try store.agent(id: agentId) {
             if target.status != .inReview, git.hasCheckout(key: target.key) {   // an item in review is never released
-                _ = try git.commitAll(in: git.worktreePath(key: target.key), message: "\(target.key): auto-commit before release")
+                _ = try commitWorktree(git, target, purpose: .release)
             }
             guard let head = try git.head(of: git.branchRef(key: target.key)) else { return try finishRelease(target, note: note) }
             try store.recordTurnEndHead(item: target, agent: me, head: head, isDescendant: { try git.isAncestor($0, of: head) }, now: Store.now())
@@ -470,7 +494,7 @@ extension CompanyTools {
         }
         // Nothing is committed for a submit that would be refused anyway.
         guard let before = try git.head(of: git.branchRef(key: target.key)), try buildsOnRecord(before) else { throw ToolError(message: moved) }
-        guard let commit = try git.commitAll(in: worktree, message: "\(target.key): submit round \(target.reviewRound + 1)")
+        guard let commit = try commitWorktree(git, target, purpose: .submit)
                 ?? git.head(of: git.branchRef(key: target.key)) else { throw ToolError(message: "\(target.key) has no commit to submit") }
         // Checked again on the commit that is actually submitted (the ref could have moved between the check and the commit).
         guard try buildsOnRecord(commit) else { throw ToolError(message: moved) }

@@ -154,6 +154,10 @@ public actor Orchestrator {
     var secretsTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
     /// C3b Ruling 48: the pass answering turns' gate requests (`Store.serveGateRequests`), off the actor; never overlaps itself.
     var gateTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    /// Plan S Task S10a: the pump answering turns' engine requests (`Store.serveEngineRequests`) every
+    /// `engineRequestInterval`, from the engine's start to its shutdown (not counted as in-flight work).
+    var requestPump: Task<Void, Never>?
+    static let engineRequestInterval: Duration = .milliseconds(50)
     /// When the tick last swept what failed shares left (`gateTick`).
     var lastShareSweep: Date?
     /// Final wave B1, controller Ruling 23: turns whose end could not record their taint, by turn id (`TaintHold`), and whether
@@ -258,19 +262,16 @@ public actor Orchestrator {
         // Plan S Task S8 (spec §6.4.2): the helper is the sibling of the engine's own executable, checked against the same
         // forbidden roots as the tools (the data home, the workspaces directory, every company workspace); without the
         // company list nothing can be checked, so it is unavailable (fail closed).
-        let helperBinary: Decision<URL> = companyWorkspaces.map { workspaces in
-            HelperBinary.verifySibling(of: mcpExecutable, forbiddenRoots: [paths.home, paths.workspaces]
-                                       + workspaces.map { URL(fileURLWithPath: $0, isDirectory: true) })
-        } ?? .deny("the company list could not be read, so the helper's place cannot be checked")
-        self.helperBinary = helperBinary
         let helperTools: ToolPaths?
         if case .success(let resolved) = tools { helperTools = resolved } else { helperTools = nil }
-        let helperClient = HelperClient.live(binary: helperBinary, tools: helperTools, home: paths.home,
-                                        baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                        groups: ChildGroups(dir: ChildGroups.directory(runDir: paths.runDir), kind: "helper"),
-                                        gate: { [store] op in HelperGate.decide(op, stopped: Result { try store.engineStopped() != nil }) },
-                                        log: { FileHandle.standardError.write(Data("brahma orchestrator: \($0)\n".utf8)) })
+        let (helperBinary, helperClient) = Orchestrator.liveHelper(store: store, paths: paths, executable: mcpExecutable,
+                                                                   companyWorkspaces: companyWorkspaces, tools: helperTools,
+                                                                   log: { FileHandle.standardError.write(Data("brahma orchestrator: \($0)\n".utf8)) })
+        self.helperBinary = helperBinary
         self.helper = helperClient
+        // Plan S Task S10: the store's worktree diffs and status checks go through this helper (a test process keeps its
+        // in-process default).
+        if Store.testDefaultHelper == nil { store.useHelper(helperClient) }
         let engineBlocking = Blocking()
         self.blocking = engineBlocking
         let engineId = UUID().uuidString
@@ -446,6 +447,31 @@ public actor Orchestrator {
             try SystemTimers.ensure(store: store, now: now, digestTime: store.ownerPrefs().digestHourMinute)
             ensuredTimerCompanies = Set(try store.companies().map(\.id))
             startWALShipping()
+            // Plan S Task S10a: requests an earlier engine left are answered `unavailable`, then the pump starts.
+            attempt { _ = try store.sweepStaleEngineRequests(now: now) }
+            startRequestPump()
+        }
+    }
+
+    /// Plan S Task S10a: starts the engine-request pump (once). Each pass that finds a pending request serves the waiting ones
+    /// in a Blocking body (the store's helper; outside every turn's sandbox), at most `HelperPool.capacity` at a time.
+    /// One tick of the request pump: `serveEngineRequests` (its deletes and sweep run whether or not a request waits).
+    /// The failure's text, or nil.
+    nonisolated static func engineRequestTick(_ store: Store, now: Date = Store.now()) -> String? {
+        do { try store.serveEngineRequests(now: now); return nil } catch { return "\(error)" }
+    }
+
+    func startRequestPump() {
+        guard requestPump == nil else { return }
+        let (store, blocking) = (self.store, self.blocking)
+        requestPump = Task.detached { [self] in   // scope-escape: the engine's request pump, cancelled at shutdown
+            while !Task.isCancelled {
+                // Every tick (S10a re-review): the old and future-dated rows go and stale work is swept even with nothing
+                // pending; then whatever is pending is served.
+                let failure: String? = await blocking.run { Self.engineRequestTick(store) }
+                if let failure { log("engine requests failed: \(failure)") }
+                do { try await Task.sleep(for: Self.engineRequestInterval) } catch { break }
+            }
         }
     }
 
@@ -622,6 +648,7 @@ public actor Orchestrator {
         add("push", pushTask)
         add("stop observers", stopObserverTask)
         add("preview pass", previewTask)
+        add("engine requests", requestPump)
         steps.append(EngineShutdown.Step(name: "previews") { [previewRunner] in await previewRunner.stopAll() })
         steps.append(EngineShutdown.Step(name: "turn children") { [runner] in await runner.waitForChildren() })
         let left = await EngineShutdown.run(steps, bound: bound)
@@ -959,7 +986,7 @@ public actor Orchestrator {
         let vault = Vault(paths: paths, companyId: companyId, content: ContentVault(paths: paths))
         let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
         return SandboxedUnzipReader(runner: Orchestrator.ownerSandboxRunner(store: store, paths: paths), scratch: { try vault.makeTempDir() },
-                                    pdfHelper: SandboxedPDFReader.locate(executable: executable))
+                                    pdfHelper: SandboxedPDFReader.locate(executable: executable), helper: store.helper)   // S12: Office text
     }
 
     private func logPressure(_ level: MemoryPressure, now: Date) {
@@ -2466,5 +2493,26 @@ extension Store {
             }
             return infraClass
         }
+    }
+}
+
+extension Orchestrator {
+    /// Plan S Task S8 (spec §6.4.2): the helper is the sibling of `executable` (the engine's own), checked against the same
+    /// forbidden roots as the tools (the data home, the workspaces directory, every company workspace); without the company
+    /// list nothing can be checked, so it is unavailable (fail closed). S10: also the owner CLI's (`openStore`), so its
+    /// worktree status checks and diffs run in the helper too.
+    public static func liveHelper(store: Store, paths: BrahmaPaths, executable: String, companyWorkspaces: [String]?, tools: ToolPaths?,
+                                  log: @escaping @Sendable (String) -> Void) -> (Decision<URL>, HelperClient) {
+        let helperBinary: Decision<URL> = companyWorkspaces.map { workspaces in
+            HelperBinary.verifySibling(of: executable, forbiddenRoots: [paths.home, paths.workspaces]
+                                       + workspaces.map { URL(fileURLWithPath: $0, isDirectory: true) },
+                                       protected: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)().protected)
+        } ?? .deny("the company list could not be read, so the helper's place cannot be checked")
+        let client = HelperClient.live(binary: helperBinary, tools: tools, home: paths.home,
+                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
+                                       groups: ChildGroups(dir: ChildGroups.directory(runDir: paths.runDir), kind: "helper"),
+                                       gate: { [store] op in HelperGate.decide(op, stopped: Result { try store.engineStopped() != nil }) },
+                                       log: log)
+        return (helperBinary, client)
     }
 }

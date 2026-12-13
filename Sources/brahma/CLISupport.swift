@@ -35,6 +35,13 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
     // B9: the tools this command starts (git, claude, tar …) by absolute path, from the safe PATH directories outside every
     // workspace and the data home, resolved once (`ToolPaths`).
     ToolPaths.installForEngine(paths: paths, workspacePaths: workspacePaths)
+    // Plan S Task S10: this command's worktree status checks and diffs run in the helper beside this executable (the engine
+    // replaces it with its own, `brahma run`).
+    let tools: ToolPaths?
+    if case .success(let resolved) = ToolPaths.engine() { tools = resolved } else { tools = nil }
+    store.useHelper(Orchestrator.liveHelper(store: store, paths: paths, executable: Bundle.main.executablePath ?? CommandLine.arguments[0],
+                                            companyWorkspaces: workspacePaths, tools: tools,
+                                            log: { FileHandle.standardError.write(Data("brahma: \($0)\n".utf8)) }).1)
     // A data-home directory that is not private is fixed; one that cannot be (a link, a file) is reported, never followed.
     do { try DataHomeGuard.lockDown(paths: paths) } catch {
         FileHandle.standardError.write(Data("brahma: \(safe("\(error)"))\n".utf8))

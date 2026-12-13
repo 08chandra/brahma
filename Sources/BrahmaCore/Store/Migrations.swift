@@ -2064,6 +2064,29 @@ enum Migrations {
             }
             try db.alter(table: "ownerPrefs") { t in t.add(column: "holdClaudeUpdates", .boolean).notNull().defaults(to: false) }
         }
+        m.registerMigration("vS-engine-requests") { db in
+            // Plan S Task S10a: a turn's MCP server asks the engine for helper work (worktree diffs and status, commits,
+            // publishes, worktree removals): the op and its JSON arguments, their digest and the HMAC proof under the turn's
+            // token; the engine's answer sealed under the same token in `result`, status `answered`.
+            try db.execute(sql: """
+                CREATE TABLE "engineRequest" (
+                    "id" TEXT PRIMARY KEY NOT NULL,
+                    "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE,
+                    "agentId" TEXT NOT NULL,
+                    "turnId" TEXT NOT NULL,
+                    "op" TEXT NOT NULL,
+                    "args" TEXT NOT NULL,
+                    "argsDigest" TEXT NOT NULL,
+                    "proof" TEXT,
+                    "status" TEXT NOT NULL,
+                    "result" BLOB,
+                    "message" TEXT,
+                    "createdAt" DATETIME NOT NULL,
+                    "takenAt" DATETIME,
+                    "finishedAt" DATETIME)
+                """)
+            try db.execute(sql: "CREATE INDEX \"engineRequest_pending\" ON \"engineRequest\"(\"status\", \"createdAt\")")
+        }
     }
 }
 

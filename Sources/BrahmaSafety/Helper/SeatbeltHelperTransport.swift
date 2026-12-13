@@ -77,6 +77,14 @@ public struct SeatbeltHelperTransport: HelperTransport {
         return try HelperWire.reply(try outcome.get())
     }
 
+    /// Plan S Task S10: `call` on the current thread (`HelperClient.runBlocking`).
+    public func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
+                                                                           callDir: URL, limits: HelperLimits.Op) throws(HelperError) -> HelperTransportReply<R> {
+        let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
+        let outcome = runBlocking(op, request: request, policy: policy, callDir: callDir, limits: limits, cancel: GroupRun.CancelFlag())
+        return try HelperWire.reply(try outcome.get())
+    }
+
     /// One run, start to end, on the current thread. The response bytes, or why there are none.
     func runBlocking(_ op: HelperOp, request: Data, policy: ValidatedPolicy, callDir: URL, limits: HelperLimits.Op,
                      cancel: GroupRun.CancelFlag) -> Result<Data, HelperError> {

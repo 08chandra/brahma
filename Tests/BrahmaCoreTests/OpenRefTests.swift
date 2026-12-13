@@ -308,32 +308,21 @@ struct CollabFixture {
             $0.add("word/document.xml", "<?xml version=\"1.0\"?><w:document><w:body><w:p><w:r><w:t>Hello docx</w:t></w:r></w:p>"
                 + "<w:p><w:r><w:t xml:space=\"preserve\">Second &amp; </w:t></w:r><w:r><w:t>para</w:t></w:r></w:p></w:body></w:document>")
         }
-        let reader = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: { try cf.vault.makeTempDir() })
-        // A container that expands too much is refused before anything runs.
-        let bomb = try zip { $0.add("word/document.xml", String(repeating: "a", count: 2000), declaredSize: 2000 * 150 + 100_000) }
-        #expect(throws: ArchiveReadError.refused("this archive expands too much to preview safely")) {
-            try TextExtract.extract(kind: .document, ext: "docx", data: bomb, archives: reader)
-        }
-        let links = try zip { $0.add("word/document.xml", "x", symlink: true) }
-        #expect(throws: ArchiveReadError.refused("this archive contains unsafe paths")) {
-            try TextExtract.extract(kind: .document, ext: "docx", data: links, archives: reader)
-        }
-        #expect(throws: ArchiveReadError.refused("archives can't be read on this machine")) {
-            try TextExtract.extract(kind: .document, ext: "docx", data: docx, archives: UnavailableArchiveReader())
-        }
+        // Plan S Task S12: the refusals and the in-process op are `ExtractTextHelperTests`; here, no helper is metadata only.
+        #expect(try TextExtract.extract(kind: .document, ext: "docx", data: docx, archives: UnavailableArchiveReader())
+            == TextExtract.metadata(kind: .document, bytes: docx.count))
         // The tag stripper itself: paragraphs become lines, the five XML entities are decoded once, nothing else is expanded.
         #expect(TextExtract.stripTags("<w:p><w:t>A &amp;amp; B</w:t></w:p><w:p><w:t>&lt;x&gt; &#65; &ent;</w:t></w:p>", lineBreaks: ["w:p"])
             == "A &amp; B\n<x> &#65; &ent;")
-        #expect(try FileManager.default.contentsOfDirectory(atPath: cf.paths.tmpDir.path).isEmpty)
-        guard Toolchain.seatbeltAvailable else { return }
-        // The real sandbox, with a data home under the owner's home (as the engine's is): the scratch copy is the only thing
-        // the unzip may read.
+        guard Toolchain.seatbeltAvailable, LiveHelperPlace.outsideClaudeTemp else { return }
+        // The real helper under Seatbelt (the built `brahma-helper`), with a data home under the owner's home (as the
+        // engine's is): the held copy is the only thing it reads.
         let home = try Scratch.homeDir().resolvedForSandbox
         let sbPaths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
+        try FileManager.default.createDirectory(at: sbPaths.home, withIntermediateDirectories: true)
         let sbVault = Vault(paths: sbPaths, companyId: cf.c.id, content: ContentVault(paths: sbPaths))
-        let sandboxed = SandboxedUnzipReader(runner: SeatbeltRunner(baseline: {
-            SandboxBaseline.current(paths: sbPaths, otherWorkspaces: [], backupTargets: [])
-        }, proxies: EgressProxyPool()), scratch: { try sbVault.makeTempDir() })
+        let sandboxed = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: { try sbVault.makeTempDir() },
+                                             helper: try HelperLiveTests.live(sbPaths.home))
         #expect(try TextExtract.extract(kind: .document, ext: "docx", data: docx, archives: sandboxed) == "Hello docx\nSecond & para")
         let pptx = try zip {
             $0.add("ppt/slides/slide2.xml", "<p:sld><a:p><a:r><a:t>Second slide</a:t></a:r></a:p></p:sld>")

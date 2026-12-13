@@ -87,8 +87,8 @@ import Foundation
                 guard case .ok(let result) = decoded.result else { Issue.record("selftest refused: \(decoded.result)"); continue }
                 #expect(result.verdicts == ["write:x": SelftestResult.allowed])
                 #expect(decoded.files.isEmpty)
-            case .loopbackHTTP, .httpsProbe:
-                // S9, S9b: implemented; these args are no request of theirs.
+            case .loopbackHTTP, .httpsProbe, .worktreeDiff, .worktreeStatus, .worktreeCommit, .extractText:
+                // S9, S9b, S10, S12: implemented; these args are no request of theirs.
                 #expect(try Self.refusal(response)?.code == HelperRefusal.badRequest, "\(op)")
             default:
                 #expect(try Self.refusal(response)?.code == HelperRefusal.notImplemented, "\(op)")
@@ -112,7 +112,8 @@ import Foundation
     }
 
     /// Enabled in S12: by then every op is implemented.
-    @Test(.disabled("enabled in S12: S9–S12, S9b and S10b implement the other ops")) func everyOpImplemented() throws {
+    // TODO(S10b, S11): enable once worktreeCommit (S10b) and stageCopy (S11) are implemented (S12 review minor 7).
+    @Test(.disabled("enabled when S10b and S11 land (worktreeCommit, stageCopy); S12 implemented extractText")) func everyOpImplemented() throws {
         let dir = try tempDir().resolvedForSandbox
         for op in HelperOp.allCases {
             let response = HelperServer.handle(Self.request(op, callDir: dir.path), op: op.rawValue)

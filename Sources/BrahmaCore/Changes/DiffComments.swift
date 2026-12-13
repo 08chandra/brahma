@@ -126,7 +126,7 @@ extension Store {
         // The snapshot as the owner sees it (redacted): the quote is cut from it. The anchor names the shown path; the hunk is
         // found under the path as the patch spells it.
         try checkChangesAccess(companyId: companyId, key: key, compare: compare, reader: .owner)
-        let raw = try changesRaw(companyId: companyId, key: key, compare: compare)
+        let raw = try changesRaw(companyId: companyId, key: key, compare: compare, caller: .owner)
         let snapshot = Self.finishChanges(raw, knownValues: knownValues, now: now)
         guard let index = snapshot.files.firstIndex(where: { $0.path == anchor.path }), index < raw.files.count else {
             throw WorkError.invalid("the anchor's file is not in the diff")

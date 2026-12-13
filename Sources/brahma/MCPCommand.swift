@@ -160,6 +160,9 @@ struct MCP: ParsableCommand {
             try store.prepareForToolCall(vault: vault) { FileHandle.standardError.write(Data("brahma mcp: \($0)\n".utf8)) }
         }
         try? check()
+        // Plan S Task S10a: no helper runs in this process (it is inside the turn's sandbox); worktree diffs and status checks,
+        // commits, publishes and worktree removals go to the engine, proven with this turn's token (S10-R2, S10b-R4).
+        store.useEngineRoute(QueuedEngineRoute(store: store, companyId: company, agentId: me.id, turnId: context.turnId, token: token))
         let server = MCPServer(tools: CompanyTools(store: store, companyId: company, agentId: me.id, reviewItemId: reviewItemId,
                                                    auditTurnId: auditTurnId, quotas: quotas, quotaTurnId: context.turnId,
                                                    planTurn: planTurn,

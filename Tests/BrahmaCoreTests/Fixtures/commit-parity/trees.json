@@ -1,0 +1,14 @@
+{
+  "brahmaOnly" : "nothing",
+  "deleted" : "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  "executable" : "tree 31e608648b097abeeae5708b175b2638af0a598f",
+  "gitignored" : "tree 9d595dd3038bc1c5ccac43483c66fe21e3bd1b72",
+  "hardLinkedSkipped" : "tree 2e238158fabd6da590b1b7f3a446718b79f37834",
+  "modified" : "tree deba0155ba61001fd2b3479f0a475525744c84f1",
+  "nestedRepo" : "tree 9c97461ff5b7e895b627f4ebcb0824f8a7aaa362",
+  "nothingToCommit" : "nothing",
+  "oddNames" : "tree eee5b60490f742a3488a208bbec8fba6d9888dbd",
+  "regular" : "tree 9c9c6a34577509a61ee5174166728a96a2d58a1b",
+  "symlinkInside" : "tree 6fcd6fc4aa7a00b4253b894cd42c31fe0ec28cfb",
+  "symlinkOutside" : "nothing"
+}

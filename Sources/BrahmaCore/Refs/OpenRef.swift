@@ -316,14 +316,11 @@ extension Store {
                                makeCard: { _ in "[diff \(bare) · uncommitted, as shared]" }, ext: "patch")
             }
             if ref.isWorktree {
-                let fs = try SafeFS(workspace: workspace, ownHandle: nil)
-                let temp = try refTempDirectory()
-                defer { try? FileManager.default.removeItem(at: temp) }
-                let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
-                // C5b: against the compare's base (the merge base with main by default), from engine records.
+                // C5b: against the compare's base (the merge base with main by default), from engine records. Plan S Task S10:
+                // the diff is the helper's.
                 let git = try refGit(workspace)
                 let base = try changesBases(companyId: company.id, item: item, compare: CompareMode(ref: ref) ?? .main, git: git).base
-                let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs)
+                let diff = try worktreeDiffBlocking(companyId: company.id, key: item.key, against: base, caller: r.resolved.reader)
                 return Content(body: .text(diff.patch), rev: nil, makeCard: { _ in "[diff \(bare) · UNCOMMITTED · \(stat)]" }, ext: "patch")
             }
             guard let head = pinned.rev else { throw SafeGitError.badRev }

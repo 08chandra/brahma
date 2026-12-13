@@ -95,9 +95,22 @@ public struct HelperRefusal: Codable, Sendable, Equatable, CustomStringConvertib
     public static let limits = "limits"
     /// What a decoded refusal's code becomes when it is none of `known` (M7).
     public static let unrecognized = "unrecognized"
+    /// S10: a worktree op's tree or git common dir is not a real directory at its place (a link swapped in, gone).
+    public static let notInPlace = "notInPlace"
+    /// S10: a worktree diff over its caps (changed paths, untracked entries, bytes, git output); detail `"<files> <bytes>"`.
+    public static let tooManyChanges = "tooManyChanges"
+    /// S10: a git step of a worktree op failed.
+    public static let gitFailed = "gitFailed"
+    /// S10: a worktree op's git ran out of its time budget.
+    public static let timedOut = "timedOut"
+    /// S10 fix round 1, Ruling S10-R4: a changed tracked path is a Git LFS file (`filter=lfs`); the helper runs no filter, so
+    /// its bytes would only ever compare against its pointer. Refused, never reported as modified.
+    public static let lfsUnsupported = "lfsUnsupported"
     /// Every code a helper may send. S9–S12, S9b and S10b add their ops' codes here as they implement them.
     public static let known: Set<String> = [notImplemented, badRequest, badVersion, tooLarge, badPath, responseTooLarge, badGit,
-                                            policy, limits]
+                                            policy, limits, notInPlace, tooManyChanges, gitFailed, timedOut, lfsUnsupported,
+                                            // S12: `extractText`'s archive refusals (each one of C2a's texts in the engine).
+                                            ExtractTextOp.expands, ExtractTextOp.unsafe, ExtractTextOp.unreadable, ExtractTextOp.tooLong]
 }
 
 /// An op's result or its refusal.

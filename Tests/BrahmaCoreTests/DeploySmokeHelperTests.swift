@@ -260,9 +260,9 @@ import Darwin
         let fx = try ReleaseExecutorTests.Fx(smokeBudget: .milliseconds(300))
         let approved = try fx.proposeAndApprove()
         fx.http.onSend = { _ in usleep(2_000_000) }
-        let started = ContinuousClock.now
+        let started = AwakeTime.now
         await fx.advance()
-        #expect(ContinuousClock.now - started < .seconds(30))
+        #expect(AwakeTime.now - started < .seconds(30))
         let r = try fx.reload(approved)
         #expect(r.status == .failed && r.smokeStatus == "failed", "\(r.status) \(String(describing: r.failedReason))")
         #expect(r.failedReason?.contains(DeploySmoke.overBudget(.milliseconds(300))) == true, "\(String(describing: r.failedReason))")

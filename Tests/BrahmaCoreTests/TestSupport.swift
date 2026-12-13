@@ -29,6 +29,7 @@ func tempDir() throws -> URL {
     _ = sigpipeTrapArmed
     _ = keychainTrapArmed
     _ = toolPathsInstalled
+    _ = worktreeHelperInstalled
     return try Scratch.dir()
 }
 

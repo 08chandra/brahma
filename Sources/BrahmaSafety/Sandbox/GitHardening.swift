@@ -17,6 +17,9 @@ public enum GitHardening {
         "-c", "core.editor=/usr/bin/false", "-c", "sequence.editor=/usr/bin/false",
         "-c", "core.quotepath=false", "-c", "gc.auto=0",
         "-c", "core.attributesFile=/dev/null", "-c", "advice.graftFileDeprecated=false",
+        // S10 fix round 2: a partial clone's promisor remote (`uploadpack=<cmd>`, `protocol.file.allow=always` in the
+        // repository's config) would run a program to fetch a missing object; the file transport is off whatever it says.
+        "-c", "protocol.file.allow=never",
     ]
 
     /// The fixed environment of every engine git: no global or system config, no replace objects or grafts, no prompts, no
@@ -31,6 +34,8 @@ public enum GitHardening {
         "GIT_ASKPASS": "/usr/bin/false",
         "SSH_ASKPASS": "/usr/bin/false",
         "GIT_OPTIONAL_LOCKS": "0",
+        // S10 fix round 2: a missing object in a partial clone is never fetched (no promisor remote is ever contacted).
+        "GIT_NO_LAZY_FETCH": "1",
     ]
 
     /// Never inherited by an engine git (the allowlist keeps them out already); named so that no later change lets one through.

@@ -65,7 +65,7 @@ public enum SandboxPolicyFactory {
         case (.canary, .canary(let writable, let readable, let denyRead, let hiddenReads)):
             policy = SandboxPolicy(writable: writable.map(\.url), readable: readable.map(\.url), network: .none, toolchain: false,
                                    denyRead: denyRead.map(\.url), hiddenReads: hiddenReads.map(\.url))
-        case (.helper(let op), .helper(let placesOp, let targets, let call, let helperDir, let engine)) where op == placesOp:
+        case (.helper(let op), .helper(let placesOp, let targets, let call, let helperDir, let engine, let tools)) where op == placesOp:
             // The targets are the subjects' (checked against their reach, each with its whole subtree); the call directory,
             // the helper's directory and the engine's own places of the call (Ruling S7-R2: the git common dir a worktree op
             // reads, supplied by the engine from its records, never agent-named) are exempt.
@@ -75,6 +75,10 @@ public enum SandboxPolicyFactory {
             }
             guard engine.isEmpty || HelperOp.worktreeOps.contains(op) else {
                 return .refused("a \(purpose.name) call names no engine place (only the worktree ops read the git common dir)")
+            }
+            // S10: a worktree op's one tool, the engine's git (resolved by the client from `ToolPaths.git`); no other op names one.
+            guard tools.isEmpty || (HelperOp.worktreeOps.contains(op) && tools.count == 1 && tools.allSatisfy { $0.kind == .file }) else {
+                return .refused("a \(purpose.name) call names no tool (only a worktree op starts one program, the engine's git)")
             }
             if HelperOp.placelessOps.contains(op) {
                 // S9: a placeless op reads none of its subjects' places, so it needs no reach; it may name none, and a reach
@@ -97,7 +101,7 @@ public enum SandboxPolicyFactory {
                                   network: decidedNetwork, toolchain: false)
             p.confined = SandboxConfinement(executables: [URL(fileURLWithPath: helperDir.resolvedPath + "/" + HelperBinary.name, isDirectory: false)],
                                             readableFiles: helperFiles(op), listableDirectories: [], writableFiles: [], writableTrees: [call.url],
-                                            childExecutables: helperTools(op))
+                                            childExecutables: helperTools(op) + tools.map(\.url))
             policy = p
         case (.pdfReader(let memoryLimit), .pdfReader(let helper, let held, let out)):
             var p = SandboxPolicy(writable: [out.url], readable: [held.url], network: .none, toolchain: false)
@@ -142,13 +146,16 @@ public enum SandboxPolicyFactory {
     /// The programs a helper op may start under its confined profile (Ruling S8-R1's extension point): none in S8. S9–S12
     /// add each op's own tool here as it is implemented (`worktreeDiff`/`worktreeStatus`/`worktreeCommit`: the engine's
     /// `ToolPaths.git`; `extractText`: `/usr/bin/unzip`; `httpsProbe`: `ToolPaths.curl`), passed in from the engine's
-    /// resolved `ToolPaths`, never agent-named. Until then no helper op forks.
+    /// resolved `ToolPaths`, never agent-named. Until then no helper op forks. S10: a worktree op's git comes as its one
+    /// `tools` place (`PurposePlaces.helper`), so it is not listed here.
     static func helperTools(_ op: HelperOp) -> [URL] {
         switch op {
         // S9b: the system curl (`ToolPaths.preferredCurl`, LibreSSL with a file CA bundle: no keychain or trustd service);
         // `HTTPSProbeArgs` refuses any other.
         case .httpsProbe: [URL(fileURLWithPath: ToolPaths.preferredCurl, isDirectory: false)]
-        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .loopbackHTTP, .stageCopy, .extractText, .selftest: []
+        // S12: the system unzip (`ExtractTextArgs` refuses any other).
+        case .extractText: [URL(fileURLWithPath: ExtractTextOp.unzip, isDirectory: false)]
+        case .worktreeDiff, .worktreeStatus, .worktreeCommit, .loopbackHTTP, .stageCopy, .selftest: []
         }
     }
 

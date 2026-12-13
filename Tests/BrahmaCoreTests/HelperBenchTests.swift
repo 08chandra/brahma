@@ -79,4 +79,78 @@ struct HelperBenchTests {
             """)
         #expect(p95 <= budget, "loopbackHTTP overhead p95 \(p95) ms is over its \(budget) ms budget")
     }
+
+    /// Plan S Task S10 (spec §9.1/§9.2): the 10 000-file fixture (100 directories × 100 files of 40 lines, 5 modified, 1 new)
+    /// and a 1 000-file one, diffed and status-checked through the built helper under Seatbelt.
+    static func fixture(dirs: Int) throws -> (root: URL, wt: URL, base: String) {
+        let f = try GitFixture()
+        let wt = try f.ws.addWorktree(key: "ENG-1")
+        let body = (1...40).map { "line \($0) of a benchmark file" }.joined(separator: "\n") + "\n"
+        for d in 0..<dirs {
+            for n in 0..<100 { try f.write("d\(d)/f\(n).txt", body, in: wt) }
+        }
+        try f.git(["add", "-A"], in: wt)
+        try f.git(["commit", "-q", "-m", "bench"], in: wt)
+        let base = try f.git(["rev-parse", "HEAD"], in: wt)
+        for n in 0..<5 { try f.write("d0/f\(n).txt", body + "modified\n", in: wt) }
+        try f.write("d0/new.txt", "new\n", in: wt)
+        return (URL(fileURLWithPath: SandboxPath.resolve(f.root.path), isDirectory: true),
+                URL(fileURLWithPath: SandboxPath.resolve(wt.path), isDirectory: true), base)
+    }
+
+    static func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15 }
+
+    func measure(_ op: HelperOp, dirs: Int, budget: Duration) async throws {
+        let scratch = try Scratch.homeDir().resolvedForSandbox
+        let dataHome = scratch.appending(path: "home")
+        try FileManager.default.createDirectory(at: dataHome, withIntermediateDirectories: true)
+        let (root, wt, base) = try Self.fixture(dirs: dirs)
+        let verdict = HelperBinary.verify(HelperLiveTests.helperURL(), forbiddenRoots: [dataHome])
+        // S10 fix round 1: the engine's git, resolved as the engine resolves it (a worktree call without it is refused `badGit`).
+        guard case .success(let tools) = ToolPaths.resolve(path: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", forbiddenRoots: [],
+                                                         xcrunFind: ToolPaths.systemXcrunFind) else { Issue.record("no engine git"); return }
+        let client = HelperClient.live(binary: verdict, tools: tools, home: dataHome, baseline: {
+            var b = SeatbeltRunnerTests.baseline(engineHomes: [dataHome])
+            b.companyWorkspaces = [root]
+            return b
+        }, groups: nil, gate: { _ in .allow((), because: "test") })
+        let common = try GitWorkspace(root: root).helperCommonDir()
+        let place = try Place.verify(wt, kind: .directory, under: root)
+        let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
+        let places = HelperTargets(targets: [place], engine: [common])
+        var samples: [Double] = []
+        for i in 0..<(Self.warmUps + Self.runs) {
+            let start = AwakeTime.uptime()
+            switch op {
+            case .worktreeStatus:
+                let args = WorktreeStatusArgs(commonDir: common.place.resolvedPath, worktree: place.resolvedPath, head: base, excludeEngineDir: true)
+                let reply: HelperReply<WorktreeStatusResult> = try await client.run(op, args: args, principals: engine, places: places, network: .none)
+                #expect(reply.result.dirty)
+                reply.finish()
+            case .worktreeCommit:
+                // Plan S Task S10b: the commit of the changes on the tip (nothing moves: the engine's import is not timed).
+                let args = WorktreeCommitArgs(commonDir: common.place.resolvedPath, worktree: place.resolvedPath, tip: base,
+                                              message: "ENG-1: bench", roots: [place.resolvedPath])
+                let reply: HelperReply<WorktreeCommitResult> = try await client.run(op, args: args, principals: engine, places: places, network: .none)
+                #expect(!reply.result.nothingToCommit)
+                reply.finish()
+            default:
+                let args = WorktreeDiffArgs(commonDir: common.place.resolvedPath, worktree: place.resolvedPath, base: base, caps: WorktreeDiffCaps())
+                let reply: HelperReply<WorktreeDiffResult> = try await client.run(op, args: args, principals: engine, places: places, network: .none)
+                #expect(reply.result.count == 6)
+                reply.finish()
+            }
+            if i >= Self.warmUps { samples.append((AwakeTime.uptime() - start) * 1000) }
+        }
+        let sorted = samples.sorted()
+        let p50 = Self.percentile(sorted, 0.5), p95 = Self.percentile(sorted, 0.95)
+        print("| \(op) \(dirs * 100) files | ≤ \(Int(Self.ms(budget))) ms | \(String(format: "%.1f", p50)) ms | \(String(format: "%.1f", p95)) ms |")
+        // Over budget, B10 (the adaptive interval) applies: recorded, not a failure (plan S10 step 4).
+        if p95 > Self.ms(budget) { print("B10 applies: \(op) \(dirs * 100) p95 \(p95) ms is over \(Self.ms(budget)) ms") }
+    }
+
+    @Test func worktreeDiff10k() async throws { try await measure(.worktreeDiff, dirs: 100, budget: HelperBudgets.worktreeDiff10k) }
+    @Test func worktreeDiff1k() async throws { try await measure(.worktreeDiff, dirs: 10, budget: HelperBudgets.worktreeDiff1k) }
+    @Test func worktreeStatus10k() async throws { try await measure(.worktreeStatus, dirs: 100, budget: HelperBudgets.worktreeStatus10k) }
+    @Test func worktreeCommit10k() async throws { try await measure(.worktreeCommit, dirs: 100, budget: HelperBudgets.worktreeCommit10k) }
 }

@@ -53,6 +53,13 @@ public final class Store: Sendable {
     public let redactor = Redactor()
     /// C4a fix round 4 (Ruling 57): what this process last blanked each company's memory shadow for (`MemoryShadow.sync`).
     let memoryShadowMemo = MemoryShadowMemo()
+    /// Plan S Task S10: the helper this store's worktree diffs and status checks go through (`Store.helper`); the engine sets
+    /// its own (`useHelper`), any other process has none (every such call is unavailable).
+    let helperSlot = StoreHelperSlot()
+    /// Plan S Task S10a: the engine route this store's helper work takes instead (a turn's `brahma mcp`), else none.
+    let routeSlot = StoreRouteSlot()
+    /// Plan S Task S10a: the raw tokens of the turn credentials this process issued (the engine), in memory only.
+    let engineTokens = EngineTokenRing()
 
     /// How long a write waits for another connection's write lock (the engine, every agent's `brahma mcp`, the CLI and the app
     /// share one database) before it fails with "database is locked". SQLite's busy handler is not first-come-first-served:
@@ -161,6 +168,13 @@ public final class Store: Sendable {
                 now: Store.now(), reason: "worktree:\(companyId):\(key)", scope: .company(companyId))
         }
         git.onUnsafeEngineFile = { [self] problem in alertEngineFile(problem, companyId: companyId) }
+        // Plan S Task S10: a checkout's status is the helper's.
+        // The engine's own checks (merge queue, plans, the show view): the owner's (Ruling S10-R3's fallback applies).
+        git.dirtyCheck = { [self] subject, head in try worktreeIsDirtyBlocking(companyId: companyId, subject: subject, head: head, caller: .owner) }
+        // Plan S Task S10b: a checkout's commit is staged by the helper.
+        git.commitStager = { [self] subject, tip, message, roots, caps in
+            try worktreeCommitBlocking(companyId: companyId, subject: subject, tip: tip, message: message, roots: roots, caps: caps)
+        }
         git.onUnsafeRepository = { [self] detail in
             let name = (try? company(id: companyId))?.name ?? companyId
             let reason = "gitconfig:\(companyId)"

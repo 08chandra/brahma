@@ -167,6 +167,8 @@ import Foundation
     /// descriptor); no `git add` ever reads the tree by path. Between the listing and the staging the agent swaps a listed
     /// file for a hard link to an outside secret and un-ignores another such link: the secret's bytes never reach the object
     /// database (every object is checked), the outside file is untouched, the rest of the work is committed and the owner is told.
+    /// S10b: item commits are the helper's now (`WorktreeCommitHelperTests` holds the same pins for them); this is the
+    /// engine's own walker, which repo import and quarantine still use (S10b-R5), run on the root checkout.
     @Test func engineStagingNeverCopiesAFileSwappedOrUnignoredAfterTheListing() throws {
         let fm = FileManager.default
         let f = try GitFixture(files: ["a.txt": "one"])
@@ -174,7 +176,7 @@ import Foundation
         let secret = try tempDir().appending(path: "secret")
         try "SECRET-BYTES\n".write(to: secret, atomically: true, encoding: .utf8)
         let secretBlob = try f.git(["hash-object", secret.path])
-        let wt = try ws.addWorktree(key: "ACME-1")
+        let wt = f.root
         try f.write("f.txt", "innocent", in: wt)
         try f.write("ok.txt", "fine", in: wt)
         try f.write(".gitignore", "leak.txt\n", in: wt)
@@ -187,8 +189,9 @@ import Foundation
             // The flip: `leak.txt` is no longer ignored.
             try? "".write(to: wt.appending(path: ".gitignore"), atomically: true, encoding: .utf8)
         }
-        let commit = try #require(try ws.commitAll(in: wt, message: "work"))
-        let names = try f.git(["ls-tree", "-r", "--name-only", commit]).split(separator: "\n").map(String.init)
+        try ws.stage(ws.main, in: wt, relative: "")
+        let tree = try f.git(["write-tree"])
+        let names = try f.git(["ls-tree", "-r", "--name-only", tree]).split(separator: "\n").map(String.init)
         #expect(names.contains("ok.txt") && names.contains("a.txt"), "\(names)")
         #expect(!names.contains("f.txt") && !names.contains("leak.txt"), "\(names)")
         // The whole object store: never the secret's id, never its bytes.
@@ -319,17 +322,19 @@ import Foundation
     /// NB1 (fix round 6): the staging holds one checked descriptor at a time (open, check, feed, close, inside the feeder),
     /// so an agent with ten thousand files cannot exhaust the engine's descriptors. Shown with the budget seam: a cap of one
     /// still commits hundreds of files; a cap of zero fails closed.
+    /// S10b: item commits are the helper's now (`WorktreeCommitHelperTests` holds the same pins for them); this is the
+    /// engine's own walker, which repo import and quarantine still use (S10b-R5), run on the root checkout.
     @Test func stagingHoldsOneDescriptorAtATime() throws {
         let f = try GitFixture(files: ["a.txt": "one"])
         var ws = f.ws
-        let wt = try ws.addWorktree(key: "K-1")
+        let wt = f.root
         for i in 0..<300 { try f.write("many/f\(i).txt", "x\(i)", in: wt) }
         ws.stagingDescriptorCap = 1
-        let commit = try #require(try ws.commitAll(in: wt, message: "many"))
-        #expect(try f.git(["ls-tree", "-r", "--name-only", commit]).split(separator: "\n").count == 301)
+        try ws.stage(ws.main, in: wt, relative: "")
+        #expect(try f.git(["ls-tree", "-r", "--name-only", try f.git(["write-tree"])]).split(separator: "\n").count == 301)
         try f.write("one-more.txt", "y", in: wt)
         ws.stagingDescriptorCap = 0
-        #expect(throws: GitError.self) { try ws.commitAll(in: wt, message: "no budget") }
+        #expect(throws: GitError.self) { try ws.stage(ws.main, in: wt, relative: "") }
     }
 
     /// NB4 (fix round 6): a tracked path whose way is now blocked (a file or a link where a directory was) is a deletion,
@@ -373,16 +378,18 @@ import Foundation
 
     /// Fix round 7 ordering: the refusal count runs before any blob is written, so a commit refused for too many refusals
     /// leaves none of the accepted files' blobs in the object database; the refusals collected are still reported.
+    /// S10b: item commits are the helper's now (`WorktreeCommitHelperTests` holds the same pins for them); this is the
+    /// engine's own walker, which repo import and quarantine still use (S10b-R5), run on the root checkout.
     @Test func tooManyRefusalsWriteNoBlobAndAreStillReported() throws {
         let fm = FileManager.default
         let f = try GitFixture(files: ["a.txt": "one"])
         var (ws, log) = fileWatched(f)
-        let wt = try ws.addWorktree(key: "K-1")
+        let wt = f.root
         let ok = try f.write("ok.txt", "ROUND7-ACCEPTED-BUT-NEVER-STORED", in: wt)
         try f.write("h1", "linked", in: wt)
         try fm.linkItem(at: wt.appending(path: "h1"), to: wt.appending(path: "h2"))
         ws.unsafeAddLimit = 1
-        #expect(throws: GitError.self) { try ws.commitAll(in: wt, message: "too many") }
+        #expect(throws: GitError.self) { try ws.stage(ws.main, in: wt, relative: "") }
         let id = try f.git(["hash-object", ok.path])
         #expect(try f.git(["cat-file", "-t", id], allowFailure: true) != "blob", "an accepted blob was written before the refusal")
         #expect(log.all.contains { $0.contains("/h1") } && log.all.contains { $0.contains("/h2") }, "\(log.all)")
@@ -464,7 +471,10 @@ import Foundation
     @Test func nameStatusAndDiffBounded() throws {
         let f = try GitFixture(files: ["a.txt": "one"])
         let wt = try f.ws.addWorktree(key: "K-1")
-        for i in 0..<2100 { try f.write("many/f\(i).txt", "x", in: wt) }
+        // The helper commits at most 2000 changed paths at once (S10b): the first 1100 are committed in the checkout itself.
+        for i in 0..<1100 { try f.write("many/f\(i).txt", "x", in: wt) }
+        _ = try GitFixture.plainGit(["add", "-A"], in: wt); _ = try GitFixture.plainGit(["commit", "-qm", "own"], in: wt)
+        for i in 1100..<2100 { try f.write("many/f\(i).txt", "x", in: wt) }
         let big = (0..<1000).map { "line \($0)" }.joined(separator: "\n")
         try f.write("big.txt", big, in: wt)
         try f.write("a.txt", "changed", in: wt)
@@ -516,16 +526,12 @@ import Foundation
         let sha = try ws.commitAll(in: f.root, message: "after the lock")
         #expect(sha != nil)
         #expect(retries.all == ["1"], "one retry, after the lock was cleared: \(retries.all)")
-        // A lock that never goes away fails with the git error after the retries.
+        // A lock that never goes away no longer stops the commit (S10b): the helper stages in a fresh index of its own and the
+        // engine moves the branch with `update-ref`; only the root checkout's own index is left behind (best effort).
         try f.write("c.txt", "three")
         try Data().write(to: lock)
-        do {
-            try f.ws.commitAll(in: f.root, message: "stuck")
-            Issue.record("expected a failure")
-        } catch GitError.failed(let command, _, let stderr) {
-            // The engine's staging writes the index with `update-index` (fix round 5); that is the command the lock stops.
-            #expect(command.contains("update-index")); #expect(stderr.contains("index.lock"))
-        }
+        let stuck = try #require(try f.ws.commitAll(in: f.root, message: "stuck"))
+        #expect(try f.ws.head(of: "main") == stuck)
         try? FileManager.default.removeItem(at: lock)
     }
 
@@ -1536,6 +1542,7 @@ import Foundation
             "protocol.allow=never", "protocol.ext.allow=never", "core.alternateRefsCommand=", "uploadpack.packObjectsHook=",
             "core.editor=/usr/bin/false", "sequence.editor=/usr/bin/false",
             "core.quotepath=false", "gc.auto=0", "core.attributesFile=/dev/null", "advice.graftFileDeprecated=false",
+            "protocol.file.allow=never",
         ]
         #expect(GitCommand.configFlags == forced.flatMap { ["-c", $0] })
         // A linked worktree pins its own common dir the same way.
@@ -1891,11 +1898,12 @@ import Foundation
         let f = try GitFixture(files: ["a.txt": "one"])
         let (ws, log) = guarded(f)
         let wt = try ws.addWorktree(key: "K-1")
+        // S10: `isDirty` is the helper's (no worktree config is read there); a call in the checkout itself is checked.
         try f.write(".git/worktrees/K-1/config.worktree", "[filter \"evil\"]\n\tclean = touch /tmp/never\n")
-        #expect(throws: GitError.self) { try ws.isDirty(in: wt) }
+        #expect(throws: GitError.self) { try ws.headCommit(in: wt) }
         try FileManager.default.removeItem(at: f.root.appending(path: ".git/worktrees/K-1/config.worktree"))
         try f.write(".git/config.worktree", "[diff \"evil\"]\n\ttextconv = touch /tmp/never\n")
-        #expect(throws: GitError.self) { try ws.isDirty(in: f.root) }
+        #expect(throws: GitError.self) { try ws.headCommit(in: f.root) }
         try #require(log.all.count == 2)
         #expect(log.all[0].contains("config.worktree") && log.all[0].contains("filter.evil.clean"))
         #expect(log.all[1].contains("diff.evil.textconv"))

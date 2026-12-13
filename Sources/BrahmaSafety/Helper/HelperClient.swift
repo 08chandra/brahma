@@ -22,9 +22,20 @@ public protocol HelperTransport: Sendable {
     /// it travels in the request envelope (`HelperRequest.git`).
     func call<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy, callDir: URL,
                                                             limits: HelperLimits.Op) async throws(HelperError) -> HelperTransportReply<R>
+    /// Plan S Task S10: `call` on the current thread (`HelperClient.runBlocking`), never the cooperative pool. A transport
+    /// without one (a test fake) is `.unavailable`.
+    func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
+                                                                    callDir: URL, limits: HelperLimits.Op) throws(HelperError) -> HelperTransportReply<R>
     /// Plan S Task S9b: the port of the egress proxy whose allow-list is `allow` (an `httpsProbe` call's one host), the one the
     /// call's profile lets out. A transport with no proxies is `.unavailable`.
     func egressProxyPort(for allow: [String]) throws(HelperError) -> UInt16
+}
+
+extension HelperTransport {
+    public func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy,
+                                                                           callDir: URL, limits: HelperLimits.Op) throws(HelperError) -> HelperTransportReply<R> {
+        throw .unavailable("this helper transport has no blocking call")
+    }
 }
 
 extension HelperTransport {
@@ -166,29 +177,65 @@ public final class HelperClient: Sendable {
 
     public func run<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, principals: PrincipalSet, places: HelperTargets,
                                                                   network: NetworkScope) async throws(HelperError) -> HelperReply<R> {
+        let git = try preflight(op)
+        try await pool.acquire()
+        let (dir, policy) = try prepare(op, principals: principals, places: places, network: network, git: git)
+        let reply: HelperTransportReply<R>
+        do throws(HelperError) {
+            reply = try await transport.call(op, args: args, git: git, policy: policy, callDir: dir.url, limits: limits(op))
+        } catch {
+            pool.release()
+            dir.remove(log: log)
+            throw error
+        }
+        pool.release()
+        return try complete(op, reply, dir: dir)
+    }
+
+    /// `run` for a synchronous caller (Plan S Task S10, Ruling S10-R1 requested: the ref resolution, the changes snapshot and
+    /// `GitWorkspace.isDirty` are synchronous call chains). The whole call runs on this thread (`HelperPool.acquireBlocking`,
+    /// `HelperTransport.callBlocking`): it never waits on the cooperative pool, so callers on that pool cannot starve it.
+    public func runBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, principals: PrincipalSet, places: HelperTargets,
+                                                                          network: NetworkScope) throws(HelperError) -> HelperReply<R> {
+        let git = try preflight(op)
+        try pool.acquireBlocking()
+        let (dir, policy) = try prepare(op, principals: principals, places: places, network: network, git: git)
+        let reply: HelperTransportReply<R>
+        do throws(HelperError) {
+            reply = try transport.callBlocking(op, args: args, git: git, policy: policy, callDir: dir.url, limits: limits(op))
+        } catch {
+            pool.release()
+            dir.remove(log: log)
+            throw error
+        }
+        pool.release()
+        return try complete(op, reply, dir: dir)
+    }
+
+    /// Before a slot: the gate, the transport, and the engine's git for a worktree op (nil for every other).
+    private func preflight(_ op: HelperOp) throws(HelperError) -> String? {
         if case .deny(let why) = gate(op) { throw .unavailable(why) }
         if case .deny(let why) = transport.available() { throw .unavailable(why) }
         // M5: the git is structural. A worktree op carries the engine's own (`ToolPaths.git`, a candidate, Ruling S5-3) in its
         // request envelope, whatever its args; every other op carries none.
-        let git: String?
-        if HelperOp.worktreeOps.contains(op) {
-            guard let engineGit = transport.engineGit else {
-                throw .refused(HelperRefusal(code: HelperRefusal.badGit, detail: "the engine has no resolved git for a \(op.rawValue) call"))
-            }
-            if case .deny(let why) = HelperServer.acceptGit(engineGit, candidates: gitCandidates()) {
-                throw .refused(HelperRefusal(code: HelperRefusal.badGit, detail: why))
-            }
-            git = engineGit
-        } else {
-            git = nil
+        guard HelperOp.worktreeOps.contains(op) else { return nil }
+        guard let engineGit = transport.engineGit else {
+            throw .refused(HelperRefusal(code: HelperRefusal.badGit, detail: "the engine has no resolved git for a \(op.rawValue) call"))
         }
-        try await pool.acquire()
+        if case .deny(let why) = HelperServer.acceptGit(engineGit, candidates: gitCandidates()) {
+            throw .refused(HelperRefusal(code: HelperRefusal.badGit, detail: why))
+        }
+        return engineGit
+    }
+
+    /// With a slot held: the checks again, the call dir and the decided policy. Releases the slot when it throws.
+    private func prepare(_ op: HelperOp, principals: PrincipalSet, places: HelperTargets, network: NetworkScope,
+                         git: String?) throws(HelperError) -> (CallDir, ValidatedPolicy) {
         // I2: the wait for a slot can be long (`HelperPool.maxWait`); the owner's stop may have come meanwhile, after its kill
         // pass. Checked again now, so a write op that queued before the stop never starts after it.
         if case .deny(let why) = gate(op) { pool.release(); throw .unavailable(why) }
         if case .deny(let why) = transport.available() { pool.release(); throw .unavailable(why) }
         let dir: CallDir
-        let reply: HelperTransportReply<R>
         do throws(HelperError) {
             dir = try CallDir.make(home: home)
         } catch {
@@ -200,24 +247,31 @@ public final class HelperClient: Sendable {
             do { helperDir = try Place.verify(transport.helperDirectory, kind: .directory, under: transport.helperDirectory) } catch {
                 throw HelperError.unavailable("the helper's directory is not a real directory: \(error)")
             }
+            // S10: a worktree op's helper starts the engine's git, the one program its policy lets it start (resolved here).
+            var tools: [Place] = []
+            if let git {
+                do { tools = [try Place.resolved(URL(fileURLWithPath: git, isDirectory: false), kind: .file)] } catch {
+                    throw HelperError.unavailable("the engine's git is not a real file: \(error)")
+                }
+            }
             let decided = SandboxPolicyFactory.decide(.helper(op), principals: principals,
                                                       places: .helper(op: op, targets: places.targets, call: dir.place, helperDir: helperDir,
-                                                                      engine: places.engine.map(\.place)),
+                                                                      engine: places.engine.map(\.place), tools: tools),
                                                       network: network, baseline: transport.policyBaseline(), reach: places.reach)
-            let policy: ValidatedPolicy
             switch decided {
-            case .sandboxed(let v): policy = v
+            case .sandboxed(let v): return (dir, v)
             case .refused(let why): throw HelperError.refused(HelperRefusal(code: HelperRefusal.policy, detail: why))
             case .fullOptOut: throw HelperError.failed("a helper call was decided Full")   // the factory never does (spec §6.4.4)
             }
-            reply = try await transport.call(op, args: args, git: git, policy: policy, callDir: dir.url, limits: limits(op))
         } catch {
             pool.release()
             dir.remove(log: log)
             throw error
         }
-        pool.release()
-        // Step 9: the listed files, checked now (the tree is quiescent: the sweep was clean).
+    }
+
+    /// After the call (slot given back): step 9, the listed files checked now (the tree is quiescent: the sweep was clean).
+    private func complete<R: Codable & Sendable>(_ op: HelperOp, _ reply: HelperTransportReply<R>, dir: CallDir) throws(HelperError) -> HelperReply<R> {
         let single = op != .stageCopy
         for file in reply.files {
             if case .deny(let why) = dir.check(file, singleName: single, limit: limits(op).fileSize) {
@@ -382,3 +436,4 @@ public final class HelperReply<R: Sendable>: @unchecked Sendable {
 
     deinit { finish() }
 }
+

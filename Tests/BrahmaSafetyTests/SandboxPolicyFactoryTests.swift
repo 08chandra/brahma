@@ -631,8 +631,9 @@ import Foundation
             #expect(!profile.contains("(allow default)"), "\(op)")
             let mach = profile.split(separator: "\n").filter { $0.contains("mach-lookup") }
             #expect(mach == [#"(allow mach-lookup (global-name "brahma.run.test-marker"))"#], "\(op): \(mach)")
-            // S9b: only `httpsProbe` starts a tool of its own (curl), so only it may fork.
-            #expect(profile.contains("process-fork") == (op == .httpsProbe), "\(op) fork")
+            // S9b: `httpsProbe` starts a tool of its own (curl), and S12's `extractText` one (unzip): only they may fork here
+            // (a worktree op's git comes as its `tools` place, none in this tree).
+            #expect(profile.contains("process-fork") == [.httpsProbe, .extractText].contains(op), "\(op) fork")
         }
     }
 

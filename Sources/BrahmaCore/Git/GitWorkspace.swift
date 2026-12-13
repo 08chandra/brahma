@@ -719,6 +719,18 @@ public struct GitWorkspace: Sendable {
     /// branch the engine itself created (a lease, or a worktree it made); without this hook there is no lease record.
     public var hasLease: (@Sendable (_ key: String) throws -> Bool)?
     public var onWorktreeTamper: (@Sendable (_ key: String, _ detail: String) -> Void)?
+    /// Plan S Task S10: how `isDirty(in:)` asks the helper (`Store.worktreeIsDirtyBlocking`, set by `Store.gitWorkspace`):
+    /// whether the checkout (`subject`) differs from `head`. Nil: every `isDirty` throws (unavailable), never clean.
+    public var dirtyCheck: (@Sendable (_ subject: WorktreeStatusSubject, _ head: String) throws -> Bool)?
+    /// Plan S Task S10b: how `commitAll` stages a checkout (`Store.worktreeCommitBlocking`, the helper's `worktreeCommit`; set
+    /// by `Store.gitWorkspace`). Nil: every commit throws (unavailable), never "nothing to commit".
+    public var commitStager: CommitStager?
+    /// Tests only: the stager of a workspace that was given none (nil in production: such a commit throws).
+    nonisolated(unsafe) static var testDefaultCommitStager: (@Sendable (_ root: URL) -> CommitStager)?
+    /// The caps of a helper commit (the op's and the engine's verification). Test seam.
+    var commitCaps = EngineCommitCaps()
+    /// Tests only: the status check of a workspace that was given none (nil in production: such a check throws).
+    nonisolated(unsafe) static var testDefaultDirtyCheck: (@Sendable (_ root: URL) -> @Sendable (WorktreeStatusSubject, String) throws -> Bool)?
     /// Called each time a git call is refused because the repository's config names a program git would run (a filter,
     /// textconv, diff or merge driver, hooks path, ssh command, fsmonitor) or includes another file; `detail` says which
     /// file and keys. Nothing ran. The store files one owner alert while it stays that way.
@@ -2340,39 +2352,47 @@ public struct GitWorkspace: Sendable {
         try commitAllWithParent(in: dir, message: message)?.commit
     }
 
+    /// Plan S Task S10a: item `key`'s worktree committed under the item's key lock, `recheck` (the engine's lease and status
+    /// checks) run again inside it first.
+    func commitItem(key: String, message: String, recheck: () throws -> Void) throws -> (parent: String?, commit: String)? {
+        try Self.validKey(key)
+        return try withKeyLock(key) {
+            try recheck()
+            return try commitAllWithParent(in: worktreePath(key: key), message: message)
+        }
+    }
+
     /// `commitAll`, also naming the branch tip the commit was stacked on (nil outside an item worktree).
+    ///
+    /// Plan S Task S10b: the staging is the helper's (`worktreeCommit`, `helperCommit`): it builds the commit on the tip in its
+    /// own object directory and hands back a pack, which the engine imports (`index-pack --strict`) and verifies before the
+    /// ref moves with 3a's compare-and-swap. The agent's index is never read; no engine process reads the checkout.
     func commitAllWithParent(in dir: URL, message: String) throws -> (parent: String?, commit: String)? {
         let (git, key) = try resolve(dir)
         guard let key else {
-            try stage(git, in: dir, relative: "")
-            let staged = try git.run(["diff", "--cached", "--quiet"], allowFailure: true)
-            if staged.status == 0 { return nil }
-            guard staged.status == 1 else {
-                throw GitError.failed(command: "diff --cached --quiet", status: staged.status, stderr: staged.stderr)
-            }
-            try git.run(["commit", "--quiet", "--no-verify", "-m", message])
-            return (nil, try git.run(["rev-parse", "HEAD"]).text)
+            let tip = try git.run(["rev-parse", "--verify", "HEAD^{commit}"]).text
+            try Self.validCommit(tip)
+            guard let made = try helperCommit(git, dir: dir, subject: .root, tip: tip, message: message) else { return nil }
+            // `HEAD`'s branch moves only from the tip the commit was built on.
+            try git.run(["update-ref", "-m", message, "HEAD", made.commit, tip])
+            bestEffort("the root checkout's index follows its new commit") { _ = try git.run(["read-tree", made.commit]) }
+            return (nil, made.commit)
         }
         let ref = branchRef(key: key)
         guard let tip = try ownTip(git, ref) else {
             throw GitError.failed(command: "commit \(key)", status: -1, stderr: "\(ref) does not exist")
         }
         testHook?("checked")
-        try? FileManager.default.createDirectory(at: gitTemp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let index = gitTemp.appending(path: "brahma-index-\(UUID().uuidString)")
-        defer { _ = try? EngineFiles.removeNoFollow(index, under: gitTemp) }
-        let private_ = git.withIndex(index)
-        try private_.run(["read-tree", tip])
-        try stage(private_, in: dir, relative: ".brahma/wt/" + key)
-        let tree = try private_.run(["write-tree"]).text
-        if tree == (try git.run(["rev-parse", "--verify", "\(tip)^{tree}"]).text) { try verifyAfter(key: key); return nil }
-        let commit = try git.run(["commit-tree", tree, "-p", tip, "-m", message]).text
+        guard let made = try helperCommit(git, dir: dir, subject: .item(key: key), tip: tip, message: message) else {
+            try verifyAfter(key: key)
+            return nil
+        }
         // `--no-deref`: should the item ref have become symbolic meanwhile, it is overwritten, never followed to its target.
-        try git.run(["update-ref", "--no-deref", "-m", message, ref, commit, tip])
+        try git.run(["update-ref", "--no-deref", "-m", message, ref, made.commit, tip])
         // The worktree's own index follows the branch, so the checkout is clean afterwards.
-        _ = try? git.run(["read-tree", commit])
+        _ = try? git.run(["read-tree", made.commit])
         try verifyAfter(key: key)
-        return (tip, commit)
+        return (tip, made.commit)
     }
 
     /// The most paths `stage` leaves out of one commit; more refuses the commit.
@@ -3076,9 +3096,28 @@ public struct GitWorkspace: Sendable {
         path.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f || $0 == "\"" || $0 == "\\" } ? path.debugDescription : path
     }
 
+    /// Whether the checkout `dir` (the root or an item worktree) has uncommitted work against its head. Plan S Task S10: the
+    /// helper's `worktreeStatus` decides (`dirtyCheck`; a fresh index, under Seatbelt with the checkout's subjects' reach);
+    /// the engine resolves the checkout first (an item worktree's links checked and healed, as before) and its head from its
+    /// own refs (the item's branch, the root's `HEAD`). The engine's own directory is never "uncommitted work". Throws when
+    /// the helper cannot tell (callers treat that as dirty or refuse, as before).
     public func isDirty(in dir: URL) throws -> Bool {
-        // The engine's own directory is never "uncommitted work", whatever the agent-writable `info/exclude` says.
-        !(try context(for: dir).run(["status", "--porcelain", "--ignore-submodules=dirty", "--", ".", ":(exclude).brahma"]).text.isEmpty)
+        let key = try resolve(dir).key
+        guard let dirtyCheck = dirtyCheck ?? Self.testDefaultDirtyCheck?(root) else {
+            throw GitError.failed(command: "status", status: -1, stderr: "unavailable (helper: no helper checks this workspace's status)")
+        }
+        let head: String
+        if let key {
+            guard let found = try self.head(of: "refs/heads/item/\(key)") else {
+                throw GitError.failed(command: "status", status: -1, stderr: "\(key) has no branch")
+            }
+            head = found
+        } else {
+            let out = try main.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], allowFailure: true)
+            guard out.status == 0, !out.text.isEmpty else { throw GitError.failed(command: "status", status: -1, stderr: "the root checkout has no head commit") }
+            head = out.text
+        }
+        return try dirtyCheck(key.map { .item(key: $0) } ?? .root, head)
     }
 
     /// The commit `ref` points at, or nil when there is no such ref.

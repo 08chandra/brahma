@@ -44,7 +44,8 @@ struct Doctor: AsyncParsableCommand {
         let helperVerdict: Decision<URL>
         do {
             let workspaces = try store.companies().map { URL(fileURLWithPath: $0.workspacePath, isDirectory: true) }
-            helperVerdict = HelperBinary.verifySibling(of: hook, forbiddenRoots: [paths.home, paths.workspaces] + workspaces)
+            helperVerdict = HelperBinary.verifySibling(of: hook, forbiddenRoots: [paths.home, paths.workspaces] + workspaces,
+                                                       protected: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)().protected)
         } catch {
             helperVerdict = .deny("the company list could not be read, so the helper's place cannot be checked (\(error))")
         }

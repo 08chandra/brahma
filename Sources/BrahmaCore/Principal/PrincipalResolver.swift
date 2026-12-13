@@ -43,6 +43,8 @@ public struct PrincipalResolver: Sendable {
             return PrincipalSet(companyId: "", members: [.external(source: source)], ownerProfile: Self.narrowest)
         case .engine:
             return PrincipalSet(companyId: "", members: [.engine], ownerProfile: Self.narrowest)
+        case .companyRoot(let companyId):
+            return withCompany(companyId) { _ in [.owner(companyId: companyId)] }
         }
     }
 
@@ -278,20 +280,46 @@ public struct PrincipalResolver: Sendable {
         }
     }
 
-    /// The current lease holder of the item with `key`, else the item's `ownerId`, else `.unknown`.
+    /// An item worktree's subjects, typed (S10 fix round 1, Ruling S10-R3): `.unheld` when the item exists and no agent holds
+    /// or owns it (an owner-made item's checkout; its set is the `.unknown` one `resolve(.worktree)` gives), else `.resolved`.
+    public enum WorktreeSubjects: Sendable {
+        case resolved(PrincipalSet)
+        case unheld(PrincipalSet)
+    }
+
+    /// `resolve(.worktree(companyId:key:))`, with whether the item is unheld (`WorktreeSubjects`).
+    public func worktreeSubjects(companyId: String, key: String) -> WorktreeSubjects {
+        Self.resolveCount?.add()
+        var unheld = false
+        let set = worktree(companyId: companyId, key: key, unheld: &unheld)
+        return unheld ? .unheld(set) : .resolved(set)
+    }
+
+    /// The current lease holder of the item with `key`, else the item's `ownerId`, else `.unknown` (and `unheld` set).
     private func worktree(companyId: String, key: String) -> PrincipalSet {
-        withCompany(companyId) { scope in
+        var unheld = false
+        return worktree(companyId: companyId, key: key, unheld: &unheld)
+    }
+
+    private func worktree(companyId: String, key: String, unheld: inout Bool) -> PrincipalSet {
+        var none = false
+        let set = withCompany(companyId) { scope in
             do {
                 guard let item = try store.workItem(companyId: companyId, key: key) else { return [.unknown(reason: "no item \(key)")] }
                 let holder = try store.writer.read { db in
                     try WorkLease.filter(Column("itemId") == item.id && Column("companyId") == companyId).fetchOne(db)
                 }?.agentId
-                guard let who = holder ?? item.ownerId else { return [.unknown(reason: "no agent holds or owns \(item.key)")] }
+                guard let who = holder ?? item.ownerId else {
+                    none = true
+                    return [.unknown(reason: "no agent holds or owns \(item.key)")]
+                }
                 return [scope.agent(who)]
             } catch {
                 return [.unknown(reason: Self.failed(error))]
             }
         }
+        unheld = none
+        return set
     }
 
     // MARK: Plumbing

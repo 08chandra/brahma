@@ -41,9 +41,14 @@ public protocol ArchiveReader: Sendable {
     /// re-rendered, nothing else), at most `maxBytes`, within `timeout`. Throws `ArchiveReadError`; a reader without the PDF
     /// helper refuses (`"PDFs can't be scanned on this machine"`).
     func flattenPDF(of data: Data, maxBytes: Int, timeout: Duration) throws -> Data
+    /// Plan S Task S12: the text of the Office file `data` (`docx`, `xlsx`, `pptx`), extracted in the helper
+    /// (`extractText`): the engine receives capped text only. Throws `ArchiveReadError` (C2a's texts); a reader without a
+    /// helper throws `ArchiveReadError.unavailable`, which `TextExtract.extract` shows as metadata only.
+    func officeText(ext: String, data: Data) throws -> String
 }
 
 extension ArchiveReader {
+    public func officeText(ext: String, data: Data) throws -> String { throw ArchiveReadError.unavailable }
     public func pdfParts(of data: Data, maxBytes: Int, timeout: Duration) throws -> [PDFPart] { throw SandboxedPDFReader.unavailable }
     public func flattenPDF(of data: Data, maxBytes: Int, timeout: Duration) throws -> Data { throw SandboxedPDFReader.unavailable }
 }
@@ -83,10 +88,64 @@ public struct SandboxedUnzipReader: ArchiveReader {
     let runner: any SandboxedRunner
     let scratch: @Sendable () throws -> URL
     let pdfHelper: URL?
+    /// Plan S Task S12: the helper Office text is extracted in (`officeText`); nil: none (metadata only).
+    let helper: HelperClient?
 
     /// `scratch` makes a fresh private directory for one read (`Vault.makeTempDir`).
-    public init(runner: any SandboxedRunner, scratch: @escaping @Sendable () throws -> URL, pdfHelper: URL? = nil) {
-        self.runner = runner; self.scratch = scratch; self.pdfHelper = pdfHelper
+    public init(runner: any SandboxedRunner, scratch: @escaping @Sendable () throws -> URL, pdfHelper: URL? = nil, helper: HelperClient? = nil) {
+        self.runner = runner; self.scratch = scratch; self.pdfHelper = pdfHelper; self.helper = helper
+    }
+
+    /// Plan S Task S12: the held copy (`<scratch>/archive.<ext>`, 0400, created no-follow and exclusively) is the call's one target; the helper reads it
+    /// with the engine's principal set (its places only) and returns capped text. The scratch directory goes with the call.
+    public func officeText(ext: String, data: Data) throws -> String {
+        guard let helper else { throw ArchiveReadError.unavailable }
+        return try inScratch { dir in try officeText(ext: ext, data: data, helper: helper, dir: dir) }
+    }
+
+    /// `body` in a fresh scratch directory, removed afterwards (best effort: it is under the vault's own temp directory).
+    private func inScratch<T>(_ body: (URL) throws -> T) throws -> T {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        return try body(dir)
+    }
+
+    private func officeText(ext: String, data: Data, helper: HelperClient, dir: URL) throws -> String {
+        let archive = dir.appending(path: "archive." + ext)
+        do {
+            guard try EngineFiles.createNoFollow(data, under: dir, "archive." + ext, mode: 0o400) else { throw ArchiveReadError.unreadable }
+        } catch { throw ArchiveReadError.unreadable }
+        let place: Place
+        do { place = try Place.resolved(archive, kind: .file) } catch { throw ArchiveReadError.unreadable }
+        let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
+        let args = ExtractTextArgs(held: place.resolvedPath, kind: ArtifactKind.from(ext: ext)?.rawValue ?? "file", ext: ext)
+        do throws(HelperError) {
+            let reply: HelperReply<ExtractTextResult> = try helper.runBlocking(.extractText, args: args, principals: engine,
+                                                                                places: HelperTargets(targets: [place]), network: .none)
+            defer { reply.finish() }
+            let text: String
+            if let inline = reply.result.text {
+                text = inline
+            } else {
+                guard let file = reply.result.textFile else { throw HelperError.failed("no text") }
+                text = String(decoding: try reply.read(file, limit: ExtractTextOp.maxTextBytes), as: UTF8.self)
+            }
+            // S12 review minor 5: text the helper cut says so at its end.
+            return reply.result.truncated ? text + "\n" + ExtractTextOp.cutMarker : text
+        } catch {
+            throw Self.archiveError(error)
+        }
+    }
+
+    /// A helper error as C2a's texts: the op's refusals as theirs; no helper as `.unavailable` (metadata only).
+    static func archiveError(_ error: HelperError) -> ArchiveReadError {
+        switch error {
+        case .refused(let r) where r.code == ExtractTextOp.expands: return .expands
+        case .refused(let r) where r.code == ExtractTextOp.unsafe: return .unsafe
+        case .refused(let r) where r.code == ExtractTextOp.tooLong: return tooLong
+        case .unavailable: return .unavailable
+        case .refused, .failed, .timedOut, .busy: return .unreadable
+        }
     }
 
     /// The sandbox of one read (round 4): `held` (the copy) the only tree it reads besides the system; `unzip` the only
@@ -116,8 +175,10 @@ public struct SandboxedUnzipReader: ArchiveReader {
     }
 
     public func members(of data: Data, wanted: @Sendable (String) -> Bool, limits: ArchiveLimits) throws -> [(name: String, data: Data)] {
-        let dir = try scratch()
-        defer { try? FileManager.default.removeItem(at: dir) }
+        try inScratch { dir in try members(of: data, wanted: wanted, limits: limits, dir: dir) }
+    }
+
+    private func members(of data: Data, wanted: @Sendable (String) -> Bool, limits: ArchiveLimits, dir: URL) throws -> [(name: String, data: Data)] {
         let held = dir.appending(path: "held", directoryHint: .isDirectory)
         let out = dir.appending(path: "out", directoryHint: .isDirectory)
         for d in [held, out] {
@@ -203,25 +264,11 @@ public enum TextExtract {
     public static func extract(kind: ArtifactKind?, ext: String, data: Data, archives: any ArchiveReader) throws -> String {
         let ext = ext.lowercased()
         if let kind, kind.isText { return String(decoding: data, as: UTF8.self) }
-        switch ext {
-        case "docx":
-            let parts = try archives.members(of: data, wanted: { $0 == "word/document.xml" }, limits: .standard)
-            return parts.map { stripTags(String(decoding: $0.data, as: UTF8.self), lineBreaks: ["w:p", "w:br"], tabs: ["w:tab"]) }
-                .joined(separator: "\n")
-        case "xlsx":
-            let parts = try archives.members(of: data, wanted: { $0 == "xl/sharedStrings.xml" || isNumbered($0, "xl/worksheets/sheet") },
-                                             limits: .standard)
-            return ordered(parts, prefix: "xl/worksheets/sheet").map { part in
-                let text = stripTags(String(decoding: part.data, as: UTF8.self), lineBreaks: ["si", "row"], tabs: ["c"])
-                return part.name == "xl/sharedStrings.xml" ? text : "Sheet \(number(part.name, "xl/worksheets/sheet") ?? 0)\n" + text
-            }.joined(separator: "\n\n")
-        case "pptx":
-            let parts = try archives.members(of: data, wanted: { isNumbered($0, "ppt/slides/slide") }, limits: .standard)
-            return ordered(parts, prefix: "ppt/slides/slide").map { part in
-                "Slide \(number(part.name, "ppt/slides/slide") ?? 0)\n" + stripTags(String(decoding: part.data, as: UTF8.self), lineBreaks: ["a:p"])
-            }.joined(separator: "\n\n")
-        default:
-            break
+        // Plan S Task S12: Office text comes from the helper (`extractText`); no helper here: metadata only.
+        if OfficeText.wanted(ext: ext) != nil {
+            do { return try archives.officeText(ext: ext, data: data) } catch let e as ArchiveReadError where e == .unavailable {
+                return metadata(kind: kind, bytes: data.count)
+            }
         }
         if kind == .image, let size = imageSize(data) { return "image · \(size.width)×\(size.height) · \(size.format)" }
         return metadata(kind: kind, bytes: data.count)
@@ -234,64 +281,9 @@ public enum TextExtract {
 
     // MARK: Tags
 
-    /// The text between tags, in one pass: the closing tag of a name in `lineBreaks` (or such an empty element) ends a line,
-    /// one in `tabs` adds a tab; every other tag is dropped. `&amp; &lt; &gt; &quot; &apos;` are decoded once; nothing else is
-    /// expanded. Trailing line ends are trimmed.
+    /// The tag strip (Plan S Task S12: `OfficeText.stripTags`, the helper's).
     public static func stripTags(_ xml: String, lineBreaks: Set<String>, tabs: Set<String> = []) -> String {
-        var out = ""
-        var text = ""
-        var i = xml.startIndex
-        func flush() { out += decodeEntities(text); text = "" }
-        while i < xml.endIndex {
-            let c = xml[i]
-            guard c == "<" else { text.append(c); i = xml.index(after: i); continue }
-            guard let close = xml[i...].firstIndex(of: ">") else { break }
-            flush()
-            var tag = xml[xml.index(after: i)..<close]
-            let closing = tag.hasPrefix("/"), empty = tag.hasSuffix("/")
-            if closing { tag = tag.dropFirst() }
-            if empty { tag = tag.dropLast() }
-            let name = String(tag.prefix { !$0.isWhitespace })
-            if closing || empty {
-                if lineBreaks.contains(name) { out += "\n" } else if tabs.contains(name) { out += "\t" }
-            }
-            i = xml.index(after: close)
-        }
-        flush()
-        while out.hasSuffix("\n") { out.removeLast() }
-        return out
-    }
-
-    static func decodeEntities(_ s: String) -> String {
-        guard s.contains("&") else { return s }
-        var out = ""
-        var i = s.startIndex
-        let entities: [(String, String)] = [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'")]
-        while i < s.endIndex {
-            if s[i] == "&", let hit = entities.first(where: { s[i...].hasPrefix($0.0) }) {
-                out += hit.1
-                i = s.index(i, offsetBy: hit.0.count)
-            } else {
-                out.append(s[i])
-                i = s.index(after: i)
-            }
-        }
-        return out
-    }
-
-    static func isNumbered(_ name: String, _ prefix: String) -> Bool { number(name, prefix) != nil }
-
-    /// `<prefix><n>.xml` → n.
-    static func number(_ name: String, _ prefix: String) -> Int? {
-        guard name.hasPrefix(prefix), name.hasSuffix(".xml") else { return nil }
-        let digits = name.dropFirst(prefix.count).dropLast(4)
-        guard !digits.isEmpty, digits.count <= 6, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else { return nil }
-        return Int(digits)
-    }
-
-    /// Unnumbered parts first (shared strings), then numbered ones in number order.
-    static func ordered(_ parts: [(name: String, data: Data)], prefix: String) -> [(name: String, data: Data)] {
-        parts.sorted { (number($0.name, prefix) ?? -1, $0.name) < (number($1.name, prefix) ?? -1, $1.name) }
+        OfficeText.stripTags(xml, lineBreaks: lineBreaks, tabs: tabs)
     }
 
     // MARK: Images

@@ -51,6 +51,18 @@ struct InProcessHelperTransport: HelperTransport {
         return try HelperWire.reply(response)
     }
 
+    /// Plan S Task S10: the same call on this thread (no `delay`).
+    func callBlocking<A: Codable & Sendable, R: Codable & Sendable>(_ op: HelperOp, args: A, git: String?, policy: ValidatedPolicy, callDir: URL,
+                                                                    limits: HelperLimits.Op) throws(HelperError) -> HelperTransportReply<R> {
+        onCall?(op)
+        onGit?(git)
+        defer { onReturn?(op) }
+        let request = try HelperWire.request(op, args: args, git: git, callDir: callDir)
+        let response = HelperServer.handle(request, op: op.rawValue, callDir: callDir.path, loopback: loopback ?? LoopbackHTTP.send,
+                                           curl: curl ?? HTTPSProbeOp.live)
+        return try HelperWire.reply(response)
+    }
+
     func egressProxyPort(for allow: [String]) throws(HelperError) -> UInt16 {
         guard let proxyPort else { throw .unavailable("no egress proxy in this test") }
         return proxyPort

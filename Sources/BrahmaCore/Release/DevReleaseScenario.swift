@@ -56,7 +56,8 @@ public enum DevReleaseScenario {
     static func liveHelper(store: Store, paths: BrahmaPaths) throws -> HelperClient {
         let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
         let workspaces = try store.companies().map { URL(fileURLWithPath: $0.workspacePath, isDirectory: true) }
-        let binary = HelperBinary.verifySibling(of: executable, forbiddenRoots: [paths.home, paths.workspaces] + workspaces)
+        let binary = HelperBinary.verifySibling(of: executable, forbiddenRoots: [paths.home, paths.workspaces] + workspaces,
+                                                protected: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)().protected)
         return HelperClient.live(binary: binary, tools: nil, home: paths.home,
                                  baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths), groups: nil,
                                  gate: { _ in .allow((), because: "the dev release scenario holds the engine lock") })

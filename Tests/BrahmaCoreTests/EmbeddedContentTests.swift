@@ -1061,7 +1061,8 @@ struct SeededBytes {
             z.add("[Content_Types].xml", "<Types/>")
             z.add("word/document.xml", "<w:document><w:body><w:p><w:r><w:t>Hello docx</w:t></w:r></w:p></w:body></w:document>")
         }
-        #expect(try TextExtract.extract(kind: nil, ext: "docx", data: docx, archives: reader).contains("Hello docx"))
+        // Plan S Task S12: Office text is the helper's (`extractText`); this reader has none, so metadata only.
+        #expect(try TextExtract.extract(kind: nil, ext: "docx", data: docx, archives: reader) == TextExtract.metadata(kind: nil, bytes: docx.count))
         if FileManager.default.isExecutableFile(atPath: "/usr/bin/zip") {
             let dir = try tempDir()
             for i in 0..<5 { try Data(String(repeating: "line \(i) of a deflated member\n", count: 40).utf8).write(to: dir.appending(path: "m\(i).txt")) }

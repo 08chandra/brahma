@@ -60,9 +60,18 @@ public enum HelperBinary {
     }
 
     /// `verify` of the helper beside `executable` (the engine's `mcpExecutable`); a relative executable has no sibling.
-    public static func verifySibling(of executable: String, forbiddenRoots: [URL]) -> Decision<URL> {
+    /// S10 fix round 1: `protected` is the sandbox baseline's protected paths (`SandboxBaseline.protected`). A helper whose
+    /// directory overlaps one is refused here, up front and by name, since every helper policy would refuse its readable
+    /// directory on each call (a build under `/private/tmp/claude-*`, say).
+    public static func verifySibling(of executable: String, forbiddenRoots: [URL], protected: [URL] = []) -> Decision<URL> {
         guard executable.hasPrefix("/") else { return .deny("the engine's executable (\(executable)) is not an absolute path, so its helper cannot be found") }
-        return verify(URL(fileURLWithPath: executable).deletingLastPathComponent().appending(path: name), forbiddenRoots: forbiddenRoots)
+        let helper = URL(fileURLWithPath: executable).deletingLastPathComponent().appending(path: name)
+        let dir = SandboxPath.resolve(helper.deletingLastPathComponent().path)
+        for place in protected.map({ SandboxPath.resolve($0.path) }) where SandboxPath.isInside(dir, place) || SandboxPath.isInside(place, dir) {
+            return .deny("the helper's directory \(dir) overlaps the protected path \(place), which every helper sandbox denies; "
+                         + "install or build brahma outside it")
+        }
+        return verify(helper, forbiddenRoots: forbiddenRoots)
     }
 
     /// Why `path` (resolved) fails the owner and mode rule, or nil.

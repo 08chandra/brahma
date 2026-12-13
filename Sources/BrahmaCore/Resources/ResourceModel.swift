@@ -21,9 +21,9 @@ public enum ResourcePolicy {
     /// Archives other than zip: refused ("only .zip archives can be added").
     public static let otherArchives: Set<String> = ["tar", "gz", "tgz", "bz2", "xz", "7z", "rar"]
 
-    public static let maxArchiveUncompressed = 209_715_200
-    public static let maxArchiveRatio = 100
-    public static let maxArchiveEntries = 10_000
+    public static let maxArchiveUncompressed = ArchiveCaps.maxUncompressed
+    public static let maxArchiveRatio = ArchiveCaps.maxRatio
+    public static let maxArchiveEntries = ArchiveCaps.maxEntries
     /// How many directory levels below a dropped folder are walked.
     public static let maxDepth = 12
 
