@@ -140,6 +140,12 @@ extension Store {
         return id.flatMap { TimeZone(identifier: $0) } ?? .current
     }
 
+    /// In-transaction read of the owner's time zone (Plan X6a: `measure` reads it inside its one store read); writes nothing,
+    /// so a home that never stored one reads `TimeZone.current`, as `ownerTimeZone()` would persist it.
+    static func ownerTimeZone(_ db: Database) throws -> TimeZone {
+        try String.fetchOne(db, sql: "SELECT timeZone FROM ownerSettings WHERE id = 1").flatMap { TimeZone(identifier: $0) } ?? .current
+    }
+
     public func setOwnerTimeZone(_ id: String) throws {
         guard !id.isEmpty, TimeZone(identifier: id) != nil else { throw SettingsError.invalid(id) }
         try writer.write { db in

@@ -93,6 +93,8 @@ public enum MetricUnit: String, Codable, Equatable, Sendable {
     case count
     /// a duration statistic in seconds (numerator) over n events (denominator).
     case seconds
+    /// numerator (a count or an amount) over denominator landed items: `0.25 per landed item (5/20)` (Plan X6a Task 5).
+    case perItem
     /// a detail line with no number of its own (why a landing was not green, which item escaped): `display` is its basis.
     case note
 }
@@ -205,6 +207,9 @@ public struct MetricValue: Codable, Equatable, Sendable {
         case .count:
             let shown = Self.number(numerator)
             return target.map { "\(shown) (target \(Self.number($0)))" } ?? shown
+        case .perItem:
+            guard denominator > 0 else { return "insufficient data (n=0)" }
+            return "\(Self.number(numerator / denominator)) per landed item (\(Self.number(numerator))/\(Self.number(denominator)))"
         case .note:
             return basis
         case .seconds:

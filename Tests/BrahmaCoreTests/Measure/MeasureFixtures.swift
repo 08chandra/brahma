@@ -151,10 +151,14 @@ final class MeasureFixtures: @unchecked Sendable {
             """, ["vrun-\(sha())", companyId, item.id, sha(), status, flaky, at, at])
     }
 
-    func fact(_ companyId: String, _ item: Item, firstPass: Bool, reviewRejections: Int = 0, at: Date) throws {
+    func fact(_ companyId: String, _ item: Item, firstPass: Bool, reviewRejections: Int = 0, at: Date, ownerId: String? = nil,
+              costLE: Double = 0, meteredUSD: Double = 0, turns: Int = 0, tokens: Int = 0, cycleSeconds: Int? = nil,
+              reworkRounds: Int = 0) throws {
         try exec("""
-            INSERT INTO itemFact (itemId, companyId, type, tier, firstPass, reviewRejections, completedAt) VALUES (?, ?, 'task', 'm', ?, ?, ?)
-            """, [item.id, companyId, firstPass, reviewRejections, at])
+            INSERT INTO itemFact (itemId, companyId, type, tier, firstPass, reviewRejections, completedAt, ownerId, costLE, meteredUSD,
+            turnsUsed, tokensUsed, cycleActiveSeconds, reworkRounds) VALUES (?, ?, 'task', 'm', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, [item.id, companyId, firstPass, reviewRejections, at, ownerId, costLE, meteredUSD, turns, tokens, cycleSeconds,
+                  reworkRounds])
     }
 
     func event(_ companyId: String, _ item: Item, _ kind: WorkEventKind, at: Date) throws {
@@ -173,5 +177,74 @@ final class MeasureFixtures: @unchecked Sendable {
         try exec("""
             INSERT INTO reviewAudit (itemId, companyId, sampledActive, auditedAt, verdict, followUpId) VALUES (?, ?, 0, ?, ?, ?)
             """, [item.id, companyId, at, verdict, followUp?.id])
+    }
+
+    // MARK: Task 5 builders
+
+    /// An agent of the company (`role`, `model`); returns its id.
+    @discardableResult
+    func agent(_ companyId: String, _ name: String, role: String = "engineer", model: String = "sonnet", state: String = "ready",
+               blocker: String? = nil, paused: Bool = false) throws -> String {
+        let id = "\(companyId)-agent-\(name)"
+        try exec("""
+            INSERT INTO agent (id, companyId, name, role, model, sessionId, sessionStarted, state, blocker, paused, createdAt)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            """, [id, companyId, name, role, model, UUID().uuidString, state, blocker, paused, MeasureFixtures.at(daysAgo: 300)])
+        return id
+    }
+
+    /// A finished turn. `authRoute` nil: a turn from before X1's columns.
+    @discardableResult
+    func turn(_ companyId: String, agentId: String, item: Item? = nil, kind: String = "work", outcome: String = "succeeded", at: Date,
+              authRoute: String? = "subscription", provider: String? = nil, routedModel: String? = nil, modelsUsed: String? = nil)
+        throws -> String {
+        let id = "turn-\(sha())"
+        try exec("""
+            INSERT INTO turn (id, agentId, companyId, startedAt, endedAt, outcome, kind, itemId, authRoute, provider, routedModel, modelsUsed)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, [id, agentId, companyId, at, at.addingTimeInterval(60), outcome, kind, item?.id, authRoute, provider, routedModel,
+                  modelsUsed])
+        return id
+    }
+
+    func charge(_ companyId: String, item: Item? = nil, provider: String = "openai", model: String = "gpt-x", usd: Double, at: Date) throws {
+        try exec("""
+            INSERT INTO gatewayCharge (companyId, itemId, provider, model, usd, at) VALUES (?, ?, ?, ?, ?, ?)
+            """, [companyId, item?.id, provider, model, usd, at])
+    }
+
+    func cap(_ companyId: String, provider: String = "openai", daily: Double, monthly: Double) throws {
+        try exec("INSERT INTO providerCap (companyId, provider, monthlyUSD, dailyUSD) VALUES (?, ?, ?, ?)", [companyId, provider, monthly, daily])
+    }
+
+    /// An ask decided at `decidedAt` by `decidedBy` (`owner`, `policy:<autonomy>`, …).
+    func ask(_ companyId: String, decidedBy: String, decidedAt: Date) throws {
+        let n = next("ask:\(companyId)")
+        try exec("""
+            INSERT INTO ask (id, companyId, number, kind, risk, requesterId, title, status, ownerDecidedAt, decidedBy, createdAt, updatedAt)
+            VALUES (?, ?, ?, 'approval', 'low', 'agent', 'Ask', 'approved', ?, ?, ?, ?)
+            """, ["\(companyId)-ask-\(n)", companyId, n, decidedAt, decidedBy, decidedAt, decidedAt])
+    }
+
+    /// A message from `senderId` in the company's `general` channel.
+    func message(_ companyId: String, from senderId: String, at: Date) throws {
+        let channel = "\(companyId)-general"
+        try exec("INSERT OR IGNORE INTO channel (id, companyId, name, kind, createdAt) VALUES (?, ?, 'general', 'channel', ?)",
+                 [channel, companyId, MeasureFixtures.at(daysAgo: 300)])
+        try exec("INSERT INTO message (id, companyId, channelId, senderId, text, createdAt) VALUES (?, ?, ?, ?, 'hi', ?)",
+                 ["msg-\(sha())", companyId, channel, senderId, at])
+    }
+
+    /// `count` single-item landings spread over the window (1 day ago, then every half day), each with an outcome fact built
+    /// by `fact` (nil: none).
+    @discardableResult
+    func landed(_ companyId: String, _ count: Int, fact: ((Item, Int) throws -> Void)? = nil) throws -> [Item] {
+        try (0..<count).map { n in
+            let at = MeasureFixtures.at(daysAgo: 1 + Double(n) * 0.5)
+            let item = try self.item(companyId, at: at.addingTimeInterval(-7200))
+            try land(companyId, [item], at: at)
+            try fact?(item, n)
+            return item
+        }
     }
 }

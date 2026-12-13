@@ -76,6 +76,12 @@ public enum Measure {
         case .firstPass: return try LandingMetrics.firstPass(db, companyId: companyId, window: window)
         case .queueHealth: return try LandingMetrics.queueHealth(db, companyId: companyId, window: window)
         case .prFirstPushPassRate: return try LandingMetrics.prFirstPushPassRate(db, companyId: companyId)
+        case .usagePerLanded: return try UsageMetrics.usagePerLanded(db, companyId: companyId, window: window)
+        case .ownerTouches: return try UsageMetrics.ownerTouches(db, companyId: companyId, window: window)
+        case .safety: return try UsageMetrics.safety(db, companyId: companyId, window: window)
+        case .nonCode: return UsageMetrics.nonCode()
+        case .modelRanking: return try UsageMetrics.modelRanking(db, companyId: companyId, window: window)
+        case .idleActionable: return try UsageMetrics.idleActionable(db, companyId: companyId, window: window)
         default: return .notApplicable(id, label(id), "not built yet")
         }
     }

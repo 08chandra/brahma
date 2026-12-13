@@ -1,0 +1,99 @@
+import Testing
+import Foundation
+import GRDB
+@testable import BrahmaCore
+
+/// Plan X6a Task 5: the engine-side recorders (`MeasureRecorder`, run by `Orchestrator.measureTick`, last in the tick):
+/// idle-while-actionable seconds per company and owner-wide reserve breaches. There is no pinned tick order on this tree
+/// (no `TickOrderTests`, Task 0): `measureTickIsLast` pins this step's place by source instead.
+@Suite(.scratch) struct MeasureStepTests {
+    private func counter(_ f: MeasureFixtures, _ c: String, _ name: String) throws -> Double {
+        try f.store.counters(companyId: c, name: name, in: MeasureWindow(since: Date(timeIntervalSince1970: 0), until: Date().addingTimeInterval(86_400 * 400)))
+    }
+
+    private func snapshot(_ f: MeasureFixtures, _ c: String, decisionClosed: Bool = false, paceClosed: Bool = false, running: Int = 0)
+        throws -> MeasureRecorder.CompanyTick {
+        let agents = try f.store.agents(companyId: c)
+        let company = try #require(try f.store.company(id: c))
+        return MeasureRecorder.CompanyTick(company: company, agents: agents, runningTurns: running, usageClosed: decisionClosed,
+                                           paceClosed: paceClosed)
+    }
+
+    @Test func accruesOnlyWhenActionable() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        let now = MeasureFixtures.now
+        var recorder = MeasureRecorder()
+        // Gate closed with a ready agent waiting: actionable. The first tick only sets the baseline.
+        try f.agent(c, "dev")
+        try f.exec("INSERT INTO companyActivity (companyId, activeSeconds) VALUES (?, 100)", [c])
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c, decisionClosed: true)], now: now)
+        #expect(try counter(f, c, MeasureRecorder.idleCounter) == 0)
+        try f.exec("UPDATE companyActivity SET activeSeconds = 130 WHERE companyId = ?", [c])
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c, decisionClosed: true)], now: now)
+        #expect(try counter(f, c, MeasureRecorder.idleCounter) == 30)
+        #expect(try counter(f, c, MeasureRecorder.activeSecondsCounter) == 30)
+        // A turn running for the company: not idle.
+        try f.exec("UPDATE companyActivity SET activeSeconds = 140 WHERE companyId = ?", [c])
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c, decisionClosed: true, running: 1)], now: now)
+        #expect(try counter(f, c, MeasureRecorder.idleCounter) == 30)
+        // Pacing holds a ready agent: actionable.
+        try f.exec("UPDATE companyActivity SET activeSeconds = 145 WHERE companyId = ?", [c])
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c, paceClosed: true)], now: now)
+        #expect(try counter(f, c, MeasureRecorder.idleCounter) == 35)
+        // Gate closed with nobody waiting (the only agent paused): not actionable.
+        try f.exec("UPDATE agent SET paused = 1 WHERE companyId = ?", [c])
+        try f.exec("UPDATE companyActivity SET activeSeconds = 200 WHERE companyId = ?", [c])
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c, decisionClosed: true)], now: now)
+        #expect(try counter(f, c, MeasureRecorder.idleCounter) == 35)
+        #expect(try counter(f, c, MeasureRecorder.activeSecondsCounter) == 100)
+        // An agent blocked by a usage limit (or a cap closure): actionable, whatever the gate says.
+        let blocker = String(decoding: try JSONEncoder().encode(Blocker.usageLimit(until: now.addingTimeInterval(3600))), as: UTF8.self)
+        try f.agent(c, "ops", state: "blocked", blocker: blocker)
+        try f.exec("UPDATE companyActivity SET activeSeconds = 210 WHERE companyId = ?", [c])
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c)], now: now)
+        #expect(try counter(f, c, MeasureRecorder.idleCounter) == 45)
+    }
+
+    @Test func stoppedCompanyDoesNotAccrue() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.agent(c, "dev")
+        try f.exec("INSERT INTO companyActivity (companyId, activeSeconds) VALUES (?, 100)", [c])
+        var recorder = MeasureRecorder()
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c, decisionClosed: true)], now: MeasureFixtures.now)
+        try f.exec("UPDATE company SET status = 'paused' WHERE id = ?", [c])
+        try f.exec("UPDATE companyActivity SET activeSeconds = 160 WHERE companyId = ?", [c])
+        try recorder.record(store: f.store, ticks: [try snapshot(f, c, decisionClosed: true)], now: MeasureFixtures.now)
+        #expect(try counter(f, c, MeasureRecorder.idleCounter) == 0)
+        #expect(try counter(f, c, MeasureRecorder.activeSecondsCounter) == 0)
+    }
+
+    @Test func breachCountedOncePerSnapshot() throws {
+        let f = try MeasureFixtures()
+        let observed = MeasureFixtures.at(daysAgo: 1)
+        func info(_ util: Double, at: Date) -> RateLimitInfo {
+            RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false, fiveHourUtilization: 0.1,
+                          sevenDayUtilization: util, observedAt: at)
+        }
+        let reserve = 0.2
+        // Below the line: nothing.
+        #expect(try !MeasureRecorder.recordBreach(store: f.store, info: info(0.79, at: observed), reserve: reserve))
+        // At or past 1 − reserve: one breach for the snapshot, however many ticks see it, and across a restart (persisted).
+        #expect(try MeasureRecorder.recordBreach(store: f.store, info: info(0.8, at: observed.addingTimeInterval(60)), reserve: reserve))
+        #expect(try !MeasureRecorder.recordBreach(store: f.store, info: info(0.8, at: observed.addingTimeInterval(60)), reserve: reserve))
+        #expect(try MeasureRecorder.recordBreach(store: f.store, info: info(0.85, at: observed.addingTimeInterval(120)), reserve: reserve))
+        #expect(try !MeasureRecorder.recordBreach(store: f.store, info: nil, reserve: reserve))
+        #expect(try counter(f, "", "reserveBreaches") == 2)
+    }
+
+    @Test func measureTickIsLast() throws {
+        let text = try String(contentsOf: EngineGitGuardTests.packageRoot.appending(path: "Sources/BrahmaCore/Orchestrator.swift"), encoding: .utf8)
+        let dispatch = try #require(text.range(of: "dispatchTick(now: now, companies: companies"))
+        let measure = try #require(text.range(of: "measureTick(now: now"))
+        #expect(measure.lowerBound > dispatch.lowerBound)
+        // Nothing but the planner statistics after it, and the tick ends.
+        let rest = String(text[measure.upperBound...].prefix(400))
+        #expect(!rest.contains("launch(") && !rest.contains("dispatchTick("))
+    }
+}
