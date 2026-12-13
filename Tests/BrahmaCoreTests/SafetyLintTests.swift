@@ -12,7 +12,7 @@ import Foundation
 enum SafetyLint {
     enum Rule: String, CaseIterable {
         case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject, companyWorkspace,
-             prompt, trustedToken, promptEscape, pathSplit, slashLiteral, pathPrefix
+             prompt, trustedToken, promptEscape, pathSplit, slashLiteral, pathPrefix, pathRemove
 
         /// The code-only pattern (spec §6.8.2). `alertScope` is matched by `alertScopeHits` instead, which reads the argument
         /// list up to the matching `)`. `failOpen` also holds spec §6.7's two other bans (S4): a `catch` with an empty body
@@ -77,6 +77,11 @@ enum SafetyLint {
             // `Character("/")`, a `whereSeparator` closure naming `"/"`, `components(separatedBy: "/")`): `/`
             // followed by a combining mark is one Character, so `../\u{301}y` stays one name. Every split is on the byte
             // (`PathBytes`); a byte split (`split(separator: UInt8(ascii: "/"))`, `0x2f`) is not matched.
+            // Plan S combine (final review, should-fix 5): a removal goes through `BoundedRemoval` (a recursive one, strictly
+            // under a named root, never a source tree), `ContainedRemoval` or `EngineFiles.removeEntry` (by descriptor). A raw
+            // `removeItem(` is zero everywhere but the files `pathRemoveAllowed` lists, each with its reason, its count
+            // baseline-bounded (only shrinks).
+            case .pathRemove: return #"\.removeItem\("#
             case .pathSplit:
                 return #"\.split\(\s*separator\s*:\s*(?:"/"|Character\(\s*"/"\s*\))|\.split\(\s*whereSeparator\s*:\s*\{[^}\n]*"/"|"#
                     + #"\bcomponents\(\s*separatedBy\s*:\s*(?:"/"|Character\(\s*"/"\s*\))"#
@@ -118,7 +123,7 @@ enum SafetyLint {
             case .publicBool: return Self.policyAndPrincipal
             case .pathSplit, .slashLiteral, .pathPrefix: return Self.pathCode
             case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject,
-                 .companyWorkspace, .prompt, .trustedToken, .promptEscape:
+                 .companyWorkspace, .prompt, .trustedToken, .promptEscape, .pathRemove:
                 return nil
             }
         }
@@ -155,7 +160,7 @@ enum SafetyLint {
             case .slashLiteral: return SiteExempt.slashLiteral
             case .pathPrefix: return SiteExempt.pathPrefix
             case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool,
-                 .idSubject, .companyWorkspace, .prompt, .trustedToken, .promptEscape, .pathSplit:
+                 .idSubject, .companyWorkspace, .prompt, .trustedToken, .promptEscape, .pathSplit, .pathRemove:
                 return [:]
             }
         }
@@ -173,6 +178,7 @@ enum SafetyLint {
             case .spawn: return ["Sources/BrahmaCore/", "Sources/brahma/"]
             case .failOpen: return ["Sources/BrahmaSafety/", "Sources/BrahmaCore/Principal/"]
             case .alertScope, .idSubject, .prompt: return SafetyLint.scanned.map { $0 + "/" }
+            case .pathRemove: return (SafetyLint.scanned + Self.pathCodeAlso).map { $0 + "/" }
             case .trustedToken: return (SafetyLint.scanned + Self.appAndHelpers).map { $0 + "/" }
             case .publicBool: return Self.policyAndPrincipal
             case .pathSplit, .slashLiteral, .pathPrefix: return Self.pathCode
@@ -211,7 +217,7 @@ enum SafetyLint {
         var alsoScanned: [String] {
             switch self {
             case .sandboxPolicy, .companyWorkspace, .trustedToken: return Self.appAndHelpers
-            case .pathSplit, .slashLiteral, .pathPrefix: return Self.pathCodeAlso
+            case .pathSplit, .slashLiteral, .pathPrefix, .pathRemove: return Self.pathCodeAlso
             case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject,
                  .prompt, .promptEscape:
                 return []
@@ -224,16 +230,12 @@ enum SafetyLint {
         /// S15 split (ruling S15-R1): files in `agentFacing` whose raw file APIs stay until their task, each bounded by the
         /// baseline meanwhile.
         static let rawFileExempt: [String: String] = [
-            "Sources/BrahmaCore/Refs/SafeGit.swift":
-                "S10: the live diff (`worktreeDiff`, `worktreeStatus`) moves into the helper; its call dirs and copies go with it",
             "Sources/BrahmaCore/Refs/TextExtract.swift":
                 "S12: text extraction moves into the helper (`extractText`); the archive's 0700 call dir goes with it",
             "Sources/BrahmaCore/Refs/SandboxedPDFReader.swift":
                 "S12: PDF text moves into the helper (`extractText`); the 0700 call dir and the reader lookup go with it",
             "Sources/BrahmaCore/Refs/RefTaint.swift":
                 "S11: the artifact copy listing (`ArtifactCopyListing`, a no-follow descriptor walk of `.brahma/artifacts`) moves into the helper with `stageCopy`",
-            "Sources/BrahmaCore/Preview/BackendAdapter.swift":
-                "S11: the OpenAPI copy moves into the helper (`stageCopy`)",
             "Sources/BrahmaCore/Preview/AppleAdapters.swift":
                 "remaining S15 work after S10–S12: the agent-built app bundle (`realpath` containment, Info.plist, executable) and the engine-written simulator log go to `Place`/`SafeFS`",
             "Sources/BrahmaCore/Preview/CLIAdapter.swift":
@@ -242,12 +244,43 @@ enum SafetyLint {
                 "engine-owned: the purge fence's lock and holder files under the data home's `run` (never an agent place)",
             "Sources/BrahmaCore/Refs/Vault.swift":
                 "engine-owned: a fresh 0700 directory under the data home's `tmp`",
-            "Sources/BrahmaCore/Refs/OpenRef.swift":
-                "engine-owned: removes its own 0700 temp directory under the data home's `tmp`",
             "Sources/BrahmaCore/Refs/RefResolver.swift":
                 "engine-owned: its own 0700 temp directories under the data home's `tmp` (or the process temp dir)",
             "Sources/BrahmaCore/MCP/ExtensionTools.swift":
                 "engine-owned: removes the extension staging directory it made under the data home",
+        ]
+
+        /// `pathRemove`'s allowlist: each file's raw removals and why they are not a recursive removal of a folder the engine
+        /// did not make. A file the baseline drops to 0 comes off this list (`exemptionsAreLive`).
+        static let pathRemoveAllowed: [String: String] = [
+            "Sources/brahma/BackupCommands.swift": "the snapshot file this command itself wrote a moment before",
+            "Sources/brahma/DevCommands.swift": "a fresh temporary directory this command made",
+            "Sources/brahma/ExtCommands.swift": "the command's own scratch and staging directories, made by this command",
+            "Sources/BrahmaAppModel/Engine/ToolLocator.swift": "the app's own copy of an engine tool it is about to replace",
+            "Sources/BrahmaAppModel/Preview/FrameSource.swift": "a single frame file the app wrote",
+            "Sources/BrahmaAppModel/Resources/ResourceDropModel.swift": "a resource copy the app made in its own staging",
+            "Sources/BrahmaCore/Backup/BackupService.swift": "its own uniquely named staging file under `<home>/tmp` made in this call (pruning is bounded)",
+            "Sources/BrahmaCore/Backup/HomeSnapshot.swift": "its own uniquely named staging folders under `<home>/tmp` made in this call (pruning is bounded)",
+            "Sources/BrahmaCore/Backup/CompanyExporter.swift": "the exporter's own staging folder and its own partial archive",
+            "Sources/BrahmaCore/Backup/Restore.swift": "the restore's own staging folder and SQLite's -wal/-shm files beside a database it owns",
+            "Sources/BrahmaCore/Backup/WALShipping.swift": "the shipper's own staging folder",
+            "Sources/BrahmaCore/Collab/Export.swift": "the export's own staging folder",
+            "Sources/BrahmaCore/Engine/Doctor.swift": "a fresh temporary probe directory the doctor made",
+            "Sources/BrahmaCore/Engine/Doctor+Extensions.swift": "a fresh scratch directory the doctor made",
+            "Sources/BrahmaCore/Engine/ModeCanary.swift": "a fresh temporary directory the canary made",
+            "Sources/BrahmaCore/Extensions/ExtensionImporter.swift": "the importer's own staging folder, its archives and harness files inside it",
+            "Sources/BrahmaCore/Extensions/ExtensionTry.swift": "the try run's own scratch directory",
+            "Sources/BrahmaCore/Extensions/ExtensionValidator.swift": "the validator's own copy, made a moment before",
+            "Sources/BrahmaCore/Extensions/ExtensionLibrary.swift": "the library's own staged folder it just made (store and declined removals are bounded)",
+            "Sources/BrahmaCore/Git/GitWorkspace.swift": "a fresh temporary HOME the engine made for one git run",
+            "Sources/BrahmaCore/MCP/ExtensionTools.swift": "the extension staging directory this tool made under the data home",
+            "Sources/BrahmaCore/Outcomes/OwnerClient.swift": "one client file the engine wrote under the data home",
+            "Sources/BrahmaCore/Refs/SandboxedPDFReader.swift": "the reader's own 0700 call directory",
+            "Sources/BrahmaCore/Refs/TextExtract.swift": "the extractor's own 0700 call directory",
+            "Sources/BrahmaCore/Safety/SandboxCanary.swift": "the canary's own scratch directory",
+            "Sources/BrahmaCore/Show/Concierge.swift": "the concierge turn's own work directory and MCP config file",
+            "Sources/BrahmaCore/Turns/ClaudeCommand.swift": "a temporary file the engine wrote for one claude run",
+            "Sources/BrahmaCore/Util/OwnerKey.swift": "the owner key's hash file and its own temp file under the data home (files, never a folder)",
         ]
 
         static func stem(_ path: String) -> String { String(path.split(separator: "/").last ?? "").replacingOccurrences(of: ".swift", with: "") }
@@ -260,7 +293,7 @@ enum SafetyLint {
         var zeroExempt: [String: String] {
             switch self {
             case .spawn:
-                return ["Sources/BrahmaCore/Sandbox/ClaudeSettings.swift":
+                return ["Sources/BrahmaCore/Sandbox/SettingsFile.swift":
                             "script text, not a spawn: `ShellPrefix.tools` names the absolute tools (`/usr/bin/env -i`) the agent's shell prefix script runs; the engine spawns nothing here"]
             case .companyWorkspace:
                 return ["Sources/BrahmaCore/Helper/HelperEnginePlaces.swift":
@@ -274,11 +307,12 @@ enum SafetyLint {
                             "the engine enums whose every raw value is a case the engine declares"]
             // Each rule exempts only the files it has a hit in (an exemption names a file the baseline bounds).
             case .descriptor:
-                return Self.rawFileExempt.filter { ["Purge", "RefTaint", "SafeGit", "AppleAdapters", "BackendAdapter", "CLIAdapter"].contains(Self.stem($0.key)) }
+                return Self.rawFileExempt.filter { ["Purge", "RefTaint", "AppleAdapters", "CLIAdapter"].contains(Self.stem($0.key)) }
             case .fileAPI:
-                return Self.rawFileExempt.filter { ["OpenRef", "Purge", "RefResolver", "SafeGit", "SandboxedPDFReader", "TextExtract", "Vault", "ExtensionTools"].contains(Self.stem($0.key)) }
+                return Self.rawFileExempt.filter { ["Purge", "RefResolver", "SandboxedPDFReader", "TextExtract", "Vault", "ExtensionTools"].contains(Self.stem($0.key)) }
             case .dirWalk:
                 return Self.rawFileExempt.filter { Self.stem($0.key) == "Purge" }
+            case .pathRemove: return Self.pathRemoveAllowed
             case .sandboxPolicy, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .prompt, .promptEscape:
                 return [:]
             // None: every split in the kernel and the engine is on the byte (`PathBytes`), the non-filesystem ones too (a
@@ -321,6 +355,19 @@ enum SafetyLint {
                 "p.starts(with: base)": bytes,
                 "p[base.count...].contains(slash)": bytes,
             ],
+            "Sources/BrahmaSafety/Helper/Ops/WorktreeDiffOp.swift": [
+                "key.starts(with: prefix)": bytes,
+                "key.dropFirst(prefix.count)": bytes,
+                ".contains(refresh.status)": member,
+                "changed.contains(path)": member,
+                "skipped.contains(entry.path)": member,
+            ],
+            "Sources/BrahmaSafety/Helper/Ops/WorktreeStatusOp.swift": [
+                ".contains(refresh.status)": member,
+            ],
+            "Sources/BrahmaSafety/Path/SourceTree.swift": [
+                "homes.contains(dir)": member,
+            ],
             "Sources/BrahmaSafety/Path/SandboxPath.swift": [
                 "inside.contains(root.id)": member,
                 "root.lineage.contains(id)": member,
@@ -350,11 +397,21 @@ enum SafetyLint {
             "Sources/BrahmaCore/Changes/DiffComments.swift": [
                 "scalars.dropFirst(1 + body.count)": elements,
             ],
+            "Sources/BrahmaCore/Engine/Doctor.swift": [
+                "refused.contains($0)": member,
+            ],
+            "Sources/BrahmaCore/Engine/Store+EngineRequests.swift": [
+                "RefAccess.liveDiffSubject(db, companyId, item).readerSet?.contains(agentId)": member,
+            ],
             "Sources/BrahmaCore/Collab/RefNumbers.swift": [
                 "refHooks.failLeaseKinds.contains(kind)": member,
             ],
             "Sources/BrahmaCore/Collab/Share.swift": [
                 "refs.contains($0)": member,
+            ],
+            "Sources/BrahmaCore/Gateway/Adapters/OpenAICompatibleStream.swift": [
+                "bytes.starts(with: prefix)": bytes,
+                "bytes.dropFirst(prefix.count)": bytes,
             ],
             "Sources/BrahmaCore/Extensions/ExtensionTry.swift": [
                 "existing.contains(base)": member,
@@ -385,28 +442,34 @@ enum SafetyLint {
             "Sources/BrahmaCore/Owner/NoticeDelivery.swift": [
                 "prefs.quietHours?.contains(now, tz: tz)": member,
             ],
+            "Sources/BrahmaCore/PR/IssueImportStep.swift": [
+                "linked.contains($0.key)": member,
+            ],
+            "Sources/BrahmaCore/PR/Linear/LinearImport.swift": [
+                "linked.contains($0.key)": member,
+            ],
             "Sources/BrahmaCore/Refs/RefGrammar.swift": [
                 "context.keyPrefixes.contains(String(prefix))": member,
             ],
             "Sources/BrahmaCore/Refs/RefTaint.swift": [
                 "branch.contains($0.sha)": member,
             ],
-            "Sources/BrahmaCore/Refs/SafeGit.swift": [
-                "ignored.contains(entry.path)": member,
-            ],
             "Sources/BrahmaCore/Refs/SecretGate.swift": [
                 "transientRefusals.contains(message)": member,
-            ],
-            "Sources/BrahmaCore/Refs/WorktreeListing.swift": [
-                "tracked.contains(fold(prefix))": member,
-                "gitlinks.contains(rel)": member,
             ],
             "Sources/BrahmaCore/Resources/ResourceIntake.swift": [
                 "ResourcePolicy.refusedExt.contains(ArtifactKind.ext(of: name))": member,
                 "ResourcePolicy.refusedExt.contains(ArtifactKind.ext(of: n))": member,
                 "ResourcePolicy.refusedExt.contains(ext)": member,
             ],
+            "Sources/BrahmaCore/Runtime/Claude/ClaudeGatewayCompile.swift": [
+                "refusedTools.contains($0)": member,
+            ],
+            "Sources/BrahmaCore/Runtime/Claude/GatewayConfigDir.swift": [
+                "cliDirectories.contains(name)": member,
+            ],
             "Sources/BrahmaCore/Safety/SandboxCanary.swift": [
+                "turn.removals.dropFirst(p.removals.count)": elements,
                 "denied.contains(SandboxPath.key($0.1.path))": member,
                 "denied.contains(SandboxPath.key($0.1.resolvedForSandbox.path))": member,
                 "b.engineHomes.contains(home)": member,
@@ -437,9 +500,6 @@ enum SafetyLint {
             ],
             "Sources/BrahmaCore/Store/Migrations.swift": [
                 "refKinds.contains(kind)": member,
-            ],
-            "Sources/BrahmaCore/Store/Store+Artifacts.swift": [
-                "ResourcePolicy.refusedExt.contains(ext)": member,
             ],
             "Sources/BrahmaCore/Store/Store+Asks.swift": [
                 "parts.dropFirst(under.count)": elements,
@@ -1025,7 +1085,7 @@ enum SafetyLint {
             for dir in rule.alsoScanned {
                 #expect(FileManager.default.fileExists(atPath: Self.root.appending(path: dir).path), "\(rule.rawValue): \(dir) does not exist")
             }
-            #expect(SafetyLint.unscanned(Array(rule.zeroExempt.keys)).isEmpty, "\(rule.rawValue): an exemption outside the scan")
+            #expect(SafetyLint.unscanned(Array(rule.zeroExempt.keys), roots: roots).isEmpty, "\(rule.rawValue): an exemption outside the scan")
             #expect(SafetyLint.unscanned(rule.only ?? [], roots: roots).isEmpty, "\(rule.rawValue): a scope outside the scan")
             // A scoped rule is a zero rule wherever it looks.
             if let only = rule.only { #expect(Set(only) == Set(rule.zero), "\(rule.rawValue): its scope is its zero scope") }

@@ -1267,6 +1267,36 @@ S13, S14a and S14b may run as a parallel lane after S4.
 
 ---
 
+## Combine notes (lanes A and B onto main, 2026-12-13)
+
+- **Lint baseline rise, `descriptor` in `Store/Store+ArtifactDigest.swift` (0 → 5), S11.** The file is new in S11. It
+  hashes the engine's own staged artifact copy, read by descriptor (`open`/`fstat`/`read` with `O_NOFOLLOW` under the
+  engine's staging folder, never an agent place) so the digest the publish checks is the copy's, not a path's. It sits
+  outside the zero scopes (`agentFacing`, `Changes/`, `Store+Artifacts.swift`); the five hits are those descriptor calls.
+  The count can only shrink from here.
+- **Main's code under the Plan S lints.** Main's X1/X8/O/X6a code was never scanned by the lane A/B rules. The combine
+  converts every byte-lint hit (`pathSplit`, `slashLiteral` and `pathPrefix` stay at 0) and every zero-scope hit. Its
+  other hits (`failOpen`, `descriptor`, `fileAPI`, `dirWalk`, `loopbackHTTP`, `turnScope` and `promptEscape`, outside
+  the zero scopes) enter the baseline at their merged counts, shrink-only from here.
+- **`pathRemove` (final review, should-fix 5).** A raw `removeItem(` is zero everywhere but the allowlisted files
+  (`SafetyLint.Rule.pathRemoveAllowed`, each with its reason). Their counts are baseline-bounded. Removals of folders the
+  engine did not make in that call (backup pruning, home snapshots, the extension store, a declined extension's staged
+  path read back from an ask, the app's render scratch) go through `BoundedRemoval`.
+- **Lint baseline rise, `descriptor` in `BrahmaSafety/Path/EngineFiles.swift` (64 → 65).** Each lane left it at 64, with
+  different additions since their common base: lane A's directory-root `open` in `removeNoFollow` (guard re-review
+  minor 4, `e5e40e2a`: a whole directory goes only from a root that is no source tree, judged by its descriptor's path)
+  and lane B's anchored-root helpers. The merged file holds both; the kernel is where raw descriptor calls belong
+  (ruling S15-R3). Shrink-only from 65.
+- **Main's file moves.** `Sandbox/ClaudeSettings.swift` → `Sandbox/SettingsFile.swift` (its `spawn` zero exemption, its
+  `descriptor` and `failOpen` counts move with it) and `Turns/StreamParser.swift` → `Runtime/Claude/StreamParser.swift`:
+  the same counts under the new paths, not rises.
+- **Backup pruning inside a source checkout (intended).** Pruning old database snapshots, home snapshots and the owner's
+  backup-target bundles now goes through `BoundedRemoval`, which refuses a root that is or lies in a source tree. An
+  owner whose backup target sits inside a git checkout keeps every bundle (pruning is skipped, nothing is removed): it
+  fails safe, never removes from a checkout.
+- **Migrations.** `vS-canary-auto`, `vS-engine-requests` and `vS-ask-filed-taint` are registered by `registerPlanS`,
+  after `registerPlanX6a`.
+
 ## Self-review notes (done inline)
 
 **Spec coverage:**

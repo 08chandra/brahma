@@ -284,7 +284,7 @@ public enum HomeSnapshot {
     }
 
     static func prune(paths: BrahmaPaths) {
-        for old in list(paths: paths).dropFirst(keepDaily) { try? FileManager.default.removeItem(at: old.url) }
+        for old in list(paths: paths).dropFirst(keepDaily) { try? BoundedRemoval.remove(old.url, strictlyUnder: paths.homeSnapshots) }
     }
 
     /// Deeper than this, a directory under the home is left out (named in `problems`).

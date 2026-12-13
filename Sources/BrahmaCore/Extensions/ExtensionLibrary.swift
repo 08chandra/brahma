@@ -354,7 +354,8 @@ public enum ExtensionLibrary {
         if let path = payload.stagedPath, let staging = PathBytes.around(path, "/extensions/staging/"),
            !staging.after.isEmpty, !PathBytes.hasSlash(staging.after),
            SandboxPath.kind(path) == .directory, SandboxPath.linkedComponent(path, under: staging.before + "/extensions") == nil {
-            try? FileManager.default.removeItem(atPath: path)
+            // A path read back from a stored ask: removed only strictly under the staging root its shape names.
+            try? BoundedRemoval.remove(URL(fileURLWithPath: path), strictlyUnder: URL(fileURLWithPath: staging.before + "/extensions/staging"))
         }
         try Store.recordExtensionEvent(db, companyId: ask.companyId, extId: payload.extId, kind: "declined", detail: "\(ask.ref) \(payload.action)", now: now)
     }
@@ -367,7 +368,7 @@ public enum ExtensionLibrary {
         try BrahmaPaths.ensurePrivateDirectory(paths.extensionsDir.store)
         let storeDir = paths.extensionsDir.store.appending(path: "\(id)/\(hash12)", directoryHint: .isDirectory)
         if staged.standardizedFileURL.path != storeDir.standardizedFileURL.path {
-            if fm.fileExists(atPath: storeDir.path) { makeWritable(storeDir); try fm.removeItem(at: storeDir) }
+            if fm.fileExists(atPath: storeDir.path) { makeWritable(storeDir); try BoundedRemoval.remove(storeDir, strictlyUnder: paths.extensionsDir.store) }
             try ExtensionImporter.copyTree(from: staged, to: storeDir)
             makeReadOnly(storeDir)
         }
