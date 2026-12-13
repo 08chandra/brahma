@@ -47,7 +47,7 @@ public enum SourceTreeGuard {
     /// Why `root` may not be used as `what`, or nil.
     public static func refusal(root: URL, what: String, variable: String, home: String = SourceTree.userHome) -> String? {
         let given = root.standardizedFileURL.path
-        guard !given.isEmpty, given.hasPrefix("/") else {
+        guard !given.isEmpty, PathBytes.isAbsolute(given) else {
             return "\(what) \(Store.flat(given, max: 300)) is not an absolute path; set \(variable) to a folder of its own"
         }
         func refuse(_ detail: String) -> String {

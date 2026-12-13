@@ -17,10 +17,10 @@ extension GitWorkspace {
     /// workspaces folder itself and any place elsewhere on disk.
     static func companyRootRefusal(_ path: String, workspaces: URL? = nil, home: String = SourceTree.userHome) -> String? {
         let given = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard given.hasPrefix("/") else { return "\(GitWorkspace.shown(given)) is not an absolute path" }
+        guard PathBytes.isAbsolute(given) else { return "\(GitWorkspace.shown(given)) is not an absolute path" }
         let real = SourceTree.resolve(given)
         let parent = (real as NSString).deletingLastPathComponent
-        guard real != "/", !parent.isEmpty, parent != real else { return "\(GitWorkspace.shown(real)) is not below a workspaces folder" }
+        guard !PathBytes.equal(real, "/"), !parent.isEmpty, !PathBytes.equal(parent, real) else { return "\(GitWorkspace.shown(real)) is not below a workspaces folder" }
         func identity(_ p: String) -> (UInt64, UInt64)? {
             var st = stat()
             guard stat(p, &st) == 0 else { return nil }
@@ -62,7 +62,7 @@ extension GitWorkspace {
         let tree = SourceTree.resolve(mergeWorktreePath.standardizedFileURL.path)
         let parent = (tree as NSString).deletingLastPathComponent
         var why: String?
-        if tree == "/" || parent == tree || parent.isEmpty { why = "\(tree) is not below a folder of the engine" }
+        if PathBytes.equal(tree, "/") || PathBytes.equal(parent, tree) || parent.isEmpty { why = "\(tree) is not below a folder of the engine" }
         else if SourceTree.isCheckout(tree) { why = "\(tree) is a git checkout" }
         else {
             for dir in SourceTree.ancestors(of: tree) where SourceTree.isCheckout(dir) {

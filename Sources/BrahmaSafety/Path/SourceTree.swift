@@ -41,7 +41,7 @@ public enum SourceTree {
         // A linked worktree: `.git` is a file `gitdir: <common>/worktrees/<name>`.
         guard let text = smallText(dotGit), text.hasPrefix("gitdir: ") else { return false }
         var gitdir = String(text.dropFirst("gitdir: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !gitdir.hasPrefix("/") { gitdir = dir + "/" + gitdir }
+        if !PathBytes.isAbsolute(gitdir) { gitdir = dir + "/" + gitdir }
         let common = URL(fileURLWithPath: gitdir).deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path
         return URL(fileURLWithPath: gitdir).deletingLastPathComponent().lastPathComponent == "worktrees"
             && excludesEngineDirectory(commonDir: common)
@@ -81,7 +81,7 @@ public enum SourceTree {
         var out: [String] = []
         var dir = (path as NSString).deletingLastPathComponent
         let homes = Set([home, resolve(home)])
-        while dir != "/" && !dir.isEmpty {
+        while !PathBytes.equal(dir, "/") && !dir.isEmpty {
             if homes.contains(dir) || homes.contains(where: { $0.hasPrefix(dir + "/") }) { break }
             out.append(dir)
             dir = (dir as NSString).deletingLastPathComponent
