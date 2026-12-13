@@ -72,6 +72,41 @@ import GRDB
         #expect(try t.store.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM workItem") } == before)
     }
 
+    /// Fix round 2: no link is recorded under a name its maker does not hold. A principal minted by the owner and carried into
+    /// an agent's process links and unlinks nothing; an agent's process cannot record a link as the engine (`system`), as an
+    /// id that is no agent of the company, or as another company's agent. Each refusal writes nothing.
+    @Test func forgedLinksRefused() throws {
+        let t = try T()
+        let target = try t.item(landed: true), bug = try t.item()
+        let owner = try OwnerPrincipal.mint()
+        let count = { try t.store.writer.read { db in
+            (try Int.fetchOne(db, sql: "SELECT count(*) FROM workItem") ?? 0, try Int.fetchOne(db, sql: "SELECT count(*) FROM workItemLink") ?? 0)
+        } }
+        let before = try count()
+        #expect(throws: (any Error).self) {
+            try OwnerPrincipal.simulatingAgentProcess {
+                try t.store.linkItem(companyId: t.company.id, itemKey: bug.key, kind: .regressionOf, targetKey: target.key, owner: owner)
+            }
+        }
+        #expect(try count() == before)
+        try t.store.linkItem(companyId: t.company.id, itemKey: bug.key, kind: .regressionOf, targetKey: target.key, owner: owner)
+        #expect(throws: (any Error).self) {
+            try OwnerPrincipal.simulatingAgentProcess {
+                try t.store.unlinkItem(companyId: t.company.id, itemKey: bug.key, kind: .regressionOf, targetKey: target.key, owner: owner)
+            }
+        }
+        #expect(try t.store.itemLinks(companyId: t.company.id, kind: .regressionOf, in: t.window).count == 1)
+        let linked = try count()
+        let draft = WorkItemDraft(type: .task, title: "Revert login")
+        let foreignAgent = try t.store.hire(companyId: t.other.id, name: "spy", role: "engineer", model: "sonnet")
+        for sender in [Sender.system, .agent("owner"), .agent("system"), .agent("no-such-agent"), .agent(foreignAgent.id)] {
+            #expect(throws: WorkError.self, "\(sender)") {
+                try t.store.createWorkItem(companyId: t.company.id, by: sender, draft: draft, links: [(kind: .revertOf, targetKey: target.key)])
+            }
+        }
+        #expect(try count() == linked)
+    }
+
     /// Fix round 1, should-fix 2: the owner removes a link; removing one that does not exist says so.
     @Test func ownerUnlinks() throws {
         let t = try T()
@@ -98,8 +133,9 @@ import GRDB
         #expect(throws: WorkError.invalid("linking \(c.key) to \(a.key) would make a cycle of links")) {
             try t.store.linkItem(companyId: t.company.id, itemKey: c.key, kind: .regressionOf, targetKey: a.key, owner: owner)
         }
-        // Not a cycle: two items linking the same target.
-        try t.store.linkItem(companyId: t.company.id, itemKey: c.key, kind: .regressionOf, targetKey: b.key, owner: owner)
+        // Not a cycle: two items linking the same target (c → b would be one: b → c exists).
+        let d = try t.item()
+        try t.store.linkItem(companyId: t.company.id, itemKey: d.key, kind: .regressionOf, targetKey: b.key, owner: owner)
         #expect(try t.store.itemLinks(companyId: t.company.id, kind: .regressionOf, in: t.window).count == 2)
     }
 

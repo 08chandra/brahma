@@ -72,8 +72,11 @@ extension Store {
     @discardableResult
     public func createWorkItem(companyId: String, by sender: Sender, draft: WorkItemDraft, links: [(kind: ItemLinkKind, targetKey: String)],
                                now: Date = Store.now()) throws -> (item: WorkItem, links: [ItemLink]) {
-        // An owner link recorded from an agent's process would be a forgery.
+        // An owner link recorded from an agent's process would be a forgery; so would a link under the engine's name, which
+        // links only through its own path (`insertLink(_:companyId:itemId:...)`, an audit follow-up). An agent sender must be
+        // an active agent of the company (`resolveActor`, inside the write).
         try ProcessRole.refuseForgedOwner(sender)
+        if case .system = sender, !links.isEmpty { throw WorkError.forbidden("the engine records its links itself") }
         return try writer.write { db in
             // Every target first, so a refusal names it before anything is written.
             for link in links { _ = try Self.linkTarget(db, companyId: companyId, key: link.targetKey) }
@@ -161,7 +164,19 @@ extension Store {
                            now: Date) throws -> ItemLink {
         let target = try linkTarget(db, companyId: companyId, key: targetKey)
         guard target.id != item.id else { throw WorkError.invalid("\(item.key) cannot be linked to itself") }
+        if try reaches(db, companyId: companyId, from: target.id, to: item.id) {
+            throw WorkError.invalid("linking \(item.key) to \(target.key) would make a cycle of links")
+        }
         return try insertLink(db, companyId: companyId, itemId: item.id, kind: kind, targetId: target.id, by: actor, now: now)
+    }
+
+    /// Whether `to` is reachable from `from` along the company's links (either kind): a link `to` → `from` would close a cycle.
+    static func reaches(_ db: Database, companyId: String, from: String, to: String) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            WITH RECURSIVE reach(id) AS (
+                SELECT ? UNION SELECT l.targetId FROM workItemLink l JOIN reach r ON l.itemId = r.id WHERE l.companyId = ?)
+            SELECT EXISTS (SELECT 1 FROM reach WHERE id = ?)
+            """, arguments: [from, companyId, to]) == true
     }
 
     /// The engine's own link (an audit follow-up): no landed check beyond the caller's. Linking twice changes nothing.

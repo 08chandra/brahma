@@ -49,7 +49,7 @@ Marked **controller's call** below: a definition this plan chose where the spec 
 - `workItemLink(itemId, kind, targetId)`: `regressionOf` (this item fixes a defect that landed with the target) and `revertOf`
   (this item reverts the target). Set by an agent through `create_work_item` (`regression_of`, `revert_of`), by the owner with
   `brahma items link`, and by the engine on a failed audit's follow-up item. Only a landed item of the same company can be a
-  target. Links count from the day `vX6a-measure` was applied; a window that starts earlier says `links since <date>`.
+  target, and no link may close a cycle of links (of either kind). Links count from the day `vX6a-measure` was applied; a window that starts earlier says `links since <date>`.
   The escape and revert rates divide by items landed in the window **after links began** (earlier ones leave the
   denominator, and the basis says how many) and count only escapes and reverts of those items, so neither passes 100%.
   An agent's link counts once its own item has landed; a linked revert counts within 14 days of the target's landing, like
