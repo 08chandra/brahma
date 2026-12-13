@@ -1052,7 +1052,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         // nothing and is left out.
         var seenHidden = Set<String>()
         let hidden = scope.hiddenReads.map(\.resolvedForSandbox).filter { seenHidden.insert(SandboxPath.key($0.path)).inserted }
-        return (try scopePlaces(writable, workspace: workspace), try scopePlaces(scope.readable, workspace: workspace),
+        return (try scopePlaces(writable, workspace: workspace, creatable: true), try scopePlaces(scope.readable, workspace: workspace),
                 try scopePlaces(denies, workspace: workspace), try scopePlaces(hidden, workspace: workspace))
     }
 
@@ -1288,17 +1288,26 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// A turn scope's places as verified places (Plan S Task S7; S7 fix round 1, M1): each a real directory or file exactly as
     /// the scope spells it (link-free when computed), verified with `Place.verify` under the resolved workspace when it lies
     /// inside it, else under its own parent, so nothing is resolved here: a link planted at or above the place since the
-    /// scope was computed refuses the run, as the policy check refused it before. One that does not exist is left out: a
-    /// rule for nothing there allowed nothing. A link, or anything else, refuses the run too.
-    static func scopePlaces(_ urls: [URL], workspace: URL) throws -> [Place] {
+    /// scope was computed refuses the run, as the policy check refused it before. One that does not exist is left out (a
+    /// rule for nothing there allows nothing), except a `creatable` (writable) one whose parent is a real directory: a write
+    /// rule for a missing path lets the turn create it (its ref's `.lock`), so it is named logically under that parent. A
+    /// link, or anything else, refuses the run too.
+    static func scopePlaces(_ urls: [URL], workspace: URL, creatable: Bool = false) throws -> [Place] {
         try urls.compactMap { url in
             let kind: PlaceKind
+            let root = SandboxPath.isInside(url.path, workspace.path) ? workspace : url.deletingLastPathComponent()
             switch SandboxPath.kind(url.path) {
-            case .missing: return nil
+            case .missing:
+                guard creatable else { return nil }
+                // A writable place the turn may create (its ref's `.lock`, its reflog): the turn's own sandbox names it (`ClaudeSettings`
+                // allowWrite), so the mirror names it too, logically under its parent verified as a real directory. A place
+                // whose parent is missing is left out.
+                let parent = url.deletingLastPathComponent()
+                guard SandboxPath.kind(parent.path) == .directory else { return nil }
+                return try Place.logical(url, under: try Place.verify(parent, kind: .directory, under: root))
             case .file: kind = .file
             case .directory, .link, .other: kind = .directory
             }
-            let root = SandboxPath.isInside(url.path, workspace.path) ? workspace : url.deletingLastPathComponent()
             return try Place.verify(url, kind: kind, under: root)
         }
     }
