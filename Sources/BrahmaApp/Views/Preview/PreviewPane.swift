@@ -300,7 +300,8 @@ private struct PreviewBodyView: View {
         default:
             // `.web`, and the cases Collab adds to the open enum (L-1).
             if case .web(let url, let origin, let builtBy) = body_ {
-                WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: model.companyGate.line(builtBy, max: 200), reloadKey: reloadKey)
+                WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: model.companyGate.line(builtBy, max: 200), reloadKey: reloadKey,
+                               recordWithheld: { reason in Task { try? await model.recordWebPreviewWithheld(reason) } })
             } else {
                 MonoEmptyState("UNSUPPORTED PREVIEW")
             }

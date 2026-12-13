@@ -63,6 +63,7 @@ Copied from Plans 2, C and S (as amended) and still binding, except where Plan G
   - **Ruling G-R11** (controller, 2026-12-13, during G10–G12): identifiers (ids, `companyId`, item keys, slugs used only for identity or actions) do not count as public `String`s and take no `// not drawn` escape. They get a small typed wrapper instead (`EntityID`-style: `Hashable`, `Sendable`, an internal `raw`, no `CustomStringConvertible` or `description` that returns the raw text), or an existing key type the model already has: a view can use one for identity and actions but can't put it in `Text`. The raw company-text fields become internal, with public `Shown` projections. Strings that really are engine literals (enum-like status codes) become enums. The escapes stay for real edge cases, under the cap (25).
   - **Ruling G-R12** (controller, 2026-12-13): G12 is split in two. **G12a**: the `modifier` rework (`shown:`-labelled overloads) and `verbatim` and `textInit` to zero, committed in reviewable steps (one per rule or area), the baseline only going down. **G12b**: `modelStrings` to zero under G-R11 (typed identifiers, internal raw fields, `Shown` projections, enums), then G13, by a fresh agent.
   - **Ruling G-R13** (controller, 2026-12-13, review of 68ff5652..1107b62b): `SecretGate.isInvisible` and `InvisibleMarkers.isHidden` include every Unicode default-ignorable code point (`properties.isDefaultIgnorableCodePoint`) beside the existing `Cf` set: U+034F, the variation selectors U+FE00–FE0F and U+E0100–E01EF, the Hangul fillers U+115F/1160/3164, the Mongolian selectors U+180B–180D, and the rest. A value split by one is caught by `holdsSecret` and withheld when drawn; a drawn one is a `⟦U+XXXX⟧` marker. None is ASCII, so the G-R8 fast paths stay exact (`TextGateFastPathTests`).
+  - **Ruling G-R14** (controller, 2026-12-13, after the G13 red team): the live WEB preview reaches WebKit only through the engine's path (a `WKURLSchemeHandler` over `brahma-http(s)://`), which scans the request URL, the response headers and every body (overlap window ≥ the longest needle) with the company's gate before WebKit gets a byte. A hit delivers nothing, shows the engine notice "Preview withheld: the page holds a stored value." and records an activity line. No needle is injected into the page. The residual (text a page's scripts build at run time from clean parts) is in spec §10.1 and labelled on the tab: "Live page — not gated for runtime-built text". Spec §7.5 (H8); Task G13b.
 - `BrahmaAppModel` keeps Plan 2's rule: Foundation, Observation and BrahmaCore only. Apple UI frameworks appear only in `Sources/BrahmaApp`.
 - **G:** Company-derived text reaches a view only as `Shown`. Only `DisplayGate` (company text) and `Shown.engine` (engine literals and `EngineText`) create one.
 - **G:** A view never reads the vault, builds a `TextGate`, or calls `knownSecretValues`.
@@ -674,6 +675,7 @@ Added by the G6–G9 fix round 1 (review MUST 1). **Ruling G-R7b** (controller, 
   - It asserts that no `.text` contains any form of the value.
   - It runs before G3–G11 are complete only as a check of the list. In G13 it must pass.
 - [ ] **Step 2: Build the scripts and the harness flag, and run them against a build from before G3.** That is the `main` from before Plan G. Expected: the run **fails** and lists the High sites. This proves the run can see a leak. Record the list.
+  - **Done (2026-12-13):** on `9bd6b7f3` (Plan C final, the parent of G0) with the harness flag ported, in a scratch detached worktree: 29/29 dumps leak RT_CANARY (192 lines; RT_EARLY in none). On the branch after G13b: 51/51 dumps clean, OCR clean. The vacancy sheets have launch flags (`vacancy[:<handle>]`, `fill-vacancy:<seat>`), and R-3 (version = the value) is seeded.
 - [ ] **Step 3: Run them on the branch.** Expected: no dump holds a form of `C`. The posted notices (a recording poster under the harness) and the pasteboard after Select All + Copy on each screen hold none either.
 - [ ] **Step 4: Read every PNG.** Record `seen: none`, or the finding, per screen in `.superpowers/sdd/planG/task-G13-report.md`, together with the withheld counts per screen (spec §10 R5).
 - [ ] **Step 5: Commit.** Commit the scripts, the harness flag and the test only. PNGs and dumps stay in `.superpowers/ui/`. `git commit -m "test(app): red-team run — a value stored after it was written is withheld on every screen, notice and copy"`
@@ -682,6 +684,29 @@ Added by the G6–G9 fix round 1 (review MUST 1). **Ruling G-R7b** (controller, 
 - Check that the canary matches no secret pattern, so a pass proves the stored-value path.
 - Check that Step 2 really failed.
 - Check that the target list covers every `SelectTarget` case. `SelectTarget` is `CaseIterable`-free, so the script's list is checked against the enum by the test `RedTeamModelTests.scriptCoversEverySelectTarget`, a source scan.
+
+**Size:** M.
+
+---
+
+### Task G13b: The live WEB preview through the engine's gated path (Ruling G-R14, H8)
+
+**Files:**
+- Create: `Sources/BrahmaAppModel/Preview/WebPreviewGate.swift` (`WebPreviewScheme`, `WebBodyScanner`, `WebPreviewFetcher`, `URLSessionWebPreviewTransport`, `EngineLabels.webPreviewWithheld`/`webPreviewTooLarge`/`webPreviewLiveLabel`, `AppModel.recordWebPreviewWithheld`); `Tests/BrahmaAppModelTests/WebPreviewGateTests.swift`.
+- Modify: `Sources/BrahmaApp/Views/Preview/WebPreviewView.swift` (`GatedSchemeHandler`, gated URL, notice, label), `PreviewPane.swift` and `Refs/RefBodyView.swift` (the activity callback), `Preview/PreviewGuards.swift` (`prepare(origin:gated:)`, `gatedRuleList`).
+
+**Interfaces:**
+- `WebPreviewScheme.gated(_:)` / `upstream(_:origin:)`: http(s) ↔ `brahma-http(s)`, back only for the preview's own origin. `PreviewNavigationPolicy.allowsGatedWeb`.
+- `WebPreviewFetcher(origin:transport:).fetch(_:gate:) -> WebPreviewOutcome` (`.delivered(WebPreviewResponse)`, `.withheld(.storedValue | .tooLarge)`, `.refused`, `.failed`). `WebPreviewTransport` is the seam the tests fake.
+- `WebBodyScanner(gate:)`: `feed(_:)`, `finish()`; overlap `StreamGate.overlap(for:)`.
+
+- [x] **Step 1: Write the failing tests** (`WebPreviewGateTests`, run against a stub: 15 tests, 50 issues, all failing): a page with the value in its HTML is withheld; a value split across two chunks (every cut through it, and 5-byte chunks) is withheld; a value in a fetched JSON response and in an XHR text response is withheld; base64 (each alignment), percent (upper, lower, form) and hex forms are withheld (the forms `EncodedForms` covers); the request URL, a header and a redirect's final URL holding it are withheld, and a request URL holding it is never sent; unread values withhold every response; another origin is refused and never fetched; a clean page (and a binary body) is delivered byte for byte with its headers; Origin/Referer are rewritten to the upstream; the notice and label are `Shown.engine` and the view draws exactly them; no user script carries a value; a withheld page records an activity line.
+- [x] **Step 2: Implement it.** As the ruling (spec §7.5).
+- [x] **Step 3: Focused tests green; snapshots.** A clean Initech page renders through the gated scheme (`g13b-clean-web`); the red-team web screens show the notice.
+- [x] **Step 4: Re-run the G13 red team for the web screens** (`mission`, `map`, `preview-web`, a new `preview-xhr` surface whose clean page fetches the value, `preview-live`, `find`) by dump, by eye and by OCR: clean. Recorded in `task-G13-report.md`.
+- [x] **Step 5: Commit.**
+
+**Review notes:** the handler never answers a stopped task; nothing reaches WebKit from a withheld response; the rule list has no `^http` prefix; the overlap is at least the longest form.
 
 **Size:** M.
 
@@ -708,6 +733,7 @@ Added by the G6–G9 fix round 1 (review MUST 1). **Ruling G-R7b** (controller, 
 | §8 D1–D9 | named in each task's commit |
 | §9 budgets | G1 (measured), G6 (backlog), G12 (all) |
 | §11 red team | G13 |
+| §7.5 H8 (live web preview, G-R14) | G13b |
 | §12 ordering | header "Order" |
 | §14 re-baseline | G0 |
 

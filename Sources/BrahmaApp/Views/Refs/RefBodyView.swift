@@ -446,7 +446,8 @@ private struct PreviewRefBody: View {
         switch model.previewBody(forTab: PreviewTabID.surface(surfaceId)) {
         case .web(let url, let origin, _):
             WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: model.companyGate.line(builtBy, max: 200),
-                           reloadKey: model.snapshot.preview.states[surfaceId]?.commit ?? "")
+                           reloadKey: model.snapshot.preview.states[surfaceId]?.commit ?? "",
+                           recordWithheld: { reason in Task { try? await model.recordWebPreviewWithheld(reason) } })
         case .status(let title, let detail, _):
             // Upper-cased before the gate (the component upper-cases engine literals only).
             MonoEmptyState(model.companyGate.line(title.uppercased()), detail: detail.map { model.companyGate.line($0, max: 400) })

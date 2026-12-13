@@ -93,13 +93,15 @@ public enum PreviewGuards {
 
     /// Builds the rule list for `origin` and compiles it with `compile(identifier, json)` (WebKit's
     /// `WKContentRuleListStore` in the app). Any failure is `.failed`: the caller shows an error state and makes no web view.
+    /// Ruling G-R14: with `gated`, the list is `gatedRuleList(origin:)` (only the origin under its gated scheme passes), for a
+    /// web view whose every load goes through the engine's scheme handler.
     @MainActor
-    public static func prepare<R>(origin: URL, compile: (String, String) async throws -> R) async -> PreviewGuardState<R> {
+    public static func prepare<R>(origin: URL, gated: Bool = false, compile: (String, String) async throws -> R) async -> PreviewGuardState<R> {
         let json: String
         let identifier: String
         do {
-            json = try ruleList(origin: origin)
-            identifier = "brahma.preview." + StableHash.fnv1a64(try Self.origin(of: origin).absoluteString)
+            json = gated ? try gatedRuleList(origin: origin) : try ruleList(origin: origin)
+            identifier = "brahma.preview." + (gated ? "gated." : "") + StableHash.fnv1a64(try Self.origin(of: origin).absoluteString)
         } catch {
             return .failed("The preview's address can't be guarded, so it isn't shown.")
         }

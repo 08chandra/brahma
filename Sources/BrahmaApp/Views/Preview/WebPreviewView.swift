@@ -10,6 +10,11 @@ import BrahmaAppModel
 /// Every load the page makes is held to the origin of the URL it loads (`PreviewGuards`: a content rule list plus a meta
 /// CSP), and WebRTC is off (`WebRTCGuard`, final review I1: STUN/TURN never passes either); when any of those can't be
 /// prepared, no web view is made (fail closed).
+/// Ruling G-R14 (Plan G13b): WebKit never loads the page itself. It loads `brahma-http(s)://…` (`WebPreviewScheme`), and
+/// every load, subresources, fetch and XHR included, goes to `GatedSchemeHandler`, which fetches it upstream and hands it on
+/// only after `WebPreviewFetcher` scanned the request URL, the response headers and the whole body with the company's gate.
+/// A hit delivers nothing and the pane shows `EngineLabels.webPreviewWithheld` (engine text) and records an activity line.
+/// The tab always carries `EngineLabels.webPreviewLiveLabel`: text a page's scripts build at run time is the residual.
 struct WebPreviewView: View {
     /// Plan G12a: the company's gate (from the window's root), for the engine's refusals (they can quote a path).
     @Environment(\.displayGate) private var gate
@@ -21,7 +26,11 @@ struct WebPreviewView: View {
     let builtBy: Shown
     /// Anything that must reload the page when it changes (the surface's commit, the live release ref).
     var reloadKey = ""
+    /// Ruling G-R14: records the activity line when a response is withheld (once per load).
+    var recordWithheld: @MainActor (WebPreviewWithheld) -> Void = { _ in }
     @State private var blockedHost: String?
+    /// Ruling G-R14: set when a response of this load was withheld; the web view is gone until the page is loaded again.
+    @State private var withheld: WebPreviewWithheld?
     /// The guards prepared for `guardsOrigin`; nil while preparing.
     @State private var guards: PreviewGuardState<WKContentRuleList>?
     @State private var guardsOrigin: String?
@@ -39,16 +48,26 @@ struct WebPreviewView: View {
         }
     }
 
+    /// What reloads the page and clears a withheld notice: the load, the reload key and the gate (a value stored later
+    /// reloads the page through the new gate).
+    private var loadIdentity: String { "\(url.absoluteString)|\(origin.absoluteString)|\(path)|\(reloadKey)|\(gate.fingerprint)" }
+
     var body: some View {
         AgentBuiltFrame(label: builtBy) {
-            ZStack(alignment: .top) {
-                BrahmaTheme.bg0
-                switch target {
-                case .failure(let e):
-                    MonoEmptyState("INVALID PREVIEW PATH", detail: gate.line(e.message, max: 400))
-                case .success(let load):
-                    guarded(load)
-                }
+            VStack(spacing: 0) {
+                liveLabel
+                ZStack(alignment: .top) {
+                    BrahmaTheme.bg0
+                    if let withheld {
+                        MonoEmptyState(withheld == .tooLarge ? EngineLabels.webPreviewTooLarge : EngineLabels.webPreviewWithheld)
+                    } else {
+                        switch target {
+                        case .failure(let e):
+                            MonoEmptyState("INVALID PREVIEW PATH", detail: gate.line(e.message, max: 400))
+                        case .success(let load):
+                            guarded(load)
+                        }
+                    }
                 if let blockedHost {
                     StatusChip(label: gate.line("BLOCKED NAVIGATION TO " + blockedHost.uppercased()), color: BrahmaTheme.warning)
                         .padding(BrahmaTheme.spaceS)
@@ -57,10 +76,33 @@ struct WebPreviewView: View {
                             try? await Task.sleep(for: .seconds(3))
                             withAnimation(BrahmaTheme.medium) { self.blockedHost = nil }
                         }
+                    }
                 }
+                .clipped()
             }
-            .clipped()
         }
+        .onChange(of: loadIdentity) { withheld = nil }
+    }
+
+    /// Ruling G-R14 (4): the residual, always on the tab, drawn by the app outside the web view (engine text).
+    private var liveLabel: some View {
+        HStack(spacing: 6) {
+            GatedText(EngineLabels.webPreviewLiveLabel)
+                .font(BrahmaTheme.monoTiny)
+                .foregroundStyle(BrahmaTheme.text2)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, BrahmaTheme.spaceS)
+        .padding(.vertical, 2)
+        .background(BrahmaTheme.bg1)
+    }
+
+    /// The first withheld response of a load: the notice replaces the page, and one activity line is recorded.
+    private func didWithhold(_ reason: WebPreviewWithheld) {
+        guard withheld == nil else { return }
+        withheld = reason
+        recordWithheld(reason)
     }
 
     /// The web view only once the guards for the loaded URL's own origin are ready (not the engine's `resolvedURL`, which may
@@ -85,7 +127,7 @@ struct WebPreviewView: View {
                 guards = .failed("The preview's address can't be guarded, so it isn't shown.")
                 return
             }
-            let prepared = await PreviewGuards.prepare(origin: loadOrigin) { id, json in
+            let prepared = await PreviewGuards.prepare(origin: loadOrigin, gated: true) { id, json in
                 try await Self.compile(id, json)
             }
             if guardsOrigin == key { guards = prepared.requiringWebRTCOff(WebRTCGuard.disable(WKPreferences())) }
@@ -124,9 +166,14 @@ struct WebPreviewView: View {
         }
     }
 
-    private func web(_ load: URL, origin: URL, rules: WKContentRuleList, csp: String, zoom: CGFloat) -> LoopbackWebView {
-        LoopbackWebView(url: load, origin: origin, rules: rules, cspScript: csp, zoom: zoom, reloadKey: reloadKey) { host in
-            withAnimation(BrahmaTheme.fast) { blockedHost = host }
+    @ViewBuilder private func web(_ load: URL, origin: URL, rules: WKContentRuleList, csp: String, zoom: CGFloat) -> some View {
+        if let gated = WebPreviewScheme.gated(load) {
+            LoopbackWebView(url: gated, origin: origin, rules: rules, cspScript: csp, zoom: zoom, reloadKey: reloadKey + "|" + gate.fingerprint,
+                            gate: gate, onWithheld: { didWithhold($0) }) { host in
+                withAnimation(BrahmaTheme.fast) { blockedHost = host }
+            }
+        } else {
+            MonoEmptyState("PREVIEW NOT SHOWN", detail: "This preview's address can't be loaded through the engine.")
         }
     }
 }
@@ -135,6 +182,8 @@ struct WebPreviewView: View {
 
 /// The AppKit side: a focus-refusing `WKWebView`, same-origin navigation only, no new windows. Made only with the
 /// origin's compiled content rule list and the CSP user script installed; it has no script message handlers.
+/// Ruling G-R14: `url` is the gated URL, and both gated schemes go to the view's `GatedSchemeHandler`: nothing reaches WebKit
+/// that the engine did not fetch and scan.
 private struct LoopbackWebView: NSViewRepresentable {
     let url: URL
     let origin: URL
@@ -142,9 +191,15 @@ private struct LoopbackWebView: NSViewRepresentable {
     let cspScript: String
     let zoom: CGFloat
     let reloadKey: String
+    let gate: DisplayGate
+    let onWithheld: @MainActor (WebPreviewWithheld) -> Void
     let onBlocked: (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(origin: origin, onBlocked: onBlocked) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(origin: origin, onBlocked: onBlocked,
+                    handler: GatedSchemeHandler(fetcher: WebPreviewFetcher(origin: origin, transport: URLSessionWebPreviewTransport(origin: origin)),
+                                                gate: gate, onWithheld: onWithheld))
+    }
 
     func makeNSView(context: Context) -> QuietWebView {
         let config = WKWebViewConfiguration()
@@ -158,6 +213,7 @@ private struct LoopbackWebView: NSViewRepresentable {
         content.add(rules)
         content.addUserScript(WKUserScript(source: cspScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         config.userContentController = content
+        for scheme in WebPreviewScheme.all { config.setURLSchemeHandler(context.coordinator.handler, forURLScheme: scheme) }
         let view = QuietWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
@@ -171,6 +227,8 @@ private struct LoopbackWebView: NSViewRepresentable {
     func updateNSView(_ view: QuietWebView, context: Context) {
         context.coordinator.origin = origin
         context.coordinator.onBlocked = onBlocked
+        context.coordinator.handler.gate = gate
+        context.coordinator.handler.onWithheld = onWithheld
         if abs(view.pageZoom - zoom) > 0.001 { view.pageZoom = zoom }
         context.coordinator.load(url, key: reloadKey, into: view)
     }
@@ -178,11 +236,13 @@ private struct LoopbackWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var origin: URL
         var onBlocked: (String) -> Void
+        let handler: GatedSchemeHandler
         private var loaded: (URL, String)?
 
-        init(origin: URL, onBlocked: @escaping (String) -> Void) {
+        init(origin: URL, onBlocked: @escaping (String) -> Void, handler: GatedSchemeHandler) {
             self.origin = origin
             self.onBlocked = onBlocked
+            self.handler = handler
         }
 
         /// Loads once per (url, key); the app never calls `makeFirstResponder` here.
@@ -194,7 +254,15 @@ private struct LoopbackWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-            guard let url = action.request.url, action.targetFrame != nil, PreviewNavigationPolicy.allowsWeb(url, origin: origin) else {
+            // Ruling G-R14: a link written as the plain same-origin URL is loaded through the gated scheme instead.
+            if let url = action.request.url, action.targetFrame?.isMainFrame == true,
+               PreviewNavigationPolicy.allowsWeb(url, origin: origin), url.absoluteString != "about:blank",
+               let gated = WebPreviewScheme.gated(url) {
+                decisionHandler(.cancel)
+                webView.load(URLRequest(url: gated, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
+                return
+            }
+            guard let url = action.request.url, action.targetFrame != nil, PreviewNavigationPolicy.allowsGatedWeb(url, origin: origin) else {
                 onBlocked(action.request.url?.host?.lowercased() ?? "unknown")
                 decisionHandler(.cancel)
                 return
@@ -221,6 +289,58 @@ private struct LoopbackWebView: NSViewRepresentable {
         /// Camera and microphone: never (final review M5).
         func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
                      type: WKMediaCaptureType, decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+    }
+}
+
+// MARK: - The engine's path (Ruling G-R14)
+
+/// Every load of the gated schemes: fetched upstream and scanned by `WebPreviewFetcher` with the company's current gate, and
+/// handed to WebKit only when clean. A withheld response fails the load (nothing of it is delivered) and tells the view.
+/// No user script, header or body the handler writes carries a stored value: it only passes on what the upstream sent.
+@MainActor final class GatedSchemeHandler: NSObject, WKURLSchemeHandler {
+    let fetcher: WebPreviewFetcher
+    var gate: DisplayGate
+    var onWithheld: @MainActor (WebPreviewWithheld) -> Void
+    private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
+
+    init(fetcher: WebPreviewFetcher, gate: DisplayGate, onWithheld: @escaping @MainActor (WebPreviewWithheld) -> Void) {
+        self.fetcher = fetcher
+        self.gate = gate
+        self.onWithheld = onWithheld
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        let id = ObjectIdentifier(urlSchemeTask)
+        let request = urlSchemeTask.request
+        let (fetcher, gate) = (self.fetcher, self.gate)
+        nonisolated(unsafe) let task = urlSchemeTask
+        running[id] = Task { @MainActor [weak self] in
+            let outcome = await fetcher.fetch(request, gate: gate)
+            // Stopped by WebKit meanwhile: the task must not be answered.
+            guard let self, self.running.removeValue(forKey: id) != nil else { return }
+            switch outcome {
+            case .delivered(let r):
+                guard let url = request.url,
+                      let response = HTTPURLResponse(url: url, statusCode: r.statusCode, httpVersion: "HTTP/1.1", headerFields: r.headers) else {
+                    task.didFailWithError(URLError(.badServerResponse))
+                    return
+                }
+                task.didReceive(response)
+                task.didReceive(r.body)
+                task.didFinish()
+            case .withheld(let reason):
+                task.didFailWithError(URLError(.resourceUnavailable))
+                self.onWithheld(reason)
+            case .refused:
+                task.didFailWithError(URLError(.cancelled))
+            case .failed:
+                task.didFailWithError(URLError(.cannotConnectToHost))
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        running.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.cancel()
     }
 }
 
