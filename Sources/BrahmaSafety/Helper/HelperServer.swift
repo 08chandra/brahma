@@ -139,9 +139,9 @@ public enum HelperServer {
         guard !raw.isEmpty, raw.utf8.count <= HelperLimits.pathBytes, !SandboxPath.isUnsafe(raw) else {
             return .deny("\(HelperStrict.oneLine(raw, max: 80)) is empty, too long or holds a character no path may carry")
         }
-        if raw.hasPrefix("/") {
-            let parts = raw.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
-            guard raw != "/", parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+        if PathBytes.isAbsolute(raw) {
+            let parts = PathBytes.components(raw, omittingEmpty: false).dropFirst()
+            guard !PathBytes.equal(raw, "/"), parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
                 return .deny("\(HelperStrict.oneLine(raw, max: 80)) has an empty, . or .. part")
             }
             return .allow(raw, because: "an absolute, clean path")

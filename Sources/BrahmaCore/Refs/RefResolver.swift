@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Refs resolved for one reader (design §1.3, §4.2): the access decision first (`RefAccess`), then the object's
 /// engine-derived title, subtitle and size from its data source (git through `SafeGit`, `.brahma` places through `SafeFS`,
@@ -50,7 +51,7 @@ extension Store {
         switch subject.record {
         case .file(let place) where place != nil:
             throw WorkError.invalid("a private lab or notes file is shared as a snapshot, not pinned")
-        case .file where ref.rev == nil && (ref.isWorktree || (ref.branch == nil && ref.id.hasPrefix(".brahma/"))):
+        case .file where ref.rev == nil && (ref.isWorktree || (ref.branch == nil && PathBytes.hasPrefix(ref.id, ".brahma/"))):
             let fs = try SafeFS(workspace: workspace, ownHandle: nil)
             let file: SafeFile
             do {
@@ -85,7 +86,7 @@ extension Store {
                 case .owner: provenance = .owner
                 case .concierge: provenance = .engine
                 }
-                let fileName = ref.id.split(separator: "/").last.map(String.init) ?? ref.id
+                let fileName = PathBytes.components(ref.id).last ?? ref.id
                 let redacted = try SecretGate.redactedCopy(data, ext: ext, canonical: ref.canonical, archives: archives ?? UnavailableArchiveReader(),
                                                            knownValues: knownValues, store: self)
                 // C5b: a live worktree file is read under the live worktree rule, but its pinned copy (like every pin) keeps the
@@ -438,7 +439,7 @@ extension Store {
             return Details(title: title, subtitle: subtitle, bytes: data.count, provenance: provenance, pinned: ref)
         }
         // `.brahma` places (labs, notes, the allowlisted children) and live worktree files: the bytes SafeFS checked.
-        if ref.isWorktree || (ref.branch == nil && ref.rev == nil && ref.id.hasPrefix(".brahma/")) {
+        if ref.isWorktree || (ref.branch == nil && ref.rev == nil && PathBytes.hasPrefix(ref.id, ".brahma/")) {
             let fs = try SafeFS(workspace: workspace, ownHandle: ref.isWorktree ? nil : ownHandle)
             let file: SafeFile
             do {
@@ -656,7 +657,7 @@ extension Store {
 
     /// The language a path's extension names, or "Text".
     static func language(of path: String) -> String {
-        let name = path.split(separator: "/").last.map(String.init) ?? path
+        let name = PathBytes.components(path).last ?? path
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "Text" }
         return languages[name[name.index(after: dot)...].lowercased()] ?? "Text"
     }

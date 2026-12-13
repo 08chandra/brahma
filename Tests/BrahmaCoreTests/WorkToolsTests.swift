@@ -20,7 +20,7 @@ import GRDB
 
         func tools(_ a: Agent) -> CompanyTools { CompanyTools(store: store, companyId: company.id, agentId: a.id) }
         func call(_ a: Agent, _ tool: String, _ args: [String: JSONValue] = [:]) throws -> String {
-            try tools(a).call(name: tool, arguments: args)
+            try tools(a).call(name: tool, arguments: args).text
         }
         func error(_ a: Agent, _ tool: String, _ args: [String: JSONValue] = [:]) throws -> String {
             do { _ = try call(a, tool, args); Issue.record("\(tool) should have failed"); return "" }
@@ -195,10 +195,10 @@ import GRDB
         let tools = CompanyTools(store: store, companyId: c.id, agentId: e.id)
         #expect(tools.specs().map(\.name).contains("claim_lease"))   // the schema is the same for every role
         for tool in ["claim_lease", "list_work", "create_work_item"] {
-            do { _ = try tools.call(name: tool, arguments: [:]); Issue.record("\(tool) should be refused") }
+            do { _ = try tools.call(name: tool, arguments: [:]).text; Issue.record("\(tool) should be refused") }
             catch let err as ToolError { #expect(err.message == "\(tool) is not available to your role") }
         }
-        #expect(try tools.call(name: "list_agents", arguments: [:]).contains("@eng-1"))
+        #expect(try tools.call(name: "list_agents", arguments: [:]).text.contains("@eng-1"))
     }
 
     @Test func schemaCoversEveryImplementedWorkTool() throws {

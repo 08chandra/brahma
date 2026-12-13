@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Controller Ruling 48 (C3b fix round 2): inside a turn, the archive and PDF helpers never run in the agent's process tree.
 /// `brahma mcp` runs inside the turn's sandbox, where Seatbelt can't apply a second sandbox (`sandbox_apply: Operation not
@@ -352,7 +353,7 @@ extension Store {
         }
         let canonical: String
         switch purpose {
-        case .snapshot: canonical = ref.id.split(separator: "/").last.map(String.init) ?? ref.id
+        case .snapshot: canonical = PathBytes.components(ref.id).last ?? ref.id
         case .checkCommitted: canonical = Self.unpinned(ref).canonical
         default: canonical = ref.canonical
         }

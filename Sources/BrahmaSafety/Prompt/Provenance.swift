@@ -22,10 +22,10 @@ public enum Provenance: Codable, Hashable, Sendable {
         case "owner": self = .owner
         case "engine": self = .engine
         default:
-            if raw.hasPrefix("agent:"), raw.count > "agent:".count {
-                self = .agent(String(raw.dropFirst("agent:".count)))
-            } else if raw.hasPrefix("external:") {
-                self = .external(String(raw.dropFirst("external:".count)))
+            if let id = PathBytes.dropping(raw, prefix: "agent:"), !id.isEmpty {
+                self = .agent(id)
+            } else if let source = PathBytes.dropping(raw, prefix: "external:") {
+                self = .external(source)
             } else {
                 return nil
             }

@@ -93,7 +93,7 @@ private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.fi
         let reqs = runner.requests
         try #require(reqs.count == 2)
         #expect(reqs[0].agent.model == "haiku"); #expect(reqs[0].prompt == "Reply with the single word OK.")
-        #expect(reqs[0].appendSystemPrompt == "Brahma probe: the codeword is BRAHMA-PROBE-7.")
+        #expect(reqs[0].appendSystemPrompt?.text == "Brahma probe: the codeword is BRAHMA-PROBE-7.")
         #expect(reqs[1].agent.sessionStarted); #expect(reqs[1].agent.sessionId == reqs[0].agent.sessionId)
         #expect(reqs[1].appendSystemPrompt == reqs[0].appendSystemPrompt)
         #expect(reqs[1].prompt == "Reply with the codeword only.")

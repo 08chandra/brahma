@@ -90,14 +90,13 @@ public struct Reach: Hashable, Sendable {
     /// inside the resolved workspace. Case is not folded here: `admits` compares with `SandboxPath.isInside`, which folds it
     /// on Darwin, both sides resolved.
     static func canonical(_ entry: String, in workspace: Place) -> Decision<String> {
-        var path = entry
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        guard path.hasPrefix("/"), path != "/" else { return .deny("\(entry) is not an absolute path below /") }
+        let path = PathBytes.trimmingTrailingSlashes(entry)
+        guard PathBytes.isAbsolute(path), !PathBytes.equal(path, "/") else { return .deny("\(entry) is not an absolute path below /") }
         if SandboxPath.isUnsafe(path) { return .deny("\(entry) holds a character no profile string may carry") }
-        guard !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return .deny("\(entry) has a . or .. part") }
+        guard !PathBytes.hasDotPart(path) else { return .deny("\(entry) has a . or .. part") }
         let url = URL(fileURLWithPath: path)
         let parent = SandboxPath.resolve(url.deletingLastPathComponent().path)
-        let spelled = (parent == "/" ? "" : parent) + "/" + url.lastPathComponent
+        let spelled = (PathBytes.equal(parent, "/") ? "" : parent) + "/" + url.lastPathComponent
         guard SandboxPath.kind(spelled) != .link else { return .deny("\(entry) is a symbolic link") }
         guard SandboxPath.isInside(spelled, workspace.resolvedPath), SandboxPath.key(spelled) != SandboxPath.key(workspace.resolvedPath) else {
             return .deny("\(entry) is not inside the workspace \(workspace.resolvedPath)")

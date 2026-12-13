@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// A git command that did not succeed.
 public enum GitError: Error, Equatable, CustomStringConvertible, LocalizedError {
@@ -14,12 +15,12 @@ public enum GitError: Error, Equatable, CustomStringConvertible, LocalizedError 
 
     /// The engine refused to run git because the repository's config names a program (`GitCommand`); nothing ran.
     var isRepositoryRefusal: Bool {
-        if case .failed(_, -1, let stderr) = self { return stderr.hasPrefix(GitCommand.refusalPrefix) }
+        if case .failed(_, -1, let stderr) = self { return PathBytes.hasPrefix(stderr, GitCommand.refusalPrefix) }
         return false
     }
 
     /// Whether an error's text (one already turned into a string, as `WorktreeUnavailable.reason`) is such a refusal.
-    static func isRepositoryRefusal(text: String) -> Bool { text.contains(GitCommand.refusalPrefix) }
+    static func isRepositoryRefusal(text: String) -> Bool { PathBytes.contains(text, GitCommand.refusalPrefix) }
 }
 
 /// A failure of a company's merge machinery (main's lock, moving `main`, the engine's merge checkout, a quarantine of the
@@ -174,8 +175,8 @@ struct GitCommand: Sendable {
     /// `--attr-source` arrived in git 2.42; from 2.43 it also reaches the child git processes a command spawns (a
     /// checkout's) as `GIT_ATTR_SOURCE`, so 2.43 is the floor.
     static func supportsAttrSource(versionLine: String) -> Bool {
-        guard versionLine.hasPrefix("git version ") else { return false }
-        let numbers = versionLine.dropFirst("git version ".count).split(whereSeparator: { !$0.isNumber }).prefix(2).compactMap { Int($0) }
+        guard let version = PathBytes.dropping(versionLine, prefix: "git version ") else { return false }
+        let numbers = version.split(whereSeparator: { !$0.isNumber }).prefix(2).compactMap { Int($0) }
         guard numbers.count == 2 else { return false }
         return numbers[0] > 2 || numbers[0] == 2 && numbers[1] >= 43
     }
@@ -403,7 +404,7 @@ struct GitCommand: Sendable {
     /// `path` with only its absolute entries (the engine's PATH comes through `ChildEnvironment`; an empty or relative entry
     /// would be looked up in the child's working directory).
     static func absoluteEntries(of path: String?) -> String {
-        (path ?? "").split(separator: ":", omittingEmptySubsequences: true).filter { $0.hasPrefix("/") }.joined(separator: ":")
+        (path ?? "").split(separator: ":", omittingEmptySubsequences: true).filter { PathBytes.isAbsolute($0) }.joined(separator: ":")
     }
 
     /// The directory every engine git starts in (B9, spec §6.5): the repository's common dir when the command names one (an
@@ -950,7 +951,7 @@ public struct GitWorkspace: Sendable {
         var problems: [String] = []
         if Self.regularText("HEAD", under: admin) != "ref: \(branchRef(key: key))\n" { problems.append("HEAD is not \(branchRef(key: key))") }
         let commondir = Self.regularText("commondir", under: admin)?.trimmingCharacters(in: .newlines)
-        if commondir != "../.." { problems.append("commondir was changed") }
+        if commondir.map({ PathBytes.equal($0, "../..") }) != true { problems.append("commondir was changed") }
         let gitdir = Self.regularText("gitdir", under: admin)?.trimmingCharacters(in: .newlines)
         if gitdir.map({ !Self.forms(tree).map { "\($0)/.git" }.contains($0) }) ?? true { problems.append("gitdir was changed") }
         let link = Self.regularText(".git", under: tree)?.trimmingCharacters(in: .newlines)
@@ -1075,7 +1076,7 @@ public struct GitWorkspace: Sendable {
                     current = data
                 } catch let problem as UnsafeEngineFile {
                     // Swapped since the look, or a read that failed part-way: left as it is (never rewritten from a part).
-                    report(UnsafeEngineFile(path: problem.path, problem: "\(problem.problem); left as it is"))
+                    report(UnsafeEngineFile(path: problem.path, problem: "\(problem.problem); left as it is", kind: problem.kind))
                     return
                 }
             }
@@ -1306,13 +1307,13 @@ public struct GitWorkspace: Sendable {
         var path: String?
         let lines: [String] = listing.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) + [""]
         for line in lines {
-            if line.hasPrefix("worktree ") {
-                path = String(line.dropFirst("worktree ".count))
+            if let worktree = PathBytes.dropping(line, prefix: "worktree ") {
+                path = worktree
             } else if line.hasPrefix("branch "), let p = path {
                 let url = URL(fileURLWithPath: p)
                 let key = url.lastPathComponent
                 if !key.hasPrefix("."), (try? Self.validKey(key)) != nil, Self.resolved(url.deletingLastPathComponent()) == wt,
-                   line == "branch refs/heads/item/\(key)" {
+                   PathBytes.equal(line, "branch refs/heads/item/\(key)") {
                     found.append((key, worktreePath(key: key)))
                 }
             } else if line.isEmpty {
@@ -2682,8 +2683,9 @@ public struct GitWorkspace: Sendable {
         if target.first == UInt8(ascii: "/") {
             guard String(bytes: target, encoding: .utf8) != nil else { return "has a target that is not UTF-8" }
             let normalized = "/" + parts.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
-            guard let root = roots.first(where: { normalized == $0 || normalized.hasPrefix($0 + "/") }) else { return "points outside the checkout" }
-            way = normalized.dropFirst(root.count).split(separator: "/", omittingEmptySubsequences: true).map { Array(String($0).utf8) }
+            // By bytes (`PathBytes`): a Character prefix and count misplace a part that starts with a combining mark.
+            guard let under = roots.lazy.compactMap({ PathBytes.components(of: normalized, under: $0) }).first else { return "points outside the checkout" }
+            way = under.map { Array($0.utf8) }
         } else {
             // A target of only `.` parts names the link's own directory, which `staged` has already walked.
             if parts.isEmpty { return nil }
@@ -2712,17 +2714,16 @@ public struct GitWorkspace: Sendable {
         }
         let head = try read(["HEAD"], "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = commit(head) { return id }
-        guard head.hasPrefix("ref: ") else { throw UnsafeEngineFile(path: shown, problem: "HEAD is neither a commit nor a ref") }
-        let ref = String(head.dropFirst("ref: ".count))
-        let refParts = ref.split(separator: "/").map(String.init)
+        guard let ref = PathBytes.dropping(head, prefix: "ref: ") else { throw UnsafeEngineFile(path: shown, problem: "HEAD is neither a commit nor a ref") }
+        let refParts = PathBytes.components(ref)
         guard !refParts.isEmpty, refParts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               ref.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "/_.-".unicodeScalars.contains($0) }) else {
             throw UnsafeEngineFile(path: shown, problem: "HEAD names an odd ref")
         }
         if let loose = try? read(refParts, ref), let id = commit(loose) { return id }
         if let packed = try? read(["packed-refs"], "packed-refs") {
-            for line in packed.split(separator: "\n") where line.hasSuffix(" " + ref) {
-                if let id = commit(String(line.dropLast(ref.count + 1))) { return id }
+            for line in packed.split(separator: "\n") {
+                if let sha = PathBytes.dropping(line, suffix: " " + ref), let id = commit(sha) { return id }
             }
         }
         throw UnsafeEngineFile(path: shown, problem: "\(ref) cannot be resolved")
@@ -2805,12 +2806,29 @@ public struct GitWorkspace: Sendable {
 
     /// Enough of `lstat` to see that a file changed without reading it (size, modification time, inode, device, mode).
     struct FileStamp: Equatable, Sendable {
-        var size: Int64, seconds: Int, nanoseconds: Int, inode: UInt64, device: Int32, mode: UInt16
-        static let missing = FileStamp(size: -1, seconds: 0, nanoseconds: 0, inode: 0, device: 0, mode: 0)
+        var size: Int64, seconds: Int, nanoseconds: Int, inode: UInt64, device: Int32, mode: UInt16, links: UInt64
+        /// S15-R2 round 4: the inode's change time, which no caller can set: a same-length edit with the modification time
+        /// put back (`utimes`) still moves it. TODO(untested off Darwin; Linux is not a target): `st_ctimespec` is Darwin's
+        /// spelling (Glibc's is `st_ctim`), as for the `st_mtimespec` this file already reads.
+        var changeSeconds: Int, changeNanoseconds: Int
+        static let missing = FileStamp(size: -1, seconds: 0, nanoseconds: 0, inode: 0, device: 0, mode: 0, links: 0,
+                                       changeSeconds: 0, changeNanoseconds: 0)
+        init(size: Int64, seconds: Int, nanoseconds: Int, inode: UInt64, device: Int32, mode: UInt16, links: UInt64,
+             changeSeconds: Int, changeNanoseconds: Int) {
+            self.size = size; self.seconds = seconds; self.nanoseconds = nanoseconds; self.inode = inode; self.device = device
+            self.mode = mode; self.links = links; self.changeSeconds = changeSeconds; self.changeNanoseconds = changeNanoseconds
+        }
+        init(_ st: stat) {
+            self.init(size: Int64(st.st_size), seconds: st.st_mtimespec.tv_sec, nanoseconds: st.st_mtimespec.tv_nsec,
+                      inode: UInt64(st.st_ino), device: st.st_dev, mode: st.st_mode, links: UInt64(st.st_nlink),
+                      changeSeconds: st.st_ctimespec.tv_sec, changeNanoseconds: st.st_ctimespec.tv_nsec)
+        }
     }
 
     /// One file of the repository: its content and permission bits, or a symlink's target (`special` for anything else).
-    struct RepoFile: Equatable, Sendable { var data: Data?; var mode: UInt16; var link: String? }
+    /// S15-R2 round 3: a `special` entry (a file the barrier does not read: another hard link, another user's, a FIFO) carries
+    /// its `stamp` (device, inode, links, size, modification and change time, mode), so any change to it is still found.
+    struct RepoFile: Equatable, Sendable { var data: Data?; var mode: UInt16; var link: String?; var stamp: FileStamp? = nil }
 
     struct RefValue: Equatable, Sendable { var oid: String; var symref: String }
 
@@ -2826,7 +2844,7 @@ public struct GitWorkspace: Sendable {
         let ignored = try ignoredFiles(git, in: dir)
         let (refs, itemBranches) = try refList(git, key: key)
         let index = try barrierRun(git, ["ls-files", "-s", "-v", "-z"])
-        let captured = repoFiles(key: key)
+        let captured = try repoFiles(key: key)
         if let over = captured.oversize.first {
             throw GitError.failed(command: "barrier", status: -1, stderr: "repository file \(Self.shown(over)) is larger than \(Self.repoFileLimit) bytes")
         }
@@ -2849,9 +2867,13 @@ public struct GitWorkspace: Sendable {
         // The repository's own files. New ones go first, deepest first, so a directory or link put in place of a file goes too.
         // Files over the size cap and entries over the count cap are not read: new ones are deleted, and either fails the check.
         let indexKey = "worktrees/\(key)/index"
-        let captured = repoFiles(key: key)
-        let after = captured.files
-        func known(_ rel: String) -> Bool { before.files[rel] != nil || before.files.keys.contains { $0.hasPrefix(rel + "/") } }
+        // S15-R2 round 3: a capture that fails fails the check (thrown below); nothing is put back from a capture with a hole.
+        var captured = RepoCapture()
+        var after = before.files
+        do { captured = try repoFiles(key: key); after = captured.files } catch {
+            failures.append("repository files: \(error)")
+        }
+        func known(_ rel: String) -> Bool { before.files[rel] != nil || before.files.keys.contains { PathBytes.hasPrefix($0, dir: rel) } }
         func put(_ rel: String, _ file: RepoFile) {
             do { try Self.restore(file, at: gitDir.appending(path: rel), under: root) } catch { failures.append("restore \(Self.shown(rel)): \(error)") }
         }
@@ -2909,7 +2931,7 @@ public struct GitWorkspace: Sendable {
             // Unless the engine made it: a claim during the turn creates `item/<K>` with a lease and a worktree. That is checked
             // again under the key's lock, which a claim in progress holds.
             for ref in nowBranches.subtracting(before.itemBranches).sorted() {
-                let itemKey = String(ref.dropFirst("refs/heads/item/".count))
+                let itemKey = PathBytes.dropping(ref, prefix: "refs/heads/item/") ?? ref
                 let planted: Bool
                 if (try? Self.validKey(itemKey)) == nil { planted = true }
                 else { planted = try withKeyLock(itemKey) { try !engineRecords(key: itemKey) } }
@@ -2979,7 +3001,7 @@ public struct GitWorkspace: Sendable {
     /// the barrier must never put back: `main` (protected by the exact main guard, `checkMain`), `refs/brahma/*` (the
     /// engine's quarantine refs) and other items' branches. This item's branch, tags and everything else are covered.
     static func engineManaged(_ ref: String, ownBranch: String) -> Bool {
-        ref == mainRef || ref.hasPrefix("refs/brahma/") || (ref.hasPrefix("refs/heads/item/") && ref != ownBranch)
+        ref == mainRef || PathBytes.hasPrefix(ref, "refs/brahma/") || (PathBytes.hasPrefix(ref, "refs/heads/item/") && ref != ownBranch)
     }
 
     private func refList(_ git: GitCommand, key: String) throws -> (refs: [String: RefValue], itemBranches: Set<String>) {
@@ -2989,12 +3011,12 @@ public struct GitWorkspace: Sendable {
         var itemBranches: Set<String> = []
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             let parts = line.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 3, parts[0].hasPrefix("refs/") else {
+            guard parts.count == 3, PathBytes.hasPrefix(parts[0], "refs/") else {
                 throw GitError.failed(command: "for-each-ref", status: -1, stderr: "unexpected line")
             }
             try Self.validRef(parts[0])
             if parts[2].isEmpty { try Self.validCommit(parts[1]) } else { try Self.validRef(parts[2]) }
-            if parts[0].hasPrefix("refs/heads/item/") { itemBranches.insert(parts[0]) }
+            if PathBytes.hasPrefix(parts[0], "refs/heads/item/") { itemBranches.insert(parts[0]) }
             if Self.engineManaged(parts[0], ownBranch: own) { continue }
             refs[parts[0]] = RefValue(oid: parts[1], symref: parts[2])
         }
@@ -3010,46 +3032,52 @@ public struct GitWorkspace: Sendable {
     static let indexFileLimit = 256 << 20
     static let repoEntryLimit = 500
 
-    private func repoFiles(key: String) -> RepoCapture {
+    /// S15-R2 round 3: through the git dir's descriptor, opened once (ruling S15-R5: walked from `/`, no link on the way but
+    /// macOS's system links); any entry that cannot be looked at or read throws (fail
+    /// closed: no plan turn starts on a snapshot with a hole, and an after-turn capture that fails fails the check).
+    private func repoFiles(key: String) throws -> RepoCapture {
         var capture = RepoCapture()
+        let top = try EngineFiles.openRealPath(gitDir)
         // Each root has its own budget, so a pile planted in one cannot hide what is in another.
-        for rel in Self.barrierPaths + ["worktrees/\(key)"] { capture.seen = 0; Self.capture(gitDir, rel, into: &capture) }
+        for rel in Self.barrierPaths + ["worktrees/\(key)"] { capture.seen = 0; try Self.capture(top, rel, into: &capture) }
         return capture
     }
 
-    /// Up to `limit + 1` names of a directory, so a directory of millions of entries is never listed whole.
-    private static func names(of path: String, limit: Int) -> [String] {
-        guard let dir = opendir(path) else { return [] }
-        defer { closedir(dir) }
-        var out: [String] = []
-        while out.count <= limit, let entry = readdir(dir) {
-            let name = withUnsafePointer(to: &entry.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) { String(cString: $0) } }
-            if name != "." && name != ".." { out.append(name) }
-        }
-        return out
-    }
-
-    private static func capture(_ base: URL, _ rel: String, into capture: inout RepoCapture) {
-        let url = base.appending(path: rel)
-        var st = stat()
-        guard lstat(url.path, &st) == 0 else { return }
-        let mode = UInt16(st.st_mode & 0o7777)
-        if st.st_mode & S_IFMT == S_IFDIR {
+    /// One entry of the git dir and what is under it, reached by descriptors only from the git dir's (`EngineFiles.look`:
+    /// every directory on the way `O_NOFOLLOW | O_DIRECTORY`, a directory listed through its own descriptor, at most
+    /// `repoEntryLimit + 1` names, a link read with `readlinkat`). S15-R2 round 2/3: an item turn writes its own admin dir
+    /// (`worktrees/<KEY>`), so a file there may be an owner file it hard-linked in: such a file (another hard link, another
+    /// user's) is never read, and is kept as `special` with its stamp, so a change to it is found and `restore` removes
+    /// whatever is then at the name without writing anything back.
+    private static func capture(_ top: EngineFiles.OpenDirectory, _ rel: String, into capture: inout RepoCapture) throws {
+        let look = try EngineFiles.look(in: top, relative: rel)
+        if case .directory(let dir, _) = look {
             // A directory that would take the root over its budget is named whole and not read.
-            let listed = names(of: url.path, limit: repoEntryLimit)
+            let listed = try dir.names(limit: repoEntryLimit, byteLimit: repoEntryLimit * Int(NAME_MAX + 1))
             guard capture.seen + listed.count <= repoEntryLimit else { capture.overflow.append(rel); return }
-            for name in listed.sorted() { Self.capture(base, rel + "/" + name, into: &capture) }
+            for name in listed.sorted() { try Self.capture(top, rel + "/" + name, into: &capture) }
             return
         }
-        guard capture.seen < repoEntryLimit else { capture.overflow.append(rel); return }
+        if case .missing = look { return }
+        guard capture.seen < repoEntryLimit else {
+            if case .file(let fd, _) = look { close(fd) }
+            capture.overflow.append(rel); return
+        }
         capture.seen += 1
-        switch st.st_mode & S_IFMT {
-        case S_IFREG:
-            let limit = rel.hasPrefix("worktrees/") && rel.hasSuffix("/index") && rel.split(separator: "/").count == 3 ? indexFileLimit : repoFileLimit
+        switch look {
+        case .missing, .directory: return
+        case .file(let fd, let st):
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            let mode = UInt16(st.st_mode & 0o7777)
+            let limit = PathBytes.hasPrefix(rel, "worktrees/") && PathBytes.hasSuffix(rel, "/index") && PathBytes.components(rel).count == 3 ? indexFileLimit : repoFileLimit
             if st.st_size > limit { capture.oversize.append(rel); return }
-            capture.files[rel] = RepoFile(data: FileManager.default.contents(atPath: url.path) ?? Data(), mode: mode, link: nil)
-        case S_IFLNK: capture.files[rel] = RepoFile(data: nil, mode: mode, link: (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) ?? "")
-        default: capture.files[rel] = RepoFile(data: nil, mode: mode, link: "special")
+            let data = try handle.read(upToCount: limit + 1) ?? Data()
+            if data.count > limit { capture.oversize.append(rel); return }
+            capture.files[rel] = RepoFile(data: data, mode: mode, link: nil)
+        case .link(let target, let st):
+            capture.files[rel] = RepoFile(data: nil, mode: UInt16(st.st_mode & 0o7777), link: String(decoding: target, as: UTF8.self))
+        case .unread(_, let st), .other(let st):
+            capture.files[rel] = RepoFile(data: nil, mode: UInt16(st.st_mode & 0o7777), link: "special", stamp: FileStamp(st))
         }
     }
 
@@ -3075,8 +3103,7 @@ public struct GitWorkspace: Sendable {
         var st = stat()
         let ok = (path + [0]).withUnsafeBytes { raw in lstat(raw.baseAddress!.assumingMemoryBound(to: CChar.self), &st) } == 0
         guard ok else { return .missing }
-        return FileStamp(size: Int64(st.st_size), seconds: st.st_mtimespec.tv_sec, nanoseconds: st.st_mtimespec.tv_nsec,
-                         inode: UInt64(st.st_ino), device: st.st_dev, mode: st.st_mode)
+        return FileStamp(st)
     }
 
     /// Deletes `relative` under `dir` unless it would leave the checkout (absolute, `..`, or a parent that resolves outside).
@@ -3307,7 +3334,7 @@ public struct GitWorkspace: Sendable {
     /// (PR-24), so the plan is the same at propose time and when the executor renders it again.
     public func treeHasDirectory(at commit: String, path: String) throws -> Bool {
         try Self.validCommit(commit)
-        guard !path.isEmpty, !path.hasPrefix(":"), !path.hasPrefix("-"), !path.hasPrefix("/"), !path.hasSuffix("/") else { return false }
+        guard !path.isEmpty, !path.hasPrefix(":"), !path.hasPrefix("-"), !PathBytes.isAbsolute(path), !PathBytes.hasTrailingSlash(path) else { return false }
         let listing = try main.run(["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path],
                                    allowFailure: true, maxOutput: 1 << 16)
         guard listing.status == 0 else { return false }
@@ -3480,7 +3507,7 @@ extension GitWorkspace {
     /// A folder path inside a lab as `propose_extension` takes it: 1–8 components of `[A-Za-z0-9][A-Za-z0-9._-]*` (at most 64
     /// characters each), none `.git`. No pathspec magic, no `..`, nothing git or a shell could read two ways.
     public static func isLabFolderPath(_ path: String) -> Bool {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        let parts = PathBytes.components(path, omittingEmpty: false)
         guard (1...8).contains(parts.count) else { return false }
         return parts.allSatisfy { p in
             p.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", options: .regularExpression) != nil && p.lowercased() != ".git"
@@ -3717,9 +3744,9 @@ extension GitWorkspace {
             guard parts.count == 2, parts[1] == "HEAD" else { continue }
             if parts[0].hasPrefix("ref: ") {
                 let named = String(parts[0].dropFirst(5))
-                guard named.hasPrefix("refs/heads/"), (try? validRef(named)) != nil else { continue }
+                guard let name = PathBytes.dropping(named, prefix: "refs/heads/"), (try? validRef(named)) != nil else { continue }
                 ref = named
-                branch = String(named.dropFirst("refs/heads/".count))
+                branch = name
             } else {
                 sawHead = true
             }
@@ -3793,7 +3820,7 @@ extension GitWorkspace {
             files += 1
             bytes += size
             sizes[path] = size
-            if path == ".gitattributes" || path.hasSuffix("/.gitattributes") { attributes.append((String(fields[2]), size)) }
+            if path == ".gitattributes" || PathBytes.hasSuffix(path, "/.gitattributes") { attributes.append((String(fields[2]), size)) }
         }
         if files > caps.maxFiles { throw RepoImportError(message: RepoImport.filesMessage(caps.maxFiles)) }
         let gitBytes: Int64
@@ -3832,7 +3859,7 @@ extension GitWorkspace {
         let grep = try git.run(["grep", "-l", "-F", "--no-color", "-e", lfsPointerPrefix, Self.mainRef, "--"], allowFailure: true, maxOutput: 1 << 20)
         if grep.status == 0 {
             for line in grep.text.split(separator: "\n").prefix(100) {
-                let path = String(line.dropFirst("\(Self.mainRef):".count))
+                guard let path = PathBytes.dropping(line, prefix: "\(Self.mainRef):") else { continue }
                 guard let size = sizes[path], size <= 1024 else { continue }
                 let blob = try git.run(["cat-file", "blob", "\(Self.mainRef):\(path)"], maxOutput: 4096)
                 if blob.stdout.starts(with: Data(lfsPointerPrefix.utf8)) { throw RepoImportError(message: RepoImport.lfsMessage) }
@@ -3855,7 +3882,7 @@ extension GitWorkspace {
                 let folded = GitWorkspace.foldedPath(path)
                 links.insert(folded)
                 var prefix = ""
-                for part in folded.split(separator: "/").dropLast() {
+                for part in PathBytes.components(folded).dropLast() {
                     prefix = prefix.isEmpty ? String(part) : prefix + "/" + part
                     ancestors.insert(prefix)
                 }
@@ -3868,7 +3895,7 @@ extension GitWorkspace {
     /// A tree path with every part folded (`foldedName`: case-folded, composed), as a case-insensitive, normalizing volume
     /// compares it.
     static func foldedPath(_ path: String) -> String {
-        path.split(separator: "/", omittingEmptySubsequences: true).map { foldedName(Array($0.utf8)) }.joined(separator: "/")
+        PathBytes.components(path).map { foldedName(Array($0.utf8)) }.joined(separator: "/")
     }
 
     /// `importEntryProblem` with the tree's link paths (`links`) indexed here.
@@ -3884,7 +3911,7 @@ extension GitWorkspace {
     ///   part; a target that names the link's own directory or the checkout root (`.`); a way into `.git` or an engine name;
     ///   a way through another link of the tree; or a directory above other links of the tree.
     static func importEntryProblem(path: String, mode: String, target: String?, index: ImportLinkIndex) -> String? {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let parts = PathBytes.components(path)
         guard let first = parts.first else { return RepoImport.reservedMessage(path) }
         if isEngineName(Array(first.utf8)) { return RepoImport.reservedMessage(first) }
         if let dotGit = parts.first(where: { foldedName(Array($0.utf8)) == ".git" }) { return RepoImport.reservedMessage(dotGit) }
@@ -3901,7 +3928,7 @@ extension GitWorkspace {
             return RepoImport.linkMessage(path, "has an empty or odd target")
         }
         if bytes.first == UInt8(ascii: "/") { return RepoImport.linkMessage(path, "has an absolute target") }
-        let targetParts = target.split(separator: "/", omittingEmptySubsequences: true).map(String.init).filter { $0 != "." }
+        let targetParts = PathBytes.components(target).filter { $0 != "." }
         if targetParts.contains("..") { return RepoImport.linkMessage(path, "has a `..` part in its target") }
         if targetParts.isEmpty { return RepoImport.linkMessage(path, "names its own directory or the checkout root") }
         let way = Array(parts.dropLast()) + targetParts

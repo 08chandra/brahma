@@ -63,6 +63,18 @@ import GRDB
         #expect(FileManager.default.fileExists(atPath: drive.appending(path: "studio/db/\(second.lastPathComponent)").path))
     }
 
+    /// Slash sweep fix round 1: a folder at `<home>/\u{301}x` is inside the data home (a Character `hasPrefix(home + "/")`
+    /// missed the fused `/`), at add time and at each sync.
+    @Test func folderUnderAFusedNameInTheHomeIsRefused() throws {
+        let env = try BackupEnv()
+        let bad = URL(fileURLWithPath: SandboxPath.resolve(env.paths.home.path) + "/\u{301}x", isDirectory: true)
+        try FileManager.default.createDirectory(at: bad, withIntermediateDirectories: true)
+        #expect(throws: BackupTargetError.self) { try BackupTargets.validate(.folder(path: bad.path), paths: env.paths) }
+        let outcome = BackupTargets.recheck(folder: bad.path, paths: env.paths, workspaces: [], volumesRoot: URL(fileURLWithPath: "/Volumes"))
+        guard case .failed(let why)? = outcome else { Issue.record("not refused: \(String(describing: outcome))"); return }
+        #expect(why.contains("inside (or holds) Brahma's own data"), "\(why)")
+    }
+
     @Test func folderTargetIsProtectedFromAgents() throws {
         let env = try BackupEnv()
         let drive = try folder()

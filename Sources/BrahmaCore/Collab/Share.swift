@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Plan C Task C3b: the bounds of a share and of a post's attachments.
 public enum ShareLimits {
@@ -337,7 +338,7 @@ extension Store {
                 refTrace(companyId: companyId, "a share's ref \(i + 1) couldn't be read (\(Store.flat("\(error)", max: 200)))", now: now)
                 throw unavailable(i + 1)
             }
-            _ = try gateRef(content.data, ext: content.ext, canonical: c.privateFile ? (c.ref.id.split(separator: "/").last.map(String.init) ?? c.ref.id)
+            _ = try gateRef(content.data, ext: content.ext, canonical: c.privateFile ? (PathBytes.components(c.ref.id).last ?? c.ref.id)
                                 : c.ref.canonical, companyId: companyId, ref: c.ref, reader: reader, purpose: c.privateFile ? .snapshot : .check,
                             archives: archives, knownValues: knownValues, paths: paths)
         }
@@ -414,7 +415,7 @@ extension Store {
     /// The agent handle a `.brahma` lab, notes or home path is private to (`labs/<h>/…`, `notes/agents/<h>.md`, `home/<h>/…`).
     static func privateOwner(_ ref: WorkRef) -> String? {
         if let place = RefAccess.privatePlace(ref) { return place }
-        let parts = ref.id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(ref.id, omittingEmpty: false)
         guard parts.count >= 3, parts[0] == ".brahma", parts[1] == "home", !parts[2].isEmpty else { return nil }
         return parts[2]
     }
@@ -799,7 +800,7 @@ extension Store {
             guard taint.tainted else { return nil }
             let reason = taint.reason ?? "outside content"
             let prefix = Self.sessionReason("")
-            return reason.hasPrefix(prefix) ? String(reason.dropFirst(prefix.count)) : reason
+            return PathBytes.dropping(reason, prefix: prefix) ?? reason
         } catch {
             return "unknown: its history couldn't be read"
         }

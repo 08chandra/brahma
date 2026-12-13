@@ -114,8 +114,8 @@ extension Store {
             // Only the engine's own failure-path proposal counts (fix round 1, M6): an agent's Ultra request never suppresses it.
             let ultra = try Ask.filter(Column("itemId") == itemId && Column("kind") == AskKind.boost && Column("requesterId") == "system"
                                        && Column("createdAt") >= (since ?? .distantPast)).fetchCount(db) > 0
-            return (texts.contains { $0.hasPrefix(Self.failureEscalationPrefix) },
-                    texts.contains { $0.hasPrefix(Self.rejectionEscalationPrefix) }, ultra)
+            return (texts.contains { PathBytes.hasPrefix($0, Self.failureEscalationPrefix) },
+                    texts.contains { PathBytes.hasPrefix($0, Self.rejectionEscalationPrefix) }, ultra)
         }
     }
 

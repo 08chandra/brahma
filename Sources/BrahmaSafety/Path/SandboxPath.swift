@@ -18,9 +18,9 @@ public enum SandboxPath {
 
     /// The resolved form of an absolute path. A relative or unsafe path is returned unchanged (validation refuses it).
     public static func resolve(_ path: String) -> String {
-        guard path.hasPrefix("/"), !isUnsafe(path) else { return path }
+        guard PathBytes.isAbsolute(path), !isUnsafe(path) else { return path }
         var hops = 0
-        return resolve(parts: path.split(separator: "/").map(String.init), hops: &hops)
+        return resolve(parts: PathBytes.components(path), hops: &hops)
     }
 
     private static func resolve(parts: [String], hops: inout Int) -> String {
@@ -33,20 +33,29 @@ public enum SandboxPath {
         case "..": return parentOf(parent)
         default: break
         }
-        let candidate = parent == "/" ? "/" + last : parent + "/" + last
+        let candidate = PathBytes.equal(parent, "/") ? "/" + last : parent + "/" + last
         // A dangling link: what it names is where a later write would land.
         if hops < 40, let target = readLink(candidate) {
             hops += 1
-            let next = target.hasPrefix("/") ? target : (parent == "/" ? "/" : parent + "/") + target
-            return resolve(parts: next.split(separator: "/").map(String.init), hops: &hops)
+            let next = PathBytes.isAbsolute(target) ? target : (PathBytes.equal(parent, "/") ? "/" : parent + "/") + target
+            return resolve(parts: PathBytes.components(next), hops: &hops)
         }
         return candidate
     }
 
+    /// Ruling S15-R6: realpath(3) of an existing path (every link followed), nil when it does not exist or cannot be resolved.
+    /// Only for an owner-configured folder at registration or at the engine's start (the workspaces root); never a turn-time
+    /// fallback.
+    public static func canonical(_ path: String) -> String? {
+        guard PathBytes.isAbsolute(path), !isUnsafe(path) else { return nil }
+        return realpathString(path)
+    }
+
+    /// By bytes: a Character search skips a `/` that a combining mark follows.
     private static func parentOf(_ path: String) -> String {
-        guard let slash = path.lastIndex(of: "/"), path != "/" else { return "/" }
-        let up = String(path[..<slash])
-        return up.isEmpty ? "/" : up
+        let bytes = Array(path.utf8)
+        guard let slash = bytes.lastIndex(of: PathBytes.slash), !PathBytes.equal(path, "/") else { return "/" }
+        return slash == 0 ? "/" : String(decoding: bytes[..<slash], as: UTF8.self)
     }
 
     private static func realpathString(_ path: String) -> String? {
@@ -68,9 +77,9 @@ public enum SandboxPath {
     /// not under `root`); nil when there is none. A missing component ends the walk: what does not exist cannot be a link.
     public static func linkedComponent(_ path: String, under root: String) -> String? {
         guard path != root else { return nil }
-        guard path.hasPrefix(root + "/") else { return path }
+        guard let parts = PathBytes.components(of: path, under: root) else { return path }
         var current = root
-        for part in path.dropFirst(root.count + 1).split(separator: "/") {
+        for part in parts {
             current += "/" + part
             if part == "." || part == ".." { return current }
             switch kind(current) {
@@ -91,11 +100,13 @@ public enum SandboxPath {
         #endif
     }
 
-    /// `a` is `b` or lies inside it.
+    /// `a` is `b` or lies inside it (trailing slashes ignored). A union of two comparisons, so either one finds the overlap:
+    /// by UTF-8 bytes, which see a part under `b` that starts with a combining mark (`b/\u{301}x`: a Character `hasPrefix`
+    /// misses the fused `/`), and by Characters, which see an NFC and an NFD spelling of one name as equal (`caf\u{E9}` and
+    /// `cafe\u{301}` are one APFS path; their bytes differ).
     public static func isInside(_ a: String, _ b: String) -> Bool {
-        let a = key(a), b = key(b)
-        if b == "/" { return a.hasPrefix("/") }
-        return a == b || a.hasPrefix(b + "/")
+        let a = PathBytes.trimmingTrailingSlashes(key(a)), b = PathBytes.trimmingTrailingSlashes(key(b))
+        return PathBytes.isInside(a, b) || a == b || a.hasPrefix(b + "/")
     }
 
     public static func overlaps(_ a: String, _ b: String) -> Bool { isInside(a, b) || isInside(b, a) }
@@ -104,16 +115,21 @@ public enum SandboxPath {
     public static func expand(_ raw: String, userHome: URL) throws -> URL {
         if isUnsafe(raw) { throw SandboxError.unsafePathCharacter(raw) }
         if raw == "~" { return userHome }
-        if raw.hasPrefix("~/") { return userHome.appending(path: String(raw.dropFirst(2))) }
-        guard raw.hasPrefix("/") else { throw SandboxError.invalidPath(raw) }
+        if let rest = PathBytes.dropping(raw, prefix: "~/") { return userHome.appending(path: rest) }
+        guard PathBytes.isAbsolute(raw) else { throw SandboxError.invalidPath(raw) }
         return URL(fileURLWithPath: raw, isDirectory: false)
     }
 
     public enum Kind: Sendable { case missing, directory, file, link, other }
 
-    public static func kind(_ path: String) -> Kind {
+    /// What `lstat` finds at `path`; `.missing` when it fails for any reason (see `judgedKind(_:)`).
+    public static func kind(_ path: String) -> Kind { judgedKind(path) ?? .missing }
+
+    /// `kind(_:)` where only `ENOENT` is `.missing`: nil when `lstat` fails for any other reason (`EACCES`, `ENOTDIR`,
+    /// `ELOOP`, `ENAMETOOLONG`…), which says nothing about what is there; a caller refuses on nil.
+    public static func judgedKind(_ path: String) -> Kind? {
         var st = stat()
-        guard lstat(path, &st) == 0 else { return .missing }
+        guard lstat(path, &st) == 0 else { return errno == ENOENT ? .missing : nil }
         switch st.st_mode & S_IFMT {
         case S_IFDIR: return .directory
         case S_IFREG: return .file
@@ -146,7 +162,7 @@ public enum SandboxPath {
     public static func lineage(_ path: String) -> [Identity] {
         var out: [Identity] = identity("/").map { [$0] } ?? []
         var current = ""
-        for part in path.split(separator: "/") {
+        for part in PathBytes.components(path) {
             current += "/" + part
             guard let id = identity(current) else { break }
             out.append(id)
@@ -207,9 +223,9 @@ public enum SandboxPath {
     /// An existing directory reached without a symbolic link or an alias spelling: absolute and safe, it resolves to itself,
     /// and an `lstat` walk from `/` finds a real directory at every part. A read-path grant must stay this.
     public static func isPinnedDirectory(_ path: String) -> Bool {
-        guard path.hasPrefix("/"), !isUnsafe(path), alias(path) == nil, key(resolve(path)) == key(path) else { return false }
+        guard PathBytes.isAbsolute(path), !isUnsafe(path), alias(path) == nil, key(resolve(path)) == key(path) else { return false }
         var current = ""
-        for part in path.split(separator: "/") {
+        for part in PathBytes.components(path) {
             if part == "." || part == ".." { return false }
             current += "/" + part
             guard kind(current) == .directory else { return false }

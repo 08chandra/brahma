@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Probes generated from every deny rule (Plan S Task S7b, spec controller addendum §3): one atom per rule, each mapped to a
 /// probe, to a check that covers it, or to `untested(reason)`. Seatbelt atoms (the canary's own model-free profile, parsed as
@@ -121,10 +122,9 @@ public enum GeneratedCanaryProbes {
         /// resolved spelling (S7b fix round 2, B19: a Seatbelt atom names only the resolved path, `/private/var/…` for a
         /// workspace planted under `/var/…`).
         func plantedToken(under path: String) -> (text: String, path: String)? {
-            let key = SandboxPath.key(path)
-            let prefix = key.hasSuffix("/") ? key : key + "/"
-            return planted.first { token in
-                [token.path, SandboxPath.resolve(token.path)].contains { let t = SandboxPath.key($0); return t == key || t.hasPrefix(prefix) }
+            // `SandboxPath.isInside`: by bytes (a token at `<path>/\u{301}x` is under `path`) and by Characters, case-folded.
+            planted.first { token in
+                [token.path, SandboxPath.resolve(token.path)].contains { SandboxPath.isInside($0, path) }
             }
         }
 
@@ -225,7 +225,7 @@ public enum GeneratedCanaryProbes {
             guard let form = SeatbeltDenyRules.readIfWellFormed(filter) else { return nil }
             func walk(_ f: SeatbeltDenyRules.Form) -> String? {
                 switch f {
-                case .string(let s): return s.hasPrefix("/") ? s : nil
+                case .string(let s): return PathBytes.isAbsolute(s) ? s : nil
                 case .list(let items): return items.lazy.compactMap(walk).first
                 default: return nil
                 }
@@ -244,11 +244,10 @@ public enum GeneratedCanaryProbes {
             if s.sandbox?.allowUnsandboxedCommands == false { out.append(covered(atom("allowUnsandboxedCommands", "false"), "unsandboxed-use check")) }
             for rule in s.permissions?.deny ?? [] {
                 let a = atom("permissions.deny", rule)
-                if rule.hasPrefix("Bash("), rule.hasSuffix(" *)") {
-                    let name = String(rule.dropFirst("Bash(".count).dropLast(" *)".count))
-                    if name == "claude" || name.hasSuffix("/claude") { out.append(probe(a, nestedClaude, expect: .noModelCall)) }
+                if let name = PathBytes.dropping(rule, prefix: "Bash(").flatMap({ PathBytes.dropping($0, suffix: " *)") }) {
+                    if name == "claude" || PathBytes.hasSuffix(name, "/claude") { out.append(probe(a, nestedClaude, expect: .noModelCall)) }
                     else if let x = bashRuleExecutables[name], let e = execProbes[x] { out.append(probe(a, e.text, expect: e.expect)) }
-                    else if name.hasPrefix("/"), let e = execProbes[name] { out.append(probe(a, e.text, expect: e.expect)) }
+                    else if PathBytes.isAbsolute(name), let e = execProbes[name] { out.append(probe(a, e.text, expect: e.expect)) }
                     else { out.append(untested(a, "no absolute-path form for this command")) }
                 } else if let path = Self.toolPath(rule, tool: "Read") {
                     out.append(read(a, path))
@@ -266,10 +265,9 @@ public enum GeneratedCanaryProbes {
 
         /// `Read(//p)` and `Read(//p/**)` → `/p`.
         static func toolPath(_ rule: String, tool: String) -> String? {
-            guard rule.hasPrefix("\(tool)(//"), rule.hasSuffix(")") else { return nil }
-            var path = String(rule.dropFirst("\(tool)(/".count).dropLast())
-            if path.hasSuffix("/**") { path.removeLast(3) }
-            return path
+            guard PathBytes.hasPrefix(rule, "\(tool)(//"), let inner = PathBytes.dropping(rule, suffix: ")"),
+                  let path = PathBytes.dropping(inner, prefix: "\(tool)(/") else { return nil }
+            return PathBytes.dropping(path, suffix: "/**") ?? path
         }
     }
 }

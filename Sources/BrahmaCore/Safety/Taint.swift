@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// The prompt-injection taint rule (Task 10, design §4.2). Once a turn has read outside content (a web page, a search result,
 /// another MCP server's output, a networked shell command, a third-party skill), its session is tainted and every company tool
@@ -83,7 +84,7 @@ public enum TaintPolicy {
     public static let auditRelaySource = "relayed: audited items written by a session that read outside content"
 
     /// The digest's prefix for an item a tainted session wrote (I2).
-    public static let relayedPrefix = "[from a session that read outside content] "
+    public static let relayedPrefix = PromptBuilder.literal(PromptBuilder.relayedPrefix).text
 
     /// What one tool call read from outside the company, or nil, with no extension installed (every namespaced skill or agent
     /// taints).
@@ -125,13 +126,13 @@ public enum TaintPolicy {
     /// A `/dev/tcp/` or `/dev/udp/` path, in the raw text or in a dequoted word (`/dev/t"cp"/host/80`).
     static func devSocket(_ command: String) -> Bool {
         let words = [command] + GitClassifier.split(command).flatMap { $0.map(\.text) }
-        return words.contains { $0.contains("/dev/tcp/") || $0.contains("/dev/udp/") }
+        return words.contains { PathBytes.contains($0, "/dev/tcp/") || PathBytes.contains($0, "/dev/udp/") }
     }
 
     /// `<id>` of a namespaced name `<id>:<name>` (a leading `/` dropped); nil for a plain name (a built-in).
     static func namespace(_ name: String?) -> String? {
         guard var name = name?.trimmingCharacters(in: .whitespaces) else { return nil }
-        if name.hasPrefix("/") { name.removeFirst() }
+        if PathBytes.isAbsolute(name) { name = String(decoding: name.utf8.dropFirst(), as: UTF8.self) }
         guard let colon = name.firstIndex(of: ":") else { return nil }
         let id = String(name[..<colon])
         return id.isEmpty ? nil : id
@@ -300,7 +301,7 @@ public enum GitClassifier {
                     // env -S: its text is the command (with the rest as its arguments).
                     let value: String?
                     if w.text == "-S" || w.text == "--split-string" { value = i + 1 < words.count && !words[i + 1].dynamic ? words[i + 1].text : nil; i += 2 }
-                    else if w.text.hasPrefix("--split-string=") { value = String(w.text.dropFirst("--split-string=".count)); i += 1 }
+                    else if let v = PathBytes.dropping(w.text, prefix: "--split-string=") { value = v; i += 1 }
                     else { value = String(w.text.dropFirst(2)); i += 1 }
                     guard let value else { return true }
                     let rest = i < words.count ? words[i...].map(\.text).joined(separator: " ") : ""
@@ -430,7 +431,7 @@ public enum GitClassifier {
     }
 
     /// The basename of a command word (`/usr/bin/git` → `git`).
-    static func base(_ word: String) -> String { word.split(separator: "/").last.map(String.init) ?? word }
+    static func base(_ word: String) -> String { PathBytes.components(word).last ?? word }
 
     /// Simple commands as words, with shell-like quoting.
     static func split(_ command: String) -> [[Word]] {
@@ -764,7 +765,8 @@ public enum PostToolHook {
 /// is the owner is flagged, prefixed in the digest and chipped in the app, and never changes an ask.
 public enum OwnerImpersonation {
     public static let flag = "impersonation"
-    public static let digestPrefix = "[unverified: claims to be the owner] "
+    static let prefix: Trusted = "[unverified: claims to be the owner] "
+    public static let digestPrefix = PromptBuilder.literal(prefix).text
 
     /// Matched case-insensitively on `normalized(text)`, the form the recipient reads (I1).
     public static let patterns: [String] = [

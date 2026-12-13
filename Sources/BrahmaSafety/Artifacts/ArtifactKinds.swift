@@ -29,7 +29,7 @@ public enum ArtifactKind: String, Codable, CaseIterable, Sendable {
     /// The lowercased extension of a file name: what follows the last dot. A dotfile with no other dot is its own extension
     /// (`.env` → `env`); a name without a dot, or ending in one, has none (`""`).
     public static func ext(of fileName: String) -> String {
-        let name = fileName.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? fileName
+        let name = PathBytes.components(fileName, omittingEmpty: false).last ?? fileName
         guard let dot = name.lastIndex(of: ".") else { return "" }
         return String(name[name.index(after: dot)...]).lowercased()
     }

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Plan C Task C5b: the live changes engine's pinned numbers (global constraints, "Live changes").
 public enum ChangesLimits {
@@ -495,9 +496,8 @@ public enum ChangesPatch {
         if line.hasPrefix("new file mode") { status = "A" }
         else if line.hasPrefix("deleted file mode") { status = "D" }
         else if line.hasPrefix("rename from") { status = "R" }
-        else if line.hasPrefix("rename to ") {
+        else if let name = PathBytes.dropping(line, prefix: "rename to ") {
             status = "R"
-            let name = String(line.dropFirst("rename to ".count))
             path = prefixedPath(name, "") ?? name
         }
         else if line.hasPrefix("Binary files ") || line == "GIT binary patch" { binary = true }
@@ -537,7 +537,7 @@ public enum ChangesPatch {
     /// `diff --git a/<p> b/<p>` → `<p>` (the two halves agree without renames; a path holding ` b/` is settled by `+++`). A
     /// path git quotes (`"a/…"`, C escapes) is unquoted.
     public static func pathFromGitLine(_ line: String) -> String {
-        let rest = String(line.dropFirst("diff --git ".count))
+        let rest = PathBytes.dropping(line, prefix: "diff --git ") ?? line
         if rest.hasPrefix("\"") {
             // `"a/<p>" "b/<p>"`: the first quoted string.
             var end = rest.index(after: rest.startIndex)
@@ -545,12 +545,10 @@ public enum ChangesPatch {
             guard end < rest.endIndex, let p = prefixedPath(String(rest[...end]), "a/") else { return rest }
             return p
         }
-        guard rest.hasPrefix("a/") else { return rest }
         // The path appears twice: `<p> b/<p>`; take the longest prefix that repeats.
-        let text = String(rest.dropFirst(2))
-        if let range = text.range(of: " b/") {
-            let first = String(text[..<range.lowerBound]), second = String(text[range.upperBound...])
-            if first == second { return first }
+        guard let text = PathBytes.dropping(rest, prefix: "a/") else { return rest }
+        if let split = PathBytes.around(text, " b/") {
+            if PathBytes.equal(split.before, split.after) { return split.before }
         }
         return text
     }
@@ -564,8 +562,8 @@ public enum ChangesPatch {
             guard let unquoted = unquote(String(text.dropFirst().dropLast())) else { return nil }
             text = unquoted
         }
-        guard text.hasPrefix(prefix) else { return nil }
-        return String(text.dropFirst(prefix.count))
+        // By bytes: a Character `hasPrefix("b/")` missed `b/\u{301}x` (the file `\u{301}x`) and the name was lost.
+        return PathBytes.dropping(text, prefix: prefix)
     }
 
     /// The bytes of a C-quoted git path, decoded as UTF-8; nil for a malformed escape.

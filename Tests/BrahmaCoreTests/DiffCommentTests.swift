@@ -103,7 +103,7 @@ import GRDB
         let diffText = ["+five", "+four", "@@", "src/a.ts", "a.ts"]
         func clean(_ s: String, _ label: String) { for d in diffText { #expect(!s.contains(d), "\(label) shows \(d)") } }
         // show_work_item as the author (an item reader, not a live reader).
-        let shown = try CompanyTools(store: f.store, companyId: f.c.id, agentId: f.eng7.id).call(name: "show_work_item", arguments: ["key": .string("ENG-1")])
+        let shown = try CompanyTools(store: f.store, companyId: f.c.id, agentId: f.eng7.id).call(name: "show_work_item", arguments: ["key": .string("ENG-1")]).text
         #expect(shown.contains("Why five?") && shown.contains("Drop it"))
         clean(shown, "show_work_item")
         // The author's notices.
@@ -362,13 +362,13 @@ import GRDB
         #expect(CompanyToolNames.review.contains("show"))
         let tools = CompanyTools(store: f.store, companyId: f.c.id, agentId: f.fx.qa2.id, reviewItemId: f.item.id, paths: f.cf.paths, vault: MemoryVault())
         #expect(tools.specs().map(\.name).contains("show"))
-        let reply = try tools.call(name: "show", arguments: ["refs": .array([.string("ENG-1:diff")]), "note": .string("The branch so far [1].")])
+        let reply = try tools.call(name: "show", arguments: ["refs": .array([.string("ENG-1:diff")]), "note": .string("The branch so far [1].")]).text
         #expect(reply == "Posted to the owner's DM.")
         let answer = try #require(try f.store.writer.read { db in try Message.fetchOne(db, sql: "SELECT * FROM message WHERE kind = 'showAnswer'") })
         #expect(answer.senderId == f.fx.qa2.id)
         #expect(try f.store.messageRefs(companyId: f.c.id, messageId: answer.id).map(\.canonical).first?.hasPrefix("ENG-1:diff@") == true)
         #expect(try f.store.pendingAutoOpens(companyId: f.c.id).isEmpty, "card only: no request")
         // The reviewer can show the live diff too (it is the item's reviewer).
-        #expect(try tools.call(name: "show", arguments: ["refs": .array([.string("ENG-1:changes")]), "note": .string("Live [1].")]) == "Posted to the owner's DM.")
+        #expect(try tools.call(name: "show", arguments: ["refs": .array([.string("ENG-1:changes")]), "note": .string("Live [1].")]).text == "Posted to the owner's DM.")
     }
 }

@@ -224,7 +224,7 @@ extension Store {
     func releaseDoctorHeldAgents(now: Date) throws {
         try writer.write { db in
             for a in try Agent.filter(Column("state") == AgentState.blocked.rawValue).fetchAll(db) {
-                guard case .owner(let reason, _)? = a.blocker, reason.hasPrefix(Store.doctorHoldPrefix) else { continue }
+                guard case .owner(let reason, _)? = a.blocker, PathBytes.hasPrefix(reason, Store.doctorHoldPrefix) else { continue }
                 try Store.transition(db: db, agentId: a.id, to: a.paused ? .sleeping : .ready, now: now)
             }
         }

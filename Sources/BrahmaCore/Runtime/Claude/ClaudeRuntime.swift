@@ -109,7 +109,7 @@ public struct ClaudeRuntime: AgentRuntime {
         }
         let environment = Self.childEnvironment(r, profile, base: baseEnvironment, secrets: r.secrets, gateway: gatewayEnvironment)
         var spec = LaunchSpec(executable: executable, arguments: TurnProfileCompiler.arguments(profile), environment: environment,
-                              files: files, sandbox: sandbox, workingDirectory: profile.workingDirectory, stdin: r.prompt,
+                              files: files, sandbox: sandbox, workingDirectory: profile.workingDirectory, stdin: r.prompt.text,
                               wallClock: profile.wallClock)
         if let g = r.gateway { try ClaudeGatewayCompile.apply(&spec, g, decisionModel: profile.model) }
         return spec

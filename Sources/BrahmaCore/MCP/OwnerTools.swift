@@ -124,7 +124,7 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
         ]
     }
 
-    public func call(name: String, arguments: [String: JSONValue]) throws -> String {
+    public func call(name: String, arguments: [String: JSONValue]) throws -> ToolOutput {
         var companyId: String?
         // Fix round 1 (C7): every call but a proposal (which has its own counter) counts against the day's reads before
         // anything is recorded, so refused and unknown calls cannot grow the call log without bound. Over the quota, nothing
@@ -136,13 +136,13 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
                     try store.countClientUse(db: db, clientId: principal.clientId, counter: .readsToday, limit: OwnerClientQuota.reads,
                                              day: day, now: now)
                 }
-            } catch let e as WorkError { throw ToolError(message: e.message) }
+            } catch let e as WorkError { throw ToolError(engineText: e.message) }
         }
         // Check 6: a root reported inside a workspace (now or by a later list_changed) revokes service for this process.
         let (why, pending) = lock.withLock { (rootRefusal, clientHasRoots && !rootsChecked) }
         if let why = why ?? (pending ? "brahma owner-mcp: the client's roots were not checked yet; try again" : nil) {
             try? recordRefusal(name, companyId: nil, outcome: .refused)
-            throw ToolError(message: why)
+            throw ToolError(engineText: why)
         }
         do {
             let body: JSONValue
@@ -162,15 +162,16 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
                 let c = try company(arguments); companyId = c.id
                 body = try propose(name, c, arguments)
             default:
-                throw ToolError(message: "unknown tool: \(name)")
+                throw ToolError(message: "unknown tool: \(engine: name)")
             }
-            let text = try finish(body, gates: try gatesForResponse(companyId))
+            let output = try finish(body, gates: try gatesForResponse(companyId))
+            let withheld = output.text == Self.withheldResponse
             // A filed proposal is recorded (with its ref) by the store, in the transaction that files it.
-            if !Self.proposeTools.contains(name) || text == Self.withheldResponse {
-                try record(name, companyId: companyId, outcome: text == Self.withheldResponse ? .refused : .ok)
+            if !Self.proposeTools.contains(name) || withheld {
+                try record(name, companyId: companyId, outcome: withheld ? .refused : .ok)
             }
-            noteTaint(text)
-            return text
+            noteTaint(output.text)
+            return output
         } catch {
             try? recordRefusal(name, companyId: companyId, outcome: error is ToolError ? .refused : .error)
             throw error
@@ -197,10 +198,27 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
         gates.contains { $0.holdsSecret(text) } ? withheldResponse : text
     }
 
-    private func finish(_ body: JSONValue, gates: [GlobalSearch.TextGate]) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return Self.finish(String(decoding: try encoder.encode(body), as: UTF8.self), gates: gates)
+    /// `withheldResponse` as the renderer builds it.
+    static let withheldOutput = PromptJSON.object(["error": .trusted("withheld: the response held a stored secret")]).rendered()
+
+    /// Plan S Task S14a: the body as the renderer's JSON, then gated whole.
+    private func finish(_ body: JSONValue, gates: [GlobalSearch.TextGate]) throws -> ToolOutput {
+        let output = Self.promptJSON(body).rendered()
+        return Self.finish(output.text, gates: gates) == Self.withheldResponse ? Self.withheldOutput : output
+    }
+
+    /// Plan S Task S14a: a response body built here as the renderer's JSON. Every string in it is engine words or a field this
+    /// file already gated (`TextGate.final`) and, when an agent, the concierge or the web wrote it, wrapped in an
+    /// `UntrustedBlock` (`field`, `taintedTitle`, `refField`): engine-assembled text, shown with its hidden characters as markers.
+    static func promptJSON(_ v: JSONValue) -> PromptJSON {
+        switch v {
+        case .null: .null
+        case .bool(let b): .bool(b)
+        case .number(let n): .number(n)
+        case .string(let s): .engine(s)
+        case .array(let a): .array(a.map(promptJSON))
+        case .object(let o): .object(o.mapValues(promptJSON))
+        }
     }
 
     /// One field: gated, cut, and wrapped when `author` is not the owner or the engine. Nil when the field holds a value.
@@ -265,9 +283,9 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
 
     private func string(_ args: [String: JSONValue], _ key: String) throws -> String {
         guard let s = args[key]?.stringValue, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ToolError(message: "missing argument: \(key)")
+            throw ToolError(message: "missing argument: \(engine: key)")
         }
-        guard s.count <= 500 else { throw ToolError(message: "\(key) is too long") }
+        guard s.count <= 500 else { throw ToolError(message: "\(engine: key) is too long") }
         return s
     }
 
@@ -295,7 +313,7 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
         }
         // Anything else (a status, a check, an assignee, a priority) is refused, not ignored.
         if let extra = args.keys.first(where: { !allowed.contains($0) }) {
-            throw ToolError(message: "\(name) does not take \(Store.flat(extra, max: 40))")
+            throw ToolError(message: "\(engine: name) does not take \(engine: Store.flat(extra, max: 40))")
         }
         func optional(_ key: String) -> String { args[key]?.stringValue ?? "" }
         do {
@@ -319,15 +337,15 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
                 return .object(["commented": .string("\(try string(args, "ref").uppercased())#\(event.id ?? 0)"), "confirmed": .bool(false)])
             }
         } catch let e as WorkError {
-            throw ToolError(message: Store.flat(e.message, max: 300))
+            throw ToolError(engineText: Store.flat(e.message, max: 300))
         }
     }
 
     private func longString(_ args: [String: JSONValue], _ key: String) throws -> String {
         guard let s = args[key]?.stringValue, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ToolError(message: "missing argument: \(key)")
+            throw ToolError(message: "missing argument: \(engine: key)")
         }
-        guard s.count <= OwnerClientQuota.commentMax else { throw ToolError(message: "\(key) is longer than \(OwnerClientQuota.commentMax) characters") }
+        guard s.count <= OwnerClientQuota.commentMax else { throw ToolError(message: "\(engine: key) is longer than \(OwnerClientQuota.commentMax) characters") }
         return s
     }
 

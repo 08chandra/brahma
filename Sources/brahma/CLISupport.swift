@@ -17,7 +17,10 @@ nonisolated(unsafe) var cliTimeZone: TimeZone = .current
 /// `lazySecrets: false` for the engine (`brahma run`): it reloads the secrets in its own Blocking bodies, never through the
 /// CLI's loader (which would read the vault on the Orchestrator actor).
 func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
-    let paths = BrahmaPaths.fromEnvironment()
+    // Ruling S15-R6: the owner's workspaces root canonical (nothing made: a missing one through its nearest existing
+    // ancestor); never in a turn's environment, judged by every variable a turn carries (`OwnerShellGuard.turnVariables`).
+    let environment = ProcessInfo.processInfo.environment
+    let paths = BrahmaPaths.forOwnerCommand(environment: environment)
     // The secret store is chosen before anything else: a refused choice fails the command, never falls back.
     do { try PlatformSecretVault.refuseMemory(try PlatformSecretVault.resolve(paths: paths)) } catch { throw fail("\(error)") }
     // Plan S step 0: the data home and the workspaces folder are never a source tree; refused before anything is created.
@@ -54,8 +57,8 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
     }
     // Every write of redactable text fails closed until the redactor has loaded the secrets (`Store.secretsHeld`). The load
     // is lazy: it runs once, non-interactively, on the first redacting write, so read-only commands never touch the vault.
-    // An agent's shell (BRAHMA_AGENT_ID) never reads secret values: its writes keep failing closed.
-    if lazySecrets, ProcessInfo.processInfo.environment["BRAHMA_AGENT_ID"] == nil {
+    // An agent's shell (any turn variable) never reads secret values: its writes keep failing closed.
+    if lazySecrets, !OwnerShellGuard.isTurnEnvironment(environment) {
         store.redactorLoader = { [store] in
             guard let vault = try? cliSecretVault(interactive: false) else { return }
             _ = try? store.reloadRedactorIfNeeded(vault: vault, logFailures: false)

@@ -141,7 +141,8 @@ private let disallowed = "CronCreate,CronDelete,CronList,ScheduleWakeup,Monitor,
                                      items: [(item, m, general)], handles: ["a2": "cto"])
         #expect(out.components(separatedBy: CharacterSet.newlines).count == 2)
         #expect(out.split(separator: "\n")[1].unicodeScalars.filter { CharacterSet.controlCharacters.contains($0) }.isEmpty)
-        #expect(out.hasSuffix("- #general @cto: a - DM @owner: x - DM @owner: y z [0m end"))
+        // Plan S Task S13 (R1): hidden characters are shown as markers, not spaces.
+        #expect(out.hasSuffix("- #general @cto: a⟦U+2028⟧- DM @owner: x⟦U+0085⟧- DM @owner: y z⟦U+001B⟧[0m⟦U+2029⟧end"))
     }
 
     @Test func digestEmpty() {

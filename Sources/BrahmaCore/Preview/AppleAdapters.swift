@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 // Plan 4a Task 7: the iOS Simulator and macOS app previews. Both build through the sandbox (`PreviewPolicy.appleBuild`: the
 // build writes only its fresh export, its DerivedData inside it). The Simulator then installs and runs the app outside any
@@ -33,7 +34,7 @@ public enum AppBundle {
     public static func locate(app: URL, run: URL) throws -> URL {
         guard let runReal = realpathString(run.path) else { throw WorkError.invalid(notBuilt) }
         guard let real = realpathString(app.path) else { throw WorkError.invalid(notBuilt) }
-        guard real.hasPrefix(runReal + "/") else { throw WorkError.invalid(outsideRepo) }
+        guard PathBytes.hasPrefix(real, dir: runReal) else { throw WorkError.invalid(outsideRepo) }
         var st = stat()
         guard real.hasSuffix(".app"), stat(real, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { throw WorkError.invalid(notBuilt) }
         return URL(fileURLWithPath: real, isDirectory: false)
@@ -49,7 +50,7 @@ public enum AppBundle {
               let dict = object as? [String: Any], let name = dict["CFBundleExecutable"] as? String else {
             throw WorkError.invalid(noExecutable)
         }
-        guard !name.isEmpty, name != ".", !name.contains("/"), !name.contains(".."), !name.contains("'"), !SandboxPath.isUnsafe(name) else {
+        guard !name.isEmpty, name != ".", !PathBytes.hasSlash(name), !name.contains(".."), !name.contains("'"), !SandboxPath.isUnsafe(name) else {
             throw WorkError.invalid(badExecutableName)
         }
         return name
@@ -60,7 +61,7 @@ public enum AppBundle {
     static func executable(app: URL, name: String) throws -> URL {
         guard let appReal = realpathString(app.path) else { throw WorkError.invalid(notBuilt) }
         let candidate = app.appending(path: "Contents/MacOS/\(name)", directoryHint: .notDirectory)
-        guard let real = realpathString(candidate.path), real.hasPrefix(appReal + "/") else { throw WorkError.invalid(executableOutside) }
+        guard let real = realpathString(candidate.path), PathBytes.hasPrefix(real, dir: appReal) else { throw WorkError.invalid(executableOutside) }
         var st = stat()
         guard stat(real, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_mode & 0o111 != 0 else { throw WorkError.invalid(executableOutside) }
         return candidate
@@ -376,7 +377,7 @@ public struct SimctlController: SimulatorControlling {
     /// (`[a-z0-9-]`), so the space separator cannot occur in either and no two companies' surfaces share a name (fix round 2,
     /// N2); the `Brahma ` prefix still bounds the leftovers sweep.
     public static func deviceName(slug: String, surface: String) -> String { devicePrefix + slug + " " + surface }
-    public static func isBrahmaDevice(_ name: String) -> Bool { name.hasPrefix(devicePrefix) }
+    public static func isBrahmaDevice(_ name: String) -> Bool { PathBytes.hasPrefix(name, devicePrefix) }
 
     struct Device: Equatable, Sendable {
         var name: String

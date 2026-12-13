@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// The hosting providers a company can deploy to. Cloudflare Pages is the default.
 public enum HostingProviderID: String, Codable, CaseIterable, Sendable, DatabaseValueConvertible {
@@ -85,9 +86,9 @@ public struct HostingSettings: Codable, Equatable, Sendable, FetchableRecord, Pe
     /// subfolder of the repo, never the repo itself, a dot folder or the dependency tree.
     public static func isValidOutputDir(_ s: String) -> Bool {
         guard s.count <= 255, s.range(of: "^[A-Za-z0-9_][A-Za-z0-9_./-]*$", options: .regularExpression) != nil,
-              !s.contains(".."), !s.contains("//") else { return false }
+              !s.contains(".."), !PathBytes.contains(s, "//") else { return false }
         let banned: Set<String> = [".git", ".brahma", "node_modules"]
-        for part in s.split(separator: "/", omittingEmptySubsequences: false) {
+        for part in PathBytes.components(s, omittingEmpty: false) {
             if part.isEmpty || part == "." || part.hasPrefix(".") || banned.contains(part.lowercased()) { return false }
         }
         return true
@@ -159,7 +160,7 @@ public struct DeployPlan: Codable, Equatable, Sendable {
 
     public init(steps: [DeployStep], stageFrom: [String], cwdPath: String, network: [String], tokenSecret: String,
                 env: [String: String] = [:], build: String?, outputDir: String?, verify: [String]? = nil) throws {
-        guard cwdPath.hasPrefix("/") else { throw WorkError.invalid("a deploy step must run in an absolute directory") }
+        guard PathBytes.isAbsolute(cwdPath) else { throw WorkError.invalid("a deploy step must run in an absolute directory") }
         if let verify { guard verify.filter({ $0 == Self.deployURLPlaceholder }).count == 1 else {
             throw WorkError.invalid("a verify step names the deploy URL exactly once")
         } }
@@ -241,10 +242,10 @@ public struct DeployInput: Sendable {
             throw WorkError.invalid("invalid release version")
         }
         let root = releaseRoot.standardizedFileURL.path
-        guard root.hasPrefix("/"), root != "/" else { throw WorkError.invalid("deploys run under the engine's releases folder") }
+        guard PathBytes.isAbsolute(root), !PathBytes.equal(root, "/") else { throw WorkError.invalid("deploys run under the engine's releases folder") }
         for place in [releaseDir, deployTools, placeholderDir] + (previousUpload.map { [$0] } ?? []) {
             let path = place.standardizedFileURL.path
-            guard path.hasPrefix(root + "/"), !place.path.contains("/../") else {
+            guard PathBytes.hasPrefix(path, dir: root), !PathBytes.contains(place.path, "/../") else {
                 throw WorkError.invalid("deploys run under the engine's releases folder")
             }
         }
@@ -281,7 +282,7 @@ public enum ProviderConfigCheck {
     public static func check(cwd: String, boundary: URL, names: [String]) throws {
         let root = boundary.standardizedFileURL.path
         let start = URL(fileURLWithPath: cwd).standardizedFileURL.path
-        guard cwd.hasPrefix("/"), !cwd.contains("/../"), start == root || start.hasPrefix(root + "/") else {
+        guard PathBytes.isAbsolute(cwd), !PathBytes.contains(cwd, "/../"), start == root || PathBytes.hasPrefix(start, dir: root) else {
             throw WorkError.invalid("the deploy folder \(cwd) is outside the engine's releases folder")
         }
         var dir = URL(fileURLWithPath: start, isDirectory: true)
@@ -294,7 +295,7 @@ public enum ProviderConfigCheck {
             }
             if dir.path == root { insideBoundary = false }
             let parent = dir.deletingLastPathComponent()
-            if parent.path == dir.path || dir.path == "/" { return }
+            if parent.path == dir.path || PathBytes.equal(dir.path, "/") { return }
             dir = parent
         }
     }
@@ -367,7 +368,7 @@ extension HostingAdapter {
     public var cliBin: String {
         var name = cli
         if let at = name.lastIndex(of: "@"), at != name.startIndex { name = String(name[..<at]) }
-        return name.split(separator: "/").last.map(String.init) ?? name
+        return PathBytes.components(name).last ?? name
     }
 
     /// `ProviderConfigCheck` for a plan of this adapter: what the executor calls before every step (Task 7).

@@ -41,7 +41,7 @@ extension CompanyTools {
     }
 
     /// Runs a deploy tool, or returns nil when `name` is not one.
-    func dispatchDeploy(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchDeploy(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         do {
             switch name {
             case "set_deploy_config": return try setDeployConfig(args)
@@ -50,25 +50,25 @@ extension CompanyTools {
             default: return nil
             }
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         }
     }
 
     // MARK: Tools
 
-    private func proposeDeploy(_ args: [String: JSONValue]) throws -> String {
+    private func proposeDeploy(_ args: [String: JSONValue]) throws -> ToolOutput {
         let version = try string(args, "version")
         let notes = try optionalString(args, "notes")
         let (release, _) = try store.proposeDeploy(companyId: companyId, by: agentId, version: version, notes: notes)
-        return Store.proposedDeployText(release)
+        return engineLines(Store.proposedDeployText(release))
     }
 
-    private func setSmokeCheck(_ args: [String: JSONValue]) throws -> String {
+    private func setSmokeCheck(_ args: [String: JSONValue]) throws -> ToolOutput {
         if let clear = args["clear"], clear != .null {
             guard let flag = clear.boolValue else { throw ToolError(message: "argument clear must be a boolean") }
             if flag {
                 try store.setSmokeCheck(companyId: companyId, by: agentId, check: nil)
-                return "Smoke check cleared; deploys are blocked until one is set."
+                return out("Smoke check cleared; deploys are blocked until one is set.")
             }
         }
         var spec = CheckSpec(command: try string(args, "command"))
@@ -80,10 +80,10 @@ extension CompanyTools {
         }
         let company = try store.setSmokeCheck(companyId: companyId, by: agentId, check: spec)
         let shown = Store.flat(company.smokeCheck?.command ?? spec.command, max: 200)
-        return "Smoke check set: \(shown) (timeout \(spec.timeoutSeconds)s). The engine runs it on every new main and before every deploy."
+        return out("Smoke check set: \(engine: shown) (timeout \(engine: spec.timeoutSeconds)s). The engine runs it on every new main and before every deploy.")
     }
 
-    private func setDeployConfig(_ args: [String: JSONValue]) throws -> String {
+    private func setDeployConfig(_ args: [String: JSONValue]) throws -> ToolOutput {
         let outputDir = try string(args, "output_dir").trimmingCharacters(in: .whitespaces)
         let build = try optionalString(args, "build")
         let expectText = try optionalString(args, "expect_text")
@@ -94,6 +94,6 @@ extension CompanyTools {
         let s = try store.setDeployConfig(companyId: companyId, by: agentId, build: build, outputDir: outputDir, smoke: smoke,
                                           expectText: expectText)
         let shownBuild = s.build.map { Store.flat($0, max: 200) } ?? "none"
-        return "Deploy config set: build \(shownBuild), output \(s.outputDir ?? outputDir), \(s.provider.title) project \(s.project)."
+        return out("Deploy config set: build \(engine: shownBuild), output \(engine: s.outputDir ?? outputDir), \(engine: s.provider.title) project \(engine: s.project).")
     }
 }

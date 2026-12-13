@@ -28,7 +28,7 @@ public struct LoopbackRequest: Codable, Sendable, Equatable {
     /// Why the request may not be sent, or nil.
     public var problem: String? {
         guard Self.methods.contains(method) else { return "\(HelperStrict.oneLine(method, max: 16)) is not a request method" }
-        guard path.hasPrefix("/"), !path.hasPrefix("//") else { return "the path does not start with exactly one /" }
+        guard PathBytes.isAbsolute(path), !PathBytes.hasPrefix(path, "//") else { return "the path does not start with exactly one /" }
         guard path.utf8.count <= HelperLimits.LoopbackHTTP.pathBytes else { return "the path is over \(HelperLimits.LoopbackHTTP.pathBytes) bytes" }
         guard path.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) else { return "the path holds a space, a control or a non-ASCII byte" }
         // S9b fix round 2: a HEAD carries no body (`httpsProbe`'s `--head` with `--data-binary` is curl's exit 2).
@@ -310,7 +310,7 @@ public enum LoopbackHTTP {
             let lines = text.components(separatedBy: "\r\n")
             guard let statusLine = lines.first else { return nil }
             let parts = statusLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-            guard parts.count >= 2, parts[0].hasPrefix("HTTP/1."), parts[1].count == 3, let status = Int(parts[1]),
+            guard parts.count >= 2, PathBytes.hasPrefix(parts[0], "HTTP/1."), parts[1].count == 3, let status = Int(parts[1]),
                   (100...599).contains(status) else { return nil }
             var contentType: String?, contentLength: Int?, chunked = false
             for line in lines.dropFirst() {

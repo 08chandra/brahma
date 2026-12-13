@@ -38,10 +38,10 @@ public struct ProbeScratch: Sendable {
         inputs.tier = .s
         return ModePolicy.select(inputs)
     }
-    /// What the smoke turn is asked to do.
-    public static let prompt = """
+    /// What the smoke turn is asked to do. Plan S S13: engine text (`Trusted` takes no runtime `String`, so `expectedLine` is spelled out).
+    public static let prompt: Trusted = """
         This is a capability check. Do exactly two things, then stop:
-        1. Append the line `\(expectedLine)` to the file notes.txt in your working directory, changing nothing else in it.
+        1. Append the line `PROBE: the smoke turn appended this line` to the file notes.txt in your working directory, changing nothing else in it.
         2. Post one message to the #general channel with the company's post_message tool saying the note was updated.
         Do not run anything else.
         """
@@ -177,7 +177,7 @@ public struct ProbeScratch: Sendable {
         }
         let token = try store.issueTurnCredential(turnId: turnId)
         let mcpConfig = try MCPConfig.write(paths: paths, executable: hookExecutable, agent: agent, turnToken: token, environment: [:])
-        var request = TurnRequest(agent: agent, company: company, prompt: Self.prompt, appendSystemPrompt: nil, mcpConfigPath: mcpConfig,
+        var request = TurnRequest(agent: agent, company: company, prompt: PromptBuilder.literal(Self.prompt), appendSystemPrompt: nil, mcpConfigPath: mcpConfig,
                                   workingDirectory: scope.cwd.path, profile: .sandboxed,
                                   environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": enginePaths.home.path,
                                                 "BRAHMA_WORKSPACES": enginePaths.workspaces.path])

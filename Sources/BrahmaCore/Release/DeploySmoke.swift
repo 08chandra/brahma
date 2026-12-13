@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Where a deployed-site smoke goes (Plan S Task S9b, spec §6.4.4; B12): an https site's host, reached by `httpsProbe` through
 /// the egress proxy for exactly that host, or the engine's own dev host (`DevHostServer`, L's local dev release), reached by
@@ -242,7 +243,7 @@ public enum DeploySmoke {
     }
 
     /// Whether `request` is the one `expectText` is looked for in: `GET /` (S9b fix round 2: never a HEAD or another method).
-    static func checksText(_ request: SmokeRequest) -> Bool { request.method == "GET" && request.path == "/" }
+    static func checksText(_ request: SmokeRequest) -> Bool { request.method == "GET" && PathBytes.equal(request.path, "/") }
 
     /// A request's result from its answer: ok on its `expectStatus` (any 2xx without one), and, for `/` with `expectText`,
     /// only when the text is in `body`.
@@ -267,8 +268,7 @@ public enum DeploySmoke {
     /// scheme, host and port.
     static func url(base: URL, path: String) -> URL? {
         guard SmokeRequest.isSmokePath(path) else { return nil }
-        var prefix = base.absoluteString
-        while prefix.hasSuffix("/") { prefix.removeLast() }
+        let prefix = PathBytes.trimmingTrailingSlashes(base.absoluteString, keepingRoot: false)
         guard let url = URL(string: prefix + path), url.scheme == base.scheme, url.host == base.host, url.port == base.port,
               url.user == nil, url.password == nil else { return nil }
         return url

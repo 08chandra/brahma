@@ -218,6 +218,10 @@ public struct Ask: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
     public var clientUnauthenticated: Bool = false
     /// Plan O (M13): the client session's taint, the floor taint source of what it filed (nil: the session had read nothing untrusted).
     public var clientTaintSource: String? = nil
+    /// S14 fix round 1 (S14-R13 item 5): the taint source of the requester's session when it filed the ask (nil: clean, or
+    /// filed by the engine or before the column existed). What the tools echo of the ask is framed with it, never with the
+    /// caller's taint at a later call.
+    public var filedTaint: String? = nil
 
     /// "A-<number>".
     public var ref: String { "A-\(number)" }

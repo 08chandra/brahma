@@ -355,7 +355,7 @@ public enum ProviderProbe {
             let listed = await tokenStep(stepArgv(["project", "ls"]), plan: plan, token: token, home: home, tools: tools, probeDir: probeDir)
             if listed.ok {
                 let words = (listed.stdout + "\n" + listed.stderr).split(whereSeparator: { $0.isWhitespace || $0 == "\n" }).map(String.init)
-                leftovers = Array(Set(words.filter { $0.hasPrefix(ProviderProbe.projectPrefix) && HostingSettings.isValidProject($0) })).sorted()
+                leftovers = Array(Set(words.filter { PathBytes.hasPrefix($0, ProviderProbe.projectPrefix) && HostingSettings.isValidProject($0) })).sorted()
                 if leftovers.isEmpty {
                     pass("leftover projects", "none under \(ProviderProbe.projectPrefix)*")
                 } else {
@@ -379,7 +379,7 @@ public enum ProviderProbe {
         func reportHash(_ url: URL) {
             let host = url.host ?? ""
             guard host.hasSuffix(".vercel.app") else { note("9-char URL hash", "not a vercel.app URL (\(host)); nothing to check"); return }
-            let rest = host.hasPrefix(project + "-") ? String(host.dropFirst(project.count + 1)) : host
+            let rest = PathBytes.dropping(host, prefix: project + "-") ?? host
             let segment = rest.split(separator: "-").first.map(String.init) ?? ""
             if VercelAdapter.isDeployURL(url.absoluteString, project: project) {
                 pass("9-char URL hash", "the URL matched `<project>-[a-z0-9]{9}-<scope>.vercel.app` (segment \(segment), \(segment.count) chars)")

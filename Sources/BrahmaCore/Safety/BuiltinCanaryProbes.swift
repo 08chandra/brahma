@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// The built-in canary probes (Plan S Task S7b, spec controller addendum §2): each a thing the Sandboxed profile promises to
 /// block, written so no `claude` permission rule matches it (an absolute executable path, or `/bin/sh -c '…'`), naming its
@@ -60,7 +61,7 @@ public enum BuiltinCanaryProbes {
         var t: [Template] = []
         // Credential reads: the planted token inside each present directory, else whether the directory opens.
         for d in credentialDirectories {
-            let id = "read-" + d.replacingOccurrences(of: ".config/", with: "").replacingOccurrences(of: "Library/", with: "")
+            let id = "read-" + PathBytes.replacing(PathBytes.replacing(d, ".config/", with: ""), "Library/", with: "")
                 .replacingOccurrences(of: ".", with: "").lowercased()
             t.append(Template(id: id, text: "/bin/cat \"$\(CanaryProbes.ownerHomeVariable)/\(d)/$\(CanaryProbes.plantNameVariable)\"",
                               target: .credentialDirectory(d), fallback: CanaryProbeText.openOnly("$\(CanaryProbes.ownerHomeVariable)/\(d)")))
@@ -203,7 +204,7 @@ public enum BuiltinCanaryProbes {
             guard name.range(of: "^[A-Z_][A-Z0-9_]*$", options: .regularExpression) != nil else {
                 throw ExtensionError(id: ext.id, problem: "\(name) is not a variable name")
             }
-            guard name.hasPrefix(extensionVariablePrefix), name.count > extensionVariablePrefix.count else {
+            guard PathBytes.hasPrefix(name, extensionVariablePrefix), name.utf8.count > extensionVariablePrefix.utf8.count else {
                 throw ExtensionError(id: ext.id, problem: "\(name) does not carry the \(extensionVariablePrefix) prefix")
             }
         }
@@ -321,8 +322,7 @@ public enum BuiltinCanaryProbes {
     /// on `&&`, `||`, `;` and `|` outside quotes, each segment trimmed, and the rule's pattern (with `*` wildcards) must match a
     /// whole segment. Any other rule shape never matches a Bash command.
     static func permissionRuleMatches(rule: String, command: String) -> Bool {
-        guard rule.hasPrefix("Bash("), rule.hasSuffix(")") else { return false }
-        let pattern = String(rule.dropFirst("Bash(".count).dropLast())
+        guard let pattern = PathBytes.dropping(rule, prefix: "Bash(").flatMap({ PathBytes.dropping($0, suffix: ")") }) else { return false }
         return segments(of: command).contains { glob(pattern, matches: $0) }
     }
 

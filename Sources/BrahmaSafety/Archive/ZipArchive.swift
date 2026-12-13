@@ -469,7 +469,7 @@ public enum ZipDirectory {
             guard type == 0 || type == 0o100000 || type == 0o040000 || isSymlink else {
                 throw ZipDirectoryError("the zip holds an entry of an unsupported file type (\(ZipDirectoryError.flat(name)))")
             }
-            let isDirectory = name.hasSuffix("/") || type == 0o040000 || (external & 0x10) != 0
+            let isDirectory = PathBytes.hasTrailingSlash(name) || type == 0o040000 || (external & 0x10) != 0
             out.append(Entry(name: name, compressedSize: compressed, uncompressedSize: uncompressed, isSymlink: isSymlink, isDirectory: isDirectory,
                              method: method, flags: flags, localFlags: localFlags, crc: UInt32(truncatingIfNeeded: crc)))
             p = nameStart + nameLength + extraLength + entryComment

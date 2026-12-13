@@ -49,8 +49,9 @@ public enum SafeRead {
     }
 
     private static func smallText(_ relative: String, in top: EngineFiles.OpenDirectory, shown root: URL, limit: Int) throws -> String {
-        let parts = relative.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        guard let name = parts.last, isValidName(name) else { throw SafeReadError.io("\(relative) is not a valid file name") }
+        // Split on the byte `/` (`PathBytes`): a Character split keeps `../\u{301}y` as one name that `openat` resolves.
+        let parts = PathBytes.components(relative)
+        guard let name = parts.last, parts.allSatisfy(PathBytes.isValidName) else { throw SafeReadError.io("\(relative) is not a valid file name") }
         var dir = top
         for part in parts.dropLast() {
             do { dir = try dir.child(part) } catch let problem as UnsafeEngineFile { throw SafeReadError.io(problem.description) }
@@ -66,6 +67,12 @@ public enum SafeRead {
         guard fstat(fd, &st) == 0 else { throw SafeReadError.io("\(root.appending(path: relative).path) cannot be inspected") }
         guard st.st_mode & S_IFMT == S_IFREG else { throw SafeReadError.notRegular }
         guard st.st_nlink == 1 else { throw SafeReadError.multiplyLinked }
+        // S15: still the name's only link (`EngineFiles.copyIssue(_:openedAt:name:)`).
+        switch EngineFiles.copyIssue(st, openedAt: dir.fd, name: name)?.kind {
+        case .multiplyLinked?: throw SafeReadError.multiplyLinked
+        case .changedDuringOpen?: throw SafeReadError.io("\(root.appending(path: relative).path) changed while it was opened")
+        default: break   // another user's file: the next guard
+        }
         guard st.st_uid == getuid() else { throw SafeReadError.notOwned }
         guard st.st_size <= limit else { throw SafeReadError.tooLarge(limit) }
         let bytes = try readUpTo(limit + 1, fd: fd, shown: root.appending(path: relative).path)
@@ -81,10 +88,6 @@ public enum SafeRead {
     }
 
     // MARK: Mechanism
-
-    private static func isValidName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("\0")
-    }
 
     /// `root` resolved by the engine and opened as a directory, held as an `OpenDirectory` so each component under it is
     /// opened relative to it and the directory is checked to be where the walk left it.

@@ -49,22 +49,27 @@ enum HomeFiles {
     /// `name` in `dir` opened for reading: never through a link, never blocking on a FIFO, and a regular file. With
     /// `copySource` (a file of the live data home about to be copied out: a snapshot, an export) it must also pass
     /// `EngineFiles.copyProblem` on the open descriptor: a single link, this user's (S7). A snapshot's own tree, whose
-    /// unchanged files are hard links between snapshots by design, is read without it (verify, restore, mirror).
+    /// unchanged files are hard links between snapshots by design, is read without it (verify, restore, mirror): a
+    /// snapshot tree is the engine's own, under the data home, which `SandboxScope.forTurn` puts in every turn's denied
+    /// roots (no sandboxed agent reads or writes it); a Full agent is unsandboxed and needs no deputy to read what it could
+    /// read itself. S15 ruling S15-R2: with `copySource` the name must also still be the file's only link after the open
+    /// (`EngineFiles.copyIssue(_:openedAt:name:)`), so an agent cannot drop its own link to an owner file in between.
     static func openRead(_ dir: Directory, _ name: String, copySource: Bool = false) throws -> Int32 {
         let shown = dir.shown.appending(path: name).path
         let fd = openat(dir.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else {
             let err = errno
-            throw UnsafeEngineFile(path: shown, problem: err == ELOOP ? "is a symbolic link" : "cannot be read (\(String(cString: strerror(err))))")
+            if err == ELOOP { throw UnsafeEngineFile(path: shown, problem: "is a symbolic link", kind: .link) }
+            throw UnsafeEngineFile(path: shown, problem: "cannot be read (\(String(cString: strerror(err))))")
         }
         var st = stat()
         guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else {
             close(fd)
-            throw UnsafeEngineFile(path: shown, problem: "is not a regular file")
+            throw UnsafeEngineFile(path: shown, problem: "is not a regular file", kind: .notRegular)
         }
-        if copySource, let problem = EngineFiles.copyProblem(st) {
+        if copySource, let issue = EngineFiles.copyIssue(st, openedAt: dir.fd, name: name) {
             close(fd)
-            throw UnsafeEngineFile(path: shown, problem: problem)
+            throw UnsafeEngineFile(path: shown, issue)
         }
         return fd
     }

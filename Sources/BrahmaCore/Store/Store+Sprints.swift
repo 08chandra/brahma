@@ -28,7 +28,7 @@ extension Store {
     /// "Sprint 3", "sprint-3", "S3", "s-3" or "3", within one company.
     public func sprint(companyId: String, ref: String) throws -> Sprint? {
         var text = ref.trimmingCharacters(in: .whitespaces).lowercased()
-        for prefix in ["sprint", "s"] where text.hasPrefix(prefix) {
+        for prefix in ["sprint", "s"] where PathBytes.hasPrefix(text, prefix) {
             text.removeFirst(prefix.count)
             break
         }

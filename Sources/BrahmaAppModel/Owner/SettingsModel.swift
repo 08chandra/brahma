@@ -186,7 +186,7 @@ public final class SettingsModel {
     public func addToolchainPath(_ raw: String) async -> Bool {
         guard let companyId, let company else { return false }
         let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard path.hasPrefix("/") || path.hasPrefix("~") else { error = "A toolchain path is absolute or starts with ~/."; return false }
+        guard PathBytes.isAbsolute(path) || path.hasPrefix("~") else { error = "A toolchain path is absolute or starts with ~/."; return false }
         return await sandbox(companyId, { try SandboxPatch.toolchain(.add(path), company: company) })
     }
 

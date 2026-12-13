@@ -1191,6 +1191,32 @@ S13, S14a and S14b may run as a parallel lane after S4.
   - remaining agent-facing raw-API hits named by the lint baseline in `Refs/`, `Preview/`, `Merge/`, `MCP/`, `Changes/`, `Store/Store+Artifacts.swift`, replaced by `SafeFS`, `SafeRead` or `Place`-rooted calls;
   - `SafetyLintTests` (set the `zero` scopes of `descriptor`, `fileAPI` and `dirWalk` per spec §6.8.2).
 
+**S15 split (controller ruling S15-R1, 2026-12-12).** S15 ran on `planS-prompt` before S10–S12 existed, so it is cut in two:
+- **Done now:**
+  - `UnsafeEngineFile.kind`, with `SafeFS.map` switching on it;
+  - the sole-link re-check after an open:
+    - 9c5e9eae added it only in the kernel's readers (`EngineFiles`, `SafeFS`, `SafeRead`);
+    - S15-R2 extends it to the engine's reads of agent-reachable paths: backup copy sources, the resource mirror hash, transcript capture, the extension validator and importer, and the artifact copy;
+    - S15-R2 round 2 walks those path reads by descriptor (`EngineFiles.openFileNoFollow`: every directory on the way `O_NOFOLLOW | O_DIRECTORY`, then the `openedAt:` re-check): the extension package walk and import, `ext lint --fix`, transcript capture, an ask's document (`Store.readDocument`) and the plan barrier's admin-dir capture. The path-only `copyIssue(_:openedPath:)` is gone;
+    - S15-R2 round 3 anchors them to a root descriptor opened once (`EngineFiles.openAnchored`, `PackageRoot`): the import, and `ext lint --fix/--lock` in place (every read, the bin rename by `renameat`, the lock written to a fresh file and renamed over), so a root swapped for a link after the walk is never followed. The plan barrier captures through the git dir's descriptor, keeps a file it will not read with its stamp (a change is found), and fails closed on a capture error;
+    - S15-R2 round 4: the stamp carries the change time (a same-length edit with the modification time put back is found); the skill check names files from the walk; `replaceFile` sets the exact mode (the round's workspace-anchored opener is gone with ruling S15-R5, and so is `ExtensionValidator.openOwnRegular(under:)`); `renameat2(RENAME_NOREPLACE)` on Linux;
+    - ruling S15-R5 (replacing rounds 4–5's workspace matching): every owner-given path (ext try, ext lint in every mode, a folder or bare-skill import, the plan barrier's git dir) is opened by a descriptor walk from `/` (`EngineFiles.openRealPath`, `PackageRoot(ownerPath:)`), `O_NOFOLLOW | O_DIRECTORY` on every part; only macOS's fixed system links (`/var`, `/tmp`, `/etc`) are taken, by prefix; any other link anywhere refuses ("the path goes through a link (<part>); give the real path"). No workspace list, alias or containment check remains;
+    - ruling S15-R6 (final fix wave): a workspace behind the owner's own link no longer refuses plan turns. The workspaces ROOT is canonicalised (realpath, `SandboxPath.canonical`) only on the owner's path: company creation (`Store.createCompany` makes the root, canonicalises it, then appends the slug; the leaf is never resolved) and the engine's start (`BrahmaPaths.ownerCanonical`: the app's boot and the owner CLI's `openStore`, never in an agent's shell). The new workspace is refused when it overlaps the data home or another company's workspace (by spelling, resolved, and by identity). Nothing canonicalises at turn time or as a fallback when `openRealPath` refuses (unchanged), so a link put on the way later still refuses. `brahma doctor` warns (warn-only, `workspace-path`) about a stored row whose path goes through a link; the owner fixes such rows with the new `brahma workspaces repair-paths` (owner shell, refused in an agent process, prints `old -> new` per row and changes nothing without `--yes`; engine stopped; each new path re-checked for overlap). No migration. With roots stored canonical (`/private/var/…` for a temp dir), `EngineFiles.removeNoFollow`/`moveNoFollow`/`readNoFollow` compare paths by text (`lexicalPath`), not `standardizedFileURL` (which drops `/private` only from a path that exists);
+    - final fix wave (8): the `FileStamp` change-time and link-count fields also cover the plan barrier's ignored checkout files (`ignoredFiles`), so it fails closed on a metadata-only change there too (a `chmod`, `touch`, or a hard link added or dropped is reported as a `changed ignored file` and the plan turn fails its barrier). Accepted as is; no code change;
+    - controller ruling S15-R3: the `descriptor` baseline of `BrahmaSafety/Path/EngineFiles.swift` rose 55 → 68 with the round-3 anchored-root helpers (67 after ruling S15-R5), accepted: raw descriptor calls belong in that kernel file and nowhere else (every other count only shrinks);
+  - `testHookAfterComponent` under `#if DEBUG` (`SafeGit.testOnlyRun` no longer exists: its successors `spawnObserver` and `hashChunkProbe` are internal);
+  - `PathFuzzTests`, without the `recheckStaged` leg;
+  - the `descriptor`/`fileAPI`/`dirWalk` zero scopes for `Refs/`, `Preview/` and `MCP/`. The files still holding raw APIs are exempt by name and reason, and stay baseline-bounded.
+- **After `planS-next`'s S10–S12 land and the branches are combined:**
+  - `Changes/`, the `Merge/` diff path and `Store/Store+Artifacts.swift` (zero scope and conversion);
+  - the exempt `Refs/`/`Preview/` files (conversions);
+  - the `Store.recheckStaged` leg of `concurrentSwapsYieldOriginalOrRefusal`;
+  - the rest of the agent publish path in `Store/Store+Artifacts.swift`, which moves to `stageCopy`. The unlink-race sites the S15 review named (the folder walk's and the glTF siblings' `copyMember`, and `copyArtifactFile`) already have the sole-link re-check (S15-R2).
+  - item 3 of spec §6.9 (URL-variant `EngineFiles` entry points made `internal`: their callers include S9b–S12 files);
+  - the `dirWalk` allowlist outside `BrahmaSafety`;
+  - three path-opening reads that pass no sole-link re-check yet (S15-R2 round 2 review, deferred): `BrahmaAppModel/Inbox/SafeMarkdown.swift` (the inbox's markdown read, `open` of a resolved path), `BrahmaAppModel/Preview/RendererCaps.swift` (`openRegularFile`) and `BrahmaCore/Preview/AppleAdapters.swift` (`readRegular`): each to a descriptor walk plus `copyIssue(_:openedAt:name:)`.
+- S16 follows that.
+
 **Interfaces:**
 - Produces: `UnsafeEngineFile.kind`, and `FuzzConfig.cases` (500, or 10 000 with `BRAHMA_FUZZ=1`) with a fixed seed printed on failure.
 

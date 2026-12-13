@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// Where owner resources' bytes live: `<home>/vault/<companyId>/resources/F-<n>.<ext>`, outside every workspace, with 0700
 /// directories and 0444 files the engine names. The company root is opened through `EngineFiles` (root = that directory,
@@ -72,7 +73,7 @@ public struct ContentVault: Sendable {
         var rst = stat()
         guard fstat(rootFd, &rst) == 0, item.rootIdentity.sameFile(rst) else { throw changed }
         // 2. Every component without following a link.
-        let components = item.relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = PathBytes.components(item.relativePath, omittingEmpty: false)
         let fd = ResourceIntake.openBeneath(rootFd, components)
         guard fd >= 0 else { throw changed }
         defer { close(fd) }
@@ -144,12 +145,14 @@ public struct ContentVault: Sendable {
     /// `<home>/vault/<companyId>`, created 0700 (and `<home>/vault`, and any missing parent, too); refused for a company id that is not one path part,
     /// or a vault that would sit inside the workspaces folder (agents can read that).
     func companyRoot(_ companyId: String) throws -> URL {
-        guard !companyId.isEmpty, companyId != ".", companyId != "..", !companyId.contains("/"), !companyId.contains("\0") else {
+        guard PathBytes.isValidName(companyId) else {
             throw ResourceError.invalid("not a company id")
         }
-        let vault = paths.vaultDir.standardizedFileURL.resolvingSymlinksInPath().path
-        let workspaces = paths.workspaces.standardizedFileURL.resolvingSymlinksInPath().path
-        guard vault != workspaces, !vault.hasPrefix(workspaces + "/") else {
+        // `SandboxPath.resolve` (realpath of the longest existing prefix): `resolvingSymlinksInPath` drops `/private` from an
+        // existing path but not from a missing one, so a vault not made yet never compared with the workspaces folder.
+        let vault = SandboxPath.resolve(paths.vaultDir.standardizedFileURL.path)
+        let workspaces = SandboxPath.resolve(paths.workspaces.standardizedFileURL.path)
+        guard vault != workspaces, !PathBytes.hasPrefix(vault, dir: workspaces) else {
             throw ResourceError.invalid("the vault can't be inside the workspaces folder")
         }
         try BrahmaPaths.ensurePrivateDirectory(paths.vaultDir)
@@ -165,7 +168,7 @@ public struct ContentVault: Sendable {
 
     /// The file name of a stored `resources/F-<n>.<ext>` path; anything else is refused.
     static func fileName(_ relativePath: String) throws -> String {
-        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(relativePath, omittingEmpty: false)
         guard parts.count == 2, parts[0] == dir, let dot = parts[1].firstIndex(of: "."), parts[1].hasPrefix("F-"),
               Int(parts[1][parts[1].index(parts[1].startIndex, offsetBy: 2)..<dot]) != nil,
               validExt(String(parts[1][parts[1].index(after: dot)...]))

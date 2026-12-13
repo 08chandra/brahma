@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// How much an archive (a zip, or an Office file, which is one) may expand when the engine reads its members: ML's resource
 /// caps, which 4a's publish uses too (≤ 200 MB decompressed, ratio ≤ 100). Tests lower the instance values.
@@ -240,10 +241,10 @@ public struct SandboxedUnzipReader: ArchiveReader {
     /// A member name `unzip` can be asked for literally: `[A-Za-z0-9._/-[]]` only, no empty, `.` or `..` component, not
     /// absolute (`literal` escapes its `[`).
     static func isPlain(_ name: String) -> Bool {
-        guard !name.isEmpty, name.utf8.count <= 512, !name.hasPrefix("/"), !name.hasPrefix("-"),
+        guard !name.isEmpty, name.utf8.count <= 512, !PathBytes.isAbsolute(name), !name.hasPrefix("-"),
               name.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || [0x2E, 0x2D, 0x5F, 0x2F, 0x5B, 0x5D].contains($0) })
         else { return false }
-        return name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+        return PathBytes.components(name, omittingEmpty: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 
     /// `name` as an `unzip` pattern that matches only itself: each `[` becomes the class `[[]` (a lone `]` is literal).

@@ -132,7 +132,7 @@ import GRDB
         #expect(sprint.askId == ask.id)
         // The tool reply names who it waits on.
         let reply = try CompanyTools(store: w.store, companyId: w.company.id, agentId: w.mgr.id)
-            .call(name: "plan_sprint", arguments: ["goal": .string("More"), "items": .array([.string(try w.item("D").key)]), "team": .string("ops")])
+            .call(name: "plan_sprint", arguments: ["goal": .string("More"), "items": .array([.string(try w.item("D").key)]), "team": .string("ops")]).text
         #expect(reply == "Planned Sprint 2 (A-4); waiting on @cpo.")
         let decided = try w.decide(ask)
         #expect(decided.status == .approved && decided.fyi)
@@ -464,7 +464,7 @@ import GRDB
         #expect(errors.contains { $0.contains("Sprint 2") && $0.contains("    | - Write checks first") }, "\(errors)")
         let reply = try CompanyTools(store: w.store, companyId: w.company.id, agentId: w.mgr.id)
             .call(name: "close_sprint", arguments: ["sprint": .string(try w.start([try w.item("C").key]).name), "summary": .string("ok"),
-                                                    "lessons": .string("More tests")])
+                                                    "lessons": .string("More tests")]).text
         #expect(reply.contains("could not be added to the team's notes"), "\(reply)")
     }
 

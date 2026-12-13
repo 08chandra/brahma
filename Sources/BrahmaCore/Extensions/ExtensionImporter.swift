@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 // The decomposing importer (Task 5a, skill-only, §3.3): every source is copied into `<home>/extensions/staging/<uuid>/`
 // under the limits (no links, devices or odd names; nothing outside the package root), then decomposed: the plugin parts
@@ -63,6 +64,8 @@ public enum ExtensionImporter {
     /// account's home by default); `environment` is the process environment (an agent turn, `BRAHMA_AGENT_ID`, may never
     /// import from the owner's Claude Code); `helper` reads a zip source's members (Plan S Task S12b: `extractText`; without one a
     /// zip source is refused).
+    /// A folder or bare-skill source is the owner's path, opened by `PackageRoot(ownerPath:)` (ruling S15-R5: walked by
+    /// descriptor from `/`, a link on the way refused).
     public static func stage(source: ExtensionSource, paths: BrahmaPaths, userHome: URL? = nil,
                              environment: [String: String] = ProcessInfo.processInfo.environment,
                              helper: HelperClient?,
@@ -90,14 +93,14 @@ public enum ExtensionImporter {
         }
         switch source {
         case .folder(let url):
-            noticeSkipped(try copyTree(from: url, to: dir, topLevelFilter: isCopiedTopLevel))
+            noticeSkipped(try copyTree(from: PackageRoot(ownerPath: url), to: dir, topLevelFilter: isCopiedTopLevel))
             facts = ExtensionSourceFacts(publisher: ExtensionPublisher.local, sourceType: "folder", sourceUrl: url.path, sourceSha: nil)
         case .bareSkill(let url):
-            guard FileManager.default.fileExists(atPath: url.appending(path: "SKILL.md").path) else {
-                throw ExtensionError.message("\(url.path) holds no SKILL.md")
-            }
+            // S15-R2 round 4: the folder opened once; SKILL.md looked for and the tree copied through that descriptor.
+            let package = try PackageRoot(ownerPath: url)
+            guard package.exists("SKILL.md") else { throw ExtensionError.message("\(url.path) holds no SKILL.md") }
             bare = true
-            _ = try copyTree(from: url, to: dir.appending(path: ".skill"))
+            _ = try copyTree(from: package, to: dir.appending(path: ".skill"))
             facts = ExtensionSourceFacts(publisher: ExtensionPublisher.local, sourceType: "bareSkill", sourceUrl: url.path, sourceSha: nil)
         case .zip(let url):
             let unzipped = try await extractZip(url, under: dir, helper: helper)
@@ -195,17 +198,23 @@ public enum ExtensionImporter {
     /// when `topLevelFilter` says the entry is not copied anyway (it is skipped and returned). Returns the skipped names.
     @discardableResult
     public static func copyTree(from source: URL, to dest: URL, topLevelFilter: ((String) throws -> Bool)? = nil) throws -> [String] {
+        // Opened once (no link at the root, a directory); `PackageRoot` refuses anything else.
+        return try copyTree(from: PackageRoot(source), to: dest, topLevelFilter: topLevelFilter)
+    }
+
+    /// `copyTree` from a package root opened once (S15-R2 round 3): the walk and every read are relative to its descriptor.
+    @discardableResult
+    public static func copyTree(from package: PackageRoot, to dest: URL, topLevelFilter: ((String) throws -> Bool)? = nil) throws -> [String] {
         let fm = FileManager.default
-        guard SandboxPath.kind(source.path) == .directory else { throw ExtensionError.message("\(source.path) is not a directory") }
         try fm.createDirectory(at: dest, withIntermediateDirectories: true)
         var count = 0
         var total: Int64 = 0
         var skipped: [String] = []
-        for f in try PackageWalk.files(root: source, includeDirectories: true) {
+        for f in try package.files(includeDirectories: true) {
             let name = f.url.lastPathComponent
-            let top = String(f.relative.split(separator: "/").first ?? "")
+            let top = String(PathBytes.components(f.relative).first ?? "")
             if skipped.contains(top) { continue }
-            if let topLevelFilter, !f.relative.contains("/") {
+            if let topLevelFilter, !PathBytes.hasSlash(f.relative) {
                 if name == ".DS_Store" { continue }
                 let wanted = try topLevelFilter(name)
                 let isPart = wanted && !noticedTopLevel.contains(name)
@@ -229,19 +238,21 @@ public enum ExtensionImporter {
                 guard count <= ExtensionLimits.maxFiles else { throw ExtensionError.message("more than \(ExtensionLimits.maxFiles) files") }
                 guard total <= Int64(ExtensionLimits.maxBytes) else { throw ExtensionError.message("larger than \(ExtensionLimits.maxBytes) bytes") }
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                // Opened without following a link (the walk saw a regular file; a swap meanwhile is caught here).
-                let fd = open(f.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-                guard fd >= 0 else { throw ExtensionError.message("cannot read \(f.relative)") }
-                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                var st = stat()
-                guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1 else {
-                    throw ExtensionError.message("\(f.relative) is not a plain file (a hard link or a swap); refused")
+                // S15-R2 round 3: opened relative to the package root's descriptor, opened once before the walk (every
+                // directory on the way `openat` with `O_NOFOLLOW | O_DIRECTORY`, the file `O_NOFOLLOW`), never by its path and
+                // never from the root re-resolved: the walk listed the package first, so the root or a directory on the way
+                // swapped for a link meanwhile must be refused, not followed. The open descriptor must pass every
+                // `copyIssue` (regular, one link, this user's) and the name must still be its only link (a lab can be an
+                // agent's). Its mode is taken from that descriptor, not from the listing.
+                guard let (fd, st) = try package.openFile(f.relative, flags: O_RDONLY) else {
+                    throw ExtensionError.message("cannot read \(f.relative)")
                 }
-                let data = try handle.readToEnd() ?? Data()
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                let data = try handle.read(upToCount: ExtensionLimits.maxBytes + 1) ?? Data()
                 guard data.count <= ExtensionLimits.maxBytes else { throw ExtensionError.message("cannot read \(f.relative)") }
-                let executable = f.relative.hasPrefix("bin/") || (f.mode & 0o111) != 0
+                let executable = PathBytes.hasPrefix(f.relative, "bin/") || (st.st_mode & 0o111) != 0
                 try data.write(to: target)
-                try fm.setAttributes([.posixPermissions: f.relative.hasPrefix("bin/") && executable ? 0o755 : 0o644], ofItemAtPath: target.path)
+                try fm.setAttributes([.posixPermissions: PathBytes.hasPrefix(f.relative, "bin/") && executable ? 0o755 : 0o644], ofItemAtPath: target.path)
             }
         }
         return skipped.sorted()
@@ -268,11 +279,11 @@ public enum ExtensionImporter {
         var seen: Set<String> = []
         for e in entries {
             if e.isSymlink { throw ExtensionError.message("the zip holds a symbolic link entry (\(Store.flat(e.name, max: 80))); links are refused") }
-            if e.name.hasPrefix("/") || e.name.hasPrefix("\\") || e.name.range(of: "^[A-Za-z]:", options: .regularExpression) != nil {
+            if PathBytes.isAbsolute(e.name) || e.name.hasPrefix("\\") || e.name.range(of: "^[A-Za-z]:", options: .regularExpression) != nil {
                 throw ExtensionError.message("the zip holds an absolute entry name (\(Store.flat(e.name, max: 80)))")
             }
             // m-5: Info-ZIP turns `\` into `/` for entries made on FAT, so both separate components.
-            let parts = e.name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+            let parts = PathBytes.components(e.name, separators: [UInt8(ascii: "/"), UInt8(ascii: "\\")])
             if parts.contains("..") { throw ExtensionError.message("the zip holds a '..' component (\(Store.flat(e.name, max: 80)))") }
             for part in parts where !ExtensionLimits.isSafeName(part) {
                 throw ExtensionError.message("'\(Store.flat(e.name, max: 80))' holds a control, hidden or bidi character")
@@ -291,7 +302,7 @@ public enum ExtensionImporter {
         // Every file the reader can ask for literally, each name once (a name twice would make the output ambiguous).
         var wanted: [ZipInventory.Entry] = [], directories: [String] = []
         for e in entries {
-            let key = e.name.hasSuffix("/") ? String(e.name.dropLast()) : e.name
+            let key = PathBytes.hasTrailingSlash(e.name) ? String(decoding: e.name.utf8.dropLast(), as: UTF8.self) : e.name
             guard seen.insert(key).inserted else {
                 throw ExtensionError.message("the zip holds the name '\(Store.flat(e.name, max: 80))' twice; refused")
             }
@@ -542,9 +553,9 @@ public enum ExtensionImporter {
     /// A manifest-relative path (`./x/y.json`) as a URL inside the package, or nil when it escapes or is unsafe.
     static func insidePackage(_ path: String, root: URL) -> URL? {
         var p = path
-        if p.hasPrefix("./") { p.removeFirst(2) }
-        let parts = p.split(separator: "/").map(String.init)
-        guard !p.hasPrefix("/"), !parts.isEmpty, parts.allSatisfy({ $0 != ".." && ExtensionLimits.isSafeName($0) }) else { return nil }
+        if let rest = PathBytes.dropping(p, prefix: "./") { p = rest }
+        let parts = PathBytes.components(p)
+        guard !PathBytes.isAbsolute(p), !parts.isEmpty, parts.allSatisfy({ $0 != ".." && ExtensionLimits.isSafeName($0) }) else { return nil }
         return root.appending(path: parts.joined(separator: "/"))
     }
 

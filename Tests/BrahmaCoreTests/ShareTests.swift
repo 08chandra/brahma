@@ -290,7 +290,7 @@ import GRDB
         let reply = try tools.call(name: "post_message", arguments: [
             "channel": .string("team"), "text": .string("the checkout code"),
             "attachments": .array([.string("src/checkout.tsx:1-10"), .string("F-21")]),
-        ])
+        ]).text
         #expect(reply == "Posted to #team with 2 attachments.")
         let m = try #require(try w.messages().last)
         #expect(m.kind == .text && m.text == "the checkout code")
@@ -300,15 +300,15 @@ import GRDB
         // A DM's attachments: the recipient must be able to read each one.
         let refused = w.refusal { try w.tools(w.fx.cto).call(name: "send_dm", arguments: [
             "to": .string("@qa-2"), "text": .string("plan"), "attachments": .array([.string("F-1")]),
-        ]) }
+        ]).text }
         #expect(refused?.hasPrefix("@qa-2 can't read F-1") == true, "\(refused ?? "")")
         let dm = try w.tools(w.fx.eng1).call(name: "send_dm", arguments: [
             "to": .string("@qa-2"), "text": .string("here"), "attachments": .array([.string("src/a.ts")]),
-        ])
+        ]).text
         #expect(dm == "Sent DM to @qa-2 with 1 attachment.")
         // More than six are refused.
         let many = JSONValue.array(Array(repeating: .string("src/a.ts"), count: 7))
-        #expect(w.refusal { try tools.call(name: "post_message", arguments: ["channel": .string("team"), "text": .string("x"), "attachments": many]) }
+        #expect(w.refusal { try tools.call(name: "post_message", arguments: ["channel": .string("team"), "text": .string("x"), "attachments": many]).text }
             == "attachments takes at most 6 refs")
     }
 
@@ -317,11 +317,11 @@ import GRDB
         let head = try w.fx.head("item/ENG-1")
         let reply = try w.tools(w.fx.eng1).call(name: "share", arguments: [
             "refs": .array([.string("ENG-1:src/a.ts")]), "to": .string("@qa-2"), "note": .string("look"),
-        ])
+        ]).text
         #expect(reply == "Shared ENG-1:src/a.ts @\(head.prefix(7)) with @qa-2.")
-        let out = try w.tools(w.fx.qa2).call(name: "open_ref", arguments: ["ref": .string("ENG-1:src/a.ts@\(head.prefix(7))"), "lines": .string("2-3")])
+        let out = try w.tools(w.fx.qa2).call(name: "open_ref", arguments: ["ref": .string("ENG-1:src/a.ts@\(head.prefix(7))"), "lines": .string("2-3")]).text
         #expect(out == "[file ENG-1:src/a.ts @\(head.prefix(7)) · 3 lines · TypeScript]\n    | TWO\n    | three")
-        #expect(w.refusal { try w.tools(w.fx.qa2).call(name: "open_ref", arguments: ["ref": .string(".brahma/labs/eng-1/mine.txt")]) }
+        #expect(w.refusal { try w.tools(w.fx.qa2).call(name: "open_ref", arguments: ["ref": .string(".brahma/labs/eng-1/mine.txt")]).text }
             == "that ref isn't available to you")
         // The owner-only paths are no agent tool.
         #expect(!CompanyToolNames.all.contains { $0.contains("purge") || $0.lowercased().contains("original") })
@@ -395,7 +395,7 @@ import GRDB
                              arguments: [w.c.id, m.id])
         })
         #expect(doc["tainted"] == true && doc["taintReason"] == "written by a session that read WebFetch")
-        let out = try w.tools(w.fx.qa2).call(name: "search_memory", arguments: ["query": .string("heron")])
+        let out = try w.tools(w.fx.qa2).call(name: "search_memory", arguments: ["query": .string("heron")]).text
         #expect(out.contains("msg:\(m.id)") && !out.contains("the heron findings"), "\(out)")
     }
 
@@ -499,7 +499,7 @@ import GRDB
         #expect(w.refusal { try w.share(w.fx.eng1, ["src/a.ts", "ENG-1:src/a.ts"], to: "@qa-2") } == "ref 2 isn't available to you")
         let viaTool = w.refusal { try w.tools(w.fx.eng1).call(name: "share", arguments: [
             "refs": .array([.string("ENG-1:src/a.ts")]), "to": .string("@qa-2"),
-        ]) }
+        ]).text }
         #expect(viaTool == "that ref isn't available to you")
         #expect(try w.activity(.error).contains { $0.contains("injected") }, "the detail is the owner's")
         // A failing post (the database) is generic too.
@@ -509,7 +509,7 @@ import GRDB
         #expect(w.refusal { try w.share(w.fx.eng1, ["src/a.ts"], to: "@qa-2") } == "that ref isn't available to you")
         #expect(w.refusal { try w.tools(w.fx.eng1).call(name: "post_message", arguments: [
             "channel": .string("team"), "text": .string("x"), "attachments": .array([.string("src/a.ts")]),
-        ]) } == "that ref isn't available to you")
+        ]).text } == "that ref isn't available to you")
     }
 
     // MARK: Fix round 2 (Ruling 49)

@@ -31,13 +31,15 @@ public enum ExtensionTry {
     public static let model = "haiku"
     public static let stoppedRefusal = "Brahma is stopped (emergency stop); resume it before trying an extension"
     static let dir = ".brahma/ext-try"
+    /// The owner's try prompt is one field of at most this many characters (Plan S Task S13).
+    static let maxPrompt = 20_000
 
     /// The handle prefix of a trial (`try-<uuid8>`), reserved (S29): `Store.hire` and `OrgPlan` refuse any handle that starts
     /// with it (case-insensitive, after NFC).
     public static let handlePrefix = "try-"
 
     public static func isReservedHandle(_ handle: String) -> Bool {
-        handle.precomposedStringWithCanonicalMapping.lowercased().hasPrefix(handlePrefix)
+        PathBytes.hasPrefix(handle.precomposedStringWithCanonicalMapping.lowercased(), handlePrefix)
     }
 
     /// What a trial that was killed left (M2, S29): its own root `.brahma/ext-try/<id>` (its plugin copy, home, lab, notes and
@@ -104,7 +106,8 @@ public enum ExtensionTry {
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
         let staged = scratch.appending(path: "staged", directoryHint: .isDirectory)
-        try ExtensionImporter.copyTree(from: path, to: staged)
+        // Ruling S15-R5: the owner's path walked by descriptor from `/`; a link on the way refuses.
+        try ExtensionImporter.copyTree(from: PackageRoot(ownerPath: path), to: staged)
         let options = ValidationOptions(installedBins: try store.installedBins(companyId: company.id, paths: paths))
         let lint = ExtensionValidator.validate(staged: staged, options: options)
         guard lint.errors.isEmpty, let manifest = lint.manifest else { throw ExtensionError(issues: lint.errors) }
@@ -253,10 +256,19 @@ extension Orchestrator {
         let mode = ModeDecision(mode: .quick, rung: .r0, model: ExtensionTry.model, effort: .low, maxEffortLevel: .low,
                                 maxBudgetUSD: ModeCaps.quick.budgetSonnetLE, maxTurns: ModeCaps.quick.maxTurns,
                                 wallClock: ModeCaps.quick.wallClock, quotas: ModeCaps.quick.quotas, reasons: ["ext try: Quick (haiku low)"])
-        let systemPrompt = RolePrompt.render(agent: agent, company: company, template: template, tools: [], sandboxed: true)
-            + "\n\nThis is the owner's one-off trial of the extension \(devId)@dev. You have no company tools in this turn."
+        // Plan S Task S13: the role prompt, then the engine's trial line (the extension id a field); the owner's try prompt is
+        // `Untrusted(from: .owner)`, placed as the owner's own lines (ruling R3).
+        var system = PromptBuilder()
+        system.include(RolePrompt.prompt(agent: agent, company: company, template: template, tools: [], sandboxed: true))
+        system.blank()
+        system.fields("This is the owner's one-off trial of the extension \(Untrusted.engine(devId), max: 200, whenTainted: .frame)@dev. "
+                      + "You have no company tools in this turn.")
+        let systemPrompt = system.build()
+        var turn = PromptBuilder()
+        // S14 fix round 1, ruling R3: the owner's prompt keeps its lines (`ownerText`).
+        turn.ownerText(Untrusted.owner(prompt), maxChars: ExtensionTry.maxPrompt)
         try await blocking.tryRun { try SettingsFile.writePrivate(Data("{\"mcpServers\":{}}".utf8), to: mcpConfig) }
-        var request = TurnRequest(agent: agent, company: company, prompt: prompt, appendSystemPrompt: systemPrompt,
+        var request = TurnRequest(agent: agent, company: company, prompt: turn.build(), appendSystemPrompt: systemPrompt,
                                   mcpConfigPath: mcpConfig.path, workingDirectory: prepared.scope.cwd.path, profile: .sandboxed,
                                   addDirs: prepared.scope.readOnlyDirs.map(\.path),
                                   environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,

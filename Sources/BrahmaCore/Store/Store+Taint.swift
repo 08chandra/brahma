@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// One commit of an agent's lab and the taint state of the turn that first recorded it (Task 10, read by Task 10b).
 public struct LabCommit: Codable, Equatable, Sendable, FetchableRecord, PersistableRecord {
@@ -606,7 +607,7 @@ public enum LabProvenance {
         }
         let packed = packedData.flatMap { $0 }.map { String(decoding: $0, as: UTF8.self) } ?? ""
         if SandboxPath.kind(replace) != .missing, !((try? FileManager.default.contentsOfDirectory(atPath: replace)) ?? ["?"]).isEmpty
-            || packed.contains("refs/replace/") {
+            || PathBytes.contains(packed, "refs/replace/") {
             return .refused("the lab has replace refs")
         }
         return .ok(lab)
@@ -681,7 +682,7 @@ public enum LabProvenance {
                 if name == ".git" {
                     if knownGitDirs.contains(child), kind == .directory { continue }
                     // An item worktree's `.git` is a pointer file to the main repository's own worktree record.
-                    let parts = child.split(separator: "/")
+                    let parts = PathBytes.components(child)
                     if kind == .file, parts.count == 4, parts[0] == ".brahma", parts[1] == "wt" { continue }
                     throw refuse("\(Store.flat(child, max: 200)) is a git repository outside the known layout")
                 }
@@ -762,7 +763,7 @@ public enum LabProvenance {
                                    + "nothing was cleared")
             }
             try store.recordTaintedLabCommits(shas, now: now)
-            if relative.hasPrefix(".brahma/labs/"), let owner = agents.first(where: { ".brahma/labs/\($0.name)" == relative }) {
+            if PathBytes.hasPrefix(relative, ".brahma/labs/"), let owner = agents.first(where: { PathBytes.equal(".brahma/labs/\($0.name)", relative) }) {
                 _ = try store.recordLabCommits(agentId: owner.id, turnId: nil, shas: shas, tainted: true, now: now)
             }
         }
@@ -785,10 +786,10 @@ public enum LabProvenance {
             n += 1
             if n > limit { return "too many entries" }
             let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey])
-            if values?.isSymbolicLink != false { return String(url.path.dropFirst(dir.path.count)) }
+            if values?.isSymbolicLink != false { return PathBytes.dropping(url.path, prefix: dir.path) ?? url.path }
             if failed.path != nil { break }
         }
-        if let path = failed.path { return "unreadable: " + String(path.dropFirst(dir.path.count)) }
+        if let path = failed.path { return "unreadable: " + (PathBytes.dropping(path, prefix: dir.path) ?? path) }
         return nil
     }
 

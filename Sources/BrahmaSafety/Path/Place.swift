@@ -36,11 +36,15 @@ public struct Place: Hashable, Sendable {
         let path = try checkedPath(url)
         guard SandboxPath.resolve(path) == path else { throw SandboxError.linkedPath(path) }
         let rootPath = SandboxPath.resolve(root.path)
-        guard rootPath.hasPrefix("/"), !SandboxPath.isUnsafe(rootPath) else { throw SandboxError.invalidPath(root.path) }
+        guard PathBytes.isAbsolute(rootPath), !SandboxPath.isUnsafe(rootPath) else { throw SandboxError.invalidPath(root.path) }
         guard path == rootPath || SandboxPath.isInside(path, rootPath) else {
             throw SandboxError.invalidPath("\(path) is not under \(rootPath)")
         }
-        let parts = path == rootPath ? [] : path.dropFirst(rootPath == "/" ? 1 : rootPath.count + 1).split(separator: "/").map(String.init)
+        // By bytes (`PathBytes`): a Character count or split misplaces a part that starts with a combining mark.
+        guard let parts = PathBytes.components(of: path, under: rootPath)
+                ?? PathBytes.components(of: SandboxPath.key(path), under: SandboxPath.key(rootPath)) else {
+            throw SandboxError.invalidPath("\(path) is not under \(rootPath)")
+        }
         // The root opened as SafeRead opens its engine-resolved roots (`realpath`, then a directory open), then walked.
         var dir = try SafeRead.openRoot(URL(fileURLWithPath: rootPath))
         let opened: String
@@ -52,15 +56,16 @@ public struct Place: Hashable, Sendable {
             for part in parts.dropLast() { dir = try dir.child(part) }
             guard let st = dir.status(of: name) else { throw UnsafeEngineFile(path: path, problem: "does not exist") }
             guard st.st_mode & S_IFMT == S_IFDIR else {
-                throw UnsafeEngineFile(path: path, problem: st.st_mode & S_IFMT == S_IFLNK ? "is a symbolic link" : "is not a directory")
+                if st.st_mode & S_IFMT == S_IFLNK { throw UnsafeEngineFile(path: path, problem: "is a symbolic link", kind: .link) }
+                throw UnsafeEngineFile(path: path, problem: "is not a directory", kind: .notRegular)
             }
             opened = dir.real + "/" + name
         case .file:
-            guard let name = parts.last else { throw UnsafeEngineFile(path: path, problem: "is a directory, not a file") }
+            guard let name = parts.last else { throw UnsafeEngineFile(path: path, problem: "is a directory, not a file", kind: .notRegular) }
             for part in parts.dropLast() { dir = try dir.child(part) }
             let (fd, st) = try dir.openEntry(name)
             defer { close(fd) }
-            guard st.st_mode & S_IFMT == S_IFREG else { throw UnsafeEngineFile(path: path, problem: "is not a regular file") }
+            guard st.st_mode & S_IFMT == S_IFREG else { throw UnsafeEngineFile(path: path, problem: "is not a regular file", kind: .notRegular) }
             guard let real = EngineFiles.path(of: fd) else { throw UnsafeEngineFile(path: path, problem: "cannot be located") }
             opened = real
         }
@@ -75,9 +80,9 @@ public struct Place: Hashable, Sendable {
     /// engine's own sites name a place this way; a place taken from a turn scope goes through `verify` under its root.
     package static func atResolvedParent(_ url: URL, kind: PlaceKind) throws -> Place {
         let path = try checkedPath(url)
-        guard path != "/" else { throw SandboxError.invalidPath(path) }
+        guard !PathBytes.equal(path, "/") else { throw SandboxError.invalidPath(path) }
         let parent = SandboxPath.resolve(URL(fileURLWithPath: path).deletingLastPathComponent().path)
-        let named = (parent == "/" ? "" : parent) + "/" + URL(fileURLWithPath: path).lastPathComponent
+        let named = (PathBytes.equal(parent, "/") ? "" : parent) + "/" + URL(fileURLWithPath: path).lastPathComponent
         return try verify(URL(fileURLWithPath: named, isDirectory: kind == .directory), kind: kind, under: URL(fileURLWithPath: parent))
     }
 
@@ -104,11 +109,10 @@ public struct Place: Hashable, Sendable {
 
     /// The path of `url`, refused unless absolute, safe and free of `.`/`..` parts.
     private static func checkedPath(_ url: URL) throws -> String {
-        var path = url.path
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        guard path.hasPrefix("/") else { throw SandboxError.invalidPath(path) }
+        let path = PathBytes.trimmingTrailingSlashes(url.path)
+        guard PathBytes.isAbsolute(path) else { throw SandboxError.invalidPath(path) }
         if SandboxPath.isUnsafe(path) { throw SandboxError.unsafePathCharacter(path) }
-        guard !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw SandboxError.linkedPath(path) }
+        guard !PathBytes.hasDotPart(path) else { throw SandboxError.linkedPath(path) }
         return path
     }
 }

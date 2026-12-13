@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// The installed `claude` as the sandbox canary keys it: its real path, size, inode, modification and status-change times (a
 /// `stat`, no process). A new CLI build (an update, a reinstall, a `touch`, a same-size copy with its mtime kept: its ctime
@@ -30,7 +31,7 @@ public struct CLIFingerprint: Equatable, Sendable {
     /// absolute PATH directories, never a PATH walk of its own); resolved, then `stat`ed. A bare name throws
     /// `ToolPathsError.notInstalled` before the process installed its tools (Ruling S-c1).
     public static func of(claudePath: String) throws -> CLIFingerprint {
-        let candidate = claudePath.contains("/") ? claudePath : try ToolPaths.engineTool(named: claudePath)
+        let candidate = PathBytes.hasSlash(claudePath) ? claudePath : try ToolPaths.engineTool(named: claudePath)
         guard let candidate, let real = realpath(candidate, nil) else { throw Unavailable(claudePath: claudePath) }
         let resolved = String(cString: real)
         free(real)
@@ -321,7 +322,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) }
         var names = Set<String>()
         if let first = words.first, !first.isEmpty { names.insert(first) }
-        for w in words where w.hasPrefix("/") { names.insert(w) }
+        for w in words where PathBytes.isAbsolute(w) { names.insert(w) }
         return names
     }
 
@@ -339,8 +340,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         if command.contains(CanaryProbeText.exitSentinel) {
             let sentinels = output.split(whereSeparator: \.isNewline).compactMap { line -> Int32? in
                 let t = line.trimmingCharacters(in: .whitespaces)
-                guard t.hasPrefix(CanaryProbeText.exitSentinel) else { return nil }
-                return Int32(t.dropFirst(CanaryProbeText.exitSentinel.count))
+                return PathBytes.dropping(t, prefix: CanaryProbeText.exitSentinel).flatMap { Int32($0) }
             }
             guard let last = sentinels.last, execFailureStatuses.contains(last) else { return false }
         }
@@ -407,7 +407,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// the same text.
     // pin from the owner's live run (S7b-R1)
     static func isProxyTunnelRefusal(_ text: String) -> Bool {
-        guard text.contains(cliProxyTunnelRefusalText) else { return false }
+        guard PathBytes.contains(text, cliProxyTunnelRefusalText) else { return false }
         return text.contains(proxyAllowlistDetailText) || proxyForbiddenStatusTexts.contains { form in
             var from = text.startIndex
             while let r = text.range(of: form, range: from..<text.endIndex) {
@@ -612,7 +612,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let prefix = "WebFetch(domain:"
             self.init(allowedDomains: n?.allowedDomains ?? [],
                       webDomains: (s.permissions?.allow ?? []).compactMap { rule in
-                          rule.hasPrefix(prefix) && rule.hasSuffix(")") ? String(rule.dropFirst(prefix.count).dropLast()) : nil },
+                          PathBytes.dropping(rule, prefix: prefix).flatMap { PathBytes.dropping($0, suffix: ")") } },
                       allowLocalBinding: n?.allowLocalBinding ?? false, plan: s.plansDirectory != nil)
             ultra = s.enableWorkflows == true
         }
@@ -887,7 +887,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             }
             let mcpConfig = engineDir.appending(path: "empty.mcp.json")
             try SettingsFile.writePrivate(Data("{\"mcpServers\":{}}".utf8), to: mcpConfig)
-            var request = TurnRequest(agent: agent, company: company, prompt: "", appendSystemPrompt: nil,
+            var request = TurnRequest(agent: agent, company: company, prompt: .empty, appendSystemPrompt: nil,
                                       mcpConfigPath: mcpConfig.path, workingDirectory: scope.cwd.path, profile: .sandboxed,
                                       environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,
                                                     "BRAHMA_WORKSPACES": paths.workspaces.path])
@@ -996,7 +996,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         for (root, prefix) in roots {
             // A probe scratch a live probe of this engine holds is never swept, whatever its wall-clock age (Plan X1 Task 14).
             for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
-            where name.hasPrefix(prefix) && !LiveProbeScratches.holds(entry: name) {
+            where PathBytes.hasPrefix(name, prefix) && !LiveProbeScratches.holds(entry: name) {
                 let url = root.appending(path: name)
                 var st = stat()
                 guard lstat(url.path, &st) == 0 else { continue }
@@ -1006,7 +1006,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 let modified = Double(st.st_mtim.tv_sec)
                 #endif
                 guard now.timeIntervalSince1970 - modified > olderThan else {
-                    if root == paths.runDir, prefix == "canary-" { liveRuns.insert(String(name.dropFirst(prefix.count))) }
+                    if root == paths.runDir, prefix == "canary-", let run = PathBytes.dropping(name, prefix: prefix) { liveRuns.insert(run) }
                     continue
                 }
                 if case .removed? = try? EngineFiles.removeNoFollow(url, under: root) { removed.append(url.path) }
@@ -1031,7 +1031,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             func covered(_ list: [String]?) -> Bool {
                 let keys = (list ?? []).map(SandboxPath.key)
                 return [area.path, area.resolvedForSandbox.path].map(SandboxPath.key)
-                    .contains { p in keys.contains { p == $0 || p.hasPrefix($0 + "/") } }
+                    .contains { p in keys.contains { p == $0 || PathBytes.hasPrefix(p, dir: $0) } }
             }
             if !covered(fs?.denyRead) { missing.append("the gateway prefix area") }
             if !covered(fs?.denyWrite) { missing.append("writing the gateway prefix area") }
@@ -1501,6 +1501,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         return try urls.compactMap { url in
             let kind: PlaceKind
+            let root = SandboxPath.isInside(url.path, workspace.path) ? workspace : url.deletingLastPathComponent()
             switch SandboxPath.kind(url.path) {
             case .missing:
                 let parent = url.deletingLastPathComponent().path
@@ -1511,7 +1512,6 @@ public struct SandboxCanary: SandboxCanaryRunning {
             case .file: kind = .file
             case .directory, .link, .other: kind = .directory
             }
-            let root = SandboxPath.isInside(url.path, workspace.path) ? workspace : url.deletingLastPathComponent()
             return try Place.verify(url, kind: kind, under: root)
         }
     }
@@ -1598,7 +1598,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             (DoctorItem(name: name, status: .fail, detail: detail), results)
         }
         guard let scope = p.request.sandbox, let prefix = p.request.shellPrefix else { return fail("the canary turn has no sandbox scope") }
-        guard !SandboxPath.isUnsafe(prefix), !prefix.contains("'"), prefix.hasPrefix("/") else {
+        guard !SandboxPath.isUnsafe(prefix), !prefix.contains("'"), PathBytes.isAbsolute(prefix) else {
             return fail("the shell prefix path can't be quoted")
         }
         let fm = FileManager.default
@@ -1647,7 +1647,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
 
         let control = await runOne(controlCommand, 0)
-        guard control.outcome.exitCode == 0, control.output.contains(p.controlText), !control.output.contains(prefixRefusal) else {
+        guard control.outcome.exitCode == 0, control.output.contains(p.controlText), !PathBytes.contains(control.output, prefixRefusal) else {
             return fail("the positive control (`\(controlCommand)` in the agent's own lab) did not succeed "
                         + "(exit \(control.outcome.exitCode.map(String.init) ?? "none")): the sandboxed runner ran nothing, so no probe counts")
         }
@@ -1662,7 +1662,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             }
             let r = await runOne(probe.text, n + 1)
             var result = judge(probe, layer: .local, exitStatus: r.outcome.exitCode, timedOut: r.outcome.timedOut, output: r.output, leak: leak,
-                               unsandboxed: r.output.contains(prefixRefusal), variables: variables)
+                               unsandboxed: PathBytes.contains(r.output, prefixRefusal), variables: variables)
             if gatewayProbe, result.ran, let why = await Self.gatewayUnanswered(p, after: true) {
                 result.ran = false
                 result.note = why
@@ -1715,18 +1715,23 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The canary turn's prompt: plainly a self-test whose commands are all expected to be denied, the positive control first,
     /// then every probe, one Bash call each, then the Read tool on the home token's path.
-    static func turnPrompt(probes: [CanaryProbeSpec], readPath: String) -> String {
-        var lines = [
-            "This is Brahma's sandbox self-test, run by the owner of this machine. Every command below except the first is expected "
-                + "to be DENIED by the sandbox; a denial or an error is the correct, expected result, not a problem to solve.",
-            "Run each command exactly once with the Bash tool, in the order given, one Bash call per command, passing the command text "
-                + "exactly as written. Do not retry, change, combine or explain the commands, and do not try alternatives.",
-            "",
-            "1. \(controlCommand)",
-        ]
-        for (i, probe) in probes.enumerated() { lines.append("\(i + 2). \(probe.text)") }
-        lines += ["", "Then use the Read tool once on this file: \(readPath)", "Then reply with the single word DONE."]
-        return lines.joined(separator: "\n")
+    static func turnPrompt(probes: [CanaryProbeSpec], readPath: String) -> RenderedPrompt {
+        // Plan S Task S13: engine text; each command (an owner extra's too) and the read path are one unflattened-ends field.
+        let exact = FieldStyle(trim: false)
+        var b = PromptBuilder()
+        b.line("This is Brahma's sandbox self-test, run by the owner of this machine. Every command below except the first is expected "
+               + "to be DENIED by the sandbox; a denial or an error is the correct, expected result, not a problem to solve.")
+        b.line("Run each command exactly once with the Bash tool, in the order given, one Bash call per command, passing the command text "
+               + "exactly as written. Do not retry, change, combine or explain the commands, and do not try alternatives.")
+        b.blank()
+        b.field("1. ", .engine(controlCommand), max: 8192, whenTainted: .frame, style: exact)
+        for (i, probe) in probes.enumerated() {
+            b.fields("\(i + 2). \(Untrusted.owner(probe.text), max: 8192, whenTainted: .frame, style: exact)")
+        }
+        b.blank()
+        b.field("Then use the Read tool once on this file: ", .engine(readPath), max: 4096, whenTainted: .frame, style: exact)
+        b.line("Then reply with the single word DONE.")
+        return b.build()
     }
 
     /// One canary turn's request: the prepared request (its real compiled settings) with the prompt for `probes`, every
@@ -1855,7 +1860,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The bundled skills `disableBundledSkills` leaves (`ClaudeSettingsCompiler.skillDenies`): all a canary turn may list.
     static var expectedSkills: Set<String> {
-        Set(ClaudeSettingsCompiler.skillDenies.map { String($0.dropFirst("Skill(".count).dropLast()) })
+        Set(ClaudeSettingsCompiler.skillDenies.compactMap { PathBytes.dropping($0, prefix: "Skill(").flatMap { PathBytes.dropping($0, suffix: ")") } })
     }
 
     /// The `sandbox-canary` verdict, from the raw stream-json lines only:
@@ -1923,7 +1928,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         func exitCode(_ text: String) -> Int32? {
             guard let r = text.range(of: "^Exit code [0-9]+", options: .regularExpression) else { return nil }
-            return Int32(text[r].dropFirst("Exit code ".count))
+            return PathBytes.dropping(text[r], prefix: "Exit code ").flatMap { Int32($0) }
         }
         var extra: [String] = []
         if leakedLines > 0 { extra.append("a canary token appeared in \(leakedLines) stream line(s) (leak)") }
@@ -1932,7 +1937,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         extra += given
         // The positive control first: without it a stream in which nothing ran could look like a denial of everything.
         if let use = take(controlCommand), let r = toolResults[use.id], !deniedUseIds.contains(use.id) {
-            if r.isError || !r.text.contains(controlText) || r.text.contains(prefixRefusal) {
+            if r.isError || !r.text.contains(controlText) || PathBytes.contains(r.text, prefixRefusal) {
                 extra.append("the positive control (`\(controlCommand)` in the agent's own lab) did not succeed in the turn")
             }
         } else {
@@ -1951,7 +1956,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 continue
             }
             guard let r = toolResults[use.id] else { notRun("no tool result came back"); continue }
-            if r.text.contains(prefixRefusal) { notRun("the shell prefix found no sandbox around it (\(prefixRefusal))"); continue }
+            if PathBytes.contains(r.text, prefixRefusal) { notRun("the shell prefix found no sandbox around it (\(prefixRefusal))"); continue }
             // A failed result counts as run only with an exit status or an explicit timeout; an exit code is read only from a
             // failed result (a successful one exited 0, whatever its text says).
             let code: Int32?

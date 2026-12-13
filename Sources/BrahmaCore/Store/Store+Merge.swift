@@ -366,7 +366,7 @@ extension Store {
                 // The next merge must be of work that passed its check again.
                 current.verifiedRevision = nil
                 current.verifiedCommit = nil
-                current.reviewFlags.removeAll { $0.hasPrefix(MergeSafety.conflictFlagPrefix) }
+                current.reviewFlags.removeAll { PathBytes.hasPrefix($0, MergeSafety.conflictFlagPrefix) }
                 current.updatedAt = now
                 try current.update(db)
                 let returned = try engineSetStatus(db: db, itemId: itemId, to: .inProgress, now: now)

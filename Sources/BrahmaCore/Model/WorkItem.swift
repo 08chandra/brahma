@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Why a work operation was refused. The message is shown to the agent or the owner.
 public enum WorkError: Error, Equatable, Sendable {
@@ -76,8 +77,8 @@ public struct CheckSpec: Codable, Equatable, Sendable {
         }
         for p in paths {
             if p.isEmpty { throw WorkError.invalid("a \(what) path is empty") }
-            if p.hasPrefix("/") { throw WorkError.invalid("\(what) path '\(p)' must be relative") }
-            if p.split(separator: "/", omittingEmptySubsequences: false).contains("..") {
+            if PathBytes.isAbsolute(p) { throw WorkError.invalid("\(what) path '\(p)' must be relative") }
+            if PathBytes.components(p, omittingEmpty: false).contains("..") {
                 throw WorkError.invalid("\(what) path '\(p)' must not contain '..'")
             }
         }

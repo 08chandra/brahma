@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// What a work ref names (collab design §1.1). `sprint` and `fact` are C's additions: `fact` is internal (the app and deep
 /// links only, `RefContext.allowInternal`).
@@ -55,7 +56,7 @@ public struct WorkRef: Codable, Hashable, Sendable {
     /// The item key of a file or diff on an item branch or worktree.
     public var itemKey: String? {
         guard let branch else { return nil }
-        if branch.hasPrefix("item/") { return String(branch.dropFirst(5)) }
+        if let key = PathBytes.dropping(branch, prefix: "item/") { return key }
         if branch.hasPrefix("worktree:") { return String(branch.dropFirst(9)) }
         return nil
     }

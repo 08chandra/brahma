@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 // Dev-only hosting (Plan L Task 12, PR-32): `brahma dev release-scenario` (BRAHMA_DEV=1 only) drives the real deploy path
 // against a "provider" that is a folder under the data home served on loopback. Nothing here is in `HostingAdapters`: the
@@ -178,7 +179,7 @@ final class DevHostServer: @unchecked Sendable {
 
     /// Serves `base/<folder>` at the root from now on (`R-<n>`: one path part, no `.` or `/`).
     func serve(folder: String) {
-        guard !folder.isEmpty, !folder.hasPrefix("."), !folder.contains("/") else { return }
+        guard PathBytes.isValidName(folder), !folder.hasPrefix(".") else { return }
         lock.withLock { self.folder = folder }
     }
 
@@ -250,8 +251,8 @@ final class DevHostServer: @unchecked Sendable {
     /// starting with `/`, with no empty, `.` or `..` part and no NUL; a trailing `/` names its `index.html`.
     static func file(target: String, root: URL) -> URL? {
         let path = String(target.prefix { $0 != "?" && $0 != "#" })
-        guard path.hasPrefix("/"), let decoded = path.removingPercentEncoding, !decoded.contains("\0") else { return nil }
-        var parts = decoded.split(separator: "/", omittingEmptySubsequences: false).dropFirst().map(String.init)
+        guard PathBytes.isAbsolute(path), let decoded = path.removingPercentEncoding, !decoded.contains("\0") else { return nil }
+        var parts = Array(PathBytes.components(decoded, omittingEmpty: false).dropFirst())
         if parts.last == "" { parts[parts.count - 1] = "index.html" }
         guard !parts.isEmpty, !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
         return parts.reduce(root) { $0.appending(path: $1, directoryHint: .notDirectory) }

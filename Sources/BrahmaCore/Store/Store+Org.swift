@@ -44,7 +44,7 @@ extension Store {
         let names = try String.fetchAll(db, sql: "SELECT name FROM agent WHERE companyId = ?", arguments: [companyId])
             + String.fetchAll(db, sql: "SELECT handle FROM orgVacancy WHERE companyId = ?", arguments: [companyId])
         let head = prefix + "-"
-        let maxN = names.compactMap { $0.hasPrefix(head) ? Int($0.dropFirst(head.count)) : nil }.max() ?? 0
+        let maxN = names.compactMap { PathBytes.dropping($0, prefix: head).flatMap { Int($0) } }.max() ?? 0
         return "\(head)\(maxN + 1)"
     }
 

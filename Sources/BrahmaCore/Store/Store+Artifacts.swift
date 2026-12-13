@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// `close(2)` (inside `Store`, `close` names the store's own method).
 private func closeFD(_ fd: Int32) { _ = close(fd) }
@@ -241,7 +242,7 @@ extension Store {
         try removeMemoryDoc(companyId: artifact.companyId, source: .artifact, sourceId: artifact.id, now: now)
         guard let company = try company(id: artifact.companyId) else { return }
         let name = (artifact.storedPath as NSString).lastPathComponent
-        guard artifact.storedPath == ".brahma/artifacts/\(name)", !name.isEmpty, !name.hasPrefix(".") else { return }
+        guard PathBytes.equal(artifact.storedPath, ".brahma/artifacts/\(name)"), !name.isEmpty, !name.hasPrefix(".") else { return }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let fd: Int32
         do { fd = try EngineFiles.openDirectory(workspace: workspace, ".brahma/artifacts") } catch let e as UnsafeEngineFile {
@@ -286,18 +287,19 @@ extension Store {
     static func resolveArtifactSource(_ raw: String, base: URL, workspace: URL, ownWorktreeKey: String?) throws -> ArtifactSource {
         let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty, !path.contains("\0") else { throw WorkError.invalid("give the path of a file or folder to publish") }
-        let candidate = path.hasPrefix("/") ? URL(fileURLWithPath: path) : base.appending(path: path)
+        let candidate = PathBytes.isAbsolute(path) ? URL(fileURLWithPath: path) : base.appending(path: path)
         guard let root = realPath(workspace.path) else { throw WorkError.invalid("the company workspace is missing") }
         guard let resolved = realPath(candidate.path) else { throw WorkError.notFound(ArtifactMessages.missing(path)) }
         if resolved == root { throw WorkError.forbidden(ArtifactMessages.engineFolder) }
-        guard resolved.hasPrefix(root + "/") else { throw WorkError.forbidden(ArtifactMessages.outsideWorkspace) }
-        let parts = resolved.dropFirst(root.count + 1).split(separator: "/").map(String.init)
+        guard let parts = PathBytes.components(of: resolved, under: root), !parts.isEmpty else {
+            throw WorkError.forbidden(ArtifactMessages.outsideWorkspace)
+        }
         if parts.contains(where: { $0.lowercased() == ".git" }) { throw WorkError.forbidden(ArtifactMessages.engineFolder) }
         if parts.first?.lowercased() == ".brahma" {
             guard let key = ownWorktreeKey, parts.count >= 3, parts[1] == "wt", parts[2] == key,
                   let worktree = realPath(GitWorkspace(root: workspace).worktreePath(key: key).path),
                   worktree.lowercased() == (root + "/.brahma/wt/" + key).lowercased(),
-                  resolved == worktree || resolved.hasPrefix(worktree + "/") else {
+                  resolved == worktree || PathBytes.hasPrefix(resolved, dir: worktree) else {
                 throw WorkError.forbidden(ArtifactMessages.engineFolder)
             }
         }

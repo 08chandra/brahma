@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 public struct BrahmaPaths: Sendable, Equatable {
     public let home: URL
@@ -73,6 +74,35 @@ public struct BrahmaPaths: Sendable, Equatable {
     /// checkouts under `run/checkouts` (`checkoutDir(runId:)`) and merge-check exports under `run/exports` (`exportDir(runId:)`).
     public var checksDir: URL { home.appending(path: "checks", directoryHint: .isDirectory) }
     public func companyDir(_ id: String) -> URL { home.appending(path: "companies/\(id)", directoryHint: .isDirectory) }
+
+    /// Ruling S15-R6: the owner's config as the engine reads it at its start (the app's boot, the owner CLI's `openStore`):
+    /// the workspaces root canonical (realpath) when it exists, so a root behind the owner's own link is the real place.
+    /// Never at turn time, never in an agent process, and never the leaf of a company's workspace. Nothing is created here
+    /// (the source-tree guard runs before any folder is made; `Store.createCompany` makes the root): a root missing at boot is
+    /// its nearest existing ancestor canonical with the missing parts appended as spelled, which is the path
+    /// `createCompany`'s realpath gives once it has made it, so `workspaces` matches the stored rows from the first start.
+    public func ownerCanonical() -> BrahmaPaths {
+        var existing = workspaces.standardizedFileURL
+        var tail: [String] = []
+        // Only `ENOENT` is missing: a part `lstat` cannot judge (`EACCES` under a directory the owner cannot search) keeps
+        // the configured paths, as an unresolvable ancestor does, never a canonical spelling guessed past it.
+        while !PathBytes.equal(existing.path, "/") {
+            guard let kind = SandboxPath.judgedKind(existing.path) else { return self }
+            guard kind == .missing else { break }
+            tail.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        guard let real = SandboxPath.canonical(existing.path) else { return self }
+        let url = tail.reduce(URL(fileURLWithPath: real, isDirectory: true)) { $0.appending(path: $1, directoryHint: .isDirectory) }
+        return BrahmaPaths(home: home, workspaces: url)
+    }
+
+    /// The paths an owner command opens with (the CLI's `openStore`): `ownerCanonical()` unless `environment` carries any
+    /// variable of a turn (`OwnerShellGuard.isTurnEnvironment`), where they stay as configured and nothing is made.
+    public static func forOwnerCommand(environment: [String: String]) -> BrahmaPaths {
+        let configured = from(environment: environment)
+        return OwnerShellGuard.isTurnEnvironment(environment) ? configured : configured.ownerCanonical()
+    }
 
     public static func fromEnvironment() -> BrahmaPaths {
         from(environment: ProcessInfo.processInfo.environment)

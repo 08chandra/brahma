@@ -184,7 +184,7 @@ private func compiled(_ r: TurnRequest) -> TurnProfile { TurnProfileCompiler.pro
         #expect(d.quotas.highRisk == 0)
         let tools = CompanyTools(store: w.store, companyId: w.company.id, agentId: w.eng.id, quotas: d.quotas)
         #expect {
-            try tools.call(name: "update_work_item", arguments: ["key": .string(w.item.key), "title": .string("A bigger thing")])
+            try tools.call(name: "update_work_item", arguments: ["key": .string(w.item.key), "title": .string("A bigger thing")]).text
         } throws: { "\($0)".contains("high-risk") }
         #expect(try w.store.workItem(id: w.item.id)?.title == "Thing")
     }

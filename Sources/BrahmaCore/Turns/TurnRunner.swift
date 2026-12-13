@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Runs one agent turn and streams its parsed events. The stream throws if the turn did not produce a result.
 public protocol TurnRunning: Sendable {
@@ -261,8 +262,8 @@ public struct RuntimeProcessRunner: TurnRunning {
     /// installed its tools (Ruling S-c1), which refuses the start.
     static func executable(_ claudePath: String,
                            engineTool: (String) throws -> String? = { try ToolPaths.engineTool(named: $0) }) throws -> String {
-        if claudePath.hasPrefix("/") { return claudePath }
-        if claudePath.isEmpty || claudePath.contains("/"), case .deny(let why) = Spawn.validate(claudePath) {
+        if PathBytes.isAbsolute(claudePath) { return claudePath }
+        if claudePath.isEmpty || PathBytes.hasSlash(claudePath), case .deny(let why) = Spawn.validate(claudePath) {
             throw Spawn.Failure(message: why)
         }
         guard let found = try engineTool(claudePath) else { throw ToolPathsError.claudeMissing }

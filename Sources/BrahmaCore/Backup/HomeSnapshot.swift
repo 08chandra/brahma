@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 public enum HomeSnapshotError: Error, Equatable, CustomStringConvertible, LocalizedError {
     case damaged(String)
@@ -79,16 +80,16 @@ public enum HomeSnapshot {
 
     /// `fold` applied to every part of a relative path.
     static func foldPath(_ relative: String) -> String {
-        relative.split(separator: "/", omittingEmptySubsequences: false).map { fold(String($0)) }.joined(separator: "/")
+        PathBytes.components(relative, omittingEmpty: false).map { fold(String($0)) }.joined(separator: "/")
     }
 
     /// Whether the path (relative to the data home) is left out of the backup set. Compared as the file system compares names
     /// (`fold`): `Brahma.SQLITE`, `RUN/x` or `a.SQLITE-WAL` are left out like their lower-case spellings.
     public static func excluded(_ relative: String) -> Bool {
-        let parts = relative.split(separator: "/").map { fold(String($0)) }
+        let parts = PathBytes.components(relative).map { fold(String($0)) }
         guard let first = parts.first else { return true }
         if excludedDirectories.contains(first) { return true }
-        if first.hasPrefix(preRestorePrefix) { return true }
+        if PathBytes.hasPrefix(first, preRestorePrefix) { return true }
         // The live database and its byte copies (`brahma.sqlite.pre-restore-*`, `.restoring`): the database has its own snapshots.
         if parts.count == 1, first.hasPrefix("brahma.sqlite") { return true }
         // The owner-key file store (`owner.key`, and its `.owner.key.<uuid>` temporaries while it is written).
@@ -102,8 +103,8 @@ public enum HomeSnapshot {
     static func stamp(_ date: Date) -> String { "home-" + BackupService.stamp(date) }
 
     static func parse(name: String) -> Date? {
-        guard name.hasPrefix("home-") else { return nil }
-        return BackupService.parse(name: "brahma-" + name.dropFirst("home-".count) + "-manual.sqlite")?.date
+        guard let stamp = PathBytes.dropping(name, prefix: "home-") else { return nil }
+        return BackupService.parse(name: "brahma-" + stamp + "-manual.sqlite")?.date
     }
 
     /// Every snapshot with a manifest, newest first.
@@ -368,6 +369,7 @@ public enum HomeSnapshot {
         // A rollback-journal database with a hot journal (the journal magic at its start: a writer crashed or is mid-
         // transaction) would be copied torn without it; it is refused instead. An empty or zeroed (cold) journal is no reason.
         if HomeFiles.status(dir, name + "-journal") != nil {
+            // No sole-link re-check (S15-R2): only its 8-byte magic is read to decide, nothing is copied out of it.
             let journal = try HomeFiles.openRead(dir, name + "-journal")
             defer { close(journal) }
             var head = [UInt8](repeating: 0, count: 8)
@@ -445,9 +447,9 @@ public enum HomeSnapshot {
     /// with no NUL or other control character, and in the backup set (`excluded`).
     public static func pathProblem(_ relative: String) -> String? {
         if relative.isEmpty { return "is empty" }
-        if relative.hasPrefix("/") { return "is absolute" }
+        if PathBytes.isAbsolute(relative) { return "is absolute" }
         if relative.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) { return "holds a control character" }
-        for part in relative.split(separator: "/", omittingEmptySubsequences: false) {
+        for part in PathBytes.components(relative, omittingEmpty: false) {
             if part.isEmpty { return "has an empty part" }
             if part == "." || part == ".." { return "has a '\(part)' part" }
             if part.utf8.count > 255 { return "has a part longer than 255 bytes" }
@@ -457,7 +459,7 @@ public enum HomeSnapshot {
     }
 
     private static func parts(_ relative: String) -> (parents: [String], name: String) {
-        let parts = relative.split(separator: "/").map(String.init)
+        let parts = PathBytes.components(relative)
         return (Array(parts.dropLast()), parts.last ?? relative)
     }
 
@@ -564,6 +566,9 @@ public enum HomeSnapshot {
             } catch let error as UnsafeEngineFile { refuse(relative, error); continue }
             let staging = ".brahma-restoring-\(UUID().uuidString)"
             do {
+                // No sole-link re-check (S15-R2): a snapshot tree (hard links between snapshots by design) under the data
+                // home, which `SandboxScope.forTurn` puts in every turn's denied roots (no sandboxed agent reads or writes
+                // it); a Full agent is unsandboxed and needs no deputy to read what it could read itself.
                 let source = try HomeFiles.openRead(try treeParents.directory(dirs), name)
                 defer { close(source) }
                 try HomeFiles.copy(from: source, toNew: dir, staging)

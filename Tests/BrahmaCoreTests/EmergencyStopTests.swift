@@ -615,12 +615,12 @@ private final class GroupEvents: @unchecked Sendable {
         let item = try w.store.createWorkItem(companyId: c.id, by: .owner, draft: WorkItemDraft(
             type: .task, title: "Do it", checkSpec: CheckSpec(command: "true", paths: ["src/p1"]), status: .ready), now: w.clock.now)
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: eng.id)
-        _ = try tools.call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try tools.call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         let wt = GitWorkspace(root: URL(fileURLWithPath: c.workspacePath, isDirectory: true)).worktreePath(key: item.key)
         let file = wt.appending(path: "src/work.txt")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "work".write(to: file, atomically: true, encoding: .utf8)
-        _ = try tools.call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("did it")])
+        _ = try tools.call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("did it")]).text
         return item
     }
 

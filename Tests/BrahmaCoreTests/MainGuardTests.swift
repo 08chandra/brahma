@@ -610,7 +610,7 @@ import GRDB
         try f.git(["branch", "--quiet", "x", head])
         try f.git(["symbolic-ref", "refs/heads/main", "refs/heads/x"])
         let beta = try m.store.createCompany(name: "Beta", goal: "g", workspacesRoot: m.world.paths.workspaces)
-        #expect(beta.workspacePath == dir.path)
+        #expect(beta.workspacePath == SandboxPath.resolve(dir.path), "the root is stored canonical (ruling S15-R6)")
         #expect(beta.mainCommit == nil)
         #expect(try m.store.company(id: beta.id)?.mainCommit == nil)
         let result = try MainGuard.check(company: beta, store: m.store, git: m.store.gitWorkspace(root: dir, companyId: beta.id),

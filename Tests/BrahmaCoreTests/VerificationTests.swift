@@ -74,13 +74,13 @@ import GRDB
 
         @discardableResult
         func claim(_ i: WorkItem, _ a: Agent) throws -> URL {
-            _ = try tools(a).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+            _ = try tools(a).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
             return ws.worktreePath(key: i.key)
         }
 
         @discardableResult
         func submit(_ i: WorkItem, _ a: Agent, _ summary: String = "did the work") throws -> String {
-            try tools(a).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string(summary)])
+            try tools(a).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string(summary)]).text
         }
 
         /// Claim, change a file, submit.
@@ -402,7 +402,7 @@ import GRDB
         let i = try v.item()
         try v.commitMain(["README.md": "hi"])
         _ = try halfWrittenWorktreeRecord(in: v.root)
-        let reply = v.failure { try v.tools(v.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]) }
+        let reply = v.failure { try v.tools(v.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text }
         #expect(reply.contains("could not create your worktree"), "\(reply)")
         #expect(try v.store.lease(itemId: i.id) == nil)
         #expect(try worktreeSetupAlerts(v.store, v.company).count == 1)
@@ -504,7 +504,7 @@ import GRDB
         v.checks.enqueue(FakeCheckRunner.pass)
         try v.claim(i, v.eng)
         for status in ["inReview", "done"] {
-            let text = v.failure { try v.tools(v.eng).call(name: "update_work_item", arguments: ["key": .string(i.key), "status": .string(status)]) }
+            let text = v.failure { try v.tools(v.eng).call(name: "update_work_item", arguments: ["key": .string(i.key), "status": .string(status)]).text }
             #expect(text.contains("set by the engine"), "\(text)")
         }
         // Only the lease holder submits.
@@ -530,7 +530,7 @@ import GRDB
             #expect(props.isDisjoint(with: forbidden), "\(spec.name)")
         }
         // A release (not a submit) is the only way out for a holder; after it the old holder cannot submit.
-        _ = try v.tools(v.eng).call(name: "release_lease", arguments: ["key": .string(i.key)])
+        _ = try v.tools(v.eng).call(name: "release_lease", arguments: ["key": .string(i.key)]).text
         #expect(v.failure { try v.submit(i, v.eng) } == "you do not hold \(i.key)")
         // Submitting something that is not in progress is refused with the reason.
         let j = try v.item("other")
@@ -723,7 +723,7 @@ import GRDB
         let baseline = try #require(try v.store.checkSnapshot(itemId: i.id, revision: 0))
         // Weaken the script, give the item back (the work is auto-committed on its branch), take it again.
         try v.write("scripts/check.sh", "exit 0\n", in: wt)
-        _ = try v.tools(v.eng).call(name: "release_lease", arguments: ["key": .string(i.key)])
+        _ = try v.tools(v.eng).call(name: "release_lease", arguments: ["key": .string(i.key)]).text
         let wt2 = try v.claim(i, v.eng)
         #expect(try String(contentsOf: wt2.appending(path: "scripts/check.sh"), encoding: .utf8) == "exit 0\n", "the branch kept the change")
         let again = try #require(try v.store.checkSnapshot(itemId: i.id, revision: 0))
@@ -737,7 +737,7 @@ import GRDB
         // A new check revision gets its own snapshot at the next claim; the old one stays.
         try v.store.updateWorkItem(id: i.id, by: .agent(v.mgr.id), patch: WorkItemPatch(
             checkSpec: .some(CheckSpec(command: "sh scripts/check.sh --v2", paths: ["src/p1"]))), now: v.now)
-        _ = try v.tools(v.eng).call(name: "release_lease", arguments: ["key": .string(i.key)])
+        _ = try v.tools(v.eng).call(name: "release_lease", arguments: ["key": .string(i.key)]).text
         try v.claim(i, v.eng)
         #expect(try v.store.checkSnapshot(itemId: i.id, revision: 1) != nil)
         #expect(try v.store.checkSnapshot(itemId: i.id, revision: 0) == baseline)
@@ -849,7 +849,7 @@ import GRDB
         let wt = try v.claim(i, v.eng)
         #expect(try v.fresh(i).baseCommit == mainHead)
         // Main moves on and the item is reclaimed: the recorded base stays.
-        _ = try v.tools(v.eng).call(name: "release_lease", arguments: ["key": .string(i.key)])
+        _ = try v.tools(v.eng).call(name: "release_lease", arguments: ["key": .string(i.key)]).text
         try v.commitMain(["later.txt": "l\n"])
         _ = wt
         try v.claim(i, v.eng)

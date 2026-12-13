@@ -10,6 +10,7 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
+import BrahmaSafety
 
 /// The owner's Inbox: asks agents file, the internal approver's step, the autonomy preset, and the owner's answers.
 ///
@@ -37,6 +38,23 @@ extension Store {
     }
 
     /// The agent id and handle of whoever files an ask: an active agent of the company, or the engine.
+    /// S14 fix round 1 (item 5): the requester's session taint source as it files an ask (nil when clean or the engine).
+    static func filingTaint(_ db: Database, requesterId: String) throws -> String? {
+        guard requesterId != "system", let a = try Agent.fetchOne(db, key: requesterId), a.sessionTainted else { return nil }
+        let source = try String.fetchOne(db, sql: """
+            SELECT taintSource FROM turn WHERE agentId = ? AND taintedAt IS NOT NULL ORDER BY taintedAt DESC, rowid DESC LIMIT 1
+            """, arguments: [requesterId])
+        return source.flatMap { $0.isEmpty ? nil : $0 } ?? "outside content"
+    }
+
+    /// Records the filing taint of an ask the caller filed under a taint its agent row does not show (the turn's flag file):
+    /// only ever from none to a source.
+    public func recordAskFiledTaint(askId: String, source: String) throws {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE ask SET filedTaint = ? WHERE id = ? AND filedTaint IS NULL", arguments: [source, askId])
+        }
+    }
+
     private func askRequester(_ db: Database, _ sender: Sender, companyId: String) throws -> (id: String, handle: String) {
         switch sender {
         case .owner: throw WorkError.invalid("the owner does not file asks")
@@ -116,33 +134,65 @@ extension Store {
     /// A document read for an ask: the workspace-relative path and the hash of its bytes.
     struct PreparedDocument: Equatable { var path: String; var hash: String }
 
-    /// Resolves a document path (relative to the workspace, or absolute) with symlinks followed, requires it to lie inside
-    /// the workspace and to be a regular file (never a FIFO or device: opened non-blocking and checked with `fstat`),
-    /// and hashes its bytes. Reads the file, so call it OUTSIDE a database write transaction.
+    /// A document path (relative to the workspace, or absolute under it), normalized by its text alone (`.` and `..` parts;
+    /// no link is followed and nothing is looked at by path), must lie inside the workspace; it is then opened by descriptor
+    /// from the workspace and must be a regular file (never a FIFO or device: opened non-blocking and checked with `fstat`),
+    /// and its bytes are hashed. Reads the file, so call it OUTSIDE a database write transaction.
     static func readDocument(_ raw: String, workspace: String) throws -> PreparedDocument {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { throw WorkError.invalid("document_path is empty") }
         let ws = URL(fileURLWithPath: workspace).standardizedFileURL.resolvingSymlinksInPath()
-        let base = URL(fileURLWithPath: workspace)
-        let candidate = trimmed.hasPrefix("/") ? URL(fileURLWithPath: trimmed) : base.appending(path: trimmed)
-        let resolved = candidate.standardizedFileURL.resolvingSymlinksInPath()
-        guard resolved.path.hasPrefix(ws.path + "/") else { throw WorkError.invalid("document_path must be inside the workspace") }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir) else {
-            throw WorkError.invalid("document_path does not exist")
+        let outside = WorkError.invalid("document_path must be inside the workspace")
+        // Final fix wave (4): no path-based pre-check (no `resolvingSymlinksInPath` of the document, no `fileExists`): a
+        // link at the name or on the way is refused by the descriptor walk below, and a missing file is found by it.
+        let given: [String]
+        if PathBytes.isAbsolute(trimmed) {
+            let parts = Self.lexicalParts(trimmed)
+            guard let parts else { throw outside }
+            let under = [workspace, ws.path].map { Self.lexicalParts($0) ?? [] }.first { !$0.isEmpty && parts.starts(with: $0) }
+            guard let under, parts.count > under.count else { throw outside }
+            given = Array(parts.dropFirst(under.count))
+        } else {
+            guard let parts = Self.lexicalParts(trimmed), !parts.isEmpty else { throw outside }
+            given = parts
         }
-        guard !isDir.boolValue else { throw WorkError.invalid("document_path is a directory, not a file") }
-        let fd = open(resolved.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw WorkError.invalid("document_path cannot be read") }
+        let relative = given.joined(separator: "/")
+        // S15-R2 round 2: agents name the document and write the workspace, so it is opened through descriptors from the
+        // workspace (`EngineFiles.openFileNoFollow`: every directory on the way `O_NOFOLLOW | O_DIRECTORY`, the file
+        // `O_NOFOLLOW | O_NONBLOCK`), never by a resolved path: a link at the name or on the way is refused, and so is a hard
+        // link to an owner file (every `copyIssue` on the open descriptor, the name still its only link).
+        let fd: Int32
+        do {
+            guard let opened = try EngineFiles.openFileNoFollow(under: ws, relative, flags: O_RDONLY) else {
+                throw WorkError.invalid("document_path does not exist")
+            }
+            fd = opened
+        } catch let error as UnsafeEngineFile {
+            if error.kind == .notRegular { throw WorkError.invalid("document_path is not a regular file") }
+            throw WorkError.invalid("document_path is not a plain file of this user (it \(error.problem)); refused")
+        }
         var info = stat()
         guard fstat(fd, &info) == 0 else { closeDescriptor(fd); throw WorkError.invalid("document_path cannot be read") }
-        guard (info.st_mode & S_IFMT) == S_IFREG else { closeDescriptor(fd); throw WorkError.invalid("document_path is not a regular file") }
         guard info.st_size >= 0, info.st_size <= maxAskDocumentBytes else { closeDescriptor(fd); throw WorkError.invalid("the document is larger than 10 MB") }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         guard let data = try? handle.read(upToCount: maxAskDocumentBytes + 1), data.count <= maxAskDocumentBytes else {
             throw WorkError.invalid("document_path cannot be read or is larger than 10 MB")
         }
-        return PreparedDocument(path: String(resolved.path.dropFirst(ws.path.count + 1)), hash: StableHash.fnv1a64(data))
+        return PreparedDocument(path: relative, hash: StableHash.fnv1a64(data))
+    }
+
+    /// `path`'s parts by text alone: empty and `.` parts dropped, `..` taking the part before; nil when a `..` would go above
+    /// the start.
+    static func lexicalParts(_ path: String) -> [String]? {
+        var out: [String] = []
+        for part in PathBytes.components(path) {
+            switch part {
+            case ".": continue
+            case "..": guard !out.isEmpty else { return nil }; out.removeLast()
+            default: out.append(String(part))
+            }
+        }
+        return out
     }
 
     /// The hash of the document now, or nil when it is gone, unreadable, not a regular file or outside the workspace.
@@ -274,7 +324,7 @@ extension Store {
     static func deciderText(_ ask: Ask) -> String {
         guard let by = ask.decidedBy else { return "the owner" }
         if by == "owner" { return "the owner" }
-        if by.hasPrefix("policy:") { return "policy (\(by.dropFirst("policy:".count)))" }
+        if let policy = PathBytes.dropping(by, prefix: "policy:") { return "policy (\(policy))" }
         return by
     }
 
@@ -398,6 +448,7 @@ extension Store {
         ask.supersedesId = supersedes
         // Plan O review item 3: the taint at filing, kept as filed.
         ask.taintedOrigin = try askTaintAtFiling(db: db, requesterId: requester.id, itemId: itemId)
+        ask.filedTaint = try Store.filingTaint(db, requesterId: requester.id)
 
         let approver = viaOwner ? nil : try internalApprover(db, company: company, kind: kind, requesterId: requester.id)
         if let approver {
@@ -522,6 +573,7 @@ extension Store {
                           createdActive: active, statusSinceActive: active, createdAt: now, updatedAt: now, requestId: rid)
             ask.expiresActive = expiresInHours.map { active + $0 * 3600 }
             ask.taintedOrigin = try askTaintAtFiling(db: db, requesterId: requester.id, itemId: nil)
+            ask.filedTaint = try Store.filingTaint(db, requesterId: requester.id)
             try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id), now: now)
             try ask.insert(db)
             return ask

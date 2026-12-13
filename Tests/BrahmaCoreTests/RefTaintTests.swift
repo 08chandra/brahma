@@ -38,7 +38,7 @@ import GRDB
             other = try make(2)
             if claim {
                 _ = try CompanyTools(store: world.store, companyId: company.id, agentId: eng.id)
-                    .call(name: "claim_lease", arguments: ["key": .string(item.key)])
+                    .call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
             }
         }
 
@@ -572,7 +572,7 @@ import GRDB
         let shas = ShaBox()
         try await h.turn {
             try store.markTainted(agentId: engId, source: "docs.swift.org")
-            _ = try CompanyTools(store: store, companyId: companyId, agentId: engId).call(name: "claim_lease", arguments: ["key": .string(key)])
+            _ = try CompanyTools(store: store, companyId: companyId, agentId: engId).call(name: "claim_lease", arguments: ["key": .string(key)]).text
             shas.append(try Holder.commit(wt, "src/mid.ts", "mid\n"))
         }
         let rows = try h.rows()
@@ -647,9 +647,9 @@ import GRDB
         try await h.turn {
             try store.markTainted(agentId: engId, source: "docs.swift.org")
             let tools = CompanyTools(store: store, companyId: companyId, agentId: engId)
-            _ = try tools.call(name: "claim_lease", arguments: ["key": .string(key)])
+            _ = try tools.call(name: "claim_lease", arguments: ["key": .string(key)]).text
             shas.append(try Holder.commit(wt, "src/gone.ts", "gone\n"))
-            _ = try tools.call(name: "release_lease", arguments: ["key": .string(key)])
+            _ = try tools.call(name: "release_lease", arguments: ["key": .string(key)]).text
         }
         #expect(try store.lease(itemId: h.item.id) == nil)
         #expect(Set(try h.rows().map(\.sha)).isSuperset(of: Set(shas.all)))
@@ -663,9 +663,9 @@ import GRDB
         let (store, engId, companyId, key, home) = (h.store, h.eng.id, h.company.id, h.item.key, h.world.paths.home)
         try await h.turn {
             let tools = CompanyTools(store: store, companyId: companyId, agentId: engId)
-            _ = try tools.call(name: "claim_lease", arguments: ["key": .string(key)])
+            _ = try tools.call(name: "claim_lease", arguments: ["key": .string(key)]).text
             #expect(TaintFlag.write(home: home, agentId: engId, source: TaintPolicy.hookErrorSource))
-            _ = try tools.call(name: "release_lease", arguments: ["key": .string(key)])
+            _ = try tools.call(name: "release_lease", arguments: ["key": .string(key)]).text
         }
         #expect(try store.lease(itemId: h.item.id) == nil)
         #expect(try store.agent(id: engId)?.sessionTainted == false)
@@ -685,7 +685,7 @@ import GRDB
         try await h.turn {
             store.refHooks.setGitRunner(nil)        // readable again inside the turn: the turn end can record its commits
             #expect(TaintFlag.write(home: home, agentId: engId, source: TaintPolicy.hookErrorSource))
-            _ = try CompanyTools(store: store, companyId: companyId, agentId: engId).call(name: "release_lease", arguments: ["key": .string(key)])
+            _ = try CompanyTools(store: store, companyId: companyId, agentId: engId).call(name: "release_lease", arguments: ["key": .string(key)]).text
         }
         #expect(try h.turns().count == 1)
         #expect(try store.lease(itemId: h.item.id) == nil)
@@ -762,13 +762,13 @@ import GRDB
         try await h.turn {
             try store.markTainted(agentId: engId, source: "docs.swift.org")
             let tools = CompanyTools(store: store, companyId: companyId, agentId: engId)
-            _ = try tools.call(name: "claim_lease", arguments: ["key": .string(key)])
+            _ = try tools.call(name: "claim_lease", arguments: ["key": .string(key)]).text
             let first = try Holder.commit(wt, "src/one.ts", "1\n")
             shas.append(first)
             // The engine records the new head (as an accepted submit does), so the re-claim's head is trusted too.
             try store.recordLeaseHead(itemId: itemId, commit: first)
-            _ = try tools.call(name: "release_lease", arguments: ["key": .string(key)])
-            _ = try tools.call(name: "claim_lease", arguments: ["key": .string(key)])
+            _ = try tools.call(name: "release_lease", arguments: ["key": .string(key)]).text
+            _ = try tools.call(name: "claim_lease", arguments: ["key": .string(key)]).text
             shas.append(try Holder.commit(wt, "src/two.ts", "2\n"))
         }
         let claims = try h.claimHeads()
@@ -781,7 +781,7 @@ import GRDB
     @Test func movedBranchIsNotTheStart() async throws {
         let h = try Holder(claim: true)
         let (store, engId, companyId, key) = (h.store, h.eng.id, h.company.id, h.item.key)
-        _ = try CompanyTools(store: store, companyId: companyId, agentId: engId).call(name: "release_lease", arguments: ["key": .string(key)])
+        _ = try CompanyTools(store: store, companyId: companyId, agentId: engId).call(name: "release_lease", arguments: ["key": .string(key)]).text
         // Someone moves item/<KEY> while nobody holds it.
         try GitFixture.plainGit(["worktree", "add", "-q", "--detach", "moved", "item/\(key)"], in: h.root)
         let movedDir = h.root.appending(path: "moved")
@@ -792,7 +792,7 @@ import GRDB
         let shas = ShaBox()
         try await h.turn {
             try store.markTainted(agentId: engId, source: "docs.swift.org")
-            _ = try CompanyTools(store: store, companyId: companyId, agentId: engId).call(name: "claim_lease", arguments: ["key": .string(key)])
+            _ = try CompanyTools(store: store, companyId: companyId, agentId: engId).call(name: "claim_lease", arguments: ["key": .string(key)]).text
             shas.append(try Holder.commit(wt, "src/after.ts", "after\n"))
         }
         #expect(try store.lease(itemId: h.item.id)?.claimHead == nil)
@@ -941,7 +941,7 @@ import GRDB
         try cf.store.markTainted(agentId: cf.fx.eng3.id, source: "docs.swift.org")
         let handoff = try cf.store.writeHandoff(itemId: cf.fx.item.id, by: .agent(cf.fx.eng3.id), draft: HandoffDraft(goal: "finish it"))
         #expect(handoff.taintedOrigin)
-        let relative = String(handoff.path.dropFirst(cf.workspace.standardizedFileURL.path.count + 1))
+        let relative = String(handoff.path.dropFirst(cf.workspace.path.count + 1))
         #expect(relative.hasPrefix(".brahma/handoffs/ENG-1/"))
         let ref = try cf.fx.ref(relative)
         #expect(try cf.store.refTaint(ref, companyId: cf.c.id).tainted)
@@ -1348,6 +1348,21 @@ import GRDB
             #expect(try cf.store.refTaint(try cf.fx.ref(a.ref), companyId: cId) == (true, Store.artifactSourceReason), "\(bad)")
             #expect(try cf.store.refTaint(try cf.fx.ref(a.storedPath + "/" + a.entryFile), companyId: cId).tainted, "\(bad)")
         }
+    }
+
+    /// Slash sweep fix round 1: `<root>/\u{301}page.html` is judged as that path, not as `page.html` (a Character
+    /// `dropFirst(root.count + 1)` after a byte prefix check dropped the fused mark too, and main's committed `page.html` then
+    /// made it clean).
+    @Test func fusedSlashSourceIsJudgedAsItsOwnPath() throws {
+        let cf = try CollabFixture()
+        let cId = cf.c.id
+        let a = try cf.publishCommitted("page.html", "<p>x</p>\n")
+        try Self.expectArtifact(cf, a, tainted: false)
+        try cf.store.writer.write { db in
+            try db.execute(sql: "UPDATE artifact SET sourcePath = ? WHERE companyId = ? AND id = ?",
+                           arguments: [cf.workspaceRealPath + "/\u{301}page.html", cId, a.id])
+        }
+        #expect(try cf.store.refTaint(try cf.fx.ref(a.ref), companyId: cId) == (true, Store.artifactSourceReason))
     }
 
     /// Ruling 16: `itemId` is the publisher's word: a tainted item adds taint; a clean one never clears any.

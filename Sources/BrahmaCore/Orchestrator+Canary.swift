@@ -354,7 +354,7 @@ extension Orchestrator {
     /// waiting agents stay waiting and their canary runs after the resume.
     func scheduleCanary(_ key: SandboxCanaryKey) {
         guard let gate = sandboxCanary, !engineStoppedNow else { return }
-        guard !healthTasks.keys.contains(where: { $0.hasPrefix(Self.canaryTaskPrefix) }) else { return }
+        guard !healthTasks.keys.contains(where: { PathBytes.hasPrefix($0, Self.canaryTaskPrefix) }) else { return }
         // Ruling 82: the model probe's smoke canary (a key no agent waits on) is a subscription turn: not while subscription
         // turns are off by provider policy (Ruling 7b) or the owner is away. The probe stays queued (`modelProbeCanaryWait`
         // holds every claim) and the reason is logged once. Ruling 85: each new reason is also recorded in the store with ONE
@@ -429,7 +429,7 @@ extension Orchestrator {
 
     /// The owner's stop (final review M1): every running canary is cancelled.
     func cancelCanaries() {
-        for (name, task) in healthTasks where name.hasPrefix(Self.canaryTaskPrefix) { task.cancel() }
+        for (name, task) in healthTasks where PathBytes.hasPrefix(name, Self.canaryTaskPrefix) { task.cancel() }
     }
 
     static let canaryTaskPrefix = "sandbox-canary:"

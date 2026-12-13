@@ -27,7 +27,7 @@ public enum Sentinel {
 public enum ShellPrefix {
     /// The owner's `$SHELL` when it is `/bin/zsh` or `/bin/bash`, else `/bin/zsh` (macOS) or `/bin/bash` (Linux).
     public static func shell(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
-        if let s = environment["SHELL"], s == "/bin/zsh" || s == "/bin/bash" { return s }
+        if let s = environment["SHELL"], PathBytes.equal(s, "/bin/zsh") || PathBytes.equal(s, "/bin/bash") { return s }
         #if os(macOS)
         return "/bin/zsh"
         #else
@@ -87,7 +87,7 @@ public enum ShellPrefix {
             [m.executable, m.database, m.ownerHome, paths.home.path, paths.workspaces.path] + [m.git].compactMap { $0 }
         } ?? []
         for value in [home, cache, sentinel, shell] + serverPaths
-        where SandboxPath.isUnsafe(value) || !value.hasPrefix("/") || value.contains("$") || value.contains("`") {
+        where SandboxPath.isUnsafe(value) || !PathBytes.isAbsolute(value) || value.contains("$") || value.contains("`") {
             throw SandboxError.unsafePathCharacter(value)
         }
         if let mcpServer {
@@ -160,7 +160,7 @@ public enum ShellPrefix {
     /// the shell's path), so no value can inject code; `GatewayShellPrefix` writes it fresh per turn in the engine's run area
     /// (X1-40).
     public static func gatewayScript(shell: String) throws -> String {
-        guard shell.hasPrefix("/"), !SandboxPath.isUnsafe(shell), !shell.contains("$"), !shell.contains("`") else {
+        guard PathBytes.isAbsolute(shell), !SandboxPath.isUnsafe(shell), !shell.contains("$"), !shell.contains("`") else {
             throw SandboxError.unsafePathCharacter(shell)
         }
         return """

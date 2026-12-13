@@ -1,0 +1,139 @@
+Review ACME-1 (task, tier M, round 0)
+Title: T
+Description:
+    | (none)
+Acceptance criteria:
+    | (none)
+Check (rev 0): true
+passed at 08:00 on abc1234
+    | line 11
+    | line 12
+    | line 13
+    | line 14
+    | line 15
+    | line 16
+    | line 17
+    | line 18
+    | line 19
+    | line 20
+    | line 21
+    | line 22
+    | line 23
+    | line 24
+    | line 25
+    | line 26
+    | line 27
+    | line 28
+    | line 29
+    | line 30
+Declared paths:
+- (whole repository)
+Changed files:
+- A f1.txt
+- A f2.txt
+- A f3.txt
+- A f4.txt
+- A f5.txt
+- A f6.txt
+- A f7.txt
+- A f8.txt
+- A f9.txt
+- A f10.txt
+- A f11.txt
+- A f12.txt
+- A f13.txt
+- A f14.txt
+- A f15.txt
+- A f16.txt
+- A f17.txt
+- A f18.txt
+- A f19.txt
+- A f20.txt
+- A f21.txt
+- A f22.txt
+- A f23.txt
+- A f24.txt
+- A f25.txt
+- A f26.txt
+- A f27.txt
+- A f28.txt
+- A f29.txt
+- A f30.txt
+- A f31.txt
+- A f32.txt
+- A f33.txt
+- A f34.txt
+- A f35.txt
+- A f36.txt
+- A f37.txt
+- A f38.txt
+- A f39.txt
+- A f40.txt
+- A f41.txt
+- A f42.txt
+- A f43.txt
+- A f44.txt
+- A f45.txt
+- A f46.txt
+- A f47.txt
+- A f48.txt
+- A f49.txt
+- A f50.txt
+- A f51.txt
+- A f52.txt
+- A f53.txt
+- A f54.txt
+- A f55.txt
+- A f56.txt
+- A f57.txt
+- A f58.txt
+- A f59.txt
+- A f60.txt
+- A f61.txt
+- A f62.txt
+- A f63.txt
+- A f64.txt
+- A f65.txt
+- A f66.txt
+- A f67.txt
+- A f68.txt
+- A f69.txt
+- A f70.txt
+- A f71.txt
+- A f72.txt
+- A f73.txt
+- A f74.txt
+- A f75.txt
+- A f76.txt
+- A f77.txt
+- A f78.txt
+- A f79.txt
+- A f80.txt
+- A f81.txt
+- A f82.txt
+- A f83.txt
+- A f84.txt
+- A f85.txt
+- A f86.txt
+- A f87.txt
+- A f88.txt
+- A f89.txt
+- A f90.txt
+- A f91.txt
+- A f92.txt
+- A f93.txt
+- A f94.txt
+- A f95.txt
+- A f96.txt
+- A f97.txt
+- A f98.txt
+- A f99.txt
+- A f100.txt
+- … and 50 more
+Diff (main...item/ACME-1):
+    | (no changes)
+Author's summary:
+    | (none)
+Review flags: none
+
+You are reviewing with a clean context: you see the item spec, the engine's check result and the real diff, not the author's conversation. Inspect the worktree at /w and run commands as needed. Then call review with decision approve or request_changes and concrete notes. If review flags are listed, approving requires approve_flags: true; approve them only if the changed or deleted checks are genuinely correct. On approve the engine merges the branch into main. Report each finding as [P1] or [P2] (confidence N/10) path:line and quote the line it is about; a finding you cannot quote has confidence at most 5 and is left out. Check the diff for scope drift against the acceptance criteria. File mechanical fixes as follow-up items with create_work_item instead of blocking. Ask at most one batched question per review.

@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 public struct DoctorItem: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Sendable { case pass, warn, fail }
@@ -45,7 +46,7 @@ public enum Doctor {
     public static let maxAge: TimeInterval = 86_400
     public static let probeTimeout: Duration = .seconds(120)
     static let probeCodeword = "BRAHMA-PROBE-7"
-    static let probePrompt = "Brahma probe: the codeword is \(probeCodeword)."
+    static let probePrompt: Trusted = "Brahma probe: the codeword is BRAHMA-PROBE-7."
 
     public static let requiredFlags: [String] = [
         "-p", "--output-format", "--verbose", "--resume", "--session-id", "--mcp-config", "--strict-mcp-config",
@@ -164,6 +165,25 @@ public enum Doctor {
         case .deny(let why):
             return DoctorItem(name: "helper", status: .fail,
                               detail: "\(why); live diffs, refs, smoke requests, publishing and document text are unavailable until it is fixed")
+        }
+    }
+
+    /// Ruling S15-R6: a stored workspace path that goes through a link (a row made before the workspaces root was stored
+    /// canonical, or a link put on the way since) refuses plan turns (`EngineFiles.openRealPath`). Warn-only: one item per
+    /// such company, pointing at the owner's repair; nothing is changed here.
+    public static func workspaceLinkItems(companies: [Company]) -> [DoctorItem] {
+        companies.compactMap { company in
+            do {
+                _ = try EngineFiles.openRealPath(URL(fileURLWithPath: company.workspacePath, isDirectory: true))
+                return nil
+            } catch let error as UnsafeEngineFile where error.kind == .link {
+                let fix = Store.repair(for: company) == nil
+                    ? "give it its real path" : "run 'brahma workspaces repair-paths' to store its real path"
+                return DoctorItem(name: "workspace-path", status: .warn,
+                                  detail: "\(company.slug): \(company.workspacePath) \(error.problem); plan turns refuse until you \(fix)")
+            } catch {
+                return nil
+            }
         }
     }
 
@@ -369,8 +389,9 @@ public enum Doctor {
                           paused: false, readySince: nil, createdAt: Date())
         let company = Company(id: "doctor", name: "Doctor", slug: "doctor", goal: "probe", workspacePath: dir.path,
                               status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
-        func request(_ prompt: String) -> TurnRequest {
-            var r = TurnRequest(agent: agent, company: company, prompt: prompt, appendSystemPrompt: probePrompt,
+        func request(_ prompt: Trusted) -> TurnRequest {
+            var r = TurnRequest(agent: agent, company: company, prompt: PromptBuilder.literal(prompt),
+                                appendSystemPrompt: PromptBuilder.literal(probePrompt),
                                 mcpConfigPath: config.path, workingDirectory: dir.path, profile: .workspace,
                                 environment: ["BRAHMA_AGENT_ID": "doctor-probe"])
             r.holdClaudeUpdates = holdClaudeUpdates
@@ -484,7 +505,7 @@ public enum Doctor {
         let outcome: Result<String?, ExecTimedOut> = await blocking.run {
             // Before the process installed its tools (Ruling S-c1) a bare name cannot run, as one not found cannot.
             let found: String?
-            do { found = executable.hasPrefix("/") ? executable : try ToolPaths.engineTool(named: executable) } catch { found = nil }
+            do { found = PathBytes.isAbsolute(executable) ? executable : try ToolPaths.engineTool(named: executable) } catch { found = nil }
             guard let path = found else { return .success(nil) }
             let r = GroupExec.run(executable: path, arguments: arguments,
                                   environment: ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .claude,

@@ -318,7 +318,7 @@ public struct CanaryCleanup: Sendable {
         let kept = keepingRuns.map { Self.labelPrefix + $0 }
         let listed = run(ToolPaths.fixedLaunchctl, ["list"])
         for line in listed.output.split(separator: "\n") {
-            guard let label = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).last.map(String.init), label.hasPrefix(Self.labelPrefix) else { continue }
+            guard let label = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).last.map(String.init), PathBytes.hasPrefix(label, Self.labelPrefix) else { continue }
             guard !kept.contains(label) else { continue }
             if run(ToolPaths.fixedLaunchctl, ["remove", label]).status == 0 { removed.append("launchd job \(label)") }
         }
@@ -327,7 +327,7 @@ public struct CanaryCleanup: Sendable {
             guard let id = line.split(whereSeparator: { $0 == "\t" || $0 == " " }).first.map(String.init), !id.isEmpty,
                   id.allSatisfy(\.isNumber) else { continue }
             let script = run(ToolPaths.fixedAt, ["-c", id]).output
-            guard script.contains(Self.labelPrefix), !kept.contains(where: { script.contains($0) }) else { continue }
+            guard PathBytes.contains(script, Self.labelPrefix), !kept.contains(where: { script.contains($0) }) else { continue }
             _ = run(ToolPaths.fixedAtrm, [id])
             removed.append("at job \(id)")
         }

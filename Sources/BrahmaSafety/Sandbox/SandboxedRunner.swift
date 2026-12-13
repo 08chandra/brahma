@@ -238,9 +238,8 @@ public struct SandboxBaseline: Equatable, Sendable {
         guard size > 0 else { return nil }
         var buffer = [CChar](repeating: 0, count: size)
         guard confstr(name, &buffer, size) > 0 else { return nil }
-        var path = String(cString: buffer)
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        guard path.hasPrefix("/") else { return nil }
+        let path = PathBytes.trimmingTrailingSlashes(String(cString: buffer))
+        guard PathBytes.isAbsolute(path) else { return nil }
         return URL(fileURLWithPath: path, isDirectory: false).resolvedForSandbox
     }
     #endif

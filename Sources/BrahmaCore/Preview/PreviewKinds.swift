@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 // Plan 4a Task 4: previews beyond the web, on L's engine. The kinds' validation rules, their sandbox policies, the demo
 // capture, the Apple protocols (implemented in Task 7) and the default adapter table (Tasks 5 and 7 register theirs).
@@ -59,9 +60,9 @@ extension PreviewSurface {
     }
 
     static func isRelativePath(_ path: String) -> Bool {
-        guard !path.isEmpty, path.count <= maxPath, !path.hasPrefix("/"), !path.contains("\\"),
+        guard !path.isEmpty, path.count <= maxPath, !PathBytes.isAbsolute(path), !path.contains("\\"),
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
-        return !path.split(separator: "/", omittingEmptySubsequences: false).contains("..")
+        return !PathBytes.components(path, omittingEmpty: false).contains("..")
     }
 }
 

@@ -33,8 +33,8 @@ struct LiveSiblingWorktreeTests {
         }
         let x = try item("Own"), y = try item("Sibling")
         // Each agent holds its own item: the engine creates both worktrees (`.brahma/wt/<KEY>`).
-        _ = try CompanyTools(store: store, companyId: company.id, agentId: eng1.id).call(name: "claim_lease", arguments: ["key": .string(x.key)])
-        _ = try CompanyTools(store: store, companyId: company.id, agentId: eng2.id).call(name: "claim_lease", arguments: ["key": .string(y.key)])
+        _ = try CompanyTools(store: store, companyId: company.id, agentId: eng1.id).call(name: "claim_lease", arguments: ["key": .string(x.key)]).text
+        _ = try CompanyTools(store: store, companyId: company.id, agentId: eng2.id).call(name: "claim_lease", arguments: ["key": .string(y.key)]).text
         try Sentinel.write(paths: paths)
         let ws = URL(fileURLWithPath: company.workspacePath).resolvedForSandbox
         let ownWorktree = ws.appending(path: ".brahma/wt/\(x.key)"), siblingWorktree = ws.appending(path: ".brahma/wt/\(y.key)")

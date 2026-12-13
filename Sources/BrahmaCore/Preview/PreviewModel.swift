@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// What a preview surface shows. Plan L has `web`; 4a adds `backend`, `cli`, `ios`, `macos` and `artifact` (artifacts are
 /// published, never set as a surface: `PreviewSurface.validate` refuses that kind).
@@ -72,7 +73,7 @@ public struct SmokeRequest: Codable, Equatable, Sendable {
         if let last = rest.split(separator: " ").last, last.allSatisfy(\.isASCII), last.allSatisfy(\.isNumber), last.count <= 3 {
             guard let code = Int(last), (100...599).contains(code) else { throw parseError }
             status = code
-            rest = String(rest.dropLast(last.count)).trimmingCharacters(in: .whitespaces)
+            rest = (PathBytes.dropping(rest, suffix: String(last)) ?? rest).trimmingCharacters(in: .whitespaces)
         }
         let request = SmokeRequest(method: words[0].uppercased(), path: path, body: rest.isEmpty ? nil : rest, expectStatus: status)
         guard request.isValid else { throw parseError }
@@ -91,7 +92,7 @@ public struct SmokeRequest: Codable, Equatable, Sendable {
     }
 
     /// Starts with exactly one `/`.
-    static func isSmokePath(_ path: String) -> Bool { path.hasPrefix("/") && !path.hasPrefix("//") }
+    static func isSmokePath(_ path: String) -> Bool { PathBytes.isAbsolute(path) && !PathBytes.hasPrefix(path, "//") }
 }
 
 /// What one smoke request saw. `bodyPrefix` and `error` are agent-controlled text (HTTP bodies).
@@ -246,7 +247,7 @@ public enum LoopbackURL {
         if occurrences == 1 {
             guard let range = s.range(of: ":" + placeholder) else { throw urlRefusal }
             let after = s[range.upperBound...]
-            guard after.isEmpty || after.hasPrefix("/") || after.hasPrefix("?") || after.hasPrefix("#") else { throw urlRefusal }
+            guard after.isEmpty || PathBytes.isAbsolute(after) || after.hasPrefix("?") || after.hasPrefix("#") else { throw urlRefusal }
             text = s.replacingCharacters(in: range, with: ":47100")
             placeholderPort = true
         }
@@ -282,18 +283,19 @@ public enum LoopbackURL {
     public static func withPath(_ base: URL, path: String, port: Int) throws -> URL {
         guard (1...65535).contains(port), base.scheme == "http", let baseHost = base.host, isLoopback(host: baseHost),
               base.port == nil || base.port == port else { throw pathRefusal }
-        guard path.count <= 2048, path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("//"), !path.contains("\\"),
+        guard path.count <= 2048, PathBytes.isAbsolute(path), !PathBytes.hasPrefix(path, "//"), !PathBytes.contains(path, "//"), !path.contains("\\"),
               !path.contains("@"), !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f || (0x80...0x9f).contains($0.value) }) else {
             throw pathRefusal
         }
         let lowered = path.lowercased()
         guard !lowered.contains("%0d"), !lowered.contains("%0a") else { throw pathRefusal }
-        if let colon = path.firstIndex(of: ":"), let slash = path.firstIndex(of: "/"), colon < slash { throw pathRefusal }
+        let bytes = Array(path.utf8)
+        if let colon = bytes.firstIndex(of: UInt8(ascii: ":")), let slash = bytes.firstIndex(of: PathBytes.slash), colon < slash { throw pathRefusal }
         let (rawPath, rawQuery): (Substring, Substring?) = {
             guard let q = path.firstIndex(of: "?") else { return (path[...], nil) }
             return (path[..<q], path[path.index(after: q)...])
         }()
-        let encodedPath = rawPath.split(separator: "/", omittingEmptySubsequences: false).map { encode($0, extra: ":") }
+        let encodedPath = PathBytes.components(rawPath, omittingEmpty: false).map { encode($0[...], extra: ":") }
             .joined(separator: "/")
         var text = "http://127.0.0.1:\(port)" + encodedPath
         if let rawQuery { text += "?" + encode(rawQuery, extra: ":/?=&") }

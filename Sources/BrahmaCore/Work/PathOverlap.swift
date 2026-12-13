@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Which repo paths an item claims, and whether two claims collide. Claims are repo-relative paths or globs; an item that
 /// declares none claims the whole repo (`"."`), which overlaps everything.
@@ -7,7 +8,7 @@ public enum PathOverlap {
 
     /// "./a//b/" → "a/b"; "" and "." → ".".
     public static func normalized(_ path: String) -> String {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
+        let parts = PathBytes.components(path).filter { $0 != "." }
         return parts.isEmpty ? wholeRepo : parts.joined(separator: "/")
     }
 
@@ -22,16 +23,16 @@ public enum PathOverlap {
     private static func hasGlob(_ path: String) -> Bool { path.contains { "*?[".contains($0) } }
 
     /// The leading components before the first one with a glob character.
-    private static func literalPrefix(_ path: String) -> [Substring] {
-        var out: [Substring] = []
-        for part in path.split(separator: "/") {
+    private static func literalPrefix(_ path: String) -> [String] {
+        var out: [String] = []
+        for part in PathBytes.components(path) {
             if part.contains(where: { "*?[".contains($0) }) { break }
             out.append(part)
         }
         return out
     }
 
-    private static func isPrefix(_ a: [Substring], of b: [Substring]) -> Bool {
+    private static func isPrefix(_ a: [String], of b: [String]) -> Bool {
         a.count <= b.count && Array(b.prefix(a.count)) == a
     }
 
@@ -40,8 +41,8 @@ public enum PathOverlap {
     public static func overlaps(path a: String, _ b: String) -> Bool {
         let (x, y) = (normalized(a), normalized(b))
         if x == wholeRepo || y == wholeRepo { return true }
-        let px = hasGlob(x) ? literalPrefix(x) : x.split(separator: "/").map { $0 }
-        let py = hasGlob(y) ? literalPrefix(y) : y.split(separator: "/").map { $0 }
+        let px = hasGlob(x) ? literalPrefix(x) : PathBytes.components(x)
+        let py = hasGlob(y) ? literalPrefix(y) : PathBytes.components(y)
         return isPrefix(px, of: py) || isPrefix(py, of: px)
     }
 

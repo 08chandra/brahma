@@ -88,7 +88,7 @@ private func artifactFixture(_ name: String) throws -> URL {
 
         /// (ok, text) of one tool call.
         func publishTool(_ agent: Agent, _ args: [String: JSONValue]) -> (ok: Bool, text: String) {
-            do { return (true, try tools(agent).call(name: "publish_artifact", arguments: args)) } catch let e as ToolError {
+            do { return (true, try tools(agent).call(name: "publish_artifact", arguments: args).text) } catch let e as ToolError {
                 return (false, e.message)
             } catch { return (false, "\(error)") }
         }
@@ -446,7 +446,7 @@ private func artifactFixture(_ name: String) throws -> URL {
         // An agent of another company cannot publish into this one.
         #expect(r.refusal(.agent(spy.id), wt.appending(path: "x.html").path) == "not in your company")
         let tools = CompanyTools(store: r.store, companyId: r.company.id, agentId: spy.id)
-        do { _ = try tools.call(name: "publish_artifact", arguments: ["path": .string("x.html"), "title": .string("T")]); Issue.record("published") }
+        do { _ = try tools.call(name: "publish_artifact", arguments: ["path": .string("x.html"), "title": .string("T")]).text; Issue.record("published") }
         catch let e as ToolError { #expect(e.message == "this agent is not active in the company") }
         // Another company's item is not found here.
         #expect(r.refusal(.agent(r.designer.id), "x.html", item: betaItem.key, base: wt) == "no such work item")

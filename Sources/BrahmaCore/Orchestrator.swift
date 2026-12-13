@@ -1275,7 +1275,7 @@ public actor Orchestrator {
             let audit = review == nil && !showTurn
                 ? try await blocking.tryRun { try Self.prepareAudit(store: store, agent: agent, company: company) } : nil
             isReview = review != nil || audit != nil
-            var turnPrompt = ""
+            var turnPrompt = RenderedPrompt.empty
             var sent = agent
             // The company's profile for this role, under the engine's ceiling.
             let profile = turnProfile(agent: agent, company: company)
@@ -1293,7 +1293,7 @@ public actor Orchestrator {
             }
             var sandboxed: SandboxedTurn?
             // The system prompt is byte-stable per agent and role: the roster, items and times ride in the orientation.
-            var systemPrompt = RolePrompt.render(agent: agent, company: company, template: template, sandboxed: profile == .sandboxed)
+            var systemPrompt = RolePrompt.prompt(agent: agent, company: company, template: template, sandboxed: profile == .sandboxed)
             // `ModePolicy.select` decides each turn's mode, model and effort from the role, the item's effective spec, the company's
             // usage mode and the pressure on the plan (design §3.2).
             let deciding = (try? store.askModelContext(agentId: agent.id)) ?? ModelContext()
@@ -1316,7 +1316,7 @@ public actor Orchestrator {
             if let review {
                 sent.sessionId = UUID().uuidString
                 sent.sessionStarted = false
-                systemPrompt += "\n\n" + ReviewDigest.instructions(worktree: review.worktree.path)
+                systemPrompt = PromptBuilder.joined([systemPrompt, ReviewDigest.instructionsPrompt(worktree: review.worktree.path)], separator: "\n\n")
                 turnPrompt = review.digest
                 workingDirectory = review.worktree.path
                 addDirs = [review.worktree.path]
@@ -1331,7 +1331,7 @@ public actor Orchestrator {
             } else if let audit {
                 sent.sessionId = UUID().uuidString
                 sent.sessionStarted = false
-                systemPrompt += "\n\n" + AuditDigest.instructions
+                systemPrompt = PromptBuilder.joined([systemPrompt, AuditDigest.instructionsPrompt], separator: "\n\n")
                 turnPrompt = audit.digest
                 toolsKey = "audit"
                 if profile == .sandboxed {
@@ -1495,9 +1495,9 @@ public actor Orchestrator {
                     // The request's text is gated against the stored values (fail closed: an unreadable vault fails the turn).
                     let (companyId, vault) = (company.id, self.vault)
                     let known = try await blocking.tryRun { try store.allKnownSecretValues(companyId: companyId, vault: vault) }
-                    turnPrompt = TurnDigest.renderShow(c, requests: showRequests, gate: GlobalSearch.TextGate(knownValues: known))
+                    turnPrompt = TurnDigest.showPrompt(c, requests: showRequests, gate: GlobalSearch.TextGate(knownValues: known))
                 } else {
-                    turnPrompt = TurnDigest.render(c, agent: agent, company: company)
+                    turnPrompt = TurnDigest.prompt(c, agent: agent, company: company)
                 }
                 ctx = c
             }
@@ -1678,7 +1678,14 @@ public actor Orchestrator {
                 do {
                     try await reserveUltraRun(plan, turnId: turn.id, company: company, itemId: itemId)
                     ultraReserved = true
-                    if let w = mode.workflow { turnPrompt += "\n\n" + UltraDigest.line(w) }
+                    if let w = mode.workflow {
+                        // Plan S Task S13: the Ultra line is engine text appended to the built digest.
+                        var b = PromptBuilder()
+                        b.include(turnPrompt)
+                        b.blank()
+                        b.line(UltraDigest.text(w))
+                        turnPrompt = b.build()
+                    }
                 } catch let refusal as UltraRefusal {
                     try dropUltra(refusal.reason)
                     try await settleFanOut()
@@ -2371,7 +2378,8 @@ public actor Orchestrator {
 
     /// The newest plan file: only regular, non-symlink, single-link `.md` files of this user (`EngineFiles.copyProblem`, S7)
     /// that really sit in `directory`, at most `maxPlanBytes` of it. The file is opened without following a link and must
-    /// still be the file that was checked.
+    /// still be the file that was checked. (S15 ruling S15-R2: no re-check after the open is needed here: the `lstat` that
+    /// chose the file saw one link, and the descriptor must be that inode; an owner file linked in always shows two.)
     nonisolated static func readPlan(in directory: URL, limit: Int = maxPlanBytes) -> String? {
         let fm = FileManager.default
         guard (try? fm.attributesOfItem(atPath: directory.path))?[.type] as? FileAttributeType == .typeDirectory else { return nil }

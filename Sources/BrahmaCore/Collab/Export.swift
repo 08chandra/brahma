@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// Plan C Task C5: the name an exported file gets (Save As): the shown name made safe for a file system and honest about
 /// what the bytes are.
@@ -132,7 +133,7 @@ extension Store {
     /// workspaces root, a company's workspace or a `.brahma` folder. Every later step writes through this descriptor.
     func exportFolder(_ destination: URL, paths: BrahmaPaths) throws -> ExportFolder {
         let name = destination.lastPathComponent
-        guard destination.isFileURL, !name.isEmpty, name != "/", name != ".", name != ".." else {
+        guard destination.isFileURL, !name.isEmpty, !PathBytes.equal(name, "/"), name != ".", name != ".." else {
             throw WorkError.invalid("choose a file name to save as")
         }
         guard let real = Store.realPath(destination.deletingLastPathComponent().path) else {
@@ -142,7 +143,7 @@ extension Store {
         let folder = try ExportFolder(walking: real)
         let refusal = WorkError.forbidden("Brahma doesn't save exports inside its own data folder or a company workspace; choose another folder")
         let lower = folder.path.lowercased()
-        if lower.split(separator: "/").contains(where: { $0 == ".brahma" }) { throw refusal }
+        if PathBytes.components(lower).contains(where: { $0 == ".brahma" }) { throw refusal }
         // Fix round 1 (controller): never where other tools read config they execute, inside a workspace or not. Checked on the
         // kernel's path for the descriptor the walk opened (no link on the way), so a link can't hide one.
         try Self.refuseToolConfigFolder(folder.path)
@@ -150,8 +151,8 @@ extension Store {
         roots += try companies().map(\.workspacePath)
         for root in roots {
             let resolved = (Store.realPath(root) ?? URL(fileURLWithPath: root).standardizedFileURL.path).lowercased()
-            guard !resolved.isEmpty, resolved != "/" else { continue }
-            if lower == resolved || lower.hasPrefix(resolved + "/") { throw refusal }
+            guard !resolved.isEmpty, !PathBytes.equal(resolved, "/") else { continue }
+            if lower == resolved || PathBytes.hasPrefix(lower, dir: resolved) { throw refusal }
         }
         return folder
     }
@@ -225,7 +226,7 @@ extension Store {
     }
 
     static func refuseToolConfigFolder(_ path: String) throws {
-        let parts = folded(path).split(separator: "/").map(String.init)
+        let parts = PathBytes.components(folded(path))
         for (i, part) in parts.enumerated() {
             if part == ".claude" || part == ".git" { throw WorkError.forbidden(toolConfigRefusal) }
             if part == ".github", i + 1 < parts.count, parts[i + 1] == "workflows" { throw WorkError.forbidden(toolConfigRefusal) }
@@ -298,7 +299,7 @@ extension Store {
             if case .pattern = g.verdict {
                 data = try SecretGate.redactedCopy(data, ext: ext, canonical: canonical, archives: archives, knownValues: knownValues, store: self)
             }
-            gated.append((f.path.split(separator: "/").map { ExportName.component(String($0)) }, data))
+            gated.append((PathBytes.components(f.path).map { ExportName.component(String($0)) }, data))
         }
         let fm = FileManager.default
         // Fix round 1 (review M3): staged under the engine's own data home (`<home>/tmp`, 0700), never the per-user TMPDIR
@@ -318,7 +319,7 @@ extension Store {
             var n = 2
             while taken.contains(key), let last = parts.last {
                 let ext = ArtifactKind.ext(of: last)
-                let stem = ext.isEmpty ? last : String(last.dropLast(ext.count + 1))
+                let stem = ext.isEmpty ? last : PathBytes.around(last, ".", last: true)?.before ?? last
                 parts[parts.count - 1] = "\(stem)-\(n)" + (ext.isEmpty ? "" : ".\(ext)")
                 key = parts.joined(separator: "/").lowercased()
                 n += 1
@@ -362,10 +363,10 @@ final class ExportFolder {
     let path: String
 
     init(walking real: String) throws {
-        guard real.hasPrefix("/") else { throw WorkError.invalid("the folder to save in doesn't exist") }
+        guard PathBytes.isAbsolute(real) else { throw WorkError.invalid("the folder to save in doesn't exist") }
         var current = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard current >= 0 else { throw WorkError.invalid(Self.changedRefusal) }
-        for part in real.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
+        for part in PathBytes.components(real) {
             let next = openat(current, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             closeFD(current)
             guard next >= 0 else { throw WorkError.invalid(Self.changedRefusal) }

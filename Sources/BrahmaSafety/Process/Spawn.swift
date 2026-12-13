@@ -79,7 +79,7 @@ public enum Spawn {
     /// Only an absolute executable starts. A bare or relative name is a programming error: the engine names every tool by its
     /// `ToolPaths` entry and never searches a `PATH` (a relative entry would name the child's working directory).
     public static func validate(_ executable: String) -> Decision<String> {
-        guard executable.hasPrefix("/") else {
+        guard PathBytes.isAbsolute(executable) else {
             return .deny("'\(executable)' is not an absolute path: the engine starts a tool only by its absolute path (ToolPaths), never through a PATH lookup")
         }
         guard !executable.contains("\0") else { return .deny("the executable path holds a NUL byte, so it is not an absolute path") }
@@ -88,7 +88,7 @@ public enum Spawn {
 
     /// `path` with only its absolute entries: an empty or relative entry names the child's working directory.
     public static func sanitizedPath(_ path: String) -> String {
-        path.split(separator: ":", omittingEmptySubsequences: true).filter { $0.hasPrefix("/") }.joined(separator: ":")
+        path.split(separator: ":", omittingEmptySubsequences: true).filter { PathBytes.isAbsolute($0) }.joined(separator: ":")
     }
 
     /// `environment` with its `PATH` sanitized (`sanitizedPath`); no `PATH` is added where there was none.

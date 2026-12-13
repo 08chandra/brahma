@@ -756,7 +756,7 @@ extension Store {
         guard !secretsHeld else {
             let failed = redactor.failedNames
             if !failed.isEmpty { diagnostics("secrets not loaded: \(failed.joined(separator: ", "))") }
-            throw ToolError(message: SecretError.secretsNotLoaded.message)
+            throw ToolError(engineText: SecretError.secretsNotLoaded.message)
         }
     }
 

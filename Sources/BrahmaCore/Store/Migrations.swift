@@ -2094,6 +2094,11 @@ enum Migrations {
                 """)
             try db.execute(sql: "CREATE INDEX \"engineRequest_pending\" ON \"engineRequest\"(\"status\", \"createdAt\")")
         }
+        m.registerMigration("vS-ask-filed-taint") { db in
+            // Plan S S14 fix round 1 (S14-R13 item 5): the requester's taint when it filed the ask (`Ask.filedTaint`). Additive;
+            // older asks have none. Literal SQL (S14 fix round 2 ruling).
+            try db.execute(sql: "ALTER TABLE ask ADD COLUMN filedTaint TEXT")
+        }
     }
 
     /// Plan X1 migrations: registered after every Plan ML/C and DB-1 migration (`registerPlanDB1`, append-only per DB1-R16), never inside an earlier
@@ -2313,7 +2318,7 @@ extension Migrations {
                     "SELECT companyId, canonical AS c FROM purgeLog", "SELECT companyId, ref AS c FROM memoryDoc WHERE ref IS NOT NULL"] {
             for row in try Row.fetchAll(db, sql: sql) {
                 guard let text: String = row["c"], let match = prefixes.first(where: { text.hasPrefix($0.0) }) else { continue }
-                note(row["companyId"], match.1, Int(String(text.dropFirst(match.0.count).prefix { $0.isASCII && $0.isNumber })))
+                note(row["companyId"], match.1, Int(String((PathBytes.dropping(text, prefix: match.0) ?? "").prefix { $0.isASCII && $0.isNumber })))
             }
         }
         // 3. Raised, never lowered (`vC-ref-numbers` may already have handed numbers out); only for companies that exist.

@@ -108,7 +108,7 @@ final class RecordingAdapter: PreviewAdapter, @unchecked Sendable {
         /// (as the engine's clock would): a start after this sees the change once.
         func set(_ args: [String: JSONValue]) -> (ok: Bool, text: String) {
             defer { let lag = Date().timeIntervalSince(now); if lag > -1 { w.clock.advance(lag + 1) } }
-            do { return (true, try tools().call(name: "set_preview_command", arguments: args)) }
+            do { return (true, try tools().call(name: "set_preview_command", arguments: args).text) }
             catch let e as ToolError { return (false, e.message) } catch { return (false, "\(error)") }
         }
 
@@ -429,7 +429,7 @@ final class RecordingAdapter: PreviewAdapter, @unchecked Sendable {
         state = try x.state("tool")
         #expect(state.status == .ran && state.exits.isEmpty)
         // The digest names the kind and its result.
-        let line = try #require(TurnDigest.previewLine([(try x.surface("tool"), state)]))
+        let line = try #require(TurnDigest.previewLine([(try x.surface("tool"), state)], taint: .clean))
         #expect(line.hasPrefix("Previews: tool (CLI) Ran: exit 0 @"), "\(line)")
         await x.runner.stopAll()
         // The engine's stop leaves a finished run as it was.

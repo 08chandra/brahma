@@ -57,7 +57,7 @@ extension Store {
         let texts = try String.fetchAll(db, sql: """
             SELECT text FROM workItemEvent WHERE itemId = ? AND kind = 'modeEscalated' AND actorId = 'system'
             """, arguments: [item.id])
-        return texts.contains { $0.hasPrefix(failureEscalationPrefix) || $0.hasPrefix(rejectionEscalationPrefix) }
+        return texts.contains { PathBytes.hasPrefix($0, failureEscalationPrefix) || PathBytes.hasPrefix($0, rejectionEscalationPrefix) }
     }
 
     /// Whether `agentId` is a manager or executive above the item's assignee (its chain).

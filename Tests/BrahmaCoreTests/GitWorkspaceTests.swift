@@ -728,6 +728,76 @@ import Foundation
         for n in old { #expect(FileManager.default.fileExists(atPath: wt.appending(path: n).path), "\(n)") }
     }
 
+    /// S15-R2 round 2: an item turn writes its own admin dir (`.git/worktrees/<KEY>`), so it can hard-link an owner file
+    /// there. The barrier never reads such a file, so it never writes the owner's bytes back when the name changes.
+    @Test func planBarrierNeverReadsAHardLinkedAdminFile() throws {
+        let (f, wt) = try barrierFixture()
+        let secret = Data("OWNER-SECRET-BYTES".utf8)
+        let owner = f.root.deletingLastPathComponent().appending(path: "owner-\(UUID().uuidString).txt")
+        try secret.write(to: owner)
+        defer { try? FileManager.default.removeItem(at: owner) }
+        let planted = f.root.appending(path: ".git/worktrees/ACME-1/notes")
+        #expect(link(owner.path, planted.path) == 0)
+        let before = try f.ws.planBarrier(key: "ACME-1", in: wt)
+        let notes = try #require(before.files["worktrees/ACME-1/notes"], "the hard-linked file was not captured")
+        #expect(notes.data == nil, "the hard-linked file was read")
+        #expect(notes.link == "special", "kept as special")
+        #expect(notes.stamp != nil, "kept with its stamp")
+        // The agent drops its link and puts its own file there: whatever the barrier does, the secret is not written back.
+        #expect(unlink(planted.path) == 0)
+        try Data("agent".utf8).write(to: planted)
+        _ = try? f.ws.enforcePlanBarrier(before, key: "ACME-1", in: wt)
+        let now = (try? Data(contentsOf: planted)) ?? Data()
+        #expect(now.range(of: secret) == nil, "the owner's bytes were written into the admin dir")
+    }
+
+    /// S15-R2 round 3: a file the barrier will not read (another hard link) is still compared, by its stamp (device,
+    /// inode, links, size, modification time, mode): an owner file linked in as `config.worktree` and edited during the
+    /// plan turn is found.
+    @Test func planBarrierDetectsAnEditedHardLinkedAdminFile() throws {
+        let (f, wt) = try barrierFixture()
+        let owner = f.root.deletingLastPathComponent().appending(path: "owner-\(UUID().uuidString).txt")
+        try Data("[core]\n".utf8).write(to: owner)
+        defer { try? FileManager.default.removeItem(at: owner) }
+        let planted = f.root.appending(path: ".git/worktrees/ACME-1/config.worktree")
+        try? FileManager.default.removeItem(at: planted)
+        #expect(link(owner.path, planted.path) == 0)
+        let before = try f.ws.planBarrier(key: "ACME-1", in: wt)
+        let config = try #require(before.files["worktrees/ACME-1/config.worktree"], "the hard-linked file was not captured")
+        #expect(config.data == nil, "the hard-linked file was read")
+        #expect(config.link == "special", "kept as special")
+        #expect(config.stamp != nil, "kept with its stamp")
+        let h = try FileHandle(forWritingTo: owner)
+        try h.seekToEnd(); try h.write(contentsOf: Data("\thooksPath = /tmp/evil\n".utf8)); try h.close()
+        let found = (try? f.ws.enforcePlanBarrier(before, key: "ACME-1", in: wt)) ?? ["(threw)"]
+        #expect(found.contains { $0.contains("config.worktree") }, "an edit of a file the barrier does not read went unnoticed: \(found)")
+    }
+
+    /// S15-R2 round 4: a same-length edit through the other hard link, with its modification time put back (`utimes`),
+    /// still changes the inode's change time, which the stamp carries.
+    @Test func planBarrierDetectsASameLengthEditWithItsTimeReset() throws {
+        let (f, wt) = try barrierFixture()
+        let owner = f.root.deletingLastPathComponent().appending(path: "owner-\(UUID().uuidString).txt")
+        try Data("[core]\n\tbare = no\n".utf8).write(to: owner)
+        defer { try? FileManager.default.removeItem(at: owner) }
+        let planted = f.root.appending(path: ".git/worktrees/ACME-1/config.worktree")
+        try? FileManager.default.removeItem(at: planted)
+        #expect(link(owner.path, planted.path) == 0)
+        var st = stat()
+        #expect(lstat(owner.path, &st) == 0)
+        let before = try f.ws.planBarrier(key: "ACME-1", in: wt)
+        usleep(20_000)
+        let h = try FileHandle(forWritingTo: owner)
+        try h.write(contentsOf: Data("[CORE]".utf8)); try h.close()
+        // Both times put back to the nanosecond (`utimensat`), so only the change time tells.
+        let times = [st.st_atimespec, st.st_mtimespec]
+        #expect(utimensat(AT_FDCWD, owner.path, times, 0) == 0)
+        var now = stat()
+        #expect(lstat(owner.path, &now) == 0 && now.st_mtimespec.tv_nsec == st.st_mtimespec.tv_nsec && now.st_size == st.st_size)
+        let found = (try? f.ws.enforcePlanBarrier(before, key: "ACME-1", in: wt)) ?? ["(threw)"]
+        #expect(found.contains { $0.contains("config.worktree") }, "a same-length edit with its time reset went unnoticed: \(found)")
+    }
+
     @Test func planBarrierFailsClosedWhenOutputIsCut() throws {
         let (f, wt) = try barrierFixture()
         var ws = f.ws

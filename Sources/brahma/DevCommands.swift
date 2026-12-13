@@ -161,7 +161,7 @@ struct DevGroup: AsyncParsableCommand {
             let agent = try resolveAgent(store, company: c, handle: by)
             let tools = CompanyTools(store: store, companyId: c.id, agentId: agent.id)
             do {
-                print(safe(try tools.call(name: "claim_lease", arguments: ["key": .string(key)])))
+                print(safe(try tools.call(name: "claim_lease", arguments: ["key": .string(key)]).text))
             } catch let e as ToolError {
                 throw fail(e.message)
             } catch let e as WorkError {
@@ -192,7 +192,7 @@ struct DevGroup: AsyncParsableCommand {
             let tools = CompanyTools(store: store, companyId: c.id, agentId: agent.id, paths: paths,
                                      vault: try cliSecretVault(interactive: false))
             do {
-                print(safe(try tools.call(name: name, arguments: arguments)))
+                print(safe(try tools.call(name: name, arguments: arguments).text))
             } catch let e as ToolError {
                 throw fail(e.message)
             } catch let e as WorkError {

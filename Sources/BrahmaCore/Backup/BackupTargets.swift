@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// An off-machine place the engine's backups are copied to (Task 13b).
 public enum BackupTarget: Codable, Equatable, Sendable {
@@ -140,7 +141,7 @@ public enum BackupTargets {
         switch target {
         case .folder(let raw):
             let path = (raw as NSString).expandingTildeInPath
-            guard path.hasPrefix("/") else { throw BackupTargetError.invalid("\(raw) is not an absolute path") }
+            guard PathBytes.isAbsolute(path) else { throw BackupTargetError.invalid("\(raw) is not an absolute path") }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
                 throw BackupTargetError.invalid("\(path) is not a folder that exists (is the drive connected?)")
@@ -197,12 +198,12 @@ public enum BackupTargets {
     /// Symlinks resolved and the path standardized, as the sandbox compares paths.
     static func resolve(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
 
-    /// Compared case-insensitively (Plan S step 0): on the default case-insensitive volume `~/Brahma` and `~/brahma` are one
+    /// `child` is `parent` or lies inside it (`SandboxPath.isInside`: by bytes, so `<home>/\u{301}x` is inside `<home>`, and
+    /// by Characters, so an NFC and an NFD spelling overlap; case-folded on Darwin).
+    /// Case-insensitive (Plan S step 0): on the default case-insensitive volume `~/Brahma` and `~/brahma` are one
     /// folder, so a target spelled with other case must still be found inside (or holding) Brahma's own data.
     static func contains(_ parent: URL, _ child: URL) -> Bool {
-        let parentPath = parent.path.lowercased(), childPath = child.path.lowercased()
-        let p = parentPath.hasSuffix("/") ? parentPath : parentPath + "/"
-        return childPath == parentPath || childPath.hasPrefix(p)
+        SandboxPath.isInside(child.path, parent.path)
     }
 
     // MARK: Protection
@@ -230,9 +231,9 @@ public enum BackupTargets {
         }
         if let walReplica {
             var path: String?
-            if walReplica.lowercased().hasPrefix("file://") { path = String(walReplica.dropFirst("file://".count)) }
-            else if !walReplica.contains("://") { path = walReplica }
-            if let path, path.hasPrefix("/") {
+            if let url = PathBytes.splitScheme(walReplica) { path = url.scheme.lowercased() == "file" ? url.rest : nil }
+            else { path = walReplica }
+            if let path, PathBytes.isAbsolute(path) {
                 let url = resolve(URL(fileURLWithPath: path, isDirectory: true))
                 if !folders.contains(url) { folders.append(url) }
             }
@@ -312,7 +313,7 @@ public enum BackupTargets {
 
     /// Nil when the stored folder may receive the mirror now; else the outcome to report instead.
     static func recheck(folder path: String, paths: BrahmaPaths, workspaces: [URL], volumesRoot: URL) -> TargetOutcome? {
-        guard path.hasPrefix("/") else { return .failed("\(path) is not an absolute path; re-add the target") }
+        guard PathBytes.isAbsolute(path) else { return .failed("\(path) is not an absolute path; re-add the target") }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
             return .skipped(notConnectedNotice(path))
@@ -409,6 +410,9 @@ public enum BackupTargets {
             if let first = placed[key], linkWithin(first, to: to, temp) {
                 // Same source inode as a file already mirrored this run: the same mirror inode.
             } else {
+                // No sole-link re-check (S15-R2): `from` is a snapshot tree (hard links by design) under the data home,
+                // which `SandboxScope.forTurn` puts in every turn's denied roots (no sandboxed agent reads or writes it); a
+                // Full agent is unsandboxed and needs no deputy to read what it could read itself.
                 let input = try HomeFiles.openRead(from, name)
                 defer { close(input) }
                 try HomeFiles.copy(from: input, toNew: to, temp)
@@ -426,7 +430,7 @@ public enum BackupTargets {
 
         /// A hard link, inside the mirror, from the earlier copy at `first` to `name` in `to`.
         private func linkWithin(_ first: String, to: HomeFiles.Directory, _ name: String) -> Bool {
-            let parts = first.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(first)
             guard let leaf = parts.last, let dir = try? HomeFiles.walk(host, parts.dropLast(), create: false) else { return false }
             return linkat(dir.fd, leaf, to.fd, name, 0) == 0
         }

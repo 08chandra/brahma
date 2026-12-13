@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// Why `SafeGit` refused or failed. Every case is a refusal of this call, never a retry.
 public enum SafeGitError: Error, Equatable, Sendable {
@@ -367,20 +368,21 @@ public struct SafeGit: Sendable {
     }
 
     /// Branch name (`item/<KEY>`) → its commit, for every branch under `refs/heads/<prefix>` (`prefix` a ref-name prefix
-    /// ending in `/`).
+    /// ending in `/`), compared by bytes: `item/\u{301}K` is listed. A caller cuts the prefix off by bytes too
+    /// (`PathBytes.dropping`): a Character `dropFirst(5)` turns that name into `K`, another item's key.
     public func branchHeads(prefix: String) throws -> [String: String] {
-        guard prefix.hasSuffix("/") else { throw SafeGitError.badRef }
+        guard PathBytes.hasTrailingSlash(prefix) else { throw SafeGitError.badRef }
         let qualified = try Self.qualifiedRef(String(prefix.dropLast()))
-        guard qualified.hasPrefix("refs/heads/") else { throw SafeGitError.badRef }
+        guard PathBytes.hasPrefix(qualified, "refs/heads/") else { throw SafeGitError.badRef }
         var heads: [String: String] = [:]
         // The pattern matches `<qualified>/…` (and `<qualified>` itself, left out below).
         for line in Self.lines(try output(["for-each-ref", "--format=%(objectname) %(refname)", qualified])) {
             let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
-            guard parts.count == 2, let sha = Self.fullSha(Data(parts[0].utf8)), parts[1].hasPrefix("refs/heads/") else {
+            guard parts.count == 2, let sha = Self.fullSha(Data(parts[0].utf8)), let name = PathBytes.dropping(parts[1], prefix: "refs/heads/") else {
                 throw SafeGitError.git("git for-each-ref gave an unexpected line")
             }
-            let name = String(parts[1].dropFirst("refs/heads/".count))
-            if name.hasPrefix(prefix) { heads[name] = sha }
+            // By bytes: a Character `hasPrefix("item/")` left out `item/\u{301}K`, a branch git lists under the prefix.
+            if PathBytes.hasPrefix(name, prefix) { heads[name] = sha }
         }
         return heads
     }
@@ -463,8 +465,7 @@ public struct SafeGit: Sendable {
     /// The ids of every `refs/brahma/shares/<id>` of this repository (engine-shaped names only; anything else is skipped).
     public func shareRefIds() throws -> [String] {
         Self.lines(try output(["for-each-ref", "--format=%(refname)", Self.sharesPrefix]))
-            .filter { $0.hasPrefix(Self.sharesPrefix) }
-            .map { String($0.dropFirst(Self.sharesPrefix.count)) }
+            .compactMap { PathBytes.dropping($0, prefix: Self.sharesPrefix) }
             .filter { (try? Self.shareRef($0)) != nil }
     }
 
@@ -485,10 +486,10 @@ public struct SafeGit: Sendable {
     public func expireAndPrune(purged: [String]) throws {
         for oid in purged { try Self.checkRevShape(oid); guard oid.utf8.count == 40 || oid.utf8.count == 64 else { throw SafeGitError.badRev } }
         let shares = Self.lines(try output(["for-each-ref", "--format=%(refname)", Self.sharesPrefix]))
-            .filter { $0.hasPrefix(Self.sharesPrefix) }
+            .filter { PathBytes.hasPrefix($0, Self.sharesPrefix) }
         var logged: [String] = []
         for ref in shares {
-            _ = try Self.shareRef(String(ref.dropFirst(Self.sharesPrefix.count)))   // engine-shaped names only
+            _ = try Self.shareRef(PathBytes.dropping(ref, prefix: Self.sharesPrefix) ?? ref)   // engine-shaped names only
             // Only a share ref that has a reflog (`core.logAllRefUpdates=always`) can be expired.
             if try run(["reflog", "exists", ref], allowFailure: true).status == 0 { logged.append(ref) }
         }
@@ -622,11 +623,11 @@ public struct SafeGit: Sendable {
     /// `main` → `refs/heads/main`, `item/K` → `refs/heads/item/K`; `refs/...` as given. Only ref-name characters, no `..`,
     /// no component empty or starting with `-` or `.`, nothing ending in `.lock`.
     static func qualifiedRef(_ name: String) throws -> String {
-        guard !name.isEmpty, !name.contains(".."), !name.hasSuffix("/"), !name.hasSuffix(".lock"),
+        guard !name.isEmpty, !name.contains(".."), !PathBytes.hasTrailingSlash(name), !name.hasSuffix(".lock"),
               name.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || [0x2E, 0x2D, 0x5F, 0x2F].contains($0) }),
-              name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasPrefix(".") })
+              PathBytes.components(name, omittingEmpty: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasPrefix(".") })
         else { throw SafeGitError.badRef }
-        return name.hasPrefix("refs/") ? name : "refs/heads/\(name)"
+        return PathBytes.hasPrefix(name, "refs/") ? name : "refs/heads/\(name)"
     }
 
     /// `refs/brahma/shares/<id>`: the id a single component, `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, no `..`, not `.lock`.
@@ -661,7 +662,7 @@ public struct SafeGit: Sendable {
 
     /// Git's stderr fit for an error: printable ASCII only (anything else `?`), no token holding a `/` (a path), at most 300.
     static func sanitizedStderr(_ data: Data) -> String {
-        let words = text(data).split(whereSeparator: { $0.isWhitespace }).filter { !$0.contains("/") }
+        let words = text(data).split(whereSeparator: { $0.isWhitespace }).filter { !PathBytes.hasSlash($0) }
         let folded = words.joined(separator: " ").unicodeScalars.map { (0x20...0x7E).contains($0.value) ? Character($0) : "?" }
         return String(folded.prefix(300))
     }

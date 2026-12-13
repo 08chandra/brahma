@@ -187,7 +187,7 @@ struct LiveCollabTests {
             let refused: String
             do {
                 _ = try CompanyTools(store: w.store, companyId: w.company.id, agentId: w.qa.id)
-                    .call(name: "decide", arguments: ["ask": .string("A-1"), "approve": .bool(true), "note": .string("ok")])
+                    .call(name: "decide", arguments: ["ask": .string("A-1"), "approve": .bool(true), "note": .string("ok")]).text
                 refused = ""
             } catch let e as ToolError {
                 refused = e.message

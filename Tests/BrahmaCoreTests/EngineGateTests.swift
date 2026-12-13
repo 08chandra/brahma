@@ -132,27 +132,27 @@ import GRDB
         defer { engine.stop() }
         let tools = w.tools()
         // The clean zip is gated (its members read by the engine) and shared.
-        #expect(try tools.call(name: "share", arguments: ["refs": .array([.string("F-60")]), "to": .string("@qa-2")]) == "Shared F-60 with @qa-2.")
+        #expect(try tools.call(name: "share", arguments: ["refs": .array([.string("F-60")]), "to": .string("@qa-2")]).text == "Shared F-60 with @qa-2.")
         #expect(engineReader.calls >= 1)
         // A stored value inside a member: refused, with the engine's gate text.
-        let leaked = try #require(w.refusal { try tools.call(name: "share", arguments: ["refs": .array([.string("F-61")]), "to": .string("@qa-2")]) })
+        let leaked = try #require(w.refusal { try tools.call(name: "share", arguments: ["refs": .array([.string("F-61")]), "to": .string("@qa-2")]).text })
         #expect(leaked.contains("contains a stored secret"), "\(leaked)")
         #expect(!leaked.contains(SecretGateTests.value))
         // The PDF: its structure couldn't be verified by the engine's helper, so it is refused.
-        let unverified = try #require(w.refusal { try tools.call(name: "share", arguments: ["refs": .array([.string("F-62")]), "to": .string("@qa-2")]) })
+        let unverified = try #require(w.refusal { try tools.call(name: "share", arguments: ["refs": .array([.string("F-62")]), "to": .string("@qa-2")]).text })
         #expect(unverified.hasPrefix("this PDF's structure couldn't be verified"), "\(unverified)")
         // Vouched, it is opened as the engine's flattened copy (bytes the engine read and gated), and rendered by the engine.
         _ = try w.store.vouchFile(companyId: w.cf.c.id, canonical: "F-62", sha256: SHA256.hex(pdf), now: w.cf.now)
-        let copied = try tools.call(name: "open_ref", arguments: ["ref": .string("F-62"), "copy": .bool(true)])
+        let copied = try tools.call(name: "open_ref", arguments: ["ref": .string("F-62"), "copy": .bool(true)]).text
         #expect(copied.hasPrefix("Copied F-62 to .brahma/labs/eng-1/in/F-62-1.pdf"), "\(copied)")
         let bytes = try Data(contentsOf: w.cf.workspace.appending(path: ".brahma/labs/eng-1/in/F-62-1.pdf"))
         #expect(bytes.starts(with: UnverifiedPDFReader.copyMark) && bytes != pdf)
-        let shown = try tools.call(name: "open_ref", arguments: ["ref": .string("F-62")])
+        let shown = try tools.call(name: "open_ref", arguments: ["ref": .string("F-62")]).text
         #expect(shown.contains("[resource F-62") && shown.contains("    | pdf · "), "\(shown)")
         // A docx: gated and its text extracted by the engine (the members the engine's reader read).
         try w.cf.addResource(63, name: "spec.docx", ext: "docx", bytes: docx)
         let before = engineReader.calls
-        let text = try tools.call(name: "open_ref", arguments: ["ref": .string("F-63")])
+        let text = try tools.call(name: "open_ref", arguments: ["ref": .string("F-63")]).text
         #expect(text.contains("    | Hello docx"), "\(text)")
         #expect(engineReader.calls > before)
         // Every request is answered and gone; none named bytes or a path (only the ref).
@@ -202,7 +202,7 @@ import GRDB
         // No engine running: the tool waits its deadline, then refuses; the request is withdrawn.
         let refused = w.refusal { try w.tools(timeout: .milliseconds(300)).call(name: "share", arguments: [
             "refs": .array([.string("F-60")]), "to": .string("@qa-2"),
-        ]) }
+        ]).text }
         #expect(refused == "that ref couldn't be checked for secrets just now (the engine didn't answer); try again")
         #expect(try w.requests() == 0)
         let shares = try w.store.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message WHERE kind = 'share'") ?? 0 }
@@ -210,7 +210,7 @@ import GRDB
         // Plain text never needs the engine.
         #expect(try w.tools(timeout: .milliseconds(300)).call(name: "share", arguments: [
             "refs": .array([.string("src/a.ts")]), "to": .string("@qa-2"),
-        ]).hasPrefix("Shared src/a.ts"))
+        ]).text.hasPrefix("Shared src/a.ts"))
     }
 
     /// Ruling 52: the engine gates exactly the bytes its caller acts on. A secret past the shown-read limit (2 MB) of a file
@@ -225,7 +225,7 @@ import GRDB
         let engineReader = Recording(members: ["big.txt": Data(member.utf8)])
         let engine = Engine(store: w.store, paths: w.cf.paths, archives: engineReader)
         defer { engine.stop() }
-        let refused = try #require(w.refusal { try w.tools().call(name: "share", arguments: ["refs": .array([.string("F-64")]), "to": .string("@qa-2")]) })
+        let refused = try #require(w.refusal { try w.tools().call(name: "share", arguments: ["refs": .array([.string("F-64")]), "to": .string("@qa-2")]).text })
         #expect(refused.contains("contains a stored secret"), "\(refused)")
         // A request naming other bytes than the engine reads: refused, never a verdict.
         let gate = w.gate()
@@ -250,7 +250,7 @@ import GRDB
         let engine = Engine(store: w.store, paths: w.cf.paths, archives: engineReader)
         defer { engine.stop() }
         // The PDF's structure was refused once (a turn's share), and the owner vouched for those bytes.
-        _ = w.refusal { try w.tools().call(name: "share", arguments: ["refs": .array([.string("F-62")]), "to": .string("@qa-2")]) }
+        _ = w.refusal { try w.tools().call(name: "share", arguments: ["refs": .array([.string("F-62")]), "to": .string("@qa-2")]).text }
         _ = try w.store.vouchFile(companyId: w.cf.c.id, canonical: "F-62", sha256: SHA256.hex(pdf), now: w.cf.now)
         let r = try w.store.createShowRequest(companyId: w.cf.c.id, kind: .show, query: "the plan", attachedRef: nil,
                                               routed: ConciergeTests.routed, candidates: [], now: w.cf.now, owner: .test)

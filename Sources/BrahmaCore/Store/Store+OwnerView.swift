@@ -43,6 +43,9 @@ extension Store {
             guard var company = try Company.fetchOne(db, key: id) else { throw StoreError.notFound }
             let before = company
             change(&company)
+            if company.name != before.name || company.goal != before.goal {
+                try Store.checkCompanyText(name: company.name, goal: company.goal)
+            }
             guard company.autonomy == before.autonomy else { throw WorkError.invalid("autonomy changes only through setAutonomy") }
             guard company.autoMergeSmall == before.autoMergeSmall else { throw WorkError.invalid("auto-merge-small changes only through setAutoMergeSmall") }
             try company.update(db)

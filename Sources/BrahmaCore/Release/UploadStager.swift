@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// Why a release step refused (Plan L Task 7). The text is what the release records as its failure.
 public enum ReleaseError: Error, Equatable, CustomStringConvertible {
@@ -79,8 +80,8 @@ public enum UploadStager {
     /// The export-relative folder `dir` names ("" for the export itself), checked part by part without following a link.
     static func root(of dir: String, in export: URL) throws -> String {
         let missing = ReleaseError.stage("output_dir \(dir) was not produced by the build")
-        let parts = dir.split(separator: "/", omittingEmptySubsequences: true).map(String.init).filter { $0 != "." }
-        guard !parts.contains(".."), !dir.hasPrefix("/") else { throw missing }
+        let parts = PathBytes.components(dir).filter { $0 != "." }
+        guard !parts.contains(".."), !PathBytes.isAbsolute(dir) else { throw missing }
         var rel = ""
         for part in parts {
             rel = rel.isEmpty ? part : rel + "/" + part

@@ -225,7 +225,7 @@ extension Store {
             return MainAcceptance(head: try adoptMain(companyId: companyId, by: .owner, commit: nil, now: Store.now(), command: "accept"), ask: nil, alreadyMerged: false)
         }
         let raw = ref.trimmingCharacters(in: .whitespacesAndNewlines)
-        let full = raw.hasPrefix(GitWorkspace.quarantinePrefix) ? raw : GitWorkspace.quarantinePrefix + raw
+        let full = PathBytes.hasPrefix(raw, GitWorkspace.quarantinePrefix) ? raw : GitWorkspace.quarantinePrefix + raw
         guard GitWorkspace.isQuarantineRef(full) else {
             throw WorkError.invalid("\(Self.flat(raw, max: 80)) is not a quarantine ref (refs/brahma/quarantine/<yyyyMMdd-HHmmss>)")
         }
@@ -234,8 +234,7 @@ extension Store {
         // The engine's own ask for this ref, and the commit it recorded there (subject and payload must agree).
         let asks = try writer.read { db in try engineQuarantineAsks(db, companyId: companyId, ref: full) }
         func recorded(_ ask: Ask) -> String? {
-            guard let subject = ask.subjectId, subject.hasPrefix("quarantine:\(full)@") else { return nil }
-            let sha = String(subject.dropFirst("quarantine:\(full)@".count))
+            guard let sha = ask.subjectId.flatMap({ PathBytes.dropping($0, prefix: "quarantine:\(full)@") }) else { return nil }
             guard sha.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil,
                   ask.payload?.proposal?.contains(sha) == true else { return nil }
             return sha

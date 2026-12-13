@@ -23,6 +23,7 @@ import GRDB
 
         /// `realWorktree`: the item's worktree is a real linked git worktree (3a's `addWorktree`) instead of planted files.
         init(realWorktree: Bool = false) throws {
+            _ = toolPathsInstalled                                  // as `tempDir()` arms it: the suite runs git on its own too
             root = try Scratch.homeDir().resolvedForSandbox
             userHome = root.appending(path: "user")
             paths = BrahmaPaths(home: root.appending(path: "data"), workspaces: root.appending(path: "wss"))
@@ -190,6 +191,20 @@ import GRDB
         // The outsider still reads none of it (its admin dir included).
         let (denied, deniedText) = try await w.run("/bin/cat '\(w.p(".git/worktrees/\(w.item.key)/HEAD"))'", try w.scope(w.outsider))
         #expect(denied.exitCode != 0, "\(deniedText)")
+    }
+
+    /// The canary's model-free layer mirrors the turn's writable places, the ones git has yet to create included: the item's
+    /// ref lock does not exist when the policy is decided, and without it the holder's `git commit` cannot lock its branch.
+    @Test func theMirrorKeepsWritablePlacesNotMadeYet() throws {
+        let w = try World(realWorktree: true)
+        let s = try w.scope(w.holder, item: w.item)
+        let lock = w.p(".git/refs/heads/item/\(w.item.key).lock")
+        #expect(!FileManager.default.fileExists(atPath: lock))
+        #expect(s.writable.map(\.path).contains(lock))
+        let local = try SandboxCanary.localPolicyPlaces(s, workspace: w.ws)
+        #expect(local.writable.map(\.resolvedPath).contains(lock), "\(local.writable.map(\.resolvedPath))")
+        // A place whose parent is missing too is still left out (nothing is named under a directory that is not there).
+        #expect(try SandboxCanary.scopePlaces([w.ws.appending(path: "absent/child")], workspace: w.ws, creatable: true).isEmpty)
     }
 
     /// The canary's built-in probes "read another item's worktree" (C5b-8; merged into Plan S's built-in set, S7b): they name

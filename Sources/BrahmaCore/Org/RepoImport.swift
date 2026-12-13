@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Why an import was refused or failed; `message` is what the owner reads (CLI and app).
 public struct RepoImportError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
@@ -22,12 +23,13 @@ public enum RepoSource: Equatable, Sendable {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let generic = RepoImportError(message: RepoImport.sourceMessage)
         guard !s.isEmpty, !s.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else { throw generic }
-        if let colon = s.range(of: "://") {
-            let scheme = s[..<colon.lowerBound].lowercased()
+        // Split at `://` by bytes: a Character `range(of: "://")` misses `https://\u{301}host` and read it as a folder.
+        if let schemed = PathBytes.splitScheme(s) {
+            let scheme = schemed.scheme.lowercased()
             guard scheme == "https" else { throw generic }
             guard !s.contains(where: \.isWhitespace), let parts = URLComponents(string: s), parts.scheme?.lowercased() == "https",
                   let host = parts.host, !host.isEmpty, let url = parts.url else { throw generic }
-            if parts.user != nil || parts.password != nil || s[colon.upperBound...].prefix(while: { $0 != "/" }).contains("@") {
+            if parts.user != nil || parts.password != nil || (PathBytes.splitAtFirstSlash(schemed.rest)?.head ?? schemed.rest).contains("@") {
                 throw RepoImportError(message: RepoImport.credentialsMessage)
             }
             // A query is where a token goes (`?access_token=`); a fragment means nothing to git.
@@ -38,7 +40,7 @@ public enum RepoSource: Equatable, Sendable {
         // `git@host:owner/repo`: scp-like ssh.
         if s.range(of: "^[^/]+@[^/]+:", options: .regularExpression) != nil { throw generic }
         let expanded = (s as NSString).expandingTildeInPath
-        let absolute = expanded.hasPrefix("/") ? expanded : FileManager.default.currentDirectoryPath + "/" + expanded
+        let absolute = PathBytes.isAbsolute(expanded) ? expanded : FileManager.default.currentDirectoryPath + "/" + expanded
         let folder = URL(fileURLWithPath: absolute, isDirectory: true).standardizedFileURL
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue,
@@ -364,7 +366,7 @@ public enum RepoImport {
         let text: String
         if case GitError.failed(_, _, let stderr) = error { text = stderr } else if let e = error as? RepoImportError { text = e.message } else { text = "\(error)" }
         var line = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "git failed"
-        for prefix in ["fatal: ", "error: "] where line.hasPrefix(prefix) { line = String(line.dropFirst(prefix.count)) }
+        for prefix in ["fatal: ", "error: "] { if let rest = PathBytes.dropping(line, prefix: prefix) { line = rest } }
         return Store.flat(line, max: 300)
     }
 }

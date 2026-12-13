@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Everything that decides how one `claude -p` turn is launched. `TurnProfileCompiler` is the only place that
 /// turns it into argv, settings and the engine-set child environment.
@@ -114,8 +115,8 @@ public enum TurnProfileCompiler {
             return p
         }
         let session: TurnProfile.Session = r.agent.sessionStarted
-            ? .resume(id: r.agent.sessionId, systemPrompt: r.appendSystemPrompt)
-            : .start(id: r.agent.sessionId, systemPrompt: r.appendSystemPrompt)
+            ? .resume(id: r.agent.sessionId, systemPrompt: r.appendSystemPrompt?.text)
+            : .start(id: r.agent.sessionId, systemPrompt: r.appendSystemPrompt?.text)
         var p = TurnProfile(model: r.mode?.model ?? r.agent.model, session: session, mcpConfigPath: r.mcpConfigPath,
                             permission: r.profile, workingDirectory: r.workingDirectory,
                             addDirs: r.addDirs.isEmpty ? [r.company.workspacePath] : r.addDirs)
@@ -338,12 +339,12 @@ public enum TurnProfileCompiler {
         }
         // The turn's processes must be recognizable by their sandbox (Task 2's marker, adopted for turns).
         guard let markers = sandbox.network?.allowMachLookup, markers.count == 1,
-              markers[0].hasPrefix(containmentMarkerPrefix), markers[0].count > containmentMarkerPrefix.count + 8 else {
+              PathBytes.hasPrefix(markers[0], containmentMarkerPrefix), markers[0].utf8.count > containmentMarkerPrefix.utf8.count + 8 else {
             throw TurnProfileError.sandboxIncomplete("no containment marker")
         }
         // Every hook is exec form (C1; the type always encodes `args`) with an absolute executable (fix round 2, A-N2): a
         // relative one would be looked up through the turn's PATH. A space in the path is fine: exec form does not split it.
-        for hook in (p.settings.hooks ?? [:]).values.flatMap({ $0 }).flatMap(\.hooks) where !hook.command.hasPrefix("/") {
+        for hook in (p.settings.hooks ?? [:]).values.flatMap({ $0 }).flatMap(\.hooks) where !PathBytes.isAbsolute(hook.command) {
             throw TurnProfileError.sandboxIncomplete("a hook's executable is not an absolute path")
         }
     }

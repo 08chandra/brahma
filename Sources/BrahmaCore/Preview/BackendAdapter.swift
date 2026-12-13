@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// A backend preview (Plan 4a Task 5): L's web start (`WebAdapter.startServer`: build, server, readiness, loopback-only), then
 /// the surface's smoke requests, each once with its own `requestTimeout`, against the preview's own origin: always
@@ -203,7 +204,7 @@ public struct BackendAdapter: PreviewAdapter {
         guard let relative = c.surface.openapiPath else { return nil }
         let run = SandboxPath.resolve(c.run.path)
         let real = SandboxPath.resolve(c.run.appending(path: relative).path)
-        guard PreviewSurface.isRelativePath(relative), real.hasPrefix(run + "/") else { return refuse() }
+        guard PreviewSurface.isRelativePath(relative), PathBytes.hasPrefix(real, dir: run) else { return refuse() }
         let place: Place
         do { place = try Place.verify(URL(fileURLWithPath: real), kind: .file, under: URL(fileURLWithPath: run, isDirectory: true)) } catch {
             return refuse()

@@ -25,7 +25,7 @@ public enum HelperBinary {
     /// doctor's `helper` item fails (not an engine hold: only helper-backed features stop).
     public static func verify(_ url: URL, forbiddenRoots: [URL], userHome: URL? = ownerHome()) -> Decision<URL> {
         let given = url.path
-        guard given.hasPrefix("/"), !SandboxPath.isUnsafe(given) else { return .deny("\(given) is not an absolute path to the helper") }
+        guard PathBytes.isAbsolute(given), !SandboxPath.isUnsafe(given) else { return .deny("\(given) is not an absolute path to the helper") }
         var st = stat()
         guard lstat(given, &st) == 0 else { return .deny("\(given) does not exist (\(String(cString: strerror(errno))))") }
         guard st.st_mode & S_IFMT != S_IFLNK else { return .deny("\(given) is a symbolic link") }
@@ -64,7 +64,7 @@ public enum HelperBinary {
     /// directory overlaps one is refused here, up front and by name, since every helper policy would refuse its readable
     /// directory on each call (a build under `/private/tmp/claude-*`, say).
     public static func verifySibling(of executable: String, forbiddenRoots: [URL], protected: [URL] = []) -> Decision<URL> {
-        guard executable.hasPrefix("/") else { return .deny("the engine's executable (\(executable)) is not an absolute path, so its helper cannot be found") }
+        guard PathBytes.isAbsolute(executable) else { return .deny("the engine's executable (\(executable)) is not an absolute path, so its helper cannot be found") }
         let helper = URL(fileURLWithPath: executable).deletingLastPathComponent().appending(path: name)
         let dir = SandboxPath.resolve(helper.deletingLastPathComponent().path)
         for place in protected.map({ SandboxPath.resolve($0.path) }) where SandboxPath.isInside(dir, place) || SandboxPath.isInside(place, dir) {

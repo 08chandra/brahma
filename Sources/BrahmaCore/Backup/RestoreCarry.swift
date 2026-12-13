@@ -1026,7 +1026,8 @@ extension RestoreCarry {
                     }
                     var found: [(sha: String, itemId: String?)] = []
                     for (branch, head) in try git.branchHeads(prefix: "item/").sorted(by: { $0.key < $1.key }) {
-                        guard let itemId = keys[String(branch.dropFirst("item/".count))] else { continue }
+                        // By bytes: `item/\u{301}K` is not item K's branch (a Character `dropFirst(5)` gave `K`).
+                        guard let key = PathBytes.dropping(branch, prefix: "item/"), let itemId = keys[key] else { continue }
                         found += try git.commits(from: head, excluding: main).map { ($0, itemId) }
                     }
                     found += try git.commits(from: nil, excluding: main).map { ($0, nil) }

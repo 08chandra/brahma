@@ -216,7 +216,7 @@ extension Store {
     /// company, or of a conversation the owner is not part of, is `ThreadError.unavailable`.
     public func ownerThreadReply(companyId: String, rootId: String, text: String, now: Date = Store.now(), owner: OwnerPrincipal) throws -> PostResult {
         var id = rootId
-        for prefix in ["msg:", "thread:"] where id.hasPrefix(prefix) { id = String(id.dropFirst(prefix.count)) }
+        for prefix in ["msg:", "thread:"] { if let rest = PathBytes.dropping(id, prefix: prefix) { id = rest } }
         let (channel, root): (Channel, Message) = try writer.read { db in
             guard let m = try Message.fetchOne(db, sql: "SELECT * FROM message WHERE companyId = ? AND id = ?", arguments: [companyId, id]),
                   let ch = try Channel.fetchOne(db, sql: "SELECT * FROM channel WHERE companyId = ? AND id = ?", arguments: [companyId, m.channelId])

@@ -432,8 +432,8 @@ public enum OfficeText {
     /// The members `ext` reads; nil for an extension with no Office text.
     public static func wanted(ext: String) -> (@Sendable (String) -> Bool)? {
         switch ext {
-        case "docx": return { $0 == "word/document.xml" }
-        case "xlsx": return { $0 == "xl/sharedStrings.xml" || isNumbered($0, "xl/worksheets/sheet") }
+        case "docx": return { PathBytes.equal($0, "word/document.xml") }
+        case "xlsx": return { PathBytes.equal($0, "xl/sharedStrings.xml") || isNumbered($0, "xl/worksheets/sheet") }
         case "pptx": return { isNumbered($0, "ppt/slides/slide") }
         default: return nil
         }
@@ -464,7 +464,7 @@ public enum OfficeText {
             return texts.map(\.text).joined(separator: "\n")
         case "xlsx":
             return ordered(texts, prefix: "xl/worksheets/sheet").map { part in
-                part.name == "xl/sharedStrings.xml" ? part.text : "Sheet \(number(part.name, "xl/worksheets/sheet") ?? 0)\n" + part.text
+                PathBytes.equal(part.name, "xl/sharedStrings.xml") ? part.text : "Sheet \(number(part.name, "xl/worksheets/sheet") ?? 0)\n" + part.text
             }.joined(separator: "\n\n")
         case "pptx":
             return ordered(texts, prefix: "ppt/slides/slide").map { part in
@@ -562,8 +562,7 @@ public enum OfficeText {
 
     /// `<prefix><n>.xml` → n.
     static func number(_ name: String, _ prefix: String) -> Int? {
-        guard name.hasPrefix(prefix), name.hasSuffix(".xml") else { return nil }
-        let digits = name.dropFirst(prefix.count).dropLast(4)
+        guard let digits = PathBytes.dropping(name, prefix: prefix).flatMap({ PathBytes.dropping($0, suffix: ".xml") }) else { return nil }
         guard !digits.isEmpty, digits.count <= 6, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else { return nil }
         return Int(digits)
     }
@@ -576,10 +575,10 @@ public enum OfficeText {
     /// A member name `unzip` can be asked for literally: `[A-Za-z0-9._/-[]]` only, no empty, `.` or `..` component, not
     /// absolute, no leading `-` (`literal` escapes its `[`).
     static func isPlain(_ name: String) -> Bool {
-        guard !name.isEmpty, name.utf8.count <= 512, !name.hasPrefix("/"), !name.hasPrefix("-"),
+        guard !name.isEmpty, name.utf8.count <= 512, !PathBytes.isAbsolute(name), !name.hasPrefix("-"),
               name.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || [0x2E, 0x2D, 0x5F, 0x2F, 0x5B, 0x5D].contains($0) })
         else { return false }
-        return name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+        return PathBytes.components(name, omittingEmpty: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 
     /// `name` as an `unzip` pattern that matches only itself: each `[` becomes the class `[[]` (a lone `]` is literal).

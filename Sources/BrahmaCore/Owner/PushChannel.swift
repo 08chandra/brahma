@@ -128,8 +128,7 @@ enum PushURL {
     /// The server as one comparable string: lower-case scheme and host, the port, the path without a trailing slash.
     static func normalized(server: String) throws -> String {
         let parts = try validate(server: server)
-        var path = parts.percentEncodedPath
-        while path.hasSuffix("/") { path.removeLast() }
+        let path = PathBytes.trimmingTrailingSlashes(parts.percentEncodedPath, keepingRoot: false)
         return "https://" + (parts.host ?? "").lowercased() + (parts.port.map { ":\($0)" } ?? "") + path
     }
 
@@ -220,7 +219,7 @@ public struct NtfyChannel: PushChannel {
     /// The request, built and not sent.
     public func request(title: String, body: String, priority: PushPriority, deepLink: String?) -> URLRequest {
         var parts = server
-        let base = parts.path.hasSuffix("/") ? String(parts.path.dropLast()) : parts.path
+        let base = PathBytes.hasTrailingSlash(parts.path) ? String(decoding: parts.path.utf8.dropLast(), as: UTF8.self) : parts.path
         parts.path = base + "/" + topic
         var request = URLRequest(url: parts.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.httpMethod = "POST"

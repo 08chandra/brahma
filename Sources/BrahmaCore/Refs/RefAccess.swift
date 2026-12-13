@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Whether a reader may read a ref: in full (with C's access word), locked behind an approver role, or refused.
 public enum RefDecision: Equatable, Sendable {
@@ -104,7 +105,7 @@ public enum RefAccess {
             // Ruling C5b-6: `.brahma/progress/<KEY>.md` read from disk is the item's live content (the live worktree rule); any
             // other name under `progress/`, or a key of no item, is refused for everyone (fail closed). A pinned blob of it keeps
             // the company class (and Ruling 8's taint).
-            if ref.branch == nil, ref.rev == nil, ref.params["share"] == nil, ref.id.hasPrefix(".brahma/progress/") {
+            if ref.branch == nil, ref.rev == nil, ref.params["share"] == nil, PathBytes.hasPrefix(ref.id, ".brahma/progress/") {
                 guard let item = try progressItem(db, companyId, path: ref.id) else { return Subject(forbiddenPlace: true, record: .file(place: nil)) }
                 return try liveDiffSubject(db, companyId, item, record: .file(place: nil))
             }
@@ -245,7 +246,7 @@ public enum RefAccess {
     /// The agent handle owning a private `.brahma` place the path is in (`labs/<h>/…`, `notes/agents/<h>.md`), or nil for
     /// any other path. (`home/<h>` is never shareable: SafeFS refuses it, so it is a forbidden place.)
     static func privatePlace(_ ref: WorkRef) -> String? {
-        let parts = ref.id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(ref.id, omittingEmpty: false)
         guard parts.count >= 3, parts[0] == ".brahma" else { return nil }
         switch parts[1] {
         case "labs": return parts[2]
@@ -257,9 +258,9 @@ public enum RefAccess {
     /// A `.brahma/…` path that is neither under one of `SafeFS.brahmaAllowlist`'s children nor a private place (a lab or an
     /// agent's notes file): `home`, `checks`, team notes, `wt`, the vault-like rest.
     static func isForbiddenPlace(_ path: String) -> Bool {
-        guard path == ".brahma" || path.hasPrefix(".brahma/") else { return false }
-        let rest = String(path.dropFirst(".brahma/".count))
-        if SafeFS.brahmaAllowlist.contains(where: { rest.hasPrefix($0 + "/") }) { return false }
+        guard path == ".brahma" || PathBytes.hasPrefix(path, ".brahma/") else { return false }
+        let rest = PathBytes.dropping(path, prefix: ".brahma/") ?? ""
+        if SafeFS.brahmaAllowlist.contains(where: { PathBytes.hasPrefix(rest, dir: $0) }) { return false }
         return privatePlace(WorkRef(kind: .file, id: path)) == nil
     }
 
@@ -277,8 +278,7 @@ public enum RefAccess {
     /// The item of this company whose progress file `path` is (`.brahma/progress/<KEY>.md`, the key as `GitWorkspace` accepts
     /// it), or nil.
     static func progressItem(_ db: Database, _ companyId: String, path: String) throws -> WorkItem? {
-        let rest = path.dropFirst(".brahma/progress/".count)
-        guard rest.hasSuffix(".md"), !rest.contains("/") else { return nil }
+        guard let rest = PathBytes.directChild(path, of: ".brahma/progress"), rest.hasSuffix(".md") else { return nil }
         let key = String(rest.dropLast(3))
         guard (try? GitWorkspace.validKey(key)) != nil else { return nil }
         return try item(db, companyId, key)
@@ -306,8 +306,8 @@ public enum RefAccess {
     /// folder; `entryFile` a relative path with no empty, `.` or `..` part), else nil: nothing else is ever opened for it.
     static func artifactFolder(_ a: Artifact) -> String? {
         let folder = (a.storedPath as NSString).lastPathComponent
-        let entry = a.entryFile.split(separator: "/", omittingEmptySubsequences: false)
-        guard a.storedPath == ".brahma/artifacts/\(folder)", !folder.isEmpty, !folder.hasPrefix("."), !entry.isEmpty,
+        let entry = PathBytes.components(a.entryFile, omittingEmpty: false)
+        guard PathBytes.equal(a.storedPath, ".brahma/artifacts/\(folder)"), !folder.isEmpty, !folder.hasPrefix("."), !entry.isEmpty,
               entry.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
         return folder
     }

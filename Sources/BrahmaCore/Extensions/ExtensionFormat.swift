@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 // The extension package format (Task 5a, skill-only): a valid Claude Code plugin folder whose `.claude-plugin/plugin.json`
 // holds exactly `name`, `version`, `description` and `author`, plus the optional `brahma.json` sidecar (5-lite subset) and
@@ -47,7 +48,7 @@ public enum ExtensionLimits {
 
     /// A path component a package may use: no control, hidden or bidi character, no separator, not `.` or `..`.
     public static func isSafeName(_ name: String) -> Bool {
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else { return false }
+        guard PathBytes.isValidName(name) else { return false }
         return !name.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F || isHiddenOrBidi($0) }
     }
 }
@@ -82,8 +83,8 @@ public struct ExtensionRef: Codable, Equatable, Hashable, Sendable {
 
     /// Parses `<publisher>/<id>` (the publisher may itself hold `/` and `:`; the id is the last component).
     public static func parse(_ text: String) -> ExtensionRef? {
-        guard let slash = text.lastIndex(of: "/") else { return nil }
-        let publisher = String(text[..<slash]), id = String(text[text.index(after: slash)...])
+        guard let split = PathBytes.splitAtLastSlash(text) else { return nil }
+        let publisher = split.head, id = split.tail
         guard !publisher.isEmpty, ExtensionId.isValid(id), ExtensionPublisher.isValid(publisher) else { return nil }
         return ExtensionRef(publisher: publisher, id: id)
     }
@@ -153,8 +154,11 @@ public struct ExtensionManifest: Equatable, Sendable {
     }
 
     /// The manifest of a package root; throws when it is missing or not the four keys.
-    public static func read(_ root: URL) throws -> ExtensionManifest {
-        guard let data = FileManager.default.contents(atPath: root.appending(path: path).path) else {
+    public static func read(_ root: URL) throws -> ExtensionManifest { try read(PackageRoot(root)) }
+
+    /// The manifest, read through the package's root descriptor (S15-R2 round 3).
+    static func read(_ package: PackageRoot) throws -> ExtensionManifest {
+        guard let data = try package.read(path) else {
             throw ExtensionError.message("no \(path)")
         }
         let p = parse(data)
@@ -249,7 +253,12 @@ public struct BrahmaSidecar: Codable, Equatable, Sendable {
     }
 
     public static func read(_ root: URL) -> (sidecar: BrahmaSidecar?, problems: [String])? {
-        guard let data = FileManager.default.contents(atPath: root.appending(path: path).path) else { return nil }
+        do { return read(try PackageRoot(root)) } catch { return nil }
+    }
+
+    /// The sidecar, read through the package's root descriptor (S15-R2 round 3); nil when it is missing or refused.
+    static func read(_ package: PackageRoot) -> (sidecar: BrahmaSidecar?, problems: [String])? {
+        guard let data = package.readIfPlain(path) else { return nil }
         return parse(data)
     }
 }
@@ -309,13 +318,17 @@ public struct ExtensionLock: Codable, Equatable, Sendable {
     /// A mode is recorded as `0755` when any execute bit is set, else `0644`: the read-only materialized copies (0555/0444)
     /// hash the same as the staged tree. Links and odd files are listed with `sha256` "-" so a tree holding one never
     /// hashes like a clean one.
-    public static func entries(root: URL) throws -> [FileEntry] {
+    public static func entries(root: URL) throws -> [FileEntry] { try entries(package: PackageRoot(root)) }
+
+    /// `entries`, every file read through the package's root descriptor (S15-R2 round 3): a file that is not this user's
+    /// with one link (an owner file hard-linked in) is refused, so its hash never lands in a lock.
+    static func entries(package: PackageRoot) throws -> [FileEntry] {
         var out: [FileEntry] = []
-        for file in try PackageWalk.files(root: root) {
+        for file in try package.files() {
             if file.relative == path { continue }
             switch file.kind {
             case .regular:
-                guard let data = FileManager.default.contents(atPath: file.url.path) else {
+                guard let data = try package.read(file.relative) else {
                     throw ExtensionError.message("cannot read \(file.relative)")
                 }
                 out.append(FileEntry(path: file.relative, mode: (file.mode & 0o111) != 0 ? "0755" : "0644", sha256: SHA256.hex(data)))
@@ -336,13 +349,21 @@ public struct ExtensionLock: Codable, Equatable, Sendable {
     }
 
     public static func generate(root: URL, id: String, version: String, lint: LintFacts) throws -> ExtensionLock {
-        let entries = try entries(root: root)
+        try generate(package: PackageRoot(root), id: id, version: version, lint: lint)
+    }
+
+    static func generate(package: PackageRoot, id: String, version: String, lint: LintFacts) throws -> ExtensionLock {
+        let entries = try entries(package: package)
         return ExtensionLock(id: id, version: version, treeSha256: treeHash(entries: entries), files: entries, lint: lint.lockSummary)
     }
 
     /// The decoded lock, or nil when the file is missing, malformed or holds any key the format does not define (strict).
     public static func read(root: URL) -> ExtensionLock? {
-        guard let data = FileManager.default.contents(atPath: root.appending(path: path).path) else { return nil }
+        do { return read(package: try PackageRoot(root)) } catch { return nil }
+    }
+
+    static func read(package: PackageRoot) -> ExtensionLock? {
+        guard let data = package.readIfPlain(path) else { return nil }
         return decode(data)
     }
 
@@ -364,15 +385,23 @@ public struct ExtensionLock: Codable, Equatable, Sendable {
     /// The canonical bytes (sorted keys, pretty, stable).
     public func canonical() -> Data { ExtensionJSON.encode(self) }
 
-    public func write(to root: URL) throws {
-        try canonical().write(to: root.appending(path: Self.path))
+    public func write(to root: URL) throws { try write(to: PackageRoot(root)) }
+
+    /// S15-R2 round 3: written through the package's root descriptor, to a fresh file renamed over `ext.lock.json` (a link
+    /// at that name is refused; one planted after that look is replaced, never written through).
+    func write(to package: PackageRoot) throws {
+        try package.replace(Self.path, with: canonical())
     }
 
     /// Whether the lock file at `root` is exactly the canonical serialization of what lint generates (byte for byte), apart from
     /// `lint.alwaysOnTokens`, which only Claude's own `details` run knows. A file with an unknown key, a reformatted file or a
     /// changed entry never matches.
     public static func verify(root: URL, generated: ExtensionLock) -> Bool {
-        guard let data = FileManager.default.contents(atPath: root.appending(path: path).path), let have = decode(data),
+        do { return verify(package: try PackageRoot(root), generated: generated) } catch { return false }
+    }
+
+    static func verify(package: PackageRoot, generated: ExtensionLock) -> Bool {
+        guard let data = package.readIfPlain(path), let have = decode(data),
               have.canonical() == data else { return false }
         var a = have, b = generated
         a.lint.alwaysOnTokens = 0; b.lint.alwaysOnTokens = 0
@@ -391,25 +420,101 @@ struct PackageFile: Equatable, Sendable {
     var nlink: Int
 }
 
-/// Walks a package root without following links (lstat on every entry), sorted by relative path, directories included.
-enum PackageWalk {
-    static func files(root: URL, includeDirectories: Bool = false) throws -> [PackageFile] {
+/// A package root opened ONCE (S15-R2 round 3, `EngineFiles.openAnchored`: `O_NOFOLLOW | O_DIRECTORY`; the parts above
+/// the root are the caller's choice) and the descriptor every walk, read, write and rename under it is relative to. Every
+/// directory on the way to a file is opened `openat(O_NOFOLLOW | O_DIRECTORY)` from that descriptor, the file `O_NOFOLLOW`,
+/// and a file is used only when its open descriptor passes every `copyIssue` (regular, one link, this user's, the name still
+/// its only link). The root is never re-resolved per file, so neither the root nor a directory under it swapped for a link
+/// after it was opened (or walked) is ever followed.
+public final class PackageRoot: @unchecked Sendable {
+    let dir: EngineFiles.OpenDirectory
+    public var url: URL { dir.shown }
+
+    /// Ruling S15-R5: a folder the owner named (ext try, ext lint in every mode, a folder or bare-skill import), opened by a
+    /// descriptor walk from `/` (`EngineFiles.openRealPath`): a link anywhere in the path but macOS's fixed system links
+    /// refuses ("give the real path").
+    public init(ownerPath url: URL) throws {
+        do { dir = try EngineFiles.openRealPath(url) } catch let error as UnsafeEngineFile {
+            throw ExtensionError.message("\(url.path) \(error.problem); refused")
+        }
+    }
+
+    /// A folder the engine made (staged, materialized): opened once, no link at the root (`EngineFiles.openAnchored`).
+    public init(_ url: URL) throws {
+        do { dir = try EngineFiles.openAnchored(url) } catch let error as UnsafeEngineFile {
+            throw ExtensionError.message("\(url.lastPathComponent) \(error.problem); refused")
+        }
+    }
+
+    /// The package's entries, sorted by relative path (directories too when `includeDirectories`), as `PackageWalk` walks them.
+    func files(includeDirectories: Bool = false) throws -> [PackageFile] {
         var out: [PackageFile] = []
-        try walk(root: root, relative: "", into: &out, includeDirectories: includeDirectories, depth: 0)
+        try PackageWalk.walk(dir, root: url, relative: "", into: &out, includeDirectories: includeDirectories, depth: 0)
         return out.sorted { $0.relative < $1.relative }
     }
 
-    private static func walk(root: URL, relative: String, into out: inout [PackageFile], includeDirectories: Bool, depth: Int) throws {
+    /// The regular file `relative` opened with `flags` and its `fstat`; nil when it does not exist. Throws `ExtensionError`
+    /// for a link on the way or at the name and for every `copyIssue`. The caller closes the descriptor.
+    func openFile(_ relative: String, flags: Int32) throws -> (fd: Int32, st: stat)? {
+        do { return try EngineFiles.openFile(in: dir, relative: relative, flags: flags) } catch let error as UnsafeEngineFile {
+            throw ExtensionError.message("\(relative) is not a plain file of this user (\(error.problem)); refused")
+        }
+    }
+
+    /// At most `limit` bytes of the regular file `relative` (more is refused); nil when it does not exist.
+    func read(_ relative: String, limit: Int = ExtensionLimits.maxBytes) throws -> Data? {
+        guard let (fd, _) = try openFile(relative, flags: O_RDONLY) else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw ExtensionError.message("\(relative) is larger than \(limit) bytes") }
+        return data
+    }
+
+    /// `read`, with a file that is missing or refused as nil (a caller that reports "cannot be read" itself).
+    func readIfPlain(_ relative: String, limit: Int = ExtensionLimits.maxBytes) -> Data? {
+        do { return try read(relative, limit: limit) } catch { return nil }
+    }
+
+    /// Whether anything (of any kind, never followed) is at `relative`.
+    public func exists(_ relative: String) -> Bool { EngineFiles.exists(in: dir, relative: relative) }
+
+    /// `data` as `relative`: a fresh file beside it renamed over it (a link at the name is refused, one planted later is
+    /// replaced, never followed).
+    func replace(_ relative: String, with data: Data, mode: mode_t = 0o644) throws {
+        do { try EngineFiles.replaceFile(in: dir, relative: relative, data: data, mode: mode) } catch let error as UnsafeEngineFile {
+            throw ExtensionError.message("cannot write \(relative) (\(error.problem))")
+        }
+    }
+
+    /// Renames `from` to `to` (which must not exist).
+    func rename(_ from: String, to: String) throws {
+        do { try EngineFiles.renameFile(in: dir, from: from, to: to) } catch let error as UnsafeEngineFile {
+            throw ExtensionError.message("cannot rename \(from) to \(to) (\(error.problem))")
+        }
+    }
+}
+
+/// Walks a package root without following links, sorted by relative path, directories included. S15-R2 round 3: from the
+/// root's descriptor, opened once (`PackageRoot`); every directory is entered with `openat(O_NOFOLLOW | O_DIRECTORY)`
+/// relative to its parent's descriptor (`EngineFiles.OpenDirectory.child`), listed through that descriptor, and each entry
+/// looked at with `fstatat(AT_SYMLINK_NOFOLLOW)`, so a directory swapped for a link while the package is walked is refused,
+/// never listed through. The listing only names entries: a caller reads a file through the same `PackageRoot`, never by
+/// the `url` it lists (which is for messages).
+enum PackageWalk {
+    static func files(root: URL, includeDirectories: Bool = false) throws -> [PackageFile] {
+        try PackageRoot(root).files(includeDirectories: includeDirectories)
+    }
+
+    static func walk(_ dir: EngineFiles.OpenDirectory, root: URL, relative: String, into out: inout [PackageFile],
+                     includeDirectories: Bool, depth: Int) throws {
         guard depth < 32 else { throw ExtensionError.message("the package nests deeper than 32 directories") }
-        let dir = relative.isEmpty ? root : root.appending(path: relative)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else {
-            throw ExtensionError.message("cannot list \(relative.isEmpty ? "the package" : relative)")
+        let names: [String]
+        do { names = try dir.names() } catch {
+            throw ExtensionError.message("cannot list \(relative.isEmpty ? "the package" : relative) (\(error))")
         }
         for name in names.sorted() {
             let rel = relative.isEmpty ? name : relative + "/" + name
-            let url = root.appending(path: rel)
-            var st = stat()
-            guard lstat(url.path, &st) == 0 else { throw ExtensionError.message("cannot stat \(rel)") }
+            guard let st = dir.status(of: name) else { throw ExtensionError.message("cannot stat \(rel)") }
             let kind: PackageFile.Kind
             switch st.st_mode & S_IFMT {
             case S_IFREG: kind = .regular
@@ -417,10 +522,15 @@ enum PackageWalk {
             case S_IFLNK: kind = .link
             default: kind = .other
             }
-            let file = PackageFile(relative: rel, url: url, kind: kind, mode: st.st_mode, size: Int64(st.st_size), nlink: Int(st.st_nlink))
+            let file = PackageFile(relative: rel, url: root.appending(path: rel), kind: kind, mode: st.st_mode,
+                                   size: Int64(st.st_size), nlink: Int(st.st_nlink))
             if kind == .directory {
                 if includeDirectories { out.append(file) }
-                try walk(root: root, relative: rel, into: &out, includeDirectories: includeDirectories, depth: depth + 1)
+                let child: EngineFiles.OpenDirectory
+                do { child = try dir.child(name) } catch let error as UnsafeEngineFile {
+                    throw ExtensionError.message("\(rel) \(error.problem); refused")
+                }
+                try walk(child, root: root, relative: rel, into: &out, includeDirectories: includeDirectories, depth: depth + 1)
             } else {
                 out.append(file)
             }

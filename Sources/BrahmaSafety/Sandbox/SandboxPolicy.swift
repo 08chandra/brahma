@@ -173,13 +173,13 @@ enum SandboxPolicyCheck {
         let confined = (policy.confined?.all ?? []).map(\.path)
         for path in policy.writable + policy.readable + policy.denyRead + policy.hiddenReads + baselinePaths + confined {
             if SandboxPath.isUnsafe(path) { throw SandboxError.unsafePathCharacter(path) }
-            if !path.hasPrefix("/") { throw SandboxError.invalidPath(path) }
+            if !PathBytes.isAbsolute(path) { throw SandboxError.invalidPath(path) }
         }
         // B19: a read deny is rendered as validated, never resolved, so it must already be the resolved path (a deny spelled
         // through a link would miss what it names); it never coexists with a confinement (a deny-default profile).
         // C5b-8: a hidden read likewise (rendered as validated).
         for path in policy.denyRead + policy.hiddenReads {
-            if SandboxPath.resolve(path) != path || path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) {
+            if SandboxPath.resolve(path) != path || PathBytes.hasDotPart(path) {
                 throw SandboxError.linkedPath(path)
             }
         }
@@ -204,7 +204,7 @@ enum SandboxPolicyCheck {
         // spelling and by device and inode (a firmlink spelling of a protected place is that place).
         let identities = (SandboxPath.IdentityRoots(baseline.protected), SandboxPath.IdentityRoots(roots))
         for path in policy.writable + policy.readable {
-            if SandboxPath.resolve(path) != path || path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) {
+            if SandboxPath.resolve(path) != path || PathBytes.hasDotPart(path) {
                 throw SandboxError.linkedPath(path)
             }
             try SandboxPath.checkAllowed(URL(fileURLWithPath: path), protected: baseline.protected, deniedRoots: roots, byIdentity: identities)

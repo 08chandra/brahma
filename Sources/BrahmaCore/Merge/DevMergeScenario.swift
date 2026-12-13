@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// `brahma dev merge-scenario <company>` (Plan 4a Task 10; BRAHMA_DEV=1 only): populates a demo company's merge queue through
 /// the real tools and the real queue, so the Merge queue panel and an item's MERGE section have something to show:
@@ -50,7 +51,7 @@ public enum DevMergeScenario {
         guard company.mainCommit != nil else { throw WorkError.invalid("main has no engine-accepted commit yet (brahma main accept)") }
         guard company.status == .running else { throw WorkError.invalid("\(company.name) is paused; the queue merges nothing") }
         let relative = PathOverlap.normalized(file)
-        guard relative != PathOverlap.wholeRepo, !relative.hasPrefix("../"), !relative.hasPrefix(".brahma") else {
+        guard relative != PathOverlap.wholeRepo, !PathBytes.hasPrefix(relative, "../"), !relative.hasPrefix(".brahma") else {
             throw WorkError.invalid("--file must name a file inside the workspace")
         }
         _ = try store.reloadRedactorIfNeeded(vault: vault, logFailures: false)
@@ -192,7 +193,7 @@ public enum DevMergeScenario {
     }
 
     private static func call(_ tools: CompanyTools, _ name: String, _ arguments: [String: JSONValue]) throws -> String {
-        do { return try tools.call(name: name, arguments: arguments) }
+        do { return try tools.call(name: name, arguments: arguments).text }
         catch let e as ToolError { throw WorkError.invalid("\(name): \(e.message)") }
     }
 }

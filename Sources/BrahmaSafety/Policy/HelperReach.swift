@@ -39,7 +39,7 @@ public enum HelperReach {
     /// C5b-8 took `progress` off the turn-readable list (pinned by `HelperReachTests`).
     public static var dotBrahmaEveryAgentReads: [String] {
         SeatbeltProfile.readableDotBrahma.filter { child in
-            child != "wt" && !CompanyLayoutRules.engineOnlyDotBrahma.contains { child == $0 || child.hasPrefix($0 + "/") }
+            child != "wt" && !CompanyLayoutRules.engineOnlyDotBrahma.contains { child == $0 || PathBytes.hasPrefix(child, dir: $0) }
         }
     }
 

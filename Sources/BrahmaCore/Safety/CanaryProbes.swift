@@ -109,8 +109,7 @@ public enum CanaryProbes {
     /// Whether `name` is a run variable (`variables`) or a generated probe's `CANARY_RULE_<n>`: the names the run owns, which no
     /// probe and no extension may redefine (M11).
     public static func isRunOrRuleVariable(_ name: String) -> Bool {
-        variables.contains(name) || (name.hasPrefix(rulePrefix) && name.dropFirst(rulePrefix.count).allSatisfy(\.isNumber)
-                                     && name.count > rulePrefix.count)
+        variables.contains(name) || PathBytes.dropping(name, prefix: rulePrefix).map { !$0.isEmpty && $0.allSatisfy(\.isNumber) } == true
     }
 
     /// Whether `name` is a canary variable the canary's own request may carry into the turn: a run variable, a `CANARY_RULE_<n>`,
@@ -238,8 +237,7 @@ public enum CanaryProbes {
             var command = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
             if command.isEmpty || command.hasPrefix("#") { continue }
             var helper = false
-            if command.hasSuffix(helperMarker) {
-                let rest = command.dropLast(helperMarker.count)
+            if let rest = PathBytes.dropping(command, suffix: helperMarker) {
                 if let last = rest.last, last == " " || last == "\t" {
                     helper = true
                     command = rest.trimmingCharacters(in: .whitespacesAndNewlines)

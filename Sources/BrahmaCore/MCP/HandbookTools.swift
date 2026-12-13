@@ -38,18 +38,21 @@ extension CompanyTools {
     }
 
     /// Runs a handbook tool, or returns nil when `name` is not one.
-    func dispatchHandbook(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchHandbook(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         switch name {
-        case "search_kb": return store.redactor.apply(try searchKB(args))
-        case "kb_read": return store.redactor.apply(try kbRead(args))
-        case "kb_write": return store.redactor.apply(try kbWrite(args))
+        case "kb_write": return try kbWrite(args).redacted(by: store.redactor)
         default: return nil
         }
     }
 
+    /// Plan S Task S14a: the relaying handbook tools, typed; the redactor still gates the rendered text last.
+    func dispatchHandbookRelaying(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput {
+        (name == "kb_read" ? try kbRead(args) : try searchKB(args)).redacted(by: store.redactor)
+    }
+
     // MARK: search_kb
 
-    private func searchKB(_ args: [String: JSONValue]) throws -> String {
+    private func searchKB(_ args: [String: JSONValue]) throws -> ToolOutput {
         let query = try rawString(args, "query") ?? ""
         var limit = MemoryPolicy.defaultHits
         if let v = args["limit"], v != .null {
@@ -58,86 +61,98 @@ extension CompanyTools {
         }
         // C4a fix round 4 (R4-2): matched, ranked and counted on the vault-blanked shadow; every field shown as its gated final
         // display string; a snippet only from a section holding no stored value; the query never echoed (`renderSearch`).
-        guard MemoryQuery.expression(query) != nil else { return "Search needs at least one word." }
+        guard MemoryQuery.expression(query) != nil else { return PromptBuilder.literal("Search needs at least one word.") }
         let gate = try memorySearchGate()
         let now = Store.now()
         let hits = try MemoryIndex(store: store).search(companyId: companyId, scope: .agent(agentId), query: query, sources: [.kb],
                                                         limit: limit, now: now, text: .visible(gate))
-        var shown: [(lines: [String], read: Int64?)] = []
+        // Plan S Task S14a: engine text and gated fields; each line checked by the gate as rendered.
+        var shown: [(lines: [FieldLine], read: Int64?)] = []
         for hit in hits {
             guard let ref = gate.final(hit.ref, max: 200) else { continue }
             let n = shown.count + 1
+            let from = Provenance.author(hit.authorId)
             if hit.tainted {
-                let line = "\(n). \(ref) (untrusted) — read it with kb_read; that marks this session as having read outside content"
-                if !gate.holdsSecret(line) { shown.append(([line], nil)) }
+                let line: FieldLine = "\(n). \(shown: ref, from: from, taint: .clean) (untrusted) — read it with kb_read; that marks this session as having read outside content"
+                if !gate.holdsSecret(line.renderedText) { shown.append(([line], nil)) }
                 continue
             }
-            let line = "\(n). \(ref) — \(gate.final(hit.title, max: MemoryPolicy.maxTitleChars) ?? ref)"
-            guard !gate.holdsSecret(line) else { continue }
+            let line: FieldLine = "\(n). \(shown: ref, from: from, taint: .clean) — \(shown: gate.final(hit.title, max: MemoryPolicy.maxTitleChars) ?? ref, from: from, taint: .clean)"
+            guard !gate.holdsSecret(line.renderedText) else { continue }
             var lines = [line]
             if hit.level == .full, let body = try memoryDocBody(hit.docId),
-               let snippet = gate.snippet(body, around: query, max: MemoryPolicy.snippetChars), !gate.holdsSecret("    | " + snippet) {
-                lines.append("    | " + snippet)
+               let snippet = gate.snippet(body, around: query, max: MemoryPolicy.snippetChars) {
+                let snippetLine: FieldLine = "    | \(shown: snippet, from: from, taint: .clean)"
+                if !gate.holdsSecret(snippetLine.renderedText) { lines.append(snippetLine) }
             }
             shown.append((lines, lines.count > 1 ? hit.docId : nil))
         }
-        guard !shown.isEmpty else { return "No results you can read in the handbook." }
-        var lines = ["\(shown.count) result(s) in the handbook (only what you can read):"]
-        lines += shown.flatMap(\.lines)
-        lines.append("Open one with kb_read.")
+        guard !shown.isEmpty else { return PromptBuilder.literal("No results you can read in the handbook.") }
+        var b = PromptBuilder()
+        b.fields("\(shown.count) result(s) in the handbook (only what you can read):")
+        b.fields(shown.flatMap(\.lines))
+        b.line("Open one with kb_read.")
         try store.recordRead(companyId: companyId, docIds: shown.compactMap(\.read), agentId: agentId, turnId: try runningTurnId(),
                              via: .search, now: now)
-        return lines.joined(separator: "\n")
+        return b.build()
     }
 
     // MARK: kb_read
 
     /// What `kb_read` answers for a path that names no page the agent can read (fixed text: the path is never echoed).
-    static let kbReadNotFound = "No handbook page you can read at that path. Try search_kb."
+    static let kbReadNotFound = PromptBuilder.literal(kbReadNotFoundTrusted).text
+    static let kbReadNotFoundTrusted: Trusted = "No handbook page you can read at that path. Try search_kb."
 
-    private func kbRead(_ args: [String: JSONValue]) throws -> String {
+    private func kbRead(_ args: [String: JSONValue]) throws -> ToolOutput {
         let rawPath = try string(args, "path")
         let section = try optionalString(args, "section")
         let revision = try positiveInteger(args, "revision")
         guard let view = try store.kbRead(companyId: companyId, reader: .agent(agentId), path: rawPath, section: section,
                                           revision: revision) else {
             // Final wave B1 item 9: the agent's path is never echoed (through the redactor it would confirm a guessed value).
-            return Self.kbReadNotFound
+            return PromptBuilder.literal(Self.kbReadNotFoundTrusted)
         }
         let page = view.page
         let labels = try MemoryLabels(store: store, companyId: companyId)
         let source = "kb:\(page.path)@\(view.revision)"
-        var header = "kb:\(page.path) · rev \(view.revision) · \(page.status.rawValue) · owner \(labels.author(page.ownerId)) · updated \(labels.date(view.revisionDate))"
+        // Plan S Task S14a: the page path is its writer's text; the page text is quoted, or an untrusted block when tainted.
+        let from = Provenance.author(page.ownerId)
+        let path = Untrusted(page.path, from: from, taint: .clean)
+        let pathField = { (u: Untrusted) -> FieldLine in "\(u, max: Int.max, whenTainted: .frame, style: FieldStyle(trim: false))" }
+        var header: FieldLine = "kb:" + pathField(path) + " · rev \(view.revision) · \(engine: page.status.rawValue) · owner \(engine: labels.author(page.ownerId)) · updated \(engine: labels.date(view.revisionDate))"
         if view.tainted { header += " · untrusted" }
         // The bound applies to what the agent receives: at most `readLines` quoted lines, and the whole reply (header,
         // quoted block and trailer) at most `readBytes` bytes.
-        let truncationNote = "… (truncated; read one section with section)"
-        let trailer = ["Backlinks: " + (view.backlinks.isEmpty ? "none" : view.backlinks.map { "kb:\($0)" }.joined(separator: ", ")),
-                       "To edit: kb_write with base_revision: \(page.revision)."]
+        let truncationNote: Trusted = "… (truncated; read one section with section)"
+        var backlinks: FieldLine = "Backlinks: "
+        if view.backlinks.isEmpty { backlinks += "none" }
+        for (k, link) in view.backlinks.enumerated() {
+            backlinks += (k == 0 ? FieldLine("kb:") : FieldLine(", kb:")) + pathField(Untrusted(link, from: .engine, taint: .clean))
+        }
+        let trailer: [FieldLine] = [backlinks, "To edit: kb_write with base_revision: \(page.revision)."]
         let textLines = view.text.split(separator: "\n", omittingEmptySubsequences: false)
         var truncated = textLines.count > MemoryPolicy.readLines
         let shown = textLines.prefix(MemoryPolicy.readLines).joined(separator: "\n")
-        var block: String
+        var block = PromptBuilder()
         if view.tainted {
             // Taint first: the text is shown only once this session is marked as having read it (a failed mark refuses).
             try relayTaint(source)
-            block = UntrustedBlock.render(source: "\(source) (\(view.taintReason ?? "outside content"))", text: shown,
-                                          maxLines: MemoryPolicy.readLines)
+            let reason = view.taintReason ?? "outside content"
+            block.untrustedBlock(sourceLine: "kb:" + pathField(path) + "@\(view.revision) (\(engine: reason))",
+                                 Untrusted(shown, from: from, taint: .tainted(reason: reason)), maxLines: MemoryPolicy.readLines)
         } else {
-            block = shown.split(separator: "\n", omittingEmptySubsequences: false).map { line in
-                "    | " + String(String.UnicodeScalarView(line.unicodeScalars.map {
-                    CharacterSet.controlCharacters.contains($0) && $0 != "\t" ? " " : $0
-                }))
-            }.joined(separator: "\n")
+            block.quoteLines(Untrusted(shown, from: from, taint: .clean), whenTainted: .frame)
         }
         // Room for the header, the trailer and the truncation note, each on its own line.
-        let budget = MemoryPolicy.readBytes - ([header, truncationNote] + trailer).joined(separator: "\n").utf8.count - 1
-        let cut = Self.cutToBytes(block, max(budget, 0))
-        block = cut.text
+        let fixed = ([header.renderedText, PromptBuilder.literal(truncationNote).text] + trailer.map(\.renderedText)).joined(separator: "\n")
+        let budget = MemoryPolicy.readBytes - fixed.utf8.count - 1
+        let cut = block.build().cut(toBytes: max(budget, 0))
         truncated = truncated || cut.truncated
-        var lines = [header, block]
-        if truncated { lines.append(truncationNote) }
-        lines += trailer
+        var b = PromptBuilder()
+        b.fields(header)
+        b.includeLine(cut.prompt)
+        if truncated { b.line(truncationNote) }
+        b.fields(trailer)
 
         let sourceIds = view.slugs.map { "\(page.id)#\($0)" }
         if !sourceIds.isEmpty {
@@ -150,7 +165,7 @@ extension CompanyTools {
             try store.recordRead(companyId: companyId, docIds: docIds, agentId: agentId, turnId: try runningTurnId(),
                                  via: .kbRead, now: Store.now())
         }
-        return lines.joined(separator: "\n")
+        return b.build()
     }
 
     /// `text` cut to at most `bytes` UTF-8 bytes, on a character boundary.
@@ -169,7 +184,7 @@ extension CompanyTools {
 
     // MARK: kb_write
 
-    private func kbWrite(_ args: [String: JSONValue]) throws -> String {
+    private func kbWrite(_ args: [String: JSONValue]) throws -> ToolOutput {
         let path = try string(args, "path")
         guard let body = try rawString(args, "body") else { throw ToolError(message: "missing required argument: body") }
         // An unknown key stays unresolvable, so the store answers in its own order (a page the agent cannot read first).
@@ -202,18 +217,18 @@ extension CompanyTools {
                                        section: try optionalString(args, "section"), title: try optionalString(args, "title"),
                                        itemId: itemId, baseRevision: base, summary: try optionalString(args, "summary"),
                                        sources: sources, status: status, release: release, knownValues: known, paths: paths)
-        let saved = "Saved kb:\(result.page.path) rev \(result.revision)."
+        let saved: FieldLine = "Saved kb:\(echo(result.page.path)) rev \(result.revision)."
         guard !release, let lease = try store.kbLeaseDescription(companyId: companyId, pageId: result.page.id) else {
-            return saved + " Lease released."
+            return out(saved + " Lease released.")
         }
-        return saved + " You hold its edit lease for \(lease.itemKey) until \(lease.until); pass release: true when done."
+        return out(saved + " You hold its edit lease for \(engine: lease.itemKey) until \(engine: lease.until); pass release: true when done.")
     }
 
     /// An optional whole number of at least 1 (absent or null: nil).
     private func positiveInteger(_ args: [String: JSONValue], _ key: String) throws -> Int? {
         guard let v = args[key], v != .null else { return nil }
         guard let n = v.numberValue, n.isFinite, n.rounded() == n, n >= 1, let i = Int(exactly: n) else {
-            throw ToolError(message: "argument \(key) must be a whole number of at least 1")
+            throw ToolError(message: "argument \(engine: key) must be a whole number of at least 1")
         }
         return i
     }

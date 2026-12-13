@@ -45,29 +45,32 @@ struct ExtLint: AsyncParsableCommand {
 
     func run() async throws {
         let source = URL(fileURLWithPath: path ?? FileManager.default.currentDirectoryPath, isDirectory: true)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir), isDir.boolValue else { throw fail("\(source.path) is not a directory") }
         let paths = BrahmaPaths.fromEnvironment()
+        // S15-R2 round 3: the folder is opened ONCE (no link at it) and every read, write and rename of `--fix`/`--lock` and
+        // the staged copy go through that one descriptor, never through the path again.
+        // Ruling S15-R5: the owner's path walked by descriptor from `/` (every mode); a link on the way refuses.
+        let package: PackageRoot
+        do { package = try PackageRoot(ownerPath: source) } catch let e as ExtensionError { throw fail(e.message) }
         if lock || fix {
             // Nothing is written into a folder that holds a link (I5): the walk's EXT006 issues refuse both.
-            let links = ExtensionValidator.validate(staged: source).issues.filter { $0.code == LintCode.linkRefused.rawValue }
+            let links = ExtensionValidator.validate(package: package).issues.filter { $0.code == LintCode.linkRefused.rawValue }
             if !links.isEmpty {
                 for i in links { FileHandle.standardError.write(Data("\(safe("ERROR  \(i.code)  \(i.path)  \(i.message)"))\n".utf8)) }
                 throw fail("refusing to write into a folder that holds a link; remove it first")
             }
         }
         if lock {
-            do { try ExtensionValidator.writeLock(root: source) } catch let e as ExtensionError { throw fail(e.message) }
+            do { try ExtensionValidator.writeLock(package: package) } catch let e as ExtensionError { throw fail(e.message) }
             print("wrote \(safe(source.appending(path: ExtensionLock.path).path))")
             return
         }
         if fix {
             // Fixes apply to the folder itself; the lock is written last from the fixed tree.
-            let before = ExtensionValidator.validate(staged: source)
+            let before = ExtensionValidator.validate(package: package)
             let done: [String]
-            do { done = try ExtensionValidator.fix(staged: source, result: before) } catch let e as ExtensionError { throw fail(e.message) }
-            if !ExtensionValidator.validate(staged: source).errors.isEmpty || !FileManager.default.fileExists(atPath: source.appending(path: ExtensionLock.path).path) {
-                try? ExtensionValidator.writeLock(root: source)
+            do { done = try ExtensionValidator.fix(package: package, result: before) } catch let e as ExtensionError { throw fail(e.message) }
+            if !ExtensionValidator.validate(package: package).errors.isEmpty || !package.exists(ExtensionLock.path) {
+                try? ExtensionValidator.writeLock(package: package)
             }
             for d in done { FileHandle.standardError.write(Data("fixed: \(safe(d))\n".utf8)) }
         }
@@ -78,7 +81,7 @@ struct ExtLint: AsyncParsableCommand {
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
         let staged = scratch.appending(path: "staged", directoryHint: .isDirectory)
-        do { try ExtensionImporter.copyTree(from: source, to: staged) } catch let e as ExtensionError { throw fail(e.message) }
+        do { try ExtensionImporter.copyTree(from: package, to: staged) } catch let e as ExtensionError { throw fail(e.message) }
         var result = ExtensionValidator.validate(staged: staged)
         // I1: Claude's own checks run only on a package the validator passed. S-c1: the store is opened first, which installs
         // the tools with every company workspace and the data home as forbidden roots, so a claude planted there is never

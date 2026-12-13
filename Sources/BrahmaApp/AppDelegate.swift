@@ -82,7 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Picks the owner-key store, then opens the database like the CLI's `openStore()`. A refused store choice is a
     /// startup error, never a silent fallback to another store.
     private static func makeBoot() -> Result<Booted, BootError> {
-        let paths = BrahmaPaths.fromEnvironment()
+        // Ruling S15-R6: the owner's workspaces root canonical, as the engine reads its config at start.
+        let paths = BrahmaPaths.fromEnvironment().ownerCanonical()
         let selection: PlatformOwnerKeyStore.Selection
         do { selection = try PlatformOwnerKeyStore.resolve(paths: paths) } catch {
             return .failure(BootError(path: paths.home.path, message: "\(error)"))

@@ -242,7 +242,7 @@ public enum AutoPages {
                 let text: String = row["text"], agentId: String? = row["agentId"], createdAt: Date = row["createdAt"]
                 // `Recorded: <kind> by @<handle>: <title>` (engine-built head); anything else is shown whole.
                 var head = agentId.flatMap { handles[$0] }
-                var shown = String(text.dropFirst(prefix.count))
+                var shown = PathBytes.dropping(text, prefix: prefix) ?? text
                 if let by = shown.range(of: " by @"), let colon = shown[by.upperBound...].range(of: ": ") {
                     head = head ?? String(shown[by.upperBound..<colon.lowerBound])
                     shown = String(shown[colon.upperBound...])
