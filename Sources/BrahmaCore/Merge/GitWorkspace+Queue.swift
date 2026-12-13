@@ -140,6 +140,7 @@ extension GitWorkspace {
                 throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
             }
             if onMain {
+                try requireCompanyRoot(command: "reset the root checkout")
                 try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", recorded])
                 try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
             }
@@ -163,6 +164,7 @@ extension GitWorkspace {
         }
         guard try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true).status == 0 else { return false }
         if onMain {
+            try requireCompanyRoot(command: "reset the root checkout")
             try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
             try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
         }
@@ -247,6 +249,7 @@ extension GitWorkspace {
             if try !Self.isAncestor(git, base, of: verified) {
                 try MergeInfrastructureError.wrapping { try assertEngineState() }
                 // `checkoutDetached`: the engine repository's working tree is made to be the commit, nothing left over.
+                try MergeInfrastructureError.wrapping { try requireEngineMergeTree(command: "check out the merge tree") }
                 try git.run(["checkout", "--quiet", "--force", "--no-recurse-submodules", "--detach", verified])
                 try git.run(["clean", "-ffdx", "--quiet"])
                 rebaseProbe?(.before)

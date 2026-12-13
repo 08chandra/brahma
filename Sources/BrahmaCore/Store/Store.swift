@@ -1,6 +1,15 @@
 import Foundation
 import GRDB
 
+/// `Store.createCompany` found a folder (not empty) where the new company's workspace would go: it is never adopted.
+public struct WorkspaceFolderExists: Error, Equatable, CustomStringConvertible {
+    public var path: String
+    public var description: String {
+        "the workspace folder \(Store.flat(path, max: 300)) already exists and is not empty; Brahma will not adopt it as a company "
+            + "workspace: move it away, pick another company name, or set BRAHMA_WORKSPACES to a folder of its own"
+    }
+}
+
 public enum StoreError: Error, Equatable {
     case duplicateName
     case notFound
@@ -224,7 +233,7 @@ public final class Store: Sendable {
                               packVersion: Int? = nil, importing staged: RepoImport.Staged? = nil) throws -> Company {
         guard let pack = catalog.pack(packId) else { throw OrgError.unknownPack }
         // Plan S step 0: a workspaces folder that is (in, or holds) a source tree Brahma does not manage is refused, not created.
-        try SourceTreeGuard.validateWorkspacesRoot(workspacesRoot, managed: try companies().map(\.workspacePath))
+        try SourceTreeGuard.validateWorkspacesRoot(workspacesRoot)
         let base = Store.slug(for: name).isEmpty ? "company" : Store.slug(for: name)
         let createdAt = Store.now()
         return try writer.write { db in
@@ -255,6 +264,15 @@ public final class Store: Sendable {
                 try FileManager.default.createDirectory(at: workspacesRoot, withIntermediateDirectories: true)
                 try FileManager.default.moveItem(at: staged.directory, to: dir)
             } else {
+                // Fix round 1 (Plan S step 0): a folder already there with something in it is never adopted as a workspace
+                // (it may be a checkout the owner keeps beside the companies; the engine would reset and clean it). The one
+                // exception is a repository Brahma made itself (`SourceTree.isBrahmaManaged`: its exclude lists `.brahma/`),
+                // the workspace of a company whose row is gone (a fresh database over the same folder), which is taken back.
+                if existed, !SourceTree.isBrahmaManaged(dir.path) {
+                    let entries: [String]
+                    do { entries = try SandboxPath.entries(dir.path) } catch { entries = [".unreadable"] }
+                    if !entries.isEmpty || SandboxPath.kind(dir.path) != .directory { throw WorkspaceFolderExists(path: dir.path) }
+                }
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             }
             do {

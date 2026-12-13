@@ -252,6 +252,8 @@ public final class AppModel {
     public func reopenStore() async {
         let (path, backupsDir, catalog) = (paths.database.path, paths.backupsDir, store.catalog)
         do {
+            // Plan S step 0 fix round 1: a restored database is never reopened over a source tree.
+            try SourceTreeGuard.check(paths: paths)
             let reopened = try await Task.detached { try Store(path: path, catalog: catalog, backupsDir: backupsDir) }.value
             store = reopened
             // Anything built or installed over the closed store while it was away is dropped; the next ensure builds a

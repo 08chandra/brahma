@@ -208,8 +208,7 @@ public enum RepoImport {
     static func stage(_ src: RepoSource, paths: BrahmaPaths, limits: Limits = .standard, caFile: URL?,
                       baseEnvironment: [String: String]? = nil) throws -> Staged {
         // Plan S step 0: never staged into (or created inside) a source tree.
-        if let why = SourceTreeGuard.refusal(root: paths.workspaces, what: "the workspaces folder", variable: "BRAHMA_WORKSPACES",
-                                             managed: [], children: false) {
+        if let why = SourceTreeGuard.refusal(root: paths.workspaces, what: "the workspaces folder", variable: "BRAHMA_WORKSPACES") {
             throw RepoImportError(message: why)
         }
         let area = paths.workspaces.appending(path: stagingDirName, directoryHint: .isDirectory)

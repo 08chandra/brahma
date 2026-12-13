@@ -1446,6 +1446,7 @@ public struct GitWorkspace: Sendable {
         }
         // The engine repository's config and attributes are written again before anything there touches a tree.
         try MergeInfrastructureError.wrapping { try assertEngineState() }
+        try MergeInfrastructureError.wrapping { try requireEngineMergeTree(command: "check out the merge tree") }
         try git.run(["checkout", "--quiet", "--force", "--no-recurse-submodules", "--detach", verified])
         try git.run(["clean", "-ffdx", "--quiet"])
         rebaseProbe?(.before)
@@ -1936,6 +1937,7 @@ public struct GitWorkspace: Sendable {
                 let stat = try main.run(["diff", "--stat", "--no-color", expectedMain, commit], maxOutput: 1 << 16).text
                 found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat)
             }
+            try requireCompanyRoot(command: "reset the root checkout")
             try main.run(["reset", "--hard", "--quiet", expectedMain])
             try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
             return found
@@ -2753,6 +2755,7 @@ public struct GitWorkspace: Sendable {
     public func resetHard(in dir: URL, to commit: String) throws {
         try Self.validCommit(commit)
         let (git, key) = try resolve(dir)
+        try requireCompanyRoot(command: "reset a checkout")
         guard let key else {
             try git.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
             try git.run(["clean", "-fdq"])

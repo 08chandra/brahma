@@ -94,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .failure(BootError(path: paths.home.path, message: "\(error)"))
         }
         // Plan S step 0: the data home is never a source tree; refused before anything is created.
-        if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME", managed: []) {
+        if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") {
             return .failure(BootError(path: paths.home.path, message: why))
         }
         do {

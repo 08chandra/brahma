@@ -51,6 +51,14 @@ struct Doctor: AsyncParsableCommand {
         }
         let helper = BrahmaCore.Doctor.helperItem(helperVerdict)
         print("\(helper.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(helper.name)  \(safe(helper.detail))")
+        // Plan S step 0 fix round 1: checkouts below the workspaces folder that no company uses (warn-only; never touched).
+        do {
+            for warning in SourceTreeGuard.warnings(workspaces: paths.workspaces, managed: try store.companies().map(\.workspacePath)) {
+                print("WARN  workspaces  \(safe(warning))")
+            }
+        } catch {
+            print("WARN  workspaces  the company list could not be read (\(safe("\(error)")))")
+        }
         // B16/B17: the tested claude build (the newest canary pass) against the installed one; warn-only.
         let build = BrahmaCore.Doctor.claudeBuildItem(store: store, claudePath: claude, installedVersion: report.cliVersion)
         print("\(build.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(build.name)  \(safe(build.detail))")

@@ -21,7 +21,7 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
     // The secret store is chosen before anything else: a refused choice fails the command, never falls back.
     do { try PlatformSecretVault.refuseMemory(try PlatformSecretVault.resolve(paths: paths)) } catch { throw fail("\(error)") }
     // Plan S step 0: the data home and the workspaces folder are never a source tree; refused before anything is created.
-    if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME", managed: []) { throw fail(why) }
+    if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") { throw fail(why) }
     try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
     let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
     let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir)

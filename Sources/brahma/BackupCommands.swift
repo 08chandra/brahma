@@ -124,6 +124,7 @@ struct BackupGroup: ParsableCommand {
         func run() throws {
             try requireOwnerShell()
             let paths = BrahmaPaths.fromEnvironment()
+            do { try SourceTreeGuard.check(paths: paths) } catch { throw fail("\(error)") }
             printSnapshots(BackupService(paths: paths).list())
         }
     }
@@ -175,6 +176,8 @@ struct RestoreCommand: ParsableCommand {
     func run() throws {
         try requireOwnerShell()
         let paths = BrahmaPaths.fromEnvironment()
+        // Plan S step 0 fix round 1: nothing is restored into a source tree.
+        do { try SourceTreeGuard.check(paths: paths) } catch { throw fail("\(error)") }
         let service = BackupService(paths: paths)
         if list { printSnapshots(service.list()); return }
         let snapshot: URL

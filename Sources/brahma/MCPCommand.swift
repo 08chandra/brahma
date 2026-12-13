@@ -52,6 +52,11 @@ struct MCP: ParsableCommand {
             FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
             throw ExitCode.failure
         }
+        // Plan S step 0 fix round 1: no server over a workspaces folder or data home that is a source tree.
+        do { try SourceTreeGuard.check(paths: BrahmaPaths.fromEnvironment()) } catch {
+            FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
+            throw ExitCode.failure
+        }
         let store = try Store(path: db, catalog: catalog)
         // Plan C Task C4c: the concierge's server. Its process runs as `BRAHMA_AGENT_ID=concierge` (so no owner command runs from
         // it), its token must name the live run of exactly this request in this company, and it serves only the concierge's

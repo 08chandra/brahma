@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// Why a recursive removal was refused (Plan S step 0).
 public struct BoundedRemovalError: Error, Equatable, CustomStringConvertible {
@@ -9,29 +14,50 @@ public struct BoundedRemovalError: Error, Equatable, CustomStringConvertible {
 }
 
 /// Plan S step 0: a recursive removal names the root it must stay below. Refused (and nothing removed) when the root is not an
-/// absolute folder other than `/`, when the target is the root itself, not under it, or reached through `.`/`..` or an empty
-/// part, or when the root is (or lies in) a source tree (`SourceTreeGuard`, folder and ancestors). The removal itself is
-/// `EngineFiles.removeNoFollow`: by descriptor, nothing on the way followed.
+/// absolute folder other than `/`, when the target is the root itself, not under it (compared exactly: a case variant is not
+/// under it), or reached through `.`/`..` or an empty part, or when the root, opened and resolved through its descriptor, is a
+/// source tree (`SourceTree.removalRefusal`: a checkout Brahma does not manage, a `Package.swift`, or inside such a checkout).
+/// The removal itself is `EngineFiles.removeNoFollow` (by descriptor, nothing on the way followed), which checks a
+/// directory's root the same way again right before it removes it.
 public enum BoundedRemoval {
     public static func check(_ target: URL, strictlyUnder root: URL) throws {
         let rootPath = root.path, targetPath = target.path
         func refuse(_ why: String) -> BoundedRemovalError { BoundedRemovalError(path: targetPath, root: rootPath, reason: why) }
         guard rootPath.hasPrefix("/"), targetPath.hasPrefix("/") else { throw refuse("not an absolute path") }
-        let rootParts = rootPath.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
-        let targetParts = targetPath.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
-        func clean(_ parts: ArraySlice<Substring>) -> [Substring]? {
-            var out = Array(parts)
-            if out.last == "" { out.removeLast() }   // one trailing slash
-            return out.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) ? nil : out
+        // Split on the bytes, never on Characters: a "/" followed by a combining mark (U+0301) is one Character, so a Character
+        // split would hide a `..` part (`../\u{301}y`) or join two parts into one.
+        guard let r = Self.parts(rootPath), let t = Self.parts(targetPath) else {
+            throw refuse("an empty, `.` or `..` part, or a NUL byte")
         }
-        guard let r = clean(rootParts), let t = clean(targetParts) else { throw refuse("an empty, `.` or `..` part") }
         guard !r.isEmpty else { throw refuse("the root is /") }
         guard t.count > r.count, Array(t.prefix(r.count)) == r else {
             throw refuse(t == r ? "it is the root itself" : "it is not below the root")
         }
-        if let why = SourceTreeGuard.refusal(root: root, what: "the root", variable: "BRAHMA_WORKSPACES", managed: [], children: false) {
-            throw refuse(why)
+        // The root as it is now: opened (following the owner's own links to it), then judged by the path of that descriptor.
+        let fd = open(rootPath, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return }
+            throw refuse("the root cannot be opened")
         }
+        defer { close(fd) }
+        guard let real = EngineFiles.path(of: fd) else { throw refuse("the root's place cannot be read") }
+        guard real != "/" else { throw refuse("the root is /") }
+        if let why = SourceTree.removalRefusal(root: real) { throw refuse(why) }
+    }
+
+    /// The parts of an absolute path, split on the "/" byte: nil when a part is empty (one trailing slash aside), `.`, `..`, or
+    /// holds a NUL byte. A part never holds a "/" byte, by construction.
+    static func parts(_ path: String) -> [[UInt8]]? {
+        var bytes = Array(path.utf8)
+        guard bytes.first == UInt8(ascii: "/") else { return nil }
+        bytes.removeFirst()
+        if bytes.last == UInt8(ascii: "/") { bytes.removeLast() }   // one trailing slash
+        if bytes.isEmpty { return [] }
+        let out = bytes.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map(Array.init)
+        let dot = [UInt8(ascii: ".")], dotdot = [UInt8(ascii: "."), UInt8(ascii: ".")]
+        guard !out.contains(where: { $0.isEmpty || $0 == dot || $0 == dotdot || $0.contains(0) || $0.contains(UInt8(ascii: "/")) })
+        else { return nil }
+        return out
     }
 
     /// Checks, then removes `target` (a file, a link or a whole folder) by descriptor. Missing is fine.

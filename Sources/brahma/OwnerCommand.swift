@@ -24,6 +24,8 @@ struct OwnerGroup: ParsableCommand {
                 throw ExitCode.failure
             }
             let paths = BrahmaPaths.fromEnvironment()
+            // Plan S step 0 fix round 1: the owner key is never written into a source tree.
+            do { try SourceTreeGuard.check(paths: paths) } catch { throw fail("\(error)") }
             let store = try ownerKeyStore(for: paths)
             do {
                 try OwnerKey.initForCLI(paths: paths, store: store, rotate: rotate)

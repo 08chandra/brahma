@@ -347,7 +347,9 @@ func endToEndBinary() throws {
     let token = try w.store.issueTurnCredential(turnId: turn.id)
     let p = Process()
     p.executableURL = bin
-    p.environment = ["PATH": "/usr/bin:/bin", "BRAHMA_TURN_TOKEN": token]
+    // Plan S step 0: the server judges its workspaces folder (the default `~/Brahma` may be a source checkout here).
+    p.environment = ["PATH": "/usr/bin:/bin", "BRAHMA_TURN_TOKEN": token,
+                     "BRAHMA_WORKSPACES": URL(fileURLWithPath: w.company.workspacePath).deletingLastPathComponent().path]
     p.arguments = ["mcp", "--db", dbPath, "--company", w.company.id, "--agent", w.ceo.id]
     let inPipe = Pipe(), outPipe = Pipe()
     p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = FileHandle.nullDevice
@@ -375,7 +377,8 @@ private func binaryPosts(_ bin: URL, dbPath: String, _ w: MCPWorld, agent: Agent
                          posts: Int) throws -> [Bool] {
     let p = Process()
     p.executableURL = bin
-    p.environment = ["PATH": "/usr/bin:/bin", "BRAHMA_TURN_TOKEN": token].merging(extraEnv) { a, _ in a }
+    p.environment = ["PATH": "/usr/bin:/bin", "BRAHMA_TURN_TOKEN": token,
+                     "BRAHMA_WORKSPACES": URL(fileURLWithPath: w.company.workspacePath).deletingLastPathComponent().path].merging(extraEnv) { a, _ in a }
     p.arguments = ["mcp", "--db", dbPath, "--company", w.company.id, "--agent", (agent ?? w.ceo).id]
     let inPipe = Pipe(), outPipe = Pipe()
     p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = FileHandle.nullDevice

@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// Plan S step 0 (audit): every recursive removal names its root and stays strictly below it; anything else is refused and
 /// nothing is removed.
@@ -52,6 +53,50 @@ import Foundation
         _ = try tree(root.appending(path: "acme"))
         #expect(throws: BoundedRemovalError.self) { try BoundedRemoval.remove(root.appending(path: "acme"), strictlyUnder: root) }
         #expect(FileManager.default.fileExists(atPath: root.appending(path: "acme/a/b/f.txt").path))
+    }
+
+    /// Fix round 1: paths are split on bytes, not Characters. A "/" followed by a combining mark is one Character, which would
+    /// hide a `..` part (`../\u{301}y`) or turn `link/\u{301}y` into one part; both still refuse what they must.
+    @Test func combiningMarkAfterASlashHidesNothing() throws {
+        let dir = try tempDir()
+        let root = dir.appending(path: "root")
+        _ = try tree(root.appending(path: "victim"))
+        let outside = try tree(dir.appending(path: "outside"))
+        let escape = URL(fileURLWithPath: root.path + "/../\u{301}y")
+        #expect(throws: BoundedRemovalError.self) { try BoundedRemoval.check(escape, strictlyUnder: root) }
+        #expect(BoundedRemoval.parts(root.path + "/../\u{301}y") == nil)
+        let viaLink = root.appending(path: "link")
+        try FileManager.default.createSymbolicLink(at: viaLink, withDestinationURL: outside)
+        let throughLink = URL(fileURLWithPath: root.path + "/link/\u{301}y")
+        #expect(try #require(BoundedRemoval.parts(throughLink.path)).count == (try #require(BoundedRemoval.parts(root.path))).count + 2)
+        try? BoundedRemoval.remove(throughLink, strictlyUnder: root)
+        #expect(FileManager.default.fileExists(atPath: outside.appending(path: "a/b/f.txt").path))
+        #expect(BoundedRemoval.parts("/a/\u{0}b") == nil)
+        #expect(BoundedRemoval.parts("/a/./b") == nil)
+    }
+
+    /// Fix round 1: a target spelled with other case than its root is not below it (compared exactly; fail closed).
+    @Test func caseVariantTargetIsRefused() throws {
+        let dir = try tempDir()
+        let root = dir.appending(path: "root")
+        _ = try tree(root.appending(path: "victim"))
+        let variant = URL(fileURLWithPath: dir.path + "/ROOT/victim")
+        #expect(throws: BoundedRemovalError.self) { try BoundedRemoval.remove(variant, strictlyUnder: root) }
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "victim/a/b/f.txt").path))
+    }
+
+    /// Below a company's own repository (its exclude lists `.brahma/`) a removal goes; below a checkout that is not Brahma's
+    /// the engine's own descriptor removal refuses a whole directory too.
+    @Test func managedRootAllowedUnmanagedRefusedInEngineFiles() throws {
+        let fx = try GitFixture(files: ["a.txt": "a\n"])
+        _ = try tree(fx.root.appending(path: ".brahma/scratch"))
+        try BoundedRemoval.remove(fx.root.appending(path: ".brahma/scratch"), strictlyUnder: fx.root)
+        #expect(!FileManager.default.fileExists(atPath: fx.root.appending(path: ".brahma/scratch").path))
+        let source = try tempDir().appending(path: "brahma")
+        try FileManager.default.createDirectory(at: source.appending(path: ".git"), withIntermediateDirectories: true)
+        _ = try tree(source.appending(path: "Sources"))
+        #expect(throws: UnsafeEngineFile.self) { try EngineFiles.removeNoFollow(source.appending(path: "Sources"), under: source) }
+        #expect(FileManager.default.fileExists(atPath: source.appending(path: "Sources/a/b/f.txt").path))
     }
 
     /// A link on the way is never followed: what it points at stays.
