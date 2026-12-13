@@ -146,13 +146,14 @@ import Glibc
         #expect(back.rollbackRequestedAt == nil); #expect(back.rollbackStartedAt != nil)
         let writes = try await fx.store.writer.write { db in
             try Row.fetchAll(db, sql: "SELECT status, requestedAt, startedAt FROM rollbackWrites ORDER BY rowid")
+                .map { row in Dictionary(uniqueKeysWithValues: ["status", "requestedAt", "startedAt"].map { ($0, row[$0] as String?) }) }
         }
-        #expect(writes.map { $0["status"] as String? } == ["requested", "running", "succeeded"])
+        #expect(writes.map { $0["status"] ?? nil } == ["requested", "running", "succeeded"])
         // The claim set `rollbackStartedAt` and cleared `rollbackRequestedAt` in the one write that made it `running`.
-        let running = try #require(writes.first { ($0["status"] as String?) == "running" })
-        #expect((running["requestedAt"] as String?) == nil)
-        #expect((running["startedAt"] as String?) != nil)
-        #expect(writes.filter { ($0["status"] as String?) == "requested" }.allSatisfy { ($0["startedAt"] as String?) == nil })
+        let running = try #require(writes.first { $0["status"] == "running" })
+        #expect(running["requestedAt"] ?? nil == nil)
+        #expect(running["startedAt"] ?? nil != nil)
+        #expect(writes.filter { $0["status"] == "requested" }.allSatisfy { $0["startedAt"] ?? nil == nil })
     }
 
     @Test func failedRollbackNotRetried() async throws {
