@@ -1543,6 +1543,36 @@ import GRDB
         }
     }
 
+    /// Plan S combine (byte sweep call site): the restore's listing attributes a commit to the item whose `item/<KEY>` branch
+    /// holds it by bytes. A commit only on `item/\u{301}<KEY>` (its `/` fused with a combining mark: a Character
+    /// `dropFirst(5)` read `<KEY>`) is listed, tainted, but of no item; the item's own branch's commit names the item.
+    @Test func restoreListingAttributesItemBranchesByBytes() throws {
+        let w = try TaintWorld()
+        try w.recordMain()
+        let (item, _) = try w.item("Bytes")
+        let own = try w.commit(on: item, "src/own.ts", tainted: false)
+        let fusedBranch = "item/\u{301}\(item.key)"
+        try w.git.git(["checkout", "-q", "-b", fusedBranch, "main"])
+        try w.git.write("src/fused.ts", "fused \(UUID().uuidString)\n")
+        try w.git.git(["add", "--", "src/fused.ts"])
+        try w.git.git(["commit", "-q", "-m", "fused"])
+        let fused = try w.git.git(["rev-parse", "HEAD"])
+        try w.git.git(["checkout", "-q", "main"])
+        let snapshot = try w.service.snapshot(reason: .manual)
+        let restored = try w.restoreOverUnreadable(snapshot)
+        let listed = try restored.writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT listed FROM restoreEpoch WHERE companyId = ?", arguments: [w.acme.id])
+        }
+        #expect(listed == true, "the restore did not list")
+        func rows(_ sha: String) throws -> [String?] {
+            try restored.writer.read { db in
+                try String?.fetchAll(db, sql: "SELECT itemId FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, sha])
+            }
+        }
+        #expect(try rows(own) == [item.id], "the item's own branch")
+        #expect(try rows(fused) == [nil], "a fused-slash branch is no item's")
+    }
+
     /// B-2 (Ruling 25): the epoch's range runs from the epoch's own `main`, never live `main`. After the restore a commit X is
     /// merged into `main` (and recorded there), so live `main`'s merge base with X is X itself: `src/x.ts@X`, the merged item's
     /// diff, the rev-less `src/x.ts` (main's head), and an artifact published from the main checkout whose bytes X wrote all

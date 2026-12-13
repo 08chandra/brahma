@@ -466,6 +466,21 @@ import GRDB
         #expect(try WALShipping.validateReplica("sftp://user@host/brahma", paths: env.paths) == "sftp://user@host/brahma")
     }
 
+    /// Plan S combine (`://` call sites, `WALShipping.validateReplica` and `BackupTargets.protectedFolders`): the replica is
+    /// split at the bytes `://`. `s3://\u{301}host/…` is a URL litestream can't use (refused), never a folder; a `file://`
+    /// replica protects its folder, and a remote one or one fused at `://` protects none.
+    @Test func walReplicaSchemeSplitByBytes() throws {
+        let env = try BackupEnv()
+        #expect(throws: WALShippingError.self) { _ = try WALShipping.validateReplica("s3://\u{301}host/brahma", paths: env.paths) }
+        #expect(try WALShipping.validateReplica("s3://bucket/brahma", paths: env.paths) == "s3://bucket/brahma")
+        let drive = try folder("wal-bytes")
+        let resolved = drive.resolvingSymlinksInPath().path
+        #expect(BackupTargets.protectedFolders(targets: [], walReplica: "file://\(drive.path)").map { $0.resolvingSymlinksInPath().path } == [resolved])
+        #expect(BackupTargets.protectedFolders(targets: [], walReplica: drive.path).map { $0.resolvingSymlinksInPath().path } == [resolved])
+        #expect(BackupTargets.protectedFolders(targets: [], walReplica: "s3://bucket/brahma").isEmpty)
+        #expect(BackupTargets.protectedFolders(targets: [], walReplica: "file://\u{301}\(drive.path)").isEmpty)
+    }
+
     @Test func walReplicaProtected() throws {
         let env = try BackupEnv()
         let drive = try folder("wal")

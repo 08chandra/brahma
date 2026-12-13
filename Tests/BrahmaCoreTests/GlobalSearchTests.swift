@@ -295,6 +295,24 @@ final class RecordingMemory: MemorySearching, @unchecked Sendable {
         #expect(agent.contains("msg:\(plain.id)") && !agent.contains("msg:\(carrying.id)"), "\(agent)")
     }
 
+    /// Plan S combine (byte sweep call site): the leased item branches search reads are matched to their keys by bytes. A
+    /// branch `item/\u{301}ENG-1` (its `/` fused with a combining mark: a Character `dropFirst(5)` read `ENG-1`) is not the
+    /// leased item's branch and is never read; `item/ENG-1` is.
+    @Test func leasedHeadsMatchItemBranchesByBytes() async throws {
+        let w = try SearchFixture()
+        let (itemId, cId, eng3Id, now) = (w.fx.item.id, w.c.id, w.fx.eng3.id, w.now)
+        try await w.store.writer.write { db in
+            try WorkLease(itemId: itemId, companyId: cId, agentId: eng3Id, acquiredAt: now, expiresActive: 1_000_000_000).insert(db)
+        }
+        let fused = "item/\u{301}ENG-1"
+        try w.fx.git.git(["branch", fused, "main"])
+        let g = GlobalSearch(store: w.store, files: FileIndexCache(), commits: CommitIndexCache(), memory: MemoryIndex(store: w.store))
+        let state = try #require(g.gitState(company: w.c))
+        #expect(state.heads["item/ENG-1"] == (try w.fx.git.git(["rev-parse", "refs/heads/item/ENG-1"])))
+        #expect(!state.heads.keys.contains { PathBytes.equal($0, fused) }, "\(state.heads.keys.sorted())")
+        #expect(state.heads.count == 2, "main and the leased item's branch only: \(state.heads.keys.sorted())")
+    }
+
     /// Files and commits come from `main` and every leased item branch: an item branch adds only what differs from `main`,
     /// and its commits also offer the item's diff. An item without a lease adds nothing.
     @Test func leasedItemBranchFilesAndCommits() async throws {

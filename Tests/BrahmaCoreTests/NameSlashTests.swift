@@ -157,6 +157,15 @@ import Foundation
         #expect(KeychainTrust.trustedApplicationPaths(executable: "opt/brahma", isExecutable: { _ in false }, resolve: { $0 }).isEmpty)
     }
 
+    /// Plan S combine (`://` call site, `RepoSource.parse`): a typed source is split at the bytes `://`. `https://\u{301}host/…`
+    /// is a URL with no usable host (refused), never a folder; a plain https URL and an absolute folder still parse.
+    @Test func repoSourceSplitsTheSchemeByBytes() throws {
+        #expect(throws: RepoImportError.self) { _ = try RepoSource.parse("https://\u{301}host/o/r") }
+        #expect(throws: RepoImportError.self) { _ = try RepoSource.parse("git://\u{301}host/o/r") }
+        guard case .url(let url) = try RepoSource.parse("https://github.com/o/r") else { Issue.record("not a URL"); return }
+        #expect(url.host == "github.com")
+    }
+
     /// A URL scheme is split at the bytes `://` (a Character `range(of: "://")` misses `s3://\u{301}host`).
     @Test func schemeIsSplitByBytes() {
         #expect(PathBytes.splitScheme("s3://\u{301}host/p").map { $0.scheme == "s3" && PathBytes.equal($0.rest, "\u{301}host/p") } == true)
