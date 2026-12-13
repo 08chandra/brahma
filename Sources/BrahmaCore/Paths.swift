@@ -84,7 +84,11 @@ public struct BrahmaPaths: Sendable, Equatable {
     public func ownerCanonical() -> BrahmaPaths {
         var existing = workspaces.standardizedFileURL
         var tail: [String] = []
-        while SandboxPath.kind(existing.path) == .missing, existing.path != "/" {
+        // Only `ENOENT` is missing: a part `lstat` cannot judge (`EACCES` under a directory the owner cannot search) keeps
+        // the configured paths, as an unresolvable ancestor does, never a canonical spelling guessed past it.
+        while existing.path != "/" {
+            guard let kind = SandboxPath.judgedKind(existing.path) else { return self }
+            guard kind == .missing else { break }
             tail.insert(existing.lastPathComponent, at: 0)
             existing = existing.deletingLastPathComponent()
         }

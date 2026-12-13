@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 // Brahma's own extensions (Task 10b), publisher `brahma`: Swift literals, materialized read-only into each company workspace at
 // engine start (and `brahma company create`) as `<ws>/.brahma/ext/<id>/<hash12>/plugin/`, and verified against the tree hash
@@ -161,7 +162,7 @@ public enum BuiltinExtensions {
             let relative = relativeDir(builtin)
             _ = try EngineFiles.directory(workspace: workspace, relative)
             for path in builtin.files.keys.sorted() {
-                let parts = path.split(separator: "/").map(String.init)
+                let parts = PathBytes.components(path)
                 let sub = relative + (parts.count > 1 ? "/" + parts.dropLast().joined(separator: "/") : "")
                 _ = try EngineFiles.directory(workspace: workspace, sub)
                 _ = try EngineFiles.replace(Data(builtin.files[path]!.utf8), workspace: workspace, dir: sub, name: parts.last!, mode: 0o444)

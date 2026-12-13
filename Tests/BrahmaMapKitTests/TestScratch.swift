@@ -173,11 +173,13 @@ enum Scratch {
     }
 
     /// A directory `dir(under:)` made for a running case under a parent of the test's choosing (`/tmp`, say): registered
-    /// live, named `t<digits>`, at least two parts deep, and no `.` or `..` in its spelling.
+    /// live, named `t<digits>`, at least two parts deep, and no `.` or `..` in its spelling (split on the byte `/`: `/\u{301}` is
+    /// one Character, so a Character split would hide a `..` behind a combining mark).
     static func isOwnCaseDir(_ url: URL) -> Bool {
         let parts = lexicalParts(url.path), name = url.lastPathComponent
         return state.isLive(url.path) && parts.count >= 2 && parts.last == name && name.hasPrefix("t")
-            && pidNumber(name.dropFirst()) != nil && !url.path.split(separator: "/").contains { $0 == "." || $0 == ".." }
+            && pidNumber(name.dropFirst()) != nil
+            && !Array(url.path.utf8).split(separator: UInt8(ascii: "/")).contains { $0.elementsEqual([0x2e]) || $0.elementsEqual([0x2e, 0x2e]) }
     }
 
     /// `path`'s parts split on the byte `/`, with `.` dropped and `..` folded by text.

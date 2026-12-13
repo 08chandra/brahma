@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 // Dev-only hosting (Plan L Task 12, PR-32): `brahma dev release-scenario` (BRAHMA_DEV=1 only) drives the real deploy path
@@ -228,7 +229,7 @@ final class DevHostServer: @unchecked Sendable {
     static func file(target: String, root: URL) -> URL? {
         let path = String(target.prefix { $0 != "?" && $0 != "#" })
         guard path.hasPrefix("/"), let decoded = path.removingPercentEncoding, !decoded.contains("\0") else { return nil }
-        var parts = decoded.split(separator: "/", omittingEmptySubsequences: false).dropFirst().map(String.init)
+        var parts = Array(PathBytes.components(decoded, omittingEmpty: false).dropFirst())
         if parts.last == "" { parts[parts.count - 1] = "index.html" }
         guard !parts.isEmpty, !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
         return parts.reduce(root) { $0.appending(path: $1, directoryHint: .notDirectory) }

@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// A git command that did not succeed.
 public enum GitError: Error, Equatable, CustomStringConvertible, LocalizedError {
@@ -2657,8 +2658,9 @@ public struct GitWorkspace: Sendable {
         if target.first == UInt8(ascii: "/") {
             guard String(bytes: target, encoding: .utf8) != nil else { return "has a target that is not UTF-8" }
             let normalized = "/" + parts.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
-            guard let root = roots.first(where: { normalized == $0 || normalized.hasPrefix($0 + "/") }) else { return "points outside the checkout" }
-            way = normalized.dropFirst(root.count).split(separator: "/", omittingEmptySubsequences: true).map { Array(String($0).utf8) }
+            // By bytes (`PathBytes`): a Character prefix and count misplace a part that starts with a combining mark.
+            guard let under = roots.lazy.compactMap({ PathBytes.components(of: normalized, under: $0) }).first else { return "points outside the checkout" }
+            way = under.map { Array($0.utf8) }
         } else {
             // A target of only `.` parts names the link's own directory, which `staged` has already walked.
             if parts.isEmpty { return nil }
@@ -2689,7 +2691,7 @@ public struct GitWorkspace: Sendable {
         if let id = commit(head) { return id }
         guard head.hasPrefix("ref: ") else { throw UnsafeEngineFile(path: shown, problem: "HEAD is neither a commit nor a ref") }
         let ref = String(head.dropFirst("ref: ".count))
-        let refParts = ref.split(separator: "/").map(String.init)
+        let refParts = PathBytes.components(ref)
         guard !refParts.isEmpty, refParts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               ref.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "/_.-".unicodeScalars.contains($0) }) else {
             throw UnsafeEngineFile(path: shown, problem: "HEAD names an odd ref")
@@ -3042,7 +3044,7 @@ public struct GitWorkspace: Sendable {
         case .file(let fd, let st):
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             let mode = UInt16(st.st_mode & 0o7777)
-            let limit = rel.hasPrefix("worktrees/") && rel.hasSuffix("/index") && rel.split(separator: "/").count == 3 ? indexFileLimit : repoFileLimit
+            let limit = rel.hasPrefix("worktrees/") && rel.hasSuffix("/index") && PathBytes.components(rel).count == 3 ? indexFileLimit : repoFileLimit
             if st.st_size > limit { capture.oversize.append(rel); return }
             let data = try handle.read(upToCount: limit + 1) ?? Data()
             if data.count > limit { capture.oversize.append(rel); return }
@@ -3433,7 +3435,7 @@ extension GitWorkspace {
     /// A folder path inside a lab as `propose_extension` takes it: 1–8 components of `[A-Za-z0-9][A-Za-z0-9._-]*` (at most 64
     /// characters each), none `.git`. No pathspec magic, no `..`, nothing git or a shell could read two ways.
     public static func isLabFolderPath(_ path: String) -> Bool {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        let parts = PathBytes.components(path, omittingEmpty: false)
         guard (1...8).contains(parts.count) else { return false }
         return parts.allSatisfy { p in
             p.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", options: .regularExpression) != nil && p.lowercased() != ".git"
@@ -3806,7 +3808,7 @@ extension GitWorkspace {
                 let folded = GitWorkspace.foldedPath(path)
                 links.insert(folded)
                 var prefix = ""
-                for part in folded.split(separator: "/").dropLast() {
+                for part in PathBytes.components(folded).dropLast() {
                     prefix = prefix.isEmpty ? String(part) : prefix + "/" + part
                     ancestors.insert(prefix)
                 }
@@ -3819,7 +3821,7 @@ extension GitWorkspace {
     /// A tree path with every part folded (`foldedName`: case-folded, composed), as a case-insensitive, normalizing volume
     /// compares it.
     static func foldedPath(_ path: String) -> String {
-        path.split(separator: "/", omittingEmptySubsequences: true).map { foldedName(Array($0.utf8)) }.joined(separator: "/")
+        PathBytes.components(path).map { foldedName(Array($0.utf8)) }.joined(separator: "/")
     }
 
     /// `importEntryProblem` with the tree's link paths (`links`) indexed here.
@@ -3835,7 +3837,7 @@ extension GitWorkspace {
     ///   part; a target that names the link's own directory or the checkout root (`.`); a way into `.git` or an engine name;
     ///   a way through another link of the tree; or a directory above other links of the tree.
     static func importEntryProblem(path: String, mode: String, target: String?, index: ImportLinkIndex) -> String? {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let parts = PathBytes.components(path)
         guard let first = parts.first else { return RepoImport.reservedMessage(path) }
         if isEngineName(Array(first.utf8)) { return RepoImport.reservedMessage(first) }
         if let dotGit = parts.first(where: { foldedName(Array($0.utf8)) == ".git" }) { return RepoImport.reservedMessage(dotGit) }
@@ -3852,7 +3854,7 @@ extension GitWorkspace {
             return RepoImport.linkMessage(path, "has an empty or odd target")
         }
         if bytes.first == UInt8(ascii: "/") { return RepoImport.linkMessage(path, "has an absolute target") }
-        let targetParts = target.split(separator: "/", omittingEmptySubsequences: true).map(String.init).filter { $0 != "." }
+        let targetParts = PathBytes.components(target).filter { $0 != "." }
         if targetParts.contains("..") { return RepoImport.linkMessage(path, "has a `..` part in its target") }
         if targetParts.isEmpty { return RepoImport.linkMessage(path, "names its own directory or the checkout root") }
         let way = Array(parts.dropLast()) + targetParts

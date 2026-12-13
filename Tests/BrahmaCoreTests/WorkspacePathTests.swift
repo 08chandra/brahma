@@ -117,6 +117,18 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(c.workspacePath == made.workspaces.appending(path: "acme", directoryHint: .isDirectory).path)
     }
 
+    /// A part that `lstat` cannot judge (EACCES under a directory the owner cannot search) is not taken for missing: the walk
+    /// to the nearest existing ancestor stops and the configured paths are kept, never a canonical spelling guessed past it.
+    @Test func anUnjudgeablePartIsNotMissing() throws {
+        let f = try Fixture()
+        let locked = f.real.appending(path: "locked", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: locked.appending(path: "ws"), withIntermediateDirectories: true)
+        #expect(chmod(locked.path, 0) == 0)
+        defer { _ = chmod(locked.path, 0o700) }   // exec-bit fixture: the search bit taken away above, given back
+        let configured = BrahmaPaths(home: f.base.appending(path: "home"), workspaces: f.linked.appending(path: "locked/ws/deeper"))
+        #expect(configured.ownerCanonical().workspaces.path == configured.workspaces.path)
+    }
+
     /// The owner CLI canonicalises only outside a turn, judged by every variable a turn carries
     /// (`OwnerShellGuard.turnVariables`), not `BRAHMA_AGENT_ID` alone.
     @Test func theOwnerCommandsGateIsEveryTurnVariable() throws {

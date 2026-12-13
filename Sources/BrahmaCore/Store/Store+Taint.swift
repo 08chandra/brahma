@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// One commit of an agent's lab and the taint state of the turn that first recorded it (Task 10, read by Task 10b).
 public struct LabCommit: Codable, Equatable, Sendable, FetchableRecord, PersistableRecord {
@@ -654,7 +655,7 @@ public enum LabProvenance {
                 if name == ".git" {
                     if knownGitDirs.contains(child), kind == .directory { continue }
                     // An item worktree's `.git` is a pointer file to the main repository's own worktree record.
-                    let parts = child.split(separator: "/")
+                    let parts = PathBytes.components(child)
                     if kind == .file, parts.count == 4, parts[0] == ".brahma", parts[1] == "wt" { continue }
                     throw refuse("\(Store.flat(child, max: 200)) is a git repository outside the known layout")
                 }

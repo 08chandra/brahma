@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 // Grants widen one agent's (or a role's, an item's, the company's) sandbox: a Bash egress domain, a WebFetch domain, or a
 // read-only path. An agent asks with `request_access` (a `grant` ask); only the owner approves one (`Store.approveAccess`,
@@ -192,7 +193,7 @@ public enum Grants {
         let agentRootName = SandboxEnvironment.defaultClaudeTmpRoot.lastPathComponent
         var current = ""
         var parentIsTmp = SandboxPath.identity("/") == tmp
-        for part in path.split(separator: "/") {
+        for part in PathBytes.components(path) {
             if parentIsTmp, part.lowercased().hasPrefix("claude") || part == agentRootName { return true }
             current += "/" + part
             parentIsTmp = SandboxPath.identity(current) == tmp
@@ -217,7 +218,7 @@ public enum Grants {
         guard grant.kind == .readPath else { return .ok }
         let value = grant.value
         var current = ""
-        for part in value.split(separator: "/") {
+        for part in PathBytes.components(value) {
             current += "/" + part
             switch SandboxPath.kind(current) {
             case .directory: continue

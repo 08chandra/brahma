@@ -311,9 +311,9 @@ public final class SafeFS: @unchecked Sendable {
     /// The components of an agent-named relative path, each checked (`checkComponent`); `.badPath` otherwise.
     public static func components(_ path: String) throws -> [String] {
         guard !path.isEmpty else { throw SafeFSError.badPath }
-        // Split on the scalar `/`, not the Character: a combining mark after `/` would otherwise fuse with it into one
-        // Character and the path would not split there (S15, `unicodeNamesRoundTripOrBadPath`).
-        let parts = path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
+        // Split on the byte `/` (`PathBytes`), not the Character: a combining mark after `/` would otherwise fuse with it
+        // into one Character and the path would not split there (S15, `unicodeNamesRoundTripOrBadPath`).
+        let parts = PathBytes.components(path, omittingEmpty: false)
         // S15 (`PathFuzzTests.depthAndFanOutAreCapped`): a path deeper than any place holds is refused before the walk.
         guard parts.count <= maxComponents else { throw SafeFSError.badPath }
         for part in parts { try checkComponent(part) }

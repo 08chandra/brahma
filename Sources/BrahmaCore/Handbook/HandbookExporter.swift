@@ -4,6 +4,7 @@ import GRDB
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// What one mirror refresh did.
@@ -102,7 +103,7 @@ public enum HandbookExporter {
         defer { for (k, fd) in opened where !k.isEmpty { close(fd) } }
         func directory(_ relative: String) throws -> Int32 {
             if let fd = opened[relative] { return fd }
-            let parts = relative.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(relative)
             let parent = try directory(parts.dropLast().joined(separator: "/"))
             let name = parts.last ?? ""
             guard mkdirat(parent, name, 0o700) == 0 else {
@@ -114,7 +115,7 @@ public enum HandbookExporter {
             return fd
         }
         for (relative, data) in files {
-            let parts = relative.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(relative)
             let dfd = try directory(parts.dropLast().joined(separator: "/"))
             let fd = openat(dfd, parts.last ?? "", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else {
@@ -243,7 +244,7 @@ public enum HandbookExporter {
             for dir in content.dirs { try EngineFiles.directory(workspace: workspace, base(dir)) }
             for (relative, data) in content.files.sorted(by: { $0.key < $1.key }) {
                 let parent = relative.contains("/") ? String(relative[..<relative.lastIndex(of: "/")!]) : ""
-                let name = String(relative.split(separator: "/").last ?? "")
+                let name = String(PathBytes.components(relative).last ?? "")
                 var current: Data?
                 switch try EngineFiles.entry(workspace: workspace, dir: base(parent), name: name) {
                 case .missing: current = nil
@@ -464,10 +465,10 @@ public enum HandbookExporter {
                 return path
             }
             let sorted = pages.sorted { $0.path.lowercased() < $1.path.lowercased() }
-            for page in sorted { _ = dirPath(page.path.split(separator: "/").map(String.init).dropLast()) }
+            for page in sorted { _ = dirPath(PathBytes.components(page.path).dropLast()) }
             var taken = Set(dirs.map(Self.fold)).union(Self.reserved)
             for page in sorted {
-                let parts = page.path.split(separator: "/").map(String.init)
+                let parts = PathBytes.components(page.path)
                 let dir = dirPath(parts.dropLast())
                 let stem = Self.capped(parts.last ?? page.path)
                 var n = 1
@@ -502,7 +503,7 @@ public enum HandbookExporter {
         let root = Node("")
         for p in pages {
             var node = root
-            for part in p.path.split(separator: "/").map(String.init) {
+            for part in PathBytes.components(p.path) {
                 let key = Layout.fold(part)
                 if let next = node.children[key] { node = next } else {
                     let next = Node(part)

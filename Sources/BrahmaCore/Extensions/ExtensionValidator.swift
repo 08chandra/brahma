@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 // The extension validator (Task 5a): an allowlist over a staged package. Hooks, MCP and LSP servers, monitors, plugin
@@ -309,7 +310,7 @@ public enum ExtensionValidator {
         var binNames: [String] = []
         var agentNames: Set<String> = []
         for f in files {
-            let parts = f.relative.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            let parts = PathBytes.components(f.relative)
             guard let top = parts.first else { continue }
             if parts.count == 1 {
                 switch classify(topLevel: top) {
@@ -770,8 +771,8 @@ public enum ExtensionValidator {
         try fm.createDirectory(at: dest, withIntermediateDirectories: true)
         let package = try PackageRoot(root)
         for f in try package.files() where f.kind == .regular {
-            guard let top = f.relative.split(separator: "/").first.map(String.init), parts(top) else { continue }
-            if f.relative.split(separator: "/").dropFirst().contains(where: { refusedNested.contains(String($0).lowercased()) }) { continue }
+            guard let top = PathBytes.components(f.relative).first, parts(top) else { continue }
+            if PathBytes.components(f.relative).dropFirst().contains(where: { refusedNested.contains(String($0).lowercased()) }) { continue }
             let target = dest.appending(path: f.relative)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             guard let data = try package.read(f.relative) else { throw ExtensionError.message("cannot read \(f.relative)") }

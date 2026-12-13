@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// Why `SafeGit` refused or failed. Every case is a refusal of this call, never a retry.
@@ -1015,7 +1016,7 @@ public struct SafeGit: Sendable {
     static func qualifiedRef(_ name: String) throws -> String {
         guard !name.isEmpty, !name.contains(".."), !name.hasSuffix("/"), !name.hasSuffix(".lock"),
               name.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || [0x2E, 0x2D, 0x5F, 0x2F].contains($0) }),
-              name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasPrefix(".") })
+              PathBytes.components(name, omittingEmpty: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasPrefix(".") })
         else { throw SafeGitError.badRef }
         return name.hasPrefix("refs/") ? name : "refs/heads/\(name)"
     }

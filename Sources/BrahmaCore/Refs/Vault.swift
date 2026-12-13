@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// The vault's areas under `<home>/vault/<companyId>/`: ML's owner resources (`resources`, `ContentVault`'s), C's snapshots
 /// (worktree diffs as shared), the diff cache and temp copies; C2b-carry (c), Ruling 42: the flattened copies of PDFs the
@@ -112,7 +113,7 @@ public struct Vault: Sendable {
 
     /// `<area>/<name>` split and checked.
     static func split(_ path: String) throws -> (VaultArea, String) {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(path, omittingEmpty: false)
         guard parts.count == 2, let area = VaultArea(rawValue: parts[0]) else { throw VaultError.missing }
         do { try checkName(parts[1], area: area) } catch { throw VaultError.missing }
         return (area, parts[1])

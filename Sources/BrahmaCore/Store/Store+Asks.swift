@@ -9,6 +9,7 @@ import Glibc
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+import BrahmaSafety
 #endif
 
 /// The owner's Inbox: asks agents file, the internal approver's step, the autonomy preset, and the owner's answers.
@@ -179,7 +180,7 @@ extension Store {
     /// the start.
     static func lexicalParts(_ path: String) -> [String]? {
         var out: [String] = []
-        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+        for part in PathBytes.components(path) {
             switch part {
             case ".": continue
             case "..": guard !out.isEmpty else { return nil }; out.removeLast()

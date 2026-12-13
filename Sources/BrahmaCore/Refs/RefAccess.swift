@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Whether a reader may read a ref: in full (with C's access word), locked behind an approver role, or refused.
 public enum RefDecision: Equatable, Sendable {
@@ -245,7 +246,7 @@ public enum RefAccess {
     /// The agent handle owning a private `.brahma` place the path is in (`labs/<h>/…`, `notes/agents/<h>.md`), or nil for
     /// any other path. (`home/<h>` is never shareable: SafeFS refuses it, so it is a forbidden place.)
     static func privatePlace(_ ref: WorkRef) -> String? {
-        let parts = ref.id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(ref.id, omittingEmpty: false)
         guard parts.count >= 3, parts[0] == ".brahma" else { return nil }
         switch parts[1] {
         case "labs": return parts[2]
@@ -306,7 +307,7 @@ public enum RefAccess {
     /// folder; `entryFile` a relative path with no empty, `.` or `..` part), else nil: nothing else is ever opened for it.
     static func artifactFolder(_ a: Artifact) -> String? {
         let folder = (a.storedPath as NSString).lastPathComponent
-        let entry = a.entryFile.split(separator: "/", omittingEmptySubsequences: false)
+        let entry = PathBytes.components(a.entryFile, omittingEmpty: false)
         guard a.storedPath == ".brahma/artifacts/\(folder)", !folder.isEmpty, !folder.hasPrefix("."), !entry.isEmpty,
               entry.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
         return folder

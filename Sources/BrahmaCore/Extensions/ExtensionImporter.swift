@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 // The decomposing importer (Task 5a, skill-only, §3.3): every source is copied into `<home>/extensions/staging/<uuid>/`
@@ -210,7 +211,7 @@ public enum ExtensionImporter {
         var skipped: [String] = []
         for f in try package.files(includeDirectories: true) {
             let name = f.url.lastPathComponent
-            let top = String(f.relative.split(separator: "/").first ?? "")
+            let top = String(PathBytes.components(f.relative).first ?? "")
             if skipped.contains(top) { continue }
             if let topLevelFilter, !f.relative.contains("/") {
                 if name == ".DS_Store" { continue }
@@ -280,7 +281,7 @@ public enum ExtensionImporter {
                 throw ExtensionError.message("the zip holds an absolute entry name (\(Store.flat(e.name, max: 80)))")
             }
             // m-5: Info-ZIP turns `\` into `/` for entries made on FAT, so both separate components.
-            let parts = e.name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+            let parts = PathBytes.components(e.name, separators: [UInt8(ascii: "/"), UInt8(ascii: "\\")])
             if parts.contains("..") { throw ExtensionError.message("the zip holds a '..' component (\(Store.flat(e.name, max: 80)))") }
             for part in parts where !ExtensionLimits.isSafeName(part) {
                 throw ExtensionError.message("'\(Store.flat(e.name, max: 80))' holds a control, hidden or bidi character")
@@ -550,7 +551,7 @@ public enum ExtensionImporter {
     static func insidePackage(_ path: String, root: URL) -> URL? {
         var p = path
         if p.hasPrefix("./") { p.removeFirst(2) }
-        let parts = p.split(separator: "/").map(String.init)
+        let parts = PathBytes.components(p)
         guard !p.hasPrefix("/"), !parts.isEmpty, parts.allSatisfy({ $0 != ".." && ExtensionLimits.isSafeName($0) }) else { return nil }
         return root.appending(path: parts.joined(separator: "/"))
     }

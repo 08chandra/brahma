@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// The prompt-injection taint rule (Task 10, design §4.2). Once a turn has read outside content (a web page, a search result,
@@ -429,7 +430,7 @@ public enum GitClassifier {
     }
 
     /// The basename of a command word (`/usr/bin/git` → `git`).
-    static func base(_ word: String) -> String { word.split(separator: "/").last.map(String.init) ?? word }
+    static func base(_ word: String) -> String { PathBytes.components(word).last ?? word }
 
     /// Simple commands as words, with shell-like quoting.
     static func split(_ command: String) -> [[Word]] {

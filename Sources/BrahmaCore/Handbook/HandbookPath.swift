@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// The name of a handbook page: up to `maxSegments` `/`-separated parts of letters, digits, spaces and `- _ . , & ( ) '`.
 /// Normalized to NFC with each part trimmed and its inner spaces collapsed, so the same name typed twice (or composed
@@ -29,7 +30,7 @@ public enum HandbookPath {
             section = rest.isEmpty ? nil : rest
             text = String(text[..<hash])
         }
-        let parts = text.split(separator: "/", omittingEmptySubsequences: false).map { collapse(String($0)) }
+        let parts = PathBytes.components(text, omittingEmpty: false).map { collapse(String($0)) }
         guard (1...maxSegments).contains(parts.count), parts.allSatisfy(isValidSegment) else {
             throw WorkError.invalid(invalidMessage)
         }
@@ -44,12 +45,12 @@ public enum HandbookPath {
 
     /// The page's section: its first part.
     public static func section(of path: String) -> String {
-        String(path.split(separator: "/", omittingEmptySubsequences: false).first ?? Substring(path))
+        String(PathBytes.components(path, omittingEmpty: false).first ?? path)
     }
 
     /// The title a page gets when none is given: its last part.
     public static func defaultTitle(of path: String) -> String {
-        String(path.split(separator: "/", omittingEmptySubsequences: false).last ?? Substring(path))
+        String(PathBytes.components(path, omittingEmpty: false).last ?? path)
     }
 
     /// Trimmed of spaces at both ends, with every run of inner spaces as one space. Other whitespace is left in place (and

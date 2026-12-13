@@ -304,7 +304,7 @@ public enum EngineFiles {
     /// `removeNoFollow(_:under:)` for a path given as raw bytes relative to `root` (a name git reports need not be UTF-8).
     @discardableResult
     public static func removeNoFollow(relative: [UInt8], under root: URL) throws -> Removal {
-        let parts = relative.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: true).map(Array.init)
+        let parts = PathBytes.byteComponents(bytes: relative)
         let shown = root.path + "/" + String(decoding: relative, as: UTF8.self)
         return try removeNoFollow(parts: parts, under: root, shown: shown)
     }
@@ -372,15 +372,14 @@ public enum EngineFiles {
     /// Safety audit: the directory a removal or move acts in (`dfd`, reached by `openWay`) is, by the kernel's path, the
     /// resolved `root` or below it, so the entry it names is strictly below `root`.
     private static func checkInside(_ dfd: Int32, root: URL, shown: String) throws {
-        guard let real = resolved(root.path), let opened = path(of: dfd),
-              opened.lowercased() == real.lowercased() || opened.lowercased().hasPrefix(real.lowercased() == "/" ? "/" : real.lowercased() + "/") else {
+        // By UTF-8 bytes (`PathBytes.isInside`): a Character `hasPrefix` sees `/\u{301}` as no `/`, so a name directly under
+        // the root that starts with a combining mark was refused.
+        guard let real = resolved(root.path), let opened = path(of: dfd), PathBytes.isInside(opened.lowercased(), real.lowercased()) else {
             throw UnsafeEngineFile(path: shown, problem: "is not inside \(root.path) by the kernel's path")
         }
     }
 
-    private static func isValidName(_ name: [UInt8]) -> Bool {
-        !name.isEmpty && name != [0x2e] && name != [0x2e, 0x2e] && !name.contains(UInt8(ascii: "/")) && !name.contains(0)
-    }
+    private static func isValidName(_ name: [UInt8]) -> Bool { PathBytes.isValidName(name) }
 
     private static func withCName<T>(_ name: [UInt8], _ body: (UnsafePointer<CChar>) -> T) -> T {
         (name + [0]).withUnsafeBytes { body($0.baseAddress!.assumingMemoryBound(to: CChar.self)) }
@@ -395,7 +394,7 @@ public enum EngineFiles {
     /// part of the way to it is a link).
     public static func removeFilesNoFollow(under root: URL, _ relative: String, maxDepth: Int, maxEntries: Int,
                                     enter: (String) -> Bool, shouldRemove: (String, stat) -> Bool) throws -> [String] {
-        let parts = byteParts(relative)
+        let parts = PathBytes.byteComponents(relative)
         guard case .open(let top) = try openWay(root: root, parts[...], shown: root.appending(path: relative).path) else { return [] }
         var removed: [String] = []
         var budget = maxEntries
@@ -457,7 +456,7 @@ public enum EngineFiles {
     /// Throws `UnsafeEngineFile` when a part of the way is a link or not a directory, the file is a link, or it fails
     /// `copyProblem` (not regular, another hard link, another owner). The caller closes the descriptor.
     public static func openFileNoFollow(under root: URL, _ relative: String, flags: Int32) throws -> Int32? {
-        let parts = byteParts(relative)
+        let parts = PathBytes.byteComponents(relative)
         guard let name = parts.last, isValidName(name) else {
             throw UnsafeEngineFile(path: root.appending(path: relative).path, problem: "is not a valid file name")
         }
@@ -490,7 +489,7 @@ public enum EngineFiles {
     /// way is missing; throws `UnsafeEngineFile` when a part of the way is a link or not a directory, or the file cannot be
     /// written (it is then removed again).
     public static func createNoFollow(_ data: Data, under root: URL, _ relative: String, mode: mode_t = 0o600) throws -> Bool {
-        let parts = byteParts(relative)
+        let parts = PathBytes.byteComponents(relative)
         let shown = root.appending(path: relative).path
         guard let name = parts.last, isValidName(name) else { throw UnsafeEngineFile(path: shown, problem: "is not a valid file name") }
         guard let dfd = try openedWay(root: root, parts.dropLast(), shown: shown) else { return false }
@@ -771,7 +770,7 @@ public enum EngineFiles {
 
     /// Splits a relative path into raw parts; throws for an empty, `.` or `..` part.
     static func parts(_ relative: String, shown: String) throws -> [[UInt8]] {
-        let parts = byteParts(relative)
+        let parts = PathBytes.byteComponents(relative)
         guard !parts.isEmpty, parts.allSatisfy(isValidName) else { throw UnsafeEngineFile(path: shown, problem: "is not a valid path") }
         return parts
     }
@@ -957,7 +956,7 @@ public enum EngineFiles {
         for (link, target) in systemLinks where path == link || path.hasPrefix(link + "/") {
             path = target + path.dropFirst(link.count)
         }
-        let parts = byteParts(path)
+        let parts = PathBytes.byteComponents(path)
         guard parts.allSatisfy(isValidName) else { throw UnsafeEngineFile(path: url.path, problem: "is not a valid path") }
         // Part by part through `walkWay` (`openat(O_NOFOLLOW | O_DIRECTORY)` from the one before), from `/` itself.
         let top = try openAnchored(URL(fileURLWithPath: "/", isDirectory: true))
@@ -1031,7 +1030,7 @@ public enum EngineFiles {
     /// `/private/var` (a workspace stored canonical, ruling S15-R6) and a missing entry under it would stop sharing a prefix.
     static func lexicalPath(_ url: URL) -> String {
         var out: [[UInt8]] = []
-        for part in byteParts(url.path) {
+        for part in PathBytes.byteComponents(url.path) {
             if part == [0x2e] { continue }
             if part == [0x2e, 0x2e] { if !out.isEmpty { out.removeLast() }; continue }
             out.append(part)
@@ -1039,18 +1038,12 @@ public enum EngineFiles {
         return "/" + out.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
     }
 
-    /// The parts of `text` split on the UTF-8 byte `/`, empty parts dropped. Never a split on Character: `/` followed by a
-    /// combining mark (`/\u{301}`) is one Character, so such a split would keep `../\u{301}y` as a single name.
-    static func byteParts(_ text: String) -> [[UInt8]] {
-        Array(text.utf8).split(separator: 0x2f, omittingEmptySubsequences: true).map(Array.init)
-    }
-
     /// The parts of `url` under `root` (both by text, `lexicalPath`, compared as bytes), or nil unless `url` lies strictly
     /// below `root`: at least one part, never `root` itself, never above or beside it. A root of `/` has nothing under it.
     static func partsUnder(_ root: URL, _ url: URL) -> [[UInt8]]? {
         let base = Array(lexicalPath(root).utf8), target = Array(lexicalPath(url).utf8)
         guard base != [0x2f], target.count > base.count + 1, target.starts(with: base + [0x2f]) else { return nil }
-        let parts = target[(base.count + 1)...].split(separator: 0x2f, omittingEmptySubsequences: true).map(Array.init)
+        let parts = PathBytes.byteComponents(bytes: target[(base.count + 1)...])
         return parts.isEmpty ? nil : parts
     }
 
@@ -1068,9 +1061,7 @@ public enum EngineFiles {
     }
 
     /// A single entry name: not empty, `.` or `..`, without `/` or NUL (what `checkName` accepts).
-    fileprivate static func isValidName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
-    }
+    fileprivate static func isValidName(_ name: String) -> Bool { PathBytes.isValidName(name) }
 
     /// The directory, opened: the workspace resolved (it may sit behind a link the owner chose), then every part under it
     /// opened relative to the one before with `O_NOFOLLOW` (created with `mkdirat` when missing), so no link is ever
@@ -1085,7 +1076,7 @@ public enum EngineFiles {
         guard fd >= 0 else { throw UnsafeEngineFile(path: workspace.path, problem: "cannot be opened as a directory") }
         var expected = root
         var shown = workspace
-        for bytes in byteParts(relative) {
+        for bytes in PathBytes.byteComponents(relative) {
             let part = String(decoding: bytes, as: UTF8.self)
             shown = shown.appending(path: part, directoryHint: .isDirectory)
             guard isValidName(bytes) else {
@@ -1111,7 +1102,7 @@ public enum EngineFiles {
             expected += "/" + part
         }
         // A part moved while it was walked is caught here: the directory must still be where the walk put it.
-        guard let opened = path(of: fd), opened == root || opened.hasPrefix(root + "/"),
+        guard let opened = path(of: fd), PathBytes.isInside(opened, root),
               opened.lowercased() == expected.lowercased() else {
             close(fd)
             throw UnsafeEngineFile(path: shown.path, problem: "moved outside the workspace while it was opened")

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// What a preview surface shows. Plan L has `web`; 4a adds `backend`, `cli`, `ios`, `macos` and `artifact` (artifacts are
 /// published, never set as a surface: `PreviewSurface.validate` refuses that kind).
@@ -291,7 +292,7 @@ public enum LoopbackURL {
             guard let q = path.firstIndex(of: "?") else { return (path[...], nil) }
             return (path[..<q], path[path.index(after: q)...])
         }()
-        let encodedPath = rawPath.split(separator: "/", omittingEmptySubsequences: false).map { encode($0, extra: ":") }
+        let encodedPath = PathBytes.components(rawPath, omittingEmpty: false).map { encode($0[...], extra: ":") }
             .joined(separator: "/")
         var text = "http://127.0.0.1:\(port)" + encodedPath
         if let rawQuery { text += "?" + encode(rawQuery, extra: ":/?=&") }

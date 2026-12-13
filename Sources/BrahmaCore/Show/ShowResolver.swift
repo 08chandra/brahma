@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// What Enter does in the Show bar.
 public enum ShowIntent: Equatable, Sendable {
@@ -452,7 +453,7 @@ public struct ShowResolver: Sendable {
         for surface in surfaces {
             for request in surface.smoke {
                 let path = String(request.path.prefix { $0 != "?" && $0 != "#" })
-                let segments = path.lowercased().split(separator: "/").map(String.init)
+                let segments = PathBytes.components(path.lowercased())
                 if segments.contains(t) || segments.last.map({ $0.hasPrefix(t) }) == true { return ref(surface, path: path) }
             }
         }

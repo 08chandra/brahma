@@ -4,6 +4,7 @@ import GRDB
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// `close(2)` (inside `Store`, `close` names the store's own method).
@@ -338,8 +339,9 @@ extension Store {
         guard let root = realPath(workspace.path) else { throw WorkError.invalid("the company workspace is missing") }
         guard let resolved = realPath(candidate.path) else { throw WorkError.notFound(ArtifactMessages.missing(path)) }
         if resolved == root { throw WorkError.forbidden(ArtifactMessages.engineFolder) }
-        guard resolved.hasPrefix(root + "/") else { throw WorkError.forbidden(ArtifactMessages.outsideWorkspace) }
-        let parts = resolved.dropFirst(root.count + 1).split(separator: "/").map(String.init)
+        guard let parts = PathBytes.components(of: resolved, under: root), !parts.isEmpty else {
+            throw WorkError.forbidden(ArtifactMessages.outsideWorkspace)
+        }
         if parts.contains(where: { $0.lowercased() == ".git" }) { throw WorkError.forbidden(ArtifactMessages.engineFolder) }
         if parts.first?.lowercased() == ".brahma" {
             guard let key = ownWorktreeKey, parts.count >= 3, parts[1] == "wt", parts[2] == key,

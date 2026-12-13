@@ -92,7 +92,7 @@ public enum HelperServer {
             return .deny("\(HelperStrict.oneLine(raw, max: 80)) is empty, too long or holds a character no path may carry")
         }
         if raw.hasPrefix("/") {
-            let parts = raw.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+            let parts = PathBytes.components(raw, omittingEmpty: false).dropFirst()
             guard raw != "/", parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
                 return .deny("\(HelperStrict.oneLine(raw, max: 80)) has an empty, . or .. part")
             }

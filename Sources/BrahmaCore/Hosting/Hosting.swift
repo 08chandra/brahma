@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// The hosting providers a company can deploy to. Cloudflare Pages is the default.
 public enum HostingProviderID: String, Codable, CaseIterable, Sendable, DatabaseValueConvertible {
@@ -87,7 +88,7 @@ public struct HostingSettings: Codable, Equatable, Sendable, FetchableRecord, Pe
         guard s.count <= 255, s.range(of: "^[A-Za-z0-9_][A-Za-z0-9_./-]*$", options: .regularExpression) != nil,
               !s.contains(".."), !s.contains("//") else { return false }
         let banned: Set<String> = [".git", ".brahma", "node_modules"]
-        for part in s.split(separator: "/", omittingEmptySubsequences: false) {
+        for part in PathBytes.components(s, omittingEmpty: false) {
             if part.isEmpty || part == "." || part.hasPrefix(".") || banned.contains(part.lowercased()) { return false }
         }
         return true
@@ -367,7 +368,7 @@ extension HostingAdapter {
     public var cliBin: String {
         var name = cli
         if let at = name.lastIndex(of: "@"), at != name.startIndex { name = String(name[..<at]) }
-        return name.split(separator: "/").last.map(String.init) ?? name
+        return PathBytes.components(name).last ?? name
     }
 
     /// `ProviderConfigCheck` for a plan of this adapter: what the executor calls before every step (Task 7).

@@ -49,8 +49,9 @@ public enum SafeRead {
     }
 
     private static func smallText(_ relative: String, in top: EngineFiles.OpenDirectory, shown root: URL, limit: Int) throws -> String {
-        let parts = relative.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        guard let name = parts.last, isValidName(name) else { throw SafeReadError.io("\(relative) is not a valid file name") }
+        // Split on the byte `/` (`PathBytes`): a Character split keeps `../\u{301}y` as one name that `openat` resolves.
+        let parts = PathBytes.components(relative)
+        guard let name = parts.last, parts.allSatisfy(PathBytes.isValidName) else { throw SafeReadError.io("\(relative) is not a valid file name") }
         var dir = top
         for part in parts.dropLast() {
             do { dir = try dir.child(part) } catch let problem as UnsafeEngineFile { throw SafeReadError.io(problem.description) }
@@ -87,10 +88,6 @@ public enum SafeRead {
     }
 
     // MARK: Mechanism
-
-    private static func isValidName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("\0")
-    }
 
     /// `root` resolved by the engine and opened as a directory, held as an `OpenDirectory` so each component under it is
     /// opened relative to it and the directory is checked to be where the walk left it.

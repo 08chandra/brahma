@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// What a reviewer is shown: the item spec, the engine's check result and the real diff, never the author's conversation.
 ///
@@ -261,12 +262,12 @@ public enum ReviewPolicy {
     public static func isSensitive(_ path: String, checkScripts: Set<String> = [], checkTokens: Set<String> = [],
                                    checkDirectories: Set<String> = []) -> Bool {
         let lower = path.lowercased()
-        let parts = lower.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let parts = PathBytes.components(lower)
         guard let name = parts.last else { return true }
         if checkScripts.contains(where: { $0.lowercased() == lower }) { return true }
         if PathRules.isTestFile(path) { return true }
         for token in checkTokens.map({ $0.lowercased() }) {
-            guard let last = token.split(separator: "/", omittingEmptySubsequences: true).last.map(String.init) else { continue }
+            guard let last = PathBytes.components(token).last else { continue }
             if lower == token || lower.hasSuffix("/" + token) || name == last { return true }
             if lower.hasPrefix(token + "/") || lower.contains("/" + token + "/") { return true }
             if token.contains("*"), glob(token, lower) || glob("*/" + token, lower) || glob(last, name)

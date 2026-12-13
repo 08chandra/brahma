@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Where the engine keeps the files of a check in the workspace. Only the engine writes `.brahma/checks` (the saved
 /// scripts). Checks themselves never run in the workspace: a submission's runs in a detached checkout under the data home,
@@ -55,7 +56,7 @@ public enum CheckScripts {
             defer { token = "" }
             let t = token.filter { $0 != "'" && $0 != "\"" }
             guard !t.isEmpty, !t.hasPrefix("/") else { return }
-            let parts = t.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
+            let parts = PathBytes.components(t).filter { $0 != "." }
             guard !parts.isEmpty, !parts.contains("..") else { return }
             let rel = parts.joined(separator: "/")
             if seen.insert(rel).inserted { out.append(rel) }
@@ -109,7 +110,7 @@ public enum CheckScripts {
     private static func plainPath(_ word: String, go: Bool, operand: Bool) -> String?? {
         guard !word.hasPrefix("/") else { return nil }
         if go, operand, word != ".", !word.hasPrefix("./") { return nil }
-        var parts = word.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }.map(String.init)
+        var parts = PathBytes.components(word).filter { $0 != "." }
         if go, parts.last == "..." { parts.removeLast() }
         guard !parts.contains(where: { $0 == ".." || $0 == "..." }) else { return nil }
         if parts.dropLast().contains(where: { $0.contains(".") }) { return nil }
@@ -161,7 +162,7 @@ public enum CheckScripts {
             guard let path = value else { continue }
             if directoryOptions.contains(key) { dirs.insert(path); continue }
             tokens.insert(path)
-            if path.split(separator: "/").last?.dropFirst().contains(".") == true { files.insert(path) }
+            if PathBytes.components(path).last?.dropFirst().contains(".") == true { files.insert(path) }
         }
         for d in dirs {
             tokens.insert(d)
@@ -191,13 +192,13 @@ public enum CheckScripts {
     /// included, never followed), through `EngineFiles`, and returns the content hash of each.
     @discardableResult
     public static func write(contents: [String: Data], workspace: URL, dir relative: String) throws -> [String: String] {
-        let parts = relative.split(separator: "/").map(String.init)
+        let parts = PathBytes.components(relative)
         guard let last = parts.last else { throw UnsafeEngineFile(path: workspace.path, problem: "is not a check snapshot directory") }
         try EngineFiles.remove(workspace: workspace, dir: parts.dropLast().joined(separator: "/"), name: last)
         try EngineFiles.directory(workspace: workspace, relative)
         var manifest: [String: String] = [:]
         for (file, data) in contents {
-            let comps = file.split(separator: "/").map(String.init)
+            let comps = PathBytes.components(file)
             guard let name = comps.last else { continue }
             let sub = ([relative] + comps.dropLast()).joined(separator: "/")
             guard try EngineFiles.create(data, workspace: workspace, dir: sub, name: name) else {
@@ -244,7 +245,7 @@ public enum PathRules {
         pattern: "(?i)(^test_.*|.*[._-](test|spec)s?\\.[a-z0-9]+$|.*Tests?\\.swift$)")
 
     public static func isTestFile(_ path: String) -> Bool {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let parts = PathBytes.components(path)
         guard let name = parts.last else { return false }
         if parts.dropLast().contains(where: { testDirs.contains($0.lowercased()) }) { return true }
         return testName.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil

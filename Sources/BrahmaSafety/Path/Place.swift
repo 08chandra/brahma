@@ -40,7 +40,11 @@ public struct Place: Hashable, Sendable {
         guard path == rootPath || SandboxPath.isInside(path, rootPath) else {
             throw SandboxError.invalidPath("\(path) is not under \(rootPath)")
         }
-        let parts = path == rootPath ? [] : path.dropFirst(rootPath == "/" ? 1 : rootPath.count + 1).split(separator: "/").map(String.init)
+        // By bytes (`PathBytes`): a Character count or split misplaces a part that starts with a combining mark.
+        guard let parts = PathBytes.components(of: path, under: rootPath)
+                ?? PathBytes.components(of: SandboxPath.key(path), under: SandboxPath.key(rootPath)) else {
+            throw SandboxError.invalidPath("\(path) is not under \(rootPath)")
+        }
         // The root opened as SafeRead opens its engine-resolved roots (`realpath`, then a directory open), then walked.
         var dir = try SafeRead.openRoot(URL(fileURLWithPath: rootPath))
         let opened: String
@@ -109,7 +113,7 @@ public struct Place: Hashable, Sendable {
         while path.count > 1, path.hasSuffix("/") { path.removeLast() }
         guard path.hasPrefix("/") else { throw SandboxError.invalidPath(path) }
         if SandboxPath.isUnsafe(path) { throw SandboxError.unsafePathCharacter(path) }
-        guard !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw SandboxError.linkedPath(path) }
+        guard !PathBytes.hasDotPart(path) else { throw SandboxError.linkedPath(path) }
         return path
     }
 }

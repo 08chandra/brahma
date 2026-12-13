@@ -4,6 +4,7 @@ import GRDB
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// Plan C Task C5: the name an exported file gets (Save As): the shown name made safe for a file system and honest about
@@ -142,7 +143,7 @@ extension Store {
         let folder = try ExportFolder(walking: real)
         let refusal = WorkError.forbidden("Brahma doesn't save exports inside its own data folder or a company workspace; choose another folder")
         let lower = folder.path.lowercased()
-        if lower.split(separator: "/").contains(where: { $0 == ".brahma" }) { throw refusal }
+        if PathBytes.components(lower).contains(where: { $0 == ".brahma" }) { throw refusal }
         // Fix round 1 (controller): never where other tools read config they execute, inside a workspace or not. Checked on the
         // kernel's path for the descriptor the walk opened (no link on the way), so a link can't hide one.
         try Self.refuseToolConfigFolder(folder.path)
@@ -225,7 +226,7 @@ extension Store {
     }
 
     static func refuseToolConfigFolder(_ path: String) throws {
-        let parts = folded(path).split(separator: "/").map(String.init)
+        let parts = PathBytes.components(folded(path))
         for (i, part) in parts.enumerated() {
             if part == ".claude" || part == ".git" { throw WorkError.forbidden(toolConfigRefusal) }
             if part == ".github", i + 1 < parts.count, parts[i + 1] == "workflows" { throw WorkError.forbidden(toolConfigRefusal) }
@@ -298,7 +299,7 @@ extension Store {
             if case .pattern = g.verdict {
                 data = try SecretGate.redactedCopy(data, ext: ext, canonical: canonical, archives: archives, knownValues: knownValues, store: self)
             }
-            gated.append((f.path.split(separator: "/").map { ExportName.component(String($0)) }, data))
+            gated.append((PathBytes.components(f.path).map { ExportName.component(String($0)) }, data))
         }
         let fm = FileManager.default
         // Fix round 1 (review M3): staged under the engine's own data home (`<home>/tmp`, 0700), never the per-user TMPDIR
@@ -365,7 +366,7 @@ final class ExportFolder {
         guard real.hasPrefix("/") else { throw WorkError.invalid("the folder to save in doesn't exist") }
         var current = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard current >= 0 else { throw WorkError.invalid(Self.changedRefusal) }
-        for part in real.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
+        for part in PathBytes.components(real) {
             let next = openat(current, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             closeFD(current)
             guard next >= 0 else { throw WorkError.invalid(Self.changedRefusal) }

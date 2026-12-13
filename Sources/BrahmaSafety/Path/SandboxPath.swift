@@ -20,7 +20,7 @@ public enum SandboxPath {
     public static func resolve(_ path: String) -> String {
         guard path.hasPrefix("/"), !isUnsafe(path) else { return path }
         var hops = 0
-        return resolve(parts: path.split(separator: "/").map(String.init), hops: &hops)
+        return resolve(parts: PathBytes.components(path), hops: &hops)
     }
 
     private static func resolve(parts: [String], hops: inout Int) -> String {
@@ -38,7 +38,7 @@ public enum SandboxPath {
         if hops < 40, let target = readLink(candidate) {
             hops += 1
             let next = target.hasPrefix("/") ? target : (parent == "/" ? "/" : parent + "/") + target
-            return resolve(parts: next.split(separator: "/").map(String.init), hops: &hops)
+            return resolve(parts: PathBytes.components(next), hops: &hops)
         }
         return candidate
     }
@@ -51,10 +51,11 @@ public enum SandboxPath {
         return realpathString(path)
     }
 
+    /// By bytes: a Character search skips a `/` that a combining mark follows.
     private static func parentOf(_ path: String) -> String {
-        guard let slash = path.lastIndex(of: "/"), path != "/" else { return "/" }
-        let up = String(path[..<slash])
-        return up.isEmpty ? "/" : up
+        let bytes = Array(path.utf8)
+        guard let slash = bytes.lastIndex(of: PathBytes.slash), path != "/" else { return "/" }
+        return slash == 0 ? "/" : String(decoding: bytes[..<slash], as: UTF8.self)
     }
 
     private static func realpathString(_ path: String) -> String? {
@@ -76,9 +77,9 @@ public enum SandboxPath {
     /// not under `root`); nil when there is none. A missing component ends the walk: what does not exist cannot be a link.
     public static func linkedComponent(_ path: String, under root: String) -> String? {
         guard path != root else { return nil }
-        guard path.hasPrefix(root + "/") else { return path }
+        guard let parts = PathBytes.components(of: path, under: root) else { return path }
         var current = root
-        for part in path.dropFirst(root.count + 1).split(separator: "/") {
+        for part in parts {
             current += "/" + part
             if part == "." || part == ".." { return current }
             switch kind(current) {
@@ -103,7 +104,9 @@ public enum SandboxPath {
     public static func isInside(_ a: String, _ b: String) -> Bool {
         let a = key(a), b = key(b)
         if b == "/" { return a.hasPrefix("/") }
-        return a == b || a.hasPrefix(b + "/")
+        // Either spelling: by Character (canonically equivalent, as before) or by UTF-8 bytes, which a Character
+        // `hasPrefix` misses when the part under `b` starts with a combining mark (`/\u{301}` is one Character).
+        return a == b || a.hasPrefix(b + "/") || PathBytes.isInside(a, b)
     }
 
     public static func overlaps(_ a: String, _ b: String) -> Bool { isInside(a, b) || isInside(b, a) }
@@ -119,9 +122,14 @@ public enum SandboxPath {
 
     public enum Kind: Sendable { case missing, directory, file, link, other }
 
-    public static func kind(_ path: String) -> Kind {
+    /// What `lstat` finds at `path`; `.missing` when it fails for any reason (see `judgedKind(_:)`).
+    public static func kind(_ path: String) -> Kind { judgedKind(path) ?? .missing }
+
+    /// `kind(_:)` where only `ENOENT` is `.missing`: nil when `lstat` fails for any other reason (`EACCES`, `ENOTDIR`,
+    /// `ELOOP`, `ENAMETOOLONG`…), which says nothing about what is there; a caller refuses on nil.
+    public static func judgedKind(_ path: String) -> Kind? {
         var st = stat()
-        guard lstat(path, &st) == 0 else { return .missing }
+        guard lstat(path, &st) == 0 else { return errno == ENOENT ? .missing : nil }
         switch st.st_mode & S_IFMT {
         case S_IFDIR: return .directory
         case S_IFREG: return .file
@@ -154,7 +162,7 @@ public enum SandboxPath {
     public static func lineage(_ path: String) -> [Identity] {
         var out: [Identity] = identity("/").map { [$0] } ?? []
         var current = ""
-        for part in path.split(separator: "/") {
+        for part in PathBytes.components(path) {
             current += "/" + part
             guard let id = identity(current) else { break }
             out.append(id)
@@ -217,7 +225,7 @@ public enum SandboxPath {
     public static func isPinnedDirectory(_ path: String) -> Bool {
         guard path.hasPrefix("/"), !isUnsafe(path), alias(path) == nil, key(resolve(path)) == key(path) else { return false }
         var current = ""
-        for part in path.split(separator: "/") {
+        for part in PathBytes.components(path) {
             if part == "." || part == ".." { return false }
             current += "/" + part
             guard kind(current) == .directory else { return false }

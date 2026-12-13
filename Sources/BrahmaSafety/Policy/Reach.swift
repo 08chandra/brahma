@@ -94,7 +94,7 @@ public struct Reach: Hashable, Sendable {
         while path.count > 1, path.hasSuffix("/") { path.removeLast() }
         guard path.hasPrefix("/"), path != "/" else { return .deny("\(entry) is not an absolute path below /") }
         if SandboxPath.isUnsafe(path) { return .deny("\(entry) holds a character no profile string may carry") }
-        guard !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return .deny("\(entry) has a . or .. part") }
+        guard !PathBytes.hasDotPart(path) else { return .deny("\(entry) has a . or .. part") }
         let url = URL(fileURLWithPath: path)
         let parent = SandboxPath.resolve(url.deletingLastPathComponent().path)
         let spelled = (parent == "/" ? "" : parent) + "/" + url.lastPathComponent

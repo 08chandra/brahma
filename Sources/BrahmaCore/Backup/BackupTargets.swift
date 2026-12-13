@@ -4,6 +4,7 @@ import GRDB
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// An off-machine place the engine's backups are copied to (Task 13b).
@@ -426,7 +427,7 @@ public enum BackupTargets {
 
         /// A hard link, inside the mirror, from the earlier copy at `first` to `name` in `to`.
         private func linkWithin(_ first: String, to: HomeFiles.Directory, _ name: String) -> Bool {
-            let parts = first.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(first)
             guard let leaf = parts.last, let dir = try? HomeFiles.walk(host, parts.dropLast(), create: false) else { return false }
             return linkat(dir.fd, leaf, to.fd, name, 0) == 0
         }

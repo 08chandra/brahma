@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Refs resolved for one reader (design §1.3, §4.2): the access decision first (`RefAccess`), then the object's
 /// engine-derived title, subtitle and size from its data source (git through `SafeGit`, `.brahma` places through `SafeFS`,
@@ -85,7 +86,7 @@ extension Store {
                 case .owner: provenance = .owner
                 case .concierge: provenance = .engine
                 }
-                let fileName = ref.id.split(separator: "/").last.map(String.init) ?? ref.id
+                let fileName = PathBytes.components(ref.id).last ?? ref.id
                 let redacted = try SecretGate.redactedCopy(data, ext: ext, canonical: ref.canonical, archives: archives ?? UnavailableArchiveReader(),
                                                            knownValues: knownValues, store: self)
                 // C5b: a live worktree file is read under the live worktree rule, but its pinned copy (like every pin) keeps the
@@ -661,7 +662,7 @@ extension Store {
 
     /// The language a path's extension names, or "Text".
     static func language(of path: String) -> String {
-        let name = path.split(separator: "/").last.map(String.init) ?? path
+        let name = PathBytes.components(path).last ?? path
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "Text" }
         return languages[name[name.index(after: dot)...].lowercased()] ?? "Text"
     }

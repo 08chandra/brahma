@@ -11,7 +11,7 @@ import Foundation
 enum SafetyLint {
     enum Rule: String, CaseIterable {
         case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject, prompt,
-             trustedToken, promptEscape
+             trustedToken, promptEscape, pathSplit
 
         /// The code-only pattern (spec §6.8.2). `alertScope` is matched by `alertScopeHits` instead, which reads the argument
         /// list up to the matching `)`. `failOpen` also holds spec §6.7's two other bans (S4): a `catch` with an empty body
@@ -60,6 +60,13 @@ enum SafetyLint {
                 return #"\\\(\s*(?:engine|shown)\s*:|\bUntrusted\.(?:engine|agent|owner)\(|\bPromptJSON\.engine\(|(?<![\w.])\.engine\(|"#
                     + #"(?<![\w.])\.agent\([^()\n:]*,|\bengineLines\(|\bToolError\(\s*engineText\s*:|"#
                     + #"\btaint:\s*\.clean\b|(?<=,)\s*\.clean\s*\)|\bTaintState\.clean\b|\bEnumSpelling\("#
+            // A path split on Swift Character (`split(separator: "/")` on a String, Substring or its scalars,
+            // `Character("/")`, a `whereSeparator` closure naming `"/"`, `components(separatedBy: "/")`): `/`
+            // followed by a combining mark is one Character, so `../\u{301}y` stays one name. Every split is on the byte
+            // (`PathBytes`); a byte split (`split(separator: UInt8(ascii: "/"))`, `0x2f`) is not matched.
+            case .pathSplit:
+                return #"\.split\(\s*separator\s*:\s*(?:"/"|Character\(\s*"/"\s*\))|\.split\(\s*whereSeparator\s*:\s*\{[^}\n]*"/"|"#
+                    + #"\bcomponents\(\s*separatedBy\s*:\s*(?:"/"|Character\(\s*"/"\s*\))"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -70,6 +77,7 @@ enum SafetyLint {
         var only: [String]? {
             switch self {
             case .publicBool: return Self.policyAndPrincipal
+            case .pathSplit: return Self.pathCode
             case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject,
                  .prompt, .trustedToken, .promptEscape:
                 return nil
@@ -78,6 +86,9 @@ enum SafetyLint {
 
         /// Spec §6.7's policy and principal code: the brief's `Policy/` and `BrahmaCore/Principal/`, and the spec's
         /// `BrahmaSafety/Principal/` (not created yet; S6 may put the principal model there).
+        /// The kernel and the engine: every path the engine opens, checks or compares is split here (`pathSplit`).
+        static let pathCode = ["Sources/BrahmaSafety/", "Sources/BrahmaCore/"]
+
         static let policyAndPrincipal = ["Sources/BrahmaSafety/Policy/", "Sources/BrahmaSafety/Principal/", "Sources/BrahmaCore/Principal/"]
 
         /// Repo-relative directory prefixes where the rule must have no hit at all; each lies under a `scanned` root. S3 emptied
@@ -93,6 +104,7 @@ enum SafetyLint {
             case .alertScope, .idSubject, .prompt: return SafetyLint.scanned.map { $0 + "/" }
             case .trustedToken: return (SafetyLint.scanned + Self.appAndHelpers).map { $0 + "/" }
             case .publicBool: return Self.policyAndPrincipal
+            case .pathSplit: return Self.pathCode
             // S7: every Seatbelt policy comes from `SandboxPolicyFactory` (spec §6.3.4): a policy literal (or the one legacy
             // entry) appears only in the kernel's `Policy/`, everywhere else none: the app, its model, the Keychain and
             // MapKit modules and the PDF helper included (S7 fix round 1, M8: `alsoScanned`).
@@ -116,7 +128,7 @@ enum SafetyLint {
             switch self {
             case .sandboxPolicy, .trustedToken: return Self.appAndHelpers
             case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject,
-                 .prompt, .promptEscape:
+                 .prompt, .promptEscape, .pathSplit:
                 return []
             }
         }
@@ -184,6 +196,12 @@ enum SafetyLint {
             case .dirWalk:
                 return Self.rawFileExempt.filter { Self.stem($0.key) == "Purge" }
             case .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .prompt, .promptEscape:
+                return [:]
+            // None: every split in the kernel and the engine is on the byte (`PathBytes`), the non-filesystem ones too (a
+            // ref id, a URL path, a handbook page, a glob): a byte split is never wrong for `/`, and one rule with no
+            // exemption cannot be satisfied by a filesystem split that was judged "not a path". `PathBytes.swift` itself
+            // splits `[UInt8]` on `slash`, which the pattern does not match.
+            case .pathSplit:
                 return [:]
             }
         }
@@ -605,6 +623,15 @@ enum SafetyLint {
         #expect(idSubject("resolve(.verificationRun(runId: id))\nresolve(.mergeRun(runId: id))") == 2)
         #expect(idSubject("resolver.resolve(holding: .preview(surface))") == 0)
         #expect(idSubject("resolver.resolve(.worktree(companyId: c, key: k)); resolver.resolve(.engine)") == 0)
+        // `pathSplit`: every Character split on `/`, by any spelling; never a byte split or another separator.
+        func pathSplit(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.pathSplit.pattern).count }
+        #expect(pathSplit(#"let a = p.split(separator: "/"); let b = p.dropFirst(3).split( separator : "/", maxSplits: 1)"#) == 2)
+        #expect(pathSplit(#"p.unicodeScalars.split(separator: "/"); p.split(separator: Character("/"))"#) == 2)
+        #expect(pathSplit(#"p.split(whereSeparator: { $0 == "/" }); p.components(separatedBy: "/")"#) == 2)
+        #expect(pathSplit(#"t.split(whereSeparator: { $0.isWhitespace }).filter { !$0.contains("/") }"#) == 0)
+        #expect(pathSplit(#"Array(p.utf8).split(separator: UInt8(ascii: "/")); b.split(separator: 0x2f); PathBytes.components(p)"#) == 0)
+        #expect(pathSplit(#"t.split(separator: "\n"); t.components(separatedBy: ","); t.split(separator: ":")"#) == 0)
+        #expect(try SafetyLint.hits(root: Self.root)[.pathSplit]?.isEmpty == true, "a path split on Character in the kernel or the engine")
 
         // The matcher: no `scope:` → a hit; `scope:` anywhere in the argument list, across lines and nested calls → none;
         // parentheses in string literals and interpolations do not end the list early.

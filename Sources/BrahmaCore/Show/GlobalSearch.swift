@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// The Show bar's result groups, in display order (C6 renders one header per non-empty group).
 public enum ShowGroup: String, CaseIterable, Codable, Sendable {
@@ -952,7 +953,7 @@ public struct GlobalSearch: Sendable {
                     for request in surface.smoke {
                         let path = String(request.path.prefix { $0 != "?" && $0 != "#" })
                         guard paths.insert(path).inserted, let params = PreviewRefParams.validate(path: path, viewport: nil) else { continue }
-                        let ps = FuzzyScorer.words(folded, gate.matchText(path).split(whereSeparator: { $0 == "/" || $0 == "-" || $0 == "_" || $0 == " " })
+                        let ps = FuzzyScorer.words(folded, PathBytes.components(gate.matchText(path), separators: Set("/-_ ".utf8))
                             .map { FuzzyScorer.Folded(String($0)) })
                         if ps > 0 { out.append(Candidate(ref: WorkRef(kind: .preview, id: surface.name, params: params), kind: .preview, score: ps)) }
                     }

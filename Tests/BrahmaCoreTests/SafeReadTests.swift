@@ -74,6 +74,26 @@ import Foundation
         #expect(throws: SafeReadError.self) { try SafeRead.smallText("", under: d) }
     }
 
+    /// `/` followed by a combining mark is one Character: a split on Character kept `../\u{301}y` and `link/\u{301}y` as
+    /// single names that `openat` resolved through `..` or the link. The parts are split on the byte `/` and each is a valid
+    /// name (no `/`, no NUL, not `.` or `..`), so both shapes are refused and a decomposed name under the root still reads.
+    @Test func splitsOnBytesNotCharacters() throws {
+        let fm = FileManager.default
+        let top = try dir(), outside = try dir()
+        let root = top.appending(path: "root")
+        try fm.createDirectory(at: root.appending(path: "d"), withIntermediateDirectories: true)
+        _ = try write("\u{301}y", Array("PARENT".utf8), in: top)
+        _ = try write("\u{301}y", Array("LINKED".utf8), in: outside)
+        try fm.createSymbolicLink(at: root.appending(path: "link"), withDestinationURL: outside)
+        #expect(throws: SafeReadError.self) { try SafeRead.smallText("../\u{301}y", under: root) }
+        #expect(throws: SafeReadError.self) { try SafeRead.smallText("link/\u{301}y", under: root) }
+        #expect(throws: SafeReadError.self) { try SafeRead.smallText("d/..", under: root) }
+        _ = try write("\u{301}y", Array("ok".utf8), in: root.appending(path: "d"))
+        #expect(try SafeRead.smallText("d/\u{301}y", under: root) == "ok")
+        let place = try Place.verify(URL(fileURLWithPath: SandboxPath.resolve(root.path)), kind: .directory, under: URL(fileURLWithPath: SandboxPath.resolve(top.path)))
+        #expect(try SafeRead.smallText("d/\u{301}y", under: place) == "ok")
+    }
+
     @Test func sandboxedNoteIsTheB1Text() {
         #expect(SafeRead.sandboxedNote(subject: "web", reason: "no setter")
                 == "web ran sandboxed: the engine could not confirm who wrote it (no setter)")

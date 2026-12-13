@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// The groups of item fields the policy distinguishes.
 public enum WorkField: Sendable, CaseIterable {
@@ -170,7 +171,7 @@ public enum WorkPolicy {
         guard let regex = try? NSRegularExpression(pattern: re) else { return false }
         func hit(_ s: String) -> Bool { regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
         if hit(path) || hit(path + "/x") { return true }
-        if !pattern.contains("/"), let last = path.split(separator: "/").last { return hit(String(last)) }
+        if !pattern.contains("/"), let last = PathBytes.components(path).last { return hit(String(last)) }
         return false
     }
 }

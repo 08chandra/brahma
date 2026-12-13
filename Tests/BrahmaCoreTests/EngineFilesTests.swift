@@ -177,6 +177,19 @@ import Foundation
         #expect(!fm.fileExists(atPath: top.appending(path: "\u{301}x").path))
     }
 
+    /// `checkInside` compares the kernel's path with the root as UTF-8 bytes: a directory whose name starts with a combining
+    /// mark, directly under the root, is inside it (a Character `hasPrefix` saw `/\u{301}` as no `/` and refused it).
+    @Test func aCombiningMarkNameDirectlyUnderTheRootIsInside() throws {
+        let fm = FileManager.default
+        let ws = try tempDir().appending(path: "ws")
+        try fm.createDirectory(at: ws.appending(path: "\u{301}d"), withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: ws.appending(path: "\u{301}d/f"))
+        try Data("b".utf8).write(to: ws.appending(path: "\u{301}d/g"))
+        #expect(try EngineFiles.removeNoFollow(URL(fileURLWithPath: ws.path + "/\u{301}d/f"), under: ws) == .removed)
+        #expect(try EngineFiles.moveNoFollow(URL(fileURLWithPath: ws.path + "/\u{301}d/g"), under: ws, toDirectory: ".trash", name: "g") == .removed)
+        #expect(!fm.fileExists(atPath: ws.appending(path: "\u{301}d/f").path) && !fm.fileExists(atPath: ws.appending(path: "\u{301}d/g").path))
+    }
+
     /// Safety audit (S15-R6 final): a removal or move reaches only what lies strictly below its root, compared by text before
     /// anything is opened: never the root itself (however spelled), never its parent, a sibling sharing its prefix, or
     /// anything when the root is `/`.

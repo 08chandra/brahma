@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 extension EngineLayout {
     /// `<ws>/.brahma/wt/.merge`: where 4a's plan put a merge checkout. 3a retired that place (it is agent-writable), so the queue
@@ -1136,7 +1137,7 @@ public actor MergeQueue: EmergencyStopObserver {
     /// Writes pinned scripts over the same paths in the export through `EngineFiles` (no link followed).
     nonisolated static func overlay(_ files: [String: Data], into export: URL) throws {
         for name in files.keys.sorted() {
-            let parts = name.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(name)
             guard let last = parts.last, !parts.contains(".."), !parts.contains(".") else { continue }
             let parent = parts.dropLast().joined(separator: "/")
             try EngineFiles.directory(workspace: export, parent)

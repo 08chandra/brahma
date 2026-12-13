@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// Where owner resources' bytes live: `<home>/vault/<companyId>/resources/F-<n>.<ext>`, outside every workspace, with 0700
@@ -72,7 +73,7 @@ public struct ContentVault: Sendable {
         var rst = stat()
         guard fstat(rootFd, &rst) == 0, item.rootIdentity.sameFile(rst) else { throw changed }
         // 2. Every component without following a link.
-        let components = item.relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = PathBytes.components(item.relativePath, omittingEmpty: false)
         let fd = ResourceIntake.openBeneath(rootFd, components)
         guard fd >= 0 else { throw changed }
         defer { close(fd) }
@@ -165,7 +166,7 @@ public struct ContentVault: Sendable {
 
     /// The file name of a stored `resources/F-<n>.<ext>` path; anything else is refused.
     static func fileName(_ relativePath: String) throws -> String {
-        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(relativePath, omittingEmpty: false)
         guard parts.count == 2, parts[0] == dir, let dot = parts[1].firstIndex(of: "."), parts[1].hasPrefix("F-"),
               Int(parts[1][parts[1].index(parts[1].startIndex, offsetBy: 2)..<dot]) != nil,
               validExt(String(parts[1][parts[1].index(after: dot)...]))

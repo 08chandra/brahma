@@ -4,6 +4,7 @@ import GRDB
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 /// Taint as data (design §4.3). A session that read outside content stamps what it produces — the commits of its holder turn,
@@ -243,7 +244,7 @@ extension Store {
     private func onDiskBrahmaTaint(_ ref: WorkRef, companyId: String) throws -> (tainted: Bool, reason: String?) {
         let unknown = (true, Optional(Self.unplacedBrahmaReason))
         if RefAccess.privatePlace(ref) != nil { return (false, nil) }
-        let parts = ref.id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(ref.id, omittingEmpty: false)
         guard parts.count >= 3 else { return unknown }
         func item(_ key: String) throws -> WorkItem? { try writer.read { db in try RefAccess.item(db, companyId, key) } }
         func itemSource(_ item: WorkItem) throws -> String? {
@@ -308,7 +309,7 @@ extension Store {
             guard let company = try company(id: a.companyId), let root = Self.realPath(company.workspacePath),
                   a.sourcePath.hasPrefix(root + "/") else { return unverified }
             let rel = String(a.sourcePath.dropFirst(root.count + 1))
-            let parts = rel.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            let parts = PathBytes.components(rel, omittingEmpty: false)
             guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else { return unverified }
             if parts[0].lowercased() == ".brahma" {
                 guard parts.count >= 4, parts[1] == "wt", let item = try writer.read({ db in try RefAccess.item(db, a.companyId, parts[2]) })
@@ -1062,7 +1063,7 @@ extension Store {
         guard file.place == .ownLab || file.place == .ownNotes else {
             throw WorkError.forbidden("only files in your own lab or notes are sent as private snapshots")
         }
-        let fileName = workspacePath.split(separator: "/").last.map(String.init) ?? workspacePath
+        let fileName = PathBytes.components(workspacePath).last ?? workspacePath
         var data = try file.readAll()
         // The secret gate, before anything is written: a stored secret's value refuses; a secret pattern in text stores a
         // redacted copy (REDACTED), in a binary refuses (it can't be redacted). C3b (Ruling 41): through `gatedBytes`, so a PDF

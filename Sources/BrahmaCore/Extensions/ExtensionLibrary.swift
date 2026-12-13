@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 // The install pipeline and the per-role mounts (Task 5a): validate → one pending `extension` ask (owner-only under every
 // preset) → materialize read-only (the whole tree in the data home, the plugin parts in the workspace) → bind. Mounts come
@@ -210,7 +211,7 @@ public enum ExtensionLibrary {
     /// The tree hash of the plugin parts alone (what the workspace copy holds).
     static func pluginTreeHash(root: URL) throws -> String {
         let entries = try ExtensionLock.entries(root: root).filter { e in
-            guard let top = e.path.split(separator: "/").first.map(String.init) else { return false }
+            guard let top = PathBytes.components(e.path).first else { return false }
             return workspaceParts.contains(top)
         }
         return ExtensionLock.treeHash(entries: entries)
@@ -390,7 +391,7 @@ public enum ExtensionLibrary {
     static func writePluginParts(from staged: URL, workspace: URL, relative: String) throws {
         _ = try EngineFiles.directory(workspace: workspace, relative)
         for f in try PackageWalk.files(root: staged) where f.kind == .regular {
-            let parts = f.relative.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(f.relative)
             guard let top = parts.first, workspaceParts.contains(top) else { continue }
             let dir = relative + (parts.count > 1 ? "/" + parts.dropLast().joined(separator: "/") : "")
             _ = try EngineFiles.directory(workspace: workspace, dir)
