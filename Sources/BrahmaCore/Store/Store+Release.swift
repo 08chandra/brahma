@@ -26,9 +26,17 @@ extension Store {
             guard catalog.template(role: agent.role, pack: company.packId).companyTools.contains("set_smoke_check") else {
                 throw WorkError.forbidden(Self.smokeCheckRole)
             }
+            let wasSet = company.smokeCheck != nil
             company.smokeCheck = check
             company.smokeCheckSetById = check == nil ? nil : agent.id
             try company.update(db)
+            // Plan X6a: when the check began (a changed command keeps it), for green-main's basis; cleared with the check.
+            let key = Self.smokeCheckSetKey(companyId: companyId)
+            if check == nil {
+                try db.execute(sql: "DELETE FROM measureMeta WHERE key = ?", arguments: [key])
+            } else if !wasSet {
+                try db.execute(sql: "INSERT OR REPLACE INTO measureMeta (key, value) VALUES (?, ?)", arguments: [key, String(now.timeIntervalSince1970)])
+            }
             let text = check.map { "@\(agent.name) set the smoke check on main: \(Self.flat($0.command, max: 200))" }
                 ?? "@\(agent.name) cleared the smoke check on main; deploys are blocked until one is set"
             try ActivityEvent(companyId: companyId, agentId: agent.id, turnId: nil, kind: .release, text: text, createdAt: now).insert(db)

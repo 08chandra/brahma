@@ -191,4 +191,44 @@ import GRDB
         #expect(local.label == "PR first-push CI pass rate (all time)")
         #expect(try f.store.prFirstPushPassRate(companyId: c) == PRFirstPushPassRate(passed: 18, total: 20))
     }
+
+    /// X6a re-review minor 5: landings from before the smoke check was set are left out of green-main (counted in the basis),
+    /// never shown as "no merge smoke run"; when the set time was never recorded, the basis says so.
+    @Test func landingsBeforeTheSmokeCheckWasSetExcluded() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme", smokeCheck: "curl -f localhost")
+        for n in 0..<5 {
+            let at = MeasureFixtures.at(daysAgo: 20 + Double(n))
+            try f.land(c, [try f.item(c, at: at.addingTimeInterval(-7200))], at: at)
+        }
+        try landings(f, c, 20, smoke: "passed")
+        let unrecorded = try metric(f, c, .greenMain)
+        #expect(unrecorded.display == "80.0% (20/25)")
+        #expect(unrecorded.basis.contains("the time the smoke check was set is not recorded"), "\(unrecorded.basis)")
+        try f.exec("INSERT INTO measureMeta (key, value) VALUES (?, ?)",
+                   [Store.smokeCheckSetKey(companyId: c), String(MeasureFixtures.at(daysAgo: 15).timeIntervalSince1970)])
+        let v = try metric(f, c, .greenMain)
+        #expect(v.display == "100.0% (20/20)")
+        #expect(v.detail.isEmpty)
+        #expect(v.basis.contains("5 landings from before the smoke check was set excluded"), "\(v.basis)")
+    }
+
+    /// X6a re-review minor 5: setting the smoke check records when; changing it keeps that time; clearing it removes it.
+    @Test func smokeCheckSetTimeRecorded() throws {
+        let store = try Store.inMemory()
+        let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+        let ops = try store.hire(companyId: company.id, name: "ops", role: "devops", model: "sonnet")
+        let key = Store.smokeCheckSetKey(companyId: company.id)
+        func meta() throws -> String? {
+            try store.writer.read { try String.fetchOne($0, sql: "SELECT value FROM measureMeta WHERE key = ?", arguments: [key]) }
+        }
+        #expect(try meta() == nil)
+        let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+        try store.setSmokeCheck(companyId: company.id, by: ops.id, check: CheckSpec(command: "curl -f localhost"), now: t0)
+        #expect(try meta() == String(t0.timeIntervalSince1970))
+        try store.setSmokeCheck(companyId: company.id, by: ops.id, check: CheckSpec(command: "curl -f 127.0.0.1"), now: t0.addingTimeInterval(60))
+        #expect(try meta() == String(t0.timeIntervalSince1970))
+        try store.setSmokeCheck(companyId: company.id, by: ops.id, check: nil, now: t0.addingTimeInterval(120))
+        #expect(try meta() == nil)
+    }
 }

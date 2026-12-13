@@ -554,6 +554,7 @@ extension Store {
         try recordItemEvent(db: db, item: created, actor: "system", kind: .dependencyAdded, text: "depends on \(item.key)", now: now)
         // Plan X6a Task 2: the follow-up is a regression of the audited (auto-merged, so landed) item, for `measure`'s escape rate.
         try Self.insertLink(db, companyId: item.companyId, itemId: created.id, kind: .regressionOf, targetId: item.id, by: "system", now: now)
+        try recordItemEvent(db: db, item: created, actor: "system", kind: .linked, text: "\(ItemLinkKind.regressionOf.cliName) \(item.key)", now: now)
         return created
     }
 }

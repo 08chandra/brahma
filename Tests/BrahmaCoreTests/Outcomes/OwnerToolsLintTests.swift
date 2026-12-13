@@ -29,7 +29,8 @@ import Testing
         #expect(planOCommentBlanked("store.ownerDecide(x)").contains("ownerDecide"))
     }
 
-    /// CompanyToolsUnchanged: `initialize` and `tools/list` of an agent's work-turn server, byte for byte as on main.
+    /// CompanyToolsUnchanged: `initialize` and `tools/list` of an agent's work-turn server, byte for byte as the frozen file.
+    /// Changes need a ruling; additive optional fields only (X6a-R11: `create_work_item`'s `regression_of`, `revert_of`).
     @Test func CompanyToolsUnchanged() throws {
         let store = try Store.inMemory()
         let company = try store.createCompany(name: "Initech", goal: "g", workspacesRoot: try tempDir())

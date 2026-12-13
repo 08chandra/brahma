@@ -342,6 +342,9 @@ public enum WorkEventKind: String, Codable, CaseIterable, Sendable, DatabaseValu
     /// the engine; its text starts with the source line `github: PR #<n> feedback` (`PRFeedback`). Tainted when any part is
     /// EXTERNAL. Wakes the item's owner agent (else its holder); never in the activity feed.
     case prFeedback
+    /// Plan X6a: the item was linked to a landed one (`regression-of` / `revert-of <KEY>`), or the owner removed that link. An
+    /// FYI on the linking item, never waking.
+    case linked, unlinked
 
     /// Events that count as an agent making progress (the watchdog resets on them).
     public static let progress: Set<WorkEventKind> = [

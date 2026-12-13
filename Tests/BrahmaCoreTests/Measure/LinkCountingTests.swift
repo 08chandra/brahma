@@ -68,4 +68,18 @@ import GRDB
         try f.link(c, pending, .revertOf, early, by: "agent-1", at: MeasureFixtures.at(daysAgo: 24))
         #expect(try revertRate(f, c).numerator == 1)
     }
+
+    /// X6a re-review minor 4: a linked revert counts only when the reverting item landed at or after its target; one that
+    /// landed before the target reverts nothing.
+    @Test func linkedRevertThatLandedBeforeItsTargetNotCounted() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.linksSince(MeasureFixtures.at(daysAgo: 365))
+        let target = try f.item(c), before = try f.item(c)
+        try f.land(c, [before], at: MeasureFixtures.at(daysAgo: 10))
+        try f.land(c, [target], at: MeasureFixtures.at(daysAgo: 6))
+        try f.link(c, before, .revertOf, target, at: MeasureFixtures.at(daysAgo: 5))
+        let v = try revertRate(f, c)
+        #expect(v.numerator == 0, "\(v.detail.map(\.display))")
+    }
 }

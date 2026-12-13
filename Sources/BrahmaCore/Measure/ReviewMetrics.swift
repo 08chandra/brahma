@@ -213,8 +213,10 @@ enum ReviewMetrics {
             let target = link.targetId
             guard let targetLanded = landedAt[target] else { continue }
             guard link.countsAt != nil else { waiting += 1; continue }
-            // Like a detected revert: within 14 days of the target's landing.
-            guard link.revertAt.timeIntervalSince(targetLanded) <= RevertDetector.window, reverted[target] == nil else { continue }
+            // Like a detected revert: at or after the target's landing (a revert that landed first reverts nothing; X6a
+            // re-review minor 4) and within 14 days of it.
+            let after = link.revertAt.timeIntervalSince(targetLanded)
+            guard after >= 0, after <= RevertDetector.window, reverted[target] == nil else { continue }
             counted.append(link)
             reverted[target] = "\(link.itemKey) reverts \(keys[target] ?? target) (linked, \(link.who))"
             order.append(target)

@@ -101,10 +101,34 @@ extension GitCommand {
                 break
             }
         }
-        closeQuietly(out.fileHandleForReading)
         process.waitUntilExit()
+        // X6a re-review minor 3: git may write its last bytes and exit between an empty poll and the `isRunning` check; one
+        // final non-blocking read to end of file keeps them (never past the cap). Not after a kill: that output is cut anyway.
+        if !cut, !timedOut { cut = Self.drainRemaining(fd, into: &data, maxOutput: maxOutput) }
+        closeQuietly(out.fileHandleForReading)
         return BoundedGitOutput(status: process.terminationReason == .uncaughtSignal ? -1 : process.terminationStatus, stdout: data,
                                 cut: cut, timedOut: timedOut, stderr: errors.text())
+    }
+}
+
+extension GitCommand {
+    /// Reads what is left in `fd` without blocking (end of file, or nothing more ready while another process still holds the
+    /// write end), appending to `data` up to `maxOutput` bytes in all. Returns true when more than that was there (cut).
+    static func drainRemaining(_ fd: Int32, into data: inout Data, maxOutput: Int) -> Bool {
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let want = min(buffer.count, maxOutput - data.count + 1)
+            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, want) }
+            if n < 0, errno == EINTR { continue }
+            if n <= 0 { return false }
+            data.append(contentsOf: buffer[0..<n])
+            if data.count > maxOutput {
+                data = data.prefix(maxOutput)
+                return true
+            }
+        }
     }
 }
 

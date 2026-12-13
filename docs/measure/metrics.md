@@ -30,7 +30,7 @@ Marked **controller's call** below: a definition this plan chose where the spec 
 
 | Metric (id) | Numerator | Denominator | Sources |
 |---|---|---|---|
-| **green-main rate** (`greenMain`) | landings whose `main`-kind `mergeRun` for the landed candidate (`batchId` = the batch, `candidateCommit` = `landCommit`) passed at `attempt = 1` and is not `flaky`, and whose `mainSmokeRun` with `reason = 'merge'` for `landCommit` passed with none failed or errored (when the company has a smoke check: an error, a run not finished and no run at all are each not green) | landings with a `main`-kind run (**controller's call**: a landing of a company with no main check has no main run and is excluded, with the count stated in the basis) | `mergeBatch`, `mergeRequest`, `mergeRun`, `mainSmokeRun`, `company.mainCheck`, `company.smokeCheck` |
+| **green-main rate** (`greenMain`) | landings whose `main`-kind `mergeRun` for the landed candidate (`batchId` = the batch, `candidateCommit` = `landCommit`) passed at `attempt = 1` and is not `flaky`, and whose `mainSmokeRun` with `reason = 'merge'` for `landCommit` passed with none failed or errored (when the company has a smoke check: an error, a run not finished and no run at all are each not green; landings from before the smoke check was set, by `measureMeta` `smokeCheckSetAt:<companyId>`, are excluded with their count) | landings with a `main`-kind run (**controller's call**: a landing of a company with no main check has no main run and is excluded, with the count stated in the basis) | `mergeBatch`, `mergeRequest`, `mergeRun`, `mainSmokeRun`, `company.mainCheck`, `company.smokeCheck` |
 | **first-pass rate** (`firstPass`) | landed items with `itemFact.firstPass = 1` (no check failure and no review rejection) | landed items with an `itemFact` row | `itemFact`, landings |
 | **queue health** (`queueHealth`) | median (and p95, nearest rank) seconds from `mergeRequest.enqueuedAt` (**controller's call**: an item is queued when its review approves it, so this is approval time) to the landing batch's `finishedAt`; bisect isolations; flake rate | merged requests of landings in the window | `mergeRequest`, `mergeBatch`, `mergeRun`, `verificationRun` |
 | ↳ bisect isolations | requests of a batch of ≥ 2 that did not land and have a `failed` `mergeRun` of that batch with their `requestId` | (count) | `mergeBatch.requestIds`, `landedIds`, `mergeRun` |
@@ -56,9 +56,12 @@ Marked **controller's call** below: a definition this plan chose where the spec 
   denominator, and the basis says how many) and count only escapes and reverts of those items, so neither passes 100%.
   An agent's link counts once its own item has landed; a linked revert counts within 14 days of the target's landing, like
   a detected one. Each counted link names its maker (owner, agent, engine); the owner removes one with `brahma items unlink`.
+  Each link and unlink leaves a `linked` / `unlinked` event on the linking item. A linked revert counts only when the
+  reverting item landed at or after its target.
 - `measureCounter(companyId, name, day, value)`: daily counters in the owner's calendar ('' for owner-wide); a company's
   counters are deleted with it.
-- `measureMeta(key, value)`: owner-wide facts; `linksSince` is when links began (unix seconds).
+- `measureMeta(key, value)`: owner-wide facts; `linksSince` is when links began (unix seconds); `smokeCheckSetAt:<companyId>`
+  is when the company's smoke check was set (written from Plan X6a on, removed when the check is cleared).
 
 ## Sources (Task 0 check)
 

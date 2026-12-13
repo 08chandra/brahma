@@ -190,6 +190,10 @@ import GRDB
         let links = try t.store.itemLinks(companyId: t.company.id, kind: .regressionOf, in: t.window)
         #expect(links == [ItemLink(companyId: t.company.id, itemId: followUp, kind: .regressionOf, targetId: audited.id,
                                    createdBy: "system", createdAt: links.first?.createdAt ?? now)])
+        let linked = try t.store.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT text FROM workItemEvent WHERE itemId = ? AND kind = 'linked'", arguments: [followUp])
+        }
+        #expect(linked == ["regression-of \(audited.key)"])
     }
 
     @Test func countersSumByWindow() throws {
@@ -233,5 +237,28 @@ import GRDB
             try String.fetchAll(db, sql: "SELECT companyId FROM measureCounter ORDER BY companyId")
         }
         #expect(left == ["", t.other.id])
+    }
+
+    /// X6a re-review minor 7: a link and an unlink each leave an event on the linking item (who, what, which target); linking
+    /// twice adds none. An agent's link through its new item and the engine's audit follow-up link do too.
+    @Test func linkAndUnlinkWriteItemEvents() throws {
+        let t = try T()
+        let target = try t.item(landed: true), bug = try t.item()
+        let owner = try OwnerPrincipal.mint()
+        func events(_ item: WorkItem) throws -> [String] {
+            try t.store.writer.read { db in
+                try Row.fetchAll(db, sql: "SELECT actorId, kind, text FROM workItemEvent WHERE itemId = ? AND kind IN ('linked', 'unlinked') ORDER BY id",
+                                 arguments: [item.id]).map { "\($0["actorId"] as String) \($0["kind"] as String) \($0["text"] as String)" }
+            }
+        }
+        try t.store.linkItem(companyId: t.company.id, itemKey: bug.key, kind: .regressionOf, targetKey: target.key, owner: owner)
+        try t.store.linkItem(companyId: t.company.id, itemKey: bug.key, kind: .regressionOf, targetKey: target.key, owner: owner)
+        try t.store.unlinkItem(companyId: t.company.id, itemKey: bug.key, kind: .regressionOf, targetKey: target.key, owner: owner)
+        #expect(try events(bug) == ["owner linked regression-of \(target.key)", "owner unlinked regression-of \(target.key)"])
+        let agent = try t.store.hire(companyId: t.company.id, name: "dev", role: "engineer", model: "sonnet")
+        let made = try t.store.createWorkItem(companyId: t.company.id, by: .agent(agent.id), draft: WorkItemDraft(type: .task, title: "Revert"),
+                                              links: [(kind: .revertOf, targetKey: target.key)])
+        #expect(try events(made.item) == ["\(agent.id) linked revert-of \(target.key)"])
+        #expect(WorkEventKind.linked.rawValue == "linked" && WorkEventKind.unlinked.rawValue == "unlinked")
     }
 }

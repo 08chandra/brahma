@@ -302,3 +302,11 @@ Tests/BrahmaTestSupport/MeasureFixtures.swift         builders for landed items,
 - **Spec coverage:** §8.6.1 metrics: green-main T3; revert, review catch, escape T4; usage, owner touches, safety, non-code, model ranking T5; first-pass, queue health T3. §8.6.2 command, denominators, insufficient data: T1. `--verify-landings` (row 2 (3)): T6. Minimal 72-hour soak harness (§13.1 X6a): T7. Insights › MEASURE: T8 (on Budget, controller's call). Bench, adaptive batch, backlog mirror, comparison probes: X6b.
 - **Type consistency:** `MetricValue`/`MeasureWindow`/`MeasureReport` (T1) are used by T3–T8; `ItemLinkKind` and `measureCounter` (T2) are read by T4 and T5; `LandedRange` (T4) comes from T3's landing query; `SoakCheckpoint`/`SoakVerdict` (T7) are what the CLI flags read and write.
 - **Effort:** 9 tasks (T0–T8). M: T4, T5, T7. S: T0, T1, T2, T3, T6, T8. About 5–6 implementer-days subagent-driven; one calendar week. Larger than the spec's "~6" because the links, the recorders and the app panel are separate gates.
+
+## Rulings recorded during implementation
+
+- **X6a-R5 (targets):** a row carries a target only where the plan sets one. Today that is the PR first-push CI pass rate
+  (0.9, X8). The other rates report their value and basis with no target, and that is accepted (re-review, 2026-12-13).
+- **X6a-R11 (frozen company tool list):** `Tests/BrahmaCoreTests/Fixtures/frozen/company-tools-list.txt` (Plan O's
+  `OwnerToolsLintTests.CompanyToolsUnchanged`) may take additive optional fields. Here those are `create_work_item`'s
+  `regression_of` and `revert_of`. Any other change to the list needs a ruling. Regenerate with `BRAHMA_UPDATE_FROZEN=1`.

@@ -49,4 +49,29 @@ import Foundation
         let (_, unbounded) = try RevertDetector(source: Instant()).inversePairs(ranges)
         #expect(unbounded == nil)
     }
+
+    /// X6a re-review minor 3: once git has exited, what it wrote and nobody read yet is drained in full (one final read to end
+    /// of file), never dropped; the cap still holds.
+    @Test func finalDrainKeepsWhatGitWroteBeforeExiting() throws {
+        let pipe = Pipe()
+        let bytes = Data((0..<10_000).map { UInt8($0 % 251) })
+        try pipe.fileHandleForWriting.write(contentsOf: bytes)
+        try pipe.fileHandleForWriting.close()
+        var data = Data("ab".utf8)
+        let cut = GitCommand.drainRemaining(pipe.fileHandleForReading.fileDescriptor, into: &data, maxOutput: 1 << 20)
+        #expect(!cut); #expect(data == Data("ab".utf8) + bytes)
+        let capped = Pipe()
+        try capped.fileHandleForWriting.write(contentsOf: bytes)
+        try capped.fileHandleForWriting.close()
+        var some = Data()
+        #expect(GitCommand.drainRemaining(capped.fileHandleForReading.fileDescriptor, into: &some, maxOutput: 4000))
+        #expect(some == bytes.prefix(4000))
+        // Through git: a quick command's whole output, every time.
+        let repo = try bigRepo()
+        let whole = try repo.ws.main.runBounded(["diff", "--stat", "--no-color", repo.base, repo.big], maxOutput: 1 << 20, timeout: 10)
+        for _ in 0..<20 {
+            let again = try repo.ws.main.runBounded(["diff", "--stat", "--no-color", repo.base, repo.big], maxOutput: 1 << 20, timeout: 10)
+            #expect(again.stdout == whole.stdout)
+        }
+    }
 }

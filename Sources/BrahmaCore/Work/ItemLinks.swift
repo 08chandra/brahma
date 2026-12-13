@@ -42,6 +42,16 @@ extension Store {
     /// The `measureMeta` key that records when links began (written by `vX6a-measure`).
     static let linksSinceKey = "linksSince"
 
+    /// The `measureMeta` key that records when the company's smoke check was set (unix seconds; X6a re-review minor 5):
+    /// green-main leaves earlier landings out. Written by `setSmokeCheck` from Plan X6a on; absent for a check set before.
+    static func smokeCheckSetKey(companyId: String) -> String { "smokeCheckSetAt:\(companyId)" }
+
+    /// When the company's smoke check was set, nil when not recorded.
+    static func smokeCheckSetAt(_ db: Database, companyId: String) throws -> Date? {
+        try String.fetchOne(db, sql: "SELECT value FROM measureMeta WHERE key = ?", arguments: [smokeCheckSetKey(companyId: companyId)])
+            .flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
+    }
+
     /// The owner links `itemKey` to `targetKey` (both of `companyId`), recorded as `owner`. Refuses an item or target not in
     /// the company (not found), a target that never landed, and a self-link. Linking twice changes nothing. Takes the owner
     /// principal (fix round 1, should-fix 3): an agent links only through its own new item (`createWorkItem(links:)`).
@@ -50,12 +60,13 @@ extension Store {
         try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             let item = try Self.linkEnd(db, companyId: companyId, key: itemKey)
-            try Self.insertLink(db, companyId: companyId, item: item, kind: kind, targetKey: targetKey, by: Sender.owner.id, now: now)
+            try linkRecorded(db, companyId: companyId, item: item, kind: kind, targetKey: targetKey, by: Sender.owner.id, now: now)
         }
     }
 
     /// The owner removes the link `itemKey` → `targetKey` of `kind` (fix round 1, should-fix 2): not found when there is none.
-    public func unlinkItem(companyId: String, itemKey: String, kind: ItemLinkKind, targetKey: String, owner: OwnerPrincipal) throws {
+    public func unlinkItem(companyId: String, itemKey: String, kind: ItemLinkKind, targetKey: String, owner: OwnerPrincipal,
+                           now: Date = Store.now()) throws {
         try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
             let item = try Self.linkEnd(db, companyId: companyId, key: itemKey)
@@ -65,6 +76,7 @@ extension Store {
             guard db.changesCount > 0 else {
                 throw WorkError.notFound("no link \(item.key) \(kind.cliName) \(target.key)")
             }
+            try recordItemEvent(db: db, item: item, actor: Sender.owner.id, kind: .unlinked, text: "\(kind.cliName) \(target.key)", now: now)
         }
     }
 
@@ -81,8 +93,8 @@ extension Store {
             // Every target first, so a refusal names it before anything is written.
             for link in links { _ = try Self.linkTarget(db, companyId: companyId, key: link.targetKey) }
             let created = try createWorkItem(db: db, companyId: companyId, by: sender, draft: draft, now: now)
-            let made = try links.map { try Self.insertLink(db, companyId: companyId, item: created, kind: $0.kind, targetKey: $0.targetKey,
-                                                           by: sender.id, now: now) }
+            let made = try links.map { try linkRecorded(db, companyId: companyId, item: created, kind: $0.kind, targetKey: $0.targetKey,
+                                                        by: sender.id, now: now) }
             return (created, made)
         }
     }
@@ -140,6 +152,23 @@ extension Store {
     static func isDay(_ s: String) -> Bool { s.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil }
 
     // MARK: db-level
+
+    /// Inserts the link and, when it is new, records a `linked` event on the linking item (X6a re-review minor 7). Linking
+    /// twice changes nothing and records nothing.
+    @discardableResult
+    func linkRecorded(_ db: Database, companyId: String, item: WorkItem, kind: ItemLinkKind, targetKey: String, by actor: String,
+                      now: Date) throws -> ItemLink {
+        let target = try Self.linkTarget(db, companyId: companyId, key: targetKey)
+        let existed = try Self.linkExists(db, itemId: item.id, kind: kind, targetId: target.id)
+        let link = try Self.insertLink(db, companyId: companyId, item: item, kind: kind, targetKey: targetKey, by: actor, now: now)
+        if !existed { try recordItemEvent(db: db, item: item, actor: actor, kind: .linked, text: "\(kind.cliName) \(target.key)", now: now) }
+        return link
+    }
+
+    static func linkExists(_ db: Database, itemId: String, kind: ItemLinkKind, targetId: String) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM workItemLink WHERE itemId = ? AND kind = ? AND targetId = ?)",
+                          arguments: [itemId, kind, targetId]) == true
+    }
 
     /// The linking item: in the company, or not found.
     static func linkEnd(_ db: Database, companyId: String, key: String) throws -> WorkItem {

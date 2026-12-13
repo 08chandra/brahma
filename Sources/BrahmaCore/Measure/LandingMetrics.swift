@@ -70,9 +70,13 @@ enum LandingMetrics {
     static func greenMain(_ db: Database, companyId: String, window: MeasureWindow) throws -> MetricValue {
         let label = Measure.label(.greenMain)
         let hasSmoke = try Bool.fetchOne(db, sql: "SELECT smokeCheck IS NOT NULL FROM company WHERE id = ?", arguments: [companyId]) == true
-        var measured = 0, green = 0, unmeasured = 0
+        var measured = 0, green = 0, unmeasured = 0, beforeSmoke = 0
         var detail: [MetricValue] = []
+        // X6a re-review minor 5: a landing from before the smoke check was set had no smoke to run; it is left out, not shown
+        // as "no merge smoke run".
+        let smokeSince = hasSmoke ? try Store.smokeCheckSetAt(db, companyId: companyId) : nil
         for landing in try landings(db, companyId: companyId, window: window) {
+            if let smokeSince, landing.at < smokeSince { beforeSmoke += 1; continue }
             let runs = try Row.fetchAll(db, sql: """
                 SELECT status, attempt, flaky FROM mergeRun WHERE companyId = ? AND batchId = ? AND kind = 'main' AND candidateCommit = ?
                 """, arguments: [companyId, landing.batchId, landing.landCommit])
@@ -89,6 +93,10 @@ enum LandingMetrics {
         var basis = "landings in the window with a main check run on the landed candidate"
         if unmeasured > 0 { basis += "; \(unmeasured) landing\(unmeasured == 1 ? "" : "s") without a main check run excluded" }
         if hasSmoke { basis += "; a merge smoke that failed, errored, did not finish or never ran is not green" }
+        if beforeSmoke > 0 {
+            basis += "; \(beforeSmoke) landing\(beforeSmoke == 1 ? "" : "s") from before the smoke check was set excluded"
+        }
+        if hasSmoke, smokeSince == nil { basis += "; the time the smoke check was set is not recorded (set before Plan X6a)" }
         if !hasSmoke { basis += "; no smoke check configured (main run only)" }
         basis += try prModeNote(db, companyId: companyId)
         return .rate(.greenMain, label, numerator: Double(green), denominator: Double(measured), basis: basis, detail: detail)

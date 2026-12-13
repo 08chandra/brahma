@@ -3,7 +3,7 @@ import GRDB
 /// Plan X6a's migrations. A migration file: it calls only GRDB, the standard library and `MigrationRefused`
 /// (`MigrationFreezeTests`); literal SQL only.
 extension Migrations {
-    /// Called in `migrator()` after Plan X1's `registerPlanX1`, never before (append-only, DB1-R16). Never edit one.
+    /// Called last in `migrator()`, after `registerGateProof` (append-only, DB1-R16). Never edit one.
     static func registerPlanX6a(_ m: inout DatabaseMigrator) {
         m.registerMigration("vX6a-measure") { db in
             // Plan X6a Task 2: item links (`regressionOf`, `revertOf`; the target is a landed item of the same company) and
