@@ -60,6 +60,8 @@ public final class Store: Sendable {
     let gitLockTimeout = GitLockTimeout()
     let mergeRefProbe = MergeRefProbe()
     let journalProbe = JournalProbe()
+    /// The raw tokens of the credentials this engine issued, in memory only: what proves and seals gate requests (gate proof).
+    let gateTokens = GateTokenRing()
     /// Tests only: the git runner the ref code uses and a failing company read at a turn's end (Plan C2a).
     let refHooks = RefHooks()
     /// How much output a plan-turn barrier git call may produce before the barrier fails closed (tests shrink it).

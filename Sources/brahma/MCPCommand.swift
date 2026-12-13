@@ -78,7 +78,7 @@ struct MCP: ParsableCommand {
             }
             try? check()
             MCPServer(tools: CompanyTools(store: store, companyId: company, agentId: ConciergeCaps.agentId, paths: secretPaths, vault: vault,
-                                          archives: EngineGateArchives(broker: QueuedRefGate(store: store, conciergeRequestId: request)),
+                                          archives: EngineGateArchives(broker: QueuedRefGate(store: store, conciergeRequestId: request, token: token)),
                                           conciergeRequestId: request), beforeCall: check)
                 .serve(input: .standardInput, output: .standardOutput)
             return
@@ -159,7 +159,7 @@ struct MCP: ParsableCommand {
                                                    vault: vault,
                                                    // C3b (Ruling 48): archives and PDFs in `share`, `open_ref` and attachments
                                                    // are gated by the engine, outside the turn's sandbox; no helper runs here.
-                                                   archives: EngineGateArchives(broker: QueuedRefGate(store: store, turnId: context.turnId))),
+                                                   archives: EngineGateArchives(broker: QueuedRefGate(store: store, turnId: context.turnId, token: token))),
                                beforeCall: check)
         server.serve(input: .standardInput, output: .standardOutput)
     }

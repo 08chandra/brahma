@@ -649,6 +649,7 @@ enum Migrations {
         registerPlanX8(&m)
         registerPlanX1(&m)
         registerPlanO(&m)
+        registerGateProof(&m)
         return m
     }
 

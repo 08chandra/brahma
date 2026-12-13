@@ -38,7 +38,25 @@ extension Store {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [turnId, turn.companyId, turn.agentId, kind, itemId, SHA256.hex(token), now, encoded])
         }
+        pruneGateTokens()
+        gateTokens.record(GateTokenRing.turnKey(turnId), token: token)
         return token
+    }
+
+    /// Forgets the raw tokens of credentials that are no longer live (gate proof): their turns or runs ended.
+    func pruneGateTokens() {
+        gateTokens.prune { key in
+            if key.hasPrefix("turn:") {
+                return (try? turnCredentialIsLive(turnId: String(key.dropFirst("turn:".count)))) ?? true
+            }
+            if key.hasPrefix("concierge:") {
+                let id = String(key.dropFirst("concierge:".count))
+                return (try? writer.read { db in
+                    try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM conciergeRun WHERE requestId = ? AND endedAt IS NULL)", arguments: [id])
+                }) ?? true
+            }
+            return false
+        }
     }
 
     /// What a live token was issued for, when it belongs to an in-progress turn of exactly this company and agent.
@@ -68,6 +86,10 @@ extension Store {
     /// that outlives its turn (or a turn whose credential is gone) is refused, whatever the tool.
     public func turnCredentialIsLive(turnId: String, companyId: String, agentId: String) throws -> Bool {
         try writer.read { db in try Self.turnCredentialIsLive(db, turnId: turnId, companyId: companyId, agentId: agentId) }
+    }
+
+    func turnCredentialIsLive(turnId: String) throws -> Bool {
+        try writer.read { db in try Self.turnCredentialIsLive(db, turnId: turnId) }
     }
 
     static func turnCredentialIsLive(_ db: Database, turnId: String, companyId: String? = nil, agentId: String? = nil) throws -> Bool {

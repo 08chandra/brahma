@@ -1,6 +1,7 @@
 import Foundation
 
-/// Pure-Swift SHA-256 (FIPS 180-4), so BrahmaCore stays Linux-portable without CryptoKit.
+/// Pure-Swift SHA-256 (FIPS 180-4). The gate proof's HMAC, HKDF and seal use CryptoKit (`GateProof`); this stays for the
+/// module's plain digests.
 /// For security-relevant hashes only; `StableHash` (FNV) is for non-security ids.
 public enum SHA256 {
     fileprivate static let k: [UInt32] = [

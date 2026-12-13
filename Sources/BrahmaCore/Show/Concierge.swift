@@ -143,7 +143,7 @@ extension Store {
     /// already ran.
     func beginConciergeRun(_ request: ShowRequest, now: Date) throws -> String? {
         let token = Store.newTurnToken()
-        return try writer.write { db in
+        let begun: String? = try writer.write { db in
             guard try ShowRequest.fetchOne(db, sql: "SELECT * FROM showRequest WHERE companyId = ? AND id = ?",
                                            arguments: [request.companyId, request.id])?.status == .open,
                   try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM conciergeRun WHERE requestId = ?)", arguments: [request.id]) == false
@@ -152,6 +152,12 @@ extension Store {
                            arguments: [request.id, request.companyId, SHA256.hex(token), now])
             return token
         }
+        if let begun {
+            // Gate proof: the engine keeps the raw token in memory to verify and seal the run's gate requests.
+            pruneGateTokens()
+            gateTokens.record(GateTokenRing.conciergeKey(request.id), token: begun)
+        }
+        return begun
     }
 
     /// At engine start: no concierge run of an earlier engine is still going, so every open one ends.
