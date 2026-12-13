@@ -110,7 +110,7 @@ public enum BoardRows {
 /// engine's `patchIndex` (I-1): the display path never has to equal the raw one.
 public struct ChangedFileRow: Equatable, Identifiable, Sendable {
     public var path: String
-    public var oldPath: String?
+    var oldPath: String?
     /// `A`, `M`, `D` or `R`.
     public var status: String
     /// `"+3 −0"`.

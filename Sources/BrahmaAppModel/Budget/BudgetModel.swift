@@ -13,8 +13,14 @@ public struct BudgetModel {
     /// WEEKLY before the week has a pace (no calibration yet).
     public nonisolated static let noPace = "No weekly pace yet."
 
-    public let paceLine: String
-    public let modeBreakdownLine: String?
+    let paceLine: String
+    let modeBreakdownLine: String?
+    /// Plan G12b: WEEKLY's line as drawn, dimmed before the week has a pace.
+    public func shownPace(_ gate: DisplayGate) -> Shown { gate.line(paceLine.uppercased(), max: 400) }
+    public var hasPace: Bool { paceLine != Self.noPace }
+    /// Plan G12b: BY MODE's text as drawn, dimmed when nothing was spent.
+    public func shownByMode(_ gate: DisplayGate) -> Shown { gate.show(byModeText) }
+    public var hasModeBreakdown: Bool { modeBreakdownLine != nil }
     public let storage: StorageModel
 
     public init(paceLine: String, modeBreakdownLine: String?, storage: StorageModel) {
@@ -24,7 +30,7 @@ public struct BudgetModel {
     }
 
     /// BY MODE's text.
-    public var byModeText: String { modeBreakdownLine ?? Self.noSpend }
+    var byModeText: String { modeBreakdownLine ?? Self.noSpend }
 }
 
 extension AppModel {

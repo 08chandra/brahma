@@ -54,13 +54,13 @@ public struct HireForm: Equatable, Sendable {
     }
 
     /// Trimmed, leading "@" dropped, lowercased.
-    public var normalizedHandle: String {
+    var normalizedHandle: String {
         var h = handle.trimmingCharacters(in: .whitespacesAndNewlines)
         if h.hasPrefix("@") { h.removeFirst() }
         return h.lowercased()
     }
 
-    public var trimmedRole: String { role.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var trimmedRole: String { role.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     public static let formatMessage = "Handles use a–z, 0–9, - and _ (up to 32, starting with a letter or digit)"
 

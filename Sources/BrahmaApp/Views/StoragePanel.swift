@@ -34,11 +34,11 @@ struct StoragePanel: View {
                     Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: BrahmaTheme.spaceL, verticalSpacing: 6) {
                         ForEach(storage.rows) { row in
                             GridRow {
-                                CapsLabel(gate.line(row.label.uppercased())).gridColumnAlignment(.leading)
-                                Text(shown: gate.line(row.value))
+                                CapsLabel(row.shownLabel(gate)).gridColumnAlignment(.leading)
+                                Text(shown: row.shownValue(gate))
                                     .font(BrahmaTheme.mono)
-                                    .foregroundStyle(row.warning ? BrahmaTheme.warning : (row.label == "TOTAL" ? BrahmaTheme.text0 : BrahmaTheme.text1))
-                                    .fontWeight(row.label == "TOTAL" ? .semibold : .regular)
+                                    .foregroundStyle(row.warning ? BrahmaTheme.warning : (row.isTotal ? BrahmaTheme.text0 : BrahmaTheme.text1))
+                                    .fontWeight(row.isTotal ? .semibold : .regular)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                     .textSelection(.enabled)
                             }

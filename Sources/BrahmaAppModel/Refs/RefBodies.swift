@@ -89,7 +89,7 @@ public struct RefRenderContext: Sendable {
     public var now: Date
     /// The name prefix of this surface's copies under `tempRoot` (`open-tab`, `open-inspector`, `card`), so one surface's cleanup never
     /// removes another's copy.
-    public var scratchPrefix: String
+    var scratchPrefix: String
 
     /// Throws (the refusal every render shows) when `gate`'s values were not read.
     init(companyId: String, owner: OwnerPrincipal, gate: DisplayGate, paths: BrahmaPaths, archives: any ArchiveReader,

@@ -19,7 +19,7 @@ struct SearchResultsView: View {
         }) {
             // Plan G5 (Plan C carry): while the values can't be read the memory groups are hidden; that is said here, inline, for
             // as long as it holds (the model clears it on a run that reads them, and on a company switch).
-            if model.search.notice != nil {
+            if model.search.hasNotice {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(BrahmaTheme.warning)
                     Text(shown: SearchModel.memoryNeedsValuesText).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
@@ -63,7 +63,7 @@ struct SearchResultsView: View {
                             }
                         }
                         ForEach(groups) { group in
-                            groupHeader(model.companyGate.line(group.title.uppercased()), count: group.hits.count)
+                            groupHeader(group.shownTitle, count: group.hits.count)
                             ForEach(Array(group.hits.enumerated()), id: \.element.docId) { index, hit in
                                 Button { Task { await model.open(memoryHit: hit) } } label: { row(hit) }
                                     .buttonStyle(.plain)

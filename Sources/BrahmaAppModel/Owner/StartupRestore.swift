@@ -14,7 +14,7 @@ public enum StartupRestoreError: Error, Equatable, CustomStringConvertible {
 public enum StartupRestore {
     public struct Outcome: Equatable, Sendable {
         public var snapshotName: String
-        public var warnings: [String]
+        var warnings: [String]
         /// Whether a redactor was built (false: the note names the residual).
         public var redactorBuilt: Bool
     }

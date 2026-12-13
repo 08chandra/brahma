@@ -17,7 +17,7 @@ public struct ChatMessage: Equatable, Identifiable, Sendable {
     public var isConcierge = false
     /// Plan C: the message came from a session that read outside content (the untrusted chip; `taintSource` names it).
     public var isTainted: Bool { message.taintedOrigin || message.fromTaintedSession }
-    public var taintSource: String? { isTainted ? message.taintSource ?? "outside content" : nil }
+    var taintSource: String? { isTainted ? message.taintSource ?? "outside content" : nil }
 }
 
 /// Plan G7: a chat message as drawn.

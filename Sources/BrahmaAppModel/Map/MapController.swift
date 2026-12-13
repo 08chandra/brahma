@@ -94,7 +94,7 @@ public final class MapController {
     /// the sheets) does not re-render with every replay frame the way a read of `replay` does.
     public internal(set) var isReplaying = false
     public internal(set) var searchHits: [String] = []
-    public internal(set) var highlightId: String? {
+    public var highlightId: String? {
         didSet { if highlightId != oldValue { highlightStartedAt = nil } }
     }
     public internal(set) var isRunning = false

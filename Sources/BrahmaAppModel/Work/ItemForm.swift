@@ -116,7 +116,7 @@ public struct ItemForm: Equatable, Sendable {
         startReady = item.status == .ready
     }
 
-    public var trimmedTitle: String {
+    var trimmedTitle: String {
         title.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

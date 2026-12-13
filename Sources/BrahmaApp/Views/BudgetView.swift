@@ -14,16 +14,16 @@ struct BudgetView: View {
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                     HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
                         Panel(title: BudgetModel.shownPanels[0]) {
-                            GatedText(gate.line(budget.paceLine.uppercased(), max: 400))
+                            GatedText(budget.shownPace(gate))
                                 .font(BrahmaTheme.mono)
                                 .foregroundStyle(paceColor(budget))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
                         }
                         Panel(title: BudgetModel.shownPanels[1]) {
-                            GatedText(gate.show(budget.byModeText))
+                            GatedText(budget.shownByMode(gate))
                                 .font(BrahmaTheme.monoSmall)
-                                .foregroundStyle(budget.modeBreakdownLine == nil ? BrahmaTheme.text2 : BrahmaTheme.text1)
+                                .foregroundStyle(!budget.hasModeBreakdown ? BrahmaTheme.text2 : BrahmaTheme.text1)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
@@ -52,7 +52,7 @@ struct BudgetView: View {
 
     private func paceColor(_ budget: BudgetModel) -> Color {
         let ahead = model.work.pace.map { $0.state == .ahead || $0.state == .closed } ?? false
-        if budget.paceLine == BudgetModel.noPace { return BrahmaTheme.text2 }
+        if !budget.hasPace { return BrahmaTheme.text2 }
         return ahead ? BrahmaTheme.warning : BrahmaTheme.text0
     }
 }

@@ -10,11 +10,12 @@ public struct SearchHit: Equatable, Identifiable, Sendable {
     var senderHandle: String
     /// `.channel(id:)` for a channel or agent DM, `.dm(handle:)` for an owner DM.
     public var target: SidebarItem
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
 
     var isOwner: Bool { senderHandle == "owner" }
     /// The message's id (an action value: open it), never drawn.
-    public var messageId: String { message.id }
+    var messageId: String { message.id }
 }
 
 /// Plan G7: a message hit as drawn: its header composed whole (`#channel · @sender · HH:mm`) and its text, each gated.
@@ -26,12 +27,23 @@ public struct ShownSearchHit: Equatable, Sendable {
 /// One group of memory-wide results (Plan ML): `ITEMS`, `ASKS`, `HANDBOOK`, `RESOURCES` or `MEMORY`, at most
 /// `SearchModel.groupLimit` hits, already filtered by the access engine at owner scope. Hits live in memory only.
 public struct SearchGroup: Equatable, Identifiable, Sendable {
-    public var title: String
+    var title: String
     public var hits: [MemoryHit]
+    /// Plan G12b: the group's title as drawn.
+    public var shownTitle: Shown {
+        switch title {
+        case "ITEMS": .engine("ITEMS")
+        case "ASKS": .engine("ASKS")
+        case "HANDBOOK": .engine("HANDBOOK")
+        case "RESOURCES": .engine("RESOURCES")
+        case "MEMORY": .engine("MEMORY")
+        default: .withheldLine
+        }
+    }
     /// Plan G5 (Plan C carry): hits found but not drawn (their ref holds a stored value, or isn't drawable as it is); the view
     /// shows one withheld row for them rather than dropping them silently.
     public var withheld: Int = 0
-    public var id: String { title }
+    public var id: EntityID { EntityID(title) }
 
     public init(title: String, hits: [MemoryHit], withheld: Int = 0) {
         self.title = title; self.hits = hits; self.withheld = withheld
@@ -52,7 +64,7 @@ public final class SearchModel {
         ("RESOURCES", [.resource]),
         ("MEMORY", [.memory, .handoff, .retro]),
     ]
-    public nonisolated static var groupOrder: [String] { groupSources.map(\.title) }
+    nonisolated static var groupOrder: [String] { groupSources.map(\.title) }
 
     public var query = ""
     public private(set) var hits: [SearchHit] = []
@@ -63,7 +75,9 @@ public final class SearchModel {
     public private(set) var groups: [SearchGroup] = []
     public private(set) var isSearching = false
     /// Ruling FW-B6-10 (N2): set when the memory groups are left out because the stored values couldn't be read.
-    public private(set) var notice: String?
+    private(set) var notice: String?
+    /// Plan G12b: a notice is showing (the view draws the engine notice).
+    public var hasNotice: Bool { notice != nil }
 
     public nonisolated static let memoryNeedsValues =
         "Memory results are hidden: the company's stored secrets couldn't be read, so no result could be checked."
@@ -213,7 +227,7 @@ public final class SearchModel {
             guard let channel = channels[m.channelId] else { return nil }
             let sender = m.senderId == "owner" ? "owner" : (m.senderId == "system" ? "system" : agents[m.senderId] ?? "unknown")
             return SearchHit(message: m, channelTitle: ChannelTitle.title(channel), senderHandle: sender,
-                             target: target(for: channel), id: m.id)
+                             target: target(for: channel), idText: m.id)
         }, withheld)
     }
 

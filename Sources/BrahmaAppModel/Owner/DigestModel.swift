@@ -14,10 +14,15 @@ public final class DigestModel {
         return renderMemo.value(fingerprint: gate.fingerprint, raw: digest.markdown) { Self.shown(digest.markdown, gate: gate.textGate) }
     }
     /// "2026-10-28 08:00 – 2026-10-29 08:00 (owner time)".
-    public private(set) var periodLine: String?
-    public private(set) var error: String?
+    private(set) var periodLine: String?
+    private(set) var error: String?
+    /// Plan G12b: the period and the refusal as drawn.
+    public func shownPeriod(_ gate: DisplayGate) -> Shown? { periodLine.map { gate.line($0.uppercased()) } }
+    public func shownError(_ gate: DisplayGate) -> Shown? { error.map { gate.line($0, max: 400) } }
     public private(set) var isBuilding = false
-    public var companyId: String?
+    var companyId: String?
+    /// Plan G12b: the company, for identity (the view reloads when it changes).
+    public var companyKey: EntityID? { companyId.map(EntityID.init) }
     @ObservationIgnored private let store: Store
     /// Plan G2 (spec §6.4): the company's display gate (the app's, observed), and its freshness check. Set by the app; on its
     /// own the model reads its vault through a `DisplayGateSource`.

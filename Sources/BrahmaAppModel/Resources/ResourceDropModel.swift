@@ -206,7 +206,7 @@ public final class ResourceDropModel {
         return Array(app.snapshot.work.items.filter { $0.status != .done }.sorted { $0.createdAt > $1.createdAt }.prefix(30).map(\.key))
     }
 
-    public var hint: String {
+    var hint: String {
         if case .inbox = context { return Self.inboxHint }
         return "Drop files, folders or links"
     }

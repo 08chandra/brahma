@@ -27,7 +27,7 @@ public struct SecretsForm: Equatable, Sendable {
     /// The warning for a common short value the owner wants protected, or nil.
     public var shortWarning: String? { protectShort && isShort ? ShortSecretAdvice.warning(for: value).map { "Careful: \($0), so ordinary text with that word is withheld too." } : nil }
 
-    public var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+    var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
 
     /// Why the form cannot be saved, or nil.
     public func validate() -> String? {

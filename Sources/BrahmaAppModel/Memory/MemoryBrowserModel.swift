@@ -129,7 +129,7 @@ public final class MemoryBrowserModel {
     public private(set) var isLoading = false
     public private(set) var isWorking = false
     /// The entry the owner confirmed deleting in the dialog (`delete(_:)` refuses any other; cleared either way).
-    public var confirmDelete: String?
+    var confirmDelete: String?
     var error: String?
     /// The last decision's outcome (`copied 2 entries from @old to @new`).
     var notice: String?

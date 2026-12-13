@@ -10,8 +10,8 @@ struct DigestView: View {
     var body: some View {
         Panel(title: "Digest", padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceM) {
-                if let period = model.periodLine {
-                    Text(shown: gate.line(period.uppercased())).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                if let period = model.shownPeriod(gate) {
+                    Text(shown: period).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                 }
                 Button { Task { await model.buildNow() } } label: {
                     Label(model.isBuilding ? "Building" : "Build now", systemImage: "arrow.clockwise")
@@ -29,20 +29,20 @@ struct DigestView: View {
                                 .foregroundStyle(BrahmaTheme.text0)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            if let error = model.error {
-                                Text(shown: gate.line(error, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                            if let error = model.shownError(gate) {
+                                Text(shown: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                             }
                         }
                         .padding(BrahmaTheme.spaceM)
                     }
                 } else {
-                    MonoEmptyState("No digest yet", detail: model.error.map { gate.line($0, max: 400) }
+                    MonoEmptyState("No digest yet", detail: model.shownError(gate)
                                    ?? .engine("Brahma writes one each morning at the digest time (Company › Settings). Build now makes one for the last day."))
                 }
             }
         })
         .padding(BrahmaTheme.spaceS)
         .background(BrahmaTheme.bg0)
-        .task(id: model.companyId) { await model.reload() }
+        .task(id: model.companyKey) { await model.reload() }
     }
 }

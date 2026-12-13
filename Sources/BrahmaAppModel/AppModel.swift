@@ -73,7 +73,7 @@ public final class AppModel {
     /// The preview pane's tab (a `PreviewTabID`); nil or an unknown id shows the default tab.
     public var selectedPreviewTab: String?
     /// The artifact the ARTIFACTS tab shows (`selectArtifact`); nil or a deleted one shows the newest.
-    public var selectedArtifactId: String?
+    var selectedArtifactId: String?
     /// Artifact id → the owner's "PHONE FRAME" choice for a video (Plan 4a); unset keeps `VideoLayout`'s detection. Per company.
     public var phoneFrameOverride: [String: Bool] = [:]
     /// Artifact ids whose page the owner let run scripts ("Enable scripts for this artifact", `setArtifactScripts`): an agent's,
@@ -96,10 +96,10 @@ public final class AppModel {
     /// tests inject one on a manual clock.
     @ObservationIgnored var openAPIParser: @Sendable (OpenAPICopy) async throws -> [OpenAPIOperation]? = AppModel.defaultOpenAPIParser
     /// The agent whose turn stream some view observes (`observeTurnStream`); loaded off-main per tick only while set.
-    public internal(set) var turnStreamAgentId: String?
+    var turnStreamAgentId: String?
     var turnStreamCache: TurnStreamCache?
     /// The ask a notification banner pointed at (set by `ask:<id>`); the Inbox calls it out.
-    public var highlightedAskId: String?
+    var highlightedAskId: String?
     /// The release a launch target selected (`release:<ref>`); Work › Releases opens its inspector until the owner picks a row.
     public var selectedReleaseRef: String?
     /// The secret store this app was booted with (`Booted.secretVault`; a `MemoryVault` in tests): resource drops scan against
@@ -246,7 +246,7 @@ public final class AppModel {
         return line
     }
 
-    public var usageGateLine: String? {
+    var usageGateLine: String? {
         guard let mode = selectedCompany?.company.usageMode else { return nil }
         return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone)
     }
@@ -637,8 +637,8 @@ public final class AppModel {
         select(hit.target)
         guard let chat else { return }
         await chat.refresh()
-        await chat.ensureLoaded(messageId: hit.id)
-        highlightedMessageId = hit.id
+        await chat.ensureLoaded(messageId: hit.idText)
+        highlightedMessageId = hit.idText
         search.query = ""
     }
 

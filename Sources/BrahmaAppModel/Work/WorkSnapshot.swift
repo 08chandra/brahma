@@ -44,19 +44,19 @@ public struct WorkSnapshot: Equatable, Sendable {
     /// Pending asks whose document changed since it was proposed.
     public var changedDocuments: Set<String> = []
     /// The pack's extra reserved categories.
-    public var reservedCategories: [String] = []
+    var reservedCategories: [String] = []
     /// The 7-day pace, nil until a usage reading exists.
     public var pace: Pace?
     /// $LE by work mode over the last 7 days.
     public var costByMode: [String: Double] = [:]
     /// The Budget view's Advanced row (Task 14u): `Ultra allowance <share>% of share · used <u>%`.
-    public var ultraAllowance: String?
+    var ultraAllowance: String?
     /// Set when the CLI reports a plan other than the configured one (the owner is asked to confirm).
-    public var planMismatch: String?
+    var planMismatch: String?
     /// The owner's time zone for every calendar-facing string.
     public var timeZone: TimeZone = .current
     /// The company's workspace, where documents named by asks live.
-    public var workspace: String = ""
+    var workspace: String = ""
     /// The company has a restore epoch the owner has not cleared (Plan C P2, Ruling 26): its restore alert offers the vouch.
     public var restoreVouchOpen = false
     /// Final wave B1, Ruling 28: the open restore epochs as this snapshot read them (oldest first): the ones the Inbox shows,

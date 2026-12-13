@@ -85,7 +85,7 @@ import BrahmaCore
         w.model.search.query = "needle"
         await w.model.runSearch()
         let hit = try #require(w.model.search.hits.first)
-        #expect(hit.id == ids[9])
+        #expect(hit.idText == ids[9])
         await w.model.open(hit)
         #expect(w.model.chat?.messages.contains { $0.id == ids[9] } == true)
         #expect(w.model.highlightedMessageId == ids[9])

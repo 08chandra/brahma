@@ -42,7 +42,7 @@ public struct DiffFile: Equatable, Sendable {
     /// shows `displayPath` (or, in the CHANGES tab, the engine's `ChangedFile.path` / `ChangedFileRow.path`).
     public var path: String
     /// Set for a rename (decoded like `path`; never rendered raw).
-    public var oldPath: String?
+    var oldPath: String?
     /// R2-3 (Ruling 55): `path` decoded FIRST, then gated as its final display string (`TextGate.final`: display form, at most
     /// 512 characters) — `withheldPath` when it holds a stored value. The only path a view may draw for a parsed diff.
     public var displayPath: String = DiffFile.withheldPath

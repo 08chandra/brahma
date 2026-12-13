@@ -35,8 +35,8 @@ struct BackupsView: View {
         }, content: {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                 KeyValueGrid(rows: model.statusLines.map {
-                    KeyValueRow(label: gate.line($0.label.uppercased()), value: gate.line($0.value), mono: true,
-                                valueColor: $0.value == "never" ? BrahmaTheme.text2 : BrahmaTheme.text0)
+                    KeyValueRow(label: $0.shownLabel(gate), value: $0.shownValue(gate), mono: true,
+                                valueColor: $0.isNever ? BrahmaTheme.text2 : BrahmaTheme.text0)
                 })
                 if let message = model.shownMessage(gate: gate), model.shownError(gate: gate) == nil {
                     GatedText(message).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.success)
@@ -118,10 +118,10 @@ struct BackupsView: View {
                 .tint(BrahmaTheme.accent)
                 .disabled(model.walToggleDisabled)
                 if let note = model.walNote {
-                    Text(shown: gate.line(note, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                    Text(shown: note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                 }
-                if model.walEnabled, let current = model.walReplica {
-                    KeyValueGrid(rows: [KeyValueRow(label: "Replica", value: gate.line(current), mono: true)])
+                if model.walEnabled, let current = model.shownWalReplica(gate) {
+                    KeyValueGrid(rows: [KeyValueRow(label: "Replica", value: current, mono: true)])
                 } else {
                     TextField("Replica folder or URL (s3://bucket/path)", text: $replica).brahmaField()
                         .disabled(model.walToggleDisabled)

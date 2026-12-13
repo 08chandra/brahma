@@ -174,7 +174,7 @@ struct MergeHeader: Equatable, Sendable {
 /// redacted tail the engine stored. A conflict shows the engine's conflict line only (3a's brief to the holder has the files).
 public struct ItemMergeDetail: Equatable, Sendable {
     public var branch: BranchInfo?
-    public var verifiedCommit: String?
+    var verifiedCommit: String?
     public var request: MergeRequest?
     /// 1 = next to be claimed; nil unless the request is queued.
     public var position: Int?

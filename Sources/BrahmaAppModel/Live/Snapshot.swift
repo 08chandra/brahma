@@ -31,7 +31,7 @@ public struct Snapshot: Equatable, Sendable {
     /// Selected company's work, Inbox and health.
     public var work = WorkSnapshot.empty
     /// The Claude Code version the last doctor run saw (the sandbox banner names it).
-    public var claudeVersion: String?
+    var claudeVersion: String?
     /// The owner's emergency stop (Task 7c), across every company; nil while not stopped.
     public var stop: EngineStopRow?
     /// The owner's time zone (`Store.ownerTimeZone`): the stop's time is shown in it, as `brahma status` and the stall reason do.

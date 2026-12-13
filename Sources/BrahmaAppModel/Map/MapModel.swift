@@ -76,7 +76,7 @@ public struct MapHoverCard: Equatable, Sendable {
     public var role: String
     public var stateLabel: String
     public var blocker: String
-    public var department: String
+    var department: String
     public var state: AgentState
     public var team: String?
     public var item: String?

@@ -9,7 +9,7 @@ public struct MergeSnapshot: Equatable, Sendable {
     /// Merged, bounced, failed and cancelled, newest first, at most `recentShown`.
     public var recent: [MergeRequest]
     public var settings: MergeSettings
-    public var mainCommit: String?
+    var mainCommit: String?
     /// `Company.mergeHold`: why the queue is not taking batches, engine-written.
     public var hold: String?
     public var unfinishedBatch: MergeBatch?

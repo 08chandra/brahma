@@ -1,0 +1,14 @@
+import Foundation
+
+/// Plan G12b (ruling G-R11): an identifier a view can hold for identity and actions but never draw. Its text stays internal
+/// to the model (`raw`); it has no `description` that returns it, so it cannot reach a `Text`.
+public struct EntityID: Hashable, Sendable, Comparable {
+    let raw: String
+    init(_ raw: String) { self.raw = raw }
+    public static func < (a: EntityID, b: EntityID) -> Bool { a.raw < b.raw }
+}
+
+extension EntityID: CustomStringConvertible {
+    /// Never the raw text.
+    public var description: String { "EntityID" }
+}

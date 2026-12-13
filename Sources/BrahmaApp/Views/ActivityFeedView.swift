@@ -187,12 +187,13 @@ struct SharingTable: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                             HStack(spacing: BrahmaTheme.spaceS) {
-                                cell(row.when, 110, color: BrahmaTheme.text2)
-                                cell(row.from, 110)
-                                cell(row.to, 110)
-                                cell(row.ref, nil)
-                                cell(row.result, 110, color: BrahmaTheme.text1)
-                                cell(row.session, 70, color: row.session == "tainted" ? BrahmaTheme.warning : BrahmaTheme.text2)
+                                let cells = row.shownCells(model.companyGate)
+                                cell(cells[0], 110, color: BrahmaTheme.text2)
+                                cell(cells[1], 110)
+                                cell(cells[2], 110)
+                                cell(cells[3], nil)
+                                cell(cells[4], 110, color: BrahmaTheme.text1)
+                                cell(cells[5], 70, color: row.isTainted ? BrahmaTheme.warning : BrahmaTheme.text2)
                             }
                             .tableRow(index: i, height: BrahmaTheme.denseRowHeight)
                         }
@@ -214,8 +215,8 @@ struct SharingTable: View {
         }
     }
 
-    private func cell(_ text: String, _ width: CGFloat?, color: Color = BrahmaTheme.text0) -> some View {
-        Text(shown: model.companyGate.line(text, max: 400))
+    private func cell(_ text: Shown, _ width: CGFloat?, color: Color = BrahmaTheme.text0) -> some View {
+        Text(shown: text)
             .font(BrahmaTheme.monoSmall)
             .foregroundStyle(color)
             .lineLimit(1)

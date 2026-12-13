@@ -4,11 +4,16 @@ import BrahmaCore
 
 /// One mono key–value row of the STORAGE panel. `warning` colors the value; `separated` draws a hairline after the row.
 public struct StorageRow: Equatable, Sendable, Identifiable {
-    public var label: String
-    public var value: String
+    var label: String
+    var value: String
     public var warning = false
     public var separated = false
-    public var id: String { label }
+    public var id: EntityID { EntityID(label) }
+    /// Plan G12b: the TOTAL row (drawn semibold).
+    public var isTotal: Bool { label == "TOTAL" }
+    /// Plan G12b: the label and value as drawn.
+    public func shownLabel(_ gate: DisplayGate) -> Shown { gate.line(label.uppercased()) }
+    public func shownValue(_ gate: DisplayGate) -> Shown { gate.line(value) }
 }
 
 /// Budget › STORAGE (Plan ML Task 9): the selected company's storage, measured off the main actor (`StorageMeter`) and
@@ -24,7 +29,7 @@ public final class StorageModel {
     /// FREE DISK below this is shown in `warning`.
     public nonisolated static let lowDiskBytes: Int64 = 10 * 1_073_741_824
 
-    public private(set) var companyId: String?
+    private(set) var companyId: String?
     public private(set) var report: StorageReport?
     public private(set) var isMeasuring = false
     var error: String?

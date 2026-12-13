@@ -8,10 +8,10 @@ public struct MapGroup: Identifiable, Equatable, Sendable {
     public var title: String
     public var department: Department
     /// In `createdAt`, then handle, order.
-    public var memberIds: [String]
+    var memberIds: [String]
     /// Members that are not killed.
     public var activeCount: Int
-    public var leadId: String?
+    var leadId: String?
 
     public init(id: String, title: String, department: Department, memberIds: [String], activeCount: Int, leadId: String?) {
         self.id = id; self.title = title; self.department = department; self.memberIds = memberIds
