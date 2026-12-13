@@ -67,13 +67,13 @@ extension GitCommand {
 
     private func collect(_ process: Process, out: Pipe, errors: StderrTail, maxOutput: Int, timeout: TimeInterval) throws -> BoundedGitOutput {
         let fd = out.fileHandleForReading.fileDescriptor
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = AwakeTime.uptime() + timeout   // awake time, like every engine timeout
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         var cut = false, timedOut = false
         func stop() { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
         reading: while true {
-            let left = deadline.timeIntervalSinceNow
+            let left = deadline - AwakeTime.uptime()
             if left <= 0 { timedOut = true; stop(); break }
             var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let ready = poll(&p, 1, Int32(max(1, min(left, 0.1) * 1000)))

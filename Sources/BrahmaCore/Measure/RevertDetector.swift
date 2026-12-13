@@ -75,10 +75,11 @@ public struct RevertDetector: Sendable {
         }
         var forward: [String: String?] = [:], inverse: [String: String?] = [:]
         let budget = RevertScanStop(bound: "the scan's \(Self.seconds(limits.totalTime)) s budget")
-        let deadline = Date().addingTimeInterval(limits.totalTime)
+        // Awake time (`AwakeTime`): a Mac asleep mid-scan never spends the budget.
+        let deadline = AwakeTime.uptime() + limits.totalTime
         /// One call, given the per-call time or what is left of the scan's budget, whichever is less.
         func patchId(_ from: String, _ to: String) throws -> String? {
-            let left = deadline.timeIntervalSinceNow
+            let left = deadline - AwakeTime.uptime()
             guard left > 0 else { throw budget }
             do {
                 return try source.patchId(from: from, to: to, limits: limits, timeout: min(limits.gitTimeout, left))
@@ -128,7 +129,7 @@ extension GitWorkspace: PatchIdSource {
     func patchId(from: String, to: String, limits: RevertDetector.Limits, timeout: TimeInterval) throws -> String? {
         try Self.validRef(from); try Self.validRef(to)
         let slow = RevertScanStop(bound: "a git call over \(RevertDetector.seconds(timeout)) s")
-        let started = Date()
+        let started = AwakeTime.uptime()
         let args = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--full-index", "--binary", from, to]
         let diff = try main.runBounded(args, maxOutput: limits.maxOutput, timeout: timeout)
         if diff.timedOut { throw slow }
@@ -140,7 +141,7 @@ extension GitWorkspace: PatchIdSource {
             throw GitError.failed(command: args.joined(separator: " "), status: diff.status, stderr: String(diff.stderr.prefix(2000)))
         }
         guard !diff.stdout.isEmpty else { return nil }
-        let left = timeout - Date().timeIntervalSince(started)
+        let left = timeout - (AwakeTime.uptime() - started)
         guard left > 0 else { throw slow }
         let id = try main.runBounded(["patch-id", "--stable"], maxOutput: 4096, timeout: left, stdin: diff.stdout)
         if id.timedOut { throw slow }
