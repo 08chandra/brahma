@@ -45,6 +45,45 @@ import Foundation
         #expect(throws: BoundedRemovalError.self) { try BoundedRemoval.check(URL(fileURLWithPath: "/tmp"), strictlyUnder: URL(fileURLWithPath: "/")) }
     }
 
+    /// Plan S final minors (5): `/`, the owner's home folder and every folder that holds it are refused as roots, by
+    /// BoundedRemoval itself (nothing is opened below them); a root strictly inside the home is judged as any other.
+    @Test func homeAndItsAncestorsAreRefusedAsRoots() throws {
+        let home = try #require(getpwuid(getuid())?.pointee.pw_dir.map { String(cString: $0) })
+        var roots = [home]
+        var up = URL(fileURLWithPath: home).deletingLastPathComponent()
+        while up.path != "/" { roots.append(up.path); up = up.deletingLastPathComponent() }
+        if let env = ProcessInfo.processInfo.environment["HOME"] { roots.append(env) }
+        for root in roots {
+            let target = URL(fileURLWithPath: root).appending(path: "brahma-bounded-removal-probe-\(UUID().uuidString)")
+            do {
+                try BoundedRemoval.check(target, strictlyUnder: URL(fileURLWithPath: root))
+                Issue.record("\(root) was accepted as a removal root")
+            } catch let e as BoundedRemovalError {
+                #expect(e.reason == BoundedRemoval.homeRefusal, "\(root): \(e.reason)")
+            }
+        }
+        #expect(throws: BoundedRemovalError.self) { try BoundedRemoval.check(URL(fileURLWithPath: "/x"), strictlyUnder: URL(fileURLWithPath: "/")) }
+        // A root below the home (missing here: nothing to open) is not refused for the home.
+        let below = URL(fileURLWithPath: home).appending(path: "brahma-bounded-removal-missing-\(UUID().uuidString)")
+        try BoundedRemoval.check(below.appending(path: "x"), strictlyUnder: below)
+    }
+
+    /// Plan S final minors (4): a company create that fails after its folder was made, under a workspaces root behind the
+    /// owner's link, leaves no folder behind: the rollback removes under the canonical root the folder was made from.
+    @Test func failedCreateBehindALinkIsCleanedUp() throws {
+        let dir = try tempDir()
+        let real = dir.appending(path: "real"), link = dir.appending(path: "link"), home = dir.appending(path: "home")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let store = try Store(path: home.appending(path: "brahma.sqlite").path, migrations: .apply)
+        // The engine's git temp folder (`<home>/tmp`) is a file: the create's first git fails after the folder was made.
+        try Data("x".utf8).write(to: home.appending(path: "tmp"))
+        #expect(throws: StoreError.self) { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: link) }
+        #expect(!FileManager.default.fileExists(atPath: real.appending(path: "acme").path), "the made folder was left behind")
+        #expect(try store.companies().isEmpty)
+    }
+
     /// A root inside a checkout (a scratch build is a worktree of the source repository) refuses every removal under it.
     @Test func rootInsideCheckoutIsRefused() throws {
         let repo = try tempDir().appending(path: "brahma")

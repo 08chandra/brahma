@@ -743,7 +743,7 @@ extension Store {
         }
         // An extension ask is carried out by `ExtensionLibrary.approve` (the app) before it is approved; a plain approve is refused.
         if approve, ask.kind == .extension, !extensionApproved { throw WorkError.invalid(ExtensionLibrary.cliApproveRefusal) }
-        if !approve, ask.kind == .extension { try ExtensionLibrary.declined(db, ask: ask, now: now) }
+        if !approve, ask.kind == .extension { try ExtensionLibrary.declined(db, ask: ask, staging: extensionStaging, now: now) }
         ask.ownerNote = Store.flat(note, max: Store.maxAskField)
         ask.ownerDecidedAt = now
         try settle(db, ask: &ask, status: approve ? .approved : .rejected, decidedBy: decidedBy, now: now)

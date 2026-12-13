@@ -86,6 +86,8 @@ struct World {
         let root = try tempDir()
         let worldPaths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         paths = worldPaths
+        // An in-memory store has no data home: the world's paths name its extension staging area.
+        if self.store.dataHome == nil { self.store.inMemoryExtensionStaging.url = worldPaths.extensionsDir.staging }
         userHome = root.appending(path: "user")
         try FileManager.default.createDirectory(at: userHome, withIntermediateDirectories: true)
         orchestrator = Orchestrator(store: self.store, runner: runner ?? fake, paths: paths, config: config,

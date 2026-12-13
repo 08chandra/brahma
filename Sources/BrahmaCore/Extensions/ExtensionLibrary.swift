@@ -319,7 +319,9 @@ public enum ExtensionLibrary {
                 try Store.recordExtensionEvent(db, companyId: company.id, extId: id, kind: "installed",
                                                detail: "\(hash) for \(chosen.isEmpty ? "no role" : chosen.joined(separator: ", "))", now: now)
             }
-            try? FileManager.default.removeItem(at: staged)
+            // Plan S final minors (6): the staged folder (checked above to lie under the staging area) goes only strictly
+            // under the engine's own staging root.
+            try? BoundedRemoval.remove(staged, strictlyUnder: paths.extensionsDir.staging)
         case "remove":
             try remove(companyId: company.id, id: id, store: store, paths: paths, now: now, deciding: ask, owner: owner)
         case "rollback":
@@ -347,15 +349,15 @@ public enum ExtensionLibrary {
     }
 
     /// A rejected install (plain `ownerDecide(approve: false)`): the staged tree is removed and the event written. Called inside
-    /// the owner's decision transaction.
-    static func declined(_ db: Database, ask: Ask, now: Date) throws {
+    /// the owner's decision transaction. `staging` is the engine's own staging area (`<data home>/extensions/staging`, from the
+    /// store's data home; nil for a store without one: nothing is removed).
+    static func declined(_ db: Database, ask: Ask, staging: URL?, now: Date) throws {
         guard let payload = ExtensionAskPayload.read(ask) else { return }
-        // Only `<…>/extensions/staging/<one component>` is ever removed (M8): the staging root is known exactly from the path's shape.
-        if let path = payload.stagedPath, let staging = PathBytes.around(path, "/extensions/staging/"),
-           !staging.after.isEmpty, !PathBytes.hasSlash(staging.after),
-           SandboxPath.kind(path) == .directory, SandboxPath.linkedComponent(path, under: staging.before + "/extensions") == nil {
-            // A path read back from a stored ask: removed only strictly under the staging root its shape names.
-            try? BoundedRemoval.remove(URL(fileURLWithPath: path), strictlyUnder: URL(fileURLWithPath: staging.before + "/extensions/staging"))
+        // Plan S final minors (6): the path is read back from a stored ask, so its root is never taken from it: only
+        // `<staging>/<one component>` of the engine's own staging area is ever removed (M8), strictly under that root.
+        if let path = payload.stagedPath, let staging, let leaf = PathBytes.dropping(path, dir: staging.path),
+           !leaf.isEmpty, !PathBytes.hasSlash(leaf), leaf != ".", leaf != "..", SandboxPath.kind(path) == .directory {
+            try? BoundedRemoval.remove(staging.appending(path: leaf, directoryHint: .isDirectory), strictlyUnder: staging)
         }
         try Store.recordExtensionEvent(db, companyId: ask.companyId, extId: payload.extId, kind: "declined", detail: "\(ask.ref) \(payload.action)", now: now)
     }

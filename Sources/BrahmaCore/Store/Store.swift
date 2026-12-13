@@ -74,6 +74,13 @@ public final class Store: Sendable {
     }
     /// How long engine git waits for an item's lock before skipping the item (tests shorten it).
     let gitLockTimeout = GitLockTimeout()
+    /// An in-memory store's extension staging area (`extensionStaging`), set by its owner.
+    let inMemoryExtensionStaging = ExtensionStagingRoot()
+    /// The engine's own extension staging area: `<data home>/extensions/staging`, else `inMemoryExtensionStaging`.
+    var extensionStaging: URL? {
+        dataHome.map { BrahmaPaths.ExtensionDirs(root: $0.appending(path: "extensions", directoryHint: .isDirectory)).staging }
+            ?? inMemoryExtensionStaging.url
+    }
     let mergeRefProbe = MergeRefProbe()
     let journalProbe = JournalProbe()
     /// The raw tokens of the credentials this engine issued, in memory only: what proves and seals gate requests (gate proof).
@@ -362,7 +369,9 @@ public final class Store: Sendable {
                     company.mainCommit = head
                 }
             } catch {
-                if !existed { RepoImport.remove(dir, under: workspacesRoot) }
+                // Plan S final minors (4): under the canonical root `dir` was built from, so a root behind the owner's link
+                // is cleaned up too (the root as given would name another path: refused, the folder left behind).
+                if !existed { RepoImport.remove(dir, under: root) }
                 let detail: String
                 if case GitError.failed(_, _, let stderr) = error { detail = stderr } else { detail = "\(error)" }
                 throw StoreError.gitRequired(detail)
@@ -377,7 +386,7 @@ public final class Store: Sendable {
                 try ensureHandbookSkeleton(db: db, companyId: company.id, now: createdAt)
             } catch {
                 // The insert rolls back; an adopted import does not stay behind as a workspace no company owns.
-                if staged != nil { RepoImport.remove(dir, under: workspacesRoot) }
+                if staged != nil { RepoImport.remove(dir, under: root) }
                 throw error
             }
             return company
@@ -615,6 +624,15 @@ final class MergeRefProbe: @unchecked Sendable {
     /// Tests only: the named step reports a failure the next time it asks (`fails`), as if git could not run there.
     func failOn(_ steps: Set<String>) { lock.withLock { failing = steps } }
     func fails(_ step: String) -> Bool { lock.withLock { failing.contains(step) } }
+}
+
+/// Plan S final minors (6): the engine's extension staging area a declined ask's staged folder may be removed from:
+/// `<data home>/extensions/staging`, or for an in-memory store (no data home) the one its owner names (tests: their world's
+/// paths); nil, nothing is removed. Never taken from the path being removed.
+final class ExtensionStagingRoot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: URL?
+    var url: URL? { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
 }
 
 final class GitLockTimeout: @unchecked Sendable {

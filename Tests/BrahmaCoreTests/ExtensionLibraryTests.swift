@@ -97,6 +97,28 @@ import GRDB
         #expect(ExtensionLibrary.cliApproveRefusal == "approve extensions in the app")
     }
 
+    /// Plan S final minors (6): a declined ask's staged path is read back from the stored ask, so its root is never taken
+    /// from it: a path rewritten to another `…/extensions/staging/<x>` is left alone; only the engine's own staging area
+    /// (from the data home) is ever removed from.
+    @Test func declineRemovesOnlyUnderTheEnginesStagingArea() async throws {
+        let w = try ExtWorld()
+        let ask = try await w.propose(try PluginFixture())
+        let staged = try #require(ExtensionAskPayload.read(ask)?.stagedPath)
+        let elsewhere = try tempDir().appending(path: "extensions/staging/victim", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: elsewhere.appending(path: "f.txt"))
+        var payload = try #require(ExtensionAskPayload.read(ask))
+        payload.stagedPath = elsewhere.path
+        var rewritten = ask
+        rewritten.payload?.details = payload.json()
+        let row = rewritten
+        try await w.store.writer.write { db in try row.update(db) }
+        _ = try w.store.ownerDecide(askId: ask.id, approve: false, note: "no", owner: .test)
+        #expect(try w.store.ask(id: ask.id)?.status == .rejected)
+        #expect(FileManager.default.fileExists(atPath: elsewhere.appending(path: "f.txt").path), "a folder outside the staging area was removed")
+        #expect(FileManager.default.fileExists(atPath: staged), "only the named path is ever a candidate")
+    }
+
     @Test func installerSetsPublisherSourceHash() async throws {
         let w = try ExtWorld()
         // A package claiming to be first-party is refused: `publisher` is not one of the four keys.

@@ -80,8 +80,11 @@ enum SafetyLint {
             // Plan S combine (final review, should-fix 5): a removal goes through `BoundedRemoval` (a recursive one, strictly
             // under a named root, never a source tree), `ContainedRemoval` or `EngineFiles.removeEntry` (by descriptor). A raw
             // `removeItem(` is zero everywhere but the files `pathRemoveAllowed` lists, each with its reason, its count
-            // baseline-bounded (only shrinks).
-            case .pathRemove: return #"\.removeItem\("#
+            // baseline-bounded (only shrinks). Plan S final minors (8): so are the other path-string removals and moves —
+            // `unlink(` and `rename(` (the C calls: a bare or module-qualified call, not a method `x.rename(` and not a
+            // declaration `func rename(`; the descriptor-relative `unlinkat(`/`renameat(` are not matched) and `moveItem(`.
+            case .pathRemove:
+                return #"\.removeItem\(|\.moveItem\(|(?:(?<![\w.])(?<!func )|\b(?:Darwin|Glibc|Foundation)\.)(?:unlink|rename)\("#
             case .pathSplit:
                 return #"\.split\(\s*separator\s*:\s*(?:"/"|Character\(\s*"/"\s*\))|\.split\(\s*whereSeparator\s*:\s*\{[^}\n]*"/"|"#
                     + #"\bcomponents\(\s*separatedBy\s*:\s*(?:"/"|Character\(\s*"/"\s*\))"#
@@ -258,29 +261,46 @@ enum SafetyLint {
             "Sources/brahma/ExtCommands.swift": "the command's own scratch and staging directories, made by this command",
             "Sources/BrahmaAppModel/Engine/ToolLocator.swift": "the app's own copy of an engine tool it is about to replace",
             "Sources/BrahmaAppModel/Preview/FrameSource.swift": "a single frame file the app wrote",
+            "Sources/BrahmaAppModel/Preview/OpenInHandoff.swift": "`unlink` of the hand-off copy the app itself wrote (a failed or oversized copy), and the sweep of its own folder's regular files (`lstat`-checked; `unlink` follows nothing and removes no folder)",
             "Sources/BrahmaAppModel/Resources/ResourceDropModel.swift": "a resource copy the app made in its own staging",
-            "Sources/BrahmaCore/Backup/BackupService.swift": "its own uniquely named staging file under `<home>/tmp` made in this call (pruning is bounded)",
-            "Sources/BrahmaCore/Backup/HomeSnapshot.swift": "its own uniquely named staging folders under `<home>/tmp` made in this call (pruning is bounded)",
-            "Sources/BrahmaCore/Backup/CompanyExporter.swift": "the exporter's own staging folder and its own partial archive",
-            "Sources/BrahmaCore/Backup/Restore.swift": "the restore's own staging folder and SQLite's -wal/-shm files beside a database it owns",
-            "Sources/BrahmaCore/Backup/WALShipping.swift": "the shipper's own staging folder",
+            "Sources/BrahmaCore/Backup/BackupService.swift": "its own uniquely named staging file under `<home>/tmp` made in this call, `rename`d into place (the entry itself; pruning is bounded)",
+            "Sources/BrahmaCore/Backup/Compressor.swift": "`unlink` of its own two uniquely named temp files (`.compress-<uuid>.in/.out`) in its private work dir",
+            "Sources/BrahmaCore/Backup/HomeSnapshot.swift": "its own uniquely named staging folders and temp files under `<home>/tmp` made in this call, `rename`d into place or `unlink`ed (a single entry, never a folder; pruning is bounded)",
+            "Sources/BrahmaCore/Backup/CompanyExporter.swift": "the exporter's own staging folder and its own partial archive (`rename`d into place; a failed copy's file `unlink`ed)",
+            "Sources/BrahmaCore/Backup/Restore.swift": "the restore's own staging folder (a copy of the current database read for its workspaces) and fixed-name siblings of the database in the data home's own folder — `<db>.restoring`, the database's `-wal`/`-shm`, older `<db>.pre-restore-*` copies and their logs — removed and `rename`d by path: not unique names, so whatever entry sits at one of them goes (a link itself, never what it points at); the data home is the engine's and the owner's alone",
+            "Sources/BrahmaCore/Backup/TranscriptCapture.swift": "its own staging file beside the transcript, `rename`d into place or `unlink`ed on failure",
+            "Sources/BrahmaCore/Backup/WALShipping.swift": "the shipper's own staging folder, and `unlink` of its own pid record under `<home>/run`",
             "Sources/BrahmaCore/Collab/Export.swift": "the export's own staging folder",
             "Sources/BrahmaCore/Engine/Doctor.swift": "a fresh temporary probe directory the doctor made",
             "Sources/BrahmaCore/Engine/Doctor+Extensions.swift": "a fresh scratch directory the doctor made",
             "Sources/BrahmaCore/Engine/ModeCanary.swift": "a fresh temporary directory the canary made",
-            "Sources/BrahmaCore/Extensions/ExtensionImporter.swift": "the importer's own staging folder, its archives and harness files inside it",
+            "Sources/BrahmaCore/Extensions/ExtensionImporter.swift": "the importer's own staging folder, its archives and harness files inside it (`moveItem` only within that folder)",
             "Sources/BrahmaCore/Extensions/ExtensionTry.swift": "the try run's own scratch directory",
             "Sources/BrahmaCore/Extensions/ExtensionValidator.swift": "the validator's own copy, made a moment before",
-            "Sources/BrahmaCore/Extensions/ExtensionLibrary.swift": "the library's own staged folder it just made (store and declined removals are bounded)",
-            "Sources/BrahmaCore/Git/GitWorkspace.swift": "a fresh temporary HOME the engine made for one git run",
+            "Sources/BrahmaCore/Git/GitWorkspace.swift": "a fresh temporary HOME the engine made for one git run, and `moveItem` of the engine's own merge repository aside (`previousRepositoryPath`, a link refused first)",
             "Sources/BrahmaCore/MCP/ExtensionTools.swift": "the extension staging directory this tool made under the data home",
+            "Sources/BrahmaCore/Measure/Soak.swift": "`unlink` of its own uniquely named temp file (`O_EXCL`) beside the result",
+            "Sources/BrahmaCore/Orchestrator+Restore.swift": "`unlink` of the restore marker file the engine reads under the data home (a single entry, never followed)",
             "Sources/BrahmaCore/Outcomes/OwnerClient.swift": "one client file the engine wrote under the data home",
+            "Sources/BrahmaCore/Preview/CLIAdapter.swift": "`unlink` of the engine-written preview log it could not seal (`lstat`: never a folder; the entry itself)",
+            "Sources/BrahmaCore/Refs/Purge.swift": "`unlink` of the purge fence's own holder file under the data home's `run`",
             "Sources/BrahmaCore/Refs/SandboxedPDFReader.swift": "the reader's own 0700 call directory",
             "Sources/BrahmaCore/Refs/TextExtract.swift": "the extractor's own 0700 call directory",
+            "Sources/BrahmaCore/Runtime/Claude/GatewayConfigDir.swift": "`rename` of the engine's own per-agent gateway config folder into its quarantine (the entry itself, after `requireOwnDirectory`)",
+            "Sources/BrahmaCore/Safety/CanaryProbeSet.swift": "a call of the injected `unlink(url, root)` hook (bounded by its root), and a fake's record of it; not the C call",
             "Sources/BrahmaCore/Safety/SandboxCanary.swift": "the canary's own scratch directory",
+            "Sources/BrahmaCore/Safety/Secrets.swift": "its own temp file for an atomic write, `rename`d into place or `unlink`ed",
+            "Sources/BrahmaCore/Safety/Taint.swift": "the taint flag and pending-taint files the engine writes under `<home>/run` (`isSafeId` names): `rename` of its own temp file, `unlink` of a flag or a stale temp (`lstat`: regular files only)",
             "Sources/BrahmaCore/Show/Concierge.swift": "the concierge turn's own work directory and MCP config file",
-            "Sources/BrahmaCore/Turns/ClaudeCommand.swift": "a temporary file the engine wrote for one claude run",
-            "Sources/BrahmaCore/Util/OwnerKey.swift": "the owner key's hash file and its own temp file under the data home (files, never a folder)",
+            "Sources/BrahmaCore/Store/Store.swift": "`moveItem` of a staged import (the engine's own staging folder) to the new company's workspace, refused when anything is already there",
+            "Sources/BrahmaCore/Store/Store+Secrets.swift": "`unlink` of a check log that could not be scrubbed (the entry itself, never followed; never a folder)",
+            "Sources/BrahmaCore/Turns/ClaudeCommand.swift": "a temporary file the engine wrote for one claude run, and its own temp files `rename`d into place",
+            "Sources/BrahmaCore/Turns/TurnProcess.swift": "the engine's own turn-record file under `<runDir>/turns`: `rename`d aside into its quarantine when damaged, `unlink`ed when empty",
+            "Sources/BrahmaCore/Util/OwnerKey.swift": "the owner key's hash file and its own temp file under the data home (files, never a folder; the temp `rename`d into place)",
+            "Sources/BrahmaSafety/Helper/Ops/HTTPSProbeOp.swift": "`unlink` of the headers file curl wrote in the call's own `out` folder",
+            "Sources/BrahmaSafety/Helper/Ops/SelftestOp.swift": "`unlink` of the probe file the selftest itself created (`O_EXCL`, never through a link)",
+            "Sources/BrahmaSafety/Path/SettingsFile.swift": "its own temp file for an atomic private write, `rename`d into place or `unlink`ed",
+            "Sources/BrahmaSafety/Process/ChildGroups.swift": "`unlink` of the engine's own child-group record files (`.group`, never followed)",
         ]
 
         static func stem(_ path: String) -> String { String(path.split(separator: "/").last ?? "").replacingOccurrences(of: ".swift", with: "") }
