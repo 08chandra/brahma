@@ -267,6 +267,10 @@ enum UsageMetrics {
 
     // MARK: idle-while-actionable
 
+    /// X6a final review minor: idle-while-actionable divides seconds by seconds, so `MetricValue.minEvents` (20 events) is
+    /// no floor for it; below one company-active hour in the window it is insufficient.
+    static let idleFloorSeconds: Double = 3600
+
     static func idleActionable(_ db: Database, companyId: String, window: MeasureWindow) throws -> MetricValue {
         let id = MetricId.idleActionable
         let tz = try Store.ownerTimeZone(db)
@@ -276,8 +280,11 @@ enum UsageMetrics {
                 """, arguments: [companyId, name, Store.day(window.since, tz), Store.day(window.until, tz)]) ?? 0
         }
         let idle = try sum(MeasureRecorder.idleCounter), active = try sum(MeasureRecorder.activeSecondsCounter)
-        return .rate(id, Measure.label(id), numerator: idle, denominator: active,
-                     basis: "company-active seconds with no running turn while work was held by a usage limit, a cap or pacing, "
-                        + "over company-active seconds, since the recorder began (owner-calendar days)")
+        var value = MetricValue.rate(id, Measure.label(id), numerator: idle, denominator: active,
+                                     basis: "company-active seconds with no running turn while work was held by a usage limit, a cap "
+                                        + "or pacing, over company-active seconds, since the recorder began (owner-calendar days); "
+                                        + "needs at least \(Int(idleFloorSeconds)) active seconds")
+        value.status = active >= idleFloorSeconds ? .ok : .insufficient(active.isFinite ? max(Int(active.rounded(.down)), 0) : 0)
+        return value
     }
 }

@@ -111,6 +111,21 @@ import GRDB
         #expect(try detail(v, "cap overruns").basis.contains("the cap in force in a past period is not recorded"))
     }
 
+    /// X6a final review minor: idle-while-actionable is a rate over seconds, so its floor is in seconds
+    /// (`UsageMetrics.idleFloorSeconds`), not the 20-event floor: 30 active seconds are too few to say anything.
+    @Test func idleFloorInSeconds() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        let day = Store.day(MeasureFixtures.at(daysAgo: 2), f.store.ownerTimeZone())
+        try f.store.addCounter(companyId: c, name: MeasureRecorder.activeSecondsCounter, day: day, delta: 30)
+        try f.store.addCounter(companyId: c, name: MeasureRecorder.idleCounter, day: day, delta: 15)
+        let few = try metric(f, c, .idleActionable)
+        #expect(few.status == .insufficient(30), "\(few.display)")
+        #expect(few.basis.contains("at least \(Int(UsageMetrics.idleFloorSeconds)) active seconds"), "\(few.basis)")
+        try f.store.addCounter(companyId: c, name: MeasureRecorder.activeSecondsCounter, day: day, delta: UsageMetrics.idleFloorSeconds)
+        #expect(try metric(f, c, .idleActionable).status == .ok)
+    }
+
     @Test func rateLimitWastedTurnsCounted() throws {
         let f = try MeasureFixtures()
         let c = try f.company("Acme")
