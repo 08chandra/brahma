@@ -341,6 +341,8 @@ public enum BackupTargets {
         for other in ([paths.home, paths.workspaces] + workspaces).map(resolve) where contains(now, other) || contains(other, now) {
             return .failed("\(path) is inside (or holds) Brahma's own data (\(other.path)); nothing was copied. Re-add a folder outside it")
         }
+        // A home-folder target stored before the check existed, or arriving in a restored database: never synced.
+        if let refusal = homeRefusal(path: path, resolved: now.path) { return .failed(refusal + "; nothing was copied") }
         // An emptied mount point left on the boot volume (the drive is unplugged) must not receive the mirror.
         let volumes = resolve(volumesRoot)
         if contains(volumes, now), now.path != volumes.path {
@@ -505,7 +507,16 @@ extension Store {
         return try JSONDecoder().decode(WALShippingConfig.self, from: Data(text.utf8))
     }
 
+    /// Refuses a folder target that is the home folder or holds it (`BackupTargets.homeRefusal`), unless it is already
+    /// stored (one from before the check or a restored database), so the list can still be edited and it removed; such a
+    /// stored target fails each sync (`recheck`).
     public func setBackupTargets(_ targets: [BackupTarget]) throws {
+        let stored = try backupTargets()
+        let added = targets.filter { target in !stored.contains(target) }
+        for case .folder(let path) in added {
+            let resolved = SandboxPath.canonical(path) ?? path
+            if let refusal = BackupTargets.homeRefusal(path: path, resolved: resolved) { throw BackupTargetError.invalid(refusal) }
+        }
         let json = String(decoding: try JSONEncoder().encode(targets), as: UTF8.self)
         try writer.write { db in
             try db.execute(sql: "UPDATE ownerPrefs SET backupTargets = ? WHERE id = 1", arguments: [json])

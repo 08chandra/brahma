@@ -86,6 +86,7 @@ public final class CanaryGatewayStandIn: @unchecked Sendable {
         do { listening = try LoopbackListener.listen(backlog: 16) } catch { throw error }
         fd = listening.fd
         port = listening.port
+        EngineListeners.register(port)   // S9-R1: no preview may name or reach it, as the gateway it stands in for
         let thread = Thread { [self] in acceptLoop() }
         thread.name = "brahma canary gateway stand-in"
         thread.start()
@@ -138,6 +139,7 @@ public final class CanaryGatewayStandIn: @unchecked Sendable {
             return !stopped
         }
         guard first else { return }
+        EngineListeners.unregister(port)
         let s = socket(AF_INET, LoopbackListener.streamType, 0)
         if s >= 0 {
             var addr = sockaddr_in()

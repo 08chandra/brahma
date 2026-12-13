@@ -128,6 +128,17 @@ import Glibc
         return port
     }
 
+    /// Review minors: the stand-in is one of the engine's own listeners while it runs (Ruling S9-R1), like the gateway.
+    @Test func standInIsAnEngineListener() throws {
+        let s = try CanaryGatewayStandIn()
+        let port = Int(s.port)
+        #expect(EngineListeners.holds(port))
+        s.stop()
+        #expect(!EngineListeners.holds(port))
+        s.stop()
+        #expect(!EngineListeners.holds(port))
+    }
+
     /// The engine's check answers for a listening stand-in and the running gateway, and not for a dead port.
     @Test func theEnginesCheckNeedsAnAnswer() throws {
         let s = try CanaryGatewayStandIn()

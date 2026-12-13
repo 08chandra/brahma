@@ -547,6 +547,10 @@ public actor Orchestrator {
         let workspaces = ((try? store.companies()) ?? []).map { URL(fileURLWithPath: $0.workspacePath, isDirectory: true) }
         do { _ = try WALShipping.validateReplica(config.replica, paths: paths, workspaces: workspaces) } catch {
             log("WAL shipping is on but not started: \(error)")
+            // Never a silent stop (a replica refused since it was set, e.g. the home folder): the owner is told once a day.
+            do { try BackupTargets.noticeOncePerDay(store: store, title: Self.walNotStartedTitle, body: "\(error)", now: clock()) } catch {
+                log("the WAL shipping notice could not be recorded: \(error)")
+            }
             return
         }
         do { try WALShipping.config(paths: paths, replica: config.replica) } catch {
@@ -564,6 +568,8 @@ public actor Orchestrator {
         walShipper = shipper
         shipper.start()
     }
+
+    static let walNotStartedTitle = "WAL shipping not started"
 
     /// Stops the litestream supervisor and its child. Since Task 9c the shutdown does this as a bounded step of its own
     /// (`shutdown`, on a dedicated thread); this method remains for tests. Blocking for at most `WALShipper.stopGrace` + 2 s.

@@ -197,6 +197,22 @@ import GRDB
         #expect(pruned[0].pruneRefusal == nil)
         #expect(env.service().bundles(in: dir).count == BackupService.keepBundles)
     }
+
+    /// Review minors: a failure to record the prune notice is logged on its own, never as a failed repository backup.
+    @Test func pruneNoticeFailureIsNotABackupFailure() async throws {
+        let env = try BackupEnv()
+        _ = try env.company()
+        let timer = EngineTimer(id: "t", companyId: nil, name: "backup.repos", action: .job("backup.repos"),
+                                schedule: .daily(hour: 4, minute: 0), nextFireAt: Date(), lastFiredAt: nil, enabled: true, createdAt: Date())
+        let context = TimerContext(store: env.store, paths: env.paths, timer: timer, now: Date(), blocking: Blocking())
+        struct Boom: Error, CustomStringConvertible { var description: String { "boom" } }
+        try await BackupJobs.repos(context, notePrune: { _, _, _, _ in throw Boom() })
+        let notices = try env.store.allNotices()
+        #expect(notices.allSatisfy { $0.title != "Backup failed" }, "\(notices.map(\.body))")
+        let errors = try env.store.events(afterId: 0).filter { $0.kind == .error }.map(\.text)
+        #expect(errors.contains { $0.contains("could not record the prune notice: boom") }, "\(errors)")
+        #expect(!errors.contains { $0.contains("repository backup failed") }, "\(errors)")
+    }
 }
 
 final class SeenPaths: @unchecked Sendable {
