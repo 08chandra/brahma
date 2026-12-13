@@ -49,19 +49,35 @@ Marked **controller's call** below: a definition this plan chose where the spec 
 ## Landing audit (`brahma measure <co> --verify-landings`)
 
 Walks `main`'s first-parent history, newest first, to the company's first commit: `company.importedCommit`, or else the
-root commit. It reads at most `LandingAudit.maxCommits` (50 000) commits and says so when it stops there. `--since`
-bounds the walk only when given. Each commit is classified as one of:
+root commit. It reads at most `LandingAudit.maxCommits` (50 000) commits. The walk is bounded by commit count only: commit
+dates are whatever the committer wrote, so `--since` is refused here. Each commit is classified as one of:
 
 - **verified**: a candidate of a landed request (`mergeBatch.candidates[landedIds]`) or the batch's `landCommit`, from a
   batch at a landed step with a `passed` `mergeRun`;
-- **owner-accepted**: the head recorded by `main adopted at <sha7> by the owner` or `the owner accepted … into main at
-  <sha7>`, matched by the activity record's short sha. The engine's re-affirmation of a recorded head is not one;
+- **owner-accepted**: a `mainAcceptance` row with `actor = 'owner'` whose full commit id equals the commit. `brahma merge
+  adopt-main` and `brahma main accept` write it in the same transaction as the record. The engine's re-affirmation of a
+  recorded head (`actor = 'engine'`) is not an acceptance;
+- **owner-accepted (short id)**: acceptances from before `mainAcceptance` existed, recorded only in activity text with a
+  7-hex short id. Such a row counts only when it was written by the owner path: no `agentId`, no `turnId`, kind `merge`
+  (`main adopted at <sha7> by the owner`) or `work` (`the owner accepted … into main at <sha7>`), and dated before
+  `measureMeta.linksSince`. It also counts only when exactly one commit in the whole repository has that prefix. A prefix
+  that names two commits (a 7-hex prefix can be ground to collide) or none explains nothing;
 - **imported**: the import commit, or the root of a company Brahma created;
 - **unverified**: anything else, listed with its subject.
 
-The command prints `landings verified: <verified>/<verified + unverified>; owner-accepted <n>; imported <n>`, then each
-unverified commit and each restore that moved `main` back (`restoreEpoch`, `restoreMain`). It exits 1 when any commit is
-unverified. PR-mode landings merged on GitHub (a merge commit GitHub made) are not matched yet: they show as unverified.
+It prints `landings verified: <verified>/<verified + unverified>; owner-accepted <n>; imported <n>`, then each unverified
+commit, each restore that moved `main` back (`restoreEpoch`, `restoreMain`) and, when it stopped at the bound, that line.
+
+Exit status:
+- 0: every commit read is explained;
+- 1: any commit is unverified;
+- 3: the walk stopped at the bound with nothing unverified among the commits it read (older history was not checked).
+
+Known gaps:
+- PR-mode landings merged on GitHub (a merge commit GitHub made) are not matched yet: they show as unverified.
+- The audit trusts the database. An agent running under the Workspace or Full profile can write the database directly
+  (it is a file the agent's user can open) and so can forge merge-queue, acceptance or activity records. Only the
+  Sandboxed profile keeps agents out of the database file.
 
 ## Soak (`--soak-checkpoint`, `--soak-verify`, `--mission`; `scripts/soak/run-72h.sh`)
 
@@ -109,7 +125,8 @@ turns, reserve breaches and idle-while-actionable.
   reverting item landed at or after its target.
 - `measureCounter(companyId, name, day, value)`: daily counters in the owner's calendar ('' for owner-wide); a company's
   counters are deleted with it. `activeSeconds` and `idleActionableSeconds` per company and `reserveBreaches` owner-wide
-  (once per usage snapshot at or past `1 − reserve`; `measureMeta.reserveBreachObservedAt` holds the last one counted).
+  (once per crossing from below to at or past `1 − reserve`; `measureMeta.reserveBreachActive` holds whether the reserve is
+  breached now, so a restart does not count the same breach twice). A tick that changes no counter writes nothing.
 - `measureMeta(key, value)`: owner-wide facts; `linksSince` is when links began (unix seconds); `smokeCheckSetAt:<companyId>`
   is when the company's smoke check was set (written from Plan X6a on, removed when the check is cleared).
 

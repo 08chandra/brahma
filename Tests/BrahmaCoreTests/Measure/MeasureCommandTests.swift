@@ -96,4 +96,42 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(md.status == 0); #expect(md.stdout.contains("| items landed | 0 |"))
         #expect(!md.stdout.contains("review catch"))
     }
+
+    /// Fix round 1: a commit made on main outside Brahma makes `--verify-landings` exit 1 through the CLI, naming it.
+    @Test func verifyLandingsExitsOneOnAnOutsideCommit() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: owner.url).status == 0)
+        let store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
+        let workspace = try #require(try store.companies().first).workspacePath
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["-C", workspace, "-c", "user.name=Someone", "-c", "user.email=someone@example.com", "-c", "commit.gpgsign=false",
+                         "commit", "--allow-empty", "-qm", "made outside Brahma"]
+        git.environment = ["PATH": "/usr/bin:/bin", "HOME": owner.url.path, "GIT_CONFIG_NOSYSTEM": "1"]
+        try git.run(); git.waitUntilExit()
+        try #require(git.terminationStatus == 0)
+        let r = try brahma(["measure", "Acme", "--verify-landings"], home: owner.url)
+        #expect(r.status == 1, "\(r.stdout)\(r.stderr)")
+        #expect(r.stdout.contains("made outside Brahma"))
+        #expect(r.stdout.contains("unverified: "))
+    }
+
+    /// Fix round 1: the modes are used one at a time, and `--since` / `--format json` only where they apply.
+    @Test func flagCombinationsValidated() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: owner.url).status == 0)
+        let cases: [([String], String)] = [
+            (["--verify-landings", "--mission"], "--verify-landings and --mission can't be used together"),
+            (["--soak-checkpoint", "/tmp/x", "--soak-verify", "/tmp/y"], "can't be used together"),
+            (["--verify-landings", "--since", "all"], "--since does not apply to --verify-landings"),
+            (["--soak-verify", "/tmp/y", "--since", "all"], "--since does not apply to --soak-verify"),
+            (["--soak-verify", "/tmp/y", "--format", "json"], "--format json does not apply to --soak-verify"),
+        ]
+        for (flags, message) in cases {
+            let r = try brahma(["measure", "Acme"] + flags, home: owner.url)
+            #expect(r.status != 0, "\(flags)")
+            #expect(r.stderr.contains(message), "\(flags): \(r.stderr)")
+        }
+        #expect(try brahma(["measure", "Acme", "--mission", "--since", "all"], home: owner.url).status == 0)
+    }
 }

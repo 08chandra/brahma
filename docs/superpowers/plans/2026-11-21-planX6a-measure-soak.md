@@ -324,3 +324,11 @@ Tests/BrahmaTestSupport/MeasureFixtures.swift         builders for landed items,
   - T8: there are no P change topics; while MEASURE is shown, the tick reloads it on the selected company's work, merge,
     approval, release, usage or turn-finished activity. There is no `ui-inventory.sh` on this tree. The panel lives on
     Budget (spec §5's Insights screen does not exist): **controller's call, flagged for a ruling**.
+- **T5–T8 fix round 1 (2026-12-13):** owner acceptances are matched by full commit id (`mainAcceptance`, added to
+  `vX6a-measure`, which has not shipped). Pre-table short ids count only from owner-path rows, and only when the prefix names
+  exactly one commit. The MEASURE reload follows Billing's cadence, runs detached and coalesces. `--verify-landings` refuses
+  `--since` and exits 3 when the walk stopped at its bound. The modes are used one at a time. A reserve breach counts per
+  crossing, and a quiet tick writes nothing. The checkpoint goes through a temporary file and `link`.
+  `SoakHarnessProcessTests.killNineThenRecover` stays ungated: it takes about 2 s and uses a company with no agents. A live
+  fake-claude turn at the kill was not feasible in the test, because a turn needs the doctor and a passed sandbox canary,
+  which `brahma run --skip-doctor` in a test home does not have. The owner's 72-hour script covers a live turn.

@@ -5,8 +5,9 @@ import GRDB
 /// last in the tick (`Orchestrator.measureTick`). Per running company, the tick's company-active delta goes to the daily
 /// counter `activeSeconds`, and also to `idleActionableSeconds` when no turn ran for it while work was actionable: an agent
 /// blocked by a usage limit or a cap closure, or a ready agent held by the usage gate or pacing. A paused or stopped company
-/// accrues nothing (stopped time is not actionable-idle). Once per usage snapshot at or past the owner's reserve, the
-/// owner-wide counter `reserveBreaches` gains 1. It writes counters only; it changes no scheduling.
+/// accrues nothing (stopped time is not actionable-idle). Each time the weekly utilization crosses into the owner's reserve
+/// (from below to at or past `1 − reserve`), the owner-wide counter `reserveBreaches` gains 1 (fix round 1: a transition, not
+/// a snapshot). A tick that changes nothing writes nothing; one that does writes once. It changes no scheduling.
 struct MeasureRecorder {
     static let idleCounter = "idleActionableSeconds"
     static let activeSecondsCounter = "activeSeconds"
@@ -14,9 +15,9 @@ struct MeasureRecorder {
     /// Owner-wide counters of finished sandbox canary runs (controller ruling on T5): one per run, by outcome.
     static let canaryPassCounter = "canaryPasses"
     static let canaryFailCounter = "canaryFailures"
-    /// The `measureMeta` key holding the last snapshot counted as a breach (its `observedAt`, unix seconds): one per snapshot,
-    /// across restarts.
-    static let breachSnapshotKey = "reserveBreachObservedAt"
+    /// The `measureMeta` key holding whether the reserve is breached now ('1') or not ('0'), so a breach counts once per
+    /// crossing, across restarts.
+    static let breachStateKey = "reserveBreachActive"
 
     /// What the tick decided for one company.
     struct CompanyTick {
@@ -42,9 +43,13 @@ struct MeasureRecorder {
 
     /// Each company's active seconds at the last tick; the first tick of a process only sets it.
     private var lastActive: [String: Double] = [:]
+    /// Whether the reserve was breached at the last snapshot seen (nil until read from `measureMeta`).
+    private var breached: Bool?
+    /// Database writes made (tests: a tick that changes nothing makes none).
+    private(set) var writes = 0
 
     mutating func record(store: Store, ticks: [CompanyTick], now: Date) throws {
-        let day = Store.day(now, store.ownerTimeZone())
+        var deltas: [(companyId: String, name: String, delta: Double)] = []
         for tick in ticks {
             let id = tick.company.id
             let active = store.activeNow(companyId: id)
@@ -53,30 +58,47 @@ struct MeasureRecorder {
             guard tick.company.status == .running, let last else { continue }
             let delta = active - last
             guard delta > 0 else { continue }
-            try store.addCounter(companyId: id, name: Self.activeSecondsCounter, day: day, delta: delta)
-            if tick.runningTurns == 0, tick.actionable {
-                try store.addCounter(companyId: id, name: Self.idleCounter, day: day, delta: delta)
+            deltas.append((id, Self.activeSecondsCounter, delta))
+            if tick.runningTurns == 0, tick.actionable { deltas.append((id, Self.idleCounter, delta)) }
+        }
+        guard !deltas.isEmpty else { return }
+        let day = Store.day(now, store.ownerTimeZone())
+        try store.writer.write { db in
+            for d in deltas {
+                try db.execute(sql: """
+                    INSERT INTO measureCounter (companyId, name, day, value) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (companyId, name, day) DO UPDATE SET value = value + excluded.value
+                    """, arguments: [d.companyId, d.name, day, d.delta])
             }
         }
+        writes += 1
     }
 
-    /// Counts the snapshot as a reserve breach when its weekly utilization is at or past `1 − reserve` and it was not counted
-    /// before. Returns whether it counted it.
+    /// Counts a reserve breach when the snapshot's weekly utilization is at or past `1 − reserve` and the last one seen was
+    /// not (the state persists in `measureMeta`, so a restart does not count the same breach again). Writes only when the state
+    /// changes. Returns whether it counted one.
     @discardableResult
-    static func recordBreach(store: Store, info: RateLimitInfo?, reserve: Double) throws -> Bool {
-        guard let info, let util = info.sevenDayUtilization, util >= 1 - reserve else { return false }
-        let stamp = String(info.observedAt.timeIntervalSince1970)
+    mutating func recordBreach(store: Store, info: RateLimitInfo?, reserve: Double) throws -> Bool {
+        guard let info, let util = info.sevenDayUtilization else { return false }
+        let now = util >= 1 - reserve
+        if breached == nil {
+            breached = try store.writer.read { db in
+                try String.fetchOne(db, sql: "SELECT value FROM measureMeta WHERE key = ?", arguments: [Self.breachStateKey]) == "1"
+            }
+        }
+        guard now != breached else { return false }
+        breached = now
         let day = Store.day(info.observedAt, store.ownerTimeZone())
-        return try store.writer.write { db in
-            let last = try String.fetchOne(db, sql: "SELECT value FROM measureMeta WHERE key = ?", arguments: [breachSnapshotKey])
-            guard last != stamp else { return false }
-            try db.execute(sql: "INSERT OR REPLACE INTO measureMeta (key, value) VALUES (?, ?)", arguments: [breachSnapshotKey, stamp])
+        try store.writer.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO measureMeta (key, value) VALUES (?, ?)", arguments: [Self.breachStateKey, now ? "1" : "0"])
+            guard now else { return }
             try db.execute(sql: """
                 INSERT INTO measureCounter (companyId, name, day, value) VALUES ('', ?, ?, 1)
                 ON CONFLICT (companyId, name, day) DO UPDATE SET value = value + 1
-                """, arguments: [breachCounter, day])
-            return true
+                """, arguments: [Self.breachCounter, day])
         }
+        writes += 1
+        return now
     }
 
     /// Counts one finished canary run, owner-wide, on the owner-calendar day of `now`.

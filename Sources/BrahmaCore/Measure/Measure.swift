@@ -86,3 +86,9 @@ public enum Measure {
         }
     }
 }
+
+extension Measure {
+    /// One line of at most `max` characters with control, zero-width and bidirectional-format characters removed
+    /// (`ReviewDigest.clean`, then `Store.flat`): every agent- or git-derived string a measure surface shows (fix round 1).
+    public static func flat(_ text: String, max: Int) -> String { Store.flat(ReviewDigest.clean(text), max: max) }
+}

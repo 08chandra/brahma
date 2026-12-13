@@ -213,4 +213,30 @@ import Foundation
         try repo.write("app.txt", "two\n"); try repo.git(["commit", "-qam", "next"])
         #expect(try git.soakIsAncestor(tip, of: try #require(try git.soakMainTip())))
     }
+
+    /// Fix round 1: the checkpoint file is new and 0600, written through a temporary file and a link, so a refused or failed
+    /// write leaves nothing behind.
+    @Test func checkpointWriteLeavesNothingOnFailure() throws {
+        let w = try world()
+        let before = try checkpoint(w)
+        let dir = try Scratch.dir()   // removed with the run's scratch root
+        let file = dir.appending(path: "c.json")
+        try before.write(to: file)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["c.json"])
+        #expect((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int) == 0o600)
+        #expect(try SoakCheckpoint.decode(json: Data(contentsOf: file)) == before)
+        #expect(throws: MeasureError.self) { try before.write(to: file) }
+        // A dangling link under the name is refused too, and nothing is written through it.
+        let link = dir.appending(path: "l.json")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: dir.appending(path: "target.json").path)
+        #expect(throws: MeasureError.self) { try before.write(to: link) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() == ["c.json", "l.json"])
+        // A directory that cannot be written: nothing anywhere.
+        let locked = dir.appending(path: "locked", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        #expect(throws: MeasureError.self) { try before.write(to: locked.appending(path: "c.json")) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: locked.path).isEmpty)
+    }
 }

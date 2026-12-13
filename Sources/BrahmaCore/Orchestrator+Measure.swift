@@ -2,7 +2,7 @@ import Foundation
 
 extension Orchestrator {
     /// Plan X6a Task 5 (the plan's `MeasureStep`, last in the tick): records the tick's idle-while-actionable seconds per
-    /// company and an owner-wide reserve breach once per usage snapshot (`MeasureRecorder`). Counters only; a failure is
+    /// company and an owner-wide reserve breach once per crossing into the reserve (`MeasureRecorder`). Counters only; a failure is
     /// logged and never stops the tick.
     func measureTick(now: Date, companies: [Company], decisions: [String: UsageDecision], paceClosed: Set<String>,
                      info: RateLimitInfo?, reserve: Double) {
@@ -16,6 +16,6 @@ extension Orchestrator {
             }
             try measureRecorder.record(store: store, ticks: ticks, now: now)
         }
-        attempt { _ = try MeasureRecorder.recordBreach(store: store, info: info, reserve: reserve) }
+        attempt { _ = try measureRecorder.recordBreach(store: store, info: info, reserve: reserve) }
     }
 }

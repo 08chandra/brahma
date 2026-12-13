@@ -22,8 +22,12 @@ struct MeasureCommand: ParsableCommand {
               brahma measure acme --soak-checkpoint ~/soak/checkpoint-1.json
               brahma measure acme --soak-verify ~/soak/checkpoint-1.json
 
+            --verify-landings reads main's whole first-parent history (up to 50000 commits) and exits 0 when every commit is
+            explained, 1 when any is unverified, and 3 when it stopped at that bound with nothing unverified in what it read.
             --soak-verify exits 0 when every check passes, 1 when one fails and 2 while the engine has not run long enough
-            since its start (or is not running): run it again later.
+            since its start (or is not running): run it again later. --verify-landings, --mission, --soak-checkpoint and
+            --soak-verify are used one at a time; --since applies to the report and --mission only, and --format json to the
+            report, --mission and --verify-landings.
             """)
 
     enum Format: String, ExpressibleByArgument, CaseIterable { case md, json }
@@ -42,6 +46,18 @@ struct MeasureCommand: ParsableCommand {
     @Option(help: ArgumentHelp("Check a soak checkpoint after the engine restarted: nothing lost, stuck or run twice.", valueName: "file"))
     var soakVerify: String?
 
+    func validate() throws {
+        let modes = [verifyLandings ? "--verify-landings" : nil, mission ? "--mission" : nil,
+                     soakCheckpoint == nil ? nil : "--soak-checkpoint", soakVerify == nil ? nil : "--soak-verify"].compactMap { $0 }
+        if modes.count > 1 { throw ValidationError("\(modes.joined(separator: " and ")) can't be used together") }
+        if since != nil, let mode = modes.first, mode != "--mission" {
+            throw ValidationError("--since does not apply to \(mode)\(mode == "--verify-landings" ? " (it reads all of main: commit dates are whatever the committer wrote)" : "")")
+        }
+        if format == .json, let mode = modes.first, mode.hasPrefix("--soak") {
+            throw ValidationError("--format json does not apply to \(mode)")
+        }
+    }
+
     func run() throws {
         try refuseInsideAgentTurn()  // first: inside a turn nothing else is checked (Ruling 21)
         let (store, paths) = try openStore()
@@ -56,7 +72,7 @@ struct MeasureCommand: ParsableCommand {
             do {
                 try SoakCheckpoint.take(store: store, companyId: c.id, now: now, engineStartedAt: OrchestratorLock.holderStart(paths: paths))
                     .write(to: url)
-            } catch let e as MeasureError { throw fail(e.description) } catch { throw fail("the soak checkpoint failed: \(error)") }
+            } catch let e as MeasureError { throw fail(e.description) } catch { throw fail(Measure.flat("the soak checkpoint failed: \(error)", max: 600)) }
             print(safe("soak checkpoint written: \(url.path)"))
             return
         }
@@ -67,19 +83,19 @@ struct MeasureCommand: ParsableCommand {
                 let before = try SoakCheckpoint.decode(json: try Data(contentsOf: url))
                 verdict = try SoakVerify.run(before, store: store, companyId: c.id, now: now,
                                              engineStartedAt: OrchestratorLock.holderStart(paths: paths))
-            } catch let e as MeasureError { throw fail(e.description) } catch { throw fail("the soak verify failed: \(error)") }
+            } catch let e as MeasureError { throw fail(e.description) } catch { throw fail(Measure.flat("the soak verify failed: \(error)", max: 600)) }
             for line in verdict.lines { print(safe(line)) }
             if verdict.wait { throw ExitCode(2) }
             if !verdict.passed { throw ExitCode(1) }
             return
         }
         if verifyLandings {
-            // `--since` bounds the walk only when given; the default 28-day window does not apply to the audit.
+            // The walk is bounded by commit count, never by date (`validate` refuses --since here).
             let result: LandingAuditResult
             do {
-                result = try LandingAudit.run(store: store, companyId: c.id, since: since == nil ? nil : window.since)
+                result = try LandingAudit.run(store: store, companyId: c.id)
             } catch let e as MeasureError { throw fail(e.description) } catch {
-                throw fail("the landing audit could not read main: \(error)")
+                throw fail(Measure.flat("the landing audit could not read main: \(error)", max: 600))
             }
             switch format {
             case .md: for line in result.summary { print(safe(line)) }
@@ -88,7 +104,7 @@ struct MeasureCommand: ParsableCommand {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 print(String(decoding: try encoder.encode(result), as: UTF8.self))
             }
-            if !result.passed { throw ExitCode(1) }
+            if result.exitCode != 0 { throw ExitCode(result.exitCode) }
             return
         }
         let report: MeasureReport

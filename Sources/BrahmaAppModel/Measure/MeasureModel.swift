@@ -7,8 +7,9 @@ import BrahmaCore
 /// Controller's call, flagged for a ruling: spec §5 puts measurement under Insights, which does not exist on this tree, so the
 /// panel lives on Budget, the nearest read-only numbers screen.
 ///
-/// The plan's "work and usage change topics" do not exist here: while the panel is shown, the app's tick reloads it when the
-/// selected company's new activity includes a work, merge, review, release or turn-usage event (`refreshes(on:)`).
+/// The plan's "work and usage change topics" do not exist here: while the panel is shown, the app's tick marks it stale when
+/// the selected company's new activity includes a work, merge, review, release or turn-usage event (`refreshes(on:)`), and
+/// reloads a stale panel at Billing's cadence (every 4 ticks), detached and coalesced (`requestReload`).
 @MainActor @Observable
 public final class MeasureModel {
     public nonisolated static let title = "MEASURE"
@@ -65,6 +66,25 @@ public final class MeasureModel {
         await load()
     }
 
+    /// Whether a reload started by `requestReload` is running.
+    public private(set) var reloadInFlight = false
+    @ObservationIgnored private var reloadPending = false
+
+    /// T5–T8 fix round 1 (MUST 2): the tick's reload. Never awaited by the caller; at most one runs at a time, and requests
+    /// made while it runs coalesce into one more run after it.
+    public func requestReload() {
+        if reloadInFlight { reloadPending = true; return }
+        reloadInFlight = true
+        Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.reloadPending = false
+                await self.load()
+            } while self.reloadPending
+            self.reloadInFlight = false
+        }
+    }
+
     /// Recomputes the report for the selected company and range. An older computation that finishes late is dropped.
     public func load() async {
         guard let companyId else { return }
@@ -90,7 +110,7 @@ public final class MeasureModel {
             errorMessage = nil
         } catch {
             guard mine == generation, self.companyId == companyId else { return }
-            errorMessage = (error as? MeasureError)?.description ?? "Couldn't read the measure report: \(error)"
+            errorMessage = Measure.flat((error as? MeasureError)?.description ?? "Couldn't read the measure report: \(error)", max: 600)
         }
     }
 

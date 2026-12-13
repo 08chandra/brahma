@@ -86,8 +86,16 @@ import BrahmaCore
         await app.tick()
         #expect(measure.report?.generatedAt == first)
         try event("merge")
+        // Fix round 1 (MUST 2): Billing's cadence. Stale now, reloaded on the 4th shown tick, detached (the tick does not wait).
         await app.tick()
-        #expect(try #require(measure.report).generatedAt > first)
+        await app.tick()
+        #expect(measure.report?.generatedAt == first, "not before the cadence")
+        await app.tick()
+        try await eventually { (measure.report?.generatedAt ?? first) > first }
+        // Nothing new: the cadence passes without a reload.
+        let second = try #require(measure.report).generatedAt
+        for _ in 0..<5 { await app.tick() }
+        #expect(measure.report?.generatedAt == second)
         measure.disappeared()
         #expect(!measure.isShown)
         #expect(MeasureModel.refreshes(on: [], companyId: acme.id) == false)
@@ -105,5 +113,25 @@ import BrahmaCore
         await model2.show(companyId: acme.id)
         #expect(model2.errorMessage == "the store said no")
         #expect(model2.rows.isEmpty)
+    }
+
+    /// Fix round 1 (MUST 2): at most one reload in flight; requests made meanwhile coalesce into one more.
+    @Test func reloadsCoalesce() async throws {
+        let (store, paths) = try makeHome()
+        let (acme, _, _, _) = try seedAcme(store, paths)
+        let calls = Calls()
+        let model = MeasureModel(store: store, compute: { store, id, window, now in
+            calls.add(window)
+            Thread.sleep(forTimeInterval: 0.3)
+            return try Measure.report(store: store, companyId: id, window: window, now: now)
+        })
+        await model.show(companyId: acme.id)
+        #expect(calls.count == 1)
+        model.requestReload()
+        #expect(model.reloadInFlight)
+        try await eventually { calls.count == 2 }      // the first reload is computing
+        for _ in 0..<4 { model.requestReload() }
+        try await eventually { !model.reloadInFlight }
+        #expect(calls.count == 3, "the four requests made while it ran coalesced into one more")
     }
 }

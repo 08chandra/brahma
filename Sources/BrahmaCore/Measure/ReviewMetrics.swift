@@ -235,7 +235,7 @@ enum ReviewMetrics {
             } catch {
                 // A commit the history no longer holds (a restore moved main back) or a refused repository: the scan is
                 // stated as not done, never counted as "no reverts".
-                scanNote = "exact-inverse detection not run (git: \(Store.flat("\(error)", max: 120))); linked reverts only"
+                scanNote = "exact-inverse detection not run (git: \(Measure.flat("\(error)", max: 120))); linked reverts only"
             }
         } else {
             scanNote = "exact-inverse detection not run (no repository); linked reverts only"

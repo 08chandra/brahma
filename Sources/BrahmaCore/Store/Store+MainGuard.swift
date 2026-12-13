@@ -127,6 +127,8 @@ extension Store {
                     try resolveEngineAlerts(db, reasons: [Self.mainAlertReason(companyId)], now: now)
                     try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .merge,
                                       text: "main adopted at \(target.prefix(7)) by \(who)", createdAt: now).insert(db)
+                    try Self.recordMainAcceptance(db, companyId: companyId, commit: target, kind: "adopted",
+                                                  actor: sender == .owner ? "owner" : "engine", now: now)
                 }
                 return target
             }
@@ -260,6 +262,7 @@ extension Store {
                 try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .work,
                                   text: "the owner accepted \(full) (\(commit.prefix(12))) into main at \(head.prefix(7))\(earlier)",
                                   createdAt: now).insert(db)
+                try Self.recordMainAcceptance(db, companyId: companyId, commit: head, kind: "accepted", actor: "owner", now: now)
                 guard var current = try Ask.fetchOne(db, key: ask.id), Self.openAskStatuses.contains(current.status.rawValue) else { return }
                 current.ownerNote = note.map { Self.flat($0, max: Self.maxAskField) }
                     ?? "accepted with brahma main accept; \(commit.prefix(12)) merged into main at \(head.prefix(7))"

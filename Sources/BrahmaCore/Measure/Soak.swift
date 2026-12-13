@@ -83,19 +83,30 @@ public struct SoakCheckpoint: Codable, Equatable, Sendable {
                  engineStartedAt: engineStartedAt)
     }
 
-    /// Writes the checkpoint to a new file, 0600. An existing file or a link is refused (`O_EXCL | O_NOFOLLOW`): a checkpoint is
-    /// never overwritten.
+    /// Writes the checkpoint to a new file, 0600, never overwriting one: the bytes go to a temporary file beside it (`O_EXCL |
+    /// O_NOFOLLOW`), are synced, and are then linked to the name (`link` refuses an existing name, a link included), so a failed
+    /// write leaves nothing behind under either name (fix round 1).
     public func write(to url: URL) throws {
         let data = try json()
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        var st = stat()
+        if lstat(url.path, &st) == 0 {
+            throw MeasureError.invalid("\(url.path) already exists (a checkpoint is never overwritten)")
+        }
+        let temp = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8)).tmp")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
+            throw MeasureError.invalid("cannot create a file in \(url.deletingLastPathComponent().path): \(String(cString: strerror(errno)))")
+        }
+        defer { unlink(temp.path) }   // after the link (or a failure) the temporary name goes
+        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        let synced = written == data.count && fsync(fd) == 0
+        close(fd)
+        guard synced else { throw MeasureError.invalid("cannot write \(url.path)") }
+        guard link(temp.path, url.path) == 0 else {
             let code = errno
             throw MeasureError.invalid(code == EEXIST ? "\(url.path) already exists (a checkpoint is never overwritten)"
                                        : "cannot create \(url.path): \(String(cString: strerror(code)))")
         }
-        defer { close(fd) }
-        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-        guard written == data.count, fsync(fd) == 0 else { throw MeasureError.invalid("cannot write \(url.path)") }
     }
 
     public func json() throws -> Data {

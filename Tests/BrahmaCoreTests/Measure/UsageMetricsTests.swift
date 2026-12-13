@@ -150,6 +150,18 @@ import GRDB
         #expect(try detail(v, "engineer · claude-sonnet-4").display == "insufficient data (n=1)")
     }
 
+    /// Fix round 1: role and model are agent-editable text; the ranking's labels are one line, without controls.
+    @Test func modelRankingLabelsFlattened() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        let dev = try f.agent(c, "dev", role: "eng\nineer\u{202E}", model: "sonnet")
+        let items = try f.landed(c, 1) { item, _ in try f.fact(c, item, firstPass: true, at: MeasureFixtures.now, ownerId: dev) }
+        try f.turn(c, agentId: dev, item: items[0], at: MeasureFixtures.at(daysAgo: 3), authRoute: "subscription", modelsUsed: "claude\r\nx")
+        let labels = try metric(f, c, .modelRanking).detail.map(\.label)
+        #expect(labels.count == 1)
+        #expect(labels.allSatisfy { !$0.contains("\n") && !$0.contains("\r") && !$0.contains("\u{202E}") }, "\(labels)")
+    }
+
     @Test func idleActionableOverActiveSeconds() throws {
         let f = try MeasureFixtures()
         let c = try f.company("Acme")

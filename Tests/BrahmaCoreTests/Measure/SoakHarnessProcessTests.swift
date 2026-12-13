@@ -4,6 +4,9 @@ import Foundation
 
 /// Plan X6a Task 7: the soak harness end to end against a real engine (`brahma run`, this tree's engine): checkpoint, SIGKILL
 /// of the engine's own pid only, a second engine, verify. Settle is lowered through `BRAHMA_SOAK_SETTLE` (DEBUG builds only).
+/// Not gated: it runs in about 2 s (a company with no agents, so no turn and no CLI). A live fake-claude turn at the kill is
+/// left to the owner's 72-hour script: a turn needs a passed sandbox canary and the doctor, which this test skips (plan,
+/// fix round 1).
 @Suite(.scratch) struct SoakHarnessProcessTests {
     private func cli(_ args: [String], home: URL, env: [String: String] = [:]) throws -> (status: Int32, stdout: String, stderr: String) {
         let p = Process()
@@ -45,6 +48,7 @@ import Foundation
         let file = state.appending(path: "checkpoint-1.json")
 
         let first = try startEngine(home: home)
+        defer { if first.isRunning { kill(first.processIdentifier, SIGKILL); first.waitUntilExit() } }
         let taken = try cli(["measure", "Acme", "--soak-checkpoint", file.path], home: home)
         #expect(taken.status == 0, "\(taken.stderr)")
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)

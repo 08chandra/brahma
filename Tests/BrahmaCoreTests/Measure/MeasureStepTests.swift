@@ -69,22 +69,51 @@ import GRDB
         #expect(try counter(f, c, MeasureRecorder.activeSecondsCounter) == 0)
     }
 
-    @Test func breachCountedOncePerSnapshot() throws {
+    /// Fix round 1: a breach is a crossing into the reserve (from below to at or past `1 − reserve`), counted once however
+    /// many snapshots stay past the line, and across a restart (the state persists); only a change of state writes.
+    @Test func breachCountedOncePerCrossing() throws {
         let f = try MeasureFixtures()
         let observed = MeasureFixtures.at(daysAgo: 1)
-        func info(_ util: Double, at: Date) -> RateLimitInfo {
+        func info(_ util: Double, _ minute: Int) -> RateLimitInfo {
             RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false, fiveHourUtilization: 0.1,
-                          sevenDayUtilization: util, observedAt: at)
+                          sevenDayUtilization: util, observedAt: observed.addingTimeInterval(Double(minute) * 60))
         }
         let reserve = 0.2
-        // Below the line: nothing.
-        #expect(try !MeasureRecorder.recordBreach(store: f.store, info: info(0.79, at: observed), reserve: reserve))
-        // At or past 1 − reserve: one breach for the snapshot, however many ticks see it, and across a restart (persisted).
-        #expect(try MeasureRecorder.recordBreach(store: f.store, info: info(0.8, at: observed.addingTimeInterval(60)), reserve: reserve))
-        #expect(try !MeasureRecorder.recordBreach(store: f.store, info: info(0.8, at: observed.addingTimeInterval(60)), reserve: reserve))
-        #expect(try MeasureRecorder.recordBreach(store: f.store, info: info(0.85, at: observed.addingTimeInterval(120)), reserve: reserve))
-        #expect(try !MeasureRecorder.recordBreach(store: f.store, info: nil, reserve: reserve))
+        var recorder = MeasureRecorder()
+        #expect(try !recorder.recordBreach(store: f.store, info: info(0.79, 0), reserve: reserve))
+        #expect(recorder.writes == 0, "below the line from the start: nothing to write")
+        #expect(try recorder.recordBreach(store: f.store, info: info(0.8, 1), reserve: reserve))
+        #expect(try !recorder.recordBreach(store: f.store, info: info(0.8, 2), reserve: reserve), "a new snapshot, the same breach")
+        #expect(try !recorder.recordBreach(store: f.store, info: info(0.85, 3), reserve: reserve))
+        #expect(try !recorder.recordBreach(store: f.store, info: nil, reserve: reserve))
+        #expect(recorder.writes == 1)
+        // A restart while past the line: not counted again.
+        var restarted = MeasureRecorder()
+        #expect(try !restarted.recordBreach(store: f.store, info: info(0.9, 4), reserve: reserve))
+        #expect(restarted.writes == 0)
+        // Back below (one write, no count), then across again: a second breach.
+        #expect(try !restarted.recordBreach(store: f.store, info: info(0.5, 5), reserve: reserve))
+        #expect(try restarted.recordBreach(store: f.store, info: info(0.81, 6), reserve: reserve))
+        #expect(restarted.writes == 2)
         #expect(try counter(f, "", "reserveBreaches") == 2)
+    }
+
+    /// Fix round 1: a tick that changes no counter writes nothing; one that does writes once, for every company together.
+    @Test func quietTickWritesNothing() throws {
+        let f = try MeasureFixtures()
+        let a = try f.company("Acme"), b = try f.company("Beta")
+        try f.agent(a, "dev"); try f.agent(b, "dev")
+        try f.exec("INSERT INTO companyActivity (companyId, activeSeconds) VALUES (?, 100), (?, 100)", [a, b])
+        var recorder = MeasureRecorder()
+        let ticks = { [try snapshot(f, a, decisionClosed: true), try snapshot(f, b, decisionClosed: true)] }
+        try recorder.record(store: f.store, ticks: try ticks(), now: MeasureFixtures.now)
+        try recorder.record(store: f.store, ticks: try ticks(), now: MeasureFixtures.now)
+        #expect(recorder.writes == 0, "no active time passed")
+        try f.exec("UPDATE companyActivity SET activeSeconds = 110")
+        try recorder.record(store: f.store, ticks: try ticks(), now: MeasureFixtures.now)
+        #expect(recorder.writes == 1)
+        #expect(try counter(f, a, MeasureRecorder.idleCounter) == 10)
+        #expect(try counter(f, b, MeasureRecorder.activeSecondsCounter) == 10)
     }
 
     @Test func measureTickIsLast() throws {

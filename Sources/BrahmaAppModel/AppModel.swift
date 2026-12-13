@@ -170,6 +170,9 @@ public final class AppModel {
     @ObservationIgnored private var ticksSinceBilling = 0
     /// Billing was just reread (by a write, or a settings change): the next tick does not reread it again.
     @ObservationIgnored private var billingJustReloaded = false
+    /// Plan X6a: the MEASURE panel's tick cadence and whether new activity made it stale.
+    @ObservationIgnored private var ticksSinceMeasure = 0
+    @ObservationIgnored private var measureStale = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     /// The DB-read error of the current failure streak; an identical one is not re-raised every tick.
     @ObservationIgnored private var lastDBError: String?
@@ -415,8 +418,17 @@ public final class AppModel {
                 ticksSinceBilling = 0
                 await billing.reload()
             }
-            // Plan X6a Task 8: MEASURE while shown, when the selected company's work or usage moved.
-            if let measure, measure.isShown, MeasureModel.refreshes(on: events, companyId: selectedCompanyId) { await measure.load() }
+            // Plan X6a Task 8 (fix round 1, MUST 2): MEASURE while shown, when the selected company's work or usage moved, at
+            // Billing's cadence; the reload runs detached and coalesced, never awaited here.
+            if let measure, measure.isShown {
+                if MeasureModel.refreshes(on: events, companyId: selectedCompanyId) { measureStale = true }
+                ticksSinceMeasure += 1
+                if measureStale, ticksSinceMeasure >= 4 {
+                    ticksSinceMeasure = 0
+                    measureStale = false
+                    measure.requestReload()
+                }
+            }
             if turnStreamAgentId != nil { await refreshTurnStream() }
             await refreshCollab()
             lastDBError = nil

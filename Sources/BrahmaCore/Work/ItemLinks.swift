@@ -46,6 +46,14 @@ extension Store {
     /// green-main leaves earlier landings out. Written by `setSmokeCheck` from Plan X6a on; absent for a check set before.
     static func smokeCheckSetKey(companyId: String) -> String { "smokeCheckSetAt:\(companyId)" }
 
+    /// Plan X6a T5–T8 fix round 1 (MUST 1): records the full commit id of a `main` the owner (or the engine) adopted or
+    /// accepted, in the same transaction as the record and its activity. The landing audit matches it exactly.
+    static func recordMainAcceptance(_ db: Database, companyId: String, commit: String, kind: String, actor: String, now: Date) throws {
+        try db.execute(sql: """
+            INSERT INTO mainAcceptance (companyId, "commit", kind, actor, createdAt) VALUES (?, ?, ?, ?, ?)
+            """, arguments: [companyId, commit, kind, actor, now])
+    }
+
     /// When the company's smoke check was set, nil when not recorded.
     static func smokeCheckSetAt(_ db: Database, companyId: String) throws -> Date? {
         try String.fetchOne(db, sql: "SELECT value FROM measureMeta WHERE key = ?", arguments: [smokeCheckSetKey(companyId: companyId)])

@@ -32,8 +32,11 @@ for n in "$hours" "$kill_at" "$reboot_at"; do [[ $n =~ ^[0-9]+$ ]] || usage; don
 [ -n "$state" ] || state="$HOME/brahma-soak/$company"
 case $state in /*) ;; *) state="$PWD/$state" ;; esac
 [ "$state" != "/" ] || { echo "run-72h: refusing --state /" >&2; exit 64; }
-mkdir -p "$state"
-chmod 700 "$state"
+if [ ! -e "$state" ]; then
+    mkdir -p "$state"
+    chmod 700 "$state"   # only a directory this script created
+fi
+[ -d "$state" ] || { echo "run-72h: $state is not a directory" >&2; exit 64; }
 
 brahma=${BRAHMA:-brahma}
 home=${BRAHMA_HOME:-"$HOME/Library/Application Support/Brahma"}
@@ -42,13 +45,21 @@ verdicts="$state/verdicts.log"
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$state/soak.log"; }
 
-# The engine's pid, only when the lock file names a live `brahma run` process.
+# The engine's pid, only when the lock file names a live `brahma run` process whose start time is the one the engine wrote
+# beside its pid (a recycled pid has another start time).
 engine_pid() {
-    local pid
+    local pid start lstart started
     [ -f "$lock" ] || return 1
     pid=$(awk 'NR==1 {print $1}' "$lock")
+    start=$(awk 'NR==1 {print $2}' "$lock")
     [[ $pid =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 1
+    [[ $start =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
     grep -Eq '(^|/)brahma run( |$)' <<<"$(ps -o command= -p "$pid" 2>/dev/null)" || return 1
+    lstart=$(LC_ALL=C ps -o lstart= -p "$pid" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || return 1
+    [ -n "$lstart" ] || return 1
+    started=$(LC_ALL=C date -j -f "%a %b %d %T %Y" "$lstart" +%s 2>/dev/null) || return 1
+    local recorded=${start%%.*}
+    [ $((started - recorded)) -le 1 ] && [ $((recorded - started)) -le 1 ] || return 1
     echo "$pid"
 }
 
@@ -78,6 +89,11 @@ verify() {
         status=$?
         set -e
         [ "$status" -eq 2 ] || break
+        if ! engine_pid >/dev/null; then
+            log "the engine is not running; verify gave up (see $state/engine.log)"
+            { echo "== $1 against $(basename "$file"): the engine died before it settled"; } >>"$verdicts"
+            return 1
+        fi
         sleep 30
     done
     { echo "== $1 against $(basename "$file") (exit $status)"; cat "$state/verify.out"; } >>"$verdicts"
@@ -91,7 +107,7 @@ hour=0
 if [ "$resume" -eq 1 ]; then
     [ -f "$state/last-checkpoint" ] || { echo "run-72h: nothing to resume in $state" >&2; exit 1; }
     start_engine
-    verify "reboot"
+    verify "reboot" || exit 1
 else
     [ -f "$state/hour" ] && { echo "run-72h: $state holds a soak already; pass --resume or another --state" >&2; exit 1; }
     start_engine
@@ -106,7 +122,7 @@ while [ "$hour" -lt "$hours" ]; do
         touch "$state/killed"
         while kill -0 "$pid" 2>/dev/null; do sleep 1; done
         start_engine
-        verify "kill -9"
+        verify "kill -9" || exit 1
     fi
     if [ "$hour" -eq "$reboot_at" ] && [ "$resume" -eq 0 ] && [ ! -f "$state/rebooted" ]; then
         touch "$state/rebooted"
@@ -121,7 +137,7 @@ while [ "$hour" -lt "$hours" ]; do
 done
 
 checkpoint "$hour"
-verify "the end"
+verify "the end" || exit 1
 "$brahma" measure "$company" --mission | tee "$state/mission.md"
 echo
 cat "$verdicts"

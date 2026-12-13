@@ -144,7 +144,7 @@ enum UsageMetrics {
             .count(id, "canary failures", canaryFailures,
                    basis: "finished canary runs that did not pass, owner-wide, since the counter began"),
             .count(id, "reserve breaches", Int(breaches), target: 0,
-                   basis: "usage snapshots at or past the owner's reserve, owner-wide (the usage snapshot is the owner's account)"),
+                   basis: "times the weekly usage crossed into the owner's reserve, owner-wide (the usage snapshot is the owner's account)"),
             .count(id, "cap overruns", caps.overruns, target: 0,
                    basis: "provider days or months whose spend passed the cap by more than that period's largest single charge"),
             .count(id, "cap periods reached", caps.reached,
@@ -223,7 +223,8 @@ enum UsageMetrics {
             let chosen = order.max { (votes[$0] ?? 0, -(order.firstIndex(of: $0) ?? 0)) < (votes[$1] ?? 0, -(order.firstIndex(of: $1) ?? 0)) }
                 ?? owner?.model
             guard let owner, let chosen else { unattributed += 1; continue }
-            groups["\(owner.role) · \(chosen)", default: []].append(fact)
+            // Role and model are agent-editable text: one line each, bounded (fix round 1).
+            groups["\(Measure.flat(owner.role, max: 60)) · \(Measure.flat(chosen, max: 80))", default: []].append(fact)
         }
         let ranked = groups.sorted { ($0.value.count, $1.key) > ($1.value.count, $0.key) }
         let detail = ranked.map { key, items -> MetricValue in

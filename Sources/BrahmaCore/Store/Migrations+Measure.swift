@@ -10,7 +10,9 @@ extension Migrations {
             // daily measure counters (owner-calendar day). `measureCounter.companyId` is '' for an owner-wide counter (reserve
             // breaches), so it has no foreign key: a trigger deletes a company's counters with it. `measureMeta` holds
             // owner-wide facts as text; `linksSince` (unix seconds) records when links began, the basis `measure` states for
-            // windows that start earlier (Ruling X6a-R3, fix round 1).
+            // windows that start earlier (Ruling X6a-R3, fix round 1). `mainAcceptance` (T5–T8 fix round 1, MUST 1): the full
+            // commit id of each `main` the owner adopted or accepted (`kind` adopted|accepted, `actor` owner|engine), which the
+            // landing audit matches exactly.
             try db.execute(sql: """
                 CREATE TABLE workItemLink (
                     companyId TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE,
@@ -38,6 +40,15 @@ extension Migrations {
                     value TEXT NOT NULL
                 );
                 INSERT INTO measureMeta (key, value) VALUES ('linksSince', strftime('%s', 'now'));
+                CREATE TABLE mainAcceptance (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    companyId TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+                    "commit" TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    createdAt DATETIME NOT NULL
+                );
+                CREATE INDEX mainAcceptance_company ON mainAcceptance(companyId, actor);
                 """)
         }
     }
