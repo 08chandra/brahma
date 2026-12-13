@@ -316,3 +316,11 @@ Tests/BrahmaTestSupport/MeasureFixtures.swift         builders for landed items,
   **Follow-up:** review catch rate per (role, model) pair. `reviewAudit` rows carry the item and the auditor, not the
   implementer's role or model, so the pair cannot be read from them. A later plan can compute catch per pair from
   `workItemEvent` (`changesRequested` → `submitted`) over the items Task 5 attributes to each pair.
+- **T6–T8 adaptations (2026-12-13), each flagged for the final review:**
+  - T6: a PR merged on GitHub (a merge commit GitHub made) is not matched yet and shows as unverified (metrics.md says so).
+  - T7: the engine is `brahma run` (no R service). The settle clock is the lock holder's process start
+    (`OrchestratorLock.holderStart`); the script starts and restarts `brahma run` itself. The release row keeps one
+    `deployStartedAt`, so "executed twice" is a deploy start that changed, not an execution count.
+  - T8: there are no P change topics; while MEASURE is shown, the tick reloads it on the selected company's work, merge,
+    approval, release, usage or turn-finished activity. There is no `ui-inventory.sh` on this tree. The panel lives on
+    Budget (spec §5's Insights screen does not exist): **controller's call, flagged for a ruling**.

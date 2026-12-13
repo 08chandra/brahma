@@ -2,7 +2,7 @@ import SwiftUI
 import BrahmaAppModel
 
 /// Work › Budget (Plan ML, ruling h): WEEKLY (the 7-day pace), BY MODE (where this week's spend went) and STORAGE, then Plan
-/// X1's PROVIDER SPEND and PACING. The top bar's "Budget by mode" popover stays as it is.
+/// X1's PROVIDER SPEND and PACING, then Plan X6a's MEASURE. The top bar's "Budget by mode" popover stays as it is.
 struct BudgetView: View {
     let model: AppModel
 
@@ -41,6 +41,8 @@ struct BudgetView: View {
                     // Plan X1 Task 18: the company's gateway spend per provider, and the owner-wide pacing preset.
                     ProviderSpendPanel(rows: budget.providerSpend)
                     PacingPanel(billing: model.billing)
+                    // Plan X6a Task 8: the company's measure report (spec §5 places it under Insights, which does not exist yet).
+                    if let measure = model.measure { MeasurePanel(measure: measure) }
                 }
                 .padding(BrahmaTheme.spaceS)
             } else {
@@ -50,6 +52,7 @@ struct BudgetView: View {
         .background(BrahmaTheme.bg0)
         .task(id: model.selectedCompanyId) {
             model.ensureStorage()
+            model.ensureMeasure()
             await model.billing.reload()
         }
         // X1-48: while shown, the tick rereads Billing (spend and probe results stay live).

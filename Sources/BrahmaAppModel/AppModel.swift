@@ -96,6 +96,8 @@ public final class AppModel {
     public internal(set) var handbook: HandbookModel?
     /// Work › Budget › STORAGE (`ensureStorage()` makes it; it follows the selected company and keeps its per-company cache).
     public internal(set) var storage: StorageModel?
+    /// Plan X6a Task 8: Budget › MEASURE, made when Budget is first opened.
+    public internal(set) var measure: MeasureModel?
     /// How the storage meter sizes the disk (`LiveFileSizing` in the app; tests inject one that touches nothing).
     @ObservationIgnored public var storageSizing: any FileSizing = LiveFileSizing()
     /// The open replay: an agent's day (People › agent inspector › REPLAY) or an item's history (Work › item inspector ›
@@ -300,6 +302,7 @@ public final class AppModel {
             digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
+            measure = nil
             replay = nil
             wireSubmodels()
             snapshot = .empty
@@ -412,6 +415,8 @@ public final class AppModel {
                 ticksSinceBilling = 0
                 await billing.reload()
             }
+            // Plan X6a Task 8: MEASURE while shown, when the selected company's work or usage moved.
+            if let measure, measure.isShown, MeasureModel.refreshes(on: events, companyId: selectedCompanyId) { await measure.load() }
             if turnStreamAgentId != nil { await refreshTurnStream() }
             await refreshCollab()
             lastDBError = nil
