@@ -73,9 +73,9 @@ import BrahmaCore
         p.surfaces = [PreviewSurface(id: "s1", companyId: "c", name: "web", position: 0, build: nil, run: "npm start",
                                      url: "http://127.0.0.1:{port}/", smoke: [], setById: "a1", createdAt: .now, updatedAt: .now)]
         let none = PreviewTabs.make(p, opened: nil)
-        #expect(none.map(\.id) == ["surface:s1"])
+        #expect(none.map(\.id.raw) == ["surface:s1"])
         let tabs = PreviewTabs.make(p, opened: Self.opened("ENG-1"))
-        #expect(tabs.map(\.id) == ["surface:s1", PreviewTabID.ref])
+        #expect(tabs.map(\.id.raw) == ["surface:s1", PreviewTabID.ref])
         let opened = tabs.last!
         #expect(opened.title == "OPENED" && opened.statusTitle == "ITEM" && opened.tone == .accent && opened.surfaceId == nil)
         try #require(tabs.count > 0)

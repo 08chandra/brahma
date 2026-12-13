@@ -12,14 +12,14 @@ struct CompanyRail: View {
                         // Plan G7: each company's name through its own observed gate.
                         let name = model.displayGate(for: summary.id).line(summary.company.name)
                         RailTile(initials: name.isWithheld ? .engine("··") : model.displayGate(for: summary.id).line(summary.initials),
-                                 selected: summary.id == model.selectedCompanyId,
+                                 selected: summary.id == model.selectedCompany?.id,
                                  running: summary.company.status == .running,
                                  badge: summary.badge)
                             .onTapGesture { Task { await model.selectCompany(summary.id) } }
                             .help(shown: name)
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel(shown: name)
-                            .accessibilityAddTraits(summary.id == model.selectedCompanyId ? [.isButton, .isSelected] : .isButton)
+                            .accessibilityAddTraits(summary.id == model.selectedCompany?.id ? [.isButton, .isSelected] : .isButton)
                             .contextMenu {
                                 let running = summary.company.status == .running
                                 Button(running ? Shown.engine("Pause") : .engine("Resume")) {

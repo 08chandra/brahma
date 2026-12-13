@@ -93,7 +93,7 @@ struct MapHeader: View {
             Divider()
             ForEach(info.choices) { choice in
                 // Plan G7: through the observed gate.
-                Button { controller.follow(choice.id) } label: { Text(shown: model.displayGate(for: model.selectedCompanyId).line(choice.handle)) }
+                Button { controller.follow(choice.id) } label: { Text(shown: model.companyGate.line(choice.handle)) }
             }
             if info.more > 0 {
                 Text(shown: Shown.engine("+\(info.more) more: use find"))

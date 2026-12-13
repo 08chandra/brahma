@@ -10,21 +10,34 @@ extension AppModel {
     /// stored values can't be read, beside the existing Load secrets action.
     public nonisolated static let displayGateUnreadBanner = "Stored values can't be read — company text is hidden until they can."
 
-    /// The company's gate; `.unread` for nil or a company not read yet.
-    public func displayGate(for companyId: String?) -> DisplayGate {
+    /// The company's gate; `.unread` for nil or a company not read yet. Plan G12b (G-R11): a view names the company by its
+    /// `EntityID`; the raw id stays in the model.
+    public func displayGate(for companyId: EntityID?) -> DisplayGate {
+        displayGate(for: companyId?.raw)
+    }
+
+    /// The gate of the company an artifact or a work item belongs to (a view never handles the raw company id).
+    public func displayGate(for artifact: Artifact) -> DisplayGate { displayGate(for: artifact.companyId) }
+    public func displayGate(for item: WorkItem) -> DisplayGate { displayGate(for: item.companyId) }
+
+    /// The model's own lookup by the raw company id.
+    func displayGate(for companyId: String?) -> DisplayGate {
         companyId.flatMap { displayGates[$0] } ?? .unread
     }
 
+    /// Plan G12a: the selected company's observed gate, the one a view draws the company's text through.
+    public var companyGate: DisplayGate { displayGate(for: selectedCompanyId) }
+
     /// The company's gate after a freshness check (`refreshDisplayGates`): what a model uses when it gates something now
     /// (an error, a search) rather than draws through the observed gate.
-    public func freshDisplayGate(for companyId: String?) async -> DisplayGate {
+    func freshDisplayGate(for companyId: String?) async -> DisplayGate {
         await refreshDisplayGates()
         return displayGate(for: companyId)
     }
 
     /// The companies a gate is kept for: every company in the snapshot, and the selected one.
     var displayGateCompanyIds: [String] {
-        var ids = snapshot.companies.map(\.id)
+        var ids = snapshot.companies.map(\.id.raw)
         if let id = selectedCompanyId, !ids.contains(id) { ids.append(id) }
         return ids
     }

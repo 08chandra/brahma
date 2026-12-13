@@ -136,7 +136,4 @@ extension EnvironmentValues {
     }
 }
 
-extension AppModel {
-    /// Plan G12a: the selected company's observed gate, the one a view draws the company's text through.
-    var companyGate: DisplayGate { displayGate(for: selectedCompanyId) }
-}
+

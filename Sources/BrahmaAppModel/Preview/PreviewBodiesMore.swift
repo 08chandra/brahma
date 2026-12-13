@@ -32,7 +32,7 @@ enum PreviewOpenAPI: Equatable, Sendable {
 /// through the hardened walk). `url` only identifies it.
 public struct OpenAPICopy: Equatable, Sendable {
     public var layout: EngineLayout
-    public var name: String
+    var name: String
 
     public init(layout: EngineLayout, name: String) { self.layout = layout; self.name = name }
 

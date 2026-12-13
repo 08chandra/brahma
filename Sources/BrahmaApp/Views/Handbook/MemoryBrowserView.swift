@@ -8,8 +8,8 @@ import BrahmaAppModel
 /// agent-written and rendered verbatim.
 struct MemoryBrowserView: View {
     @Bindable var model: MemoryBrowserModel
-    @State private var selectedId: String?
-    @State private var deleteTarget: String?
+    @State private var selectedId: EntityID?
+    @State private var deleteTarget: EntityID?
     @State private var inheritFrom: String?
     @State private var inheritTo: String?
 
@@ -129,7 +129,7 @@ struct MemoryBrowserView: View {
 
     // MARK: Table
 
-    private func table(_ rows: [ShownMemoryRow], selectedId: String?) -> some View {
+    private func table(_ rows: [ShownMemoryRow], selectedId: EntityID?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 ColumnHeader("Ref").frame(width: 56, alignment: .leading)

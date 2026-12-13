@@ -132,7 +132,7 @@ import GRDB
         #expect(SelectTarget("artifact:A-3") == nil)
         #expect(SelectTarget("artifact:AR-0") == nil)
         #expect(SelectTarget("artifact:") == nil)
-        #expect(AppSheet.mergeSettings.id == "mergeSettings")
+        #expect(AppSheet.mergeSettings.id.raw == "mergeSettings")
 
         let w = try await WorkWorld.make()
         let a = try Self.publish(w)

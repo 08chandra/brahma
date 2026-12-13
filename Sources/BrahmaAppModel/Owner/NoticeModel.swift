@@ -48,11 +48,11 @@ extension AppModel {
     func gatedNotice(_ notice: PostedNotice) async -> GatedNotice {
         if let companyId = notice.companyId {
             let gate = await freshDisplayGate(for: companyId)
-            let name = snapshot.companies.first { $0.id == companyId }?.company.name
+            let name = snapshot.companies.first { $0.id.raw == companyId }?.company.name
             return GatedNotice.make(notice, gate: gate, companyName: name)
         }
         var gates: [DisplayGate] = []
-        for c in snapshot.companies { gates.append(await freshDisplayGate(for: c.id)) }
+        for c in snapshot.companies { gates.append(await freshDisplayGate(for: c.id.raw)) }
         let held = gates.isEmpty || gates.contains { !$0.isRead || $0.holds(notice.title) || $0.holds(notice.body) }
         return GatedNotice.make(notice, gate: held ? .unread : gates[0], companyName: nil)
     }

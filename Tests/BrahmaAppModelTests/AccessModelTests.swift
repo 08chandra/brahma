@@ -64,9 +64,9 @@ import GRDB
         let a = try await AccessWorld.make()
         let ask = try a.request()
         await a.access.reload()
-        #expect(a.access.cards.map(\.id) == [ask.id])
+        #expect(a.access.cards.map(\.id.raw) == [ask.id])
         await a.w.refresh()
-        #expect(a.w.model.accessCards.map(\.id) == [ask.id], "the Inbox shows the same card")
+        #expect(a.w.model.accessCards.map(\.id.raw) == [ask.id], "the Inbox shows the same card")
         // Plain approve is refused for a grant ask: the card is THE approve path.
         let plain = await a.w.model.decide(askId: ask.id, approve: true)
         #expect(plain == nil && a.w.model.errorMessage?.contains("brahma access approve") == true)

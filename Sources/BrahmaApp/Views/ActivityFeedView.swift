@@ -14,7 +14,7 @@ struct ActivityFeedView: View {
         let events = model.filteredActivity
         let handles = model.handles
         // Plan G7: every line is drawn through the observed gate (a value stored later redraws it withheld).
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         Panel(title: "Activity", padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceS) {
                 filterPicker

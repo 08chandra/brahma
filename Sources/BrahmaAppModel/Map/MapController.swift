@@ -272,7 +272,7 @@ public final class MapController {
     public func sync(snapshot: Snapshot) {
         guard case .live(let store, _) = source, !isInvalidated else { return }
         // A snapshot of another company (or the empty one of a reopening store) is not this map's.
-        guard snapshot.companies.contains(where: { $0.id == companyId }),
+        guard snapshot.companies.contains(where: { $0.id.raw == companyId }),
               snapshot.agents.allSatisfy({ $0.companyId == companyId }) else { return }
         lastSnapshot = snapshot
         guard replay == nil else { return }
@@ -300,7 +300,7 @@ public final class MapController {
     }
 
     func inputs(for snapshot: Snapshot, store: Store) -> MapInputs {
-        let company = snapshot.companies.first { $0.id == companyId }?.company
+        let company = snapshot.companies.first { $0.id.raw == companyId }?.company
         // Display only: vacancy writes never fall back to another pack.
         let pack = company.flatMap { store.catalog.pack($0.packId) } ?? SoftwarePack.pack
         let agents = snapshot.agents

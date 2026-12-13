@@ -40,19 +40,20 @@ public enum PreviewTabID {
 
 public struct PreviewTab: Equatable, Identifiable, Sendable {
     /// A `PreviewTabID`.
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// The surface name uppercased, or "LIVE".
     public var title: String
     public var statusTitle: String
     public var tone: PreviewTone
-    public var surfaceId: String?
+    var surfaceId: String?
 
     public init(id: String, title: String, statusTitle: String, tone: PreviewTone, surfaceId: String?) {
-        self.id = id; self.title = title; self.statusTitle = statusTitle; self.tone = tone; self.surfaceId = surfaceId
+        self.idText = id; self.title = title; self.statusTitle = statusTitle; self.tone = tone; self.surfaceId = surfaceId
     }
 
     /// Only the OPENED tab closes; product tabs (surfaces, ARTIFACTS, LIVE) never do.
-    public var closable: Bool { id == PreviewTabID.ref }
+    public var closable: Bool { idText == PreviewTabID.ref }
 }
 
 public enum PreviewTabs {
@@ -89,15 +90,15 @@ public enum PreviewTabs {
     /// The first running surface, else ARTIFACTS, else LIVE, else the first tab: with no preview running, the latest artifact
     /// shows (R-192).
     public static func defaultSelection(_ tabs: [PreviewTab]) -> String? {
-        tabs.first { $0.surfaceId != nil && $0.tone == .good }?.id
-            ?? tabs.first { $0.id == PreviewTabID.artifacts }?.id
-            ?? tabs.first { $0.id == PreviewTabID.live }?.id
-            ?? tabs.first?.id
+        tabs.first { $0.surfaceId != nil && $0.tone == .good }?.idText
+            ?? tabs.first { $0.idText == PreviewTabID.artifacts }?.idText
+            ?? tabs.first { $0.idText == PreviewTabID.live }?.idText
+            ?? tabs.first?.idText
     }
 
     /// `selection` when it names one of `tabs`; otherwise (nil, reserved or unknown) the default selection.
     public static func resolve(_ selection: String?, _ tabs: [PreviewTab]) -> String? {
-        if let selection, tabs.contains(where: { $0.id == selection }) { return selection }
+        if let selection, tabs.contains(where: { $0.id.raw == selection }) { return selection }
         return defaultSelection(tabs)
     }
 }

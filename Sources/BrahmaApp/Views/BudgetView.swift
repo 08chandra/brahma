@@ -10,7 +10,7 @@ struct BudgetView: View {
         ScrollView {
             if let budget = model.budget {
                 // Plan G11: the budget lines through the company's gate (cased before the gate, never after).
-                let gate = model.displayGate(for: model.selectedCompanyId)
+                let gate = model.companyGate
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
                     HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
                         Panel(title: BudgetModel.shownPanels[0]) {
@@ -39,7 +39,7 @@ struct BudgetView: View {
                             .textSelection(.enabled)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    StoragePanel(storage: budget.storage, timeZone: model.ownerTimeZone, gate: model.displayGate(for: model.selectedCompanyId))
+                    StoragePanel(storage: budget.storage, timeZone: model.ownerTimeZone, gate: model.companyGate)
                 }
                 .padding(BrahmaTheme.spaceS)
             } else {

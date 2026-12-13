@@ -18,7 +18,7 @@ public final class HandbookModel {
     /// Plan G8: `editVouchNotice` as drawn (engine text).
     public nonisolated static var shownEditVouchNotice: Shown { .engine("Saving vouches for the whole page, including agent-written text") }
 
-    public let companyId: String
+    let companyId: String
     public var tab: HandbookTab = .pages
     public private(set) var snapshot: HandbookSnapshot = .empty
     /// The selected page's path (as stored).
@@ -176,7 +176,7 @@ public final class HandbookModel {
     /// The tree as drawn (`path` is what a click selects).
     public var shownTreeRows: [ShownHandbookTreeRow] {
         HandbookTree.rows(tree).map { row in
-            ShownHandbookTreeRow(id: row.id, path: row.node.path, title: shownText(row.node.title),
+            ShownHandbookTreeRow(idText: row.id.raw, path: row.node.path, title: shownText(row.node.title),
                                  chips: HandbookTree.shownChips(row.node.chips), isPage: row.node.isPage,
                                  hasChildren: !row.node.children.isEmpty, depth: row.depth)
         }
@@ -185,7 +185,7 @@ public final class HandbookModel {
     /// holds a value) rendered by `SafeMarkdown`.
     public var shownBlocks: [ShownKBBlock] {
         blocks.map { b in
-            ShownKBBlock(id: b.id, heading: b.heading.map { $0 == RefBodies.withheldText ? .withheld : shownText($0) }, level: b.level,
+            ShownKBBlock(idText: b.idText, heading: b.heading.map { $0 == RefBodies.withheldText ? .withheld : shownText($0) }, level: b.level,
                          restrictedChip: b.restrictedChip.map(shownText),
                          rendered: gateNow().markdown(b.markdown.isEmpty ? AttributedString() : SafeMarkdown.renderPrechecked(b.markdown)), isEmpty: b.markdown.isEmpty)
         }

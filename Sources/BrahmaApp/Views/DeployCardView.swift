@@ -24,7 +24,7 @@ struct DeployCardView: View {
                 DangerChip(label: "High risk · reserved")
                 Spacer(minLength: 0)
             }
-            GatedText(model.displayGate(for: model.selectedCompanyId).line(card.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+            GatedText(model.companyGate.line(card.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             KeyValueGrid(rows: [
                 KeyValueRow(label: "Version", value: gate.line(card.version), mono: true),
                 KeyValueRow(label: "Commit", value: gate.line(card.commit), mono: true),
@@ -40,7 +40,7 @@ struct DeployCardView: View {
             MonoBlock(text: model.companyGate.show(card.commands), maxHeight: 180)
             Text(shown: gate.line("Smoke: " + card.smokeLine)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             if readOnly {
-                HiddenDetailsNotice(model: model, askId: card.askId, ref: card.ref, kind: .deploy)
+                HiddenDetailsNotice(model: model, open: .ask(id: card.askId), ref: card.ref, kind: .deploy)
             } else {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Button("Approve & Deploy") { run { await model.approveDeploy(askId: card.askId) } }

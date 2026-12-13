@@ -15,7 +15,7 @@ extension AppModel {
     /// Plan G6: the PATH TO LIVE milestone chips as drawn (engine-composed titles, gated as lines).
     public var milestoneChips: [(id: String, title: Shown, tone: ReleaseTone)] {
         let gate = displayGate(for: selectedCompanyId)
-        return MilestoneChips.make(snapshot.releases.milestones).map { ($0.id, gate.line($0.title, max: 400), $0.tone) }
+        return MilestoneChips.make(snapshot.releases.milestones).map { ($0.id.raw, gate.line($0.title, max: 400), $0.tone) }
     }
 
     /// Plan G6: the HOSTING grid's values as drawn (owner-typed settings and the smoke list, each a gated line).

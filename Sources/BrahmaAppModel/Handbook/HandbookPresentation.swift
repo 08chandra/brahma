@@ -4,7 +4,7 @@ import BrahmaCore
 /// One node of the Handbook tree: a page, or a placeholder for a path part that has pages under it but none of its own.
 /// Titles and paths may be agent-written and are rendered verbatim.
 public struct HandbookNode: Equatable, Identifiable, Sendable {
-    public var path: String
+    var path: String
     var title: String
     /// `AUTO`, `DRAFT`, `DEPRECATED`, `TAINTED`, in that order (a placeholder has none).
     var chips: [String]
@@ -12,7 +12,7 @@ public struct HandbookNode: Equatable, Identifiable, Sendable {
     public var isPage: Bool
     public var children: [HandbookNode]
 
-    public var id: String { path.lowercased() }
+    public var id: EntityID { EntityID(path.lowercased()) }
 
     public init(path: String, title: String, chips: [String] = [], isPage: Bool = true, children: [HandbookNode] = []) {
         self.path = path; self.title = title; self.chips = chips; self.isPage = isPage; self.children = children
@@ -23,7 +23,7 @@ public struct HandbookNode: Equatable, Identifiable, Sendable {
 public struct HandbookTreeRow: Equatable, Identifiable, Sendable {
     public var node: HandbookNode
     public var depth: Int
-    public var id: String { node.id }
+    public var id: EntityID { node.id }
 }
 
 /// The Handbook's left-hand tree.
@@ -66,7 +66,7 @@ public enum HandbookTree {
         var order: [String: Int] = [:]
         for (i, s) in sections.enumerated() where order[s.path.lowercased()] == nil { order[s.path.lowercased()] = i }
         return roots.map(build).sorted { a, b in
-            let (x, y) = (order[a.id] ?? Int.max, order[b.id] ?? Int.max)
+            let (x, y) = (order[a.id.raw] ?? Int.max, order[b.id.raw] ?? Int.max)
             return x != y ? x < y : byTitle(a, b)
         }
     }
@@ -105,7 +105,8 @@ public enum HandbookTree {
 /// One section of a page as the owner reads it: its heading (without the restriction marker), the `RESTRICTED · <roles>`
 /// chip when any heading above it (or its own) restricts it, and its own Markdown text (rendered through `SafeMarkdown`).
 public struct KBBlock: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// Nil for the text before the first heading. From `blocks(_:gate:)`, gated and with hidden characters as markers.
     var heading: String?
     public var level: Int
@@ -118,7 +119,7 @@ public struct KBBlock: Equatable, Identifiable, Sendable {
 public struct HandbookHitRow: Equatable, Identifiable, Sendable {
     public var id: Int64
     var ref: String
-    public var target: String
+    var target: String
     var text: String
     public var tainted: Bool
 }
@@ -184,7 +185,7 @@ public enum HandbookPresentation {
     public static func blocks(_ text: String) -> [KBBlock] {
         KBMarkdown.sections(text, page: nil).compactMap { s in
             if s.heading == nil, s.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
-            return KBBlock(id: s.slug, heading: s.heading, level: s.level, restrictedChip: restrictedChip(s.restrictions),
+            return KBBlock(idText: s.slug, heading: s.heading, level: s.level, restrictedChip: restrictedChip(s.restrictions),
                            markdown: s.text.trimmingCharacters(in: .newlines))
         }
     }
@@ -232,7 +233,8 @@ public enum HandbookPresentation {
 
 /// Plan G8: a tree row as drawn.
 public struct ShownHandbookTreeRow: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// The page's path (an action value: select it), never drawn.
     public var path: String
     public var title: Shown
@@ -254,7 +256,8 @@ public struct ShownHandbookHitRow: Equatable, Identifiable, Sendable {
 
 /// Plan G8: a page section as drawn.
 public struct ShownKBBlock: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     public var heading: Shown?
     public var level: Int
     public var restrictedChip: Shown?

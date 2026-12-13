@@ -12,7 +12,8 @@ public struct ChatMessage: Equatable, Identifiable, Sendable {
     /// "owner" or the agent's handle.
     public var senderHandle: String
     public var isOwner: Bool
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// Plan C (C4c, Ruling 60): the concierge's answer, labelled as the concierge's and never as engine text.
     public var isConcierge = false
     /// Plan C: the message came from a session that read outside content (the untrusted chip; `taintSource` names it).
@@ -22,7 +23,8 @@ public struct ChatMessage: Equatable, Identifiable, Sendable {
 
 /// Plan G7: a chat message as drawn.
 public struct ShownChatMessage: Equatable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     public var sender: Shown
     public var role: Shown?
     public var time: Shown
@@ -105,7 +107,7 @@ public final class ChatModel {
         let sender: Shown = item.isOwner ? .engine("You") : item.isConcierge ? .engine("Concierge") : gate.line("@" + item.senderHandle)
         let role = item.isOwner || item.isConcierge ? nil : self.role(of: item.senderHandle).map { gate.line($0) }
         let body = gate.show(item.message.text)
-        return ShownChatMessage(id: item.id, sender: sender, role: role,
+        return ShownChatMessage(idText: item.id.raw, sender: sender, role: role,
                                 time: .engine("\(item.message.createdAt, pattern: "HH:mm", timeZone: timeZone)"),
                                 text: body, attributed: MessageText.attributed(body, handles: Set(handles)))
     }
@@ -148,7 +150,7 @@ public final class ChatModel {
     }
 
     /// Non-killed agent handles, sorted.
-    public var handles: [String] { agents.filter { $0.state != .killed }.map(\.name).sorted() }
+    var handles: [String] { agents.filter { $0.state != .killed }.map(\.name).sorted() }
 
     public func role(of handle: String) -> String? {
         agents.first { $0.name == handle }?.role
@@ -189,9 +191,9 @@ public final class ChatModel {
         return list.map { m in
             let owner = m.senderId == "owner"
             if m.senderId == ConciergeCaps.agentId {
-                return ChatMessage(message: m, senderHandle: "Brahma (concierge)", isOwner: false, id: m.id, isConcierge: true)
+                return ChatMessage(message: m, senderHandle: "Brahma (concierge)", isOwner: false, idText: m.id, isConcierge: true)
             }
-            return ChatMessage(message: m, senderHandle: owner ? "owner" : (m.senderId == "system" ? "system" : byId[m.senderId] ?? "unknown"), isOwner: owner, id: m.id)
+            return ChatMessage(message: m, senderHandle: owner ? "owner" : (m.senderId == "system" ? "system" : byId[m.senderId] ?? "unknown"), isOwner: owner, idText: m.id)
         }
     }
 
@@ -226,7 +228,7 @@ public final class ChatModel {
         do {
             let page = try await Task.detached { try store.messages(channelId: channel.id, limit: Self.pageSize, before: before) }.value
             guard gen == generation else { return }
-            let known = Set(messages.map(\.id))
+            let known = Set(messages.map(\.idText))
             messages = decorate(page.filter { !known.contains($0.id) }) + messages
             hasEarlier = page.count == Self.pageSize
         } catch {

@@ -169,7 +169,7 @@ private struct SidebarRowView: View {
 
     var body: some View {
         // Plan G7: drawn through the observed gate (a channel slug or DM name holding a value is withheld).
-        let row = raw.shown(gate: model.displayGate(for: model.selectedCompanyId))
+        let row = raw.shown(gate: model.companyGate)
         let selected = model.sidebarSelection == row.item
         let unread = row.unread > 0
         RowShell(item: row.item, model: model) {

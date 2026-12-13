@@ -30,7 +30,7 @@ extension AppModel {
         return work.inbox.compactMap { AccessCard.make(ask: $0, handles: handles, itemKeys: items, roles: roles) }
     }
 
-    public func accessCard(askId: String) -> AccessCard? { accessCards.first { $0.id == askId } }
+    public func accessCard(askId: String) -> AccessCard? { accessCards.first { $0.id.raw == askId } }
 
     /// The selected company (or one of its roles) runs on the Full profile: the top bar's FULL ACCESS chip.
     public var fullAccess: Bool {

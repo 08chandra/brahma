@@ -50,7 +50,7 @@ struct VacancySheet: View {
     }
 
     /// Plan G7: role titles, handles and errors through the observed gate.
-    private var gate: DisplayGate { model.displayGate(for: model.selectedCompanyId) }
+    private var gate: DisplayGate { model.companyGate }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

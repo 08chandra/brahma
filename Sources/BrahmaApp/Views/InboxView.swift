@@ -69,7 +69,7 @@ struct InboxRowCard: View {
     var inRefBody = false
 
     var body: some View {
-        let isFile = row.kind == .request && model.work.inbox.first(where: { $0.id == row.id }).map(FileRequests.isFileRequest) == true
+        let isFile = row.kind == .request && model.work.inbox.first(where: { row.isAsk($0.id) }).map(FileRequests.isFileRequest) == true
         // Rulings FW-B6-3/3b: the model picks the card (`InboxCardChoice`); a pending live kind never falls back to a decidable
         // card, and a withheld field makes the card read-only.
         switch InboxCardChoice.choose(row: row, gated: gated, isFileRequest: isFile) {
@@ -154,7 +154,7 @@ extension EnvironmentValues {
 /// their stored values and is withheld, in the Inbox and a ref body alike, so the app doesn't decide it.
 struct HiddenDetailsNotice: View {
     let model: AppModel
-    let askId: String
+    let open: SelectTarget
     let ref: String
     let kind: AskKind
     var isFileRequest = false
@@ -167,7 +167,7 @@ struct HiddenDetailsNotice: View {
                 .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if inRefBody {
-                Button("Open in Inbox") { model.apply(.ask(id: askId)) }.buttonStyle(.brahma)
+                Button("Open in Inbox") { model.apply(open) }.buttonStyle(.brahma)
             }
         }
     }
@@ -208,7 +208,7 @@ private struct InboxCard: View {
             brief
             documentView
             fileVouchSides
-            if readOnly || documentWithheld { HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind) } else { controls }
+            if readOnly || documentWithheld { HiddenDetailsNotice(model: model, open: row.openTarget, ref: row.ref, kind: row.kind) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -223,7 +223,7 @@ private struct InboxCard: View {
             documentWithheld = gated.withheld
         }
         .task(id: row.canAnswer) {
-            drops = row.canAnswer ? ResourceDropModel(app: model, context: .inbox(askId: row.id), defaults: model.dropDefaults) : nil
+            drops = row.canAnswer ? ResourceDropModel(app: model, context: row.dropContext, defaults: model.dropDefaults) : nil
         }
         .resourceDrops(drops, enabled: row.canAnswer && !readOnly && !documentWithheld) { sendAnswer() }
         .alert("The document changed after it was proposed. Approve the current version?", isPresented: $confirmChanged) {
@@ -252,7 +252,7 @@ private struct InboxCard: View {
                             if side.vouched { StatusChip(label: "Vouched", color: BrahmaTheme.text2) }
                         }
                         Text(shown: gate.line(side.shown, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
-                        Text(shown: gate.line("id " + side.id)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
+                        Text(shown: side.shownIdLine(gate)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
                         Text(shown: gate.line("sha256 " + side.sha256)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).textSelection(.enabled)
                         Text(shown: Shown.engine("refused \(side.refusedAt, format: Date.FormatStyle(date: .abbreviated, time: .standard))"))
                             .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
@@ -414,7 +414,7 @@ private struct InboxCard: View {
                     // Plan C P2 (Ruling 26): the owner vouches for the commits the restore could not place.
                     // Ruling 28: the vouch binds to the epochs this row shows.
                     Button("Vouch for restored commits (\(row.restoreEpochIds.count) restore(s))") {
-                        run { await model.vouchRestoredCommits(askId: row.id, epochIds: row.restoreEpochIds) }
+                        run { await model.vouchRestoredCommits(row) }
                     }
                         .buttonStyle(.brahma).disabled(busy)
                 }

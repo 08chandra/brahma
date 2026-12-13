@@ -159,7 +159,7 @@ import Observation
         await w.refresh()
         #expect(Set(w.model.displayGates.keys) == [w.company.id, other.id])
         #expect(w.model.displayGate(for: other.id).isRead)
-        #expect(w.model.displayGate(for: nil) == .unread && w.model.displayGate(for: "nope") == .unread)
+        #expect(w.model.displayGate(for: nil as EntityID?) == .unread && w.model.displayGate(for: "nope") == .unread)
     }
 
     @Test func handbookHasNoPrivateGate() throws {

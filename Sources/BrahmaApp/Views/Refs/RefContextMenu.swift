@@ -14,7 +14,7 @@ enum RefActions {
             guard !literal.isEmpty else { return }
             // Plan G9 (D8): through the one pasteboard path, gated again with the company's current gate. G6–G9 fix round 1:
             // copied exactly or not at all (never a cut or display-altered literal).
-            Pasteboard.copy(model.displayGate(for: model.selectedCompanyId).exact(literal, max: 4000))
+            Pasteboard.copy(model.companyGate.exact(literal, max: 4000))
         }
     }
 
@@ -88,7 +88,7 @@ struct RefActionHost: ViewModifier {
 
     private var purgeTitle: Shown {
         guard let title = sheets.purge?.title else { return .engine("Purge this?") }
-        return model.displayGate(for: model.selectedCompanyId).line("Purge " + title + "?", max: 400)
+        return model.companyGate.line("Purge " + title + "?", max: 400)
     }
 
     func body(content: Content) -> some View {

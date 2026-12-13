@@ -13,7 +13,9 @@ public enum AppSheet: Identifiable, Hashable, Sendable {
     /// Work › Merge queue › Settings (Plan 4a): batch size, strategy and the main check.
     case mergeSettings
 
-    public var id: String {
+    public var id: EntityID { EntityID(idText) }
+
+    var idText: String {
         switch self {
         case .newCompany: "newCompany"
         case .hire: "hire"
@@ -36,13 +38,13 @@ public enum AppSheet: Identifiable, Hashable, Sendable {
 /// What a new company's org would look like, before anything is created.
 public struct OrgPreview: Equatable, Sendable {
     /// The full org tree, one line per agent (vacant seats marked), exactly as `brahma company create --dry-run` prints it.
-    public var lines: [String]
+    var lines: [String]
     public var total: Int
     /// Agents hired now; the rest are vacancies filled when work calls for them.
     public var seated: Int
     public var vacant: Int
     /// "Org sizes over 50 are experimental." when it applies.
-    public var warning: String?
+    var warning: String?
 
     /// G6–G9 fix round 1: the lines as drawn, typed as pack text (`Shown.packText`): the installed industry pack's seat names,
     /// before any company (or its stored values) exists, every hidden or bidi character marked.

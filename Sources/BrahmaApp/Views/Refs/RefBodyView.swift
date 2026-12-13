@@ -55,7 +55,7 @@ struct RefBodyView: View {
             LiveDiffBody(model: model, key: key, compare: compare, shownAt: opened?.ref.params["at"])
         case .file(let file, let provenance):
             FileBodyView(body: file, provenance: provenance, builtBy: Self.builtBy(provenance, handles: model.handles),
-                         renderMarkdown: { await model.renderGatedMarkdown($0) }, gate: model.displayGate(for: model.selectedCompanyId),
+                         renderMarkdown: { await model.renderGatedMarkdown($0) }, gate: model.companyGate,
                          handoffCheck: { [canonical = opened?.ref.canonical ?? ""] in await model.handoffCheck(url: $0, canonical: canonical) },
                          discardCopy: { model.discardHandoffCopy($0) })
         case .item(let itemId):
@@ -291,7 +291,7 @@ private struct ItemRefBody: View {
         Group {
             if let raw = card {
                 // Plan G6: projected through the observed gate at every render, so a value stored later redraws it withheld.
-                let card = raw.shown(gate: model.displayGate(for: model.selectedCompanyId), timeZone: model.ownerTimeZone)
+                let card = raw.shown(gate: model.companyGate, timeZone: model.ownerTimeZone)
                 ScrollView {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                         ItemReadView(card: card)
@@ -356,7 +356,7 @@ private struct AskRefBody: View {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: "\(askId)|\(model.inboxRows.first { $0.id == askId }.map { "\($0.section)" } ?? "-")") {
+        .task(id: "\(askId)|\(model.inboxRows.first { $0.isAsk(askId) }.map { "\($0.section)" } ?? "-")") {
             card = await model.refAskRow(askId: askId)
             loaded = true
         }

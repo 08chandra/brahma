@@ -5,7 +5,7 @@ public enum AgentModelChoice: String, CaseIterable, Sendable {
     /// The engine picks the model for each turn from the work (the default for pack roles).
     case auto, opus, sonnet, haiku
 
-    public var title: String {
+    var title: String {
         switch self {
         case .auto: "Auto"
         case .opus: "Opus"

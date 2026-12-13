@@ -9,7 +9,7 @@ struct NewDMPicker: View {
     var body: some View {
         let agents = model.snapshot.agents.filter { $0.state != .killed }
         // Plan G7: handles and roles are company text: drawn through the observed gate.
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: "New direct message")
             if agents.isEmpty {

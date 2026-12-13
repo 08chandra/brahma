@@ -4,7 +4,8 @@ import BrahmaCore
 /// Plan G11 (D1): a menu bar row. The raw texts are internal; the menu draws the `shown…` fields, each gated with the row's
 /// own company's values (a native NSMenu: the theme does not apply, but the text is the gate's).
 public struct MenuCompanyRow: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     var name: String
     var statusText: String
     var toggleTitle: String
@@ -17,7 +18,7 @@ public struct MenuCompanyRow: Equatable, Identifiable, Sendable {
     public var shownStall: Shown?
 
     init(id: String, name: String, statusText: String, toggleTitle: String, isRunning: Bool, stallLine: String?, gate: DisplayGate) {
-        self.id = id; self.name = name; self.statusText = statusText; self.toggleTitle = toggleTitle
+        self.idText = id; self.name = name; self.statusText = statusText; self.toggleTitle = toggleTitle
         self.isRunning = isRunning; self.stallLine = stallLine
         shownName = gate.line(name)
         shownStatus = gate.line(statusText)
@@ -67,10 +68,10 @@ public struct MenuBarSummary: Equatable, Sendable {
             let isRunning = c.company.status == .running
             let name = c.company.name
             return MenuCompanyRow(
-                id: c.id, name: name,
+                id: c.id.raw, name: name,
                 statusText: isRunning ? "Running · \(c.counts.running) running · \(c.counts.ready) ready" : "Paused",
                 toggleTitle: isRunning ? "Pause \(name)" : "Resume \(name)",
-                isRunning: isRunning, stallLine: c.stallLine, gate: gate(c.id))
+                isRunning: isRunning, stallLine: c.stallLine, gate: gate(c.id.raw))
         }
         let stallRow = rows.first { $0.isRunning && $0.stallLine != nil }
         let stall = stallRow.flatMap { row in row.stallLine.map { n > 1 ? "\(row.name): \($0)" : $0 } }
@@ -82,7 +83,7 @@ public struct MenuBarSummary: Equatable, Sendable {
                               stopped: stop != nil, stopLine: stopLine,
                               shownTotals: shownTotals, shownPending: .engine("\(waiting) waiting on you · \(unread) unread"),
                               shownEngine: appWide.line(engineText, max: 400),
-                              shownStall: stallRow.flatMap { row in stall.map { gate(row.id).line($0, max: 400) } },
+                              shownStall: stallRow.flatMap { row in stall.map { gate(row.id.raw).line($0, max: 400) } },
                               shownStopLine: stopLine.map { appWide.line($0, max: 400) })
     }
 

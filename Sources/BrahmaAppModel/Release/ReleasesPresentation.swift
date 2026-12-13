@@ -166,9 +166,10 @@ public struct HostingForm: Equatable, Sendable {
 
 /// One chip of the PATH TO LIVE strip (Task 13): a milestone with its offset from the goal, then the totals.
 public struct MilestoneChip: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// `GOAL 0:00` | `PRD +0:52` | `LIVE +3:10` | `$14.80 · 7 TOUCHES`.
-    public var title: String
+    var title: String
     /// `success` for `live`, `ready` for the totals, `muted` for every other milestone (the color tokens).
     public var tone: ReleaseTone
 }
@@ -178,9 +179,9 @@ public enum MilestoneChips {
     public static func make(_ report: MilestoneReport?) -> [MilestoneChip] {
         guard let report, !report.milestones.isEmpty else { return [] }
         var chips = zip(report.milestones, report.chipTitles()).map { m, title in
-            MilestoneChip(id: m.name, title: title, tone: m.name == "live" ? .success : .muted)
+            MilestoneChip(idText: m.name, title: title, tone: m.name == "live" ? .success : .muted)
         }
-        chips.append(MilestoneChip(id: "totals", title: report.totalsTitle, tone: .ready))
+        chips.append(MilestoneChip(idText: "totals", title: report.totalsTitle, tone: .ready))
         return chips
     }
 }

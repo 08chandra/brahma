@@ -31,7 +31,7 @@ struct HostingPanel: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(maxWidth: 320)
-                    if let note = form.shownProviderNote(gate: model.displayGate(for: model.selectedCompanyId)) {
+                    if let note = form.shownProviderNote(gate: model.companyGate) {
                         GatedText(note).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     }
                 }
@@ -76,7 +76,7 @@ struct HostingPanel: View {
     private func save() {
         saved = false
         if let message = form.validate() {
-            error = model.displayGate(for: model.selectedCompanyId).line(message, max: 400)
+            error = model.companyGate.line(message, max: 400)
             return
         }
         error = nil

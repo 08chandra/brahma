@@ -13,7 +13,7 @@ struct LiveCardFallbackView: View {
     @State private var showPopover = false
     @State private var busy = false
     /// Plan G11: the company's observed gate for the row's text.
-    private var gate: DisplayGate { model.displayGate(for: model.selectedCompanyId) }
+    private var gate: DisplayGate { model.companyGate }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {

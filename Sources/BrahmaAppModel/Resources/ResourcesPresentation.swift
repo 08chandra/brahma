@@ -5,7 +5,8 @@ import BrahmaCore
 /// included, and a link's host and path from the live row (engine text names links only by ref). Every value here is text an
 /// outside source or an agent may have chosen and is rendered verbatim.
 public struct ResourceRow: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// `F-<n>`.
     var ref: String
     public var number: Int
@@ -95,7 +96,7 @@ public enum ResourcesPresentation {
         var report = PurgeReport()
         if let raw = r.purgeReport, let decoded = try? JSONDecoder().decode(PurgeReport.self, from: Data(raw.utf8)) { report = decoded }
         return ResourceRow(
-            id: r.id, ref: r.ref, number: r.number, kind: r.kind, name: purged ? "[purged]" : r.displayName, kindLabel: kindLabel,
+            idText: r.id, ref: r.ref, number: r.number, kind: r.kind, name: purged ? "[purged]" : r.displayName, kindLabel: kindLabel,
             sizeText: sizeText, scopeLabel: scopeLabel, readersText: readers(r, handles: handles),
             trustChip: r.tainted ? .external(reason: r.taintReason ?? "outside content") : .fromYou,
             scanChip: r.secretScan == .redacted ? "REDACTED" : r.secretScan == .flagged ? "FLAGGED" : nil,

@@ -13,7 +13,7 @@ public struct CompanySummary: Equatable, Sendable, Identifiable {
     /// Why nothing is running (the first stall reason); nil while anything runs.
     var stallLine: String? = nil
 
-    public var id: String { company.id }
+    public var id: EntityID { EntityID(company.id) }
     public var badge: Int { unread + waitingOnOwner + inboxCount }
     public var initials: String { CompanyInitials.of(company.name) }
 }
@@ -77,7 +77,7 @@ public struct Snapshot: Equatable, Sendable {
             snap.channels = try store.channels(companyId: id)
             snap.unreadByChannel = try store.unreadCounts(companyId: id)
             snap.work = try WorkSnapshot.load(store: store, companyId: id)
-            if let company = summaries.first(where: { $0.id == id })?.company {
+            if let company = summaries.first(where: { $0.id.raw == id })?.company {
                 snap.preview = try PreviewSnapshot.load(store: store, company: company)
                 snap.releases = try ReleasesSnapshot.load(store: store, companyId: id)
                 snap.resources = try ResourcesSnapshot.load(store: store, companyId: id)

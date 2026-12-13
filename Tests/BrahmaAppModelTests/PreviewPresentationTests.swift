@@ -34,7 +34,7 @@ import BrahmaCore
         let tabs = PreviewTabs.make(p)
         #expect(tabs.map(\.title) == ["WEB", "API", "LIVE"])
         #expect(tabs.map(\.tone) == [.good, .busy, .good])
-        #expect(tabs.last?.id == "live")
+        #expect(tabs.last?.id.raw == "live")
         #expect(PreviewTabs.defaultSelection(tabs) == "surface:s1")
         let noGood = PreviewTabs.make(Self.snap([(Self.surface("s2", "api", position: 1), Self.state("s2", .failed))],
                                                 live: URL(string: "https://acme.pages.dev")!))
@@ -53,7 +53,7 @@ import BrahmaCore
         #expect(PreviewTabID.live == "live" && PreviewTabID.artifacts == "artifacts" && PreviewTabID.ref == "ref")
         let p = Self.snap([(Self.surface("s1", "web", position: 0), Self.state("s1", .running, url: "http://127.0.0.1:47100/"))])
         let tabs = PreviewTabs.make(p)
-        #expect(tabs.map(\.id) == ["surface:s1"])
+        #expect(tabs.map(\.id.raw) == ["surface:s1"])
         #expect(PreviewTabs.resolve("ref", tabs) == "surface:s1")
         #expect(PreviewTabs.resolve("surface:gone", tabs) == "surface:s1")
         #expect(PreviewTabs.resolve("surface:s1", tabs) == "surface:s1")

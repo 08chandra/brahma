@@ -96,7 +96,7 @@ import BrahmaCore
     static func pendingRow(_ a: Ask) throws -> InboxRow {
         var w = WorkSnapshot()
         w.inbox = [a]
-        return try #require(InboxRows.make(w, handles: [:]).first { $0.id == a.id && $0.section == .pending })
+        return try #require(InboxRows.make(w, handles: [:]).first { $0.id.raw == a.id && $0.section == .pending })
     }
 
     @Test func deployWithoutReleaseRecordIsReadOnly() throws {

@@ -221,7 +221,7 @@ struct ResourcesView: View {
 
     // MARK: Choices
 
-    private func choice(_ s: String) -> Shown { model.displayGate(for: model.selectedCompanyId).line(s) }
+    private func choice(_ s: String) -> Shown { model.companyGate.line(s) }
     private var teams: [String] { drops?.teamChoices ?? [] }
     private var itemKeys: [String] { drops?.itemChoices ?? [] }
 }

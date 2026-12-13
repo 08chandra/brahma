@@ -26,7 +26,7 @@ public final class SettingsModel {
     var error: String?
     /// What the last action did ("Test alert sent").
     var message: String?
-    public var companyId: String?
+    var companyId: String?
 
     @ObservationIgnored private let store: Store
     /// The owner's interactive vault (secret values and phone-alert credentials); nil when the app could not open one.
@@ -39,7 +39,7 @@ public final class SettingsModel {
     @ObservationIgnored public var afterChange: (@MainActor () async -> Void)?
 
     public struct PendingFull: Equatable, Sendable {
-        public var role: String?
+        var role: String?
     }
 
     /// Plan G11 (D1): the error as drawn, through `gate` (the company's, or the app-wide one); withheld when it holds a

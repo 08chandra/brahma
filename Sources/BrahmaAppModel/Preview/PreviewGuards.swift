@@ -18,7 +18,7 @@ public enum PreviewGuards {
     /// Runs at document start in the main frame: inserts the CSP `<meta>`, and `x-dns-prefetch-control: off` (a page's
     /// `<link rel=dns-prefetch>` is a DNS lookup, not a load the rule list sees; Task 12 probe), as the first children of
     /// `<head>` as soon as `<head>` exists (a mutation observer, which fires before the first parser-inserted script runs). No bridge to the app.
-    public static let cspScript: String = {
+    static let cspScript: String = {
         let policy = contentSecurityPolicy.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         return """
             (function () {

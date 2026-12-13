@@ -94,7 +94,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
     /// yield or a row that goes away never lose it. It posts against the key and compare it was started on.
     public struct ReviewSession: Equatable, Sendable {
         public var draft: ReviewDraft
-        public let key: String
+        let key: String
         public let compare: CompareMode
         /// The refusal or validation problem of the last post (shown on the draft, never in the window's alert).
         public var error: String?

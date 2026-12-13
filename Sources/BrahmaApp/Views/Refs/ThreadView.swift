@@ -13,7 +13,7 @@ struct ThreadView: View {
 
     var body: some View {
         // Plan G7: senders through the observed gate.
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -121,7 +121,7 @@ struct ThreadReplyBox: View {
             Text(shown: .engine("↩ REPLY · ⇧↩ NEWLINE · DROP FILES"))
                 .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).accessibilityHidden(true)
             if let refusal {
-                GatedText(model.displayGate(for: model.selectedCompanyId).line(refusal, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                GatedText(model.companyGate.line(refusal, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
             }
         }
         .padding(.horizontal, BrahmaTheme.spaceM)

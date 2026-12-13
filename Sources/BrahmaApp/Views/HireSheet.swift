@@ -35,7 +35,7 @@ struct HireSheet: View {
                         Spacer()
                         Menu("Suggestions") {
                             ForEach(HireForm.roleSuggestions, id: \.self) { r in
-                                Button { form.role = r } label: { Text(shown: model.displayGate(for: model.selectedCompanyId).line(r)) }
+                                Button { form.role = r } label: { Text(shown: model.companyGate.line(r)) }
                             }
                         }
                         .menuStyle(.borderlessButton)
@@ -52,7 +52,7 @@ struct HireSheet: View {
                 }
                 if let message = submitError ?? validation {
                     // Plan G7: a refusal can quote the handle typed (or a store error): gated.
-                    GatedText(model.displayGate(for: model.selectedCompanyId).line(message, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+                    GatedText(model.companyGate.line(message, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
                 }
             }
             .padding(BrahmaTheme.spaceL)

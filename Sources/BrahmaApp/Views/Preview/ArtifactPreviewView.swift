@@ -91,7 +91,7 @@ struct ArtifactPreviewView: View {
                              onPhoneFrame: { model.setPhoneFrame($0, artifactId: artifact.id) },
                              scripts: model.artifactScriptsEnabled(artifact),
                              renderMarkdown: { await model.renderGatedMarkdown($0) },
-                             gate: model.displayGate(for: artifact.companyId),
+                             gate: model.displayGate(for: artifact),
                              handoffCheck: { [canonical = artifact.ref] in await model.handoffCheck(url: $0, canonical: canonical) },
                              discardCopy: { model.discardHandoffCopy($0) })
                     .id(fb.url)
@@ -99,7 +99,7 @@ struct ArtifactPreviewView: View {
                 CodeView(lines: lines, firstLine: firstLine, highlight: highlight, hasHidden: hasHidden)
             case .unavailable(let text):
                 // The engine's words, already through the gate (`RefBodies`).
-                RefUnavailableView(text: model.displayGate(for: artifact.companyId).line(text, max: 400))
+                RefUnavailableView(text: model.displayGate(for: artifact).line(text, max: 400))
             default:
                 RefUnavailableView(text: RefBodies.shownUnavailableText)
             }
@@ -126,11 +126,11 @@ struct ArtifactPreviewView: View {
         HStack(spacing: BrahmaTheme.spaceS) {
             picker(compact: compact)
             StatusChip(themeLabel: ThemeText(engine: "\(EngineToken.artifactKind(artifact.kind))"), color: BrahmaTheme.text2)
-            StatusChip(label: model.displayGate(for: artifact.companyId).line(provenanceChip), color: artifact.provenance == .owner ? BrahmaTheme.accent : BrahmaTheme.text1)
+            StatusChip(label: model.displayGate(for: artifact).line(provenanceChip), color: artifact.provenance == .owner ? BrahmaTheme.accent : BrahmaTheme.text1)
             if let notice = model.artifactNotice {
                 WarningChip(label: "ARTIFACT DELETED")
                 if !compact {
-                    Text(shown: model.displayGate(for: artifact.companyId).line(notice, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
+                    Text(shown: model.displayGate(for: artifact).line(notice, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
@@ -147,7 +147,7 @@ struct ArtifactPreviewView: View {
                 .disabled(revealRefusal != nil || revealing)
                 .help(shown: revealRefusal ?? .engine("Reveal a vetted copy in Finder"))
                 .task(id: url) {
-                    let gate = model.displayGate(for: artifact.companyId)
+                    let gate = model.displayGate(for: artifact)
                     revealRefusal = OpenInHandoff.vet(url, kinds: nil).map { gate.line(OpenInHandoff.message($0), max: 400) }
                 }
             }
@@ -208,15 +208,15 @@ struct ArtifactPreviewView: View {
                 Button { model.selectArtifact(a) } label: {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         if a.id == artifact.id { Image(systemName: "checkmark") }
-                        Text(shown: model.displayGate(for: a.companyId).line(a.ref)).font(BrahmaTheme.mono) + Text(shown: model.displayGate(for: a.companyId).line("  " + a.title, max: 400))
+                        Text(shown: model.displayGate(for: a).line(a.ref)).font(BrahmaTheme.mono) + Text(shown: model.displayGate(for: a).line("  " + a.title, max: 400))
                     }
                 }
             }
         } label: {
             HStack(spacing: 6) {
-                Text(shown: model.displayGate(for: artifact.companyId).line(artifact.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: model.displayGate(for: artifact).line(artifact.ref)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 if !compact {
-                    Text(shown: model.displayGate(for: artifact.companyId).line(artifact.title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
+                    Text(shown: model.displayGate(for: artifact).line(artifact.title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(1).truncationMode(.tail).frame(maxWidth: 260, alignment: .leading)
                 }
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(BrahmaTheme.text2)

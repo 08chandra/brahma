@@ -10,7 +10,7 @@ import Foundation
     static let gate = DisplayGate(knownValues: [("K", value)])
 
     static func memoryRow(ref: String = "mem:3", fact: String) -> MemoryRow {
-        MemoryRow(id: "m3", ref: ref, number: 3, kind: "SEMANTIC", type: "FACT", scope: "team pay-\(value)", author: "@eng-1",
+        MemoryRow(idText: "m3", ref: ref, number: 3, kind: "SEMANTIC", type: "FACT", scope: "team pay-\(value)", author: "@eng-1",
                   confidence: "0.90", created: "2026-12-12 10:00", fact: fact, key: nil, isContradicted: false, isTainted: true,
                   taintReason: "read F-\(value)", isExpired: false, isInherited: true, isRemoved: false, isPurged: false)
     }
@@ -31,7 +31,7 @@ import Foundation
     }
 
     static func resourceRow(ref: String = "F-2", name: String, reason: String = "outside content") -> ResourceRow {
-        ResourceRow(id: "r2", ref: ref, number: 2, kind: .file, name: name, kindLabel: "MD", sizeText: "8 B", scopeLabel: "company",
+        ResourceRow(idText: "r2", ref: ref, number: 2, kind: .file, name: name, kindLabel: "MD", sizeText: "8 B", scopeLabel: "company",
                     readersText: "everyone", trustChip: .external(reason: reason), scanChip: "REDACTED", sha12: "0123456789ab",
                     mirrorPath: nil, addedText: "2026-12-12 10:00", isPurged: false, parentRef: nil)
     }

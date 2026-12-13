@@ -38,7 +38,7 @@ struct HumanTaskCardView: View {
                 GatedText(gate.line(caption, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if readOnly { HiddenDetailsNotice(model: model, askId: card.askId, ref: card.ref, kind: .humanTask) } else { controls }
+            if readOnly { HiddenDetailsNotice(model: model, open: .ask(id: card.askId), ref: card.ref, kind: .humanTask) } else { controls }
         }
         .padding(BrahmaTheme.spaceM)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,7 +49,7 @@ struct HumanTaskCardView: View {
     }
 
     /// G6–G9 fix round 1: the card's header and links draw through the company's observed gate.
-    private var gate: DisplayGate { model.displayGate(for: model.selectedCompanyId) }
+    private var gate: DisplayGate { model.companyGate }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {

@@ -19,7 +19,7 @@ struct PreviewPane<Accessory: View>: View {
         let tabs = model.previewTabs
         let selected = PreviewTabs.resolve(model.selectedPreviewTab, tabs)
         Panel(title: "Preview", padded: false, accessory: {
-            if let tab = tabs.first(where: { $0.id == selected }) {
+            if let tab = tabs.first(where: { $0.isSelected(selected) }) {
                 MonoChip(text: model.companyGate.line(tab.statusTitle), color: Self.toneColor(tab.tone), fill: BrahmaTheme.bg4)
             }
         }, content: {
@@ -44,7 +44,7 @@ struct PreviewPane<Accessory: View>: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: BrahmaTheme.spaceXS) {
                 ForEach(tabs) { tab in
-                    let isSelected = tab.id == selected
+                    let isSelected = tab.isSelected(selected)
                     Button { model.selectPreviewTab(tab.id) } label: {
                         HStack(spacing: 5) {
                             Circle().fill(Self.toneColor(tab.tone)).frame(width: 6, height: 6)

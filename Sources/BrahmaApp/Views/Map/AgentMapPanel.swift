@@ -36,7 +36,7 @@ struct AgentMapPanel: View {
             GeometryReader { proxy in
                 if let anchor, let controller, !query.trimmingCharacters(in: .whitespaces).isEmpty, !poppedOutHere {
                     let field = proxy[anchor]
-                    MapSearchResults(controller: controller, gate: model.displayGate(for: model.selectedCompanyId), onPick: { pick($0, in: controller) })
+                    MapSearchResults(controller: controller, gate: model.companyGate, onPick: { pick($0, in: controller) })
                         .offset(x: field.minX, y: field.maxY + 2)
                 }
             }
@@ -166,7 +166,7 @@ private struct MapHoverHost: View {
     }
 
     private func refresh() {
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         let next = controller.hoveredAgentId.flatMap { controller.model.hoverCard(agentId: $0) }?.shown(gate: gate)
         guard next != card else { return }
         withAnimation(BrahmaTheme.fast) { card = next }
@@ -200,7 +200,7 @@ private struct MapTeamHost: View {
     }
 
     private func refresh() {
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         let next = controller.selectedManagerId.flatMap { controller.model.teamCard(managerId: $0) }?.shown(gate: gate)
         guard next != card else { return }
         withAnimation(BrahmaTheme.medium) { card = next }
@@ -252,7 +252,7 @@ private struct MapChipsOverlay: View {
     private func refresh() {
         // The followed agent's cleaned handle; `chips` strips the "@" and cleans it once more.
         let handle = controller.follow.flatMap { controller.model.agents[$0]?.handle }
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         let next = MapOverlay.chips(stats: controller.model.stats, followHandle: handle, now: controller.lastFrameTime ?? 0)
             .map { $0.shown(gate: gate) }
         guard next != chips else { return }

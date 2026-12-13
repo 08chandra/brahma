@@ -220,7 +220,7 @@ import GRDB
         // Chat: the message carries the marker for the view.
         let chat = ChatModel(store: w.store, companyId: cId, target: .dm(handle: "eng-1"))
         await chat.refresh()
-        let shown = try #require(chat.messages.first { $0.id == dm.id })
+        let shown = try #require(chat.messages.first { $0.id.raw == dm.id })
         #expect(shown.isTainted && shown.taintSource == "ref:F-12")
     }
 

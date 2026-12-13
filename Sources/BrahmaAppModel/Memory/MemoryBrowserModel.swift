@@ -21,7 +21,8 @@ public struct MemoryBrowserFilter: Equatable, Sendable {
 /// `[purged]` (its text is gone from the database).
 /// Plan G8: raw (its text is internal); a view draws `ShownMemoryRow` (`MemoryBrowserModel.shownRows`).
 public struct MemoryRow: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// `mem:<n>`.
     var ref: String
     public var number: Int
@@ -74,7 +75,7 @@ public struct MemoryRow: Equatable, Identifiable, Sendable {
 
     /// Plan G8: the row as drawn through `gate`.
     public func shown(gate: DisplayGate) -> ShownMemoryRow {
-        ShownMemoryRow(id: id, ref: gate.line(ref), kind: gate.line(kind), type: gate.line(type), scope: gate.line(scope),
+        ShownMemoryRow(idText: idText, ref: gate.line(ref), kind: gate.line(kind), type: gate.line(type), scope: gate.line(scope),
                        author: gate.line(author), confidence: gate.line(confidence), created: gate.line(created),
                        fact: isPurged ? .engine("[purged]") : gate.show(fact), factLine: isPurged ? .engine("[purged]") : gate.line(fact, max: 400),
                        key: key.map { gate.line($0) } ?? .engine("—"),
@@ -87,7 +88,8 @@ public struct MemoryRow: Equatable, Identifiable, Sendable {
 
 /// Plan G8: a memory row as drawn.
 public struct ShownMemoryRow: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     public var ref: Shown
     public var kind: Shown
     public var type: Shown
@@ -121,7 +123,7 @@ public final class MemoryBrowserModel {
         "Delete \(ref)? Its text is erased; a tombstone remains."
     }
 
-    public let companyId: String
+    let companyId: String
     public var filter = MemoryBrowserFilter()
     public private(set) var rows: [MemoryRow] = []
     /// Every agent of the company, for the agent filter.
@@ -272,7 +274,7 @@ public final class MemoryBrowserModel {
             let author = e.authorId == "owner" ? "owner" : e.authorId == "system" ? "engine" : "@" + (handles[e.authorId] ?? "unknown")
             let purged = e.purgedAt != nil
             return MemoryRow(
-                id: e.id, ref: e.ref, number: e.number, kind: e.kind.rawValue.uppercased(), type: e.type.rawValue.uppercased(),
+                idText: e.id, ref: e.ref, number: e.number, kind: e.kind.rawValue.uppercased(), type: e.type.rawValue.uppercased(),
                 scope: scope, author: author, confidence: String(format: "%.2f", e.confidence), created: f.string(from: e.createdAt),
                 fact: purged ? "[purged]" : e.fact, key: purged ? nil : e.key,
                 isContradicted: e.contradictedById.map(liveIds.contains) ?? false, isTainted: e.tainted, taintReason: e.taintReason,

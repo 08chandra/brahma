@@ -11,7 +11,7 @@ public struct MergeSnapshot: Equatable, Sendable {
     public var settings: MergeSettings
     var mainCommit: String?
     /// `Company.mergeHold`: why the queue is not taking batches, engine-written.
-    public var hold: String?
+    var hold: String?
     public var unfinishedBatch: MergeBatch?
 
     public static let recentShown = 20

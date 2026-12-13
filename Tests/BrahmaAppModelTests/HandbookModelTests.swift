@@ -233,6 +233,6 @@ import BrahmaCore
         let globex = try #require(w.app.snapshot.companies.first { $0.company.name == "Globex" })
         await w.app.selectCompany(globex.id)
         #expect(w.app.handbook == nil)
-        #expect(w.app.ensureHandbook()?.companyId == globex.id)
+        #expect(w.app.ensureHandbook()?.companyId == globex.id.raw)
     }
 }

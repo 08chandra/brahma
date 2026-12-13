@@ -68,7 +68,7 @@ struct FillVacancySheet: View {
 
     private func confirmation(_ preview: FillPreview) -> some View {
         // Plan G7: through the observed gate.
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         return VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
             GatedText(gate.line("Hire @" + MapText.clean(preview.handle, max: 40) + "?"))
                 .font(BrahmaTheme.companyTitle).foregroundStyle(BrahmaTheme.text0)

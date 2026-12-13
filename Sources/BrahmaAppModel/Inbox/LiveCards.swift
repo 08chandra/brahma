@@ -59,7 +59,7 @@ public struct HumanTaskCard: Equatable, Sendable {
 public struct HumanTaskForm: Equatable, Sendable {
     public var values: [String: String]
     /// The launch post as the owner edited it (posted from the owner's own account; never sent by the engine).
-    public var editedPost: String?
+    var editedPost: String?
 
     public init(values: [String: String] = [:], editedPost: String? = nil) {
         self.values = values; self.editedPost = editedPost

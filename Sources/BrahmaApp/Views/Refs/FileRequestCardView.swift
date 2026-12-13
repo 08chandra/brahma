@@ -40,7 +40,7 @@ struct FileRequestCardView: View {
                 }
                 if card.status == .pendingOwner {
                     if readOnly || card.withholds {
-                        HiddenDetailsNotice(model: model, askId: row.id, ref: row.ref, kind: row.kind, isFileRequest: true)
+                        HiddenDetailsNotice(model: model, open: row.openTarget, ref: row.ref, kind: row.kind, isFileRequest: true)
                     } else {
                         dropArea; controls
                     }
@@ -60,7 +60,7 @@ struct FileRequestCardView: View {
         .task(id: row.id) {
             card = await model.fileRequestCard(askId: row.id)
             loaded = true
-            drops = ResourceDropModel(app: model, context: .inbox(askId: row.id), defaults: model.dropDefaults)
+            drops = ResourceDropModel(app: model, context: row.dropContext, defaults: model.dropDefaults)
         }
         .resourceDrops(card?.status == .pendingOwner && !readOnly && card?.withholds == false ? drops : nil) { send() }
     }

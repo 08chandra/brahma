@@ -17,10 +17,10 @@ public enum TrustChip: Equatable, Sendable {
 
     public var isExternal: Bool { if case .external = self { return true } else { return false } }
 
-    public var text: String { isExternal ? Self.externalText : Self.fromYouText }
+    var text: String { isExternal ? Self.externalText : Self.fromYouText }
 
     /// The chip's button.
-    public var action: String { isExternal ? "I vouch for this file" : "Mark untrusted" }
+    var action: String { isExternal ? "I vouch for this file" : "Mark untrusted" }
 
     /// What the chip's button sets.
     public var actionChoice: TrustChoice { isExternal ? .vouched : .untrusted }
@@ -44,7 +44,7 @@ public struct PendingDrop: Identifiable, Equatable, Sendable {
     public var trust: TrustChoice
     public var chip: TrustChip
     /// The link as it will be stored (`ResourceIntake.link`); nil for files.
-    public var link: String?
+    var link: String?
     /// The owner's answer on the secret sheet (`.none` until given; only drops with findings need one).
     public var secretChoice: SecretChoice = .none
 
@@ -156,7 +156,7 @@ public final class ResourceDropModel {
 
     public let context: DropContext
     /// The company selected when the model was made; every drop goes to it.
-    public let companyId: String?
+    let companyId: String?
     public var pending: [PendingDrop] = []
     public private(set) var scope: ScopeChoice = .contextDefault
     /// With an item scope: later holders of the item may read it too.
@@ -190,7 +190,7 @@ public final class ResourceDropModel {
     /// Where agents' shells are not confined (Workspace, Full), scopes are advisory: the ADVISORY chip shows.
     public var showsAdvisory: Bool {
         guard let app, let companyId,
-              let profile = app.snapshot.companies.first(where: { $0.id == companyId })?.company.permissionProfile else { return false }
+              let profile = app.snapshot.companies.first(where: { $0.id.raw == companyId })?.company.permissionProfile else { return false }
         return profile == .workspace || profile == .full
     }
 

@@ -32,7 +32,7 @@ public enum EngineSetupError: Error, Equatable {
     case claudeNotFound
     case helperMissing(path: String)
 
-    public var message: String {
+    var message: String {
         switch self {
         case .claudeNotFound:
             "Can't find the claude CLI. Install Claude Code, or set BRAHMA_CLAUDE to its path, then relaunch Brahma."

@@ -14,7 +14,7 @@ struct AgentNowView: View {
 
     var body: some View {
         // Plan G7: drawn through the observed gate at every render.
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         let shown = now.shown(gate: gate)
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {

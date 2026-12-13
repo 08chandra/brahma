@@ -117,11 +117,11 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         #expect(PreviewTabID.changes == "changes")
         var p = PreviewSnapshot.empty
         p.surfaces = [Self.surface("s1", "web")]
-        #expect(PreviewTabs.make(p, opened: nil).map(\.id) == ["surface:s1"], "no CHANGES tab without a lease with a worktree")
+        #expect(PreviewTabs.make(p, opened: nil).map(\.id.raw) == ["surface:s1"], "no CHANGES tab without a lease with a worktree")
         p.worktreeKeys = ["ENG-1", "ENG-2"]
         let opened = OpenedRef(ref: WorkRef(kind: .item, id: "ENG-1"), title: "ENG-1", kindChip: "ITEM", origin: .owner)
         let tabs = PreviewTabs.make(p, opened: opened)
-        #expect(tabs.map(\.id) == ["surface:s1", PreviewTabID.changes, PreviewTabID.ref], "after the surfaces, before OPENED")
+        #expect(tabs.map(\.id.raw) == ["surface:s1", PreviewTabID.changes, PreviewTabID.ref], "after the surfaces, before OPENED")
         try #require(tabs.count > 1)
         let changes = tabs[1]
         #expect(changes.title == "CHANGES" && changes.statusTitle == "2 LIVE" && changes.tone == .busy && changes.surfaceId == nil && !changes.closable)
@@ -129,7 +129,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         p.live = URL(string: "https://example.com")
         p.liveRef = "R-1"
         let withLive = PreviewTabs.make(p)
-        #expect(withLive.map(\.id) == ["surface:s1", PreviewTabID.changes, PreviewTabID.live])
+        #expect(withLive.map(\.id.raw) == ["surface:s1", PreviewTabID.changes, PreviewTabID.live])
         #expect(PreviewTabs.defaultSelection(withLive) == PreviewTabID.live)
         #expect(PreviewTabs.resolve(PreviewTabID.changes, withLive) == PreviewTabID.changes)
         p.worktreeKeys = ["ENG-1"]
@@ -302,7 +302,7 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
         let app = await cw.w.app()
         let changes = try #require(app.changes)
         #expect(!changes.isRunning && changes.companyId == cw.w.company.id)
-        #expect(app.previewTabs.map(\.id).contains(PreviewTabID.changes))
+        #expect(app.previewTabs.map(\.id.raw).contains(PreviewTabID.changes))
         app.apply(.changes(key: cw.key))
         #expect(app.selectedPreviewTab == PreviewTabID.changes && app.sidebarSelection == .missionControl)
         #expect(changes.isRunning && changes.selectedKey == cw.key)

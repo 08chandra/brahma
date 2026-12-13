@@ -53,7 +53,7 @@ struct AgentMapPlaceholder: View {
                                   alignment: .leading, spacing: BrahmaTheme.spaceS) {
                             ForEach(model.snapshot.agents, id: \.id) { agent in
                                 AgentNode(agent: agent, shown: ShownAgentRow.make(agent, turn: nil, handles: model.handles,
-                                                                  gate: model.displayGate(for: model.selectedCompanyId), timeZone: model.ownerTimeZone)) {
+                                                                  gate: model.companyGate, timeZone: model.ownerTimeZone)) {
                                     model.select(.agents)
                                     model.selectedAgentId = agent.id
                                 }

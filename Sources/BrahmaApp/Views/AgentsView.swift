@@ -92,7 +92,7 @@ struct AgentsView: View {
         let turn = model.snapshot.lastTurns[a.id]
         let killed = a.state == .killed
         // Plan G7: through the observed gate.
-        let shown = ShownAgentRow.make(a, turn: turn, handles: model.handles, gate: model.displayGate(for: model.selectedCompanyId),
+        let shown = ShownAgentRow.make(a, turn: turn, handles: model.handles, gate: model.companyGate,
                                        timeZone: model.ownerTimeZone)
         return HStack(spacing: BrahmaTheme.spaceS) {
             GatedText(shown.handle)
@@ -151,7 +151,7 @@ private struct AgentInspector: View {
 
     var body: some View {
         let a = detail.agent
-        let shown = detail.shown(gate: model.displayGate(for: model.selectedCompanyId))
+        let shown = detail.shown(gate: model.companyGate)
         let replaying = model.isReplaying(agentId: a.id)
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: "Inspector") {
@@ -210,7 +210,7 @@ private struct AgentInspector: View {
                         .textSelection(.enabled)
                 }
                 Hairline()
-                TurnStreamView(stream: model.turnStream(agentId: a.id), gate: model.displayGate(for: model.selectedCompanyId))
+                TurnStreamView(stream: model.turnStream(agentId: a.id), gate: model.companyGate)
                     .frame(minHeight: 80, maxHeight: 220)
                 Hairline()
                 if a.state == .killed {

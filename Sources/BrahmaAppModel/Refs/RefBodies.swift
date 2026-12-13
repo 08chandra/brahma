@@ -74,7 +74,7 @@ public struct RefBody: Equatable, Sendable {
 /// Keychain in tests), the data home, the archive and PDF reader, the owner's time zone, a confined root for per-open file
 /// copies, the agent handles and the clock.
 public struct RefRenderContext: Sendable {
-    public var companyId: String
+    var companyId: String
     /// Ruling C6-2(b): the owner principal every owner-only Store call takes (only an owner surface has one).
     public var owner: OwnerPrincipal
     /// Ruling G-R (a): the company's display gate, read (`AppModel.freshDisplayGate(for:)`). It carries the stored values

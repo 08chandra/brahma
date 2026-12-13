@@ -158,7 +158,7 @@ enum ReleaseFixtures {
         let chips = MilestoneChips.make(report)
         #expect(chips.map(\.title) == ["GOAL 0:00", "PRD +0:52", "FIRST MERGE +2:00", "LIVE +3:10", "$14.80 · 7 TOUCHES"])
         #expect(chips.map(\.tone) == [.muted, .muted, .muted, .success, .ready])
-        #expect(chips.map(\.id) == ["goal", "prd", "firstMerge", "live", "totals"])
+        #expect(chips.map(\.id.raw) == ["goal", "prd", "firstMerge", "live", "totals"])
         // Only a goal: the strip shows it and the totals.
         let fresh = MilestoneReport(milestones: [Milestone(name: "goal", at: t0)], phases: [MilestonePhase(from: "goal", to: "now", costLE: 0, ownerTouches: 0)],
                                     totalLE: 0, totalTouches: 0)

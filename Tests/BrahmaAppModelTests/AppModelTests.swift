@@ -99,7 +99,7 @@ import BrahmaCore
         #expect(w.model.activity.count == 3)
         #expect(w.model.activity.allSatisfy { $0.companyId == globex.id })
         #expect(Set(w.model.activity.compactMap(\.id)).count == w.model.activity.count)
-        #expect(w.model.selectedCompany?.id == globex.id)
+        #expect(w.model.selectedCompany?.id.raw == globex.id)
         #expect(w.model.snapshot.agents.isEmpty)
     }
 

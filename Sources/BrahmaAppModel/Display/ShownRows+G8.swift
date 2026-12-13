@@ -75,7 +75,7 @@ extension ResourceRow {
     public func shown(gate: DisplayGate) -> ShownResourceRow {
         let scan: ShownResourceRow.Scan = scanChip == "REDACTED" ? .redacted : scanChip == "FLAGGED" ? .flagged : .none
         return ShownResourceRow(
-            id: id, actionRef: ref, ref: gate.line(ref), refLine: gate.line(ref + (parentRef.map { " · in " + $0 } ?? "")),
+            id: idText, actionRef: ref, ref: gate.line(ref), refLine: gate.line(ref + (parentRef.map { " · in " + $0 } ?? "")),
             name: gate.line(name, max: 400), kindLabel: gate.line(kindLabel), sizeText: gate.line(sizeText),
             scopeLabel: gate.line(scopeLabel), readersText: gate.line(readersText, max: 400), sha12: gate.line(sha12),
             mirrorPath: mirrorPath.map { gate.line($0, max: 400) } ?? .engine("—"), addedText: gate.line(addedText),
@@ -135,7 +135,7 @@ extension SecretSheetState {
 
 extension MemoryBrowserModel {
     /// Plan G8: the delete alert's confirmation for the row with `id` (its ref, an action value, is never drawn).
-    public func confirmAndDelete(id: String) async {
+    public func confirmAndDelete(id: EntityID) async {
         guard let row = rows.first(where: { $0.id == id }) else { return }
         confirmDelete = row.ref
         _ = await delete(row)

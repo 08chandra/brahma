@@ -219,7 +219,7 @@ public final class AppModel {
     }
 
     public var selectedCompany: CompanySummary? {
-        snapshot.companies.first { $0.id == selectedCompanyId }
+        snapshot.companies.first { $0.id.raw == selectedCompanyId }
     }
 
     public var sidebar: SidebarSections {
@@ -240,7 +240,7 @@ public final class AppModel {
     /// The owner's time zone, read with the last snapshot (every calendar-facing string uses it).
     public var ownerTimeZone: TimeZone { snapshot.work.timeZone }
 
-    public var usageLine: String {
+    var usageLine: String {
         var line = UsageText.line(snapshot.usage, now: clock(), timeZone: ownerTimeZone)
         if let pace = UsageText.pace(snapshot.work.pace) { line += " · " + pace }
         return line

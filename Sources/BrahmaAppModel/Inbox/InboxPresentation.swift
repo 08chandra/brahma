@@ -5,7 +5,8 @@ public enum InboxSection: String, Sendable { case pending, fyi, recent }
 
 /// One card in the owner's Inbox. Every string that came from an agent is shown with `Text(verbatim:)` or `SafeMarkdown`.
 public struct InboxRow: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// "A-12".
     public var ref: String
     public var kind: AskKind
@@ -66,7 +67,8 @@ public struct InboxRow: Equatable, Identifiable, Sendable {
 public struct FileVouchSide: Equatable, Sendable {
     public var shown: String
     /// The file's id (its canonical name's hash).
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     public var sha256: String
     public var refusedAt: Date
     public var vouched: Bool
@@ -103,7 +105,7 @@ public enum InboxRows {
             let pending = section == .pending
             let quarantine = Store.quarantineRef(of: a) != nil
             return InboxRow(
-                id: a.id, ref: a.ref, kind: a.kind, section: section,
+                idText: a.id, ref: a.ref, kind: a.kind, section: section,
                 kindTitle: work.displayTitles[a.id] ?? a.kind.title,
                 categoryLabel: (a.category ?? "").capitalized, isReserved: reserved, riskLabel: riskLabel(a.risk),
                 // Final wave B4, item 6: the owner-shown title (gated), never the stored text.
@@ -125,7 +127,7 @@ public enum InboxRows {
                 restoreEpochIds: pending && a.kind == .engineAlert && a.subjectId == Store.restoreAlertSubject ? work.restoreEpochIds : [],
                 canVouchFile: pending && Store.isFileVouchAlert(a),
                 fileVouchSides: pending ? (work.fileVouchChoices[a.id] ?? []).enumerated().map { k, f in
-                    FileVouchSide(shown: f.shown, id: f.canonicalHash, sha256: f.sha256, refusedAt: f.refusedAt, vouched: f.vouchedAt != nil,
+                    FileVouchSide(shown: f.shown, idText: f.canonicalHash, sha256: f.sha256, refusedAt: f.refusedAt, vouched: f.vouchedAt != nil,
                                   isThisAlert: k == 0)
                 } : [])
         }

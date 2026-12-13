@@ -10,7 +10,7 @@ import BrahmaCore
 public final class ReplayModel {
     public nonisolated static let transcriptLineCap = 2000
 
-    public let companyId: String
+    let companyId: String
     public private(set) var subject: ReplaySubject
     /// The owner's time zone: the day stepper and every time shown.
     public let timeZone: TimeZone
@@ -25,7 +25,7 @@ public final class ReplayModel {
     /// The open transcript pane: its turn, its sanitized text, and whether it was cut. The pane is open while
     /// `transcriptTurnId` is set: with `transcript`, or with `transcriptError` when it could not be read.
     private(set) var transcript: String?
-    public private(set) var transcriptTurnId: String?
+    private(set) var transcriptTurnId: String?
     public private(set) var transcriptTruncated = false
     /// Why the open transcript could not be shown (missing or corrupt file, a hash mismatch, another company's turn), shown
     /// in the pane itself.

@@ -40,7 +40,7 @@ public struct DiffFile: Equatable, Sendable {
     /// The path as the patch spells it, C-quoting decoded (N-4: it may hold bidi or control characters, flagged in `hasHidden`). It
     /// is the file's identity against the engine's sections (`ChangesSnapshot.sectionPaths`) and is NEVER rendered raw: a view
     /// shows `displayPath` (or, in the CHANGES tab, the engine's `ChangedFile.path` / `ChangedFileRow.path`).
-    public var path: String
+    var path: String
     /// Set for a rename (decoded like `path`; never rendered raw).
     var oldPath: String?
     /// R2-3 (Ruling 55): `path` decoded FIRST, then gated as its final display string (`TextGate.final`: display form, at most

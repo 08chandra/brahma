@@ -18,7 +18,7 @@ public enum ShowKey: Equatable, Sendable {
 
 /// What the owner asks for from the ASK row: the query as typed, show or explain, the routed target and an attached ref.
 public struct ShowAskDraft: Equatable, Sendable {
-    public var query: String
+    var query: String
     public var kind: ShowKind
     public var target: RoutedTarget
     public var attachedRef: WorkRef?

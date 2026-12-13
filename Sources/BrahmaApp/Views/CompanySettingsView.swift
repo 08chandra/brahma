@@ -10,7 +10,7 @@ struct CompanySettingsView: View {
     let model: AppModel
 
     private var settings: SettingsModel { model.settings }
-    private var gate: DisplayGate { model.displayGate(for: model.selectedCompanyId) }
+    private var gate: DisplayGate { model.companyGate }
 
     var body: some View {
         ScrollView {

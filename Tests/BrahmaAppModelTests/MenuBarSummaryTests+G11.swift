@@ -15,8 +15,8 @@ extension MenuBarSummaryTests {
         try store.setSecret(companyId: acme.id, name: "ACME_KEY", value: acmeValue, isTest: true, vault: model.secretVault)
         await model.refreshDisplayGates(force: true)
         var menu = model.menuBar
-        var a = try #require(menu.rows.first { $0.id == acme.id })
-        var g = try #require(menu.rows.first { $0.id == globex.id })
+        var a = try #require(menu.rows.first { $0.id.raw == acme.id })
+        var g = try #require(menu.rows.first { $0.id.raw == globex.id })
         #expect(a.shownName == .withheldLine && a.shownToggleTitle == .withheldLine)
         #expect(g.shownName.text == "Globex \(globexValue)", "Acme's value is not Globex's")
         #expect(g.shownToggleTitle.text.contains("Globex"))
@@ -25,8 +25,8 @@ extension MenuBarSummaryTests {
         try store.setSecret(companyId: globex.id, name: "GLOBEX_KEY", value: globexValue, isTest: true, vault: model.secretVault)
         await model.refreshDisplayGates(force: true)
         menu = model.menuBar
-        a = try #require(menu.rows.first { $0.id == acme.id })
-        g = try #require(menu.rows.first { $0.id == globex.id })
+        a = try #require(menu.rows.first { $0.id.raw == acme.id })
+        g = try #require(menu.rows.first { $0.id.raw == globex.id })
         #expect(g.shownName == .withheldLine && g.shownStatus.text.isEmpty == false)
         #expect(MenuBarSummary.make(companies: [], engine: nil).shownTotals.text == "No companies yet")
     }

@@ -45,11 +45,11 @@ import GRDB
         let vault = MemoryVault()
         try w.store.setSecret(companyId: w.company.id, name: "PAY_TOKEN", value: value, isTest: false, vault: vault)
         await w.refresh()
-        let held = Dictionary(uniqueKeysWithValues: w.model.inboxRows.map { ($0.id, $0.title) })
+        let held = Dictionary(uniqueKeysWithValues: w.model.inboxRows.map { ($0.idText, $0.title) })
         #expect(held[hot.id] == Store.titleHeldText && held[clean.id] == Store.titleHeldText, "not loaded yet: \(held)")
         _ = try w.store.reloadRedactorIfNeeded(vault: vault)
         await w.refresh()
-        let rows = Dictionary(uniqueKeysWithValues: w.model.inboxRows.map { ($0.id, $0.title) })
+        let rows = Dictionary(uniqueKeysWithValues: w.model.inboxRows.map { ($0.idText, $0.title) })
         #expect(rows[hot.id] == FileRequestCard.withheld && rows[clean.id] == "Pick a name", "\(rows)")
         #expect(!rows.values.joined().contains(value))
         #expect(w.model.work.shownTitles[hot.id] == FileRequestCard.withheld)
@@ -81,7 +81,7 @@ import GRDB
         try w.store.quarantineRoot(company: try #require(try w.store.company(id: w.company.id)), git: git, expectedMain: before, now: Date())
         await w.refresh()
         let ask = try #require(w.model.work.inbox.first { $0.title == Store.quarantineTitle })
-        let row = try #require(w.model.inboxRows.first { $0.id == ask.id })
+        let row = try #require(w.model.inboxRows.first { $0.id.raw == ask.id })
         #expect(row.canDecide); #expect(row.approveLabel == "Merge into main")
         let decided = await w.model.decide(askId: ask.id, approve: true)
         #expect(w.model.errorMessage == nil, "\(w.model.errorMessage ?? "")")
@@ -120,11 +120,11 @@ import GRDB
                              source: RestoreCarry.unreadableCommitTaintSource, createdAt: Date(), clearedBy: nil, clearedAt: nil).insert(db)
         }
         // Another ask: refused, nothing cleared.
-        await w.model.vouchRestoredCommits(askId: other.id, epochIds: alert.restoreEpochIds)
+        await w.model.vouchRestoredCommits(askId: other.id.raw, epochIds: alert.restoreEpochIds)
         #expect(w.model.errorMessage != nil)
         #expect(try w.store.refTaint(WorkRef(kind: .commit, id: sha), companyId: w.company.id).tainted)
         w.model.errorMessage = nil
-        await w.model.vouchRestoredCommits(askId: alert.id, epochIds: alert.restoreEpochIds)
+        await w.model.vouchRestoredCommits(askId: alert.id.raw, epochIds: alert.restoreEpochIds)
         #expect(w.model.errorMessage == nil, "\(w.model.errorMessage ?? "")")
         #expect(try await w.store.writer.read { db in
             try String.fetchOne(db, sql: "SELECT clearedBy FROM restoreEpoch WHERE id = 'epoch-later'")
@@ -133,7 +133,7 @@ import GRDB
         await w.refresh()
         let refreshed = try #require(w.model.inboxRows.first { $0.id == alert.id })
         #expect(refreshed.restoreEpochIds == ["epoch-later"] && refreshed.canVouchRestore)
-        await w.model.vouchRestoredCommits(askId: alert.id, epochIds: refreshed.restoreEpochIds)
+        await w.model.vouchRestoredCommits(askId: alert.id.raw, epochIds: refreshed.restoreEpochIds)
         let (epoch, commit) = try await w.store.writer.read { db in
             (try String.fetchOne(db, sql: "SELECT clearedBy FROM restoreEpoch WHERE id = 'epoch-app'"),
              try String.fetchOne(db, sql: "SELECT clearedBy FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [company.id, sha]))
@@ -215,7 +215,7 @@ import GRDB
         // The row shows both files side by side (this alert's first) and asks for confirmation; confirmed, it vouches A only.
         #expect(alertA.fileVouchNeedsConfirmation)
         #expect(alertA.fileVouchSides.map(\.sha256) == [SHA256.hex(a), SHA256.hex(b)], "\(alertA.fileVouchSides)")
-        #expect(alertA.fileVouchSides.map(\.id) == [Store.canonicalHash(nameA), Store.canonicalHash(nameB)])
+        #expect(alertA.fileVouchSides.map(\.id.raw) == [Store.canonicalHash(nameA), Store.canonicalHash(nameB)])
         #expect(alertA.fileVouchSides.first?.isThisAlert == true && alertA.fileVouchSides.last?.isThisAlert == false)
         w.model.errorMessage = nil
         await w.model.vouchFile(askId: alertA.id, acknowledgeAmbiguity: true)

@@ -81,7 +81,7 @@ extension MapController {
               let raw = orgVacancyHandles[handle],
               let row = orgVacancyRows?.first(where: { $0.handle == raw }),
               let vacancy = model.vacancies.first(where: { $0.id == handle }), vacancy.source == .org,
-              let company = lastSnapshot?.companies.first(where: { $0.id == companyId })?.company
+              let company = lastSnapshot?.companies.first(where: { $0.id.raw == companyId })?.company
         else { return nil }
         return FillPreview(handle: vacancy.id, roleTitle: vacancy.roleTitle, companyName: MapText.clean(company.name, max: 40),
                            managerHandle: row.managerHandle.map { MapText.clean($0, max: 40) }, team: vacancy.team)

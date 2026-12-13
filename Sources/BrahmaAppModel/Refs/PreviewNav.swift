@@ -80,7 +80,7 @@ public struct PreviewNav: Equatable, Sendable, Codable {
 
     public var opened: OpenedRef?
     /// A `PreviewTabID`; `""` leaves the pane on its default tab.
-    public var selection: String = ""
+    var selection: String = ""
     public var back: [OpenedRef] = []
     public var forward: [OpenedRef] = []
 

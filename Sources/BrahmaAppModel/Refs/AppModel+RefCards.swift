@@ -74,7 +74,7 @@ extension AppModel {
     /// card shows it (`gatedDocument`, re-review 2 I-A). B6 fix round 1 (I-1): a deploy, human-task or grant ask's live card is a gated copy too
     /// (`gatedDeployCard`, `gatedHumanTaskCard`, `gatedAccessCard`), never the Inbox's own card.
     public func refAskRow(askId: String) async -> RefAskCard? {
-        guard let row = inboxRows.first(where: { $0.id == askId }), let gate = await cardGate() else { return nil }
+        guard let row = inboxRows.first(where: { $0.id.raw == askId }), let gate = await cardGate() else { return nil }
         return gatedAskCard(row: row, gate: gate)
     }
 
@@ -117,7 +117,7 @@ extension AppModel {
     /// the row and its deploy, human-task or access card as gated copies, `actionable` false when a field the owner decides
     /// on is withheld.
     public func gatedAskCard(row: InboxRow, gate: GlobalSearch.TextGate) -> RefAskCard {
-        Self.gatedAskCard(row: row, deploy: deployCard(for: row.id), task: humanTaskCard(for: row.id), access: accessCard(askId: row.id),
+        Self.gatedAskCard(row: row, deploy: deployCard(for: row.id.raw), task: humanTaskCard(for: row.id.raw), access: accessCard(askId: row.id.raw),
                           gate: gate)
     }
 

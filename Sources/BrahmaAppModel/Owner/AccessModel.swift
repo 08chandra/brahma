@@ -6,7 +6,8 @@ import BrahmaCore
 /// and duration, and `Store.approveAccess` is the one approve path (plain approve refuses a grant ask). Every agent string is
 /// shown with `Text(verbatim:)`.
 public struct AccessCard: Equatable, Identifiable, Sendable {
-    public var id: String
+    var idText: String
+    public var id: EntityID { EntityID(idText) }
     /// "A-12".
     public var ref: String
     public var kind: GrantKind
@@ -25,7 +26,7 @@ public struct AccessCard: Equatable, Identifiable, Sendable {
     /// The agent's requested duration (the segmented control's default).
     public var duration: GrantDuration
     /// The requester's role, for the ROLE scope's text.
-    public var role: String?
+    var role: String?
 
     public var hasItem: Bool { itemKey != nil }
     /// `ONCE · ITEM · AGENT · ROLE · COMPANY`; ITEM only with an item.
@@ -39,7 +40,7 @@ public struct AccessCard: Equatable, Identifiable, Sendable {
         // An item scope is offered only with an item (`ask.itemId`, whether or not the snapshot holds the item).
         if scope == .item, ask.itemId == nil { scope = .agent }
         let requester = ask.requesterId == "system" ? "Brahma" : "@" + (handles[ask.requesterId] ?? "?")
-        return AccessCard(id: ask.id, ref: ask.ref, kind: requested.kind, value: requested.value, requester: requester,
+        return AccessCard(idText: ask.id, ref: ask.ref, kind: requested.kind, value: requested.value, requester: requester,
                           itemKey: ask.itemId.map { itemKeys[$0] ?? $0 }, reason: ask.summary, risk: ask.risk,
                           riskLabel: InboxRows.riskLabel(ask.risk), scope: scope, duration: requested.duration,
                           role: roles[ask.requesterId])
@@ -63,19 +64,19 @@ public struct AccessCard: Equatable, Identifiable, Sendable {
 
 /// One row of the Inbox › Grants ledger (raw; Plan G5: internal, the view draws `AccessModel.shownGrants`).
 struct GrantRow: Equatable, Identifiable, Sendable {
-    public var id: String
+    var id: String
     public var number: Int
     /// "G-3".
-    public var ref: String
-    public var kind: String
-    public var value: String
-    public var scopeText: String
+    var ref: String
+    var kind: String
+    var value: String
+    var scopeText: String
     /// "never", "in 6d 23h active", "end of Sprint 2", "after 1 use", "used", "expired", "revoked by owner".
-    public var expiresText: String
+    var expiresText: String
     /// "owner" or "preset:<id>".
-    public var approvedBy: String
-    public var uses: String
-    public var lastUsed: String
+    var approvedBy: String
+    var uses: String
+    var lastUsed: String
     public var isActive: Bool
 
     /// Company-active time left, in words.
@@ -131,9 +132,9 @@ struct GrantRow: Equatable, Identifiable, Sendable {
 /// One access preset switch of the Grants screen.
 public struct PresetRow: Equatable, Identifiable, Sendable {
     public var preset: AccessPreset
-    public var title: String
-    public var detail: String
-    public var id: String { preset.rawValue }
+    var title: String
+    var detail: String
+    public var id: EntityID { EntityID(preset.rawValue) }
     /// Plan G12a: the preset's engine title and detail as drawn.
     public var shownTitle: Shown {
         switch preset {
@@ -181,7 +182,7 @@ public final class AccessModel {
     private(set) var cardErrors: [String: String] = [:]
     /// Plan G11: a card's refusal as drawn, through the company's gate.
     public func shownCardError(_ askId: String, gate: DisplayGate) -> Shown? { cardErrors[askId].map { gate.show($0) } }
-    public var companyId: String?
+    var companyId: String?
     @ObservationIgnored private let store: Store
     /// The owner's machine as grant values are checked against it (tests inject a temp home).
     @ObservationIgnored public var environment: SandboxEnvironment = .owner
@@ -237,7 +238,7 @@ public final class AccessModel {
             grants = read.grants
             presets = read.presets
             if !keepingError { error = nil }
-            cardErrors = cardErrors.filter { id, _ in read.cards.contains { $0.id == id } }
+            cardErrors = cardErrors.filter { id, _ in read.cards.contains { $0.idText == id } }
         } catch {
             self.error = "\(error)"
         }

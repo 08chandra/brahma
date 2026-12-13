@@ -196,7 +196,7 @@ import Observation
         let gatedDeploy = AppModel.gatedDeployCard(deploy, gate: gate)
         #expect(gatedDeploy.commands == RefBodies.withheldText && gatedDeploy.version == "release 0.1.0")
 
-        let access = AccessCard(id: "ask1", ref: "A-9", kind: .networkDomain, value: "\(value).example.com", requester: "@eng-1", itemKey: nil,
+        let access = AccessCard(idText: "ask1", ref: "A-9", kind: .networkDomain, value: "\(value).example.com", requester: "@eng-1", itemKey: nil,
                                 reason: "fetch \(value)", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
         let gatedAccess = AppModel.gatedAccessCard(access, gate: gate)
         #expect(gatedAccess.value == RefBodies.withheldLine && gatedAccess.reason == RefBodies.withheldText && gatedAccess.requester == "@eng-1")
@@ -235,7 +235,7 @@ import Observation
 
     @Test func accessCardWithWithheldValueOrRoleIsReadOnly() {
         func card(value: String = "api.example.com", role: String? = "engineer") -> AccessCard {
-            AccessCard(id: "ask1", ref: "A-9", kind: .networkDomain, value: value, requester: "@eng-1", itemKey: nil, reason: "fetch",
+            AccessCard(idText: "ask1", ref: "A-9", kind: .networkDomain, value: value, requester: "@eng-1", itemKey: nil, reason: "fetch",
                        risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: role)
         }
         #expect(AppModel.hidesDecisionDetails(deploy: nil, task: nil, access: card(value: "\(Self.hiddenValue).example.com"), gate: Self.hiddenGate))
@@ -284,7 +284,7 @@ import Observation
     @Test func inboxAccessCardIsGatedAndReadOnlyWhenItsValueHoldsAValue() throws {
         let v = Self.hiddenValue
         let ask = LiveCardsTests.ask(.grant, title: "Reach the API", summary: "fetch \(v)", payload: nil)
-        let access = AccessCard(id: ask.id, ref: ask.ref, kind: .networkDomain, value: "\(v).example.com", requester: "@eng-1", itemKey: nil,
+        let access = AccessCard(idText: ask.id, ref: ask.ref, kind: .networkDomain, value: "\(v).example.com", requester: "@eng-1", itemKey: nil,
                                 reason: "fetch \(v)", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
         let card = AppModel.gatedAskCard(row: try Self.inboxRow(ask), deploy: nil, task: nil, access: access, gate: Self.hiddenGate)
         #expect(card.access?.value == RefBodies.withheldLine && card.access?.reason == RefBodies.withheldText && !card.actionable)
@@ -303,7 +303,7 @@ import Observation
         _ = try w.store.reloadRedactorIfNeeded(vault: w.model.secretVault)
         await w.refresh()
         let gate = try #require(await w.model.inboxCardGate())
-        let row = try #require(w.model.inboxRows.first { $0.id == hot.id })
+        let row = try #require(w.model.inboxRows.first { $0.id.raw == hot.id })
         let card = w.model.gatedAskCard(row: row, gate: gate)
         #expect(card.task?.postText == RefBodies.withheldText && !card.actionable)
         #expect(card.task?.links.allSatisfy { !$0.url.contains(value) } == true)
@@ -314,7 +314,7 @@ import Observation
         #expect(choice == .humanTask(try #require(card.task), readOnly: true) && !choice.offersApprove)
         let clean = try w.store.fileTemplateTask(companyId: w.company.id, requesterId: "system", template: .stripeTestKeys)
         await w.refresh()
-        let cleanRow = try #require(w.model.inboxRows.first { $0.id == clean.id })
+        let cleanRow = try #require(w.model.inboxRows.first { $0.id.raw == clean.id })
         let cleanCard = w.model.gatedAskCard(row: cleanRow, gate: try #require(await w.model.inboxCardGate()))
         #expect(clean.id != hot.id)
         #expect(cleanCard.actionable && InboxCardChoice.choose(row: cleanRow, gated: cleanCard, isFileRequest: false).offersApprove)
@@ -369,7 +369,7 @@ import Observation
         #expect(!AppModel.gatedAskCard(row: proposed, deploy: nil, task: nil, access: nil, gate: Self.hiddenGate).actionable)
         // An access card whose own fields are clean, on a row whose summary holds a value: read-only.
         let grantAsk = LiveCardsTests.ask(.grant, title: "Reach the API", summary: "fetch \(v)", payload: nil)
-        let access = AccessCard(id: grantAsk.id, ref: grantAsk.ref, kind: .networkDomain, value: "api.example.com", requester: "@eng-1",
+        let access = AccessCard(idText: grantAsk.id, ref: grantAsk.ref, kind: .networkDomain, value: "api.example.com", requester: "@eng-1",
                                 itemKey: nil, reason: "fetch", risk: .high, riskLabel: "High risk", scope: .agent, duration: .turn, role: nil)
         let gatedGrant = AppModel.gatedAskCard(row: try Self.inboxRow(grantAsk), deploy: nil, task: nil, access: access, gate: Self.hiddenGate)
         let grantChoice = InboxCardChoice.choose(row: try Self.inboxRow(grantAsk), gated: gatedGrant, isFileRequest: false)

@@ -63,7 +63,7 @@ struct GrantsView: View {
                 .frame(height: BrahmaTheme.denseRowHeight)
                 .background(BrahmaTheme.bg3)
                 Hairline()
-                let grants = access.shownGrants(gate: model.displayGate(for: model.selectedCompanyId))
+                let grants = access.shownGrants(gate: model.companyGate)
                 if grants.isEmpty {
                     MonoEmptyState(access.showInactive ? "No grants" : "No active grants",
                                    detail: "Approve an access request in the Inbox to grant a domain or a read path.")
@@ -92,7 +92,7 @@ struct GrantsView: View {
                         .accessibilityElement(children: .combine)
                     }
                 }
-                if let error = access.shownError(gate: model.displayGate(for: model.selectedCompanyId)) {
+                if let error = access.shownError(gate: model.companyGate) {
                     Hairline()
                     GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                         .textSelection(.enabled).padding(BrahmaTheme.panelPadding)

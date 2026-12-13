@@ -49,9 +49,9 @@ struct ChatView: View {
                         }
                         ForEach(chat.messages) { item in
                             MessageRow(item: item, shown: chat.shown(item, timeZone: timeZone), role: chat.role(of: item.senderHandle),
-                                       highlighted: item.id == highlightedId, model: model,
-                                       cards: chat.cards(for: item.id), replies: replies[item.id] ?? 0)
-                                .id(item.id)
+                                       highlighted: item.message.id == highlightedId, model: model,
+                                       cards: chat.cards(for: item.message.id), replies: replies[item.message.id] ?? 0)
+                                .id(item.message.id)
                         }
                     }
                     .padding(.horizontal, BrahmaTheme.spaceL)
@@ -168,7 +168,7 @@ private struct MessageRow: View {
                         WarningChip(label: "Untrusted").help("Written by a session that read outside content.")
                     }
                     if item.message.parentId != nil {
-                        Button { RefActions.replyInThread(model: model, messageId: item.message.parentId ?? item.id) } label: {
+                        Button { RefActions.replyInThread(model: model, messageId: item.message.parentId ?? item.message.id) } label: {
                             Text(verbatim: "IN THREAD").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.accent)
                         }
                         .buttonStyle(.plain)
@@ -176,7 +176,7 @@ private struct MessageRow: View {
                     }
                     Spacer(minLength: 0)
                     if hovered && item.message.parentId == nil {
-                        Button { RefActions.replyInThread(model: model, messageId: item.id) } label: {
+                        Button { RefActions.replyInThread(model: model, messageId: item.message.id) } label: {
                             Label("Reply in thread", systemImage: "arrowshape.turn.up.left")
                         }
                         .buttonStyle(.brahma)
@@ -194,13 +194,13 @@ private struct MessageRow: View {
                 if !cards.isEmpty {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                         ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
-                            AttachmentCardView(model: model, card: card, messageId: item.id)
+                            AttachmentCardView(model: model, card: card, messageId: item.message.id)
                         }
                     }
                     .padding(.top, BrahmaTheme.spaceXS)
                 }
                 if replies > 0 {
-                    Button { RefActions.replyInThread(model: model, messageId: item.id) } label: {
+                    Button { RefActions.replyInThread(model: model, messageId: item.message.id) } label: {
                         Text(shown: replies == 1 ? .engine("1 REPLY · OPEN THREAD") : Shown.engine("\(replies) REPLIES · OPEN THREAD"))
                             .font(BrahmaTheme.monoTiny)
                             .foregroundStyle(BrahmaTheme.accent)
@@ -212,7 +212,7 @@ private struct MessageRow: View {
         .padding(.vertical, 2)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .refContextMenu(model: model, ref: WorkRef(kind: .message, id: item.id), messageId: item.id, threadRoot: item.message.parentId)
+        .refContextMenu(model: model, ref: WorkRef(kind: .message, id: item.message.id), messageId: item.message.id, threadRoot: item.message.parentId)
         .background(RoundedRectangle(cornerRadius: BrahmaTheme.radius).fill(BrahmaTheme.accent.opacity(highlighted ? 0.15 : 0)))
         .animation(BrahmaTheme.medium, value: highlighted)
     }

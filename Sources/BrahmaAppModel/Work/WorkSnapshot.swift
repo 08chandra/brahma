@@ -4,9 +4,9 @@ import BrahmaCore
 /// One org-chart problem the owner should see (an over-span manager, a company with no root).
 public struct OrgIssueRow: Equatable, Sendable, Identifiable {
     public var id: Int64
-    public var kind: String
-    public var detail: String
-    public var agentId: String?
+    var kind: String
+    var detail: String
+    var agentId: String?
 
     public init(id: Int64, kind: String, detail: String, agentId: String? = nil) {
         self.id = id; self.kind = kind; self.detail = detail; self.agentId = agentId
@@ -63,7 +63,7 @@ public struct WorkSnapshot: Equatable, Sendable {
     public var restoreVouchOpen = false
     /// Final wave B1, Ruling 28: the open restore epochs as this snapshot read them (oldest first): the ones the Inbox shows,
     /// and the only ones its vouch clears.
-    public var restoreEpochIds: [String] = []
+    var restoreEpochIds: [String] = []
     /// C2b-carry (b): for each pending alert about a file refused for its structure whose name collides with another refused
     /// file's, that file and every file it could be taken for (`Store.fileVouchChoice`), shown side by side in the Inbox.
     public var fileVouchChoices: [String: [FileVouch]] = [:]

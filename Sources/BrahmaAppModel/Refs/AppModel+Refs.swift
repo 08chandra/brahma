@@ -533,7 +533,7 @@ extension AppModel {
 
     /// `ref:<companyId>/<canonical>`: selects the company and opens the ref, view-only (nothing is asked, shared, granted or spent).
     func applyRef(companyId: String, canonical: String) async {
-        guard snapshot.companies.contains(where: { $0.id == companyId }) else {
+        guard snapshot.companies.contains(where: { $0.id.raw == companyId }) else {
             errorMessage = "No company \(companyId.prefix(40))"
             return
         }

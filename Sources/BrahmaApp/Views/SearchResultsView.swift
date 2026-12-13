@@ -35,7 +35,7 @@ struct SearchResultsView: View {
                     Color.clear
                 } else {
                     VStack {
-                        Text(shown: model.displayGate(for: model.selectedCompanyId).line("Nothing matches “" + query + "”.", max: 400))
+                        Text(shown: model.companyGate.line("Nothing matches “" + query + "”.", max: 400))
                             .font(BrahmaTheme.monoSmall.weight(.medium))
                             .foregroundStyle(BrahmaTheme.text2)
                             .multilineTextAlignment(.center)
@@ -102,7 +102,7 @@ struct SearchResultsView: View {
 
     /// Plan G7: drawn through the observed gate at render (`SearchModel.shown`).
     private func row(_ hit: SearchHit) -> some View {
-        let shown = SearchModel.shown(hit, gate: model.displayGate(for: model.selectedCompanyId), timeZone: model.ownerTimeZone)
+        let shown = SearchModel.shown(hit, gate: model.companyGate, timeZone: model.ownerTimeZone)
         return VStack(alignment: .leading, spacing: 2) {
             GatedText(shown.header)
                 .font(BrahmaTheme.monoTiny)
@@ -118,7 +118,7 @@ struct SearchResultsView: View {
 
     private func row(_ hit: MemoryHit) -> some View {
         // G6–G9 fix round 1: the hit's text (gated when searched) is drawn through the observed gate again, as `Shown`.
-        let gate = model.displayGate(for: model.selectedCompanyId)
+        let gate = model.companyGate
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: BrahmaTheme.spaceXS) {
                 Text(shown: gate.line("\(hit.ref) · \(author(hit)) · \(HandbookPresentation.timestamp(hit.updatedAt, model.ownerTimeZone))", max: 400))
