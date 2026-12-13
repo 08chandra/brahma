@@ -11,7 +11,7 @@ struct ChangesTabBody: View {
     var body: some View {
         if let changes = model.changes {
             if changes.selectedKey == nil || showingBoard {
-                ChangesBoardView(changes: changes) { key in
+                ChangesBoardView(changes: changes, gate: model.companyGate) { key in
                     changes.select(key)
                     showingBoard = false
                 }
@@ -30,6 +30,8 @@ struct ChangesTabBody: View {
 /// (`BoardRowView`) or built from its numbers; titles and handles are `Text(verbatim:)`.
 struct ChangesBoardView: View {
     let changes: ChangesTabModel
+    /// Plan G12a: the company's gate; each drawn string goes through it whole (a join is gated as one string).
+    let gate: DisplayGate
     let open: (String) -> Void
 
     private static let columns: (key: CGFloat, agent: CGFloat, files: CGFloat, counts: CGFloat, edited: CGFloat, check: CGFloat) =
@@ -146,8 +148,8 @@ struct ChangesBoardView: View {
         }
         .buttonStyle(.plain)
         .tableRow(index: i, selected: changes.selectedKey == row.key)
-        .help(Text(verbatim: [row.key, row.edited, row.reviewer.map { "reviewer " + $0 }].compactMap { $0 }.joined(separator: " · ")))
-        .accessibilityLabel(Text(verbatim: "\(row.key), \(row.title), \(row.agent), \(row.stats), \(row.edited), \(row.check)"))
+        .help(shown: gate.line([row.key, row.edited, row.reviewer.map { "reviewer " + $0 }].compactMap { $0 }.joined(separator: " · "), max: 4000))
+        .accessibilityLabel(shown: gate.line("\(row.key), \(row.title), \(row.agent), \(row.stats), \(row.edited), \(row.check)", max: 4000))
     }
 
     /// `12 s ago` (the model's `edited` without its verb; the column says EDITED), `—` for no edits yet (the row's help and

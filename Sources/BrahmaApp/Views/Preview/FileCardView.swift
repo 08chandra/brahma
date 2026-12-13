@@ -39,7 +39,8 @@ struct FileCardView: View {
                     KeyValueRow(label: "Size", value: card.size, mono: true),
                     KeyValueRow(label: "Published by", value: card.publishedBy),
                 ])
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(shown: card.accessibilityLabel)
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Button { openInDefaultApp() } label: {
                         Label("Open in…", systemImage: "arrow.up.forward.app")

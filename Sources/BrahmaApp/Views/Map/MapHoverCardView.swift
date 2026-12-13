@@ -23,7 +23,7 @@ struct MapHoverCardView: View {
                 StatusChip(label: card.stateLabel, color: BrahmaTheme.statusColor(for: card.state), pulse: card.state == .running)
                 if let trust = card.trust {
                     MonoChip(text: trust.label, color: Self.trustColor(tier: trust.tier), fill: BrahmaTheme.bg4)
-                        .help(trust.title)
+                        .help(shown: trust.title)
                 }
             }
             KeyValueGrid(rows: rows)

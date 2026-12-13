@@ -85,7 +85,7 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BrahmaTheme.bg0)
-        .navigationTitle(chat.shownTitle)
+        .navigationTitle(shown: chat.shownTitle)
     }
 
     /// Plan C C7a: the replies of each loaded root (the thread affordance's count).

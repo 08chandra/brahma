@@ -44,7 +44,7 @@ struct DeployCardView: View {
                     Button("Approve & Deploy") { run { await model.approveDeploy(askId: card.askId) } }
                         .buttonStyle(.brahmaPrimary)
                         .disabled(busy || mainRed)
-                        .help(mainRed ? "main is red" : "The engine runs exactly these commands once")
+                        .help(shown: mainRed ? .engine("main is red") : .engine("The engine runs exactly these commands once"))
                     Button("Reject…") { showReject = true }
                         .buttonStyle(.brahma)
                         .disabled(busy)

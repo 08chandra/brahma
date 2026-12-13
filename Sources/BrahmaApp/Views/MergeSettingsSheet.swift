@@ -34,7 +34,7 @@ struct MergeSettingsSheet: View {
                         Stepper(value: batchSize, in: MergeSettings.batchRange) {
                             Text(verbatim: form.batchSize).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).frame(width: 20)
                         }
-                        .accessibilityLabel(Text("Batch size"))
+                        .accessibilityLabel("Batch size")
                     }
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                         CapsLabel("Strategy")

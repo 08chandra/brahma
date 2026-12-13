@@ -34,8 +34,8 @@ struct ResourceSecretSheet: View {
                 }
                 .buttonStyle(.brahmaPrimary)
                 .disabled(!state.canStoreAsSecret || !state.nameIsValid || model.isWorking)
-                .help(state.canStoreAsSecret ? "Name: A–Z, 0–9 and _, starting with a letter"
-                                             : "Only one text file of up to 64 KB can be stored as a secret")
+                .help(shown: state.canStoreAsSecret ? .engine("Name: A–Z, 0–9 and _, starting with a letter")
+                                                    : .engine("Only one text file of up to 64 KB can be stored as a secret"))
             }
             HStack(spacing: BrahmaTheme.spaceS) {
                 Button("Upload redacted") { Task { await model.resolveSecret(.uploadRedacted) } }

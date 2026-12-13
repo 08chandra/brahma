@@ -13,7 +13,7 @@ struct PendingDropChips: View {
             HStack(spacing: BrahmaTheme.spaceS) {
                 ScopeMenu(model: model)
                 if model.showsAdvisory {
-                    WarningChip(label: "Advisory").help(ResourceDropModel.shownAdvisoryText)
+                    WarningChip(label: "Advisory").help(shown: ResourceDropModel.shownAdvisoryText)
                 }
                 Spacer(minLength: 0)
             }
@@ -41,7 +41,7 @@ private struct PendingDropRow: View {
                     GatedText(size).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 }
                 if let skipped = shown.skippedNote {
-                    MonoChip(text: skipped, color: BrahmaTheme.text1).help(shown.skippedHelp)
+                    MonoChip(text: skipped, color: BrahmaTheme.text1).help(shown: shown.skippedHelp)
                 }
                 switch drop.secretChoice {
                 case .uploadRedacted: WarningChip(label: "Redacted")
@@ -55,7 +55,7 @@ private struct PendingDropRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("Remove")
-                .accessibilityLabel(shown.removeLabel)
+                .accessibilityLabel(shown: shown.removeLabel)
             }
             TrustChipView(chip: drop.chip, tooltip: shown.trustTooltip) { model.setTrust(drop.id, drop.chip.actionChoice) }
         }
@@ -73,7 +73,7 @@ struct TrustChipView: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
             StatusChip(label: chip.shownLabel, color: chip.isExternal ? BrahmaTheme.warning : BrahmaTheme.success)
-                .help(tooltip)
+                .help(shown: tooltip)
             if let detail = chip.shownDetail {
                 Text(shown: detail)
                     .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning)

@@ -45,7 +45,7 @@ struct ImagePreviewView: View {
                         .aspectRatio(contentMode: .fit)
                         .padding(BrahmaTheme.spaceS)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel(Text(verbatim: url.lastPathComponent))
+                        .accessibilityLabel("Image preview")
                     Hairline()
                     HStack {
                         MonoChip(text: "\(w) × \(h)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)

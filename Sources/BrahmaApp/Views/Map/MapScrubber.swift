@@ -17,15 +17,15 @@ struct MapScrubber: View {
                         .frame(width: 12)
                 }
                 .buttonStyle(.brahma)
-                .help(replay.playing ? "Pause" : "Play")
-                .accessibilityLabel(Text(replay.playing ? "Pause replay" : "Play replay"))
+                .help(shown: replay.playing ? .engine("Pause") : .engine("Play"))
+                .accessibilityLabel(shown: replay.playing ? .engine("Pause replay") : .engine("Play replay"))
 
                 Slider(value: Binding(get: { replay.time.timeIntervalSince1970 },
                                       set: { controller.scrub(to: Date(timeIntervalSince1970: $0)) }),
                        in: replay.timeline.start.timeIntervalSince1970...replay.timeline.end.timeIntervalSince1970)
                     .tint(BrahmaTheme.accent)
                     .controlSize(.small)
-                    .accessibilityLabel(Text("Replay position"))
+                    .accessibilityLabel("Replay position")
 
                 Segmented(options: MapTimeline.speeds.map { ($0, Shown.engine("\(Int($0))×")) }, selection: replay.speed,
                           label: "Replay speed") { controller.setSpeed($0) }

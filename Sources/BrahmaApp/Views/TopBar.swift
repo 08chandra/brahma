@@ -45,7 +45,7 @@ struct TopBar: View {
             Button { confirmStop = true } label: { Label(EngineLabels.stopButton, systemImage: "stop.fill") }
                 .buttonStyle(.brahmaDanger)
                 .fixedSize()
-                .help(EngineLabels.stopConfirm)
+                .help(shown: EngineLabels.stopConfirm)
         }
     }
 
@@ -65,8 +65,8 @@ struct TopBar: View {
                 if model.fullAccess {
                     Button { model.select(.companySettings) } label: { DangerChip(label: "Full access") }
                         .buttonStyle(.plain)
-                        .help(EngineLabels.fullWarning)
-                        .accessibilityLabel(EngineLabels.fullAccessLabel)
+                        .help(shown: EngineLabels.fullWarning)
+                        .accessibilityLabel(shown: EngineLabels.fullAccessLabel)
                 }
                 Spacer(minLength: BrahmaTheme.spaceM)
                 searchField
@@ -76,7 +76,7 @@ struct TopBar: View {
                 }
                 .buttonStyle(.plain)
                 .help("Auto-merge and budget")
-                .accessibilityLabel(Text("Auto-merge and budget"))
+                .accessibilityLabel("Auto-merge and budget")
                 .popover(isPresented: $showSettings, arrowEdge: .bottom) { CompanySettingsPopover(model: model) }
                 let running = summary.company.status == .running
                 Button {
@@ -111,7 +111,7 @@ struct TopBar: View {
                           selection: model.autonomy, label: "Autonomy") { preset in
                     if preset == .auto { confirmAuto = true } else { Task { await model.setAutonomy(preset) } }
                 }
-                .help(model.autonomy.shownTitle)
+                .help(shown: model.autonomy.shownTitle)
             }
             Spacer(minLength: BrahmaTheme.spaceM)
             if let why = model.shownStallLine { whyChip(why) }
@@ -147,7 +147,7 @@ struct TopBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: "Why nothing is running: ") + Text(shown: why))
+        .accessibilityLabel("Why nothing is running: ", shown: why)
         .popover(isPresented: $showWhy, arrowEdge: .bottom) { WhyPopover(reasons: model.shownStallReasons) }
     }
 
@@ -158,7 +158,7 @@ struct TopBar: View {
                 .textFieldStyle(.plain)
                 .font(BrahmaTheme.body)
                 .foregroundStyle(BrahmaTheme.text0)
-                .accessibilityLabel(Text("Search messages"))
+                .accessibilityLabel("Search messages")
         }
         .padding(.horizontal, 7)
         .frame(width: 160, height: 22)
@@ -174,7 +174,7 @@ struct TopBar: View {
             }
             .foregroundStyle(BrahmaTheme.warning)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(gate)
+            .accessibilityLabel(shown: gate)
         } else {
             UsageMeter(info: model.snapshot.usage, timeZone: model.ownerTimeZone, accessibilityText: model.shownUsageLine)
         }

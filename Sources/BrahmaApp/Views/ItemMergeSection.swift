@@ -34,6 +34,6 @@ struct ItemMergeSection: View {
             if let tail = d.failureTail { MonoBlock(text: tail) }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Merge"))
+        .accessibilityLabel("Merge")
     }
 }

@@ -53,7 +53,7 @@ struct NewCompanySheet: View {
                                 .font(BrahmaTheme.mono)
                                 .brahmaField()
                                 .frame(width: 64)
-                                .accessibilityLabel(Text("Agents"))
+                                .accessibilityLabel("Agents")
                             // 0 means an empty company; the first step up lands on the smallest org (5).
                             Stepper("", onIncrement: { form.agentCount = form.agentCount < 5 ? 5 : min(500, form.agentCount + 1) },
                                     onDecrement: { form.agentCount = form.agentCount <= 5 ? 0 : form.agentCount - 1 })

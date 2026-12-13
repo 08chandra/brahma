@@ -56,7 +56,7 @@ struct Composer: View {
                             Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text("Stop replying in the thread"))
+                        .accessibilityLabel("Stop replying in the thread")
                     }
                 }
                 HStack(alignment: .bottom, spacing: BrahmaTheme.spaceS) {

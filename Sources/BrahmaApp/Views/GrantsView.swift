@@ -21,7 +21,7 @@ struct GrantsView: View {
         .background(BrahmaTheme.bg0)
         .task(id: model.selectedCompanyId) { await access.reload() }
         // The presented row is handed to the action: the binding's reset on dismissal never changes what is revoked.
-        .alert(Text(verbatim: "Revoke this grant?"), isPresented: Binding(get: { confirmRevoke != nil }, set: { if !$0 { confirmRevoke = nil } }),
+        .alert("Revoke this grant?", isPresented: Binding(get: { confirmRevoke != nil }, set: { if !$0 { confirmRevoke = nil } }),
                presenting: confirmRevoke) { row in
             Button("Revoke", role: .destructive) { Task { await access.revoke(number: row.number) } }
             Button("Cancel", role: .cancel) {}
@@ -123,13 +123,13 @@ struct GrantsView: View {
                         .tint(BrahmaTheme.accent)
                         .controlSize(.small)
                         .labelsHidden()
-                        .accessibilityLabel(Text(verbatim: row.title))
+                        .accessibilityLabel(shown: row.shownTitle)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: BrahmaTheme.spaceS) {
-                                Text(verbatim: row.title).font(BrahmaTheme.bodyStrong).foregroundStyle(BrahmaTheme.text0)
-                                Text(verbatim: row.preset.rawValue).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                                Text(shown: row.shownTitle).font(BrahmaTheme.bodyStrong).foregroundStyle(BrahmaTheme.text0)
+                                Text(shown: row.shownPresetCode).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                             }
-                            Text(verbatim: row.detail).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
+                            Text(shown: row.shownDetail).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }

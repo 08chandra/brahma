@@ -20,7 +20,7 @@ struct ResourcesView: View {
         Panel(title: "Resources", padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceXS) {
                 if drops?.showsAdvisory == true {
-                    WarningChip(label: "Advisory").help(ResourceDropModel.shownAdvisoryText)
+                    WarningChip(label: "Advisory").help(shown: ResourceDropModel.shownAdvisoryText)
                 }
                 MonoChip(text: Shown.engine("\(rows.filter { !$0.isPurged && !$0.isChild }.count)"), color: BrahmaTheme.text0)
             }
@@ -134,7 +134,7 @@ struct ResourcesView: View {
         } else {
             StatusChip(label: row.isExternal ? Shown.engine("External") : .engine("From you"),
                        color: row.isExternal ? BrahmaTheme.warning : BrahmaTheme.success)
-                .help(row.trustTooltip)
+                .help(shown: row.trustTooltip)
         }
     }
 

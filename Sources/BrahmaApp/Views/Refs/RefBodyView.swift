@@ -37,7 +37,7 @@ struct RefBodyView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if let footer = refBody.footer, !footer.isEmpty {
                 Hairline()
-                RefFooterView(footer: footer) { id in Task { await model.openInChat(messageId: id) } }
+                RefFooterView(footer: footer, gate: model.companyGate) { id in Task { await model.openInChat(messageId: id) } }
             }
         }
         .background(BrahmaTheme.bg0)
@@ -50,7 +50,7 @@ struct RefBodyView: View {
                 .refContextMenu(model: model, ref: opened?.ref, title: refBody.header.title)
         case .diff(let diff, let live, let updated):
             // The header carries the model's chips (UNCOMMITTED, LIVE, TAINTED…); the diff draws none of its own.
-            DiffView(diff: diff, updatedText: live ? updated : nil)
+            DiffView(diff: diff, gate: model.companyGate, updatedText: live ? updated : nil)
         case .changes(let key, let compare):
             LiveDiffBody(model: model, key: key, compare: compare, shownAt: opened?.ref.params["at"])
         case .file(let file, let provenance):
@@ -78,13 +78,13 @@ struct RefBodyView: View {
             AgentNowView(model: model, now: now)
         case .fact(let answer):
             ScrollView {
-                FactCardView(answer: answer, timeZone: model.ownerTimeZone) { ref in RefActions.openInPreview(model: model, ref: ref) }
+                FactCardView(answer: answer, gate: model.companyGate, timeZone: model.ownerTimeZone) { ref in RefActions.openInPreview(model: model, ref: ref) }
                     .padding(BrahmaTheme.spaceS)
             }
         case .answer(_, let claims, let refs, let refNotes, let verified, let by, let concierge, let refLabels):
             ScrollView {
                 // Ruling C7a-1: "Concierge" only from the model's flag, never from a name.
-                AnswerClaimsView(claims: claims, refs: refs, refNotes: refNotes, refLabels: refLabels, verified: verified,
+                AnswerClaimsView(claims: claims, gate: model.companyGate, refs: refs, refNotes: refNotes, refLabels: refLabels, verified: verified,
                                  by: RefBodies.authorLabel(by: by, concierge: concierge)) { ref in
                     Task { await model.openRef(ref, origin: opened?.origin ?? .owner) }
                 }
@@ -125,12 +125,12 @@ struct RefHeaderView: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
                 if let opened { MonoChip(text: opened.kindChip, color: BrahmaTheme.accent, fill: BrahmaTheme.accent.opacity(0.15)) }
-                Text(verbatim: header.title)
+                Text(shown: model.companyGate.line(header.title, max: 4000))
                     .font(BrahmaTheme.bodyStrong)
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(Text(verbatim: header.title))
+                    .help(shown: model.companyGate.line(header.title, max: 4000))
                 Spacer(minLength: BrahmaTheme.spaceS)
                 actions
             }
@@ -194,7 +194,7 @@ struct RefHeaderView: View {
         }
     }
 
-    private func iconButton(_ symbol: String, _ help: String, tint: Color = BrahmaTheme.text1, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, _ help: StaticString, tint: Color = BrahmaTheme.text1, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .semibold))
@@ -205,8 +205,8 @@ struct RefHeaderView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(Text(verbatim: help))
+        .help(shown: Shown.engine(help))
+        .accessibilityLabel(shown: Shown.engine(help))
     }
 }
 
@@ -394,7 +394,7 @@ private struct KBRefBody: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                     .help("Revisions, newest first, with what each changed")
-                    .accessibilityLabel(Text("Revision"))
+                    .accessibilityLabel("Revision")
                 }
                 if picked != nil {
                     StatusChip(label: "Old revision · current \(revision)", color: BrahmaTheme.text1).fixedSize()
@@ -443,7 +443,7 @@ private struct PreviewRefBody: View {
     var body: some View {
         switch model.previewBody(forTab: PreviewTabID.surface(surfaceId)) {
         case .web(let url, let origin, _):
-            WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: builtBy,
+            WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: model.companyGate.line(builtBy, max: 200),
                            reloadKey: model.snapshot.preview.states[surfaceId]?.commit ?? "")
         case .status(let title, let detail, _):
             MonoEmptyState(title, detail: detail)
@@ -497,6 +497,8 @@ private struct ReleaseRefBody: View {
 /// the model's gated strings; a message line's MESSAGE chip opens it in chat (an engine id, never a link).
 struct RefFooterView: View {
     let footer: RefFooter
+    /// Plan G12a: the company's gate (the footer's lines are gated final strings, drawn as `Shown`).
+    let gate: DisplayGate
     let open: (String) -> Void
     @State private var expanded = false
 
@@ -516,7 +518,7 @@ struct RefFooterView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(expanded ? "Hide who shared, mentioned and read this" : "Show who shared, mentioned and read this")
+            .help(shown: expanded ? .engine("Hide who shared, mentioned and read this") : .engine("Show who shared, mentioned and read this"))
             if expanded {
                 ScrollView {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
@@ -533,25 +535,25 @@ struct RefFooterView: View {
         }
         .background(BrahmaTheme.bg2)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Shared, mentioned and read by"))
+        .accessibilityLabel("Shared, mentioned and read by")
     }
 
-    private func count(_ title: String, _ n: Int) -> some View {
+    private func count(_ title: StaticString, _ n: Int) -> some View {
         HStack(spacing: BrahmaTheme.spaceXS) {
             CapsLabel(title)
-            MonoChip(text: "\(n)", color: n > 0 ? BrahmaTheme.text1 : BrahmaTheme.text2, fill: BrahmaTheme.bg3)
+            MonoChip(text: Shown.engine("\(n)"), color: n > 0 ? BrahmaTheme.text1 : BrahmaTheme.text2, fill: BrahmaTheme.bg3)
         }
     }
 
-    @ViewBuilder private func section(_ title: String, _ lines: [RefFooterLine]) -> some View {
+    @ViewBuilder private func section(_ title: StaticString, _ lines: [RefFooterLine]) -> some View {
         if !lines.isEmpty {
             CapsLabel(title).padding(.top, 2)
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(spacing: BrahmaTheme.spaceXS) {
-                    Text(verbatim: line.text).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.middle)
-                        .help(Text(verbatim: line.text))
+                    Text(shown: gate.line(line.text, max: 1000)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text1).lineLimit(1).truncationMode(.middle)
+                        .help(shown: gate.line(line.text, max: 1000))
                     Spacer(minLength: BrahmaTheme.spaceXS)
-                    if let id = line.messageId { RefLinkChip(label: "MESSAGE") { open(id) } }
+                    if let id = line.messageId { RefLinkChip(label: .engine("MESSAGE")) { open(id) } }
                 }
             }
         }

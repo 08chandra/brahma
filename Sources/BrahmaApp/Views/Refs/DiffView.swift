@@ -14,6 +14,8 @@ import BrahmaAppModel
 /// highlighter with hidden characters as `warning` markers; nothing in the diff text is clickable.
 struct DiffView: View {
     let diff: DiffModel
+    /// Plan G12a: the company's gate (paths and texts are the model's gated final strings, drawn as `Shown`).
+    let gate: DisplayGate
     /// The model's chips for this diff, drawn as they are (none when the ref header carries them).
     var chips: [RefChip] = []
     /// When the shown snapshot was computed (`updated <n> s ago`, ticking); else `updatedText` as given.
@@ -32,7 +34,7 @@ struct DiffView: View {
                 HStack(spacing: 0) {
                     fileList.frame(width: 170)
                     Hairline(axis: .vertical)
-                    DiffPane(diff: diff, jump: $jump)
+                    DiffPane(diff: diff, gate: gate, jump: $jump)
                 }
             }
         }
@@ -86,7 +88,7 @@ struct DiffView: View {
                     .buttonStyle(.plain)
                     .tableRow(index: i, height: 38)
                     // Fix round 1 (M-2): one gated string as the model made it, never two joined after the gate.
-                    .help(Text(verbatim: file.displayPath))
+                    .help(shown: gate.line(file.displayPath, max: 4000))
                 }
             }
         }

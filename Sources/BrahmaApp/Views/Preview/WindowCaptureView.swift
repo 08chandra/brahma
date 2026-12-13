@@ -62,7 +62,7 @@ struct WindowCaptureView: View {
                             .aspectRatio(contentMode: .fit)
                             .padding(BrahmaTheme.spaceS)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .accessibilityLabel(Text("App window"))
+                            .accessibilityLabel("App window")
                         Hairline()
                         HStack(spacing: BrahmaTheme.spaceS) {
                             MonoChip(text: "\(frame.image.width) × \(frame.image.height)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)

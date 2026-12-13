@@ -223,6 +223,11 @@ public enum DiffRowItem: Hashable, Sendable {
 
     /// The fold's label.
     public static func foldText(_ count: Int) -> String { "\u{22EF} \(count) unchanged \(count == 1 ? "line" : "lines")" }
+    /// Plan G12a: the fold line and its accessibility label as engine text.
+    public static func shownFoldText(_ count: Int) -> Shown { count == 1 ? .engine("\u{22EF} 1 unchanged line") : .engine("\u{22EF} \(count) unchanged lines") }
+    public static func shownExpandLabel(_ count: Int) -> Shown {
+        count == 1 ? .engine("Expand \u{22EF} 1 unchanged line") : .engine("Expand \u{22EF} \(count) unchanged lines")
+    }
 }
 
 /// The first line of a run of changes: where ⌥↓ / ⌥↑ stop. `line` indexes the hunk's lines.

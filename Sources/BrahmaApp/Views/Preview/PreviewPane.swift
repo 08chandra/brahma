@@ -48,7 +48,7 @@ struct PreviewPane<Accessory: View>: View {
                     Button { model.selectPreviewTab(tab.id) } label: {
                         HStack(spacing: 5) {
                             Circle().fill(Self.toneColor(tab.tone)).frame(width: 6, height: 6)
-                            Text(verbatim: tab.title).font(BrahmaTheme.monoTiny)
+                            Text(shown: model.companyGate.line(tab.title, max: 400)).font(BrahmaTheme.monoTiny)
                         }
                         .foregroundStyle(isSelected ? BrahmaTheme.text0 : BrahmaTheme.text1)
                         .padding(.horizontal, 6)
@@ -60,8 +60,8 @@ struct PreviewPane<Accessory: View>: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(Text(verbatim: "\(tab.title) · \(tab.statusTitle)"))
-                    .accessibilityLabel(Text(verbatim: "\(tab.title), \(tab.statusTitle)"))
+                    .help(shown: model.companyGate.line("\(tab.title) · \(tab.statusTitle)", max: 400))
+                    .accessibilityLabel(shown: model.companyGate.line("\(tab.title), \(tab.statusTitle)", max: 400))
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     // Plan C C7a: only the OPENED tab closes (history keeps it for Back).
                     if tab.closable {
@@ -71,7 +71,7 @@ struct PreviewPane<Accessory: View>: View {
                         }
                         .buttonStyle(.plain)
                         .help("Close")
-                        .accessibilityLabel(Text("Close the opened ref"))
+                        .accessibilityLabel("Close the opened ref")
                     }
                 }
             }
@@ -168,7 +168,7 @@ private struct PreviewBodyView: View {
                     .brahmaField()
                     .frame(minWidth: compact ? 56 : 80, maxWidth: 220)
                     .onSubmit { path = pathDraft }
-                    .accessibilityLabel(Text("Preview path"))
+                    .accessibilityLabel("Preview path")
                 viewportMenu(compact: compact)
             }
             if case .simulator(let udid) = body_ {
@@ -299,7 +299,7 @@ private struct PreviewBodyView: View {
         default:
             // `.web`, and the cases Collab adds to the open enum (L-1).
             if case .web(let url, let origin, let builtBy) = body_ {
-                WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: builtBy, reloadKey: reloadKey)
+                WebPreviewView(url: url, origin: origin, path: path, viewport: viewport, builtBy: model.companyGate.line(builtBy, max: 200), reloadKey: reloadKey)
             } else {
                 MonoEmptyState("UNSUPPORTED PREVIEW")
             }

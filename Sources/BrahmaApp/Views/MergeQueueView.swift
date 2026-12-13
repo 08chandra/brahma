@@ -48,7 +48,7 @@ struct MergeQueueView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: 520, alignment: .leading)
-                    .help(header.mainCheck)
+                    .help(shown: header.mainCheck)
                 StatusChip(label: health.title, color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
                 Spacer(minLength: 0)
             }
@@ -56,7 +56,7 @@ struct MergeQueueView: View {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     if let held = header.held {
                         StatusChip(label: held, color: BrahmaTheme.warning)
-                            .help(held)
+                            .help(shown: held)
                         Button("Resume") { Task { await model.resumeMergeQueue() } }
                             .buttonStyle(.brahmaPrimary)
                             .help("Release the hold; a root-behind hold lifts only once the root checkout is on main")
@@ -71,7 +71,7 @@ struct MergeQueueView: View {
         .padding(BrahmaTheme.panelPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(header.detail)
+        .accessibilityLabel(shown: header.detail)
     }
 
     // MARK: Table
@@ -141,7 +141,7 @@ struct MergeQueueView: View {
                         }
                         .tableRow(index: index)
                         .accessibilityElement(children: .combine)
-                        .accessibilityLabel(row.accessibility)
+                        .accessibilityLabel(shown: row.accessibility)
                     }
                 }
             }
@@ -158,7 +158,7 @@ struct MergeQueueView: View {
         case .detail:
             GatedText(row.detail).font(BrahmaTheme.monoSmall).foregroundStyle(detailColor(row)).lineLimit(1)
                 .truncationMode(.tail)
-                .help(row.detail)
+                .help(shown: row.detail)
         case .commit: GatedText(row.commit).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
         case .queued: GatedText(row.when).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
         case .retry:

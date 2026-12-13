@@ -112,14 +112,14 @@ private struct ModelControl: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(value.shownTitle)
+                .accessibilityLabel(shown: value.shownTitle)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: BrahmaTheme.radius))
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.lineStrong, lineWidth: 1))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Model"))
+        .accessibilityLabel("Model")
     }
 }
 

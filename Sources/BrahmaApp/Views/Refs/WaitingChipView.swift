@@ -21,7 +21,7 @@ struct WaitingChipView: View {
             }
             .buttonStyle(.plain)
             .help("Cancel this request")
-            .accessibilityLabel(Text("Cancel this request"))
+            .accessibilityLabel("Cancel this request")
         }
         .padding(.horizontal, 6)
         .frame(minHeight: 18)

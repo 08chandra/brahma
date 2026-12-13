@@ -21,8 +21,8 @@ struct BackendPreviewView: View {
                 }
                 .buttonStyle(showsAPI ? .brahmaPrimary : .brahma)
                 .fixedSize()
-                .help(showsAPI ? "Hide the API operations" : "Show the API operations")
-                .accessibilityLabel(Text(verbatim: showsAPI ? "Hide API operations" : "Show API operations"))
+                .help(shown: showsAPI ? .engine("Hide the API operations") : .engine("Show the API operations"))
+                .accessibilityLabel(shown: showsAPI ? .engine("Hide API operations") : .engine("Show API operations"))
             }
             smokeTable
             if showsAPI {

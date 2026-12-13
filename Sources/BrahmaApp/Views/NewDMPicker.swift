@@ -31,7 +31,7 @@ struct NewDMPicker: View {
                 }
                 .buttonStyle(.plain)
                 .tableRow(index: index, selected: false)
-                .accessibilityLabel(gate.line("@\(agent.name) — \(agent.role)", max: 400))
+                .accessibilityLabel(shown: gate.line("@\(agent.name) — \(agent.role)", max: 400))
             }
         }
         .frame(minWidth: 240)

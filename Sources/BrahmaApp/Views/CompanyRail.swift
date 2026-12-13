@@ -16,9 +16,9 @@ struct CompanyRail: View {
                                  running: summary.company.status == .running,
                                  badge: summary.badge)
                             .onTapGesture { Task { await model.selectCompany(summary.id) } }
-                            .help(name)
+                            .help(shown: name)
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(name)
+                            .accessibilityLabel(shown: name)
                             .accessibilityAddTraits(summary.id == model.selectedCompanyId ? [.isButton, .isSelected] : .isButton)
                             .contextMenu {
                                 let running = summary.company.status == .running

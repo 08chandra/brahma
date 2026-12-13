@@ -67,7 +67,7 @@ private struct QuickLookThumbnailView: View {
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .padding(BrahmaTheme.spaceS)
-                    .accessibilityLabel(Text(verbatim: url.lastPathComponent))
+                    .accessibilityLabel("File preview")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

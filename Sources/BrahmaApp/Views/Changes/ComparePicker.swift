@@ -86,6 +86,6 @@ struct ComparePicker: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(caption == "FROM" ? "Compare from this revision" : "Compare to this revision")
+        .help(shown: caption == "FROM" ? .engine("Compare from this revision") : .engine("Compare to this revision"))
     }
 }

@@ -59,7 +59,7 @@ private struct Shell: View {
         .showPaletteHost(model: model)
         .refActionHost(model: model)
         // Plan G9: the company's name through its observed gate.
-        .navigationTitle(model.shownCompanyName)
+        .navigationTitle(shown: model.shownCompanyName)
         .sheet(item: $model.presentedSheet) { sheet in
             Group {
                 switch sheet {

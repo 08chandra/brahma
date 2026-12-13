@@ -117,12 +117,12 @@ struct ShowFilterChips: View {
         FlowLayout(spacing: BrahmaTheme.spaceXS) {
             ForEach(model.showBar.filterChips, id: \.self) { chip in
                 HStack(spacing: 4) {
-                    Text(verbatim: chip).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text0)
+                    Text(shown: model.companyGate.line(chip, max: 400)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text0)
                     Button { Task { await model.showBar.removeFilterChip(chip) } } label: {
                         Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: "Remove " + chip))
+                    .accessibilityLabel("Remove ", shown: model.companyGate.line(chip, max: 400))
                 }
                 .padding(.horizontal, 6)
                 .frame(minHeight: 18)
@@ -174,7 +174,7 @@ struct ShowResultsList: View {
                 .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                 .background(BrahmaTheme.bg3)
         case .answer(let answer):
-            FactCardView(answer: answer, timeZone: model.ownerTimeZone, compact: true) { ref in
+            FactCardView(answer: answer, gate: model.companyGate, timeZone: model.ownerTimeZone, compact: true) { ref in
                 bar.close()
                 RefActions.openInPreview(model: model, ref: ref)
             }
@@ -188,7 +188,7 @@ struct ShowResultsList: View {
                 .buttonStyle(.plain)
                 .tableRow(index: i, selected: selected, height: BrahmaTheme.denseRowHeight)
                 .opacity(hit.inlineOnly ? 0.6 : 1)
-                .help(Text(verbatim: hit.snippet ?? hit.subtitle))
+                .help(shown: model.companyGate.line(hit.snippet ?? hit.subtitle, max: 1000))
         case .seeAll(let n):
             Button { choose(i) } label: {
                 Text(verbatim: "See all \(n) message results").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
@@ -286,7 +286,7 @@ struct OpenedStrip: View {
         }
     }
 
-    private func navButton(_ symbol: String, _ help: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func navButton(_ symbol: String, _ help: StaticString, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 9, weight: .bold))
@@ -298,7 +298,7 @@ struct OpenedStrip: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .help(help)
-        .accessibilityLabel(Text(verbatim: help))
+        .help(shown: Shown.engine(help))
+        .accessibilityLabel(shown: Shown.engine(help))
     }
 }

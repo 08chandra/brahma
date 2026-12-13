@@ -27,7 +27,7 @@ struct SimulatorFramesView: View {
                         .aspectRatio(contentMode: .fit)
                         .padding(BrahmaTheme.spaceS)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel(Text("Simulator screen"))
+                        .accessibilityLabel("Simulator screen")
                     Hairline()
                     HStack(spacing: BrahmaTheme.spaceS) {
                         MonoChip(text: "\(frame.width) × \(frame.height)", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)

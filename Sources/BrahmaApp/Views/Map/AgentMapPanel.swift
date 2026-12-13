@@ -229,7 +229,7 @@ private struct MapChipsOverlay: View {
                         }
                         .buttonStyle(.plain)
                         .help("Stop following")
-                        .accessibilityLabel(Text("Stop following"))
+                        .accessibilityLabel("Stop following")
                     }
                 }
                 .padding(.horizontal, 5)

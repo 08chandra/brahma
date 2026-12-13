@@ -28,7 +28,7 @@ struct ModelPreviewView: View {
                     ModelSceneView(mesh: mesh)
                         .id(url)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel(Text(verbatim: url.lastPathComponent))
+                        .accessibilityLabel("3D model preview")
                     Hairline()
                     HStack(spacing: BrahmaTheme.spaceS) {
                         MonoChip(text: "\(mesh.positions.count / 3) VERTICES", color: BrahmaTheme.text2, fill: BrahmaTheme.bg3)

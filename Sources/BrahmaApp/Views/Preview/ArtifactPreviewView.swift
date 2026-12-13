@@ -145,7 +145,7 @@ struct ArtifactPreviewView: View {
                 .buttonStyle(.brahma)
                 .fixedSize()
                 .disabled(revealRefusal != nil || revealing)
-                .help(revealRefusal ?? .engine("Reveal a vetted copy in Finder"))
+                .help(shown: revealRefusal ?? .engine("Reveal a vetted copy in Finder"))
                 .task(id: url) {
                     let gate = model.displayGate(for: artifact.companyId)
                     revealRefusal = OpenInHandoff.vet(url, kinds: nil).map { gate.line(OpenInHandoff.message($0), max: 400) }
@@ -162,15 +162,15 @@ struct ArtifactPreviewView: View {
         if !compact {
             StatusChip(label: on ? ArtifactScripts.onChip : ArtifactScripts.offChip, color: on ? BrahmaTheme.warning : BrahmaTheme.text2)
         }
-        let title = on ? ArtifactScripts.disableTitle : ArtifactScripts.enableTitle
+        let title = on ? ArtifactScripts.shownDisableTitle : ArtifactScripts.shownEnableTitle
         Button { model.setArtifactScripts(!on, artifact: artifact) } label: {
             Label(title, systemImage: on ? "curlybraces.square.fill" : "curlybraces.square")
                 .labelStyle(compact ? AnyLabelStyle.iconOnly : .titleAndIcon)
         }
         .buttonStyle(.brahma)
         .fixedSize()
-        .help(on ? title : ArtifactScripts.warning)
-        .accessibilityLabel(Text(verbatim: title))
+        .help(shown: on ? title : ArtifactScripts.shownWarning)
+        .accessibilityLabel(shown: title)
     }
 
     /// G6–G9 fix round 1: the reveal goes through the hand-off check (`AppModel.handoffCheck`, any artifact kind): the copy is
@@ -228,7 +228,7 @@ struct ArtifactPreviewView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(Text(verbatim: "\(artifact.ref) · \(artifact.title)"))
-        .accessibilityLabel(Text(verbatim: "Artifact \(artifact.ref), \(artifact.title)"))
+        .help(shown: model.companyGate.line("\(artifact.ref) · \(artifact.title)", max: 400))
+        .accessibilityLabel(shown: model.companyGate.line("Artifact \(artifact.ref), \(artifact.title)", max: 400))
     }
 }

@@ -69,7 +69,7 @@ struct HostingPanel: View {
                 .font(BrahmaTheme.mono)
                 .brahmaField()
                 .frame(maxWidth: 420)
-                .help(help)
+                .help(shown: help)
         }
     }
 

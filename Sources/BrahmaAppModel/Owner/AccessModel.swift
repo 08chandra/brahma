@@ -134,6 +134,25 @@ public struct PresetRow: Equatable, Identifiable, Sendable {
     public var title: String
     public var detail: String
     public var id: String { preset.rawValue }
+    /// Plan G12a: the preset's engine title and detail as drawn.
+    public var shownTitle: Shown {
+        switch preset {
+        case .readOnlyWebForEngineers: .engine("Read-only web for engineers")
+        case .autoModeLowRisk: .engine("Auto mode: low-risk web")
+        }
+    }
+    public var shownPresetCode: Shown {
+        switch preset {
+        case .readOnlyWebForEngineers: .engine("readonly-web-engineers")
+        case .autoModeLowRisk: .engine("auto-low-risk")
+        }
+    }
+    public var shownDetail: Shown {
+        switch preset {
+        case .readOnlyWebForEngineers: .engine("Engineers, QA, devops, security and architects may read well-known documentation sites (exact hosts, for the role, always).")
+        case .autoModeLowRisk: .engine("Under the Auto autonomy preset, a low-risk web read is approved for the requester for the sprint.")
+        }
+    }
 }
 
 /// Inbox › Grants and the access cards: the open access asks of the selected company, the ledger, and the presets. Every

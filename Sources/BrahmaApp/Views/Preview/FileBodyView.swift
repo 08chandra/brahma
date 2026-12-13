@@ -75,7 +75,7 @@ struct FileBodyView: View {
                 // only once WebRTC is verified off.
                 let web = ArtifactWebView(entry: file.url, root: file.root, kind: file.kind, javaScript: scripts && file.kind != .image)
                 if isAgentMade {
-                    AgentBuiltFrame(label: builtBy) { web }
+                    AgentBuiltFrame(label: gate.line(builtBy, max: 200)) { web }
                 } else {
                     web.overlay(Rectangle().strokeBorder(BrahmaTheme.line, lineWidth: 1))
                 }

@@ -52,7 +52,7 @@ struct ReleasesView: View {
                     Button("Run Smoke") { Task { await model.runMainSmoke() } }
                         .buttonStyle(.brahma)
                         .disabled(model.snapshot.releases.smokeCheck == nil || health.tone == .busy)
-                        .help(model.snapshot.releases.smokeCheck == nil ? "No smoke check is set for this company" : "Run the smoke check on main now")
+                        .help(shown: model.snapshot.releases.smokeCheck == nil ? .engine("No smoke check is set for this company") : .engine("Run the smoke check on main now"))
                     Spacer(minLength: 0)
                 }
                 // Task 13: the milestone chips — `GOAL 0:00 · PRD +0:52 · … · LIVE +3:10` and the totals (engine-written text).
@@ -63,7 +63,7 @@ struct ReleasesView: View {
                             ForEach(Array(chips.enumerated()), id: \.offset) { index, chip in
                                 if index > 0 { Text(verbatim: "·").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2) }
                                 MonoChip(text: chip.title, color: Self.toneColor(chip.tone), fill: BrahmaTheme.bg4)
-                                    .accessibilityLabel(chip.title)
+                                    .accessibilityLabel(shown: chip.title)
                             }
                         }
                     }
@@ -211,7 +211,7 @@ struct ReleaseInspector: View {
                                         NSWorkspace.shared.open(url)
                                     }
                                 }
-                            }.buttonStyle(.brahma).help(full)
+                            }.buttonStyle(.brahma).help(shown: full)
                             GatedText(full).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         }
@@ -228,7 +228,7 @@ struct ReleaseInspector: View {
             }
         }
         // `version` is "release <version>", so the title reads "Roll back release <version>?".
-        .alert(rollbackTarget.map { Text(shown: $0.rollbackAlertTitle) } ?? Text("Roll back release?"),
+        .alert(Text(shown: rollbackTarget.map { $0.rollbackAlertTitle } ?? .engine("Roll back release?")),
                isPresented: Binding(get: { rollbackTarget != nil }, set: { if !$0 { rollbackTarget = nil } }), presenting: rollbackTarget) { row in
             Button("Roll Back", role: .destructive) { Task { await model.rollback(releaseRef: row.releaseRef) } }
             Button("Cancel", role: .cancel) { rollbackTarget = nil }

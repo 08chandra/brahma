@@ -30,13 +30,13 @@ struct ReplayView: View {
                 Button { Task { await replay.stepDay(by: -1) } } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(.brahma)
                     .help("Previous day")
-                    .accessibilityLabel(Text("Previous day"))
+                    .accessibilityLabel("Previous day")
                 GatedText(day).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
                 Button { Task { await replay.stepDay(by: 1) } } label: { Image(systemName: "chevron.right") }
                     .buttonStyle(.brahma)
                     .disabled(!replay.canStepForward)
                     .help("Next day")
-                    .accessibilityLabel(Text("Next day"))
+                    .accessibilityLabel("Next day")
             } else {
                 CapsLabel("Whole history", color: BrahmaTheme.text1)
             }
@@ -46,7 +46,7 @@ struct ReplayView: View {
             Button { Task { await replay.load() } } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.brahma)
                 .help("Reload")
-                .accessibilityLabel(Text("Reload"))
+                .accessibilityLabel("Reload")
         }
         .padding(.horizontal, BrahmaTheme.spaceS)
         .frame(height: BrahmaTheme.panelHeaderHeight + 4)
@@ -120,7 +120,7 @@ private struct ReplayRow: View {
                 .font(.system(size: 10))
                 .foregroundStyle(Self.color(entry.kind))
                 .frame(width: 14)
-                .help(entry.label)
+                .help(shown: entry.label)
             GatedText(entry.actor).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
             GatedText(entry.text)
                 .font(BrahmaTheme.body)
@@ -187,7 +187,7 @@ private struct TranscriptPane: View {
                             .frame(width: 18, height: 18).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Close transcript"))
+                    .accessibilityLabel("Close transcript")
                 }
             }
             if let notice {

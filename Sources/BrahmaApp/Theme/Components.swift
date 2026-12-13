@@ -252,7 +252,7 @@ struct CountChips: View {
             item(counts.sleeping, .sleeping)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: counts.line))
+        .accessibilityLabel(shown: counts.shownLine)
     }
 
     private func item(_ n: Int, _ state: AgentState) -> some View {

@@ -101,7 +101,7 @@ struct BacklogView: View {
                     Color.clear.frame(width: 10)
                 } else {
                     Image(systemName: "flag.fill").font(.system(size: 9)).foregroundStyle(BrahmaTheme.warning)
-                        .help(row.reviewFlagsHelp)
+                        .help(shown: row.reviewFlagsHelp)
                 }
                 GatedText(row.key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
             }
@@ -165,7 +165,7 @@ private struct ItemInspector: View {
                         .frame(width: 18, height: 18).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text("Close inspector"))
+                .accessibilityLabel("Close inspector")
             }
             if model.isReplaying(itemId: item.id), let replay = model.replay {
                 ReplayView(replay: replay)

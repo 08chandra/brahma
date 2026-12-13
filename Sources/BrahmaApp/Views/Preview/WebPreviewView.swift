@@ -15,7 +15,8 @@ struct WebPreviewView: View {
     let origin: URL
     var path = "/"
     var viewport: PreviewViewport = .desktop
-    let builtBy: String
+    /// Plan G12a: the builder as the company's gate drew it.
+    let builtBy: Shown
     /// Anything that must reload the page when it changes (the surface's commit, the live release ref).
     var reloadKey = ""
     @State private var blockedHost: String?

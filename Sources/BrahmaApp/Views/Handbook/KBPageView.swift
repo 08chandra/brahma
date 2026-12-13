@@ -91,7 +91,7 @@ struct KBPageView: View {
                 if let restricted { HandbookChip(label: restricted) }
                 if view.tainted {
                     HandbookChip(label: "TAINTED")
-                        .help(handbook.shownTaintReason ?? .engine("written by a session that read outside content"))
+                        .help(shown: handbook.shownTaintReason ?? .engine("written by a session that read outside content"))
                     GatedText(handbook.shownTaintReason ?? .engine("outside content"))
                         .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning).lineLimit(1)
                 }

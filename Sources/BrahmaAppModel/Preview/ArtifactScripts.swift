@@ -11,6 +11,10 @@ public enum ArtifactScripts {
     public static let enableTitle = "Enable scripts for this artifact"
     /// The header button that turns them off again.
     public static let disableTitle = "Turn scripts off"
+    /// Plan G12a: the same texts as engine `Shown` (pinned equal by `ShownRowsTests.artifactScriptTextsMatch`).
+    public static let shownEnableTitle: Shown = .engine("Enable scripts for this artifact")
+    public static let shownDisableTitle: Shown = .engine("Turn scripts off")
+    public static let shownWarning: Shown = .engine("This page was built by an agent or came from outside. Its scripts run inside the app with network loads blocked and WebRTC off. Turn them on only if you need the page to be interactive.")
     public static let offChip = "SCRIPTS OFF"
     public static let onChip = "SCRIPTS ON"
     /// The enable button's help: engine-written, what turning scripts on means.

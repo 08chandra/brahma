@@ -84,7 +84,7 @@ struct UsageMeter: View {
         .lineLimit(1)
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel(shown: accessibilityText)
     }
 
     private var separator: some View { Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2) }

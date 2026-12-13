@@ -30,11 +30,22 @@ extension Text {
     }
 }
 
+/// Plan G12a: the `Shown` modifiers take a `shown:` label, so the display lint can tell a gated argument from a raw one
+/// (`.help(shown: row.titleShown)` against `.help(row.title)`); the unlabelled forms take only a literal (SwiftUI's own).
 extension View {
-    func help(_ shown: Shown) -> some View { help(Text(verbatim: shown.text)) }
-    func accessibilityLabel(_ shown: Shown) -> some View { accessibilityLabel(Text(verbatim: shown.text)) }
-    func accessibilityValue(_ shown: Shown) -> some View { accessibilityValue(Text(verbatim: shown.text)) }
-    func navigationTitle(_ shown: Shown) -> some View { navigationTitle(Text(verbatim: shown.text)) }
+    func help(shown: Shown) -> some View { help(Text(verbatim: shown.text)) }
+    func accessibilityLabel(shown: Shown) -> some View { accessibilityLabel(Text(verbatim: shown.text)) }
+    func accessibilityValue(shown: Shown) -> some View { accessibilityValue(Text(verbatim: shown.text)) }
+    func navigationTitle(shown: Shown) -> some View { navigationTitle(Text(verbatim: shown.text)) }
+    /// An engine prefix and a gated text (`"Open " + label`): the prefix is an engine literal, the rest as the gate drew it.
+    func accessibilityLabel(_ prefix: StaticString, shown: Shown) -> some View {
+        accessibilityLabel(Text(verbatim: prefix.description) + Text(verbatim: shown.text))
+    }
+    /// A theme component's text (an engine literal or a `Shown`).
+    func accessibilityLabel(shown theme: ThemeText) -> some View { accessibilityLabel(theme.text()) }
+    func accessibilityLabel(_ prefix: StaticString, shown theme: ThemeText) -> some View {
+        accessibilityLabel(Text(verbatim: prefix.description) + theme.text())
+    }
 }
 
 extension Button where Label == Text {
@@ -96,4 +107,9 @@ enum ThemeText: Hashable {
     func text(uppercased: Bool = false) -> Text {
         isWithheld ? Text(verbatim: string(uppercased: uppercased)).italic() : Text(verbatim: string(uppercased: uppercased))
     }
+}
+
+extension AppModel {
+    /// Plan G12a: the selected company's observed gate, the one a view draws the company's text through.
+    var companyGate: DisplayGate { displayGate(for: selectedCompanyId) }
 }

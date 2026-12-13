@@ -47,7 +47,7 @@ struct Sidebar: View {
                     }
                     .buttonStyle(.plain)
                     .help("New direct message")
-                    .accessibilityLabel(Text("New direct message"))
+                    .accessibilityLabel("New direct message")
                     .popover(isPresented: $newDMShown) { NewDMPicker(model: model, isPresented: $newDMShown) }
                 }
                 ForEach(sections.directMessages) { row in
@@ -62,7 +62,7 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
                     .onTapGesture { withAnimation(BrahmaTheme.medium) { conversationsExpanded.toggle() } }
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityValue(Text(conversationsExpanded ? "Expanded" : "Collapsed"))
+                    .accessibilityValue(shown: conversationsExpanded ? .engine("Expanded") : .engine("Collapsed"))
                     if conversationsExpanded {
                         ForEach(sections.agentConversations) { row in
                             SidebarRowView(row: row, showCount: false, model: model)
@@ -186,6 +186,6 @@ private struct SidebarRowView: View {
                 MonoChip(text: row.unread > 99 ? "99+" : "\(row.unread)", color: .white, fill: BrahmaTheme.accent)
             }
         }
-        .accessibilityLabel(row.label)
+        .accessibilityLabel(shown: row.label)
     }
 }

@@ -69,7 +69,7 @@ struct ColumnHeader: View {
         if let action {
             Button(action: action) { label }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: "Sort by ") + title.text())
+                .accessibilityLabel("Sort by ", shown: title)
         } else {
             label
         }
@@ -126,7 +126,7 @@ struct Segmented<Value: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(title.text())
+                .accessibilityLabel(shown: title)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
         }
@@ -134,8 +134,8 @@ struct Segmented<Value: Hashable>: View {
         .clipShape(RoundedRectangle(cornerRadius: BrahmaTheme.radius))
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.lineStrong, lineWidth: 1))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
-        .help(label)
+        .accessibilityLabel(shown: label)
+        .help(shown: label)
     }
 }
 

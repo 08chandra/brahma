@@ -45,7 +45,7 @@ struct MapHeader: View {
                 .onSubmit(submitSearch)
                 .onExitCommand { clearSearch() }
                 .onChange(of: query) { _, q in controller.search(q) }
-                .accessibilityLabel(Text("Find agent"))
+                .accessibilityLabel("Find agent")
 
             followMenu
 
@@ -55,7 +55,7 @@ struct MapHeader: View {
                 }
             }
 
-            iconButton("arrow.up.left.and.arrow.down.right", help: "Zoom to fit") { controller.zoomToFit() }
+            iconButton("arrow.up.left.and.arrow.down.right", help: .engine("Zoom to fit")) { controller.zoomToFit() }
 
             formerToggle
 
@@ -65,15 +65,15 @@ struct MapHeader: View {
                     .help("Add an open seat under the Board")
             }
 
-            iconButton("clock.arrow.circlepath", help: controller.isReplaying ? "Back to live" : "Replay the last hour",
+            iconButton("clock.arrow.circlepath", help: controller.isReplaying ? .engine("Back to live") : .engine("Replay the last hour"),
                        disabled: controller.isSynthetic) {
                 if controller.isReplaying { controller.exitReplay() } else { Task { await controller.enterReplay() } }
             }
 
             if !isWindow {
-                iconButton("arrow.up.forward.app", help: "Open the map in its own window", action: onPopOut)
+                iconButton("arrow.up.forward.app", help: .engine("Open the map in its own window"), action: onPopOut)
             } else if let onFullScreen {
-                iconButton("rectangle.arrowtriangle.2.outward", help: "Full screen", action: onFullScreen)
+                iconButton("rectangle.arrowtriangle.2.outward", help: .engine("Full screen"), action: onFullScreen)
             }
         }
         .task(id: ObjectIdentifier(controller)) {
@@ -120,12 +120,12 @@ struct MapHeader: View {
         }
     }
 
-    private func iconButton(_ symbol: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, help: Shown, disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).frame(width: 12) }
             .buttonStyle(.brahma)
             .disabled(disabled)
-            .help(help)
-            .accessibilityLabel(Text(help))
+            .help(shown: help)
+            .accessibilityLabel(shown: help)
     }
 
     // MARK: Actions

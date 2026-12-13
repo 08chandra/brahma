@@ -105,7 +105,7 @@ struct VideoPreviewView: View {
             }
             .buttonStyle(.plain)
             .help("Show the clip in a phone frame")
-            .accessibilityLabel(Text("Phone frame"))
+            .accessibilityLabel("Phone frame")
             .accessibilityAddTraits(framed ? .isSelected : [])
         }
         .padding(.horizontal, BrahmaTheme.spaceS)

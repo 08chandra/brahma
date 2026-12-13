@@ -125,7 +125,7 @@ struct SearchResultsView: View {
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text2)
                     .lineLimit(1).truncationMode(.middle)
-                if hit.tainted { HandbookChip(label: "TAINTED").help(gate.line(hit.taintReason ?? "outside content", max: 400)) }
+                if hit.tainted { HandbookChip(label: "TAINTED").help(shown: gate.line(hit.taintReason ?? "outside content", max: 400)) }
             }
             Text(shown: gate.show(hit.snippet.map { hit.title + " — " + $0 } ?? hit.title))
                 .font(BrahmaTheme.body)

@@ -167,11 +167,11 @@ struct ChangesDiffView: View {
             Button { model.previousChange() } label: { Image(systemName: "chevron.left") }
                 .buttonStyle(.brahma)
                 .help("Previous change (⌘↑)")
-                .accessibilityLabel(Text("Previous change"))
+                .accessibilityLabel("Previous change")
             Button { model.nextChange() } label: { Image(systemName: "chevron.right") }
                 .buttonStyle(.brahma)
                 .help("Next change (⌘↓)")
-                .accessibilityLabel(Text("Next change"))
+                .accessibilityLabel("Next change")
             Text(verbatim: model.stopIndex.map { "\($0 + 1)/\(count)" } ?? "\(count) \(count == 1 ? "CHANGE" : "CHANGES")")
                 .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).padding(.leading, 2)
         }
@@ -200,7 +200,7 @@ struct ChangesDiffView: View {
                 HStack(spacing: 0) {
                     fileList(snapshot).frame(width: listWidth)
                     SplitDivider(width: $listWidth, range: 110...360)
-                    DiffPane(diff: diff, mode: model.mode, stop: model.currentStop, stopMoves: model.stopMoves,
+                    DiffPane(diff: diff, gate: app.companyGate, mode: model.mode, stop: model.currentStop, stopMoves: model.stopMoves,
                              rescrollsOnYield: model.rescrollsOnYield, version: snapshot.patchHash, markers: markerIndex,
                              review: reviewContext, onOwnerScroll: { model.ownerScrolled() }, jump: $jump)
                 }
@@ -243,7 +243,7 @@ struct ChangesDiffView: View {
                                     Text(verbatim: "\(outdated) OUTDATED")
                                         .font(BrahmaTheme.monoTiny)
                                         .foregroundStyle(BrahmaTheme.text2)
-                                        .help(outdated == 1 ? "1 comment no longer matches a line" : "\(outdated) comments no longer match a line")
+                                        .help(shown: outdated == 1 ? .engine("1 comment no longer matches a line") : Shown.engine("\(outdated) comments no longer match a line"))
                                 }
                             }
                             .padding(.leading, 16)
@@ -261,7 +261,7 @@ struct ChangesDiffView: View {
                     .buttonStyle(.plain)
                     .tableRow(index: i, selected: file.fileIndex != nil && model.currentStop?.file == file.fileIndex,
                               height: file.summary == nil ? 40 : 54)
-                    .help(Text(verbatim: file.path))
+                    .help(shown: app.companyGate.line(file.path, max: 4000))
                 }
             }
         }
@@ -369,6 +369,8 @@ struct ChangesMenuItems: View {
 /// own controls). The pane draws only a diff its caller verified (`ChangesTabModel.verify`, `RefBodies.verifiedDiff`).
 struct DiffPane: View {
     let diff: DiffModel
+    /// Plan G12a: the company's gate, for paths (engine-gated final strings, drawn as `Shown`).
+    let gate: DisplayGate
     var mode: DiffViewMode = .unified
     /// The current change stop (`ChangesTabModel.currentStop`): marked with the accent bar and kept in view.
     var stop: DiffStop?
@@ -540,7 +542,7 @@ struct DiffPane: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: (isClosed ? "Expand " : "Collapse ") + file.displayPath))
+        .accessibilityLabel(shown: gate.line((isClosed ? "Expand " : "Collapse ") + file.displayPath, max: 4000))
     }
 
     private func hunkHeader(_ f: Int, _ h: Int) -> some View {
@@ -558,7 +560,7 @@ struct DiffPane: View {
             Button { withAnimation(BrahmaTheme.fast) { _ = expanded.insert(item) } } label: {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     Image(systemName: "arrow.up.and.down").font(.system(size: 8, weight: .bold)).foregroundStyle(BrahmaTheme.text2)
-                    Text(verbatim: DiffRowItem.foldText(count)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    Text(shown: DiffRowItem.shownFoldText(count)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 16 + 88)
@@ -568,7 +570,7 @@ struct DiffPane: View {
             }
             .buttonStyle(.plain)
             .help("Show the unchanged lines")
-            .accessibilityLabel(Text(verbatim: "Expand " + DiffRowItem.foldText(count)))
+            .accessibilityLabel(shown: DiffRowItem.shownExpandLabel(count))
         )
     }
 
@@ -842,8 +844,8 @@ private struct ReviewGutter: View {
                     Circle().fill(BrahmaTheme.accent).frame(width: 7, height: 7).frame(width: 16, height: 16).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(comments.count == 1 ? "1 comment" : "\(comments.count) comments")
-                .accessibilityLabel(Text(verbatim: comments.count == 1 ? "Show 1 comment" : "Show \(comments.count) comments"))
+                .help(shown: comments.count == 1 ? .engine("1 comment") : Shown.engine("\(comments.count) comments"))
+                .accessibilityLabel(shown: comments.count == 1 ? .engine("Show 1 comment") : Shown.engine("Show \(comments.count) comments"))
                 .popover(isPresented: $showingThread, arrowEdge: .leading) { DiffThreadPopover(comments: comments) }
             } else if let review, hovered {
                 Button {
@@ -859,7 +861,7 @@ private struct ReviewGutter: View {
                 }
                 .buttonStyle(.plain)
                 .help("Comment on this line")
-                .accessibilityLabel(Text("Comment on this line"))
+                .accessibilityLabel("Comment on this line")
             }
         }
         .frame(width: 16)

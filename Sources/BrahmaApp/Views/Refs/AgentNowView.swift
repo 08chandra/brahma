@@ -32,7 +32,7 @@ struct AgentNowView: View {
                     if let refusal = shown.liveRefusal {
                         RefUnavailableView(caption: "NOT SHOWN", text: refusal.text).frame(height: 80)
                     } else if let diff = now.liveDiff {
-                        DiffView(diff: diff, updatedText: "updated just now")
+                        DiffView(diff: diff, gate: model.companyGate, updatedText: "updated just now")
                             .frame(height: 260)
                             .overlay(Rectangle().strokeBorder(BrahmaTheme.line, lineWidth: 1))
                     } else {

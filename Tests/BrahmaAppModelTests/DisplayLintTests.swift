@@ -58,7 +58,8 @@ enum DisplayLint {
             // `shown:` is the gated overload).
             return #"(?<![\w.])Text\s*\(\s*+(?![A-Za-z_]\w*\s*:)(?!\))(?!"# + literalArg + ")"
         case .modifier:
-            return #"\.\s*(?:help|accessibilityLabel|accessibilityValue|navigationTitle|alert|confirmationDialog)\s*\(\s*+(?!\))(?!"#
+            // G12a: a `shown:` argument (the gated overloads in `Gated.swift`) or a `Text(shown:` one is gated.
+            return #"\.\s*(?:help|accessibilityLabel|accessibilityValue|navigationTitle|alert|confirmationDialog)\s*\(\s*+(?!\))(?!shown\s*:)(?!Text\s*\(\s*shown\s*:)(?!"#
                 + literalArg + ")"
         case .titleInit:
             return #"(?<![\w.])(?:Button|Label|Toggle|Picker|Menu|Section|LabeledContent|Link)\s*\(\s*+(?![A-Za-z_]\w*\s*:)(?!\))(?!"#
@@ -380,7 +381,8 @@ enum DisplayLint {
         #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/Preview/PreviewPane.swift"] ?? 0 > 0)
         // Plan G6: BacklogView's verbatim sites are gone; InboxView's are G-later work.
         #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/InboxView.swift"] ?? 0 > 0)
-        #expect(counts[.modifier]?["Sources/BrahmaApp/Views/BacklogView.swift"] ?? 0 > 0)
+        // G12a: the modifier rule sees `shown:` arguments and is zero everywhere.
+        #expect(counts[.modifier] == nil || counts[.modifier]?.isEmpty == true)
         // Plan G9: the Copy link button goes through `Pasteboard.copy`.
         #expect(counts[.pasteboard]?["Sources/BrahmaApp/Views/HumanTaskCardView.swift"] == nil)
         // Ruling G-R (a): search, renders, cards, titles, the file request card and the sharing rows gate through the

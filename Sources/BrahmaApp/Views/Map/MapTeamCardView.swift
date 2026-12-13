@@ -20,7 +20,7 @@ struct MapTeamCardView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Close")
-                .accessibilityLabel(Text("Close team card"))
+                .accessibilityLabel("Close team card")
             }
             HStack(spacing: 6) {
                 CapsLabel("Lead")
@@ -41,7 +41,7 @@ struct MapTeamCardView: View {
                             .tableRow(index: index, height: BrahmaTheme.denseRowHeight)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(member.accessibility)
+                        .accessibilityLabel(shown: member.accessibility)
                     }
                 }
             }

@@ -98,7 +98,7 @@ struct HumanTaskCardView: View {
                             Pasteboard.copy(gate.exact(link.url, max: 4000))
                         }
                         .buttonStyle(.brahma)
-                        .help(gate.line(link.url, max: 4000))
+                        .help(shown: gate.line(link.url, max: 4000))
                     }
                 }
             }

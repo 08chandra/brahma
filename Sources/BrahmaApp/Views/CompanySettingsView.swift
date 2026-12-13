@@ -26,7 +26,7 @@ struct CompanySettingsView: View {
         .background(BrahmaTheme.bg0)
         .task(id: model.selectedCompanyId) { await settings.reload() }
         // The pending value is handed to the actions: the binding's reset on dismissal never changes what is confirmed.
-        .alert(Text(verbatim: "Switch to Full?"), isPresented: Binding(get: { settings.pendingFull != nil }, set: { if !$0 { settings.pendingFull = nil } }),
+        .alert("Switch to Full?", isPresented: Binding(get: { settings.pendingFull != nil }, set: { if !$0 { settings.pendingFull = nil } }),
                presenting: settings.pendingFull) { pending in
             Button("Switch to Full", role: .destructive) { Task { await settings.confirmFull(pending) } }
             Button("Cancel", role: .cancel) { settings.pendingFull = nil }
@@ -189,10 +189,10 @@ private struct NetworkPanel: View {
         }
     }
 
-    private func list(title: String, owner: [String], defaults: [String], web: Bool, text: Binding<String>) -> some View {
+    private func list(title: StaticString, owner: [String], defaults: [String], web: Bool, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             CapsLabel(title)
-            FlowChips(items: defaults.map { ($0, false) } + owner.map { ($0, true) }) { domain in
+            FlowChips(items: defaults.map { ($0, false) } + owner.map { ($0, true) }, gate: gate) { domain in
                 Task { await settings.removeDomain(domain, web: web) }
             }
             HStack(spacing: BrahmaTheme.spaceS) {
@@ -210,6 +210,8 @@ private struct NetworkPanel: View {
 /// Domain chips: defaults in `text2`, owner-added ones removable.
 private struct FlowChips: View {
     let items: [(String, Bool)]
+    /// Plan G12a: the company's gate (a domain is owner- or agent-written).
+    let gate: DisplayGate
     let remove: (String) -> Void
 
     var body: some View {
@@ -217,14 +219,14 @@ private struct FlowChips: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: BrahmaTheme.spaceXS) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 HStack(spacing: 4) {
-                    Text(verbatim: item.0).font(BrahmaTheme.monoSmall).foregroundStyle(item.1 ? BrahmaTheme.text0 : BrahmaTheme.text2)
+                    GatedText(gate.line(item.0, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(item.1 ? BrahmaTheme.text0 : BrahmaTheme.text2)
                         .lineLimit(1).truncationMode(.middle)
                     if item.1 {
                         Button { remove(item.0) } label: {
                             Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(BrahmaTheme.text1)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: "Remove \(item.0)"))
+                        .accessibilityLabel(shown: gate.line("Remove \(item.0)", max: 400))
                     } else {
                         Text(verbatim: "default").font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                     }
@@ -293,7 +295,7 @@ private struct SecretsPanel: View {
                 .background(BrahmaTheme.bg1)
                 .preferredColorScheme(.dark)
         }
-        .alert(Text(verbatim: "Remove this secret?"), isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
+        .alert("Remove this secret?", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
                presenting: confirmRemove) { name in
             Button("Remove", role: .destructive) { Task { await settings.removeSecret(name: name) } }
             Button("Cancel", role: .cancel) {}
