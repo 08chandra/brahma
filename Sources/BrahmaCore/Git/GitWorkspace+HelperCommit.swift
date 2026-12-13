@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// What the helper's `worktreeCommit` made (Plan S Task S10b): a commit on the tip with its tree and pack, or nothing to
 /// commit (`commit` empty); the paths it left out either way.
@@ -57,7 +58,7 @@ extension GitWorkspace {
         for p in staged.problems { onUnsafeEngineFile?(UnsafeEngineFile(path: dir.path + "/" + p.path, problem: p.problem)) }
         if staged.nothingToCommit { return nil }
         try importPack(git, staged.pack)
-        try verifyCommit(git, staged.commit, parent: tip, tree: staged.tree, message: message)
+        try verifyCommit(git, staged.commit, parent: tip, tree: staged.tree, message: message, dir: dir, roots: roots)
         return (staged.commit, staged.tree)
     }
 
@@ -72,7 +73,13 @@ extension GitWorkspace {
     /// The helper's commit checked in the engine before any ref moves: a commit object whose only parent is `tip`, whose
     /// tree is `tree`, made by the engine's identity with `message`; at most `maxObjects` new objects; no changed path at or
     /// under one of the engine's directories (by folded name) or `.git`.
-    func verifyCommit(_ git: GitCommand, _ commit: String, parent tip: String, tree: String, message: String) throws {
+    ///
+    /// Plan S combine (should-fix minor): the helper's per-file checks are judged again here, from the objects alone: every
+    /// new symbolic link's target (not empty, no NUL, no `..` part, absolute only under `roots`), every new gitlink (a full
+    /// object id, at a real directory of `dir` that holds a `.git`), every new blob's size (each and together at most the
+    /// op's `maxChangedBytes`), and no mode git would not write.
+    func verifyCommit(_ git: GitCommand, _ commit: String, parent tip: String, tree: String, message: String,
+                      dir: URL? = nil, roots: [String] = []) throws {
         func refuse(_ why: String) -> GitError { .failed(command: "verify \(commit.prefix(12))", status: -1, stderr: why) }
         guard SafeGit.isFullSha(commit), SafeGit.isFullSha(tree) else { throw refuse("not an object id") }
         guard try git.run(["cat-file", "-t", commit]).text == "commit" else { throw refuse("is not a commit") }
@@ -95,6 +102,71 @@ extension GitWorkspace {
             guard let first = path.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: true).first else { continue }
             if Self.isEngineName(Array(first)) || Self.foldedName(Array(first)) == ".git" { throw refuse("changes a path under an engine directory or .git") }
         }
+        try verifyEntries(git, commit, parent: tip, dir: dir, roots: roots, refuse: refuse)
+    }
+
+    /// `verifyCommit`'s object checks: each new entry's mode, link target, gitlink and blob size (`diff-tree --raw`).
+    func verifyEntries(_ git: GitCommand, _ commit: String, parent tip: String, dir: URL?, roots: [String],
+                       refuse: (String) -> GitError) throws {
+        let raw = try git.run(["diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", tip, commit], maxOutput: commitCaps.maxListingBytes)
+        guard !raw.cut else { throw refuse("changes more paths than can be checked") }
+        let fields = raw.stdout.split(separator: 0, omittingEmptySubsequences: false).map(Array.init)
+        var blobs: [(id: String, path: String)] = []
+        var i = 0
+        while i + 1 < fields.count {
+            let meta = String(decoding: fields[i], as: UTF8.self), pathBytes = fields[i + 1]
+            i += 2
+            let parts = meta.split(separator: " ").map(String.init)   // ":old new oldId newId status"
+            guard parts.count == 5, parts[0].hasPrefix(":") else { throw refuse("lists an entry that cannot be read") }
+            let (mode, id) = (parts[1], parts[3])
+            let shown = String(decoding: pathBytes, as: UTF8.self)
+            switch mode {
+            case "000000": continue                                    // a deletion
+            case "100644", "100755": blobs.append((id, shown))
+            case "120000":
+                let target = try git.run(["cat-file", "blob", id], maxOutput: 4096)
+                guard !target.cut else { throw refuse("\(shown) is a symbolic link whose target is too long") }
+                if let why = Self.linkTargetProblem(Array(target.stdout), roots: roots) { throw refuse("\(shown) is a symbolic link that \(why)") }
+            case "160000":
+                guard SafeGit.isFullSha(id) else { throw refuse("\(shown) is a gitlink without an object id") }
+                if let dir {
+                    var st = stat(), gst = stat()
+                    let nested = dir.appending(path: shown).path
+                    guard lstat(nested, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, lstat(nested + "/.git", &gst) == 0 else {
+                        throw refuse("\(shown) is a gitlink where the checkout holds no nested repository")
+                    }
+                }
+            default: throw refuse("\(shown) has the mode \(mode), which the engine never commits")
+            }
+        }
+        guard i == fields.count || (i + 1 == fields.count && fields[i].isEmpty) else { throw refuse("lists an entry that cannot be read") }
+        guard !blobs.isEmpty else { return }
+        let ids = blobs.map(\.id).joined(separator: "\n") + "\n"
+        let sizes = try git.run(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], maxOutput: commitCaps.maxListingBytes,
+                                stdin: .data(Data(ids.utf8)))
+        guard !sizes.cut else { throw refuse("brings more blobs than can be checked") }
+        let lines = sizes.text.split(separator: "\n")
+        guard lines.count == blobs.count else { throw refuse("names blobs that cannot be measured") }
+        var total = 0
+        for (line, blob) in zip(lines, blobs) {
+            let f = line.split(separator: " ")
+            guard f.count == 3, f[0] == blob.id, f[1] == "blob", let size = Int(f[2]) else { throw refuse("\(blob.path) is not a blob") }
+            guard size <= commitCaps.op.maxChangedBytes else { throw refuse("\(blob.path) holds more than \(commitCaps.op.maxChangedBytes) bytes") }
+            total += size
+        }
+        guard total <= commitCaps.op.maxChangedBytes else { throw refuse("the changed files hold more than \(commitCaps.op.maxChangedBytes) bytes") }
+    }
+
+    /// Why a symbolic link's target may not be committed, or nil: the helper's rule (`WorktreeCommitOp.linkProblem`) as far
+    /// as the target alone decides it.
+    static func linkTargetProblem(_ target: [UInt8], roots: [String]) -> String? {
+        guard !target.isEmpty, !target.contains(0) else { return "has an empty or odd target" }
+        let parts = target.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: true).filter { $0 != [0x2e] }.map(Array.init)
+        if parts.contains([0x2e, 0x2e]) { return "has a `..` part in its target" }
+        guard target.first == UInt8(ascii: "/") else { return nil }
+        guard String(bytes: target, encoding: .utf8) != nil else { return "has a target that is not UTF-8" }
+        let normalized = "/" + parts.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
+        return roots.contains(where: { PathBytes.equal(normalized, $0) || PathBytes.hasPrefix(normalized, dir: $0) }) ? nil : "points outside the checkout"
     }
 }
 
