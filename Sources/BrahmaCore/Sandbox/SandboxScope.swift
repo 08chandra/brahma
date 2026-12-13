@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 // The sandbox is the structural wall between an agent's turn and the owner's data, the engine's database and files, the
@@ -228,7 +229,7 @@ public struct SandboxScope: Equatable, Sendable {
             + (toolchainTempWrite.map { [$0] } ?? [])
         for url in all {
             if SandboxPath.isUnsafe(url.path) { throw SandboxError.unsafePathCharacter(url.path) }
-            if !url.path.hasPrefix("/") { throw SandboxError.invalidPath(url.path) }
+            if !PathBytes.isAbsolute(url.path) { throw SandboxError.invalidPath(url.path) }
         }
         let allowed = [cwd] + writable + readable + readOnlyDirs + (toolchainTempWrite.map { [$0] } ?? [])
         let identities = (SandboxPath.IdentityRoots(protected), SandboxPath.IdentityRoots(deniedRoots))
@@ -333,7 +334,7 @@ public struct SandboxScope: Equatable, Sendable {
             + (darwinUserTemp.map { [$0] } ?? [])
         for url in raws {
             if SandboxPath.isUnsafe(url.path) { throw SandboxError.unsafePathCharacter(url.path) }
-            if !url.path.hasPrefix("/") { throw SandboxError.invalidPath(url.path) }
+            if !PathBytes.isAbsolute(url.path) { throw SandboxError.invalidPath(url.path) }
         }
         let toolchain = try company.toolchainReadPaths.map { try SandboxPath.expand($0, userHome: userHome) }
 

@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Everything that decides how one `claude -p` turn is launched. `TurnProfileCompiler` is the only place that
 /// turns it into argv, settings and the engine-set child environment.
@@ -343,7 +344,7 @@ public enum TurnProfileCompiler {
         }
         // Every hook is exec form (C1; the type always encodes `args`) with an absolute executable (fix round 2, A-N2): a
         // relative one would be looked up through the turn's PATH. A space in the path is fine: exec form does not split it.
-        for hook in (p.settings.hooks ?? [:]).values.flatMap({ $0 }).flatMap(\.hooks) where !hook.command.hasPrefix("/") {
+        for hook in (p.settings.hooks ?? [:]).values.flatMap({ $0 }).flatMap(\.hooks) where !PathBytes.isAbsolute(hook.command) {
             throw TurnProfileError.sandboxIncomplete("a hook's executable is not an absolute path")
         }
     }

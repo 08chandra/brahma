@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// One deny rule of the sandbox the canary probes (Plan S Task S7b, spec controller addendum §3): one operation × one filter
 /// of a top-level `(deny …)` form of the rendered Seatbelt profile, or one rule of the compiled Claude settings. `filter` is
@@ -115,7 +116,7 @@ public enum SeatbeltDenyRules {
     static func canonical(_ form: Form) -> String {
         switch form {
         case .symbol(let s): return s
-        case .string(let s): return s.hasPrefix("/") ? "path" : "\"\(s)\""
+        case .string(let s): return PathBytes.isAbsolute(s) ? "path" : "\"\(s)\""
         case .regex(let r): return r.replacingOccurrences(of: "/[A-Za-z0-9_.-]+", with: "/P", options: .regularExpression)
         case .list(let items):
             var seen = Set<String>()

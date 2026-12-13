@@ -71,8 +71,7 @@ public enum DeploySmoke {
     /// scheme, host and port.
     static func url(base: URL, path: String) -> URL? {
         guard SmokeRequest.isSmokePath(path) else { return nil }
-        var prefix = base.absoluteString
-        while prefix.hasSuffix("/") { prefix.removeLast() }
+        let prefix = PathBytes.trimmingTrailingSlashes(base.absoluteString, keepingRoot: false)
         guard let url = URL(string: prefix + path), url.scheme == base.scheme, url.host == base.host, url.port == base.port,
               url.user == nil, url.password == nil else { return nil }
         return url

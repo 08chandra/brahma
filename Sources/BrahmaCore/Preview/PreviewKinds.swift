@@ -60,7 +60,7 @@ extension PreviewSurface {
     }
 
     static func isRelativePath(_ path: String) -> Bool {
-        guard !path.isEmpty, path.count <= maxPath, !path.hasPrefix("/"), !path.contains("\\"),
+        guard !path.isEmpty, path.count <= maxPath, !PathBytes.isAbsolute(path), !path.contains("\\"),
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
         return !PathBytes.components(path, omittingEmpty: false).contains("..")
     }

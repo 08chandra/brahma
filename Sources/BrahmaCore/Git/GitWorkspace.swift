@@ -404,7 +404,7 @@ struct GitCommand: Sendable {
     /// `path` with only its absolute entries (the engine's PATH comes through `ChildEnvironment`; an empty or relative entry
     /// would be looked up in the child's working directory).
     static func absoluteEntries(of path: String?) -> String {
-        (path ?? "").split(separator: ":", omittingEmptySubsequences: true).filter { $0.hasPrefix("/") }.joined(separator: ":")
+        (path ?? "").split(separator: ":", omittingEmptySubsequences: true).filter { PathBytes.isAbsolute($0) }.joined(separator: ":")
     }
 
     /// The directory every engine git starts in (B9, spec §6.5): the repository's common dir when the command names one (an
@@ -3290,7 +3290,7 @@ public struct GitWorkspace: Sendable {
     /// (PR-24), so the plan is the same at propose time and when the executor renders it again.
     public func treeHasDirectory(at commit: String, path: String) throws -> Bool {
         try Self.validCommit(commit)
-        guard !path.isEmpty, !path.hasPrefix(":"), !path.hasPrefix("-"), !path.hasPrefix("/"), !path.hasSuffix("/") else { return false }
+        guard !path.isEmpty, !path.hasPrefix(":"), !path.hasPrefix("-"), !PathBytes.isAbsolute(path), !PathBytes.hasTrailingSlash(path) else { return false }
         let listing = try main.run(["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path],
                                    allowFailure: true, maxOutput: 1 << 16)
         guard listing.status == 0 else { return false }

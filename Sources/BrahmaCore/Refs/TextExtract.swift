@@ -181,7 +181,7 @@ public struct SandboxedUnzipReader: ArchiveReader {
     /// A member name `unzip` can be asked for literally: `[A-Za-z0-9._/-[]]` only, no empty, `.` or `..` component, not
     /// absolute (`literal` escapes its `[`).
     static func isPlain(_ name: String) -> Bool {
-        guard !name.isEmpty, name.utf8.count <= 512, !name.hasPrefix("/"), !name.hasPrefix("-"),
+        guard !name.isEmpty, name.utf8.count <= 512, !PathBytes.isAbsolute(name), !name.hasPrefix("-"),
               name.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || [0x2E, 0x2D, 0x5F, 0x2F, 0x5B, 0x5D].contains($0) })
         else { return false }
         return PathBytes.components(name, omittingEmpty: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
@@ -249,7 +249,7 @@ public enum TextExtract {
             guard let close = xml[i...].firstIndex(of: ">") else { break }
             flush()
             var tag = xml[xml.index(after: i)..<close]
-            let closing = tag.hasPrefix("/"), empty = tag.hasSuffix("/")
+            let closing = PathBytes.isAbsolute(tag), empty = PathBytes.hasTrailingSlash(tag)
             if closing { tag = tag.dropFirst() }
             if empty { tag = tag.dropLast() }
             let name = String(tag.prefix { !$0.isWhitespace })

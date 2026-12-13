@@ -50,6 +50,27 @@ public enum PathBytes {
         byteComponents(path).contains { $0 == [0x2e] || $0 == [0x2e, 0x2e] }
     }
 
+    /// `text` starts with the byte `/` (a Character `hasPrefix("/")` misses `/\u{301}…`, which the kernel reads as absolute).
+    public static func isAbsolute(_ text: some StringProtocol) -> Bool { text.utf8.first == slash }
+
+    /// `text` ends with the byte `/`.
+    public static func hasTrailingSlash(_ text: some StringProtocol) -> Bool { text.utf8.reversed().first == slash }
+
+    /// `text` starts with `prefix`, by UTF-8 bytes (`hasPrefix` compares Characters: `"//\u{301}x".hasPrefix("//")` is false).
+    public static func hasPrefix(_ text: some StringProtocol, _ prefix: String) -> Bool { text.utf8.starts(with: prefix.utf8) }
+
+    /// `text` with every trailing byte `/` removed; with `keepingRoot`, a text of only slashes keeps one (`/`).
+    public static func trimmingTrailingSlashes(_ text: some StringProtocol, keepingRoot: Bool = true) -> String {
+        var bytes = Array(text.utf8)
+        while bytes.last == slash, !(keepingRoot && bytes.count == 1) { bytes.removeLast() }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// `text` with every leading byte `/` removed.
+    public static func trimmingLeadingSlashes(_ text: some StringProtocol) -> String {
+        String(decoding: Array(text.utf8).drop { $0 == slash }, as: UTF8.self)
+    }
+
     /// `text` holds the byte `/` (a Character `contains("/")`, `firstIndex(of: "/")` or `range(of: "/")` misses `/\u{301}`).
     public static func hasSlash(_ text: some StringProtocol) -> Bool { text.utf8.contains(slash) }
 

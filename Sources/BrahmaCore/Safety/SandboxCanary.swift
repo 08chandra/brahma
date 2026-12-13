@@ -304,7 +304,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) }
         var names = Set<String>()
         if let first = words.first, !first.isEmpty { names.insert(first) }
-        for w in words where w.hasPrefix("/") { names.insert(w) }
+        for w in words where PathBytes.isAbsolute(w) { names.insert(w) }
         return names
     }
 
@@ -1395,7 +1395,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             (DoctorItem(name: name, status: .fail, detail: detail), results)
         }
         guard let scope = p.request.sandbox, let prefix = p.request.shellPrefix else { return fail("the canary turn has no sandbox scope") }
-        guard !SandboxPath.isUnsafe(prefix), !prefix.contains("'"), prefix.hasPrefix("/") else {
+        guard !SandboxPath.isUnsafe(prefix), !prefix.contains("'"), PathBytes.isAbsolute(prefix) else {
             return fail("the shell prefix path can't be quoted")
         }
         let fm = FileManager.default

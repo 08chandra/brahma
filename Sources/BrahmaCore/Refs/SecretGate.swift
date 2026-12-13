@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 // Plan C Task C2b (design §4.5): the one secret gate every byte C shares, snapshots, opens, copies or renders goes through.
 // The streaming scan is ML's `ContentScan` (chunked, with an overlap of at least the longest needle; findings never carry
@@ -195,7 +196,7 @@ public enum ArchiveMemberScan {
 
     /// A real directory entry: the name ends in `/` and it holds nothing (ruling 30). Anything else is a file.
     static func isDirectoryEntry(_ e: ZipInventory.Entry) -> Bool {
-        e.name.hasSuffix("/") && e.compressedSize == 0 && e.uncompressedSize == 0
+        PathBytes.hasTrailingSlash(e.name) && e.compressedSize == 0 && e.uncompressedSize == 0
     }
 
     /// Every finding in the members of the archive `data` (ML's `ContentScan` with `EncodedForms.expand(knownValues)`, and

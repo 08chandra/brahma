@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #else
 import Glibc
+import BrahmaSafety
 #endif
 
 // The Claude Code settings every turn runs with (`--settings <file>`, `--setting-sources ""`): a typed mirror of the keys
@@ -358,7 +359,7 @@ public enum ShellPrefix {
             [m.executable, m.database, m.ownerHome, paths.home.path, paths.workspaces.path] + [m.git].compactMap { $0 }
         } ?? []
         for value in [home, cache, sentinel, shell] + serverPaths
-        where SandboxPath.isUnsafe(value) || !value.hasPrefix("/") || value.contains("$") || value.contains("`") {
+        where SandboxPath.isUnsafe(value) || !PathBytes.isAbsolute(value) || value.contains("$") || value.contains("`") {
             throw SandboxError.unsafePathCharacter(value)
         }
         if let mcpServer {

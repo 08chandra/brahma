@@ -516,7 +516,7 @@ public enum EngineFiles {
         let resolved = SandboxPath.resolve(path)
         let url = URL(fileURLWithPath: resolved, isDirectory: false)
         let name = url.lastPathComponent
-        guard resolved.hasPrefix("/"), !name.isEmpty, name != "/" else { return false }
+        guard PathBytes.isAbsolute(resolved), !name.isEmpty, name != "/" else { return false }
         let parent = url.deletingLastPathComponent()
         do {
             switch SandboxPath.kind(resolved) {

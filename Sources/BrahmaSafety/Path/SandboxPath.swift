@@ -18,7 +18,7 @@ public enum SandboxPath {
 
     /// The resolved form of an absolute path. A relative or unsafe path is returned unchanged (validation refuses it).
     public static func resolve(_ path: String) -> String {
-        guard path.hasPrefix("/"), !isUnsafe(path) else { return path }
+        guard PathBytes.isAbsolute(path), !isUnsafe(path) else { return path }
         var hops = 0
         return resolve(parts: PathBytes.components(path), hops: &hops)
     }
@@ -37,7 +37,7 @@ public enum SandboxPath {
         // A dangling link: what it names is where a later write would land.
         if hops < 40, let target = readLink(candidate) {
             hops += 1
-            let next = target.hasPrefix("/") ? target : (parent == "/" ? "/" : parent + "/") + target
+            let next = PathBytes.isAbsolute(target) ? target : (parent == "/" ? "/" : parent + "/") + target
             return resolve(parts: PathBytes.components(next), hops: &hops)
         }
         return candidate
@@ -47,7 +47,7 @@ public enum SandboxPath {
     /// Only for an owner-configured folder at registration or at the engine's start (the workspaces root); never a turn-time
     /// fallback.
     public static func canonical(_ path: String) -> String? {
-        guard path.hasPrefix("/"), !isUnsafe(path) else { return nil }
+        guard PathBytes.isAbsolute(path), !isUnsafe(path) else { return nil }
         return realpathString(path)
     }
 
@@ -103,7 +103,7 @@ public enum SandboxPath {
     /// `a` is `b` or lies inside it.
     public static func isInside(_ a: String, _ b: String) -> Bool {
         let a = key(a), b = key(b)
-        if b == "/" { return a.hasPrefix("/") }
+        if b == "/" { return PathBytes.isAbsolute(a) }
         // Either spelling: by Character (canonically equivalent, as before) or by UTF-8 bytes, which a Character
         // `hasPrefix` misses when the part under `b` starts with a combining mark (`/\u{301}` is one Character).
         return a == b || a.hasPrefix(b + "/") || PathBytes.isInside(a, b)
@@ -116,7 +116,7 @@ public enum SandboxPath {
         if isUnsafe(raw) { throw SandboxError.unsafePathCharacter(raw) }
         if raw == "~" { return userHome }
         if raw.hasPrefix("~/") { return userHome.appending(path: String(raw.dropFirst(2))) }
-        guard raw.hasPrefix("/") else { throw SandboxError.invalidPath(raw) }
+        guard PathBytes.isAbsolute(raw) else { throw SandboxError.invalidPath(raw) }
         return URL(fileURLWithPath: raw, isDirectory: false)
     }
 
@@ -223,7 +223,7 @@ public enum SandboxPath {
     /// An existing directory reached without a symbolic link or an alias spelling: absolute and safe, it resolves to itself,
     /// and an `lstat` walk from `/` finds a real directory at every part. A read-path grant must stay this.
     public static func isPinnedDirectory(_ path: String) -> Bool {
-        guard path.hasPrefix("/"), !isUnsafe(path), alias(path) == nil, key(resolve(path)) == key(path) else { return false }
+        guard PathBytes.isAbsolute(path), !isUnsafe(path), alias(path) == nil, key(resolve(path)) == key(path) else { return false }
         var current = ""
         for part in PathBytes.components(path) {
             if part == "." || part == ".." { return false }

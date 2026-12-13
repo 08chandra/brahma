@@ -279,8 +279,8 @@ public enum ReviewPolicy {
             if dir.contains("*"), glob(dir, parent) || glob("*/" + dir, parent) { return true }
         }
         for pattern in sensitivePatterns.map({ $0.lowercased() }) {
-            if pattern.hasSuffix("/") {
-                let dir = String(pattern.dropLast())
+            if PathBytes.hasTrailingSlash(pattern) {
+                let dir = String(decoding: pattern.utf8.dropLast(), as: UTF8.self)
                 if parts.dropLast().contains(where: { glob(dir, $0) }) { return true }
             } else if glob(pattern, name) {
                 return true
@@ -296,7 +296,7 @@ public enum ReviewPolicy {
             var dir = p.lowercased()
             while dir.hasPrefix("./") { dir.removeFirst(2) }
             guard !dir.isEmpty else { return false }
-            if !dir.hasSuffix("/") { dir += "/" }
+            if !PathBytes.hasTrailingSlash(dir) { dir += "/" }
             return lower.hasPrefix(dir) && lower.count > dir.count
         }
     }

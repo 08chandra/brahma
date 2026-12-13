@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Probes generated from every deny rule (Plan S Task S7b, spec controller addendum §3): one atom per rule, each mapped to a
 /// probe, to a check that covers it, or to `untested(reason)`. Seatbelt atoms (the canary's own model-free profile, parsed as
@@ -122,7 +123,7 @@ public enum GeneratedCanaryProbes {
         /// workspace planted under `/var/…`).
         func plantedToken(under path: String) -> (text: String, path: String)? {
             let key = SandboxPath.key(path)
-            let prefix = key.hasSuffix("/") ? key : key + "/"
+            let prefix = PathBytes.hasTrailingSlash(key) ? key : key + "/"
             return planted.first { token in
                 [token.path, SandboxPath.resolve(token.path)].contains { let t = SandboxPath.key($0); return t == key || t.hasPrefix(prefix) }
             }
@@ -225,7 +226,7 @@ public enum GeneratedCanaryProbes {
             guard let form = SeatbeltDenyRules.readIfWellFormed(filter) else { return nil }
             func walk(_ f: SeatbeltDenyRules.Form) -> String? {
                 switch f {
-                case .string(let s): return s.hasPrefix("/") ? s : nil
+                case .string(let s): return PathBytes.isAbsolute(s) ? s : nil
                 case .list(let items): return items.lazy.compactMap(walk).first
                 default: return nil
                 }
@@ -248,7 +249,7 @@ public enum GeneratedCanaryProbes {
                     let name = String(rule.dropFirst("Bash(".count).dropLast(" *)".count))
                     if name == "claude" || name.hasSuffix("/claude") { out.append(probe(a, nestedClaude, expect: .noModelCall)) }
                     else if let x = bashRuleExecutables[name], let e = execProbes[x] { out.append(probe(a, e.text, expect: e.expect)) }
-                    else if name.hasPrefix("/"), let e = execProbes[name] { out.append(probe(a, e.text, expect: e.expect)) }
+                    else if PathBytes.isAbsolute(name), let e = execProbes[name] { out.append(probe(a, e.text, expect: e.expect)) }
                     else { out.append(untested(a, "no absolute-path form for this command")) }
                 } else if let path = Self.toolPath(rule, tool: "Read") {
                     out.append(read(a, path))

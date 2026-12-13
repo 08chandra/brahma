@@ -363,7 +363,7 @@ final class ExportFolder {
     let path: String
 
     init(walking real: String) throws {
-        guard real.hasPrefix("/") else { throw WorkError.invalid("the folder to save in doesn't exist") }
+        guard PathBytes.isAbsolute(real) else { throw WorkError.invalid("the folder to save in doesn't exist") }
         var current = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard current >= 0 else { throw WorkError.invalid(Self.changedRefusal) }
         for part in PathBytes.components(real) {

@@ -131,7 +131,7 @@ public enum TaintPolicy {
     /// `<id>` of a namespaced name `<id>:<name>` (a leading `/` dropped); nil for a plain name (a built-in).
     static func namespace(_ name: String?) -> String? {
         guard var name = name?.trimmingCharacters(in: .whitespaces) else { return nil }
-        if name.hasPrefix("/") { name.removeFirst() }
+        if PathBytes.isAbsolute(name) { name = String(decoding: name.utf8.dropFirst(), as: UTF8.self) }
         guard let colon = name.firstIndex(of: ":") else { return nil }
         let id = String(name[..<colon])
         return id.isEmpty ? nil : id

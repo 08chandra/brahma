@@ -49,13 +49,12 @@ extension CompanyTools {
     /// workspace path spells it and as it resolves). Anything else is refused.
     static func labRelative(_ raw: String, labs: [String]) throws -> String {
         var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if path.hasPrefix("/") {
-            guard let lab = labs.first(where: { path == $0 || path.hasPrefix($0 + "/") }) else { throw ToolError(engineText: proposeOutsideLab) }
-            path = String(path.dropFirst(lab.count))
-            while path.hasPrefix("/") { path.removeFirst() }
+        if PathBytes.isAbsolute(path) {
+            guard let lab = labs.first(where: { PathBytes.isInside(path, $0) }) else { throw ToolError(engineText: proposeOutsideLab) }
+            path = PathBytes.trimmingLeadingSlashes(String(decoding: path.utf8.dropFirst(lab.utf8.count), as: UTF8.self))
         }
         while path.hasPrefix("./") { path.removeFirst(2) }
-        while path.hasSuffix("/") { path.removeLast() }
+        path = PathBytes.trimmingTrailingSlashes(path, keepingRoot: false)
         guard GitWorkspace.isLabFolderPath(path) else { throw ToolError(engineText: proposeOutsideLab) }
         return path
     }

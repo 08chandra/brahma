@@ -383,7 +383,7 @@ public struct SafeGit: Sendable {
     /// Branch name (`item/<KEY>`) → its commit, for every branch under `refs/heads/<prefix>` (`prefix` a ref-name prefix
     /// ending in `/`).
     public func branchHeads(prefix: String) throws -> [String: String] {
-        guard prefix.hasSuffix("/") else { throw SafeGitError.badRef }
+        guard PathBytes.hasTrailingSlash(prefix) else { throw SafeGitError.badRef }
         let qualified = try Self.qualifiedRef(String(prefix.dropLast()))
         guard qualified.hasPrefix("refs/heads/") else { throw SafeGitError.badRef }
         var heads: [String: String] = [:]
@@ -1014,7 +1014,7 @@ public struct SafeGit: Sendable {
     /// `main` → `refs/heads/main`, `item/K` → `refs/heads/item/K`; `refs/...` as given. Only ref-name characters, no `..`,
     /// no component empty or starting with `-` or `.`, nothing ending in `.lock`.
     static func qualifiedRef(_ name: String) throws -> String {
-        guard !name.isEmpty, !name.contains(".."), !name.hasSuffix("/"), !name.hasSuffix(".lock"),
+        guard !name.isEmpty, !name.contains(".."), !PathBytes.hasTrailingSlash(name), !name.hasSuffix(".lock"),
               name.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || [0x2E, 0x2D, 0x5F, 0x2F].contains($0) }),
               PathBytes.components(name, omittingEmpty: false).allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasPrefix(".") })
         else { throw SafeGitError.badRef }

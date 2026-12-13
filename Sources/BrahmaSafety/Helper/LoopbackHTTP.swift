@@ -28,7 +28,7 @@ public struct LoopbackRequest: Codable, Sendable, Equatable {
     /// Why the request may not be sent, or nil.
     public var problem: String? {
         guard Self.methods.contains(method) else { return "\(HelperStrict.oneLine(method, max: 16)) is not a request method" }
-        guard path.hasPrefix("/"), !path.hasPrefix("//") else { return "the path does not start with exactly one /" }
+        guard PathBytes.isAbsolute(path), !PathBytes.hasPrefix(path, "//") else { return "the path does not start with exactly one /" }
         guard path.utf8.count <= HelperLimits.LoopbackHTTP.pathBytes else { return "the path is over \(HelperLimits.LoopbackHTTP.pathBytes) bytes" }
         guard path.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) else { return "the path holds a space, a control or a non-ASCII byte" }
         if let body, body.utf8.count > HelperLimits.LoopbackHTTP.requestBodyBytes {

@@ -52,4 +52,38 @@ import Foundation
         #expect(PathBytes.directChild(".brahma/progress/", of: ".brahma/progress") == nil)
         #expect(PathBytes.hasSlash(Self.fused) && !PathBytes.hasSlash("a\u{301}b"))
     }
+
+    /// A direct-child check at its call site: `.brahma/progress/\u{301}ENG-1.md` is not the progress file of ENG-1 (a
+    /// Character-count `dropFirst` dropped the fused `/\u{301}` and found the item).
+    @Test func progressFileIsADirectChildByBytes() throws {
+        let s = try Store.inMemory()
+        let c = try s.createCompany(name: "Eng", goal: "g", workspacesRoot: try tempDir())
+        let item = try s.createWorkItem(companyId: c.id, by: .owner, draft: WorkItemDraft(type: .task, title: "T"))
+        #expect(item.key == "ENG-1")
+        let cid = c.id
+        #expect(try s.writer.read { db in try RefAccess.progressItem(db, cid, path: ".brahma/progress/ENG-1.md") }?.key == "ENG-1")
+        #expect(try s.writer.read { db in try RefAccess.progressItem(db, cid, path: ".brahma/progress/\u{301}ENG-1.md") } == nil)
+    }
+
+    /// `hasPrefix("/")` at its call site: a check path starting with the byte `/` is absolute, whatever follows it.
+    @Test func absoluteIsTheLeadingByte() {
+        #expect(PathBytes.isAbsolute("/\u{301}etc") && !"/\u{301}etc".hasPrefix("/"))
+        #expect(throws: WorkError.self) { try CheckSpec.validatePaths(["/\u{301}etc/passwd"], what: "check") }
+        #expect(throws: Never.self) { try CheckSpec.validatePaths(["src/a.ts"], what: "check") }
+    }
+
+    /// `hasPrefix("//")` at its call site: a smoke path must start with exactly one byte `/`.
+    @Test func doubleSlashIsTheLeadingBytes() {
+        #expect(!SmokeRequest.isSmokePath("//\u{301}evil.example"))
+        #expect(SmokeRequest.isSmokePath("/health") && !SmokeRequest.isSmokePath("//x"))
+    }
+
+    /// `hasSuffix("/")` at its call site: a prefix ending in the byte `/` is a directory as given (a Prepend mark before `/`
+    /// makes one Character that `hasSuffix("/")` misses, and the prefix then got a second `/`).
+    @Test func trailingSlashIsTheLastByte() {
+        #expect(PathBytes.hasTrailingSlash("docs\u{600}/") && !"docs\u{600}/".hasSuffix("/"))
+        #expect(ReviewPolicy.isAllowed("docs\u{600}/a.md", under: ["docs\u{600}/"]))
+        #expect(PathBytes.trimmingTrailingSlashes("a//") == "a" && PathBytes.trimmingTrailingSlashes("//") == "/")
+        #expect(PathBytes.trimmingTrailingSlashes("//", keepingRoot: false) == "" && PathBytes.trimmingLeadingSlashes("//a/") == "a/")
+    }
 }

@@ -447,7 +447,7 @@ public enum HomeSnapshot {
     /// with no NUL or other control character, and in the backup set (`excluded`).
     public static func pathProblem(_ relative: String) -> String? {
         if relative.isEmpty { return "is empty" }
-        if relative.hasPrefix("/") { return "is absolute" }
+        if PathBytes.isAbsolute(relative) { return "is absolute" }
         if relative.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) { return "holds a control character" }
         for part in PathBytes.components(relative, omittingEmpty: false) {
             if part.isEmpty { return "has an empty part" }

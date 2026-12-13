@@ -36,7 +36,7 @@ public struct Place: Hashable, Sendable {
         let path = try checkedPath(url)
         guard SandboxPath.resolve(path) == path else { throw SandboxError.linkedPath(path) }
         let rootPath = SandboxPath.resolve(root.path)
-        guard rootPath.hasPrefix("/"), !SandboxPath.isUnsafe(rootPath) else { throw SandboxError.invalidPath(root.path) }
+        guard PathBytes.isAbsolute(rootPath), !SandboxPath.isUnsafe(rootPath) else { throw SandboxError.invalidPath(root.path) }
         guard path == rootPath || SandboxPath.isInside(path, rootPath) else {
             throw SandboxError.invalidPath("\(path) is not under \(rootPath)")
         }
@@ -109,9 +109,8 @@ public struct Place: Hashable, Sendable {
 
     /// The path of `url`, refused unless absolute, safe and free of `.`/`..` parts.
     private static func checkedPath(_ url: URL) throws -> String {
-        var path = url.path
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        guard path.hasPrefix("/") else { throw SandboxError.invalidPath(path) }
+        let path = PathBytes.trimmingTrailingSlashes(url.path)
+        guard PathBytes.isAbsolute(path) else { throw SandboxError.invalidPath(path) }
         if SandboxPath.isUnsafe(path) { throw SandboxError.unsafePathCharacter(path) }
         guard !PathBytes.hasDotPart(path) else { throw SandboxError.linkedPath(path) }
         return path

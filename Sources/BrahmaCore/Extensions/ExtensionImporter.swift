@@ -277,7 +277,7 @@ public enum ExtensionImporter {
         var seen: Set<String> = []
         for e in entries {
             if e.isSymlink { throw ExtensionError.message("the zip holds a symbolic link entry (\(Store.flat(e.name, max: 80))); links are refused") }
-            if e.name.hasPrefix("/") || e.name.hasPrefix("\\") || e.name.range(of: "^[A-Za-z]:", options: .regularExpression) != nil {
+            if PathBytes.isAbsolute(e.name) || e.name.hasPrefix("\\") || e.name.range(of: "^[A-Za-z]:", options: .regularExpression) != nil {
                 throw ExtensionError.message("the zip holds an absolute entry name (\(Store.flat(e.name, max: 80)))")
             }
             // m-5: Info-ZIP turns `\` into `/` for entries made on FAT, so both separate components.
@@ -300,7 +300,7 @@ public enum ExtensionImporter {
         // Every file the reader can ask for literally, each name once (a name twice would make the output ambiguous).
         var wanted: [ZipInventory.Entry] = [], directories: [String] = []
         for e in entries {
-            let key = e.name.hasSuffix("/") ? String(e.name.dropLast()) : e.name
+            let key = PathBytes.hasTrailingSlash(e.name) ? String(decoding: e.name.utf8.dropLast(), as: UTF8.self) : e.name
             guard seen.insert(key).inserted else {
                 throw ExtensionError.message("the zip holds the name '\(Store.flat(e.name, max: 80))' twice; refused")
             }
@@ -552,7 +552,7 @@ public enum ExtensionImporter {
         var p = path
         if p.hasPrefix("./") { p.removeFirst(2) }
         let parts = PathBytes.components(p)
-        guard !p.hasPrefix("/"), !parts.isEmpty, parts.allSatisfy({ $0 != ".." && ExtensionLimits.isSafeName($0) }) else { return nil }
+        guard !PathBytes.isAbsolute(p), !parts.isEmpty, parts.allSatisfy({ $0 != ".." && ExtensionLimits.isSafeName($0) }) else { return nil }
         return root.appending(path: parts.joined(separator: "/"))
     }
 
@@ -656,7 +656,7 @@ enum ZipInventory {
             guard type == 0 || type == 0o100000 || type == 0o040000 || isSymlink else {
                 throw ExtensionError.message("the zip holds an entry of an unsupported file type (\(Store.flat(name, max: 80)))")
             }
-            let isDirectory = name.hasSuffix("/") || type == 0o040000 || (external & 0x10) != 0
+            let isDirectory = PathBytes.hasTrailingSlash(name) || type == 0o040000 || (external & 0x10) != 0
             out.append(Entry(name: name, compressedSize: compressed, uncompressedSize: uncompressed, isSymlink: isSymlink, isDirectory: isDirectory,
                              method: method, flags: flags, localFlags: localFlags, crc: UInt32(truncatingIfNeeded: crc)))
             p = nameStart + nameLength + extraLength + entryComment

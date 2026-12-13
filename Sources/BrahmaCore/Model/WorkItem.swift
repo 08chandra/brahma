@@ -77,7 +77,7 @@ public struct CheckSpec: Codable, Equatable, Sendable {
         }
         for p in paths {
             if p.isEmpty { throw WorkError.invalid("a \(what) path is empty") }
-            if p.hasPrefix("/") { throw WorkError.invalid("\(what) path '\(p)' must be relative") }
+            if PathBytes.isAbsolute(p) { throw WorkError.invalid("\(what) path '\(p)' must be relative") }
             if PathBytes.components(p, omittingEmpty: false).contains("..") {
                 throw WorkError.invalid("\(what) path '\(p)' must not contain '..'")
             }

@@ -55,7 +55,7 @@ public enum CheckScripts {
         func flush() {
             defer { token = "" }
             let t = token.filter { $0 != "'" && $0 != "\"" }
-            guard !t.isEmpty, !t.hasPrefix("/") else { return }
+            guard !t.isEmpty, !PathBytes.isAbsolute(t) else { return }
             let parts = PathBytes.components(t).filter { $0 != "." }
             guard !parts.isEmpty, !parts.contains("..") else { return }
             let rel = parts.joined(separator: "/")
@@ -108,7 +108,7 @@ public enum CheckScripts {
     /// it is not a plain one: absolute, `..` anywhere, `...` other than a Go pattern's end, a dotted directory component
     /// (`example.com/x`), or, for Go, anything not written `.` or `./…` (Go reads every other operand as an import path).
     private static func plainPath(_ word: String, go: Bool, operand: Bool) -> String?? {
-        guard !word.hasPrefix("/") else { return nil }
+        guard !PathBytes.isAbsolute(word) else { return nil }
         if go, operand, word != ".", !word.hasPrefix("./") { return nil }
         var parts = PathBytes.components(word).filter { $0 != "." }
         if go, parts.last == "..." { parts.removeLast() }

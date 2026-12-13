@@ -141,7 +141,7 @@ public enum Grants {
             return ref.key
         case .readPath:
             if SandboxPath.isUnsafe(value) { throw SandboxError.unsafePathCharacter(value) }
-            guard value.hasPrefix("/") else { throw WorkError.invalid("a read path must be absolute: \(Store.flat(value, max: 200))") }
+            guard PathBytes.isAbsolute(value) else { throw WorkError.invalid("a read path must be absolute: \(Store.flat(value, max: 200))") }
             let resolved = URL(fileURLWithPath: value, isDirectory: false).resolvedForSandbox
             guard isPinned(resolved.path) else {
                 throw WorkError.invalid("a read path must be an existing directory reached without a link: \(Store.flat(value, max: 200))")

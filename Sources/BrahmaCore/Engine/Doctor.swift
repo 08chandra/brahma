@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 public struct DoctorItem: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Sendable { case pass, warn, fail }
@@ -478,7 +479,7 @@ public enum Doctor {
         let outcome: Result<String?, ExecTimedOut> = await blocking.run {
             // Before the process installed its tools (Ruling S-c1) a bare name cannot run, as one not found cannot.
             let found: String?
-            do { found = executable.hasPrefix("/") ? executable : try ToolPaths.engineTool(named: executable) } catch { found = nil }
+            do { found = PathBytes.isAbsolute(executable) ? executable : try ToolPaths.engineTool(named: executable) } catch { found = nil }
             guard let path = found else { return .success(nil) }
             let r = GroupExec.run(executable: path, arguments: arguments,
                                   environment: ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .claude,

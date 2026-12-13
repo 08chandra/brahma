@@ -70,9 +70,12 @@ enum SafetyLint {
             // A `/` looked for by Character (`contains("/")`, `firstIndex(of: "/")`, `lastIndex(of: "/")`, `range(of: "/")`,
             // also with `Character("/")`): each misses `/\u{301}`, so a name check passes `a/\u{301}b` and an index split
             // keeps it whole. Every such look is on the byte (`PathBytes.hasSlash`, `isValidName`, `splitAt…Slash`,
-            // `directChild`).
+            // `directChild`). So is a slash at either end (`hasPrefix("/")`, `hasPrefix("//")`, `hasSuffix("/")`,
+            // `starts(with: "/")`, `.first == "/"`, `.last == "/"`): `PathBytes.isAbsolute`, `hasPrefix`, `hasTrailingSlash`.
             case .nameSlash:
-                return #"\.(?:contains|firstIndex\(\s*of\s*:|lastIndex\(\s*of\s*:|range\(\s*of\s*:)\(?\s*(?:"/"|Character\(\s*"/"\s*\))\s*\)"#
+                return #"\.(?:contains|firstIndex\(\s*of\s*:|lastIndex\(\s*of\s*:|range\(\s*of\s*:)\(?\s*(?:"/"|Character\(\s*"/"\s*\))\s*\)|"#
+                    + #"\.(?:hasPrefix|hasSuffix)\(\s*"//?"\s*\)|\.starts\(\s*with\s*:\s*"/"\s*\)|"#
+                    + #"\.(?:first|last)\s*==\s*(?:"/"|Character\(\s*"/"\s*\))"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -642,6 +645,8 @@ enum SafetyLint {
         func nameSlash(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.nameSlash.pattern).count }
         #expect(nameSlash(#"!name.contains("/"); s.contains(Character("/")); p.firstIndex(of: "/"); p.lastIndex( of : "/")"#) == 4)
         #expect(nameSlash(#"t.range(of: "/"); x[a...].contains("/")"#) == 2)
+        #expect(nameSlash(#"!p.hasPrefix("/"); p.hasSuffix( "/" ); p.hasPrefix("//"); p.starts(with: "/"); p.first == "/"; s.last == Character("/")"#) == 6)
+        #expect(nameSlash(#"p.hasPrefix("./"); p.hasSuffix(".lock"); PathBytes.isAbsolute(p); b.first == PathBytes.slash"#) == 0)
         #expect(nameSlash(#"PathBytes.hasSlash(n); b.firstIndex(of: PathBytes.slash); s.contains("-"); s.lastIndex(of: "."); s.contains("//")"#) == 0)
         #expect(try SafetyLint.hits(root: Self.root)[.nameSlash]?.isEmpty == true, "a Character look for / in the kernel or the engine")
 

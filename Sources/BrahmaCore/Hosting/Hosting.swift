@@ -160,7 +160,7 @@ public struct DeployPlan: Codable, Equatable, Sendable {
 
     public init(steps: [DeployStep], stageFrom: [String], cwdPath: String, network: [String], tokenSecret: String,
                 env: [String: String] = [:], build: String?, outputDir: String?, verify: [String]? = nil) throws {
-        guard cwdPath.hasPrefix("/") else { throw WorkError.invalid("a deploy step must run in an absolute directory") }
+        guard PathBytes.isAbsolute(cwdPath) else { throw WorkError.invalid("a deploy step must run in an absolute directory") }
         if let verify { guard verify.filter({ $0 == Self.deployURLPlaceholder }).count == 1 else {
             throw WorkError.invalid("a verify step names the deploy URL exactly once")
         } }
@@ -242,7 +242,7 @@ public struct DeployInput: Sendable {
             throw WorkError.invalid("invalid release version")
         }
         let root = releaseRoot.standardizedFileURL.path
-        guard root.hasPrefix("/"), root != "/" else { throw WorkError.invalid("deploys run under the engine's releases folder") }
+        guard PathBytes.isAbsolute(root), root != "/" else { throw WorkError.invalid("deploys run under the engine's releases folder") }
         for place in [releaseDir, deployTools, placeholderDir] + (previousUpload.map { [$0] } ?? []) {
             let path = place.standardizedFileURL.path
             guard path.hasPrefix(root + "/"), !place.path.contains("/../") else {
@@ -282,7 +282,7 @@ public enum ProviderConfigCheck {
     public static func check(cwd: String, boundary: URL, names: [String]) throws {
         let root = boundary.standardizedFileURL.path
         let start = URL(fileURLWithPath: cwd).standardizedFileURL.path
-        guard cwd.hasPrefix("/"), !cwd.contains("/../"), start == root || start.hasPrefix(root + "/") else {
+        guard PathBytes.isAbsolute(cwd), !cwd.contains("/../"), start == root || start.hasPrefix(root + "/") else {
             throw WorkError.invalid("the deploy folder \(cwd) is outside the engine's releases folder")
         }
         var dir = URL(fileURLWithPath: start, isDirectory: true)

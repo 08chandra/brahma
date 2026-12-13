@@ -228,7 +228,7 @@ final class DevHostServer: @unchecked Sendable {
     /// starting with `/`, with no empty, `.` or `..` part and no NUL; a trailing `/` names its `index.html`.
     static func file(target: String, root: URL) -> URL? {
         let path = String(target.prefix { $0 != "?" && $0 != "#" })
-        guard path.hasPrefix("/"), let decoded = path.removingPercentEncoding, !decoded.contains("\0") else { return nil }
+        guard PathBytes.isAbsolute(path), let decoded = path.removingPercentEncoding, !decoded.contains("\0") else { return nil }
         var parts = Array(PathBytes.components(decoded, omittingEmpty: false).dropFirst())
         if parts.last == "" { parts[parts.count - 1] = "index.html" }
         guard !parts.isEmpty, !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }

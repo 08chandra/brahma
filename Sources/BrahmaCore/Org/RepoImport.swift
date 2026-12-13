@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Why an import was refused or failed; `message` is what the owner reads (CLI and app).
 public struct RepoImportError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
@@ -38,7 +39,7 @@ public enum RepoSource: Equatable, Sendable {
         // `git@host:owner/repo`: scp-like ssh.
         if s.range(of: "^[^/]+@[^/]+:", options: .regularExpression) != nil { throw generic }
         let expanded = (s as NSString).expandingTildeInPath
-        let absolute = expanded.hasPrefix("/") ? expanded : FileManager.default.currentDirectoryPath + "/" + expanded
+        let absolute = PathBytes.isAbsolute(expanded) ? expanded : FileManager.default.currentDirectoryPath + "/" + expanded
         let folder = URL(fileURLWithPath: absolute, isDirectory: true).standardizedFileURL
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue,

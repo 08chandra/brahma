@@ -141,7 +141,7 @@ public enum BackupTargets {
         switch target {
         case .folder(let raw):
             let path = (raw as NSString).expandingTildeInPath
-            guard path.hasPrefix("/") else { throw BackupTargetError.invalid("\(raw) is not an absolute path") }
+            guard PathBytes.isAbsolute(path) else { throw BackupTargetError.invalid("\(raw) is not an absolute path") }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
                 throw BackupTargetError.invalid("\(path) is not a folder that exists (is the drive connected?)")
@@ -199,7 +199,7 @@ public enum BackupTargets {
     static func resolve(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
 
     static func contains(_ parent: URL, _ child: URL) -> Bool {
-        let p = parent.path.hasSuffix("/") ? parent.path : parent.path + "/"
+        let p = PathBytes.hasTrailingSlash(parent.path) ? parent.path : parent.path + "/"
         return child.path == parent.path || child.path.hasPrefix(p)
     }
 
@@ -230,7 +230,7 @@ public enum BackupTargets {
             var path: String?
             if walReplica.lowercased().hasPrefix("file://") { path = String(walReplica.dropFirst("file://".count)) }
             else if !walReplica.contains("://") { path = walReplica }
-            if let path, path.hasPrefix("/") {
+            if let path, PathBytes.isAbsolute(path) {
                 let url = resolve(URL(fileURLWithPath: path, isDirectory: true))
                 if !folders.contains(url) { folders.append(url) }
             }
@@ -310,7 +310,7 @@ public enum BackupTargets {
 
     /// Nil when the stored folder may receive the mirror now; else the outcome to report instead.
     static func recheck(folder path: String, paths: BrahmaPaths, workspaces: [URL], volumesRoot: URL) -> TargetOutcome? {
-        guard path.hasPrefix("/") else { return .failed("\(path) is not an absolute path; re-add the target") }
+        guard PathBytes.isAbsolute(path) else { return .failed("\(path) is not an absolute path; re-add the target") }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
             return .skipped(notConnectedNotice(path))

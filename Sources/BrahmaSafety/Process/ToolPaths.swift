@@ -198,7 +198,7 @@ public struct ToolPaths: Sendable, Equatable {
     /// An absolute directory, safe to name in a profile, that exists (links followed), meets the owner and mode rule, and
     /// resolves inside no forbidden root (already resolved).
     static func isSafeDirectory(_ dir: String, forbidden: [String], trustedGroup: gid_t?, trustedPrefixes: [String]) -> Bool {
-        guard dir.hasPrefix("/"), !SandboxPath.isUnsafe(dir) else { return false }
+        guard PathBytes.isAbsolute(dir), !SandboxPath.isUnsafe(dir) else { return false }
         var st = stat()
         guard stat(dir, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return false }
         let real = SandboxPath.resolve(dir)
@@ -210,9 +210,9 @@ public struct ToolPaths: Sendable, Equatable {
     /// lying inside no forbidden root, in a directory that is itself safe (a link out of a safe directory into a workspace
     /// or a shared writable directory is refused).
     static func isUsableExecutable(_ path: String, forbidden: [String], trustedGroup: gid_t?, trustedPrefixes: [String]) -> Bool {
-        guard path.hasPrefix("/"), !SandboxPath.isUnsafe(path) else { return false }
+        guard PathBytes.isAbsolute(path), !SandboxPath.isUnsafe(path) else { return false }
         let real = SandboxPath.resolve(path)
-        guard real.hasPrefix("/") else { return false }
+        guard PathBytes.isAbsolute(real) else { return false }
         var st = stat()
         guard stat(real, &st) == 0, st.st_mode & S_IFMT == S_IFREG, access(real, X_OK) == 0 else { return false }
         guard isTrustedOwnerAndMode(st, resolved: real, trustedGroup: trustedGroup, trustedPrefixes: trustedPrefixes) else { return false }
@@ -280,7 +280,7 @@ public struct ToolPaths: Sendable, Equatable {
             let out = try Spawn.run("/usr/bin/xcrun", ["--find", name], cwd: URL(fileURLWithPath: "/", isDirectory: true), env: env,
                                     timeout: probeTimeout, outputCap: 4096)
             let text = String(decoding: out.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if out.status == 0, text.hasPrefix("/"), !text.contains("\n") { answer = text }
+            if out.status == 0, PathBytes.isAbsolute(text), !text.contains("\n") { answer = text }
         } catch {
             answer = nil
         }

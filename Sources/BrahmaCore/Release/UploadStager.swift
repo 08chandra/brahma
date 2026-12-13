@@ -74,7 +74,7 @@ public enum UploadStager {
     static func root(of dir: String, in export: URL) throws -> String {
         let missing = ReleaseError.stage("output_dir \(dir) was not produced by the build")
         let parts = PathBytes.components(dir).filter { $0 != "." }
-        guard !parts.contains(".."), !dir.hasPrefix("/") else { throw missing }
+        guard !parts.contains(".."), !PathBytes.isAbsolute(dir) else { throw missing }
         var rel = ""
         for part in parts {
             rel = rel.isEmpty ? part : rel + "/" + part

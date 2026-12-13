@@ -90,7 +90,7 @@ public struct SmokeRequest: Codable, Equatable, Sendable {
     }
 
     /// Starts with exactly one `/`.
-    static func isSmokePath(_ path: String) -> Bool { path.hasPrefix("/") && !path.hasPrefix("//") }
+    static func isSmokePath(_ path: String) -> Bool { PathBytes.isAbsolute(path) && !PathBytes.hasPrefix(path, "//") }
 }
 
 /// What one smoke request saw. `bodyPrefix` and `error` are agent-controlled text (HTTP bodies).
@@ -245,7 +245,7 @@ public enum LoopbackURL {
         if occurrences == 1 {
             guard let range = s.range(of: ":" + placeholder) else { throw urlRefusal }
             let after = s[range.upperBound...]
-            guard after.isEmpty || after.hasPrefix("/") || after.hasPrefix("?") || after.hasPrefix("#") else { throw urlRefusal }
+            guard after.isEmpty || PathBytes.isAbsolute(after) || after.hasPrefix("?") || after.hasPrefix("#") else { throw urlRefusal }
             text = s.replacingCharacters(in: range, with: ":47100")
             placeholderPort = true
         }
@@ -281,7 +281,7 @@ public enum LoopbackURL {
     public static func withPath(_ base: URL, path: String, port: Int) throws -> URL {
         guard (1...65535).contains(port), base.scheme == "http", let baseHost = base.host, isLoopback(host: baseHost),
               base.port == nil || base.port == port else { throw pathRefusal }
-        guard path.count <= 2048, path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("//"), !path.contains("\\"),
+        guard path.count <= 2048, PathBytes.isAbsolute(path), !PathBytes.hasPrefix(path, "//"), !path.contains("//"), !path.contains("\\"),
               !path.contains("@"), !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f || (0x80...0x9f).contains($0.value) }) else {
             throw pathRefusal
         }

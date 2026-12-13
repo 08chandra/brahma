@@ -335,7 +335,7 @@ extension Store {
     static func resolveArtifactSource(_ raw: String, base: URL, workspace: URL, ownWorktreeKey: String?) throws -> ArtifactSource {
         let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty, !path.contains("\0") else { throw WorkError.invalid("give the path of a file or folder to publish") }
-        let candidate = path.hasPrefix("/") ? URL(fileURLWithPath: path) : base.appending(path: path)
+        let candidate = PathBytes.isAbsolute(path) ? URL(fileURLWithPath: path) : base.appending(path: path)
         guard let root = realPath(workspace.path) else { throw WorkError.invalid("the company workspace is missing") }
         guard let resolved = realPath(candidate.path) else { throw WorkError.notFound(ArtifactMessages.missing(path)) }
         if resolved == root { throw WorkError.forbidden(ArtifactMessages.engineFolder) }

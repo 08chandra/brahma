@@ -141,7 +141,7 @@ extension Store {
         // Final fix wave (4): no path-based pre-check (no `resolvingSymlinksInPath` of the document, no `fileExists`): a
         // link at the name or on the way is refused by the descriptor walk below, and a missing file is found by it.
         let given: [String]
-        if trimmed.hasPrefix("/") {
+        if PathBytes.isAbsolute(trimmed) {
             let parts = Self.lexicalParts(trimmed)
             guard let parts else { throw outside }
             let under = [workspace, ws.path].map { Self.lexicalParts($0) ?? [] }.first { !$0.isEmpty && parts.starts(with: $0) }

@@ -243,7 +243,7 @@ public struct ClaudeProcessRunner: TurnRunning {
 
     static func executable(_ claudePath: String,
                            engineTool: (String) throws -> String? = { try ToolPaths.engineTool(named: $0) }) throws -> String {
-        if claudePath.hasPrefix("/") { return claudePath }
+        if PathBytes.isAbsolute(claudePath) { return claudePath }
         if claudePath.isEmpty || PathBytes.hasSlash(claudePath), case .deny(let why) = Spawn.validate(claudePath) {
             throw Spawn.Failure(message: why)
         }

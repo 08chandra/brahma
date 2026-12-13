@@ -25,7 +25,7 @@ public enum HelperBinary {
     /// doctor's `helper` item fails (not an engine hold: only helper-backed features stop).
     public static func verify(_ url: URL, forbiddenRoots: [URL], userHome: URL? = ownerHome()) -> Decision<URL> {
         let given = url.path
-        guard given.hasPrefix("/"), !SandboxPath.isUnsafe(given) else { return .deny("\(given) is not an absolute path to the helper") }
+        guard PathBytes.isAbsolute(given), !SandboxPath.isUnsafe(given) else { return .deny("\(given) is not an absolute path to the helper") }
         var st = stat()
         guard lstat(given, &st) == 0 else { return .deny("\(given) does not exist (\(String(cString: strerror(errno))))") }
         guard st.st_mode & S_IFMT != S_IFLNK else { return .deny("\(given) is a symbolic link") }
@@ -61,7 +61,7 @@ public enum HelperBinary {
 
     /// `verify` of the helper beside `executable` (the engine's `mcpExecutable`); a relative executable has no sibling.
     public static func verifySibling(of executable: String, forbiddenRoots: [URL]) -> Decision<URL> {
-        guard executable.hasPrefix("/") else { return .deny("the engine's executable (\(executable)) is not an absolute path, so its helper cannot be found") }
+        guard PathBytes.isAbsolute(executable) else { return .deny("the engine's executable (\(executable)) is not an absolute path, so its helper cannot be found") }
         return verify(URL(fileURLWithPath: executable).deletingLastPathComponent().appending(path: name), forbiddenRoots: forbiddenRoots)
     }
 

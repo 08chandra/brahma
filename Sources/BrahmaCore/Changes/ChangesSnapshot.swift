@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Plan C Task C5b: the live changes engine's pinned numbers (global constraints, "Live changes").
 public enum ChangesLimits {
@@ -302,7 +303,7 @@ extension Store {
                 (patch, files, truncated) = Self.assemble(parsed, files: files, truncated: diff.truncated, bytes: sizes,
                                                            oldSize: { path in try? git.blobSize(rev: base, path: path) })
                 // The newest edit among the changed files that are present, by the descriptor SafeFS checked.
-                for f in files where f.status != "D" && !f.path.hasSuffix("/") {
+                for f in files where f.status != "D" && !PathBytes.hasTrailingSlash(f.path) {
                     guard let file = try? fs.open(f.path, inWorktree: item.key, maxBytes: SafeGit.maxBinaryBytes) else { continue }
                     if lastEdit.map({ file.modifiedAt > $0 }) ?? true { lastEdit = file.modifiedAt }
                 }
