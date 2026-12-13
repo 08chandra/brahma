@@ -338,9 +338,55 @@ extension Store {
         }
     }
 
+    /// Plan S Task S11: `publish_artifact` from inside a turn. The engine takes nothing but the path, title and item from the
+    /// request: the base is the agent's own leased worktree, else the workspace (derived here, from the lease); the path must
+    /// be relative, without NUL, `.` or `..` parts (and `Store.publishArtifact` confines it again); who may publish, the rate,
+    /// the quota and the taint (`taintAt`/`currentTaint`, with the flag file) are the store's, read now, never the request's.
+    /// Within one turn the same request (op and arguments digest) over the same staged bytes publishes once: a repeat answers
+    /// the earlier artifact (Ruling R3), serialized per engine so two copies served at once cannot both record.
     func enginePublishArtifact(_ a: EnginePublishArgs, companyId: String, agentId: String, turnId: String, argsDigest: String,
                                now: Date) throws -> EnginePublishResult {
-        throw EngineRouteError.refused(code: "notImplemented", message: "not yet")
+        try Self.validPublishPath(a.path)
+        let workspace = try engineWorkspace(companyId)
+        var base = workspace
+        if let lease = try lease(agentId: agentId), lease.companyId == companyId, let held = try workItem(id: lease.itemId),
+           held.companyId == companyId {
+            base = gitWorkspace(root: workspace, companyId: companyId).worktreePath(key: held.key)
+        }
+        return try Self.enginePublishLock.withLock {
+            final class Noted: @unchecked Sendable { var key: String? }
+            let noted = Noted()
+            var hooks = ArtifactPublishHooks()
+            hooks.existing = { [engineTokens] digest in
+                guard let digest else { return nil }
+                let key = "\(EngineOp.publishArtifact.rawValue)|\(argsDigest)|\(digest)"
+                noted.key = key
+                guard let number = engineTokens.publishedArtifact(turnId: turnId, key: key) else { return nil }
+                return try self.artifact(companyId: companyId, number: number)
+            }
+            do {
+                let artifact = try publishArtifact(companyId: companyId, by: .agent(agentId), sourcePath: a.path, title: a.title,
+                                                   itemKey: a.item, baseDirectory: base, now: now, hooks: hooks)
+                if let key = noted.key { engineTokens.notePublished(turnId: turnId, key: key, number: artifact.number) }
+                return EnginePublishResult(number: artifact.number)
+            } catch let e as WorkError {
+                throw EngineRouteError.refused(code: "publish", message: e.message)
+            }
+        }
+    }
+
+    /// One engine publish at a time (the per-turn dedupe's check and note are one step).
+    static let enginePublishLock = NSLock()
+
+    /// A publish path from a request: relative, not empty, no NUL, no `.` or `..` part (split on bytes).
+    static func validPublishPath(_ path: String) throws {
+        let bytes = Array(path.utf8)
+        let parts = bytes.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: true)
+        let dot = [UInt8(ascii: ".")], dotdot = dot + dot
+        guard !bytes.isEmpty, bytes.count <= 4096, bytes.first != UInt8(ascii: "/"), !bytes.contains(0), !parts.isEmpty,
+              !parts.contains(where: { Array($0) == dot || Array($0) == dotdot }) else {
+            throw EngineRouteError.refused(code: "publish", message: "the path must name a file or folder inside your worktree or the workspace")
+        }
     }
 
     /// Ruling S10a-R5: the worktree of an item the agent released, unless a lease holds it again (the engine's removal,

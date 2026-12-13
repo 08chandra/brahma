@@ -879,6 +879,14 @@ Chosen: Option A — DB request queue generalizing Ruling 48 (QueuedRefGate / ga
   owner is told), and the live diff, a view of the checkout rather than a preview of the commit, lists it as `A`
   (`symlinkOutsideLeftOutOfTheCommitAndListedInTheDiff`).
 
+- As implemented (S11, the route half): `publish_artifact` inside a turn goes through `EngineOp.publishArtifact`; the
+  engine takes only path, title and item from the request, checks the path (relative, no NUL, no `.`/`..` part, split on
+  bytes), derives the base from the lease, and runs `Store.publishArtifact`, whose taint (`taintAt`/`currentTaint`, flag
+  file included), rate and quota are read at service time. Per-turn dedupe (R3) keys on op, the arguments digest and the
+  staged copy's SHA-256 (`StagedArtifactDigest`, read by descriptor), kept in `EngineTokenRing`, one engine publish at a
+  time. The helper `stageCopy` op (the rest of S11) is still to come. Tests: `taintFromEngineNotRequest`,
+  `publishDedupedWithinTurn`.
+
 Safety-lint baseline note (source-tree guard, step 0 and its fix rounds; accepted by the controller): `descriptor` rises
 by one in `Safety/BoundedRemoval.swift` (2: the root and the target's folder are opened and placed by `F_GETPATH`) and
 by one in `BrahmaSafety/Path/EngineFiles.swift` (64: a directory's root opened and placed before a recursive removal).

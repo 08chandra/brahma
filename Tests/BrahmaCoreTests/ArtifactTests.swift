@@ -691,4 +691,68 @@ private func artifactFixture(_ name: String) throws -> URL {
         #expect(Set(columns) == ["id", "companyId", "number", "title", "kind", "storedPath", "entryFile", "sourcePath",
                                  "publishedById", "itemId", "bytes", "createdAt", "tainted", "taintReason"])
     }
+
+    // MARK: Plan S Task S11: publish_artifact through the engine route
+
+    /// The designer's live turn and its route; the store plays both sides (the engine's side never takes a route).
+    private func routed(_ r: Rig) throws -> QueuedEngineRoute {
+        let turn = try r.store.startTurn(agentId: r.designer.id, now: Store.now())
+        let token = try r.store.issueTurnCredential(turnId: turn.id)
+        return QueuedEngineRoute(store: r.store, companyId: r.company.id, agentId: r.designer.id, turnId: turn.id, token: token,
+                                 timeout: .seconds(20))
+    }
+
+    /// Arguments with taint fields a request could carry: the engine reads only path, title and item.
+    private struct ForgedPublishArgs: Encodable {
+        var path: String, title: String, item: String?
+        var tainted: Bool, taint: String?, taintReason: String?
+    }
+
+    /// The taint is the engine's, read at service time: a tainted session's request saying "untainted" publishes tainted, and
+    /// a clean session's request saying "tainted" publishes clean.
+    @Test func taintFromEngineNotRequest() throws {
+        let r = try Rig()
+        let (_, wt) = try r.lease(r.designer)
+        try r.write("<h1>a</h1>", "a.html", in: wt)
+        try r.write("<h1>b</h1>", "b.html", in: wt)
+        try r.store.markTainted(agentId: r.designer.id, source: "WebFetch")
+        let route = try routed(r)
+        let tainted = try EngineRequestTests.Pump.around(r.store) {
+            try route.call(.publishArtifact, ForgedPublishArgs(path: "a.html", title: "A", item: nil, tainted: false, taint: nil, taintReason: nil),
+                           as: EnginePublishResult.self)
+        }
+        #expect(try #require(try r.store.artifact(companyId: r.company.id, number: tainted.number)).tainted)
+        try r.clearTaint(r.designer)
+        let clean = try EngineRequestTests.Pump.around(r.store) {
+            try route.call(.publishArtifact, ForgedPublishArgs(path: "b.html", title: "B", item: nil, tainted: true, taint: "WebFetch",
+                                                               taintReason: "forged"), as: EnginePublishResult.self)
+        }
+        let b = try #require(try r.store.artifact(companyId: r.company.id, number: clean.number))
+        #expect(!b.tainted && b.taintReason == nil)
+    }
+
+    /// Within one turn the same request over the same bytes publishes once (the earlier artifact is the answer); changed bytes
+    /// or another turn publish anew. The MCP tool goes through the route when one is set, and refuses a path with `..`.
+    @Test func publishDedupedWithinTurn() throws {
+        let r = try Rig()
+        let (_, wt) = try r.lease(r.designer)
+        try r.write("<h1>one</h1>", "page.html", in: wt)
+        let route = try routed(r)
+        r.store.useEngineRoute(route)
+        let (first, second, escape) = EngineRequestTests.Pump.around(r.store) {
+            (r.publishTool(r.designer, ["path": .string("page.html"), "title": .string("Page")]),
+             r.publishTool(r.designer, ["path": .string("page.html"), "title": .string("Page")]),
+             r.publishTool(r.designer, ["path": .string("../x.html"), "title": .string("Page")]))
+        }
+        #expect(first.ok && second.ok && first.text == second.text, "\(first) \(second)")
+        #expect(try r.store.artifacts(companyId: r.company.id).count == 1)
+        #expect(!escape.ok, "\(escape)")
+        try r.write("<h1>two</h1>", "page.html", in: wt)
+        let changed = EngineRequestTests.Pump.around(r.store) { r.publishTool(r.designer, ["path": .string("page.html"), "title": .string("Page")]) }
+        #expect(changed.ok && changed.text != first.text, "\(changed)")
+        r.store.useEngineRoute(try routed(r))
+        let nextTurn = EngineRequestTests.Pump.around(r.store) { r.publishTool(r.designer, ["path": .string("page.html"), "title": .string("Page")]) }
+        #expect(nextTurn.ok && nextTurn.text != changed.text, "\(nextTurn)")
+        #expect(try r.store.artifacts(companyId: r.company.id).count == 3)
+    }
 }

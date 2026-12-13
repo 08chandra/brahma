@@ -48,6 +48,7 @@
     "Sources/BrahmaCore/Safety/Secrets.swift" : 8,
     "Sources/BrahmaCore/Safety/Taint.swift" : 7,
     "Sources/BrahmaCore/Sandbox/ClaudeSettings.swift" : 1,
+    "Sources/BrahmaCore/Store/Store+ArtifactDigest.swift" : 5,
     "Sources/BrahmaCore/Store/Store+Artifacts.swift" : 26,
     "Sources/BrahmaCore/Store/Store+Asks.swift" : 1,
     "Sources/BrahmaCore/Store/Store+OwnerGuard.swift" : 1,

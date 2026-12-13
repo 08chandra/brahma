@@ -56,6 +56,10 @@ public enum ArtifactMessages {
 struct ArtifactPublishHooks {
     var afterResolve: (() -> Void)?
     var duringCopy: ((Int64) -> Void)?
+    /// Plan S Task S11: given the staged copy's digest (`StagedArtifactDigest`; nil when it could not be read), an artifact
+    /// already published for the same request in this turn, which is returned instead (the staged copy goes, nothing is
+    /// recorded). The engine's per-turn dedupe.
+    var existing: ((String?) throws -> Artifact?)?
 
     init(afterResolve: (() -> Void)? = nil, duringCopy: ((Int64) -> Void)? = nil) {
         self.afterResolve = afterResolve; self.duringCopy = duringCopy
@@ -184,6 +188,10 @@ extension Store {
                 throw WorkError.invalid(ArtifactMessages.notRegular)
             }
 
+            if let existing = hooks.existing, let earlier = try existing(StagedArtifactDigest.of(directory: stagingFd)) {
+                try EngineFiles.removeEntry(dfd: artifactsFd, name: staging, shown: shownDir + "/" + staging)
+                return earlier
+            }
             // A tainted session's words name nothing an agent's prompt shows (the digest's path).
             let slug = caller.taint != nil ? "artifact" : String(Store.slug(for: cleanTitle).prefix(60))
             return try writer.write { db in
