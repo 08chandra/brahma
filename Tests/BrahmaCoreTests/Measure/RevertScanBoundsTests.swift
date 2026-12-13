@@ -40,6 +40,46 @@ import Foundation
         func patchId(from: String, to: String, limits: RevertDetector.Limits, timeout: TimeInterval) throws -> String? { "p" }
     }
 
+    /// Counts the calls; throws for the pairs in `fail`.
+    private final class Counting: PatchIdSource, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls = 0
+        var fail: Set<String> = []
+        var calls: Int { lock.withLock { _calls } }
+        func patchId(from: String, to: String, limits: RevertDetector.Limits, timeout: TimeInterval) throws -> String? {
+            lock.withLock { _calls += 1 }
+            if fail.contains("\(from)>\(to)") { throw RevertScanStop(bound: "a diff over 1 byte") }
+            return to == from ? nil : "p-\(from.prefix(4))-\(to.prefix(4))"
+        }
+    }
+
+    /// X6a final review should-fix 4: a second scan of the same landings (the panel's reload) runs no git. Only full commit
+    /// ids are cached, and a stop is never cached.
+    @Test func patchIdsCachedByCommitPair() throws {
+        let sha = { (c: Character) in String(repeating: c, count: 40) }
+        let ranges = [range("A", sha("a"), sha("b")), range("B", sha("b"), sha("c"))]
+        let source = Counting(), cache = PatchIdCache()
+        let detector = RevertDetector(source: CachedPatchIdSource(source: source, cache: cache))
+        _ = try detector.inversePairs(ranges)
+        #expect(source.calls == 4)
+        #expect(cache.count == 4)
+        _ = try detector.inversePairs(ranges)
+        #expect(source.calls == 4, "the reload ran git again")
+        // A short ref (it could move) is asked every time.
+        _ = try detector.inversePairs([range("S", "main", sha("c"))])
+        _ = try detector.inversePairs([range("S", "main", sha("c"))])
+        #expect(source.calls == 8)
+        // A stop is not cached: the next scan meets the bound again.
+        source.fail = ["\(sha("d"))>\(sha("e"))"]
+        let (_, first) = try detector.inversePairs([range("D", sha("d"), sha("e"))])
+        let (_, second) = try detector.inversePairs([range("D", sha("d"), sha("e"))])
+        #expect(first == "a diff over 1 byte"); #expect(second == "a diff over 1 byte")
+        // Full at capacity: it starts over.
+        let small = PatchIdCache(capacity: 2)
+        small.insert("x", "1"); small.insert("y", "2"); small.insert("z", "3")
+        #expect(small.count == 1)
+    }
+
     @Test func totalBudgetStopsTheScan() throws {
         let ranges = [range("A", "a0", "a1"), range("B", "b0", "b1")]
         let spent = RevertDetector(source: Instant(), limits: .init(maxItems: 10, gitTimeout: 10, maxOutput: 1 << 20, totalTime: 0))

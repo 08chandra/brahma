@@ -151,3 +151,51 @@ extension GitWorkspace: PatchIdSource {
         return id.text.split(separator: " ").first.map(String.init)
     }
 }
+
+/// X6a final review should-fix 4: patch-ids by commit pair, kept in memory for the process, so the MEASURE panel's reloads
+/// (and a second `measure` in one process) run git only for landings they have not seen. A full commit id names its content,
+/// so the patch-id of `git diff <from> <to>` never changes: only full ids (40 or 64 hex) are cached, results only (a stop or a
+/// git error is never cached, so a bound or a refusal is met again). At `capacity` entries the cache starts over.
+final class PatchIdCache: @unchecked Sendable {
+    /// The process's cache, used by `Measure.report`.
+    static let shared = PatchIdCache()
+
+    let capacity: Int
+    private let lock = NSLock()
+    private var ids: [String: String?] = [:]
+
+    init(capacity: Int = 50_000) { self.capacity = capacity }
+
+    var count: Int { lock.withLock { ids.count } }
+
+    static func key(from: String, to: String) -> String? {
+        func full(_ s: String) -> Bool { (s.count == 40 || s.count == 64) && s.allSatisfy { $0.isHexDigit && !$0.isUppercase } }
+        return full(from) && full(to) ? "\(from)>\(to)" : nil
+    }
+
+    /// The cached patch-id (itself nil for an empty diff), or nil when not cached.
+    func lookup(_ key: String) -> String?? { lock.withLock { ids[key] } }
+
+    func insert(_ key: String, _ id: String?) {
+        lock.withLock {
+            if ids.count >= capacity { ids.removeAll(keepingCapacity: true) }
+            ids[key] = .some(id)
+        }
+    }
+}
+
+/// A `PatchIdSource` that asks `source` once per full commit pair (`PatchIdCache`).
+struct CachedPatchIdSource: PatchIdSource {
+    let source: any PatchIdSource
+    let cache: PatchIdCache
+
+    func patchId(from: String, to: String, limits: RevertDetector.Limits, timeout: TimeInterval) throws -> String? {
+        guard let key = PatchIdCache.key(from: from, to: to) else {
+            return try source.patchId(from: from, to: to, limits: limits, timeout: timeout)
+        }
+        if let hit = cache.lookup(key) { return hit }
+        let id = try source.patchId(from: from, to: to, limits: limits, timeout: timeout)
+        cache.insert(key, id)
+        return id
+    }
+}

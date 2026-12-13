@@ -66,4 +66,23 @@ import Foundation
         #expect(pairs.isEmpty)
         #expect(stopped == "a diff over 1024 bytes")
     }
+
+    /// X6a final review should-fix 4: `Measure.report` (what the MEASURE panel reloads) keeps the patch-ids it computed in the
+    /// process's cache, by commit pair.
+    @Test func reportFillsTheProcessCache() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.linksSince(MeasureFixtures.at(daysAgo: 365))
+        let repo = try Repo()
+        try f.exec("UPDATE company SET workspacePath = ? WHERE id = ?", [repo.fixture.root.path, c])
+        let b0 = try repo.head()
+        let l = try repo.commit("app.txt", "one\nTWO\nthree\n", "L: cache me \(UUID().uuidString)")
+        try f.land(c, [try f.item(c)], at: MeasureFixtures.at(daysAgo: 3), chain: (b0, [l]))
+        let key = try #require(PatchIdCache.key(from: b0, to: l))
+        #expect(PatchIdCache.shared.lookup(key) == nil)
+        let report = try Measure.report(store: f.store, companyId: c, window: MeasureFixtures.window, now: MeasureFixtures.now)
+        #expect(try #require(report.metric(.revertRate)).denominator == 1)
+        #expect(PatchIdCache.shared.lookup(key) != nil)
+        #expect(PatchIdCache.shared.lookup(try #require(PatchIdCache.key(from: l, to: b0))) != nil)
+    }
 }

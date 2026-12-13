@@ -52,7 +52,8 @@ public enum Measure {
     public static func report(store: Store, git: GitWorkspace?, companyId: String, window: MeasureWindow, now: Date) throws
         -> MeasureReport {
         guard let company = try store.company(id: companyId) else { throw MeasureError.notFound("no such company") }
-        let detector = git.map { RevertDetector(git: $0) }
+        // Patch-ids by commit pair, kept for the process (X6a final review should-fix 4): the panel's reloads rescan nothing.
+        let detector = git.map { RevertDetector(source: CachedPatchIdSource(source: $0, cache: .shared)) }
         // Everything from the store in one read; git (the revert scan) only after it, since a refused repository makes the store
         // write an owner alert and GRDB forbids a write inside a read (fix round 1, MUST 1).
         let (read, revertInputs) = try store.writer.read { db -> ([MetricValue?], ReviewMetrics.RevertInputs) in
